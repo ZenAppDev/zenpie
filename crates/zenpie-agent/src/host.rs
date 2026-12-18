@@ -120,7 +120,6 @@ pub struct AgentSyncRecord {
     pub drift_detected: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keychain: Vec<KeychainRecord>,
-    /// 若本次同步修改了 `agent-launchers.json`，记录修改前快照（供 `rollback` 原子还原）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher_rollback: Option<LauncherRollbackRecord>,
 }

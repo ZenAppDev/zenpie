@@ -8,7 +8,7 @@ use crate::ui::components::{
     status_pill, subtle_pill, weight,
 };
 use crate::ui::hub_drawer::{format_synced_ago, open_external_url};
-use crate::ui::motion::motion_for;
+use crate::ui::motion::slide_over_progress;
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use zenpie_api::mcp_registry as mcp;
@@ -44,11 +44,8 @@ impl MatrixWorkbenchState {
         }
 
         let is_open = self.mcp_sources_open;
-        let progress = ui.animate_with(
-            "mcp-sources-slide-over",
-            if is_open { 1.0 } else { 0.0 },
-            motion_for(props.reduce_motion, 0.18),
-        );
+        let progress =
+            slide_over_progress(ui, "mcp-sources-slide-over", is_open, props.reduce_motion);
         if progress <= 0.0 {
             return;
         }
@@ -78,12 +75,11 @@ impl MatrixWorkbenchState {
             }
         });
 
-        let slide_offset = 24.0 * (1.0 - progress);
         let mut close_requested = false;
         let mut switch_source: Option<String> = None;
         let mut trigger_refresh = false;
 
-        let drawer = floating_page_drawer(ui, &p, slide_offset, progress, |ui| {
+        let drawer = floating_page_drawer(ui, &p, progress, |ui| {
             ui.row()
                 .w_fill()
                 .px(20.0)

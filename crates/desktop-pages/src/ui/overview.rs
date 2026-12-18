@@ -1,4 +1,4 @@
-use cpui::{Align, Key, Ui};
+use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use zenpie_api::PeerHealth;
 
@@ -13,6 +13,7 @@ use crate::pages::Status;
 use crate::session::{Command, LiveAgentRow};
 use crate::shell::{PageId, SettingsSection};
 use crate::tokens::type_scale;
+use crate::ui::motion::entrance;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct TodaySummary {
@@ -52,7 +53,10 @@ fn summarize_today_traces(traces: &[TraceRow], now_ms: u64) -> TodaySummary {
     out
 }
 
-use super::usage::format_token_count;
+use super::usage::{
+    ReasoningBadgeTone, format_duration_ms, format_row_reasoning_badge, format_token_count,
+    normalized_trace_input_tokens, trace_cache_hit_pct, trace_output_tps,
+};
 
 fn format_trace_ago(started_at_ms: u64, now_ms: u64) -> String {
     let diff_secs = now_ms.saturating_sub(started_at_ms) / 1000;
@@ -409,198 +413,340 @@ impl ShellView {
                                 );
                             });
                     } else {
-                        for (idx, tr) in visible_traces.iter().copied().take(6).enumerate() {
-                            let row_status = if (200..300).contains(&tr.status) {
-                                Status::Ok
-                            } else if (400..500).contains(&tr.status) {
-                                Status::Warn
-                            } else {
-                                Status::Error
-                            };
-                            let model_display = tr
-                                .actual_model
-                                .as_deref()
-                                .filter(|s| {
-                                    let trimmed = s.trim();
-                                    !trimmed.is_empty()
-                                        && !(tr.kind == "mcp" && trimmed.starts_with("tool:"))
-                                })
-                                .unwrap_or(&tr.target);
-                            let agent_display = friendly_agent_name(&tr.agent);
-                            let provider_display =
-                                if tr.provider.trim().is_empty() || tr.provider.trim() == "—" {
+                        ui.column().w_fill().p(10.0).gap(6.0).children(|ui| {
+                            for (idx, tr) in
+                                visible_traces.iter().copied().take(6).enumerate()
+                            {
+                                let row_status = if (200..300).contains(&tr.status) {
+                                    Status::Ok
+                                } else if (400..500).contains(&tr.status) {
+                                    Status::Warn
+                                } else {
+                                    Status::Error
+                                };
+                                let model_display = tr
+                                    .actual_model
+                                    .as_deref()
+                                    .filter(|s| {
+                                        let trimmed = s.trim();
+                                        !trimmed.is_empty()
+                                            && !(tr.kind == "mcp" && trimmed.starts_with("tool:"))
+                                    })
+                                    .unwrap_or(&tr.target);
+                                let agent_display = friendly_agent_name(&tr.agent);
+                                let mut meta_parts = vec![agent_display];
+                                let provider_display = if tr.provider.trim().is_empty()
+                                    || tr.provider.trim() == "—"
+                                {
                                     String::new()
                                 } else {
                                     mask_account(&tr.provider, hide_accounts)
                                 };
-                            let mut sub_parts = vec![agent_display];
-                            if !provider_display.is_empty() {
-                                sub_parts.push(provider_display);
-                            }
-                            if let Some(proto) = super::usage::trace_drawer::format_trace_protocol(tr)
-                                && (tr.translated || proto.contains('→'))
-                            {
-                                sub_parts.push(proto);
-                            }
-                            sub_parts.push(format_trace_ago(tr.started_at_ms, now_ms));
-                            let tok_total = tr
-                                .input_tokens
-                                .unwrap_or(0)
-                                .saturating_add(tr.output_tokens.unwrap_or(0));
-                            let tok_text = if tok_total > 0 {
-                                format!("{} tok", format_token_count(tok_total))
-                            } else {
-                                String::new()
-                            };
+                                if !provider_display.is_empty() {
+                                    meta_parts.push(provider_display);
+                                }
+                                if let Some(proto) =
+                                    super::usage::trace_drawer::format_trace_protocol(tr)
+                                    && (tr.translated || proto.contains('→'))
+                                {
+                                    meta_parts.push(proto);
+                                }
+                                meta_parts.push(format_trace_ago(tr.started_at_ms, now_ms));
 
-                            let selected = selected_id == Some(tr.request_id.as_str());
-                            let row_hover_bg = state_layer_hover(&p, selected);
-                            let primary_fg = if selected {
-                                p.on_primary_container()
-                            } else {
-                                p.text_primary
-                            };
-                            let secondary_fg = if selected {
-                                p.on_primary_container()
-                            } else {
-                                p.text_secondary
-                            };
-                            let sep_fg = if selected {
-                                p.on_primary_container()
-                            } else {
-                                p.text_tertiary()
-                            };
+                                let has_tokens =
+                                    tr.input_tokens.is_some() || tr.output_tokens.is_some();
+                                let input_tok = normalized_trace_input_tokens(tr);
+                                let output_tok = tr.output_tokens.unwrap_or(0);
+                                let reasoning_tok = tr.reasoning_tokens.filter(|&v| v > 0);
+                                let cache_read = tr.cache_read_tokens.filter(|&v| v > 0);
+                                let cache_hit = trace_cache_hit_pct(tr);
+                                let speed = trace_output_tps(tr);
+                                let reasoning_badge = format_row_reasoning_badge(tr);
+                                let thinking_elapsed = (reasoning_tok.is_some()
+                                    || tr.reasoning_observed)
+                                    .then_some(tr.ttft_ms)
+                                    .flatten();
 
-                            hairline_h(ui, &p);
-                            ui.key(("ov-trace", idx, &tr.request_id), |ui| {
-                                let (_, resp) = ui
-                                    .row()
-                                    .w_fill()
-                                    .min_h(52.0)
-                                    .px(20.0)
-                                    .py(8.0)
-                                    .when(selected, |d| {
-                                        d.bg(c_alpha(
-                                            p.primary_container(),
-                                            if p.is_dark() { 0.55 } else { 0.62 },
-                                        ))
-                                    })
-                                    .hover(|s| s.bg(row_hover_bg))
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(16.0)
-                                    .children_with_response(|ui| {
-                                        ui.row()
-                                            .w_fill()
-                                            .min_w(0.0)
-                                            .items_center()
-                                            .gap(12.0)
-                                            .children(|ui| {
-                                                dot(ui, &p, row_status);
-                                                ui.column()
-                                                    .w_fill()
-                                                    .min_w(0.0)
-                                                    .gap(2.0)
-                                                    .children(|ui| {
-                                                        label(
-                                                            ui,
-                                                            type_scale::BODY,
-                                                            primary_fg,
-                                                            model_display,
-                                                        )
-                                                        .font_weight(weight(500))
-                                                        .w_fill();
-                                                        ui.row()
-                                                            .w_fill()
-                                                            .flex_wrap()
-                                                            .items_center()
-                                                            .gap(6.0)
-                                                            .children(|ui| {
-                                                                for (i, part) in
-                                                                    sub_parts.iter().enumerate()
+                                let mut token_parts: Vec<(String, u32)> = Vec::new();
+                                if has_tokens {
+                                    token_parts.push((
+                                        format!("输入 {}", format_token_count(input_tok)),
+                                        p.info,
+                                    ));
+                                    if let Some(read) = cache_read {
+                                        let pct_suffix = cache_hit
+                                            .map(|pct| format!(" · {pct}%"))
+                                            .unwrap_or_default();
+                                        token_parts.push((
+                                            format!(
+                                                "缓存 {}{}",
+                                                format_token_count(read),
+                                                pct_suffix
+                                            ),
+                                            p.ok,
+                                        ));
+                                    }
+                                    if let Some(reason) = reasoning_tok {
+                                        token_parts.push((
+                                            format!("思考 {}", format_token_count(reason)),
+                                            p.accent_text(),
+                                        ));
+                                    } else if tr.reasoning_observed {
+                                        token_parts.push(("思考 已触发".into(), p.accent_text()));
+                                    }
+                                    token_parts.push((
+                                        format!("输出 {}", format_token_count(output_tok)),
+                                        p.text_secondary,
+                                    ));
+                                }
+
+                                let mut timing_parts: Vec<String> = Vec::new();
+                                if let Some(ms) = thinking_elapsed {
+                                    timing_parts.push(format!("思考 {}", format_duration_ms(ms)));
+                                } else if let Some(ms) = tr.ttft_ms {
+                                    timing_parts.push(format!("首字 {}", format_duration_ms(ms)));
+                                }
+                                timing_parts
+                                    .push(format!("总耗时 {}", format_duration_ms(tr.total_ms)));
+                                if let Some(speed) = speed {
+                                    timing_parts.push(format!("{speed:.1} tok/s"));
+                                }
+
+                                let selected = selected_id == Some(tr.request_id.as_str());
+                                let row_hover_bg = state_layer_hover(&p, selected);
+                                let primary_fg = if selected {
+                                    p.on_primary_container()
+                                } else {
+                                    p.text_primary
+                                };
+                                let secondary_fg = if selected {
+                                    p.on_primary_container()
+                                } else {
+                                    p.text_secondary
+                                };
+                                let tile_bg = if selected {
+                                    c_alpha(
+                                        p.primary_container(),
+                                        if p.is_dark() { 0.55 } else { 0.62 },
+                                    )
+                                } else {
+                                    c_alpha(p.surface_container, if p.is_dark() { 0.72 } else { 0.86 })
+                                };
+
+                                ui.key(("ov-trace", idx, &tr.request_id), |ui| {
+                                    let (_, resp) = ui
+                                        .column()
+                                        .w_fill()
+                                        .min_w(0.0)
+                                        .px(14.0)
+                                        .py(10.0)
+                                        .gap(6.0)
+                                        .rounded(10.0)
+                                        .bg(tile_bg)
+                                        .hover(|s| s.bg(row_hover_bg))
+                                        .children_with_response(|ui| {
+                                            ui.row()
+                                                .w_fill()
+                                                .min_w(0.0)
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(12.0)
+                                                .children(|ui| {
+                                                    ui.row()
+                                                        .min_w(0.0)
+                                                        .items_center()
+                                                        .gap(8.0)
+                                                        .children(|ui| {
+                                                            dot(ui, &p, row_status);
+                                                            label(
+                                                                ui,
+                                                                type_scale::BODY,
+                                                                primary_fg,
+                                                                model_display,
+                                                            )
+                                                            .font_weight(weight(560))
+                                                            .truncate();
+                                                            if let Some((badge, tone)) =
+                                                                &reasoning_badge
+                                                            {
+                                                                let (badge_fg, badge_bg) = match tone
                                                                 {
-                                                                    if i > 0 {
+                                                                    ReasoningBadgeTone::Accent => (
+                                                                        p.accent_text(),
+                                                                        p.accent_text(),
+                                                                    ),
+                                                                    ReasoningBadgeTone::Warn => {
+                                                                        (p.warn, p.warn)
+                                                                    }
+                                                                    ReasoningBadgeTone::Muted => (
+                                                                        p.text_secondary,
+                                                                        p.text_secondary,
+                                                                    ),
+                                                                };
+                                                                ui.row()
+                                                                    .px(6.0)
+                                                                    .py(1.0)
+                                                                    .rounded(5.0)
+                                                                    .bg(c_alpha(
+                                                                        badge_bg,
+                                                                        if p.is_dark() {
+                                                                            0.18
+                                                                        } else {
+                                                                            0.10
+                                                                        },
+                                                                    ))
+                                                                    .children(|ui| {
                                                                         label(
                                                                             ui,
-                                                                            type_scale::SUB,
-                                                                            sep_fg,
-                                                                            "·",
+                                                                            type_scale::CAPTION,
+                                                                            badge_fg,
+                                                                            badge,
                                                                         );
-                                                                    }
+                                                                    });
+                                                            }
+                                                        });
+                                                    ui.row()
+                                                        .items_center()
+                                                        .gap(10.0)
+                                                        .children(|ui| {
+                                                            if tr.status == 499 {
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::SUB,
+                                                                    status_color(&p, row_status),
+                                                                    "已取消",
+                                                                )
+                                                                .font_weight(weight(500));
+                                                            } else {
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::SUB,
+                                                                    status_color(&p, row_status),
+                                                                    tr.status,
+                                                                )
+                                                                .mono()
+                                                                .font_weight(weight(500))
+                                                                .tabular_nums(true);
+                                                            }
+                                                            ui.icon(IconName::ChevronRight)
+                                                                .size(14.0)
+                                                                .text_color(c(p.text_tertiary()));
+                                                        });
+                                                });
+
+                                            ui.row()
+                                                .w_fill()
+                                                .min_w(0.0)
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap(6.0)
+                                                .children(|ui| {
+                                                    for (i, part) in
+                                                        meta_parts.iter().enumerate()
+                                                    {
+                                                        if i > 0 {
+                                                            label(
+                                                                ui,
+                                                                type_scale::CAPTION,
+                                                                p.text_tertiary(),
+                                                                "·",
+                                                            );
+                                                        }
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            secondary_fg,
+                                                            part,
+                                                        )
+                                                        .tabular_nums(true);
+                                                    }
+                                                });
+
+                                            ui.row()
+                                                .w_fill()
+                                                .min_w(0.0)
+                                                .flex_wrap()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_x(14.0)
+                                                .gap_y(4.0)
+                                                .children(|ui| {
+                                                    ui.row()
+                                                        .flex_wrap()
+                                                        .items_center()
+                                                        .gap(6.0)
+                                                        .children(|ui| {
+                                                            if token_parts.is_empty() {
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::CAPTION,
+                                                                    p.text_tertiary(),
+                                                                    "Token 未上报",
+                                                                );
+                                                            } else {
+                                                                for (text, color) in
+                                                                    &token_parts
+                                                                {
+                                                                    ui.row()
+                                                                        .px(7.0)
+                                                                        .py(2.0)
+                                                                        .rounded(6.0)
+                                                                        .bg(c_alpha(
+                                                                            *color,
+                                                                            if p.is_dark() {
+                                                                                0.16
+                                                                            } else {
+                                                                                0.09
+                                                                            },
+                                                                        ))
+                                                                        .children(|ui| {
+                                                                            label(
+                                                                                ui,
+                                                                                type_scale::CAPTION,
+                                                                                *color,
+                                                                                text,
+                                                                            )
+                                                                            .tabular_nums(true);
+                                                                        });
+                                                                }
+                                                            }
+                                                        });
+                                                    ui.row()
+                                                        .items_center()
+                                                        .gap(6.0)
+                                                        .children(|ui| {
+                                                            for (i, part) in
+                                                                timing_parts.iter().enumerate()
+                                                            {
+                                                                if i > 0 {
                                                                     label(
                                                                         ui,
-                                                                        type_scale::SUB,
-                                                                        secondary_fg,
-                                                                        part,
+                                                                        type_scale::CAPTION,
+                                                                        p.text_tertiary(),
+                                                                        "·",
                                                                     );
                                                                 }
-                                                            });
-                                                    });
-                                            });
-
-
-                                        ui.row().items_center().gap(12.0).children(|ui| {
-                                            ui.row().min_w(78.0).justify_end().children(|ui| {
-                                                let (tok_col, tok_val) = if tok_text.is_empty() {
-                                                    (p.text_tertiary(), "—")
-                                                } else {
-                                                    (secondary_fg, tok_text.as_str())
-                                                };
-                                                label(ui, type_scale::SUB, tok_col, tok_val)
-                                                    .mono()
-                                                    .tabular_nums(true)
-                                                    .text_align(Align::End);
-                                            });
-                                            ui.row().min_w(72.0).justify_end().children(|ui| {
-                                                label(
-                                                    ui,
-                                                    type_scale::SUB,
-                                                    secondary_fg,
-                                                    format!("{} ms", tr.total_ms),
-                                                )
-                                                .mono()
-                                                .tabular_nums(true)
-                                                .text_align(Align::End);
-                                            });
-                                            ui.row().min_w(44.0).justify_end().children(|ui| {
-                                                if tr.status == 499 {
-                                                    label(
-                                                        ui,
-                                                        type_scale::SUB,
-                                                        status_color(&p, row_status),
-                                                        "已取消",
-                                                    )
-                                                    .font_weight(weight(500))
-                                                    .text_align(Align::End);
-                                                } else {
-                                                    label(
-                                                        ui,
-                                                        type_scale::SUB,
-                                                        status_color(&p, row_status),
-                                                        tr.status,
-                                                    )
-                                                    .mono()
-                                                    .font_weight(weight(500))
-                                                    .tabular_nums(true)
-                                                    .text_align(Align::End);
-                                                }
-                                            });
-                                            ui.row().w(14.0).justify_end().children(|ui| {
-                                                ui.icon(IconName::ChevronRight)
-                                                    .size(14.0)
-                                                    .text_color(c(p.text_tertiary()));
-                                            });
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::CAPTION,
+                                                                    secondary_fg,
+                                                                    part,
+                                                                )
+                                                                .mono()
+                                                                .tabular_nums(true);
+                                                            }
+                                                        });
+                                                });
                                         });
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                if resp.clicked() {
-                                    next_selected = Some(Some(tr.request_id.clone()));
-                                }
-                            });
-                        }
+                                    pointer_on_hover(ui, &resp);
+                                    if resp.clicked() {
+                                        next_selected = Some(Some(tr.request_id.clone()));
+                                    }
+                                });
+                            }
+                        });
                     }
                 });
-
 
                 if !live.peers.is_empty() {
                     tonal_section(ui, &p).children(|ui| {
@@ -718,7 +864,8 @@ impl ShellView {
 
 
             if let (Some(trace), Some(drawer_card_state)) = (selected_trace, card_state.as_mut()) {
-                let drawer = floating_page_drawer_sized(ui, &p, 580.0, 0.0, 1.0, |ui| {
+                let progress = entrance(ui, "overview-trace-drawer", reduce_motion, 0.18);
+                let drawer = floating_page_drawer_sized(ui, &p, 580.0, progress, |ui| {
                     super::usage::trace_drawer::render_trace_drawer(
                         ui,
                         &p,

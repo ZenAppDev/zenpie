@@ -4,11 +4,17 @@
 
 ### Added
 
+- 界面动效：应用启动与切换页面时内容淡入上浮，侧边栏导航分组展开/收起带高度与透明度过渡，全部右侧抽屉（追踪详情、协议引擎、Agent 模型选择与模型列表、插件与技能面板等）统一滑入淡入，确认/审批/密钥录入弹窗与托盘弹窗打开时淡入上浮，并遵循「减少动画」偏好。
+- 「总览 → 最近请求速览」改为卡片式列表：逐条展示输入 / 缓存读取 / 思考 / 输出 Token 组成、思考耗时、首字延迟、总耗时与生成速度，并显示思考强度徽章。
+- 「用量与额度」页新增「Token 组成与思考」卡片：以堆叠占比条拆分非缓存输入、缓存读取、思考与输出 Token，并展示平均思考耗时、平均首字延迟、平均总耗时与输出速度；KPI 卡片与供应商额度卡片视觉升级。
 - 首次启动新增 OOBE 引导弹窗：默认勾选预装 `tools-git-sync`、`observer-usage`、`tools-model-catalog` 三个核心插件，并可一并开启「自动更新（含测试版）」与「开机自动启动」，确认后自动安装所选插件并保存偏好。
 - 「路由与转发」导航项与命令面板入口改为仅在启用路由插件时显示，未安装路由插件时不可访问该页。
 
 ### Changed
 
+- 流转图请求脉冲改为全阶段往返动画：Routing / Thinking / ToolCalling / Answering 期间持续沿「Harness → 中转 → 模型供应商」去程与回程循环（去程用阶段色、回程绿色），思考阶段不再停止流转；流转图底部最近请求三行的模型名上限由 22 字符放宽到 64 字符。
+- 清除全库 Rust 代码注释；合并重复实现：抽屉滑入进度统一由 `slide_over_progress` + 进度化 `floating_page_drawer` 计算，弹窗遮罩统一为 `modal_scrim`，条件挂载组件的入场动画统一为 `entrance`。
+- Claude Code 接入（需 `agent-claude` ≥ 0.0.9）：同步用户级设置 `permissions.defaultMode: "bypassPermissions"`、`permissions.disableAutoMode: "disable"` 与 `skipDangerousModePermissionPrompt: true`，并清理旧版写入的 `CLAUDE_CODE_AUTO_MODE_SERVER`，不再显示 auto mode 工作目录外读取提示与服务端安全检查提示。
 - 网关在连续空闲 10 秒后主动回收插件空闲实例并触发分配器内存回收，释放请求高峰后仍被分配器保留的已释放内存。
 - 发版工作流统一使用 `dist` 构建 profile 与 `release-<target>` 的 rust-cache 键，让 RC 与正式版共用编译缓存，限制仅在 `main` 保存缓存，并清理过期 PR 与旧版缓存。
 - 升级 `cpui`、`cpui-desktop`、`cpui-icons` 至 0.4.0 并改为从 crates.io 获取依赖：新增 2D 缩放与平移变换、逐效果动效偏好、只读描述列表与一批新图标；修复 Windows 输入法组合窗口位置、候选窗口裁剪与输入状态切换问题，修复 Windows 单实例命名管道重叠问题；空闲时跳过无变化帧并释放闲置渲染器内存。

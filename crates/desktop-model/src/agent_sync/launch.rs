@@ -1,36 +1,21 @@
-//! Declarative Agent launch status inspection and zero-secret manual launch command builder.
-//!
-//! Keeps all file reads (`agent-launchers.json`, `desktop-agent-keys.json`, and Shell profiles)
-//! off the CPUI render thread, and formats `zenpie agent run <agent_id>` commands for already-open
-//! terminals so plaintext API keys never enter clipboards, shell history, or visible UI labels.
-
 use std::path::Path;
 
 use zenpie_agent::LocalHost;
 
 use super::keys::AgentKeyStore;
 
-/// Read-only UI snapshot of an agent's Shell wrapper & launcher state.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AgentLaunchUiStatus {
-    /// Logical agent id used in managed markers and `zenpie agent run <agent_id>`.
     pub agent_id: String,
-    /// Bare executable name (e.g. `"my-tool"`).
     pub binary: String,
-    /// Display paths of Shell profiles currently containing a valid managed block (e.g. `"~/.zshrc"`).
     pub installed_profiles: Vec<String>,
-    /// Display paths of Shell profiles whose managed block drifted or became malformed.
     pub drifted_profiles: Vec<String>,
-    /// Whether `<data-dir>/agent-launchers.json` currently has an active entry for this agent.
     pub launcher_active: bool,
-    /// Whether the plugin has confirmed `capabilities.shell_wrapper == true`.
     pub capability_granted: bool,
-    /// Whether a dedicated API key is currently cached in `desktop-agent-keys.json`.
     pub has_api_key: bool,
 }
 
 impl AgentLaunchUiStatus {
-    /// Whether the Shell wrapper is active both in `agent-launchers.json` and at least one profile.
     pub fn is_active(&self) -> bool {
         self.launcher_active
             && !self.installed_profiles.is_empty()
@@ -38,7 +23,6 @@ impl AgentLaunchUiStatus {
     }
 }
 
-/// Resolve the effective `desktop-agent-keys.json` lookup id for `plugin_id`.
 pub fn effective_agent_key_id(plugin_id: &str, fallback_agent_id: &str) -> String {
     crate::agent_labels::auth_delivery_for(plugin_id)
         .map(|d| d.agent_key_id.trim().to_string())
@@ -46,8 +30,6 @@ pub fn effective_agent_key_id(plugin_id: &str, fallback_agent_id: &str) -> Strin
         .unwrap_or_else(|| fallback_agent_id.to_string())
 }
 
-/// Inspect Shell wrapper & launcher state for `plugin_id` (returns `None` when the plugin does not
-/// declare a `launch` spec). Safe to call on the background session thread.
 pub fn inspect_agent_launch_ui_status(
     host: &LocalHost,
     data_dir: &Path,
@@ -80,24 +62,14 @@ pub fn inspect_agent_launch_ui_status(
     })
 }
 
-/// Parameters for formatting a zero-secret manual launch command (`zenpie agent run <agent_id>`).
 #[derive(Debug, Clone, Copy)]
 pub struct ManualLaunchCommandInput<'a> {
-    /// Logical agent id registered in `agent-launchers.json` (e.g. `"agy"`).
     pub agent_id: &'a str,
-    /// Resolved path to the `zenpie` binary, used when `zenpie` is not available on `PATH`.
     pub zenpie_exe: Option<&'a Path>,
-    /// Whether `zenpie` CLI is already installed and resolvable via `PATH`.
     pub zenpie_in_path: bool,
-    /// Render PowerShell syntax when `true`, POSIX shell syntax when `false`.
     pub is_windows: bool,
 }
 
-/// Build a zero-secret terminal command (`zenpie agent run <agent_id>`) for already-open shells.
-///
-/// At runtime `zenpie agent run` reads `agent-launchers.json` and the `0600` agent key store
-/// internally and injects env vars/flags directly into the child process, keeping API keys out of
-/// clipboards, shell history, and terminal scrollback.
 pub fn build_manual_launch_command(input: ManualLaunchCommandInput<'_>) -> Result<String, String> {
     let agent_id = input.agent_id.trim();
     if !zenpie_x::shell_wrapper::is_valid_agent_id(agent_id) {

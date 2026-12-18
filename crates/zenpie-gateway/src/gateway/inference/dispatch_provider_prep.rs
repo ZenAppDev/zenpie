@@ -133,7 +133,6 @@ pub(super) async fn prepare_provider_candidate(
     prepare_provider_candidate_with_guard(state, candidate, None).await
 }
 
-/// 候选实际归属的供应商插件：显式指定则用之，否则按供应商 id 反查模型目录。
 pub(super) fn effective_provider_plugin(s: &Shared, candidate: &RouteCandidate) -> String {
     if !candidate.plugin.is_empty() {
         return candidate.plugin.clone();

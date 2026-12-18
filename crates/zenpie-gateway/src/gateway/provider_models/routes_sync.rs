@@ -247,8 +247,6 @@ pub(super) fn classify_models_error(code: Option<&str>) -> ProviderModelFetchSta
     }
 }
 
-/// 路由设置视图及其来源：优先取内存 `cfg.router`（来源为 `None`），
-/// 否则回退到路由插件持久化的 `default` 模块设置（来源为该插件 id）。
 fn router_settings_view(
     cfg: &GatewayConfig,
     router_plugin_id: Option<&str>,
@@ -272,7 +270,6 @@ fn router_settings_view(
     (Value::Object(Map::new()), None)
 }
 
-/// 归属路由配置的四个键：镜像进插件设置时只覆盖它们，模块里的其余键原样保留。
 const ROUTER_SETTING_KEYS: [&str; 4] = [
     "routes",
     "aliases",
@@ -280,11 +277,6 @@ const ROUTER_SETTING_KEYS: [&str; 4] = [
     "disabled_direct_models",
 ];
 
-/// 路由配置的写入口：内存 `cfg.router` 与路由插件持久化的 `default` 模块设置一起更新。
-///
-/// 宿主只在 `cfg.router` 非空时才用它覆盖插件设置；`cfg.router` 为空（清理后一条不剩，
-/// 或调用方刚提交了一份空配置）时，下发给路由插件的就是插件设置里的旧内容。
-/// 只写 `cfg.router` 会让被清理的遗留路由在下一次选路时原样复活。
 pub(crate) fn store_router_config(
     cfg: &mut GatewayConfig,
     router_plugin_id: Option<&str>,
@@ -295,8 +287,6 @@ pub(crate) fn store_router_config(
     mirror_router_settings(cfg, router_plugin_id, &view);
 }
 
-/// 把 `router_settings_view` 经就地裁剪后的视图写回；视图取自哪个插件就写回哪个插件，
-/// 取自 `cfg.router` 时退回调用方传入的路由插件 id。
 fn store_router_settings_view(
     cfg: &mut GatewayConfig,
     router_plugin_id: Option<&str>,
@@ -307,7 +297,6 @@ fn store_router_settings_view(
     mirror_router_settings(cfg, origin.or(router_plugin_id), settings);
 }
 
-/// 只覆盖插件设置里已存在的 `default` 模块对象：不存在就没有可复活的旧内容，无需创建。
 fn mirror_router_settings(cfg: &mut GatewayConfig, plugin_id: Option<&str>, settings: &Value) {
     let Some(pid) = plugin_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return;

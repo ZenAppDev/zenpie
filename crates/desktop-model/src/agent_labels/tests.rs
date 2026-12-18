@@ -306,14 +306,12 @@ fn parses_valid_launch_spec_binary_and_probe_paths_and_rejects_invalid_launch() 
     assert_eq!(nova.binary.as_deref(), Some("nova"));
     assert_eq!(nova.probe_paths, vec!["~/.local/bin/nova"]);
 
-    // Lower-authority DisplayName update must not clobber launch / binary / probe_paths.
     reg.register_plugin_name("agent-nova", "Nova", AgentLabelSource::DisplayName);
     let preserved = reg.entry("nova").expect("preserved");
     assert_eq!(preserved.launch.as_ref(), Some(&spec));
     assert_eq!(preserved.binary.as_deref(), Some("nova"));
     assert_eq!(preserved.probe_paths, vec!["~/.local/bin/nova"]);
 
-    // Invalid launch spec must be dropped while keeping display metadata intact.
     let broken = reg.entry("broken-launch").expect("broken entry");
     assert!(broken.launch.is_none());
 }

@@ -7,7 +7,7 @@ use crate::ui::components::{
     c, dot, floating_page_drawer_sized, hairline_h, label, pointer_on_hover, scroll_column,
     state_layer_hover, status_color, status_pill, weight,
 };
-use crate::ui::motion::motion_for;
+use crate::ui::motion::slide_over_progress;
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use std::collections::BTreeSet;
@@ -221,10 +221,11 @@ impl MatrixWorkbenchState {
         }
 
         let is_open = self.external_skills_drawer_open;
-        let progress = ui.animate_with(
+        let progress = slide_over_progress(
+            ui,
             "external-skills-slide-over",
-            if is_open { 1.0 } else { 0.0 },
-            motion_for(props.reduce_motion, 0.18),
+            is_open,
+            props.reduce_motion,
         );
         if progress <= 0.0 {
             return;
@@ -267,7 +268,6 @@ impl MatrixWorkbenchState {
             self.test_probes.external_skills_attention_count = attention.len();
         }
 
-        let slide_offset = 24.0 * (1.0 - progress);
         let mut close_requested = false;
         let mut trigger_batch_adopt = false;
         let mut toggle_select_all = false;
@@ -276,88 +276,77 @@ impl MatrixWorkbenchState {
         let mut remove_broken: Option<PathBuf> = None;
         let mut remove_invalid_local: Option<PathBuf> = None;
 
-        let drawer = floating_page_drawer_sized(
-            ui,
-            &p,
-            EXTERNAL_SKILLS_DRAWER_W,
-            slide_offset,
-            progress,
-            |ui| {
-                ui.row()
-                    .w_fill()
-                    .px(20.0)
-                    .py(16.0)
-                    .items_center()
-                    .justify_between()
-                    .gap(12.0)
-                    .children(|ui| {
-                        ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
-                            ui.row().items_center().gap(8.0).children(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::GROUP,
-                                    p.text_primary,
-                                    "未纳入 ZenPie 的技能",
-                                )
-                                .font_weight(weight(600))
-                                .truncate();
-                                ui.row()
-                                    .px(6.0)
-                                    .py(1.0)
-                                    .rounded(6.0)
-                                    .bg(c(p.surface_container_high))
-                                    .children(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::CAPTION,
-                                            p.text_secondary,
-                                            total_count,
-                                        )
-                                        .font_weight(weight(600));
-                                    });
-                            });
+        let drawer = floating_page_drawer_sized(ui, &p, EXTERNAL_SKILLS_DRAWER_W, progress, |ui| {
+            ui.row()
+                .w_fill()
+                .px(20.0)
+                .py(16.0)
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
+                        ui.row().items_center().gap(8.0).children(|ui| {
                             label(
                                 ui,
-                                type_scale::CAPTION,
-                                p.text_secondary,
-                                "已自动扫描本机 Harness 目录，勾选即可统一纳管",
-                            );
+                                type_scale::GROUP,
+                                p.text_primary,
+                                "未纳入 ZenPie 的技能",
+                            )
+                            .font_weight(weight(600))
+                            .truncate();
+                            ui.row()
+                                .px(6.0)
+                                .py(1.0)
+                                .rounded(6.0)
+                                .bg(c(p.surface_container_high))
+                                .children(|ui| {
+                                    label(ui, type_scale::CAPTION, p.text_secondary, total_count)
+                                        .font_weight(weight(600));
+                                });
                         });
-                        ui.row().items_center().gap(4.0).children(|ui| {
-                            let refresh_resp = ui
-                                .button(if loading {
-                                    "扫描中…"
-                                } else {
-                                    "重新扫描"
-                                })
-                                .icon(IconName::Refresh)
-                                .ghost()
-                                .icon_only()
-                                .tooltip(if loading {
-                                    "正在扫描本机技能目录…"
-                                } else {
-                                    "重新扫描"
-                                })
-                                .disabled(loading)
-                                .response();
-                            if refresh_resp.clicked() {
-                                let _ = props.tx.send(Command::ScanExternalSkills);
-                            }
-                            let close_resp = ui
-                                .button("关闭")
-                                .icon(IconName::Close)
-                                .ghost()
-                                .icon_only()
-                                .tooltip("关闭")
-                                .response();
-                            if close_resp.clicked() {
-                                close_requested = true;
-                            }
-                        });
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_secondary,
+                            "已自动扫描本机 Harness 目录，勾选即可统一纳管",
+                        );
                     });
-                hairline_h(ui, &p);
+                    ui.row().items_center().gap(4.0).children(|ui| {
+                        let refresh_resp = ui
+                            .button(if loading {
+                                "扫描中…"
+                            } else {
+                                "重新扫描"
+                            })
+                            .icon(IconName::Refresh)
+                            .ghost()
+                            .icon_only()
+                            .tooltip(if loading {
+                                "正在扫描本机技能目录…"
+                            } else {
+                                "重新扫描"
+                            })
+                            .disabled(loading)
+                            .response();
+                        if refresh_resp.clicked() {
+                            let _ = props.tx.send(Command::ScanExternalSkills);
+                        }
+                        let close_resp = ui
+                            .button("关闭")
+                            .icon(IconName::Close)
+                            .ghost()
+                            .icon_only()
+                            .tooltip("关闭")
+                            .response();
+                        if close_resp.clicked() {
+                            close_requested = true;
+                        }
+                    });
+                });
+            hairline_h(ui, &p);
 
-                scroll_column(ui)
+            scroll_column(ui)
                     .px(20.0)
                     .py(16.0)
                     .gap(18.0)
@@ -817,52 +806,51 @@ impl MatrixWorkbenchState {
                         }
                     });
 
-                if !adoptable.is_empty() {
-                    hairline_h(ui, &p);
-                    ui.row()
-                        .w_fill()
-                        .px(20.0)
-                        .py(12.0)
-                        .bg(c(p.surface_container_low))
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(10.0)
-                        .children(|ui| {
-                            ui.row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(10.0)
-                                .children(|ui| {
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        format!("已选 {selected_count} 项"),
-                                    )
-                                    .font_weight(weight(500));
-                                    ui.checkbox(
-                                        &mut self.external_skills_copy_only,
-                                        "仅复制（保留原目录）",
-                                    );
-                                });
-                            let action_label = if self.external_skills_copy_only {
-                                format!("仅复制 ({selected_count})")
-                            } else {
-                                format!("挪入共管 ({selected_count})")
-                            };
-                            if ui
-                                .button(action_label)
-                                .primary()
-                                .disabled(selected_count == 0)
-                                .clicked()
-                            {
-                                trigger_batch_adopt = true;
-                            }
-                        });
-                }
-            },
-        );
+            if !adoptable.is_empty() {
+                hairline_h(ui, &p);
+                ui.row()
+                    .w_fill()
+                    .px(20.0)
+                    .py(12.0)
+                    .bg(c(p.surface_container_low))
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(10.0)
+                    .children(|ui| {
+                        ui.row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(10.0)
+                            .children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    format!("已选 {selected_count} 项"),
+                                )
+                                .font_weight(weight(500));
+                                ui.checkbox(
+                                    &mut self.external_skills_copy_only,
+                                    "仅复制（保留原目录）",
+                                );
+                            });
+                        let action_label = if self.external_skills_copy_only {
+                            format!("仅复制 ({selected_count})")
+                        } else {
+                            format!("挪入共管 ({selected_count})")
+                        };
+                        if ui
+                            .button(action_label)
+                            .primary()
+                            .disabled(selected_count == 0)
+                            .clicked()
+                        {
+                            trigger_batch_adopt = true;
+                        }
+                    });
+            }
+        });
 
         if toggle_select_all {
             if all_selected {

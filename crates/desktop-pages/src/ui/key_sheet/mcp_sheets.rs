@@ -25,7 +25,7 @@ use crate::ui::components::{
     c, drawer_header_bar, floating_page_drawer, floating_page_drawer_sized, hairline_h, label,
     scroll_column, weight,
 };
-use crate::ui::motion::motion_for;
+use crate::ui::motion::slide_over_progress;
 use crate::ui::plugins::decl_action_form::find_action;
 
 impl ShellView {
@@ -89,15 +89,17 @@ impl ShellView {
             .as_ref()
             .is_none_or(|live| live.active_workspace.is_local());
         let ks = &mut self.models_ui.key_sheets;
-        let single_progress = ui.animate_with(
+        let single_progress = slide_over_progress(
+            ui,
             "zenpie-single-key-drawer",
-            if ks.single_key.is_some() { 1.0 } else { 0.0 },
-            motion_for(reduce_motion, 0.18),
+            ks.single_key.is_some(),
+            reduce_motion,
         );
-        let mcp_progress = ui.animate_with(
+        let mcp_progress = slide_over_progress(
+            ui,
             "zenpie-mcp-edit-drawer",
-            if ks.mcp_edit.is_some() { 1.0 } else { 0.0 },
-            motion_for(reduce_motion, 0.18),
+            ks.mcp_edit.is_some(),
+            reduce_motion,
         );
         let mut toast = None;
         drive_sheet(&mut ks.single_key, &mut toast, |s| {
@@ -195,8 +197,7 @@ fn render_single_key_sheet(
         )
     };
 
-    let slide_offset = 24.0 * (1.0 - progress);
-    let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer(ui, p, progress, |ui| {
         if drawer_header_bar(ui, p, &title, None).clicked() {
             cancel_clicked = true;
         }
@@ -352,8 +353,7 @@ fn render_mcp_edit_sheet(
     let mut reload_ui = false;
     let (mut save_clicked, mut delete_confirmed, mut cancel_clicked) = (false, false, false);
 
-    let slide_offset = 24.0 * (1.0 - progress);
-    let drawer = floating_page_drawer_sized(ui, p, 540.0, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer_sized(ui, p, 540.0, progress, |ui| {
         if drawer_header_bar(ui, p, &title, None).clicked() {
             cancel_clicked = true;
         }

@@ -8,7 +8,7 @@ use crate::ui::components::{
     segmented_control, tonal_section, weight,
 };
 use crate::ui::hub_drawer::{HubStream, open_external_url};
-use crate::ui::motion::motion_for;
+use crate::ui::motion::slide_over_progress;
 use cpui::{Key, Ui};
 use std::collections::BTreeMap;
 use zenpie_api::{AddMcpServerRequest, McpOAuthAppInput, mcp_registry as mcp};
@@ -36,11 +36,8 @@ impl McpDirectoryState {
 
     pub fn render_guided_sheet(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
         let is_open = self.guided.is_some();
-        let progress = ui.animate_with(
-            "mcp-guided-setup-drawer",
-            if is_open { 1.0 } else { 0.0 },
-            motion_for(props.reduce_motion, 0.18),
-        );
+        let progress =
+            slide_over_progress(ui, "mcp-guided-setup-drawer", is_open, props.reduce_motion);
         if !is_open || progress <= 0.0 {
             return;
         }
@@ -53,12 +50,11 @@ impl McpDirectoryState {
             .map(|g| format!("添加 {} · 填写密钥与分配", g.preview.listing.title))
             .unwrap_or_default();
 
-        let slide_offset = 24.0 * (1.0 - progress);
         let mut close_now = false;
         let mut submit_now = false;
         let mut next_ep_idx: Option<usize> = None;
 
-        let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+        let drawer = floating_page_drawer(ui, p, progress, |ui| {
             if drawer_header_bar(ui, p, &title, None).clicked() {
                 close_now = true;
             }

@@ -1,9 +1,3 @@
-//! Declarative Shell wrapper planning and `<data-dir>/agent-launchers.json` (`0600`) helpers.
-//!
-//! Host-owned managed blocks (`# >>> zenpie <agent_id> >>> ... # <<< zenpie <agent_id> <<<`) are
-//! planned as ordinary [`FileChange`] items inside [`Preview`] so they automatically inherit
-//! inline diff preview, pre-write snapshots, SHA-256 drift/stale checks, and byte-exact rollback.
-
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -17,66 +11,41 @@ use zenpie_x::shell_wrapper::{
 use super::types::{FileChange, Preview, SyncError, digest_of};
 use super::{SyncExecutor, io, read_text};
 
-/// Planned atomic update to `<data-dir>/agent-launchers.json` (`0600`, zero plaintext secrets).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum LauncherPlanOp {
-    /// Insert or update the launcher entry for `entry.agent_id`.
     Upsert(Box<AgentLauncherEntry>),
-    /// Remove the launcher entry for `agent_id`.
-    Remove {
-        /// Logical agent identifier to remove from `agent-launchers.json`.
-        agent_id: String,
-    },
+    Remove { agent_id: String },
 }
 
-/// Previous state of a single agent entry in `agent-launchers.json` for atomic rollback.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LauncherRollbackRecord {
-    /// Canonical agent identifier modified by the snapshot.
     pub agent_id: String,
-    /// Previous entry prior to `apply()` (`None` means the entry did not exist before).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<AgentLauncherEntry>,
 }
 
-/// Read-only inspection snapshot of an agent's Shell wrapper & launcher state.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ShellWrapperStatus {
-    /// Display paths of Shell profiles currently containing a valid managed block (e.g. `"~/.zshrc"`).
     pub installed_profiles: Vec<String>,
-    /// Display paths of Shell profiles whose managed block drifted or became malformed.
     pub drifted_profiles: Vec<String>,
-    /// Whether `<data-dir>/agent-launchers.json` currently has an entry for this agent.
     pub launcher_active: bool,
-    /// Whether the plugin's manifest grants `capabilities.shell_wrapper == true`.
     pub capability_granted: bool,
-    /// Confirmed `capabilities.probe_binaries` from the plugin manifest.
     pub probe_binaries: Vec<String>,
 }
 
-/// Parameters for planning host-managed Shell wrapper blocks + `agent-launchers.json` updates.
 #[derive(Debug, Clone, Copy)]
 pub struct ShellWrapperPlanRequest<'a> {
-    /// Owning plugin id (e.g. `"agent-acme"`).
     pub plugin_id: &'a str,
-    /// Logical agent id used in markers and `zenpie agent run <agent_id>`.
     pub agent_id: &'a str,
-    /// Bare executable name (must appear in confirmed `capabilities.probe_binaries`).
     pub binary: &'a str,
-    /// Optional fallback binary probe paths.
     pub probe_paths: &'a [String],
-    /// Key id in `<data-dir>/desktop-agent-keys.json` (never a plaintext secret).
     pub agent_key_id: &'a str,
-    /// Active gateway base URL (required when `enable == true`).
     pub gateway_url: Option<&'a str>,
-    /// Validated declarative launch specification.
     pub spec: Option<&'a AgentLaunchSpec>,
-    /// `true` to install/update wrapper & launcher; `false` to remove them.
     pub enable: bool,
 }
 
-/// Format an absolute profile path under `home` into a clean display path (e.g. `~/.zshrc`).
 pub fn display_profile_path(home: &Path, profile_path: &Path) -> String {
     let clean_home = zenpie_x::strip_verbatim_prefix(home);
     let clean_path = zenpie_x::strip_verbatim_prefix(profile_path);
@@ -106,20 +75,16 @@ fn map_shell_block_err(display_path: &str, err: ShellBlockError) -> SyncError {
     }
 }
 
-/// Load `<data-dir>/agent-launchers.json` (defaults cleanly if missing or corrupted).
 pub fn load_launchers_file(path: &Path) -> AgentLaunchersFile {
     let (file, _): (AgentLaunchersFile, _) = zenpie_x::load_json_or_quarantine(path);
     file
 }
 
-/// Atomically persist `<data-dir>/agent-launchers.json` as a `0600` regular file.
 pub fn save_launchers_file(path: &Path, file: &AgentLaunchersFile) -> Result<(), SyncError> {
     let bytes = serde_json::to_vec_pretty(file).map_err(io)?;
     zenpie_x::atomic_write_restricted(path, &bytes).map_err(io)
 }
 
-/// Apply a [`LauncherPlanOp`] to `<data-dir>/agent-launchers.json` atomically (`0600`) and return
-/// a [`LauncherRollbackRecord`] capturing the previous entry for rollback.
 pub fn apply_launcher_op(
     path: &Path,
     op: &LauncherPlanOp,
@@ -160,7 +125,6 @@ pub fn apply_launcher_op(
     }
 }
 
-/// Restore `<data-dir>/agent-launchers.json` for the single agent recorded in `record`.
 pub fn rollback_launcher_record(
     path: &Path,
     record: &LauncherRollbackRecord,
@@ -176,9 +140,6 @@ pub fn rollback_launcher_record(
     save_launchers_file(path, &file)
 }
 
-/// Remove any launcher entries owned by `plugin_id` from `agent-launchers.json` and best-effort
-/// remove their managed blocks from Shell profiles under `home` (skipping drifted profiles so
-/// user hand-edits are never overwritten).
 pub fn cleanup_plugin_launchers_on_uninstall(
     launchers_path: &Path,
     home: &Path,
@@ -231,7 +192,6 @@ pub fn cleanup_plugin_launchers_on_uninstall(
     Ok(())
 }
 
-/// Inspect Shell profile managed blocks under `home` and `<data-dir>/agent-launchers.json`.
 pub fn inspect_shell_wrapper(
     home: &Path,
     launchers_path: &Path,
@@ -274,7 +234,6 @@ pub fn inspect_shell_wrapper(
 }
 
 impl SyncExecutor {
-    /// Resolve the `$HOME` directory bound to this executor's [`FsLocalProbe`].
     pub(crate) fn probe_home_dir(&self) -> Result<PathBuf, SyncError> {
         let probe_caps = Capabilities {
             agent_paths: vec!["$HOME/**".into()],
@@ -287,14 +246,6 @@ impl SyncExecutor {
             .ok_or_else(|| SyncError::Io("未找到用户主目录".into()))
     }
 
-    /// Plan host-managed Shell wrapper block edits and `<data-dir>/agent-launchers.json` updates
-    /// onto an existing [`Preview`], recomputing `preview.digest`.
-    ///
-    /// Security invariants when `req.enable == true`:
-    /// - Confirmed `caps.shell_wrapper` MUST be `true`;
-    /// - `req.spec` MUST pass [`AgentLaunchSpec::validate`];
-    /// - `req.binary` MUST be a safe executable name in `caps.probe_binaries`;
-    /// - `req.spec.config_path` (if set) MUST resolve within `caps.agent_paths`.
     pub fn plan_shell_wrapper(
         &self,
         preview: &mut Preview,
@@ -484,7 +435,6 @@ mod tests {
         let spec = sample_spec();
         let empty = AgentLaunchersFile::default();
 
-        // 1) capabilities.shell_wrapper == false -> Denied
         let mut no_cap = allowed_caps();
         no_cap.shell_wrapper = false;
         let mut p1 = Preview {
@@ -513,7 +463,6 @@ mod tests {
             .expect_err("must reject without shell_wrapper capability");
         assert!(matches!(err1, SyncError::Denied(_)));
 
-        // 2) binary not in probe_binaries -> Denied
         let mut bad_bin_caps = allowed_caps();
         bad_bin_caps.probe_binaries = vec!["other".into()];
         let err2 = exec
@@ -535,7 +484,6 @@ mod tests {
             .expect_err("must reject binary outside probe_binaries");
         assert!(matches!(err2, SyncError::Denied(_)));
 
-        // 3) config_path outside agent_paths -> Denied
         let mut bad_path_caps = allowed_caps();
         bad_path_caps.agent_paths = vec!["~/.other/**".into()];
         let err3 = exec
@@ -578,7 +526,6 @@ mod tests {
         let caps = allowed_caps();
         let spec = sample_spec();
 
-        // 1) Plan install
         let mut preview = Preview {
             agent: "agent-acme".into(),
             changes: vec![],
@@ -612,7 +559,6 @@ mod tests {
         );
         assert!(matches!(preview.launcher, Some(LauncherPlanOp::Upsert(_))));
 
-        // 2) Apply writes managed block + 0600 agent-launchers.json
         let digest = preview.digest.clone();
         let snap_id = host.apply(&preview, &digest).expect("apply install");
         let after_install = std::fs::read_to_string(&zshrc).expect("read zshrc");
@@ -639,7 +585,6 @@ mod tests {
             assert_eq!(mode, 0o600, "agent-launchers.json must be 0600");
         }
 
-        // 3) Re-planning with same inputs is an empty no-op
         let mut preview_noop = Preview {
             agent: "agent-acme".into(),
             changes: vec![],
@@ -666,7 +611,6 @@ mod tests {
             .expect("plan noop");
         assert!(preview_noop.is_empty(), "idempotent re-plan must be empty");
 
-        // 4) Rollback restores both .zshrc byte-for-byte AND removes agent-launchers.json entry
         host.rollback(&snap_id).expect("rollback install");
         assert_eq!(std::fs::read_to_string(&zshrc).expect("read"), original);
         assert!(
@@ -675,7 +619,6 @@ mod tests {
                 .is_none()
         );
 
-        // 5) Re-apply then disable (`sync_models = false` / unsync) removes both cleanly
         let snap2 = host.apply(&preview, &digest).expect("re-apply");
         assert!(!snap2.is_empty());
         let mut preview_remove = Preview {
@@ -716,7 +659,6 @@ mod tests {
                 .is_none()
         );
 
-        // 6) Re-apply, tamper managed block -> Drift error
         host.apply(&preview, &digest).expect("apply before drift");
         let tampered = std::fs::read_to_string(&zshrc)
             .expect("read")

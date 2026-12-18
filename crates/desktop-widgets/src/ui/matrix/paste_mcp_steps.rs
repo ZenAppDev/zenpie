@@ -632,7 +632,6 @@ mod tests {
             props,
         };
 
-        // Closed state: top discovery banner is rendered, drawer is not open.
         ctx.frame(&mut offscreen, &mut app);
         assert!(app.wb.test_probes.external_skills_banner_rendered);
         assert!(!app.wb.test_probes.external_skills_drawer_rendered);
@@ -652,7 +651,6 @@ mod tests {
             "top banner must summarize unmanaged/conflict/broken counts, got {closed_texts:?}"
         );
 
-        // Open in-page drawer: renders grouped adoptable + attention cards, batch footer, and delete trigger.
         app.wb.open_external_skills_drawer();
         ctx.frame(&mut offscreen, &mut app);
         assert!(app.wb.test_probes.external_skills_drawer_rendered);
@@ -680,7 +678,6 @@ mod tests {
             );
         }
 
-        // Switching to remote workspace or MCP capability closes the in-page drawer.
         app.props.workspace_is_local = false;
         ctx.frame(&mut offscreen, &mut app);
         assert!(!app.wb.external_skills_drawer_open);

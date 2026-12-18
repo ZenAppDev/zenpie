@@ -12,7 +12,7 @@ use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, drawer_header_bar, floating_page_drawer, hairline_h, label, scroll_column, weight,
 };
-use crate::ui::motion::motion_for;
+use crate::ui::motion::slide_over_progress;
 
 fn format_source_display_title(src: &SourceInfo) -> String {
     let name = src.name.trim();
@@ -150,10 +150,11 @@ impl ShellView {
         }
 
         let is_open = drawer.open;
-        let progress = ui.animate_with(
+        let progress = slide_over_progress(
+            ui,
             "plugin-sources-slide-over",
-            if is_open { 1.0 } else { 0.0 },
-            motion_for(self.reduce_motion(), 0.18),
+            is_open,
+            self.reduce_motion(),
         );
         if progress <= 0.0 {
             with_plugins_ui_mut(self, |st| st.sources = drawer);
@@ -161,12 +162,11 @@ impl ShellView {
         }
 
         let p = *self.palette();
-        let slide_offset = 24.0 * (1.0 - progress);
         let mut close_requested = false;
         let mut pending_request: Option<(PluginDrawerRequest, Option<String>, bool)> = None;
         let mut validation_error: Option<String> = None;
 
-        let drawer_out = floating_page_drawer(ui, &p, slide_offset, progress, |ui| {
+        let drawer_out = floating_page_drawer(ui, &p, progress, |ui| {
             let close_resp = drawer_header_bar(
                 ui,
                 &p,

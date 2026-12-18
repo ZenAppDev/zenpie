@@ -1,8 +1,3 @@
-//! Restrained graphite Shell wrapper status & one-click launch command card shown below the
-//! model config subcard inside `Harness → Harness 配置 → 模型配置`.
-//!
-//! Plain Chinese copy per `PRODUCT.md`; never renders plaintext API keys in visible labels.
-
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -15,8 +10,6 @@ use crate::pages::Status;
 use crate::tokens::type_scale;
 use crate::ui::components::{c, c_alpha, label, mono_chip, status_pill, weight};
 
-/// Render the Shell wrapper status & one-click "复制启动命令" card below the model config card
-/// when the agent declares `launch`, is managed (`mode != Private`), and has `sync_models == true`.
 pub fn render_launch_card(
     ui: &mut Ui<'_>,
     ctx: &DetailTabCtx<'_>,

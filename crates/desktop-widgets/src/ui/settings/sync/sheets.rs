@@ -5,7 +5,7 @@ use crate::ui::components::{
     drawer_header_bar, floating_page_drawer_sized, hairline_h, label, scroll_column,
     segmented_control,
 };
-use crate::ui::motion::motion_for;
+use crate::ui::motion::slide_over_progress;
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
@@ -157,10 +157,11 @@ pub fn render_sync_config_sheet(
     state: &mut SyncConfigFormState,
     ctx: &SyncDrawerCtx<'_>,
 ) {
-    let progress = ui.animate_with(
+    let progress = slide_over_progress(
+        ui,
         "settings-sync-config-drawer",
-        if state.open { 1.0 } else { 0.0 },
-        motion_for(ctx.reduce_motion, 0.18),
+        state.open,
+        ctx.reduce_motion,
     );
     if !state.open || progress <= 0.0 {
         return;
@@ -223,12 +224,11 @@ pub fn render_sync_config_sheet(
         .unwrap_or("填有私有仓库读写权限的访问令牌");
 
     let has_remote = !state.base.remote_url.trim().is_empty();
-    let slide_offset = 24.0 * (1.0 - progress);
     let mut close_now = false;
     let mut test_clicked = false;
     let mut submit_cfg: Option<SyncConfigDto> = None;
 
-    let drawer = floating_page_drawer_sized(ui, p, 540.0, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer_sized(ui, p, 540.0, progress, |ui| {
         if drawer_header_bar(ui, p, dialog_title, None).clicked() {
             close_now = true;
         }
@@ -606,10 +606,11 @@ pub fn render_sync_snapshot_sheet(
     state: &mut SyncSnapshotFormState,
     ctx: &SyncDrawerCtx<'_>,
 ) {
-    let progress = ui.animate_with(
+    let progress = slide_over_progress(
+        ui,
         "settings-sync-snapshot-drawer",
-        if state.open { 1.0 } else { 0.0 },
-        motion_for(ctx.reduce_motion, 0.18),
+        state.open,
+        ctx.reduce_motion,
     );
     if !state.open || progress <= 0.0 {
         return;
@@ -659,13 +660,12 @@ pub fn render_sync_snapshot_sheet(
         }
     }
 
-    let slide_offset = 24.0 * (1.0 - progress);
     let mut close_now = false;
     let mut export_clicked = false;
     let mut import_clicked = false;
     let mut copy_clicked = false;
 
-    let drawer = floating_page_drawer_sized(ui, p, 620.0, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer_sized(ui, p, 620.0, progress, |ui| {
         if drawer_header_bar(ui, p, "离线配置导入 / 导出", None).clicked() {
             close_now = true;
         }

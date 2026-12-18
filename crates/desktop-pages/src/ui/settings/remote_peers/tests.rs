@@ -265,7 +265,12 @@ fn remote_servers_row_shows_edit_without_remove_and_drawer_expands_info_with_rem
         .last()
         .expect("确认移除 button in drawer");
     click_rect(&mut ctx, &mut off, &mut app, confirm_rect);
-    let remove_cmd = rx.try_recv().expect("RemoveRemoteServer command");
+    let remove_cmd = loop {
+        let cmd = rx.try_recv().expect("RemoveRemoteServer command");
+        if !matches!(cmd, Command::SaveDesktopPrefs(_)) {
+            break cmd;
+        }
+    };
     assert!(matches!(
         remove_cmd,
         Command::RemoveRemoteServer { id } if id == "nas-01"
@@ -294,7 +299,12 @@ fn remote_servers_row_shows_edit_without_remove_and_drawer_expands_info_with_rem
         .last()
         .expect("确认移除 button in peer drawer");
     click_rect(&mut ctx, &mut off, &mut app, confirm_rect);
-    let remove_peer_cmd = rx.try_recv().expect("RemovePeer command");
+    let remove_peer_cmd = loop {
+        let cmd = rx.try_recv().expect("RemovePeer command");
+        if !matches!(cmd, Command::SaveDesktopPrefs(_)) {
+            break cmd;
+        }
+    };
     assert!(matches!(
         remove_peer_cmd,
         Command::RemovePeer { id } if id == "cloud-hk"

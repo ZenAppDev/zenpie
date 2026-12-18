@@ -467,7 +467,6 @@ pub enum Command {
         plugin_id: String,
         snapshot: String,
     },
-    /// 组装指定 Agent 的就绪启动命令（含实时网关地址、专属密钥、参数与生效模型）并回传给 UI 写入剪贴板。
     CopyAgentLaunchCmd {
         plugin_id: String,
     },
@@ -702,7 +701,6 @@ pub enum Update {
         plugin_id: String,
         snapshot: String,
     },
-    /// 后台已拼装好的终端启动命令，交由 UI 线程写入系统剪贴板（绝不在界面明文展示）。
     AgentLaunchCommandReady {
         display_name: String,
         command: String,

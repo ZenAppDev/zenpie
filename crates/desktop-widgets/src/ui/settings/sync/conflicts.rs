@@ -4,7 +4,7 @@ use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     c, drawer_header_bar, floating_page_drawer_sized, hairline_h, label, mono_text, scroll_column,
 };
-use crate::ui::motion::motion_for;
+use crate::ui::motion::slide_over_progress;
 use cpui::{Key, Ui};
 use zenpie_api::SyncResolutionChoice;
 
@@ -14,10 +14,11 @@ pub fn render_sync_conflict_sheet(
     state: &mut SyncConflictModalState,
     ctx: &SyncDrawerCtx<'_>,
 ) {
-    let progress = ui.animate_with(
+    let progress = slide_over_progress(
+        ui,
         "settings-sync-conflict-drawer",
-        if state.item.is_some() { 1.0 } else { 0.0 },
-        motion_for(ctx.reduce_motion, 0.18),
+        state.item.is_some(),
+        ctx.reduce_motion,
     );
     let Some(item) = state.item.clone() else {
         return;
@@ -26,11 +27,10 @@ pub fn render_sync_conflict_sheet(
         return;
     }
 
-    let slide_offset = 24.0 * (1.0 - progress);
     let mut resolve_choice: Option<SyncResolutionChoice> = None;
     let mut close_now = false;
 
-    let drawer = floating_page_drawer_sized(ui, p, 680.0, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer_sized(ui, p, 680.0, progress, |ui| {
         if drawer_header_bar(ui, p, "配置冲突完整对比", None).clicked() {
             close_now = true;
         }

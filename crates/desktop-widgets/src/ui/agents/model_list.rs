@@ -10,6 +10,7 @@ use crate::ui::components::{
     bounded_scroll_box, c, floating_page_drawer, hairline_h, label, pointer_on_hover,
     scroll_column, state_layer_hover, weight,
 };
+use crate::ui::motion::slide_over_progress;
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
 
@@ -144,8 +145,14 @@ pub fn render_agent_model_list_sheet(
     ui: &mut Ui<'_>,
     p: &Palette,
     allow_escape: bool,
+    reduce_motion: bool,
     actions: &mut Vec<AgentUiAction>,
 ) -> bool {
+    let is_open = with_agents_ui(|s| s.model_list_sheet.is_some());
+    let progress = slide_over_progress(ui, "agent-model-list-sheet", is_open, reduce_motion);
+    if !is_open || progress <= 0.0 {
+        return false;
+    }
     let Some(mut state) = with_agents_ui(|s| s.model_list_sheet.clone()) else {
         return false;
     };
@@ -164,7 +171,7 @@ pub fn render_agent_model_list_sheet(
     );
     let indices = filtered_entries(&state);
 
-    let drawer = floating_page_drawer(ui, p, 0.0, 1.0, |ui| {
+    let drawer = floating_page_drawer(ui, p, progress, |ui| {
         if render_drawer_header(ui, p, &title, &subtitle) {
             close_sheet = true;
         }

@@ -10,7 +10,7 @@ use crate::shell::{PageId, SettingsSection};
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{floating_page_drawer, hairline_h, label};
-use crate::ui::motion::motion_for;
+use crate::ui::motion::slide_over_progress;
 
 impl ShellView {
     pub(super) fn render_plugin_inspector_slide_over(
@@ -20,10 +20,11 @@ impl ShellView {
     ) {
         let p = *self.palette();
         let is_open = row.is_some();
-        let progress = ui.animate_with(
+        let progress = slide_over_progress(
+            ui,
             "plugin-inspector-slide-over",
-            if is_open { 1.0 } else { 0.0 },
-            motion_for(self.reduce_motion(), 0.18),
+            is_open,
+            self.reduce_motion(),
         );
 
         if progress <= 0.0 {
@@ -125,12 +126,11 @@ impl ShellView {
         }
 
         let clock_offset = with_plugins_ui_mut(self, |st| st.virtual_clock_offset);
-        let slide_offset = 24.0 * (1.0 - progress);
 
         let mut close_requested = false;
         let mut host_action: Option<InspectorHostAction> = None;
 
-        let drawer = floating_page_drawer(ui, &p, slide_offset, progress, |ui| {
+        let drawer = floating_page_drawer(ui, &p, progress, |ui| {
             if let Some(insp) = inspector_slot.as_mut() {
                 host_action = insp.render_panel(self, ui, clock_offset);
             } else if let Some(title) = &closing_title {

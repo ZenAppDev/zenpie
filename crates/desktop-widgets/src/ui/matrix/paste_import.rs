@@ -13,7 +13,7 @@ use crate::ui::components::{
     status_pill, tonal_section,
 };
 use crate::ui::hub_drawer::HubStream;
-use crate::ui::motion::motion_for;
+use crate::ui::motion::slide_over_progress;
 use crate::ui::plugins::decl_action_form::{DeclActionFormState, find_action};
 use cpui::{Key, Ui};
 use serde_json::{Map, Value, json};
@@ -708,10 +708,11 @@ impl MatrixWorkbenchState {
         _effects: &mut Vec<MatrixSideEffect>,
     ) {
         let is_open = self.paste_sheet.is_some();
-        let progress = ui.animate_with(
+        let progress = slide_over_progress(
+            ui,
             "matrix-paste-import-drawer",
-            if is_open { 1.0 } else { 0.0 },
-            motion_for(props.reduce_motion, 0.18),
+            is_open,
+            props.reduce_motion,
         );
         if !is_open || progress <= 0.0 {
             return;
@@ -736,7 +737,6 @@ impl MatrixWorkbenchState {
         }
 
         let p = &props.palette;
-        let slide_offset = 24.0 * (1.0 - progress);
         let mut close_now = false;
         let mut jump_existing: Option<String> = None;
         let mut trigger_parse = false;
@@ -744,7 +744,7 @@ impl MatrixWorkbenchState {
         let mut trigger_manual_submit = false;
         let mut pending_hub_req: Option<Request> = None;
 
-        let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+        let drawer = floating_page_drawer(ui, p, progress, |ui| {
             if drawer_header_bar(ui, p, "手动添加 / 粘贴导入", None).clicked() {
                 close_now = true;
             }

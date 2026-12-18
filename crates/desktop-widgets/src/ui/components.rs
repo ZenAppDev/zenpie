@@ -325,21 +325,21 @@ pub struct FloatingDrawerOutput<R> {
 pub fn floating_page_drawer<R>(
     ui: &mut Ui<'_>,
     p: &Palette,
-    slide_offset_x: f32,
-    opacity: f32,
+    progress: f32,
     body: impl FnOnce(&mut Ui<'_>) -> R,
 ) -> FloatingDrawerOutput<R> {
-    floating_page_drawer_sized(ui, p, size::DRAWER_W, slide_offset_x, opacity, body)
+    floating_page_drawer_sized(ui, p, size::DRAWER_W, progress, body)
 }
 
 pub fn floating_page_drawer_sized<R>(
     ui: &mut Ui<'_>,
     p: &Palette,
     width: f32,
-    slide_offset_x: f32,
-    opacity: f32,
+    progress: f32,
     body: impl FnOnce(&mut Ui<'_>) -> R,
 ) -> FloatingDrawerOutput<R> {
+    let slide_offset_x = 24.0 * (1.0 - progress);
+    let opacity = progress;
     let win_w = ui.window_size().0;
     let effective_w = if win_w > 0.0 {
         width
@@ -587,7 +587,7 @@ mod tests {
                 });
 
                 if self.open {
-                    let drawer = floating_page_drawer(ui, &p, 0.0, 1.0, |ui| {
+                    let drawer = floating_page_drawer(ui, &p, 1.0, |ui| {
                         ui.column().fill().p(20.0).gap(12.0).children(|ui| {
                             let btn = ui.button("Inner Action").response();
                             self.inner_btn_rect = Some(btn.rect());
@@ -603,7 +603,7 @@ mod tests {
                 }
 
                 if self.nested_open {
-                    let nested = floating_page_drawer_sized(ui, &p, 520.0, 0.0, 1.0, |ui| {
+                    let nested = floating_page_drawer_sized(ui, &p, 520.0, 1.0, |ui| {
                         ui.column().fill().p(20.0).children(|ui| {
                             label(ui, type_scale::BODY, p.text_primary, "Nested Drawer");
                         });

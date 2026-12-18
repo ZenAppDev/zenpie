@@ -16,6 +16,7 @@ use crate::ui::components::{
     padded_page, page_header_bar, pointer_on_hover, scroll_column, segmented_control,
     state_layer_hover, status_pill, tonal_section, weight,
 };
+use crate::ui::motion::entrance;
 use crate::ui::usage::context_card::ContextPreviewState;
 use crate::ui::usage::trace_drawer::TraceDrawerContext;
 
@@ -23,6 +24,7 @@ impl ShellView {
     pub(super) fn live_requests_page(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let hide_accounts = self.hide_accounts();
+        let reduce_motion = self.reduce_motion();
 
         let has_selected = self
             .live
@@ -250,7 +252,8 @@ impl ShellView {
 
             if let Some(trace) = selected_trace {
                 let mut card_state = live.usage.context_card.clone();
-                let drawer = floating_page_drawer_sized(ui, &p, 580.0, 0.0, 1.0, |ui| {
+                let progress = entrance(ui, "requests-trace-drawer", reduce_motion, 0.18);
+                let drawer = floating_page_drawer_sized(ui, &p, 580.0, progress, |ui| {
                     super::trace_drawer::render_trace_drawer(
                         ui,
                         &p,

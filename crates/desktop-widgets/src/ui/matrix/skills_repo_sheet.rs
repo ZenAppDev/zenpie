@@ -9,7 +9,7 @@ use crate::ui::components::{
     mono_chip, mono_text, scroll_column, status_pill, tonal_section, weight,
 };
 use crate::ui::hub_drawer::HubStream;
-use crate::ui::motion::motion_for;
+use crate::ui::motion::slide_over_progress;
 use cpui::{Key, Ui};
 use std::sync::{Arc, mpsc};
 use tokio::sync::mpsc::unbounded_channel;
@@ -188,10 +188,11 @@ impl SkillsDirectoryState {
 
     pub fn render_repo_sheet(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
         let is_open = self.modal.is_some();
-        let progress = ui.animate_with(
+        let progress = slide_over_progress(
+            ui,
             "skills-repo-review-drawer",
-            if is_open { 1.0 } else { 0.0 },
-            motion_for(props.reduce_motion, 0.18),
+            is_open,
+            props.reduce_motion,
         );
         if !is_open || progress <= 0.0 {
             return;
@@ -204,12 +205,11 @@ impl SkillsDirectoryState {
             .map(|m| format!("{} · 选择技能与安全审阅", m.repository))
             .unwrap_or_default();
 
-        let slide_offset = 24.0 * (1.0 - progress);
         let mut close_now = false;
         let mut confirm_now = false;
         let mut load_review_req: Option<(Arc<skills::RepositorySkills>, String)> = None;
 
-        let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+        let drawer = floating_page_drawer(ui, p, progress, |ui| {
             if drawer_header_bar(ui, p, &title, None).clicked() {
                 close_now = true;
             }

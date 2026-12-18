@@ -161,8 +161,6 @@ pub(crate) async fn refresh_models(
                 let res = store
                     .flights
                     .run_str(&flight_key, async {
-                        // 在进入 PROVIDER_MODELS_BUDGET 计时前，先在脱离取消的独立通道刷新临期 OAuth 凭据，
-                        // 避免 models 短超时截断旋转 refresh_token 的写回。
                         s.provider_oauth
                             .ensure_pool_fresh_before_call(&s, &plugin_id, &desc.id, &desc.pool)
                             .await;

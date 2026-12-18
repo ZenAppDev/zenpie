@@ -70,7 +70,6 @@ impl SlotHandler for LoopingRouter {
     }
 }
 
-/// 供应商槽位上的占位插件：只为让候选通过「供应商插件已启用」的判定，本身不会被调用。
 struct DummyProvider;
 
 impl SlotHandler for DummyProvider {
@@ -699,7 +698,6 @@ async fn passthrough_external_router_mismatched_candidate_skips_without_protocol
             Arc::new(MismatchedProtocolRouter),
         )
         .expect("activate");
-    // 供应商插件在线，候选才会走到「协议不匹配」的跳过分支；未启用的插件在选路时就被剔除。
     shared
         .bus
         .activate_multi(Slot::Provider, "provider-std", Arc::new(DummyProvider))
@@ -837,7 +835,6 @@ async fn missing_core_plugins_return_503_actionable_chinese_errors() {
         )
         .expect("activate router");
 
-    // 这里考察的是缺少协议插件时的提示，供应商插件须在线，候选才不会被选路提前剔除。
     shared
         .bus
         .activate_multi(Slot::Provider, "provider-std", Arc::new(DummyProvider))

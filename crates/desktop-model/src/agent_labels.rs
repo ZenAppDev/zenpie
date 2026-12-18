@@ -42,11 +42,8 @@ pub struct AgentLabelEntry {
     pub skills_dir: Option<String>,
 
     pub auth_delivery: Option<AgentAuthDelivery>,
-    /// Optional declarative CLI launch specification declared by `list-agents` (`launch`).
     pub launch: Option<AgentLaunchSpec>,
-    /// Optional bare executable name declared by `list-agents` (`binary`).
     pub binary: Option<String>,
-    /// Optional fallback binary probe paths declared by `list-agents` (`probe_paths`).
     pub probe_paths: Vec<String>,
 
     pub progressive_skills: Option<bool>,

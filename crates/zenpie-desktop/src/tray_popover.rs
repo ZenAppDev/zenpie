@@ -519,6 +519,15 @@ impl TrayPopoverView {
         let grad = popup_gradient(&palette, is_windows);
         let solid_bg = c_alpha(palette.sidebar, frosted_alpha);
         let border = popup_border_color(&palette, is_windows);
+        let entrance = if self.prefs.reduce_motion {
+            1.0
+        } else {
+            let raw = (self.opened_at.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
+            if raw < 1.0 {
+                ui.request_repaint_after(Duration::from_millis(16));
+            }
+            1.0 - (1.0 - raw).powi(3)
+        };
 
         #[cfg(test)]
         {
@@ -532,6 +541,8 @@ impl TrayPopoverView {
             .rounded(16.0)
             .overflow_hidden()
             .border(1.0, border)
+            .offset(0.0, 6.0 * (1.0 - entrance))
+            .opacity(entrance)
             .when_some(grad, |col, g| col.bg_gradient(g))
             .when(grad.is_none(), |col| col.bg(solid_bg))
             .children(|ui| {

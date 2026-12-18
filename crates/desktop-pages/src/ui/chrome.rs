@@ -809,37 +809,59 @@ impl ShellView {
                 }
             }
 
-            if expanded {
-                ui.row()
-                    .w_fill()
-                    .pl(28.5)
-                    .pr(10.0)
-                    .py(2.0)
-                    .gap(6.5)
-                    .children(|ui| {
-                        ui.column().h_fill().pt(2.0).pb(7.0).children(|ui| {
-                            ui.column()
-                                .w(1.0)
-                                .h_fill()
-                                .bg(c(p.outline_variant()))
-                                .when(group_disabled, |r| r.opacity(0.58));
-                        });
-                        ui.column().w_fill().gap(2.0).children(|ui| {
-                            for child in &group.children {
-                                let child_disabled =
-                                    group_disabled || (is_remote && child.page.is_local_only());
-                                if let Some(act) = self.render_nav_leaf_pill(
-                                    ui,
-                                    child,
-                                    false,
-                                    true,
-                                    child_disabled,
-                                ) {
-                                    child_action = Some(act);
+            let turn = ui.animate_with(
+                ("nav-group-turn", group_id),
+                if expanded { 1.0 } else { 0.0 },
+                motion_for(self.reduce_motion, 0.18),
+            );
+            let body_h = ui.local(("nav-group-body-h", group_id), || 0.0_f32);
+            if expanded || turn > 0.01 {
+                let mut reveal = ui.column().w_fill().overflow_hidden();
+                if turn < 1.0 {
+                    reveal = reveal.h((body_h * turn).max(0.0)).opacity(turn);
+                }
+                let (_, body_resp) = reveal.children_with_response(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .pl(28.5)
+                        .pr(10.0)
+                        .py(2.0)
+                        .gap(6.5)
+                        .children(|ui| {
+                            ui.column().h_fill().pt(2.0).pb(7.0).children(|ui| {
+                                ui.column()
+                                    .w(1.0)
+                                    .h_fill()
+                                    .bg(c(p.outline_variant()))
+                                    .when(group_disabled, |r| r.opacity(0.58));
+                            });
+                            ui.column().w_fill().gap(2.0).children(|ui| {
+                                for child in &group.children {
+                                    let child_disabled =
+                                        group_disabled || (is_remote && child.page.is_local_only());
+                                    let act = self.render_nav_leaf_pill(
+                                        ui,
+                                        child,
+                                        false,
+                                        true,
+                                        child_disabled,
+                                    );
+                                    if expanded && act.is_some() {
+                                        child_action = act;
+                                    }
                                 }
-                            }
+                            });
                         });
-                    });
+                });
+                if expanded {
+                    ui.local_mut(
+                        ("nav-group-body-h", group_id),
+                        || 0.0_f32,
+                        |h| {
+                            *h = body_resp.rect().h;
+                        },
+                    );
+                }
             }
         });
 

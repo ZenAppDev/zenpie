@@ -1,4 +1,4 @@
-use cpui::{Color, Place, Rect, Ui};
+use cpui::{Place, Rect, Ui};
 use cpui_icons::IconName;
 
 use super::plugin_icon_tile;
@@ -12,7 +12,7 @@ use crate::ui::components::{
     bounded_scroll_box, c, c_alpha, hairline_h, label, mono_text, pointer_on_hover,
     state_layer_hover, tonal_section,
 };
-use crate::ui::motion::overlay_shadow;
+use crate::ui::motion::{entrance, modal_scrim, overlay_shadow};
 use crate::ui::state::{ApprovalLoadingContext, ApprovalModalState};
 
 pub(super) struct InstallPreviewSpec {
@@ -37,7 +37,8 @@ impl ShellView {
         } else {
             model.name.clone()
         };
-        let scrim = Color::hex(0x000000).alpha(if p.is_dark() { 0.56 } else { 0.35 });
+        let shown = entrance(ui, "plugin-remove-modal", self.reduce_motion, 0.18);
+        let scrim = modal_scrim(&p, shown);
         let (blur, oy, shadow_col) = overlay_shadow(&p);
         let mut cancel_clicked = false;
         let mut confirm_clicked = false;
@@ -56,6 +57,8 @@ impl ShellView {
                     .bg(c(p.elevated))
                     .border(1.0, c_alpha(p.error, 0.45))
                     .shadow(blur, oy, shadow_col)
+                    .offset(0.0, 8.0 * (1.0 - shown))
+                    .opacity(shown)
                     .children(|ui| {
                         ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                             ui.icon(IconName::Warning)
@@ -243,7 +246,8 @@ impl ShellView {
 
     pub(super) fn render_approval_modal(&mut self, ui: &mut Ui<'_>, modal: &ApprovalModalState) {
         let p = *self.palette();
-        let scrim = Color::hex(0x000000).alpha(if p.is_dark() { 0.56 } else { 0.35 });
+        let shown = entrance(ui, "plugin-approval-modal", self.reduce_motion, 0.18);
+        let scrim = modal_scrim(&p, shown);
         let (blur, oy, shadow_col) = overlay_shadow(&p);
         let hover_bg = state_layer_hover(&p, false);
         let mut close_clicked = false;
@@ -373,6 +377,8 @@ impl ShellView {
                     .bg(c(p.elevated))
                     .border(1.0, border_color)
                     .shadow(blur, oy, shadow_col)
+                    .offset(0.0, 8.0 * (1.0 - shown))
+                    .opacity(shown)
                     .children_with_response(|ui| {
 
                         ui.row()

@@ -1,6 +1,6 @@
 use super::engine::{
-    AnimationCadence, FlowEngine, RippleKind, agent_state_from_flights, hub_charge_from_flights,
-    provider_state_from_flights, socket_flashes_from_flights,
+    AnimationCadence, FlowEngine, PulseLeg, RippleKind, agent_state_from_flights,
+    hub_charge_from_flights, provider_state_from_flights, socket_flashes_from_flights,
 };
 use super::snapshot::{
     FlowSnapshotInput, build_snapshot_from_parts, canonical_agent_key, compute_telemetry,
@@ -413,7 +413,10 @@ pub fn flow_engine_tracks_live_phases_and_fades_out_in_800ms() {
             .any(|r| r.kind == RippleKind::Outbound)
     );
     assert!(engine.halo_angle_deg() > 0.0);
-    assert!(engine.flights()[0].routing_ingress_t(1.2).is_some());
+    assert!(matches!(
+        engine.flights()[0].pulse_leg(1.2),
+        Some((PulseLeg::IngressOutbound, _))
+    ));
 
     req.phase = RequestPhase::Thinking;
     req.phase_since_ms = now_ms + 2_000;
@@ -421,6 +424,18 @@ pub fn flow_engine_tracks_live_phases_and_fades_out_in_800ms() {
     engine.advance(2.5);
     let prov_think = provider_state_from_flights(engine.flights(), "zenmux", 2.5);
     assert!(prov_think.thinking_intensity > 0.4);
+    assert!(matches!(
+        engine.flights()[0].pulse_leg(2.5),
+        Some((PulseLeg::EgressOutbound, _))
+    ));
+    assert!(matches!(
+        engine.flights()[0].pulse_leg(2.75),
+        Some((PulseLeg::EgressReturn, _))
+    ));
+    assert!(matches!(
+        engine.flights()[0].pulse_leg(3.05),
+        Some((PulseLeg::IngressReturn, _))
+    ));
     assert!(
         prov_think
             .phase_badge
@@ -433,7 +448,10 @@ pub fn flow_engine_tracks_live_phases_and_fades_out_in_800ms() {
     req.phase_since_ms = now_ms + 4_000;
     engine.sync_inflight(std::slice::from_ref(&req), &empty_term, 4.0, now_ms + 4_000);
     engine.advance(4.2);
-    assert!(engine.flights()[0].tool_egress_t(4.2).is_some());
+    assert!(matches!(
+        engine.flights()[0].pulse_leg(4.2),
+        Some((PulseLeg::IngressReturn, _))
+    ));
     let prov_tool = provider_state_from_flights(engine.flights(), "zenmux", 4.2);
     assert!(prov_tool.tool_intensity > 0.8);
     assert_eq!(prov_tool.phase_badge.as_deref(), Some("调用 read_file"));

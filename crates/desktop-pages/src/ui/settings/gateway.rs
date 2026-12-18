@@ -17,6 +17,7 @@ use crate::ui::components::{
     padded_page, page_header_bar, page_header_bar_with_title_slot, pointer_on_hover, scroll_column,
     state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
 };
+use crate::ui::motion::entrance;
 use crate::ui::protocol::{
     ProtocolAction, ProtocolMatrixModel, format_capability_summary, installed_protocol_plugins,
     render_protocol_engine_drawer_body, resolve_engine_state,
@@ -309,7 +310,8 @@ impl ShellView {
                         live.protocol_catalog.as_ref(),
                     );
                     let cap_summary = format_capability_summary(&engine_state, &matrix);
-                    let out = floating_page_drawer_sized(ui, &p, 580.0, 0.0, 1.0, |ui| {
+                    let progress = entrance(ui, "gateway-protocol-drawer", reduce_motion, 0.18);
+                    let out = floating_page_drawer_sized(ui, &p, 580.0, progress, |ui| {
                         if drawer_header_bar(ui, &p, "协议转换引擎", Some(&cap_summary)).clicked()
                         {
                             protocol_actions.push(ProtocolAction::CloseMatrixDrawer);

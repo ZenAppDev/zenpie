@@ -493,6 +493,8 @@ mod tests {
         });
 
         let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+
+        shell.reduce_motion = true;
         shell.live = Some(live);
         shell.models_ui.selected_group = Some("provider-openai".into());
 

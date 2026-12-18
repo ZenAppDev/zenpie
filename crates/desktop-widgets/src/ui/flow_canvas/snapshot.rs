@@ -43,12 +43,12 @@ pub fn resolve_trace_model_label(tr: &TraceRow) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with("tool:"));
     if let Some(actual) = actual_clean {
-        return short_model_label(actual);
+        return long_model_label(actual);
     }
     if tr.kind == "mcp" || tr.target.trim_start().starts_with("tool:") {
-        return clean_mcp_tool_name(&tr.target).and_then(|clean| short_model_label(&clean));
+        return clean_mcp_tool_name(&tr.target).and_then(|clean| long_model_label(&clean));
     }
-    short_model_label(&tr.target)
+    long_model_label(&tr.target)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,7 +162,10 @@ pub fn friendly_provider_label(key: &str, raw_name: Option<&str>) -> String {
     }
 }
 
-pub fn short_model_label(raw: &str) -> Option<String> {
+pub const SHORT_MODEL_LABEL_MAX_CHARS: usize = 22;
+pub const LONG_MODEL_LABEL_MAX_CHARS: usize = 64;
+
+pub fn model_label_within(raw: &str, max_chars: usize) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "—" || trimmed == "-" {
         return None;
@@ -172,14 +175,21 @@ pub fn short_model_label(raw: &str) -> Option<String> {
         .map(|(_, m)| m.trim())
         .filter(|m| !m.is_empty())
         .unwrap_or(trimmed);
-    const MAX_CHARS: usize = 22;
     let count = base.chars().count();
-    if count <= MAX_CHARS {
+    if count <= max_chars {
         Some(base.to_string())
     } else {
-        let truncated: String = base.chars().take(MAX_CHARS - 1).collect();
+        let truncated: String = base.chars().take(max_chars.saturating_sub(1)).collect();
         Some(format!("{truncated}…"))
     }
+}
+
+pub fn short_model_label(raw: &str) -> Option<String> {
+    model_label_within(raw, SHORT_MODEL_LABEL_MAX_CHARS)
+}
+
+pub fn long_model_label(raw: &str) -> Option<String> {
+    model_label_within(raw, LONG_MODEL_LABEL_MAX_CHARS)
 }
 
 pub fn format_duration_ms_compact(ms: u64) -> String {

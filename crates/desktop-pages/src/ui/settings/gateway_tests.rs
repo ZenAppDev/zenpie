@@ -939,7 +939,6 @@ fn gateway_key_deletion_requires_confirm_and_cancel() {
         "confirmation buttons must be hidden initially"
     );
 
-    // 1. AI 调用密钥：点击「删除」仅进入二次确认，不立即删除
     let api_delete_btn = *find_all_bounds_exact(&ctx, "删除")
         .first()
         .expect("first api key delete button");
@@ -966,7 +965,6 @@ fn gateway_key_deletion_requires_confirm_and_cancel() {
         "确认删除 and 取消 must sit side-by-side without overlapping (confirm={confirm_btn:?}, cancel={cancel_btn:?})"
     );
 
-    // 2. 点击「取消」退出确认态，不发送删除命令
     click_point(
         &mut ctx,
         &mut off,
@@ -984,7 +982,6 @@ fn gateway_key_deletion_requires_confirm_and_cancel() {
         "clicking 取消 must hide confirmation buttons"
     );
 
-    // 3. 再次点击「删除」并点击「确认删除」才发送 RemoveApiKey
     let api_delete_btn = *find_all_bounds_exact(&ctx, "删除")
         .first()
         .expect("first api key delete button again");
@@ -1017,7 +1014,6 @@ fn gateway_key_deletion_requires_confirm_and_cancel() {
         "confirmation state must clear after confirming API key delete"
     );
 
-    // 4. 管理密钥：点击「删除」出现「确认删除」和「取消」，取消不删，确认后发送 RemoveAdminKey
     let admin_card_rect = LAST_GATEWAY_PROBE
         .with(|slot| slot.borrow().admin_keys_card_rect)
         .expect("admin keys card bounds");
