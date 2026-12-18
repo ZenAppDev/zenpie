@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.7-rc.2] - 2026-12-18
+
 ### Added
 
 - 界面动效：应用启动与切换页面时内容淡入上浮，侧边栏导航分组展开/收起带高度与透明度过渡，全部右侧抽屉（追踪详情、协议引擎、Agent 模型选择与模型列表、插件与技能面板等）统一滑入淡入，确认/审批/密钥录入弹窗与托盘弹窗打开时淡入上浮，并遵循「减少动画」偏好。
@@ -453,7 +455,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.7-rc.2...HEAD
+[0.1.7-rc.2]: https://github.com/ZenAppDev/zenpie/compare/v0.1.7-rc.1...v0.1.7-rc.2
 [0.1.6]: https://github.com/ZenAppDev/zenpie/compare/v0.1.5...v0.1.6
 [0.1.3]: https://github.com/ZenAppDev/zenpie/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.1.2
