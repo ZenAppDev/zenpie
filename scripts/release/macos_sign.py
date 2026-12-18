@@ -293,6 +293,22 @@ def stage_binaries_for_notarization(paths: Sequence[str], stage: str) -> List[st
     return staged
 
 
+def notarize_binaries(paths: Sequence[str], env: Mapping[str, str], *, timeout: str = "20m") -> None:
+    for path in paths:
+        if not os.path.isfile(path):
+            raise SigningError(f"待公证二进制不存在：{path}")
+    work = tempfile.mkdtemp(prefix="zenpie-notary-bins-")
+    try:
+        stage = os.path.join(work, "binaries")
+        os.makedirs(stage)
+        stage_binaries_for_notarization(paths, stage)
+        zip_path = os.path.join(work, "zenpie-macos-binaries.zip")
+        _run(["ditto", "-c", "-k", stage, zip_path])
+        notarize_file(zip_path, env, staple=False, timeout=timeout)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def sign_binaries(paths: Sequence[str], env: Mapping[str, str], *, notarize: bool = False) -> None:
     identity = env.get("APPLE_SIGNING_IDENTITY", "").strip()
     if not identity:
@@ -304,16 +320,7 @@ def sign_binaries(paths: Sequence[str], env: Mapping[str, str], *, notarize: boo
         print(f"Signed binary: {path}")
 
     if notarize:
-        work = tempfile.mkdtemp(prefix="zenpie-notary-bins-")
-        try:
-            stage = os.path.join(work, "binaries")
-            os.makedirs(stage)
-            stage_binaries_for_notarization(paths, stage)
-            zip_path = os.path.join(work, "zenpie-macos-binaries.zip")
-            _run(["ditto", "-c", "-k", stage, zip_path])
-            notarize_file(zip_path, env, staple=False)
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
+        notarize_binaries(paths, env)
 
 
 def cleanup_keychain(env: Mapping[str, str], keychain_override: str = "") -> None:
@@ -421,6 +428,11 @@ def self_test() -> None:
         assert len(staged) == 2 and staged[0] != staged[1], staged
         assert open(staged[0], "rb").read() == b"binary-a"
         assert open(staged[1], "rb").read() == b"binary-b"
+        try:
+            notarize_binaries([os.path.join(tmp, "missing-bin")], {})
+            raise AssertionError("缺失二进制必须失败")
+        except SigningError:
+            pass
 
     print("macos_sign self-test: ok")
 
@@ -437,6 +449,10 @@ def main() -> int:
     p_bins.add_argument("binaries", nargs="+")
     p_bins.add_argument("--notarize", action="store_true")
 
+    p_notarize_bins = sub.add_parser("notarize-binaries", help="将已签名独立 Mach-O 二进制打包提交公证（不修改原二进制）")
+    p_notarize_bins.add_argument("binaries", nargs="+")
+    p_notarize_bins.add_argument("--timeout", default="20m")
+
     p_notarize = sub.add_parser("notarize", help="提交产物公证并可选装订票据")
     p_notarize.add_argument("path")
     p_notarize.add_argument("--staple", action="store_true")
@@ -450,12 +466,14 @@ def main() -> int:
         self_test()
         return 0
     if not a.cmd:
-        ap.error("需要子命令（setup / sign-binaries / notarize / cleanup）或 --self-test")
+        ap.error("需要子命令（setup / sign-binaries / notarize-binaries / notarize / cleanup）或 --self-test")
     try:
         if a.cmd == "setup":
             setup_keychain(os.environ, allow_unsigned=a.allow_unsigned)
         elif a.cmd == "sign-binaries":
             sign_binaries(a.binaries, os.environ, notarize=a.notarize)
+        elif a.cmd == "notarize-binaries":
+            notarize_binaries(a.binaries, os.environ, timeout=a.timeout)
         elif a.cmd == "notarize":
             notarize_file(a.path, os.environ, staple=a.staple, timeout=a.timeout)
         elif a.cmd == "cleanup":

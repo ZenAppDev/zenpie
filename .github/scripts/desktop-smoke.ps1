@@ -10,9 +10,9 @@ foreach ($spec in $specs) {
   $name = "windows-" + ($page -replace ":", "-")
   $extra = @()
   if ($spec.Length -gt 1) { $extra = $spec[1..($spec.Length - 1)] }
-  $argv = @("--gui", "--demo", "--page", $page) + $extra + @("--size", "1240x800", "--exit-after-ms", "12000")
+  $argv = @("--gui", "--demo", "--page", $page) + $extra + @("--size", "1240x800", "--exit-after-ms", "6000")
   $p = Start-Process -FilePath $Bin -ArgumentList $argv -PassThru -RedirectStandardError "$Out\$name.log"
-  Start-Sleep -Seconds 8
+  Start-Sleep -Seconds 4
   if ($p.HasExited) { Write-Host "::error::$page 窗口提前退出"; Get-Content "$Out\$name.log"; $status = 1; continue }
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
