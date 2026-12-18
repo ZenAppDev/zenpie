@@ -594,7 +594,7 @@ async fn plan_agent_sync_inner(
 
     if policy.mode == AgentOwnershipMode::Private {
         return Err(format!(
-            "{plugin_id} 当前设为「私有保留」模式：ZenPie 不会写入其配置（可切为「合并共管 / 全权接管」，或点击「预览解绑」撤回旧条目）"
+            "{plugin_id} 还没接管：ZenPie 不会动它的配置（可以切成「合并本地 / 覆盖本地」，或点「停止接管」撤回旧条目）"
         ));
     }
 

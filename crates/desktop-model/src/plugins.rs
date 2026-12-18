@@ -697,3 +697,35 @@ impl PluginCenter {
         })
     }
 }
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use serde_json::Value;
+    use zenpie_api::PluginUpdateStatus;
+
+    use super::{InstalledPluginRow, PluginHost};
+
+    pub(crate) fn sample_row(
+        pinned: bool,
+        update: Option<PluginUpdateStatus>,
+    ) -> InstalledPluginRow {
+        InstalledPluginRow {
+            id: "provider-zenmux".into(),
+            name: "ZenMux".into(),
+            version: "1.0.1".into(),
+            kind: "wasm".into(),
+            slots: vec!["provider".into()],
+            host: PluginHost::Gateway,
+            source: "official".into(),
+            enabled: true,
+            active: true,
+            state_label: "已激活".into(),
+            sha256: Some("oldsha".into()),
+            update,
+            can_rollback: false,
+            pinned,
+            pending_reasons: Vec::new(),
+            capabilities: Value::Null,
+        }
+    }
+}

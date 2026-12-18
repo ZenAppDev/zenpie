@@ -83,26 +83,15 @@ async fn api_put_config(
     State(s): State<Arc<Shared>>,
     Json(mut req): Json<SyncConfigDto>,
 ) -> Result<Json<SyncConfigUpdateResponse>, AdminError> {
-    let has_target = !req.remote_url.trim().is_empty()
-        || !req.github_owner.trim().is_empty()
-        || !req.github_repo.trim().is_empty();
-    if has_target
+    if !req.remote_url.trim().is_empty()
         && let Some(backend) = plugin_transport::discover_sync_backend(&s).await
         && backend.normalize_target
     {
-        let normalized = plugin_transport::normalize_target(
-            &s,
-            &backend,
-            &req.github_owner,
-            &req.github_repo,
-            &req.remote_url,
-            &req.branch,
-        )
-        .await
-        .map_err(sync_err_to_admin)?;
+        let normalized =
+            plugin_transport::normalize_target(&s, &backend, &req.remote_url, &req.branch)
+                .await
+                .map_err(sync_err_to_admin)?;
         req.remote_url = normalized.slug;
-        req.github_owner = normalized.owner;
-        req.github_repo = normalized.repo;
         req.branch = normalized.branch;
     }
     update_sync_config(&s, req)

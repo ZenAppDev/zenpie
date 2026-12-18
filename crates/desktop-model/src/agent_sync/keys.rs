@@ -202,6 +202,24 @@ pub async fn peek_valid_agent_api_key(
     Ok(None)
 }
 
+/// 首次接管后需要在本机 KeyStore 里准备一把 ZenPie API Key 的工具，返回应准备的 key id；不需要则返回 `None`。
+pub fn local_key_id_for(plugin_id: &str, sync_models: bool) -> Option<String> {
+    let delivery = crate::agent_labels::auth_delivery_for(plugin_id);
+    let has_launch = crate::agent_labels::launch_spec_for(plugin_id).is_some();
+    let needs_local_key = (has_launch && sync_models)
+        || delivery.as_ref().is_some_and(|d| {
+            d.kind == "desktop_key_store" || (d.kind == "env_vars" && sync_models)
+        });
+    if !needs_local_key {
+        return None;
+    }
+    delivery
+        .map(|d| d.agent_key_id.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| Some(crate::agent_labels::canonical_agent_key(plugin_id)))
+        .filter(|s| !s.is_empty())
+}
+
 pub async fn ensure_agent_api_key(
     admin: &AdminClient,
     store: &AgentKeyStore,

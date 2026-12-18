@@ -3,7 +3,7 @@ pub mod layers;
 pub mod plugin_boundary;
 pub mod tree;
 
-use cargo_metadata::{DependencyKind, Metadata, Package, PackageId, Target};
+use cargo_metadata::{DependencyKind, Metadata, Package, PackageId};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const BANNED_FFI_CRATES: &[&str] = &[
@@ -405,15 +405,6 @@ pub fn workspace_crate_names(metadata: &Metadata) -> Vec<String> {
         .collect();
     names.sort();
     names
-}
-
-pub fn targets_of<'a>(metadata: &'a Metadata, name: &str) -> Vec<&'a Target> {
-    metadata
-        .packages
-        .iter()
-        .filter(|p| p.name.as_str() == name)
-        .flat_map(|p| p.targets.iter())
-        .collect()
 }
 
 #[cfg(test)]

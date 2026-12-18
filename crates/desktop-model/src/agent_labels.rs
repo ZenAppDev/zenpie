@@ -695,10 +695,6 @@ pub fn resolve_agent_label_with_fallback(plugin_id: &str, fallback_name: &str) -
     read_global(|reg| reg.resolve_label_with_fallback(plugin_id, fallback_name))
 }
 
-pub fn resolve_agent_short_label(raw: &str) -> String {
-    read_global(|reg| reg.resolve_short_label(raw))
-}
-
 pub fn auth_delivery_for(raw: &str) -> Option<AgentAuthDelivery> {
     read_global(|reg| reg.entry(raw).and_then(|e| e.auth_delivery.clone()))
 }
@@ -709,26 +705,6 @@ pub fn launch_spec_for(raw: &str) -> Option<AgentLaunchSpec> {
 
 pub fn binary_for(raw: &str) -> Option<String> {
     read_global(|reg| reg.entry(raw).and_then(|e| e.binary.clone()))
-}
-
-pub fn probe_paths_for(raw: &str) -> Vec<String> {
-    read_global(|reg| {
-        reg.entry(raw)
-            .map(|e| e.probe_paths.clone())
-            .unwrap_or_default()
-    })
-}
-
-pub fn resolve_agent_short_label_with_fallback(plugin_id: &str, fallback_name: &str) -> String {
-    read_global(|reg| reg.resolve_short_label_with_fallback(plugin_id, fallback_name))
-}
-
-pub fn register_agent_entry(entry: AgentLabelEntry) {
-    write_global(|state| {
-        state
-            .registry
-            .register_entry(entry, AgentLabelSource::ListAgents);
-    });
 }
 
 pub fn register_list_agents_json(value: &Value, fallback_plugin_id: Option<&str>) -> usize {

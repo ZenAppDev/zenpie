@@ -13,7 +13,7 @@ use zenpie_api::{
     SyncConflictPolicy as ApiSyncConflictPolicy, SyncGatewaySnapshot, SyncPullResult,
     SyncPushResult, SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult,
 };
-use zenpie_x::sync::plan::{format_repo_slug, parse_repo_slug};
+use zenpie_x::sync::plan::parse_repo_slug;
 use zenpie_x::sync::{
     ConflictEntry, ConflictResolution, PathContext, SecretsEnvelope, SyncConfig,
     SyncConflictPolicy as CoreSyncConflictPolicy, SyncError, SyncKey, SyncLock, SyncManifest,
@@ -293,18 +293,15 @@ pub(crate) fn update_sync_config(
     let prev_remote = cfg.remote_url.clone();
     let prev_branch = cfg.branch.clone();
     cfg.enabled = req.enabled;
-    let owner_in = req.github_owner.trim();
-    let repo_in = req.github_repo.trim();
     let raw_remote = req.remote_url.trim();
-    cfg.remote_url = if !owner_in.is_empty() || !repo_in.is_empty() {
-        format_repo_slug(owner_in, repo_in)
-            .ok_or_else(|| SyncError::Invalid("请填写合法的远程仓库标识（owner/repo）".into()))?
-    } else if raw_remote.is_empty() {
+    cfg.remote_url = if raw_remote.is_empty() {
         String::new()
     } else if let Some((po, pr)) = parse_repo_slug(raw_remote) {
         format!("{po}/{pr}")
     } else {
-        raw_remote.to_string()
+        return Err(SyncError::Invalid(
+            "认不出这个仓库地址，请粘贴 owner/repo、github.com/owner/repo 或完整链接".into(),
+        ));
     };
     if !req.branch.trim().is_empty() {
         cfg.branch = req.branch.trim().to_string();
@@ -386,28 +383,17 @@ pub(crate) async fn sync_test(
         .filter(|t| !t.is_empty())
         .map(str::to_string);
     let token = token_override.or_else(|| load_git_token(s));
-    let remote_url = if !req.remote_url.trim().is_empty() {
-        req.remote_url.trim().to_string()
-    } else if req.github_owner.trim().is_empty() && req.github_repo.trim().is_empty() {
+    let target = if req.remote_url.trim().is_empty() {
         saved_cfg.remote_url.clone()
     } else {
-        String::new()
+        req.remote_url.trim().to_string()
     };
     let branch = if req.branch.trim().is_empty() {
         saved_cfg.branch
     } else {
         req.branch
     };
-    plugin_transport::test_connection(
-        s,
-        &backend,
-        &req.github_owner,
-        &req.github_repo,
-        &remote_url,
-        &branch,
-        token.as_deref(),
-    )
-    .await
+    plugin_transport::test_connection(s, &backend, &target, &branch, token.as_deref()).await
 }
 
 pub(crate) async fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {

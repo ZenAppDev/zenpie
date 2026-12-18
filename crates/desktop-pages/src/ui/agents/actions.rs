@@ -190,7 +190,7 @@ impl ShellView {
                     self.apply_agent_policy(&pid, pol);
                 }
                 if count > 0 {
-                    self.push_toast(format!("已将默认接入策略应用到 {count} 个 AI 工具"), false);
+                    self.push_toast(format!("已把这套设置应用到 {count} 个 AI 工具"), false);
                 }
             }
             AgentUiAction::PlanSync { plugin_id, policy } => {

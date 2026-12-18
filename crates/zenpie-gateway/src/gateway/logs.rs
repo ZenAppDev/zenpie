@@ -628,43 +628,28 @@ mod tests {
     #[test]
     fn shards_sort_numerically_for_backfill_and_prune_and_clear_empties_state() {
         let tmp = tempfile::tempdir().expect("tmp");
-        let names = [
-            "zenpie-2026-12-10.10.jsonl",
-            "zenpie-2026-12-10.2.jsonl",
-            "zenpie-2026-12-10.1.jsonl",
-            "zenpie-2026-12-10.jsonl",
-        ];
-        for (idx, name) in names.iter().enumerate() {
-            let ts = match *name {
-                "zenpie-2026-12-10.jsonl" => 100u64,
-                "zenpie-2026-12-10.1.jsonl" => 101,
-                "zenpie-2026-12-10.2.jsonl" => 102,
-                _ => 110,
-            };
+        let date = zenpie_x::local_time::local_ymd_string(zenpie_x::now_unix_secs());
+        let shards: [(&str, u64); 4] = [("", 100), (".1", 101), (".2", 102), (".10", 110)];
+        let mut names = Vec::with_capacity(shards.len());
+        for (idx, (suffix, ts)) in shards.iter().enumerate() {
+            let name = format!("zenpie-{date}{suffix}.jsonl");
             let line = serde_json::to_string(&DiskLogLine {
-                ts,
+                ts: *ts,
                 plugin: "zenpie".into(),
                 level: "info".into(),
                 target: "shard".into(),
                 message: format!("shard-{idx}-{ts}"),
             })
             .expect("json");
-            fs::write(tmp.path().join(name), format!("{line}\n")).expect("write");
+            fs::write(tmp.path().join(&name), format!("{line}\n")).expect("write");
+            names.push(name);
         }
 
         let sorted: Vec<String> = list_log_files_sorted(tmp.path())
             .into_iter()
             .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
             .collect();
-        assert_eq!(
-            sorted,
-            vec![
-                "zenpie-2026-12-10.jsonl",
-                "zenpie-2026-12-10.1.jsonl",
-                "zenpie-2026-12-10.2.jsonl",
-                "zenpie-2026-12-10.10.jsonl",
-            ]
-        );
+        assert_eq!(sorted, names, "shard suffixes must sort numerically");
 
         let tail = backfill_tail(tmp.path(), 2);
         let ts_list: Vec<u64> = tail.iter().map(|e| e.ts).collect();

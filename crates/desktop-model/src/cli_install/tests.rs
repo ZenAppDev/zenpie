@@ -1,12 +1,18 @@
+#[cfg(unix)]
 use std::ffi::OsStr;
 #[cfg(unix)]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
+#[cfg(unix)]
 use super::{
     applescript_double_quote, build_privileged_install_script, build_privileged_uninstall_script,
-    parse_windows_reg_path_output, posix_shell_quote, unix_dir_in_path, windows_path_append,
-    windows_path_contains, windows_path_remove,
+    posix_shell_quote, unix_dir_in_path,
+};
+use super::{
+    parse_windows_reg_path_output, windows_path_append, windows_path_contains, windows_path_remove,
 };
 
 #[cfg(unix)]
@@ -156,6 +162,7 @@ fn macos_candidates_never_include_homebrew_prefix() {
     );
 }
 
+#[cfg(unix)]
 #[core::prelude::v1::test]
 fn unix_path_and_privileged_script_quoting_helpers() {
     assert!(unix_dir_in_path(

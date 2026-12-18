@@ -1,10 +1,11 @@
-use cpui::{Context, Offscreen, Rect, Theme};
+use cpui::{Context, Offscreen, Theme};
 use zenpie_api::{NetworkZone, PeerHealth, PeerInfo};
 
 use super::*;
 use crate::shell::{PageId, SettingsSection};
 use crate::tokens::ThemeMode;
 use crate::ui::state::LiveMatrix;
+use crate::ui::test_support::{click_rect, collect_texts, find_all_bounds};
 
 #[test]
 fn peer_form_pairing_uri_populates_fields_scrubs_secret_and_builds_connect_command() {
@@ -95,53 +96,6 @@ fn peer_form_pairing_uri_with_admin_key_only_does_not_require_manual_api_key() {
 
 #[test]
 fn remote_servers_row_shows_edit_without_remove_and_drawer_expands_info_with_remove() {
-    fn collect_texts(ctx: &Context) -> Vec<String> {
-        ctx.accessibility()
-            .nodes
-            .iter()
-            .filter_map(|(_, n)| n.label().or_else(|| n.value()).map(str::to_string))
-            .collect()
-    }
-
-    fn find_all_bounds(ctx: &Context, needle: &str) -> Vec<Rect> {
-        let mut out: Vec<Rect> = ctx
-            .accessibility()
-            .nodes
-            .iter()
-            .filter_map(|(_, n)| {
-                let text = n.label().or_else(|| n.value())?;
-                if text == needle {
-                    let b = n.bounds()?;
-                    Some(Rect::new(
-                        b.x0 as f32,
-                        b.y0 as f32,
-                        (b.x1 - b.x0) as f32,
-                        (b.y1 - b.y0) as f32,
-                    ))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        out.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
-        out
-    }
-
-    fn click_rect(ctx: &mut Context, off: &mut Offscreen, app: &mut ShellView, rect: Rect) {
-        let cx = rect.x + rect.w * 0.5;
-        let cy = rect.y + rect.h * 0.5;
-        ctx.input.pointer = Some((cx, cy));
-        ctx.input.pressed = true;
-        ctx.input.down = true;
-        ctx.frame(off, app);
-        ctx.input.pressed = false;
-        ctx.input.released = true;
-        ctx.input.down = false;
-        ctx.frame(off, app);
-        ctx.input.released = false;
-        ctx.frame(off, app);
-    }
-
     let (mut live, mut rx) = LiveMatrix::new_for_test();
     live.workspace_servers = vec![WorkspaceServerSummary {
         id: "nas-01".into(),

@@ -4,6 +4,26 @@
 
 ### Added
 
+- 「设置 → 备份与同步 → 连接设置」的仓库输入合并为一个框：直接粘贴 `owner/repo`、`github.com/owner/repo` 或完整链接即可自动识别（配合 `tools-git-sync` ≥ 0.0.6），不再分开填用户名和仓库名。
+
+### Changed
+
+- 同步拉取到新的 AGENTS.md、技能或 MCP 配置后自动写入已接管的 AI 工具，不再要求手动确认；移除「待确认写入」提示。
+- 检测到已安装但从未接管的 AI 工具时自动接管（默认「覆盖本地」，接管前照常做基线备份，钥匙串与本机 Key 一样不少），并弹出提示；不想接管的在「AI 工具」里点「停止接管」后不再自动接管。
+- AI 工具接管默认改为「覆盖本地」。
+- 备份与同步、AI 工具页面的文案改为口语化表达。
+
+### Fixed
+
+- 日志分片测试改用当天日期，不再因写死日期过期而失败；Unix 专属测试补上平台门禁；`zenpie-preview` 页面键断言对齐默认设置页；更新器共享状态测试加锁串行，消除并行竞争。
+
+### Removed
+
+- 清理零引用代码：`desktop-model` 的 `resolve_agent_short_label` / `probe_paths_for` / `resolve_agent_short_label_with_fallback` / `register_agent_entry` / `DesktopUpdater::for_current_process` / `clear_applied_notice`，`zenpie-core` 的 `KeyPool::with_keys`，`zenpie-x` 的 `has_env_proxy` / `find_real_binary`，`zenpie-deps-guard` 的 `targets_of`。
+- 合并桌面端重复实现（`format_bytes` / `format_token_count` / `matches_context_cap_preset` / 退避截止时间 / POSIX 单引号转义）与测试辅助函数（desktop-pages `test_support`、desktop-model `plugins::test_support`、zenpie-desktop / zenpie-agent 集成测试 `tests/common`）。
+
+### Added
+
 - 新增声明式终端自动启动与 Shell 接管能力：支持插件 `shell_wrapper` 安装前权限确认、Shell 配置文件受管区块 Diff 预览、备份、回滚与卸载清理，提供 `zenpie agent run|env` 启动命令，并在「AI 工具」详情页新增「终端自动启动」卡片与一键复制启动命令。
 
 ### Changed

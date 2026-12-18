@@ -26,7 +26,7 @@ impl ShellView {
             &p,
             IconName::GitBranch,
             "开启多设备自动同步",
-            "安装同步后端插件后，可将模型供应商、路由规则与全局配置同步到你自己的私有云仓库，无需安装本机 Git。无需插件也能随时使用下方的离线导入 / 导出功能。",
+            "装上同步插件后，可以把模型、路由规则和全局配置同步到你自己的私有仓库，不用在本机装 Git。不装插件也能用下面的离线导入 / 导出。",
             |ui| {
                 if ui
                     .button("前往插件市场安装同步插件")
@@ -102,7 +102,7 @@ impl ShellView {
                             type_scale::SUB,
                             p.warn,
                             format!(
-                                "同步发现 {} 个插件未能自动安装（{}），请在「插件管理」中手动安装或检查权限。",
+                                "同步带来 {} 个插件没装上（{}），去「插件管理」里手动装一下。",
                                 sync.pending_install_plugins.len(),
                                 sync.pending_install_plugins.join("、")
                             ),
@@ -110,36 +110,6 @@ impl ShellView {
                         .w_fill();
                         if ui.button("前往插件管理").ghost().clicked() {
                             actions.goto_plugins = true;
-                        }
-                    });
-            }
-
-            if !sync.pending_sync_agents.is_empty() {
-                ui.row()
-                    .w_fill()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(10.0)
-                    .children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.warn,
-                            format!(
-                                "规则或配置已更新，受影响的 AI 工具（{}）待确认写入，请前往预览后应用。",
-                                sync.pending_sync_agents.join("、")
-                            ),
-                        )
-                        .w_fill();
-                        let is_remote = self.is_remote_workspace();
-                        if ui
-                            .button("前往 AI 工具")
-                            .ghost()
-                            .disabled(is_remote)
-                            .clicked()
-                        {
-                            actions.goto_agents = true;
                         }
                     });
             }
@@ -162,7 +132,7 @@ impl ShellView {
                             actions.sync_cmd = Some(Command::SyncFetch);
                         }
                         if ui
-                            .button("预览拉取")
+                            .button("预览更新")
                             .ghost()
                             .disabled(!has_remote)
                             .clicked()
@@ -172,7 +142,7 @@ impl ShellView {
                     });
                     ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
                         if ui
-                            .button("拉取远程更新")
+                            .button("拉取到本机")
                             .outline()
                             .disabled(!has_remote)
                             .clicked()
@@ -180,7 +150,7 @@ impl ShellView {
                             actions.sync_cmd = Some(Command::SyncPull { apply: true });
                         }
                         if ui
-                            .button("推送本机变更")
+                            .button("推送到仓库")
                             .primary()
                             .disabled(!has_remote)
                             .clicked()
