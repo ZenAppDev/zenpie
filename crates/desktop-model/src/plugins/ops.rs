@@ -298,31 +298,10 @@ mod tests {
     use zenpie_api::{PluginUpdateStatus, RegistryEntryInfo};
 
     use super::*;
+    use crate::plugins::test_support::sample_row;
     use crate::plugins::{
-        CatalogPluginRow, InstalledPluginRow, LocalPluginsSnapshot, PluginUpdateDiagnostic,
-        RemoteCatalogSnapshot,
+        CatalogPluginRow, LocalPluginsSnapshot, PluginUpdateDiagnostic, RemoteCatalogSnapshot,
     };
-
-    fn sample_row(pinned: bool, update: Option<PluginUpdateStatus>) -> InstalledPluginRow {
-        InstalledPluginRow {
-            id: "provider-zenmux".into(),
-            name: "ZenMux".into(),
-            version: "1.0.1".into(),
-            kind: "wasm".into(),
-            slots: vec!["provider".into()],
-            host: PluginHost::Gateway,
-            source: "official".into(),
-            enabled: true,
-            active: true,
-            state_label: "已激活".into(),
-            sha256: Some("oldsha".into()),
-            update,
-            can_rollback: false,
-            pinned,
-            pending_reasons: Vec::new(),
-            capabilities: Value::Null,
-        }
-    }
 
     #[test]
     fn local_plugins_snapshot_resolves_descriptions_with_catalog_fallback_and_plain_labels() {

@@ -443,6 +443,7 @@ mod tests {
     use zenpie_host::wasm::FsLocalProbe;
 
     use super::*;
+    #[cfg(unix)]
     use crate::LocalHost;
 
     fn sample_spec() -> AgentLaunchSpec {
@@ -557,6 +558,7 @@ mod tests {
         assert!(matches!(err3, SyncError::Denied(_)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn shell_wrapper_install_apply_drift_rollback_and_remove_cycle() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -602,7 +604,12 @@ mod tests {
             )
             .expect("plan install");
         assert!(!preview.is_empty());
-        assert!(preview.changes.iter().any(|c| c.real == canon_zshrc));
+        assert!(
+            preview
+                .changes
+                .iter()
+                .any(|c| std::fs::canonicalize(&c.real).is_ok_and(|p| p == canon_zshrc))
+        );
         assert!(matches!(preview.launcher, Some(LauncherPlanOp::Upsert(_))));
 
         // 2) Apply writes managed block + 0600 agent-launchers.json

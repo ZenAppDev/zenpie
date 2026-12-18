@@ -21,7 +21,6 @@ pub struct SyncCardActions {
     pub goto_agents_md: bool,
     pub goto_plugins: bool,
     pub goto_sync_plugin: bool,
-    pub goto_agents: bool,
     pub sync_cmd: Option<Command>,
 }
 

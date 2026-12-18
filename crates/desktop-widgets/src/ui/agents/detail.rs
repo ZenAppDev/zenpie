@@ -99,13 +99,13 @@ pub fn format_agent_sync_summary(
     skills_enabled: bool,
 ) -> String {
     if !row.active {
-        return "插件已停用，启用后即可参与本机检测与同步".to_string();
+        return "插件已停用，打开后才会检测并同步".to_string();
     }
     if !row.detected {
-        return "暂未检测到本机安装路径".to_string();
+        return "这台电脑上没找到它".to_string();
     }
     if row.policy.mode == AgentOwnershipMode::Private {
-        return "未接管 · 可先调整下方配置，点击「开始接管」预览写入".to_string();
+        return "还没接管 · 调好下面的配置后点「开始接管」".to_string();
     }
     let mode_lbl = match row.policy.mode {
         AgentOwnershipMode::FullTakeover => "覆盖本地",
@@ -125,9 +125,9 @@ pub fn format_agent_sync_summary(
         parts.push("规则");
     }
     if parts.is_empty() {
-        format!("{mode_lbl} · 暂未开启同步项")
+        format!("{mode_lbl} · 还没勾选要同步的内容")
     } else {
-        format!("{mode_lbl} · 同步 {}", parts.join(" / "))
+        format!("{mode_lbl} · 同步 {}", parts.join("、"))
     }
 }
 
@@ -258,7 +258,7 @@ pub fn render_agent_detail_card(
                                     if is_local {
                                         ui.tooltip(
                                             &mode_resp,
-                                            "点击在预览抽屉中切换「合并本地 / 覆盖本地」",
+                                            "点一下切换「合并本地 / 覆盖本地」",
                                         );
                                         pointer_on_hover(ui, &mode_resp);
                                         if mode_resp.clicked() {
@@ -293,16 +293,16 @@ pub fn render_agent_detail_card(
                                         s.draft_takeover_modes
                                             .get(pid)
                                             .copied()
-                                            .unwrap_or(AgentOwnershipMode::Merge)
+                                            .unwrap_or(AgentOwnershipMode::default())
                                     });
                                     if ui
                                         .button("开始接管")
                                         .primary()
                                         .disabled(!is_local)
                                         .tooltip(if !is_local {
-                                            "远程工作区不支持写入本机工具配置"
+                                            "远程模式下不能改这台电脑的工具配置"
                                         } else {
-                                            "预览配置差异并在确认后开始接管该工具"
+                                            "先看会改哪些文件，确认后开始接管"
                                         })
                                         .clicked()
                                     {
@@ -322,14 +322,14 @@ pub fn render_agent_detail_card(
                                                 ui,
                                                 type_scale::CAPTION,
                                                 p.text_secondary,
-                                                "有待写入变更",
+                                                "有改动还没写进去",
                                             );
                                         });
                                         if ui
-                                            .button("预览变更")
+                                            .button("查看改动")
                                             .icon(IconName::Eye)
                                             .primary()
-                                            .tooltip("预览将写入本机配置文件的差异并确认应用")
+                                            .tooltip("先看会改哪些文件，确认后写入")
                                             .clicked()
                                         {
                                             actions.push(AgentUiAction::PlanSync {
@@ -343,9 +343,9 @@ pub fn render_agent_detail_card(
                                         .outline()
                                         .disabled(!is_local)
                                         .tooltip(if !is_local {
-                                            "远程工作区不支持写入本机工具配置"
+                                            "远程模式下不能改这台电脑的工具配置"
                                         } else {
-                                            "预览并清理 ZenPie 写入的配置，恢复到接管前状态"
+                                            "看看 ZenPie 改过哪些文件，然后恢复原样"
                                         })
                                         .clicked()
                                     {

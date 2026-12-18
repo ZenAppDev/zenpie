@@ -90,7 +90,8 @@ impl AutoResyncScope {
             | "plugin.updated"
             | "plugin.rolled_back"
             | "plugin.removed"
-            | "plugin.exclusive_switched" => Some(Self::all()),
+            | "plugin.exclusive_switched"
+            | "sync.status_changed" => Some(Self::all()),
             _ => None,
         }
     }

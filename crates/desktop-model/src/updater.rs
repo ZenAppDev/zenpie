@@ -9,15 +9,23 @@ use std::time::Duration;
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ota::replace::{ArmedReplacer, arm_replacer, ensure_target_writable};
 use zenpie_x::ota::{
-    AssetFamily, HttpClient, OtaConfig, OtaError, PendingUpdate, PreparedUpdate, ReleaseOffer,
-    UpdateChannel, UpdateState, check_latest, check_latest_cached, cleanup_previous_binaries,
-    cleanup_stale_stages, download_and_stage, http_client_with_network_config, is_update_disabled,
-    reconcile_pending_update,
+    AssetFamily, HttpClient, MAX_AUTO_APPLY_FAILURES, OtaConfig, OtaError, PendingUpdate,
+    PreparedUpdate, ReleaseOffer, UpdateChannel, UpdateState, auto_apply_backoff, check_latest,
+    check_latest_cached, cleanup_previous_binaries, cleanup_stale_stages, download_and_stage,
+    http_client_with_network_config, is_update_disabled, reconcile_pending_update,
 };
 pub use zenpie_x::ota::{
     DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, IdleAutoUpdateGuard, UpdatePreferences,
     should_auto_apply_when_idle,
 };
+
+pub fn auto_update_backoff_deadline(guard: &IdleAutoUpdateGuard) -> Option<tokio::time::Instant> {
+    if guard.is_paused_non_retryable() || guard.consecutive_failures() >= MAX_AUTO_APPLY_FAILURES {
+        return None;
+    }
+    let delay = auto_apply_backoff(guard.consecutive_failures());
+    (!delay.is_zero()).then(|| tokio::time::Instant::now() + delay)
+}
 use zenpie_x::proxy::{NetworkConfig, load_network_config};
 
 use crate::daemonctl::{
@@ -188,15 +196,6 @@ impl DesktopUpdater {
             applied_notice: None,
             armed_background: None,
         })
-    }
-
-    pub fn for_current_process(data_dir: PathBuf) -> Result<Self, OtaError> {
-        let exe = std::env::current_exe().map_err(|e| OtaError::Io(e.to_string()))?;
-        Self::new(
-            OtaConfig::official(AssetFamily::Zenpie, env!("CARGO_PKG_VERSION")),
-            data_dir,
-            exe,
-        )
     }
 
     pub fn for_current_process_dirs(dirs: Dirs) -> Result<Self, OtaError> {
@@ -510,10 +509,6 @@ impl DesktopUpdater {
 
     pub fn applied_notice(&self) -> Option<&str> {
         self.applied_notice.as_deref()
-    }
-
-    pub fn clear_applied_notice(&mut self) {
-        self.applied_notice = None;
     }
 
     pub fn topbar_hint(&self) -> Option<String> {

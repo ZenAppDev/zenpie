@@ -576,19 +576,6 @@ fn parse_network_toml(path: &Path, text: &str) -> io::Result<NetworkConfig> {
     Ok(parsed.normalized())
 }
 
-pub fn has_env_proxy() -> bool {
-    [
-        "HTTP_PROXY",
-        "http_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-    ]
-    .iter()
-    .any(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
-}
-
 #[must_use]
 pub fn redact_proxy_url(raw: &str) -> String {
     let Some((scheme, rest)) = raw.split_once("://") else {

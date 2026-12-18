@@ -20,6 +20,7 @@ use zenpie_x::sync::{format_repo_slug, parse_repo_slug};
 pub struct SyncConfigFormState {
     pub open: bool,
     pub base: SyncConfigDto,
+    pub target: String,
     pub owner: String,
     pub repo: String,
     pub token: String,
@@ -68,14 +69,25 @@ impl SyncSheetsState {
         self.conflict.item = None;
     }
 
-    pub fn open_config(&mut self, _ui: &mut Ui<'_>, base: SyncConfigDto, focus_key: bool) {
+    pub fn open_config(
+        &mut self,
+        _ui: &mut Ui<'_>,
+        base: SyncConfigDto,
+        focus_key: bool,
+        single_target: bool,
+    ) {
         self.close_all();
-        let (owner, repo) =
-            if !base.github_owner.trim().is_empty() || !base.github_repo.trim().is_empty() {
-                (base.github_owner.clone(), base.github_repo.clone())
-            } else {
-                parse_repo_slug(&base.remote_url).unwrap_or_default()
-            };
+        let bound = if base.remote_url.trim().is_empty() {
+            format_repo_slug(&base.github_owner, &base.github_repo).unwrap_or_default()
+        } else {
+            base.remote_url.clone()
+        };
+        let (target, owner, repo) = if single_target {
+            (bound, String::new(), String::new())
+        } else {
+            let (owner, repo) = parse_repo_slug(&bound).unwrap_or((bound, String::new()));
+            (String::new(), owner, repo)
+        };
         let branch = if base.branch.trim().is_empty() {
             "main".to_string()
         } else {
@@ -88,6 +100,7 @@ impl SyncSheetsState {
         self.config = SyncConfigFormState {
             open: true,
             base,
+            target,
             owner,
             repo,
             token: String::new(),
@@ -176,26 +189,23 @@ pub fn render_sync_config_sheet(
         }
     }
 
-    if let Some((po, pr)) = parse_repo_slug(&state.owner) {
-        state.owner = po;
-        state.repo = pr;
-    } else if let Some((po, pr)) = parse_repo_slug(&state.repo) {
-        state.owner = po;
-        state.repo = pr;
-    }
-
     let hints = ctx.backend_ui;
+    let single_target = hints.is_some_and(|h| !h.supports_owner_repo);
     let dialog_title = hints
         .and_then(|h| h.dialog_title.as_deref())
         .unwrap_or("配置远程同步仓库");
     let dialog_desc = hints
         .and_then(|h| h.dialog_description.as_deref())
-        .unwrap_or(
-            "填写私有同步仓库信息和访问令牌即可直连同步，无需安装本机 Git，网络自动跟随代理设置。",
-        );
+        .unwrap_or("填好仓库和访问令牌就能同步，不用在本机装 Git。");
+    let target_label = hints
+        .and_then(|h| h.target_label.as_deref())
+        .unwrap_or("私有同步仓库");
+    let target_ph = hints
+        .and_then(|h| h.target_placeholder.as_deref())
+        .unwrap_or("直接粘贴 owner/repo 或 github.com/owner/repo");
     let owner_label = hints
         .and_then(|h| h.owner_label.as_deref())
-        .unwrap_or("账号 / 命名空间");
+        .unwrap_or("账号或组织名");
     let owner_ph = hints
         .and_then(|h| h.owner_placeholder.as_deref())
         .unwrap_or("例如 your-name");
@@ -210,7 +220,7 @@ pub fn render_sync_config_sheet(
         .unwrap_or("访问令牌（Token）");
     let token_ph = hints
         .and_then(|h| h.token_placeholder.as_deref())
-        .unwrap_or("输入具备私有仓库读写权限的访问令牌");
+        .unwrap_or("填有私有仓库读写权限的访问令牌");
 
     let has_remote = !state.base.remote_url.trim().is_empty();
     let slide_offset = 24.0 * (1.0 - progress);
@@ -236,27 +246,55 @@ pub fn render_sync_config_sheet(
                     label(ui, type_scale::SUB, p.ok, msg).w_fill();
                 }
 
-                ui.row().w_fill().gap(10.0).children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, owner_label);
+                if single_target {
+                    ui.column().w_fill().gap(4.0).children(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, target_label);
                         let mut input = ui
-                            .text_input(&mut state.owner)
-                            .placeholder(owner_ph)
+                            .text_input(&mut state.target)
+                            .placeholder(target_ph)
                             .mono()
                             .w_fill();
                         if !state.focus_key {
                             input = input.autofocus();
                         }
                         drop(input);
+                        let typed = !state.target.trim().is_empty();
+                        let (hint_tone, hint_text) = match form_owner_repo(state) {
+                            Some((owner, repo)) => (p.ok, format!("已识别：{owner}/{repo}")),
+                            None if typed => {
+                                (p.error, "认不出这个地址，请检查后重新粘贴".to_string())
+                            }
+                            None => (
+                                p.text_secondary,
+                                "owner/repo、github.com/owner/repo 或完整链接都行，粘进来自动识别"
+                                    .to_string(),
+                            ),
+                        };
+                        label(ui, type_scale::CAPTION, hint_tone, hint_text).w_fill();
                     });
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, repo_label);
-                        ui.text_input(&mut state.repo)
-                            .placeholder(repo_ph)
-                            .mono()
-                            .w_fill();
+                } else {
+                    ui.row().w_fill().gap(10.0).children(|ui| {
+                        ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, owner_label);
+                            let mut input = ui
+                                .text_input(&mut state.owner)
+                                .placeholder(owner_ph)
+                                .mono()
+                                .w_fill();
+                            if !state.focus_key {
+                                input = input.autofocus();
+                            }
+                            drop(input);
+                        });
+                        ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                            label(ui, type_scale::SUB, p.text_primary, repo_label);
+                            ui.text_input(&mut state.repo)
+                                .placeholder(repo_ph)
+                                .mono()
+                                .w_fill();
+                        });
                     });
-                });
+                }
 
                 ui.column().w_fill().gap(4.0).children(|ui| {
                     ui.row()
@@ -278,7 +316,7 @@ pub fn render_sync_config_sheet(
                         .password()
                         .revealable()
                         .placeholder(if state.base.has_git_token && !state.clear_token {
-                            "已保存访问令牌，留空保持不变；输入新令牌将覆盖"
+                            "已保存令牌，留空就不改；填新的会覆盖"
                         } else {
                             token_ph
                         })
@@ -289,11 +327,9 @@ pub fn render_sync_config_sheet(
                         type_scale::CAPTION,
                         p.text_secondary,
                         if state.clear_token {
-                            "保存后将清除本机已保存的访问令牌。"
-                        } else if state.base.has_git_token {
-                            "访问令牌仅以受保护文件保存在本机，绝不会上传到同步仓库。"
+                            "保存后会删掉这台电脑上存的令牌。"
                         } else {
-                            "令牌仅保存在本机受保护文件中，绝不会上传到同步仓库。"
+                            "令牌只存在这台电脑上，不会传到仓库。"
                         },
                     )
                     .w_fill();
@@ -320,7 +356,7 @@ pub fn render_sync_config_sheet(
                         ui,
                         type_scale::SUB,
                         p.text_primary,
-                        "自动检查更新周期（分钟，0 为手动，推荐 15）",
+                        "每隔多少分钟自动检查更新（0 = 不自动，推荐 15）",
                     );
                     ui.text_input(&mut state.auto_fetch)
                         .placeholder("0 表示手动检查，如 15")
@@ -329,13 +365,18 @@ pub fn render_sync_config_sheet(
 
                 ui.checkbox(
                     &mut state.auto_sync,
-                    "到达周期时自动双向同步（关闭时仅检查更新）",
+                    "检查到更新就自动同步（关掉就只提醒、不动手）",
                 );
 
                 ui.column().w_fill().gap(6.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "遇到冲突时如何处理");
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_primary,
+                        "两边都改了同一个文件时",
+                    );
                     let is_manual = matches!(state.conflict_policy, SyncConflictPolicy::Manual);
-                    let labels = ["自动保留较新版本", "暂停由我决定"];
+                    let labels = ["用较新的那份", "先问我"];
                     if let Some(idx) = segmented_control(ui, p, &labels, usize::from(is_manual)) {
                         state.conflict_policy = if idx == 1 {
                             SyncConflictPolicy::Manual
@@ -350,13 +391,13 @@ pub fn render_sync_config_sheet(
                         ui,
                         type_scale::SUB,
                         p.text_primary,
-                        "同步恢复口令（选填，开启加密同步密钥时使用）",
+                        "同步恢复口令（可选，换电脑时用它解开加密内容）",
                     );
                     let mut key_input = ui
                         .text_input(&mut state.sync_key_phrase)
                         .password()
                         .revealable()
-                        .placeholder("选填：在新电脑上填写另一台电脑生成的同步恢复口令")
+                        .placeholder("可选：填另一台电脑上生成的恢复口令")
                         .w_fill();
                     if state.focus_key {
                         key_input = key_input.autofocus();
@@ -367,9 +408,9 @@ pub fn render_sync_config_sheet(
                         type_scale::CAPTION,
                         p.text_secondary,
                         if let Some(fp) = &state.base.sync_key_fingerprint {
-                            format!("当前已绑定同步恢复口令（指纹 {fp}），留空保持不变。")
+                            format!("已设置恢复口令（指纹 {fp}），留空就不改。")
                         } else {
-                            "口令仅保存在本机受保护文件中，不会上传到同步仓库。".into()
+                            "口令只存在这台电脑上，不会传到仓库。".into()
                         },
                     )
                     .w_fill();
@@ -440,39 +481,44 @@ pub fn render_sync_config_sheet(
     if test_clicked {
         state.error = None;
         state.test_msg = None;
-        let owner = state.owner.trim().to_string();
-        let repo = state.repo.trim().to_string();
         let branch = if state.branch.trim().is_empty() {
             "main".to_string()
         } else {
             state.branch.trim().to_string()
         };
-        if owner.is_empty() || repo.is_empty() {
-            state.error = Some("请先填写账号名称和私有仓库名".into());
-        } else if let Some(sender) = ctx.tx {
-            let token_in = state.token.trim().to_string();
-            let req = SyncTestRequest {
-                github_owner: owner,
-                github_repo: repo,
-                remote_url: String::new(),
-                branch,
-                git_token: (!token_in.is_empty()).then_some(token_in),
-            };
-            let (reply, rx) = oneshot::channel();
-            if sender
-                .send(Command::SyncTestConnection {
-                    request: req,
-                    reply,
-                })
-                .is_ok()
-            {
-                state.testing = true;
-                state.pending_test = Some(rx);
-            } else {
-                state.error = Some("本地服务连接已关闭".into());
+        match form_owner_repo(state) {
+            None => {
+                state.error = Some(if single_target {
+                    "请先粘贴 GitHub 私有仓库地址（owner/repo 或 github.com/owner/repo）".into()
+                } else {
+                    "请先填写账号名和私有仓库名".into()
+                });
             }
-        } else {
-            state.error = Some("本地服务连接已关闭".into());
+            Some(_) if ctx.tx.is_none() => {
+                state.error = Some("连不上本地服务".into());
+            }
+            Some((owner, repo)) => {
+                let sender = ctx.tx.expect("tx checked");
+                let token_in = state.token.trim().to_string();
+                let req = SyncTestRequest {
+                    remote_url: format!("{owner}/{repo}"),
+                    branch,
+                    git_token: (!token_in.is_empty()).then_some(token_in),
+                };
+                let (reply, rx) = oneshot::channel();
+                if sender
+                    .send(Command::SyncTestConnection {
+                        request: req,
+                        reply,
+                    })
+                    .is_ok()
+                {
+                    state.testing = true;
+                    state.pending_test = Some(rx);
+                } else {
+                    state.error = Some("连不上本地服务".into());
+                }
+            }
         }
     }
 
@@ -490,14 +536,23 @@ pub fn render_sync_config_sheet(
     }
 }
 
+fn form_owner_repo(state: &SyncConfigFormState) -> Option<(String, String)> {
+    let target = state.target.trim();
+    let repo = state.repo.trim();
+    parse_repo_slug(target).or_else(|| parse_repo_slug(&format!("{target}/{repo}")))
+}
+
 pub fn build_sync_config(state: &SyncConfigFormState) -> Result<SyncConfigDto, String> {
-    let owner = state.owner.trim().to_string();
-    let repo = state.repo.trim().to_string();
-    let remote_url = if owner.is_empty() && repo.is_empty() {
-        String::new()
-    } else {
-        format_repo_slug(&owner, &repo)
-            .ok_or_else(|| "请填写有效的账号名称和私有仓库名".to_string())?
+    let (remote_url, owner, repo) = match form_owner_repo(state) {
+        Some((owner, repo)) => (format!("{owner}/{repo}"), owner, repo),
+        None if state.target.trim().is_empty() && state.repo.trim().is_empty() => {
+            (String::new(), String::new(), String::new())
+        }
+        None => {
+            return Err(
+                "认不出这个仓库地址，请粘贴 owner/repo、github.com/owner/repo 或完整链接".into(),
+            );
+        }
     };
     let branch_raw = state.branch.trim().to_string();
     let branch = if branch_raw.is_empty() {
@@ -522,13 +577,8 @@ pub fn build_sync_config(state: &SyncConfigFormState) -> Result<SyncConfigDto, S
     let mut next = state.base.clone();
     let was_empty = next.remote_url.trim().is_empty();
     next.remote_url = remote_url.clone();
-    if let Some((po, pr)) = parse_repo_slug(&remote_url) {
-        next.github_owner = po;
-        next.github_repo = pr;
-    } else {
-        next.github_owner.clear();
-        next.github_repo.clear();
-    }
+    next.github_owner = owner;
+    next.github_repo = repo;
     next.branch = branch;
     next.device_name = device_name;
     next.proxy = "inherit".into();

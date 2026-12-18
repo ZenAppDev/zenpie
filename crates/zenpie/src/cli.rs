@@ -712,12 +712,15 @@ fn run_sync_command(home: Option<&PathBuf>, command: SyncCommand) -> ExitCode {
             if eff_url.is_empty() && (eff_owner.is_empty() || eff_repo.is_empty()) {
                 return fail("请提供目标仓库（位置参数 / --url，或同时传入 --owner 与 --repo）");
             }
+            let remote_url = if eff_url.is_empty() {
+                format!("{eff_owner}/{eff_repo}")
+            } else {
+                eff_url
+            };
             let generate = enable_secrets && sync_key.is_none();
             let cfg = zenpie_api::SyncConfigDto {
                 enabled: true,
-                remote_url: eff_url,
-                github_owner: eff_owner,
-                github_repo: eff_repo,
+                remote_url,
                 branch,
                 device_name: device_name.unwrap_or_default(),
                 sync_secrets: enable_secrets,

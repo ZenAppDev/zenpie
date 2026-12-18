@@ -23,7 +23,7 @@ pub fn format_token_count(n: u64) -> String {
         let frac = scaled_hundredths % 100;
         if frac == 0 {
             format!("{whole}{suffix}")
-        } else if frac % 10 == 0 {
+        } else if frac.is_multiple_of(10) {
             format!("{whole}.{}{suffix}", frac / 10)
         } else {
             format!("{whole}.{frac:02}{suffix}")

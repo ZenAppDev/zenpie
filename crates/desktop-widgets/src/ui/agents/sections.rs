@@ -27,13 +27,13 @@ pub fn derive_global_policy_defaults(
     detected_rows: &[&LiveAgentRow],
 ) -> (AgentOwnershipMode, bool, bool, bool, bool, bool) {
     if detected_rows.is_empty() {
-        return (AgentOwnershipMode::Merge, true, true, true, true, false);
+        return (AgentOwnershipMode::default(), true, true, true, true, false);
     }
     let first = &detected_rows[0].policy;
     let mode = if detected_rows.iter().all(|r| r.policy.mode == first.mode) {
         first.mode
     } else {
-        AgentOwnershipMode::Merge
+        AgentOwnershipMode::default()
     };
     let sync_models = detected_rows.iter().any(|r| r.policy.sync_models);
     let sync_mcp = detected_rows.iter().any(|r| r.policy.sync_mcp);
@@ -285,7 +285,7 @@ pub fn render_global_strategy_strip(
         derive_global_policy_defaults(detected_rows);
     let mut next_mode = match mode {
         AgentOwnershipMode::FullTakeover => AgentOwnershipMode::FullTakeover,
-        _ => AgentOwnershipMode::Merge,
+        _ => AgentOwnershipMode::default(),
     };
     let mode_idx = usize::from(next_mode == AgentOwnershipMode::FullTakeover);
     let mut changed = false;
@@ -388,7 +388,7 @@ pub fn render_global_strategy_strip(
                                     .gap(14.0)
                                     .children(|ui| {
                                         ui.column().w(1.0).h(22.0).bg(c(p.hairline));
-                                        label(ui, type_scale::SUB, p.text_secondary, "接入方式");
+                                        label(ui, type_scale::SUB, p.text_secondary, "怎么接管");
                                         ui.row()
                                             .p(3.0)
                                             .gap(2.0)

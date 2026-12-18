@@ -4,20 +4,9 @@ use zenpie_x::ota::{AssetFamily, PendingManifest, PreparedUpdate, UpdateState};
 use crate::session::OtaSnapshot;
 use crate::shell::{PageId, SettingsSection};
 use crate::tokens::{AccentPreset, AppearanceMode, Palette, ThemeMode, ThemePreset};
+use crate::ui::test_support::write_offscreen_png;
 use crate::ui::{ShellView, build_font_set, palette_to_cpui_theme};
 use crate::updater::UpdatePreferences;
-
-fn write_offscreen_png(dir: &str, filename: &str, snap: &cpui::Snapshot) {
-    let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
-    for &px in &snap.pixels {
-        rgba.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, px as u8, 0xFF]);
-    }
-    if let Some(bmp) = cpui::Bitmap::from_rgba(snap.width, snap.height, rgba)
-        && let Some(img) = cpui::ClipboardImage::from_bitmap(&bmp)
-    {
-        let _ = std::fs::write(std::path::Path::new(dir).join(filename), img.into_png());
-    }
-}
 
 fn seed_about_shell(mode: ThemeMode, preset: ThemePreset, appearance: AppearanceMode) -> ShellView {
     let mut shell = ShellView::new(PageId::Settings(SettingsSection::About), mode, false)

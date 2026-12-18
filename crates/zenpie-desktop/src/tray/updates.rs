@@ -1,12 +1,13 @@
 use std::time::{Duration, Instant};
 
-use zenpie_x::ota::{MAX_AUTO_APPLY_FAILURES, UpdateState, auto_apply_backoff};
+use zenpie_x::ota::{MAX_AUTO_APPLY_FAILURES, UpdateState};
 
 use crate::plugins::PluginCenter;
 use crate::tray_memory::collect_allocator_memory;
 use crate::updater::{
     DEFAULT_IDLE_AUTO_UPDATE_SECS, DesktopUpdater, IdleAutoUpdateCheck, OtaApplyLock,
-    UpdatePreferences, is_ota_apply_in_progress, should_auto_apply_when_idle,
+    UpdatePreferences, auto_update_backoff_deadline, is_ota_apply_in_progress,
+    should_auto_apply_when_idle,
 };
 
 use super::snapshot::{open_local_host_refreshed, probe_local_admin};
@@ -14,20 +15,6 @@ use super::worker::SyncWorker;
 use super::{TrayUpdatePhase, format_tray_plugin_update_notice};
 
 pub(super) const TRAY_PERIODIC_OTA_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
-
-fn tray_backoff_deadline(
-    guard: &crate::updater::IdleAutoUpdateGuard,
-) -> Option<tokio::time::Instant> {
-    if guard.is_paused_non_retryable() || guard.consecutive_failures() >= MAX_AUTO_APPLY_FAILURES {
-        return None;
-    }
-    let delay = auto_apply_backoff(guard.consecutive_failures());
-    if delay.is_zero() {
-        None
-    } else {
-        Some(tokio::time::Instant::now() + delay)
-    }
-}
 
 impl SyncWorker {
     pub(super) fn record_initial_update_state(&mut self, u: DesktopUpdater, state: UpdateState) {
@@ -245,7 +232,7 @@ impl SyncWorker {
         let now = Instant::now();
         if let UpdateState::Available(offer) = u.state().clone() {
             if !self.idle_ota_guard.can_attempt(&offer.version, now) {
-                self.idle_ota_earliest_at = tray_backoff_deadline(&self.idle_ota_guard);
+                self.idle_ota_earliest_at = auto_update_backoff_deadline(&self.idle_ota_guard);
                 self.updater = Some(u);
                 return;
             }
@@ -265,7 +252,7 @@ impl SyncWorker {
                 Err(err) => {
                     self.idle_ota_guard
                         .record_failure(&ver, &err, Instant::now());
-                    self.idle_ota_earliest_at = tray_backoff_deadline(&self.idle_ota_guard);
+                    self.idle_ota_earliest_at = auto_update_backoff_deadline(&self.idle_ota_guard);
                     tracing::warn!(version = %ver, "托盘后台自动下载更新失败：{err}");
                     self.updater = Some(u);
                     return;
@@ -282,7 +269,7 @@ impl SyncWorker {
         };
         let ver = prep.version.clone();
         if !self.idle_ota_guard.can_attempt(&ver, Instant::now()) {
-            self.idle_ota_earliest_at = tray_backoff_deadline(&self.idle_ota_guard);
+            self.idle_ota_earliest_at = auto_update_backoff_deadline(&self.idle_ota_guard);
             self.updater = Some(u);
             return;
         }
@@ -362,7 +349,7 @@ impl SyncWorker {
             Err(err) => {
                 self.idle_ota_guard
                     .record_failure(&ver, &err, Instant::now());
-                self.idle_ota_earliest_at = tray_backoff_deadline(&self.idle_ota_guard);
+                self.idle_ota_earliest_at = auto_update_backoff_deadline(&self.idle_ota_guard);
                 tracing::warn!(version = %ver, "托盘空闲自动重启更新失败，已进入退避：{err}");
                 self.updater = Some(u);
             }

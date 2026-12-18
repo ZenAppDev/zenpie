@@ -20,6 +20,21 @@ pub struct Affine2D {
     pub f: f32,
 }
 
+impl std::ops::Mul for Affine2D {
+    type Output = Self;
+
+    fn mul(self, rhs: Self) -> Self {
+        Self {
+            a: self.a * rhs.a + self.c * rhs.b,
+            b: self.b * rhs.a + self.d * rhs.b,
+            c: self.a * rhs.c + self.c * rhs.d,
+            d: self.b * rhs.c + self.d * rhs.d,
+            e: self.a * rhs.e + self.c * rhs.f + self.e,
+            f: self.b * rhs.e + self.d * rhs.f + self.f,
+        }
+    }
+}
+
 impl Affine2D {
     pub const IDENTITY: Self = Self {
         a: 1.0,
@@ -69,17 +84,6 @@ impl Affine2D {
         Self {
             b: deg.to_radians().tan(),
             ..Self::IDENTITY
-        }
-    }
-
-    pub fn mul(self, rhs: Self) -> Self {
-        Self {
-            a: self.a * rhs.a + self.c * rhs.b,
-            b: self.b * rhs.a + self.d * rhs.b,
-            c: self.a * rhs.c + self.c * rhs.d,
-            d: self.b * rhs.c + self.d * rhs.d,
-            e: self.a * rhs.e + self.c * rhs.f + self.e,
-            f: self.b * rhs.e + self.d * rhs.f + self.f,
         }
     }
 
@@ -180,7 +184,7 @@ impl ParsedSvgIcon {
 
         let mut cpui_path = Path::new();
         for shape in &self.shapes {
-            let xf = view_xf.mul(shape.style.transform);
+            let xf = view_xf * shape.style.transform;
             cpui_path.clear();
             for &seg in &shape.path.segs {
                 match seg {
@@ -795,7 +799,7 @@ pub fn apply_single_style(style: &mut SvgStyle, key: &str, val: &str) {
         }
     } else if key.eq_ignore_ascii_case("transform") {
         let local = parse_transform_list(val);
-        style.transform = style.transform.mul(local);
+        style.transform = style.transform * local;
     }
 }
 
@@ -948,9 +952,11 @@ pub fn parse_transform_list(input: &str) -> Affine2D {
             ("scale", [s]) => Affine2D::scale(*s, *s),
             ("scale", [sx, sy, ..]) => Affine2D::scale(*sx, *sy),
             ("rotate", [deg]) => Affine2D::rotate_deg(*deg),
-            ("rotate", [deg, cx, cy, ..]) => Affine2D::translate(*cx, *cy)
-                .mul(Affine2D::rotate_deg(*deg))
-                .mul(Affine2D::translate(-*cx, -*cy)),
+            ("rotate", [deg, cx, cy, ..]) => {
+                Affine2D::translate(*cx, *cy)
+                    * Affine2D::rotate_deg(*deg)
+                    * Affine2D::translate(-*cx, -*cy)
+            }
             ("skewx", [deg, ..]) => Affine2D::skew_x_deg(*deg),
             ("skewy", [deg, ..]) => Affine2D::skew_y_deg(*deg),
             ("matrix", [a, b, c, d, e, f, ..]) => Affine2D {
@@ -963,7 +969,7 @@ pub fn parse_transform_list(input: &str) -> Affine2D {
             },
             _ => continue,
         };
-        result = result.mul(step);
+        result = result * step;
     }
     result
 }

@@ -116,7 +116,13 @@ impl ShellView {
         actions: SyncCardActions,
     ) {
         if let Some((cfg, focus_key)) = actions.open_config_sheet {
-            sheets.open_config(ui, cfg, focus_key);
+            let single_target = self
+                .live
+                .as_ref()
+                .and_then(|live| live.sync.as_ref())
+                .and_then(|sync| sync.backend_ui.as_deref())
+                .is_some_and(|hints| !hints.supports_owner_repo);
+            sheets.open_config(ui, cfg, focus_key, single_target);
         }
         if actions.open_snapshot_sheet {
             sheets.open_snapshot(ui);
@@ -148,8 +154,6 @@ impl ShellView {
             self.open_plugins(PluginSection::Marketplace, PluginCategory::Tools);
         } else if actions.goto_plugins {
             self.open_plugins(PluginSection::Marketplace, PluginCategory::All);
-        } else if actions.goto_agents {
-            self.goto(PageId::Agents);
         }
         if let Some(cmd) = actions.sync_cmd
             && let Some(live) = &self.live
@@ -161,53 +165,14 @@ impl ShellView {
 
 #[cfg(test)]
 mod tests {
-    use cpui::{Context, Offscreen, Rect, Theme};
+    use cpui::{Context, Offscreen, Theme};
     use zenpie_api::{SyncBackendUiHints, SyncConfigDto, SyncStatus};
 
     use crate::shell::{PageId, SettingsSection};
     use crate::tokens::ThemeMode;
     use crate::ui::ShellView;
     use crate::ui::state::LiveMatrix;
-
-    fn collect_texts(ctx: &Context) -> Vec<String> {
-        ctx.accessibility()
-            .nodes
-            .iter()
-            .filter_map(|(_, n)| n.label().or_else(|| n.value()).map(str::to_string))
-            .collect()
-    }
-
-    fn find_bounds(ctx: &Context, needle: &str) -> Option<Rect> {
-        ctx.accessibility().nodes.iter().find_map(|(_, n)| {
-            let text = n.label().or_else(|| n.value())?;
-            if text == needle {
-                let b = n.bounds()?;
-                Some(Rect::new(
-                    b.x0 as f32,
-                    b.y0 as f32,
-                    (b.x1 - b.x0) as f32,
-                    (b.y1 - b.y0) as f32,
-                ))
-            } else {
-                None
-            }
-        })
-    }
-
-    fn click_rect(ctx: &mut Context, off: &mut Offscreen, app: &mut ShellView, rect: Rect) {
-        let cx = rect.x + rect.w * 0.5;
-        let cy = rect.y + rect.h * 0.5;
-        ctx.input.pointer = Some((cx, cy));
-        ctx.input.pressed = true;
-        ctx.input.down = true;
-        ctx.frame(off, app);
-        ctx.input.pressed = false;
-        ctx.input.released = true;
-        ctx.input.down = false;
-        ctx.frame(off, app);
-        ctx.input.released = false;
-        ctx.frame(off, app);
-    }
+    use crate::ui::test_support::{click_rect, collect_texts, find_bounds};
 
     #[test]
     fn sync_page_hides_remote_controls_when_plugin_missing_and_stays_separated_from_remote_servers()
@@ -316,6 +281,71 @@ mod tests {
         assert!(
             drawer_texts.iter().any(|t| t.contains("空间命名")),
             "config drawer owner label must come dynamically from backend_ui"
+        );
+    }
+
+    #[test]
+    fn sync_page_single_target_backend_renders_one_pasted_repo_input() {
+        let (mut live, _rx) = LiveMatrix::new_for_test();
+        live.sync = Some(SyncStatus {
+            enabled: true,
+            git_available: true,
+            sync_plugin_id: Some("tools-git-sync".into()),
+            sync_plugin_name: Some("GitHub 私有仓库同步".into()),
+            config: SyncConfigDto {
+                enabled: true,
+                remote_url: "alice/zenpie-backup".into(),
+                github_owner: "alice".into(),
+                github_repo: "zenpie-backup".into(),
+                branch: "main".into(),
+                has_git_token: true,
+                ..Default::default()
+            },
+            backend_ui: Some(Box::new(SyncBackendUiHints {
+                dialog_title: Some("绑定 GitHub 私有仓库".into()),
+                target_label: Some("GitHub 私有仓库".into()),
+                target_placeholder: Some("直接粘贴 owner/repo 或 github.com/owner/repo".into()),
+                token_label: Some("GitHub 访问令牌（PAT）".into()),
+                supports_owner_repo: false,
+                ..Default::default()
+            })),
+            ..Default::default()
+        });
+        let mut app = ShellView::new(
+            PageId::Settings(SettingsSection::Sync),
+            ThemeMode::Dark,
+            false,
+        );
+        app.reduce_motion = true;
+        app.live = Some(live);
+
+        let mut off = Offscreen::new(1440.0, 900.0, 1.0).expect("offscreen");
+        let mut ctx = Context::new(Theme::dark());
+        ctx.frame(&mut off, &mut app);
+        ctx.frame(&mut off, &mut app);
+
+        let cfg_btn = find_bounds(&ctx, "连接设置").expect("连接设置 button");
+        click_rect(&mut ctx, &mut off, &mut app, cfg_btn);
+        let drawer_texts = collect_texts(&ctx);
+        assert!(
+            drawer_texts
+                .iter()
+                .any(|t| t.contains("绑定 GitHub 私有仓库")),
+            "single-target drawer title must come from backend_ui"
+        );
+        assert!(
+            drawer_texts.iter().any(|t| t.contains("GitHub 私有仓库")),
+            "single-target drawer must show the target label"
+        );
+        assert!(
+            drawer_texts
+                .iter()
+                .any(|t| t.contains("已识别：alice/zenpie-backup")),
+            "prefilled slug must be recognised inline"
+        );
+        assert!(
+            !drawer_texts.iter().any(|t| t.contains("账号或组织名")),
+            "single-target drawer must not render the split owner box"
         );
     }
 }

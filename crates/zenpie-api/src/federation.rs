@@ -515,10 +515,6 @@ pub struct SyncStatus {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SyncTestRequest {
     #[serde(default)]
-    pub github_owner: String,
-    #[serde(default)]
-    pub github_repo: String,
-    #[serde(default)]
     pub remote_url: String,
     #[serde(default = "default_sync_branch")]
     pub branch: String,
@@ -529,8 +525,6 @@ pub struct SyncTestRequest {
 impl fmt::Debug for SyncTestRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SyncTestRequest")
-            .field("github_owner", &self.github_owner)
-            .field("github_repo", &self.github_repo)
             .field("remote_url", &self.remote_url)
             .field("branch", &self.branch)
             .field("git_token", &self.git_token.as_ref().map(|_| "<redacted>"))

@@ -83,9 +83,9 @@ fn schema_v1() -> u32 {
 pub enum AgentOwnershipMode {
     Private,
 
-    #[default]
     Merge,
 
+    #[default]
     FullTakeover,
 }
 
@@ -100,9 +100,9 @@ impl AgentOwnershipMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Private => "私有保留",
-            Self::Merge => "合并共管",
-            Self::FullTakeover => "全权接管",
+            Self::Private => "未接管",
+            Self::Merge => "合并本地",
+            Self::FullTakeover => "覆盖本地",
         }
     }
 }
@@ -134,7 +134,7 @@ pub struct AgentSyncPolicy {
 impl Default for AgentSyncPolicy {
     fn default() -> Self {
         Self {
-            mode: AgentOwnershipMode::Merge,
+            mode: AgentOwnershipMode::default(),
             sync_models: true,
             sync_mcp: true,
             sync_skills: true,

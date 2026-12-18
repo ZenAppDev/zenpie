@@ -146,7 +146,7 @@ async fn tray_worker_reloads_agents_enabled_and_synced_in_main_window_on_unidle(
     assert_eq!(snap.agents[0].name, "Tray Unidle CLI");
     assert_eq!(snap.agents[0].active_model, "deepseek-v4.1-flash");
     assert!(snap.agents[0].synced);
-    assert_eq!(snap.agents[0].mode_label, "合并共管");
+    assert_eq!(snap.agents[0].mode_label, "合并本地");
 }
 
 #[tokio::test]

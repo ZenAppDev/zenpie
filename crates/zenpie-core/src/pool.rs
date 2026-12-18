@@ -131,10 +131,6 @@ impl KeyPool {
         }
     }
 
-    pub fn with_keys(keys: Vec<KeySlot>, clock: Arc<dyn Clock>) -> Self {
-        Self::new(PoolConfig::default(), keys, clock)
-    }
-
     pub fn len(&self) -> usize {
         self.slots.lock().expect("池锁不可中毒").len()
     }
