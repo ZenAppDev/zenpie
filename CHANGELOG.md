@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-18
+
 ### Added
 
 - 「设置 → 备份与同步 → 连接设置」的仓库输入合并为一个框：直接粘贴 `owner/repo`、`github.com/owner/repo` 或完整链接即可自动识别（配合 `tools-git-sync` ≥ 0.0.6），不再分开填用户名和仓库名。
@@ -421,7 +423,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/ZenAppDev/zenpie/compare/v0.1.5...v0.1.6
 [0.1.3]: https://github.com/ZenAppDev/zenpie/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ZenAppDev/zenpie/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ZenAppDev/zenpie/compare/v0.1.0...v0.1.1
