@@ -37,14 +37,24 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
   RUSTFLAGS: -D warnings
   RUST_TOOLCHAIN: stable
+  RUSTUP_TOOLCHAIN: stable
   IMAGE: ghcr.io/zenappdev/zenpie
 
 jobs:
-  fmt:
-    if: &pr-checks ${{ (github.event_name == 'pull_request' && github.event.action != 'labeled') || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none') }}
-    name: Format
+  checks:
+    if: &pr-checks >-
+      (github.event_name == 'pull_request' && github.event.action != 'labeled')
+      || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none')
+      || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
+          && (contains(toJSON(github.event.commits.*.modified), 'Cargo.toml')
+              || contains(toJSON(github.event.commits.*.modified), 'Cargo.lock')
+              || contains(toJSON(github.event.commits.*.added), 'Cargo.toml')
+              || contains(toJSON(github.event.commits.*.modified), 'rust-toolchain.toml')
+              || contains(toJSON(github.event.commits.*.modified), '.github/workflows/ci.yml')))
+    name: PR Checks (fmt, deny, deps, package, scripts)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,22 +62,23 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt
-      - run: cargo fmt --all --check
-
-  deps:
-    if: *pr-checks
-    name: Dependency Guard (zero C)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
-      - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: check bans licenses sources
-      - run: cargo test -p zenpie-deps-guard
+          shared-key: pr-checks
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Format check
+        run: cargo fmt --all --check
+      - name: Release scripts self-test
+        run: python3 tests/e2e/release_pipeline.py
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: Dependency audit (cargo-deny)
+        run: cargo deny check bans licenses sources
+      - name: Dependency & hygiene guard (zenpie-deps-guard)
+        run: cargo test -p zenpie-deps-guard
+      - name: Contract crates package
+        run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin
 
   gateway-zero-c:
     if: *pr-checks
@@ -79,23 +90,14 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: pr-gateway-zero-c
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build core, host & gateway crates with CC disabled
         env:
           CC: /bin/false
           CXX: /bin/false
         run: cargo build -p zenpie-gateway -p zenpie-host -p zenpie-core
-
-  publishable:
-    if: *pr-checks
-    name: Contract Crates Package
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin
 
   test:
     if: github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none'
@@ -108,6 +110,11 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test-workspace
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: Install Linux fonts for CPUI tests
         run: |
           sudo apt-get update
@@ -115,15 +122,9 @@ jobs:
       - name: Lint workspace
         run: cargo clippy --workspace --all-targets
       - name: Unit and contract tests
-        run: cargo test --workspace --exclude zenpie-e2e
-
-  check-release:
-    if: *pr-checks
-    name: Release scripts
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 tests/e2e/release_pipeline.py
+        run: |
+          cargo nextest run --workspace --exclude zenpie-e2e --no-tests=pass
+          cargo test --doc --workspace --exclude zenpie-e2e
 
   e2e:
     if: &manual-e2e ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none' && inputs.run_e2e }}
@@ -212,7 +213,9 @@ jobs:
 
   release-plan:
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]')
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
+        && (contains(toJSON(github.event.commits.*.message), '[release]')
+            || contains(toJSON(github.event.commits.*.message), '[release:rc]')))
       || (github.event_name == 'workflow_dispatch' && inputs.release_mode != 'none')
       || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
@@ -286,7 +289,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.release-plan.outputs.version }}
-      PROFILE: dist
+      PROFILE: ${{ needs.release-plan.outputs.prerelease == 'true' && 'dist-rc' || 'dist' }}
     defaults:
       run:
         shell: bash
@@ -300,11 +303,13 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-${{ matrix.target }}-dist-thin
+          shared-key: release-${{ matrix.target }}-${{ needs.release-plan.outputs.prerelease == 'true' && 'dist-rc' || 'dist-thin' }}
           cache-on-failure: true
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: ${{ runner.os == 'macOS' && 'pip' || '' }}
+          cache-dependency-path: ${{ runner.os == 'macOS' && 'scripts/release/requirements-dmg.txt' || '' }}
       - run: python -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
       - name: Setup macOS code signing
         if: runner.os == 'macOS'
@@ -355,23 +360,42 @@ jobs:
           tool: cargo-auditable
       - name: Build zenpie (macOS and Windows)
         run: python scripts/release/cargo_release_build.py --profile "$PROFILE" --target "$TARGET" -p zenpie --bin zenpie
-      - name: Sign and notarize macOS binary
+      - name: Sign macOS binary
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-        run: python3 scripts/release/macos_sign.py sign-binaries "target/$TARGET/$PROFILE/zenpie" --notarize
-      - run: python scripts/release/package.py --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
-      - name: Package, sign, and notarize macOS DMG
+        run: python3 scripts/release/macos_sign.py sign-binaries "target/$TARGET/$PROFILE/zenpie"
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        run: python scripts/release/package.py --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+      - name: Package macOS archive & DMG (parallel notarization)
         if: runner.os == 'macOS'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
-          python3 -m pip install -r scripts/release/requirements-dmg.txt
-          bash scripts/release/make_dmg.sh "$VERSION" "target/$TARGET/$PROFILE" dist
+          set -euo pipefail
+          bin_notary_pid=""
+          bin_notary_log="$RUNNER_TEMP/macos-bin-notary.log"
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            python3 scripts/release/macos_sign.py notarize-binaries "target/$TARGET/$PROFILE/zenpie" > "$bin_notary_log" 2>&1 &
+            bin_notary_pid=$!
+          fi
+          dmg_status=0
+          {
+            python3 scripts/release/package.py --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+            python3 -m pip install -r scripts/release/requirements-dmg.txt
+            bash scripts/release/make_dmg.sh "$VERSION" "target/$TARGET/$PROFILE" dist
+          } || dmg_status=$?
+          notary_status=0
+          if [ -n "$bin_notary_pid" ]; then
+            wait "$bin_notary_pid" || notary_status=$?
+            echo "=== macOS standalone binary notarization log ==="
+            cat "$bin_notary_log"
+          fi
+          if [ "$dmg_status" -ne 0 ]; then
+            exit "$dmg_status"
+          fi
+          exit "$notary_status"
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
@@ -413,7 +437,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           build-args: |
             RUST_TOOLCHAIN=${{ env.RUST_TOOLCHAIN }}
-            CARGO_PROFILE=dist
+            CARGO_PROFILE=${{ needs.release-plan.outputs.prerelease == 'true' && 'dist-rc' || 'dist' }}
           provenance: false
           labels: |
             org.opencontainers.image.title=zenpie
@@ -423,8 +447,8 @@ jobs:
             org.opencontainers.image.revision=${{ needs.release-plan.outputs.sha }}
             org.opencontainers.image.licenses=MIT
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=zenpie-${{ matrix.arch }}-dist-thin
-          cache-to: type=gha,mode=max,scope=zenpie-${{ matrix.arch }}-dist-thin
+          cache-from: type=gha,scope=zenpie-${{ matrix.arch }}-chef-${{ needs.release-plan.outputs.prerelease == 'true' && 'dist-rc' || 'dist' }}
+          cache-to: type=gha,mode=max,scope=zenpie-${{ matrix.arch }}-chef-${{ needs.release-plan.outputs.prerelease == 'true' && 'dist-rc' || 'dist' }}
       - env:
           DIGEST: ${{ steps.build.outputs.digest }}
           ARCH: ${{ matrix.arch }}
@@ -486,6 +510,9 @@ jobs:
     needs: [release-plan, release-publish]
     name: Release Image Tags
     runs-on: ubuntu-latest
+    concurrency:
+      group: docker-latest
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
@@ -499,7 +526,6 @@ jobs:
           pattern: image-digest-*
           merge-multiple: true
           path: ${{ runner.temp }}/digests
-      - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -523,14 +549,33 @@ jobs:
             --annotation "index:org.opencontainers.image.licenses=MIT" \
             -t "$IMAGE:$TAG" "${sources[@]}"
           docker buildx imagetools inspect "$IMAGE:$TAG"
-
-  release-image-latest:
-    needs: [release-plan, release-image-tags]
-    if: needs.release-plan.outputs.prerelease != 'true'
-    permissions:
-      contents: read
-      packages: write
-    uses: ./.github/workflows/docker-latest.yml
+      - name: Sync zenpie:latest
+        if: needs.release-plan.outputs.prerelease != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if out=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>&1); then
+            latest_tag=$out
+          elif [[ "$out" == *"HTTP 404"* ]]; then
+            echo "::notice::No release is marked Latest; zenpie:latest unchanged"
+            exit 0
+          else
+            echo "$out" >&2
+            exit 1
+          fi
+          [[ "$latest_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected latest tag: $latest_tag"; exit 1; }
+          if ! want=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$latest_tag" 2>/dev/null); then
+            echo "::warning::$IMAGE:$latest_tag does not exist; zenpie:latest unchanged"
+            exit 0
+          fi
+          have=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:latest" 2>/dev/null || true)
+          if [[ "$have" == "$want" ]]; then
+            echo "zenpie:latest already points at $latest_tag ($want)"
+            exit 0
+          fi
+          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$latest_tag"
+          echo "zenpie:latest -> $latest_tag ($want)"
 
   release-cleanup:
     if: always() && (needs.release-plan.outputs.cleanup_ref != '' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository))
@@ -548,7 +593,9 @@ jobs:
           TEMP_REF: ${{ needs.release-plan.outputs.cleanup_ref }}
         run: |
           [[ "$TEMP_REF" =~ ^ci/release-[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?-[0-9]+$ ]]
-          git push origin --delete "$TEMP_REF"
+          if git ls-remote --exit-code --heads origin "$TEMP_REF" >/dev/null 2>&1; then
+            git push origin --delete "$TEMP_REF"
+          fi
       - name: Remove one-shot release:rc PR label
         if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository
         env:
