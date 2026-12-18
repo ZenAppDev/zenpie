@@ -106,6 +106,9 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
     {
         gateway.insert("mcp_description".into(), Value::String(desc));
     }
+    if spec.policy.tier_rows_hidden {
+        gateway.insert("picker_tiers_hidden".into(), Value::Bool(true));
+    }
 
     let mut root = Map::new();
     root.insert("scope".into(), Value::String("global".into()));
@@ -685,6 +688,12 @@ async fn plan_agent_sync_inner<'a>(
                 None
             });
         let ordered = apply_agent_default_model(merged, preferred_default.as_deref());
+        let ordered: Vec<String> = ordered
+            .into_iter()
+            .enumerate()
+            .filter(|(idx, model)| *idx == 0 || policy.shows_model(model))
+            .map(|(_, model)| model)
+            .collect();
         let live_detailed = filtered_live_detailed.unwrap_or_default();
         let details = build_agent_model_details(
             &ordered,

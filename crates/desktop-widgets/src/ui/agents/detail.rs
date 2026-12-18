@@ -636,6 +636,69 @@ pub fn render_config_tab(
 
             hairline_h(ui, p);
 
+            let model_list_summary_text = super::model_list::model_list_summary(policy, entries);
+            ui.row()
+                .w_fill()
+                .py(18.0)
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(16.0)
+                .when(model_controls_disabled, |r| r.opacity(0.48))
+                .children(|ui| {
+                    render_setting_label_col(
+                        ui,
+                        p,
+                        IconName::Modules,
+                        "模型列表",
+                        "选择出现在该 Harness 模型列表里的模型",
+                    );
+
+                    let (_, pill_resp) = ui
+                        .row()
+                        .w_fill()
+                        .min_w(220.0)
+                        .min_h(40.0)
+                        .px(14.0)
+                        .py(6.0)
+                        .rounded(10.0)
+                        .bg(c(p.surface_container_high()))
+                        .border(1.0, c_alpha(p.hairline, 0.95))
+                        .when(!model_controls_disabled, |r| r.hover(|s| s.bg(hover_bg)))
+                        .items_center()
+                        .justify_between()
+                        .gap(10.0)
+                        .children_with_response(|ui| {
+                            label(
+                                ui,
+                                type_scale::BODY,
+                                p.text_primary,
+                                model_list_summary_text.as_str(),
+                            )
+                            .w_fill()
+                            .font_weight(weight(500));
+                            ui.icon(IconName::ChevronRight)
+                                .size(14.0)
+                                .text_color(c(p.text_secondary));
+                        });
+                    if !model_controls_disabled {
+                        pointer_on_hover(ui, &pill_resp);
+                        if pill_resp.clicked() {
+                            actions.push(AgentUiAction::OpenModelListSheet {
+                                plugin_id: pid.to_owned(),
+                                agent_name: display_name.to_string(),
+                                policy: policy.clone(),
+                                gateway_default: flags
+                                    .gateway_default_model
+                                    .map(ToString::to_string),
+                                entries: entries.to_vec(),
+                            });
+                        }
+                    }
+                });
+
+            hairline_h(ui, p);
+
             ui.row()
                 .w_fill()
                 .py(18.0)

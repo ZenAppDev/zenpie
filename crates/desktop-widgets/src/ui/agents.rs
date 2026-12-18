@@ -3,6 +3,7 @@ use crate::matrix::MatrixRow;
 use crate::session::LiveAgentRow;
 pub use crate::ui::key_sheet::format_context_tokens;
 use detail::AgentDetailTab;
+use model_list::AgentModelListSheetState;
 use model_picker::ModelPickerEntry;
 use sheets::AgentDefaultModelSheetState;
 use std::collections::BTreeMap;
@@ -70,6 +71,7 @@ pub struct AgentsUiState {
     pub global_ctx_text: String,
     pub global_ctx_error: Option<String>,
     pub model_sheet: Option<AgentDefaultModelSheetState>,
+    pub model_list_sheet: Option<AgentModelListSheetState>,
 }
 
 pub static AGENTS_UI_STATE: LazyLock<Mutex<AgentsUiState>> =
@@ -109,6 +111,17 @@ pub enum AgentUiAction {
         current_policy: AgentSyncPolicy,
         current_model_policy: ModelPolicyDto,
         effort: Option<String>,
+    },
+    OpenModelListSheet {
+        plugin_id: String,
+        agent_name: String,
+        policy: AgentSyncPolicy,
+        gateway_default: Option<String>,
+        entries: Vec<ModelPickerEntry>,
+    },
+    ApplyModelList {
+        plugin_id: String,
+        policy: AgentSyncPolicy,
     },
     SaveContextCap {
         plugin_id: String,
@@ -267,6 +280,7 @@ impl AgentRowColumns {
 pub mod detail;
 pub mod detail_tabs;
 pub mod launch_card;
+pub mod model_list;
 pub mod model_picker;
 #[cfg(test)]
 pub mod route_picker_tests;

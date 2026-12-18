@@ -91,6 +91,7 @@ impl AgentDefaultModelSheetState {
 pub fn clear_agent_sheet_states() {
     with_agents_ui(|s| {
         s.model_sheet = None;
+        s.model_list_sheet = None;
     });
 }
 

@@ -149,7 +149,7 @@ impl ShellView {
                                 });
                             for fl in visible_inflight.iter().copied().take(4) {
                                 let phase_lbl = match fl.phase {
-                                    zenpie_api::RequestPhase::Routing => "连接中",
+                                    zenpie_api::RequestPhase::Routing => "等待响应",
                                     zenpie_api::RequestPhase::Thinking => "思考中",
                                     zenpie_api::RequestPhase::ToolCalling => "调用工具",
                                     zenpie_api::RequestPhase::Answering => "回答中",

@@ -387,6 +387,8 @@ def app_icon(name, mode="dark", shape="tile", small=False):
         bg0, bg1 = LIGHT_BG
     if shape == "tile":
         x0, size, rad = BODY_INSET, BODY, BODY_RADIUS
+    elif shape == "app":
+        x0, size, rad = 0, ICON, BODY_RADIUS
     else:
         x0, size, rad = 0, ICON, 0
     sym_h = size * (AVATAR_SYMBOL if shape == "circle" else 1 / PHI)
@@ -406,7 +408,7 @@ def app_icon(name, mode="dark", shape="tile", small=False):
                 f'fill="none" stroke="{LIGHT_STROKE}" stroke-width="4"/>')
     sx = x0 + (size - sym_w) / 2
     sy = x0 + (size - sym_h) / 2 - size * OPTICAL_LIFT
-    body = base + place(sym, sx, sy, sym_h) + (edge if mode == "light" and shape in ("tile", "circle") else "")
+    body = base + place(sym, sx, sy, sym_h) + (edge if mode == "light" and shape in ("tile", "circle", "app") else "")
     return doc((ICON, ICON), body, defs)
 
 
@@ -580,7 +582,13 @@ def main():
             for s in (16, 32, 48, 64, 128, 256, 512, 1024):
                 svg = icons[(name, mode, "small")] if s <= SMALL_MAX_PX else icons[(name, mode)]
                 render(svg, icon_png(name, mode, s), s, s)
-            ico([(s, icon_png(name, mode, s)) for s in (16, 32, 48, 64, 256)], ROOT / f"icons/zenpie-{name}-{mode}.ico")
+            with tempfile.TemporaryDirectory() as tmp:
+                frames = []
+                for s in (16, 32, 48, 64, 256):
+                    p = Path(tmp, f"{s}.png")
+                    render(app_icon(name, mode, "app", small=s <= SMALL_MAX_PX), p, s, s)
+                    frames.append((s, p))
+                ico(frames, ROOT / f"icons/zenpie-{name}-{mode}.ico")
             for shape in ("circle", "square"):
                 render(app_icon(name, mode, shape), ROOT / f"png/avatar/zenpie-avatar-{name}-{mode}-{shape}-512.png", 512, 512)
         if name == DEFAULT and shutil.which("iconutil"):

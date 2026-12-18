@@ -568,6 +568,9 @@ pub fn policy_from_dto(dto: &AgentSyncPolicyDto) -> crate::agent_sync::AgentSync
         sync_rules: dto.sync_rules,
         default_model: dto.default_model.clone(),
         reasoning_effort: dto.reasoning_effort.clone(),
+        hidden_models: dto.hidden_models.clone(),
+        picked_models: dto.picked_models.clone(),
+        tier_rows_hidden: dto.tier_rows_hidden,
     }
 }
 
@@ -580,6 +583,9 @@ pub fn policy_to_dto(policy: &crate::agent_sync::AgentSyncPolicy) -> AgentSyncPo
         sync_rules: policy.sync_rules,
         default_model: policy.default_model.clone(),
         reasoning_effort: policy.reasoning_effort.clone(),
+        hidden_models: policy.hidden_models.clone(),
+        picked_models: policy.picked_models.clone(),
+        tier_rows_hidden: policy.tier_rows_hidden,
     }
 }
 

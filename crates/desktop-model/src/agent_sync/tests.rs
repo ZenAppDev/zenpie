@@ -227,6 +227,7 @@ fn agent_sync_policy_persists_and_inspects_private_configs() {
         sync_rules: false,
         default_model: Some("claude-sonnet-4".into()),
         reasoning_effort: Some("high".into()),
+        ..AgentSyncPolicy::default()
     };
     let saved =
         save_agent_sync_policy(dir.path(), "agent-opencode", policy.clone()).expect("save policy");

@@ -155,7 +155,7 @@ impl FlowFlight {
             return "已完成".into();
         }
         match self.phase {
-            RequestPhase::Routing => "连接中".into(),
+            RequestPhase::Routing => "等待响应".into(),
             RequestPhase::Thinking => {
                 let secs = self.phase_elapsed_secs(now_secs).max(1);
                 format!("思考中 · {secs}s")
