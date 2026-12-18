@@ -77,9 +77,9 @@ base64 = "0.23"
 mimalloc = "0.1.52"
 vc-ltl = "5.3.1"
 
-cpui = { version = "0.3.0", git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
-cpui-desktop = { version = "0.3.0", git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
-cpui-icons = { version = "0.3.0", git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
+cpui = "0.4.0"
+cpui-desktop = "0.4.0"
+cpui-icons = "0.4.0"
 
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 thiserror = "2"
