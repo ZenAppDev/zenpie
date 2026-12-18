@@ -215,7 +215,7 @@ fn post_install_activation_plan_respects_install_only_and_install_and_enable() {
 }
 
 #[test]
-fn auto_resync_scope_and_candidate_selection_cover_pi_and_skip_private_or_unsynced() {
+fn auto_resync_scope_and_candidate_selection_cover_pi_skip_private_and_take_over_unsynced() {
     assert_eq!(
         AutoResyncScope::for_sse_event("provider.models_updated"),
         Some(AutoResyncScope::models())
@@ -310,7 +310,8 @@ fn auto_resync_scope_and_candidate_selection_cover_pi_and_skip_private_or_unsync
         None,
     );
     let model_ids: Vec<&str> = model_cands.iter().map(|c| c.plugin_id.as_str()).collect();
-    assert_eq!(model_ids, vec!["agent-pi"]);
+    assert_eq!(model_ids, vec!["agent-pi", "agent-claude"]);
+    assert!(!model_cands[0].first_takeover && model_cands[1].first_takeover);
 
     let mcp_cands = select_auto_resync_candidates(
         &plugins,
@@ -322,7 +323,8 @@ fn auto_resync_scope_and_candidate_selection_cover_pi_and_skip_private_or_unsync
         None,
     );
     let mcp_ids: Vec<&str> = mcp_cands.iter().map(|c| c.plugin_id.as_str()).collect();
-    assert_eq!(mcp_ids, vec!["agent-pi", "agent-codex"]);
+    assert_eq!(mcp_ids, vec!["agent-pi", "agent-codex", "agent-claude"]);
+    assert_eq!(model_cands[1].policy.mode, AgentOwnershipMode::FullTakeover);
 }
 
 #[test]

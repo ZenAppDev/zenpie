@@ -124,6 +124,8 @@ pub struct AutoResyncCandidate {
     pub plugin_id: String,
     pub plugin_name: String,
     pub policy: AgentSyncPolicy,
+    /// 从未接管过的工具：首次自动接管不受触发范围限制，全量写入。
+    pub first_takeover: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -176,21 +178,51 @@ pub fn select_auto_resync_candidates(
         .iter()
         .filter(|p| p.state == LocalState::Active && p.slots.iter().any(|s| s == "agent"))
         .filter(|p| detections.get(&p.id).is_some_and(|(det, _)| *det))
-        .filter(|p| synced_plugin_ids.contains(&p.id))
         .filter(|p| only_plugin_id.is_none_or(|want| want == p.id))
         .filter(|p| only_targets.is_none_or(|targets| target_matches_plugin(targets, &p.id)))
         .filter_map(|p| {
             let policy = policies.get(&p.id).cloned().unwrap_or_default();
-            if policy.mode == AgentOwnershipMode::Private || !policy_matches_scope(&policy, scope) {
+            if policy.mode == AgentOwnershipMode::Private {
+                return None;
+            }
+            let first_takeover = !synced_plugin_ids.contains(&p.id);
+            if !first_takeover && !policy_matches_scope(&policy, scope) {
                 return None;
             }
             Some(AutoResyncCandidate {
                 plugin_id: p.id.clone(),
                 plugin_name: p.name.clone(),
                 policy,
+                first_takeover,
             })
         })
         .collect()
+}
+
+async fn finish_first_takeover(ctx: &AutoResyncContext, candidate: &AutoResyncCandidate) {
+    if let Err(e) = crate::agent_sync::save_agent_sync_policy(
+        &ctx.config_dir,
+        &candidate.plugin_id,
+        candidate.policy.clone(),
+    ) {
+        tracing::warn!(
+            plugin_id = %candidate.plugin_id,
+            error = %e,
+            "auto-takeover failed to persist policy"
+        );
+    }
+    if let Some(key_id) =
+        crate::agent_sync::local_key_id_for(&candidate.plugin_id, candidate.policy.sync_models)
+    {
+        let store = crate::agent_sync::AgentKeyStore::in_data_dir(&ctx.data_dir);
+        if let Err(e) = crate::agent_sync::ensure_agent_api_key(&ctx.admin, &store, &key_id).await {
+            tracing::warn!(
+                plugin_id = %candidate.plugin_id,
+                error = %e,
+                "auto-takeover failed to provision local key"
+            );
+        }
+    }
 }
 
 pub async fn auto_resync_local_agents(
@@ -243,6 +275,7 @@ pub async fn auto_resync_local_agents(
 
     let mut report = AutoResyncReport::default();
     let mut keys_changed = false;
+    let mut takeover_names = Vec::new();
     for candidate in candidates {
         let plan_res = match shared_ctx.as_ref() {
             Some(shared) => {
@@ -272,7 +305,11 @@ pub async fn auto_resync_local_agents(
         };
         match plan_res {
             Ok(preview) => {
-                let preview = preview.without_keychain();
+                let preview = if candidate.first_takeover {
+                    preview
+                } else {
+                    preview.without_keychain()
+                };
                 if preview.is_empty() {
                     continue;
                 }
@@ -291,6 +328,11 @@ pub async fn auto_resync_local_agents(
                 }
                 match ctx.host.apply(&preview, &preview.digest) {
                     Ok(_) => {
+                        if candidate.first_takeover {
+                            finish_first_takeover(ctx, &candidate).await;
+                            takeover_names.push(candidate.plugin_name.clone());
+                            keys_changed = true;
+                        }
                         let pruned = crate::agent_sync::prune_agent_keys_for_plugin(
                             &ctx.admin,
                             &ctx.host,
@@ -328,6 +370,12 @@ pub async fn auto_resync_local_agents(
         let _ = ctx.tx.send(Update::Agents(
             live_agent_rows(&ctx.host, &ctx.config_dir, &ctx.data_dir).await,
         ));
+    }
+    if !takeover_names.is_empty() {
+        let _ = ctx.tx.send(Update::Notice(format!(
+            "已自动接管 {}（默认覆盖本地，不想接管可在「AI 工具」里点「停止接管」）",
+            takeover_names.join("、")
+        )));
     }
     if keys_changed && let Ok(keys) = ctx.admin.api_keys().await {
         let _ = ctx.tx.send(Update::ApiKeys(keys));
@@ -570,29 +618,20 @@ pub async fn handle_apply_agent_sync(
                 return;
             }
             let store = crate::agent_sync::AgentKeyStore::in_data_dir(&rt.data_dir);
-            let delivery = crate::agent_labels::auth_delivery_for(&plugin_id);
-            let has_launch = crate::agent_labels::launch_spec_for(&plugin_id).is_some();
             let shell_wrapper_updated = matches!(
                 effective_preview.launcher,
                 Some(zenpie_agent::LauncherPlanOp::Upsert(_))
             );
-            let fallback_agent_id = crate::agent_labels::canonical_agent_key(&plugin_id);
-            let key_id = delivery
-                .as_ref()
-                .map(|d| d.agent_key_id.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(fallback_agent_id);
-            let needs_local_key = (has_launch && sync_models_enabled)
-                || delivery.as_ref().is_some_and(|d| {
-                    d.kind == "desktop_key_store" || (d.kind == "env_vars" && sync_models_enabled)
-                });
-            let ensured_local_key = if needs_local_key && !key_id.is_empty() {
-                crate::agent_sync::ensure_agent_api_key(&rt.local_admin, &store, &key_id)
-                    .await
-                    .is_ok()
-            } else {
-                false
-            };
+            let ensured_local_key =
+                match crate::agent_sync::local_key_id_for(&plugin_id, sync_models_enabled) {
+                    Some(key_id) => {
+                        crate::agent_sync::ensure_agent_api_key(&rt.local_admin, &store, &key_id)
+                            .await
+                            .is_ok()
+                    }
+                    None => false,
+                };
+            let delivery = crate::agent_labels::auth_delivery_for(&plugin_id);
             if shell_wrapper_updated {
                 notice = format!(
                     "{notice}；终端自动启动已生效，新开终端直接运行即可，已打开的终端可在详情页复制启动命令"

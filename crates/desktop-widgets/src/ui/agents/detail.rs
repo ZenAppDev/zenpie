@@ -105,7 +105,7 @@ pub fn format_agent_sync_summary(
         return "这台电脑上没找到它".to_string();
     }
     if row.policy.mode == AgentOwnershipMode::Private {
-        return "还没接管 · 调好下面的配置后点「开始接管」".to_string();
+        return "已停止接管 · 想再接管就点「开始接管」".to_string();
     }
     let mode_lbl = match row.policy.mode {
         AgentOwnershipMode::FullTakeover => "覆盖本地",
@@ -159,7 +159,7 @@ pub fn render_agent_detail_card(
     } else if mode == AgentOwnershipMode::FullTakeover && row.private_state.has_any_private() {
         (Status::Warn, "覆盖本地")
     } else if mode == AgentOwnershipMode::Private {
-        (Status::Idle, "未接管")
+        (Status::Idle, "已停止接管")
     } else {
         (Status::Ok, "已接管")
     };

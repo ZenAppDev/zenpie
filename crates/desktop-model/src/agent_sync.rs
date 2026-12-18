@@ -35,8 +35,8 @@ pub use self::inspect::{
 };
 pub use self::keys::{
     AgentKeyStore, desktop_sync_key_label, ensure_agent_api_key, is_managed_desktop_sync_key,
-    parse_desktop_sync_key_agent, peek_valid_agent_api_key, prune_agent_keys_for_plugin,
-    prune_stale_agent_api_keys, self_heal_duplicate_agent_api_keys,
+    local_key_id_for, parse_desktop_sync_key_agent, peek_valid_agent_api_key,
+    prune_agent_keys_for_plugin, prune_stale_agent_api_keys, self_heal_duplicate_agent_api_keys,
 };
 pub use self::launch::{
     AgentLaunchUiStatus, ManualLaunchCommandInput, build_manual_launch_command,
