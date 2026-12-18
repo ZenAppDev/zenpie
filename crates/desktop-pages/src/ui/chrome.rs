@@ -814,20 +814,18 @@ impl ShellView {
                 if expanded { 1.0 } else { 0.0 },
                 motion_for(self.reduce_motion, 0.18),
             );
-            let body_h = ui.local(("nav-group-body-h", group_id), || 0.0_f32);
             if expanded || turn > 0.01 {
-                let mut reveal = ui.column().w_fill().overflow_hidden();
-                if turn < 1.0 {
-                    reveal = reveal.h((body_h * turn).max(0.0)).opacity(turn);
-                }
-                let (_, body_resp) = reveal.children_with_response(|ui| {
-                    ui.row()
+                let body_h = ui.local(("nav-group-body-h", group_id), || 0.0_f32);
+                let body = |ui: &mut Ui<'_>| {
+                    let mut child_action = None;
+                    let (_, resp) = ui
+                        .row()
                         .w_fill()
                         .pl(28.5)
                         .pr(10.0)
                         .py(2.0)
                         .gap(6.5)
-                        .children(|ui| {
+                        .children_with_response(|ui| {
                             ui.column().h_fill().pt(2.0).pb(7.0).children(|ui| {
                                 ui.column()
                                     .w(1.0)
@@ -852,13 +850,29 @@ impl ShellView {
                                 }
                             });
                         });
-                });
-                if expanded {
+                    (resp, child_action)
+                };
+                let (body_resp, act) = if turn < 1.0 {
+                    ui.column()
+                        .w_fill()
+                        .max_h((body_h * turn).max(0.0))
+                        .overflow_hidden()
+                        .opacity(turn)
+                        .children_with_response(body)
+                        .0
+                } else {
+                    body(ui)
+                };
+                if let Some(act) = act {
+                    child_action = Some(act);
+                }
+                let measured = body_resp.rect().h;
+                if measured > 0.0 {
                     ui.local_mut(
                         ("nav-group-body-h", group_id),
                         || 0.0_f32,
                         |h| {
-                            *h = body_resp.rect().h;
+                            *h = measured;
                         },
                     );
                 }
