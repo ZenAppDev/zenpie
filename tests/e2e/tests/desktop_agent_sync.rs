@@ -258,8 +258,10 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     );
 
     let oc_rules = read_text(uh, ".config/opencode/AGENTS.md");
-    assert!(oc_rules.contains("owner=\"agent-opencode\""));
-    assert!(oc_rules.contains("Always verify with real tests."));
+    assert_eq!(
+        oc_rules, global_rules,
+        "全权接管应整份覆盖 AGENTS.md，不写受管区块标记"
+    );
 
     assert_eq!(
         read_text(uh, ".config/opencode/skills/codebase-maintenance/SKILL.md"),
@@ -533,7 +535,10 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         &store,
         &inference_url,
         "agent-pi",
-        &AgentSyncPolicy::default(),
+        &AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
+            ..AgentSyncPolicy::default()
+        },
         Some(uh),
         Some(&uh.join(".config")),
     )
@@ -555,7 +560,10 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         &store,
         &inference_url,
         "agent-zed",
-        &AgentSyncPolicy::default(),
+        &AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
+            ..AgentSyncPolicy::default()
+        },
         Some(uh),
         Some(&uh.join(".config")),
     )
@@ -574,7 +582,10 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
         &store,
         &inference_url,
         "agent-zed",
-        &AgentSyncPolicy::default(),
+        &AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
+            ..AgentSyncPolicy::default()
+        },
         Some(uh),
         Some(&uh.join(".config")),
     )
@@ -591,9 +602,10 @@ async fn e2e_desktop_plan_agent_sync_wires_models_reusable_keys_rules_and_skills
     host.apply(&zed_preview, &zed_preview.digest)
         .expect("apply zed");
     let zed_rules = read_text(uh, ".config/zed/AGENTS.md");
-    assert!(
-        zed_rules.contains("zenpie:begin") && zed_rules.contains("Updated rule."),
-        "Zed 全局 AGENTS.md 应写入受管规则区块：{zed_rules}"
+    assert_eq!(
+        zed_rules,
+        std::fs::read_to_string(config_dir.join("AGENTS.md")).expect("global rules"),
+        "全权接管应把 Zed 全局 AGENTS.md 整份替换为当前全局规则，不写受管区块标记"
     );
     let zed_settings: Value =
         serde_json::from_str(&read_text(uh, ".config/zed/settings.json")).expect("zed settings");
@@ -645,7 +657,10 @@ async fn e2e_zed_sync_hands_gateway_key_to_keychain_and_unsync_deletes_it() {
         &store,
         &inference_url,
         "agent-zed",
-        &AgentSyncPolicy::default(),
+        &AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
+            ..AgentSyncPolicy::default()
+        },
         Some(uh),
         Some(&os_config),
     )
@@ -687,7 +702,10 @@ async fn e2e_zed_sync_hands_gateway_key_to_keychain_and_unsync_deletes_it() {
         &store,
         &inference_url,
         "agent-zed",
-        &AgentSyncPolicy::default(),
+        &AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
+            ..AgentSyncPolicy::default()
+        },
         Some(uh),
         Some(&os_config),
     )

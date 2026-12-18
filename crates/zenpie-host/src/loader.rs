@@ -73,6 +73,14 @@ struct LazyPluginSlot {
     plugin: RwLock<Option<Arc<WasmPlugin>>>,
 }
 
+type WasmSlotParts = (
+    Arc<LazyPluginSlot>,
+    Manifest,
+    String,
+    PathBuf,
+    Arc<RwLock<bool>>,
+);
+
 impl LazyPluginSlot {
     fn empty() -> Self {
         Self {
@@ -503,24 +511,7 @@ impl Loader {
                         self.shared.bus.activate_multi(slot, &manifest.id, handler)
                     }
                 }
-                None => {
-                    let factory = Self::make_lazy_factory(
-                        Arc::clone(&self.shared),
-                        Arc::clone(cell),
-                        dir.to_path_buf(),
-                        manifest.clone(),
-                        sha256.to_string(),
-                        Arc::clone(volatile_active),
-                        slot,
-                    );
-                    if is_exclusive {
-                        self.shared.bus.activate_lazy(slot, &manifest.id, factory)
-                    } else {
-                        self.shared
-                            .bus
-                            .activate_multi_lazy(slot, &manifest.id, factory)
-                    }
-                }
+                None => self.install_lazy_route(dir, manifest, sha256, cell, volatile_active, slot),
             };
             retired.extend(old.map_err(|e: BusError| LoadError::Instantiate(e.to_string()))?);
         }
@@ -586,22 +577,34 @@ impl Loader {
             {
                 continue;
             }
-            let factory = Self::make_lazy_factory(
-                Arc::clone(&self.shared),
-                Arc::clone(cell),
-                dir.to_path_buf(),
-                manifest.clone(),
-                sha256.to_string(),
-                Arc::clone(volatile_active),
-                slot,
-            );
-            let _ = if is_exclusive {
-                self.shared.bus.activate_lazy(slot, &manifest.id, factory)
-            } else {
-                self.shared
-                    .bus
-                    .activate_multi_lazy(slot, &manifest.id, factory)
-            };
+            let _ = self.install_lazy_route(dir, manifest, sha256, cell, volatile_active, slot);
+        }
+    }
+
+    fn install_lazy_route(
+        &self,
+        dir: &Path,
+        manifest: &Manifest,
+        sha256: &str,
+        cell: &Arc<LazyPluginSlot>,
+        volatile_active: &Arc<RwLock<bool>>,
+        slot: Slot,
+    ) -> Result<Option<Retired>, BusError> {
+        let factory = Self::make_lazy_factory(
+            Arc::clone(&self.shared),
+            Arc::clone(cell),
+            dir.to_path_buf(),
+            manifest.clone(),
+            sha256.to_string(),
+            Arc::clone(volatile_active),
+            slot,
+        );
+        if slot.cardinality() == Cardinality::Exclusive {
+            self.shared.bus.activate_lazy(slot, &manifest.id, factory)
+        } else {
+            self.shared
+                .bus
+                .activate_multi_lazy(slot, &manifest.id, factory)
         }
     }
 
@@ -737,7 +740,7 @@ impl Loader {
         self.retire(retired, Some(loaded)).await
     }
 
-    pub async fn plugin(&self, plugin_id: &str) -> Result<Arc<WasmPlugin>, LoadError> {
+    fn wasm_slot_parts(&self, plugin_id: &str) -> Result<WasmSlotParts, LoadError> {
         let (cell, manifest, sha, dir, active) = {
             let plugins = self.plugins.lock().unwrap_or_else(PoisonError::into_inner);
             let l = plugins
@@ -756,6 +759,11 @@ impl Loader {
                 manifest.kind.as_str().to_string(),
             ));
         }
+        Ok((cell, manifest, sha, dir, active))
+    }
+
+    pub async fn plugin(&self, plugin_id: &str) -> Result<Arc<WasmPlugin>, LoadError> {
+        let (cell, manifest, sha, dir, active) = self.wasm_slot_parts(plugin_id)?;
         let shared = Arc::clone(&self.shared);
         cell.get_or_try_init(|| shared.build(&dir, &manifest, &sha, active))
             .await
@@ -769,24 +777,7 @@ impl Loader {
         function: &str,
         args: &[u8],
     ) -> Result<Value, LoadError> {
-        let (cell, manifest, sha, dir, active) = {
-            let plugins = self.plugins.lock().unwrap_or_else(PoisonError::into_inner);
-            let l = plugins
-                .get(plugin_id)
-                .ok_or_else(|| LoadError::Instantiate(format!("插件 `{plugin_id}` 未上线")))?;
-            (
-                Arc::clone(&l.cell),
-                l.manifest.clone(),
-                l.sha256.clone(),
-                l.dir.clone(),
-                Arc::clone(&l.volatile_active),
-            )
-        };
-        if manifest.kind != PluginKind::Wasm {
-            return Err(LoadError::UnsupportedKind(
-                manifest.kind.as_str().to_string(),
-            ));
-        }
+        let (cell, manifest, sha, dir, active) = self.wasm_slot_parts(plugin_id)?;
         let args_hash = normalize_args_hash(args);
         if let Some(hit) = self.shared.metadata_cache.get(
             plugin_id,

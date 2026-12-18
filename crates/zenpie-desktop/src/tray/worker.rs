@@ -711,8 +711,7 @@ impl SyncWorker {
         let Some(plugin) = target else {
             return format!("已切换上下文上限为 {cap_label}（已打开会话需重载/重启生效）");
         };
-        let states = host.agent_sync_states();
-        if !states.contains_key(&plugin.id) {
+        if host.agent_sync_state(&plugin.id).is_none() {
             return format!(
                 "已切换上下文上限为 {cap_label}（{} 尚未接入同步，请在主界面同步后生效）",
                 plugin.name
@@ -722,7 +721,7 @@ impl SyncWorker {
         let agent_policy = policies.get(&plugin.id).cloned().unwrap_or_default();
         if agent_policy.mode == AgentOwnershipMode::Private || !agent_policy.sync_models {
             return format!(
-                "已切换上下文上限为 {cap_label}（{} 当前设为仅保留本地，未自动写回配置）",
+                "已切换上下文上限为 {cap_label}（{} 未打开接管开关，未自动写回配置）",
                 plugin.name
             );
         }

@@ -714,6 +714,23 @@ impl PluginInspectorState {
             .then_some(SAVE_BLOCKED_EMPTY)
     }
 
+    fn granted_hosts_or_fail(&mut self) -> Result<Option<Vec<String>>, ()> {
+        if self.row.host != PluginHost::Gateway {
+            return Ok(None);
+        }
+        match parse_and_normalize_hosts_text(&self.hosts_input) {
+            Ok(hosts) => {
+                self.hosts_input = hosts.join("\n");
+                Ok(Some(hosts))
+            }
+            Err(err) => {
+                self.error = Some(err.clone());
+                self.pending_toast = Some((err, true));
+                Err(())
+            }
+        }
+    }
+
     pub fn save_schema_form(&mut self, schema: &ConfigSchema, clock_offset: Duration) -> bool {
         if !self.detail_loaded {
             self.error = Some(SAVE_BLOCKED_NOT_LOADED.into());
@@ -742,20 +759,9 @@ impl PluginInspectorState {
                 return false;
             }
         };
-        let granted_hosts = if self.row.host == PluginHost::Gateway {
-            match parse_and_normalize_hosts_text(&self.hosts_input) {
-                Ok(hosts) => {
-                    self.hosts_input = hosts.join("\n");
-                    Some(hosts)
-                }
-                Err(err) => {
-                    self.error = Some(err.clone());
-                    self.pending_toast = Some((err, true));
-                    return false;
-                }
-            }
-        } else {
-            None
+        let granted_hosts = match self.granted_hosts_or_fail() {
+            Ok(hosts) => hosts,
+            Err(()) => return false,
         };
         let module = schema
             .module
@@ -808,20 +814,9 @@ impl PluginInspectorState {
             self.pending_toast = Some((err, true));
             return;
         }
-        let granted_hosts = if self.row.host == PluginHost::Gateway {
-            match parse_and_normalize_hosts_text(&self.hosts_input) {
-                Ok(hosts) => {
-                    self.hosts_input = hosts.join("\n");
-                    Some(hosts)
-                }
-                Err(err) => {
-                    self.error = Some(err.clone());
-                    self.pending_toast = Some((err, true));
-                    return;
-                }
-            }
-        } else {
-            None
+        let granted_hosts = match self.granted_hosts_or_fail() {
+            Ok(hosts) => hosts,
+            Err(()) => return,
         };
         self.run_detail_action(
             PluginDrawerRequest::SaveDetail {

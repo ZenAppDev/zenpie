@@ -738,7 +738,7 @@ async fn sync_push_with_cfg(
             auto_merged = plan.remote_ahead.clone();
         }
 
-        let mut merged_files = remote_full.clone();
+        let mut merged_files = remote_full;
         for path in &plan.local_ahead {
             if let Some(bytes) = local_files.get(path) {
                 merged_files.insert(path.clone(), bytes.clone());

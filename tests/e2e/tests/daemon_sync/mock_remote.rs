@@ -78,6 +78,8 @@ pub(crate) struct MockSyncRemote {
 }
 
 impl MockSyncRemote {
+    pub(crate) const REPO: &'static str = "e2e/mock-sync";
+
     pub(crate) async fn start() -> Self {
         let inner = Arc::new(Mutex::new(RepoInner::default()));
         let app = Router::new()
@@ -99,7 +101,11 @@ impl MockSyncRemote {
         }
     }
 
-    pub(crate) fn url(&self) -> String {
+    pub(crate) fn repo(&self) -> String {
+        Self::REPO.to_string()
+    }
+
+    pub(crate) fn base_url(&self) -> String {
         self.url.clone()
     }
 
@@ -139,7 +145,7 @@ async fn api_check(
     let head = state.lock().expect("lock").branches.get(branch).cloned();
     Json(json!({
         "ok": true,
-        "slug": "e2e/mock-sync",
+        "slug": MockSyncRemote::REPO,
         "branch": branch,
         "private": true,
         "head_commit": head,
@@ -234,7 +240,7 @@ async fn api_commit_push(
     })))
 }
 
-pub(crate) fn install_sync_plugin(home: &Path) {
+pub(crate) fn install_sync_plugin(home: &Path, base_url: &str) {
     let plugins_dir = home.join("data/plugins");
     fs::create_dir_all(&plugins_dir).expect("mkdir plugins");
     let mut spec = PluginSpec::new("e2e-sync-backend", Slot::Tools);
@@ -242,7 +248,11 @@ pub(crate) fn install_sync_plugin(home: &Path) {
     spec.capabilities.http_allow_hosts = vec!["127.0.0.1".into()];
     spec.capabilities.storage = true;
     spec.custom_entry_bytes = Some(guest_wasm(GuestVariant::Gateway).to_vec());
-    spec.write_to_dir(&plugins_dir.join("e2e-sync-backend"));
+    let plugin_dir = plugins_dir.join("e2e-sync-backend");
+    spec.write_to_dir(&plugin_dir);
+    let data_dir = plugin_dir.join("data");
+    fs::create_dir_all(&data_dir).expect("mkdir sync plugin data");
+    fs::write(data_dir.join("mock_sync_base_url"), base_url).expect("write mock sync base_url");
 }
 
 pub(crate) async fn activate_sync_plugin(admin: &AdminClient) {

@@ -2,40 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WebSearchMode {
-    #[default]
-    Auto,
-    NativeOnly,
-    Emulate,
-    Off,
-}
-
-impl WebSearchMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::NativeOnly => "native_only",
-            Self::Emulate => "emulate",
-            Self::Off => "off",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "auto" => Some(Self::Auto),
-            "native_only" | "native" => Some(Self::NativeOnly),
-            "emulate" => Some(Self::Emulate),
-            "off" => Some(Self::Off),
-            _ => None,
-        }
-    }
-
-    pub fn is_default(&self) -> bool {
-        matches!(self, Self::Auto)
-    }
-}
+pub use zenpie_api::WebSearchMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

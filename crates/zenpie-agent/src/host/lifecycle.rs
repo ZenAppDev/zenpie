@@ -476,23 +476,33 @@ impl LocalHost {
         self.refresh().await
     }
 
-    fn active_agent(&self, id: &str) -> Result<Candidate, HostError> {
+    fn ensure_active_agent(&self, id: &str) -> Result<(), HostError> {
         let records = lock(&self.records);
         let rec = records
             .get(id)
             .ok_or_else(|| HostError::NotFound(id.to_string()))?;
-        let c = rec
+        if !rec
             .candidate
-            .clone()
-            .filter(|c| c.manifest.modules.iter().any(|m| m.slot == Slot::Agent))
-            .ok_or_else(|| HostError::NotFound(id.to_string()))?;
+            .as_ref()
+            .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == Slot::Agent))
+        {
+            return Err(HostError::NotFound(id.to_string()));
+        }
         if rec.state != LocalState::Active {
             return Err(HostError::NotReady {
                 id: id.to_string(),
                 state: format!("{:?}", rec.state),
             });
         }
-        Ok(c)
+        Ok(())
+    }
+
+    fn active_agent(&self, id: &str) -> Result<Candidate, HostError> {
+        self.ensure_active_agent(id)?;
+        lock(&self.records)
+            .get(id)
+            .and_then(|rec| rec.candidate.clone())
+            .ok_or_else(|| HostError::NotFound(id.to_string()))
     }
 
     pub async fn call_agent(
@@ -501,7 +511,7 @@ impl LocalHost {
         function: &str,
         args: Value,
     ) -> Result<Value, HostError> {
-        self.active_agent(id)?;
+        self.ensure_active_agent(id)?;
         let plugin = self
             .loader
             .plugin(id)
@@ -781,6 +791,10 @@ impl LocalHost {
 
     pub fn agent_sync_states(&self) -> BTreeMap<String, AgentSyncRecord> {
         lock(&self.sync_state).agents.clone()
+    }
+
+    pub fn agent_synced_ids(&self) -> BTreeSet<String> {
+        lock(&self.sync_state).agents.keys().cloned().collect()
     }
 }
 

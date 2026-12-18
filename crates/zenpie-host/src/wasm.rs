@@ -16,6 +16,7 @@ use tokio::sync::{Notify, Semaphore, oneshot};
 use tokio::time::Instant;
 use wasmi::{CompilationMode, Config, CustomFuelCosts, Engine, Linker, Module};
 use zenpie_abi::core;
+use zenpie_core::config::{DEFAULT_PROTOCOL_MAX_INSTANCES, MAX_PROTOCOL_MAX_INSTANCES};
 
 pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY, TryNextChunk, live_body_handles};
 pub use instance::{CallError, CallOptions};
@@ -36,8 +37,6 @@ use instance::Instance;
 
 const WASM_PAGE: u64 = 64 * 1024;
 
-pub const DEFAULT_PROTOCOL_MAX_INSTANCES: usize = 32;
-pub const MAX_PROTOCOL_INSTANCES: usize = 128;
 pub const DEFAULT_IDLE_RECLAIM: Duration = Duration::from_secs(60);
 pub const MAX_POOLED_INSTANCE_MEMORY_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_LAZY_MODULE_EVICT_AFTER: Duration = Duration::from_secs(300);
@@ -192,7 +191,7 @@ impl WasmRuntime {
         let max_permits = if slots.contains(&Slot::Protocol) {
             self.config
                 .protocol_max_instances
-                .clamp(1, MAX_PROTOCOL_INSTANCES)
+                .clamp(1, MAX_PROTOCOL_MAX_INSTANCES)
         } else {
             self.config.max_instances.max(1)
         };
@@ -311,7 +310,6 @@ impl WeakModule {
 #[derive(Debug, Default)]
 struct Stats {
     instantiations: AtomicU64,
-    calls: AtomicU64,
     traps: AtomicU64,
     last_used_offset_ms: AtomicU64,
 }
@@ -399,10 +397,6 @@ impl WasmPlugin {
     pub fn active_calls(&self) -> usize {
         self.max_permits
             .saturating_sub(self.permits.available_permits())
-    }
-
-    pub fn calls(&self) -> u64 {
-        self.stats.calls.load(Ordering::Relaxed)
     }
 
     pub fn traps(&self) -> u64 {
@@ -573,7 +567,6 @@ impl WasmPlugin {
             fuel_slice: self.runtime.config.fuel_slice,
             stream_idle_timeout: self.runtime.config.stream_idle_timeout,
         };
-        self.stats.calls.fetch_add(1, Ordering::Relaxed);
         self.touch_used();
 
         let (tx, rx) = oneshot::channel();

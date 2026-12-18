@@ -9,7 +9,7 @@ use zenpie_host::bus::PluginError;
 use zenpie_host::wasm::Body;
 
 use super::auth::pipeline_error_for;
-use super::catalog::{is_pure_passthrough_slice, normalize_protocol_list};
+use super::catalog::is_pure_passthrough_slice;
 use super::dispatch::{
     CandidateStep, DispatchMeta, DispatchState, peer_catalog_supports_passthrough,
     resolve_peer_target_protocol,
@@ -24,7 +24,8 @@ use super::telemetry::tap_upstream_served_model;
 use super::{rewrite_model_only_body, validate_path_model};
 use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse, header_map_to_wire};
 use crate::gateway::protocol::{
-    TranslationError, attach_warning_header, normalize_protocol, same_protocol,
+    TranslationError, attach_warning_header, normalize_protocol, normalize_protocol_list,
+    same_protocol,
 };
 use crate::gateway::routing::should_break_affinity;
 use crate::gateway::trace::{InFlightGuard, hop};
@@ -63,7 +64,6 @@ pub(super) async fn dispatch_peer_candidate(
         ref s,
         ref cfg_snapshot,
         ref local_zone,
-        ref proto_cfg,
         is_passthrough,
         caller,
         fed,
@@ -345,7 +345,7 @@ pub(super) async fn dispatch_peer_candidate(
                 "inbound_model": model,
                 "upstream_model": eff_model,
                 "stream": stream,
-                "lossy_mode": proto_cfg.lossy_mode,
+                "lossy_mode": cfg_snapshot.protocol.lossy_mode,
                 "agent_id": effective_agent,
             });
             if let Some(ref eff) = peer_inject_effort {
@@ -743,7 +743,7 @@ pub(super) async fn dispatch_peer_candidate(
                     "inbound_model": model,
                     "upstream_model": eff_model,
                     "stream": stream && status.is_success(),
-                    "lossy_mode": proto_cfg.lossy_mode,
+                    "lossy_mode": cfg_snapshot.protocol.lossy_mode,
                     "is_error": !status.is_success(),
                     "request_meta": req_meta,
                 });
@@ -775,7 +775,7 @@ pub(super) async fn dispatch_peer_candidate(
                         attach_warning_header(
                             &mut tr.headers,
                             &warnings,
-                            proto_cfg.expose_warning_header,
+                            cfg_snapshot.protocol.expose_warning_header,
                         );
                         tb.trace.actual_model = Some(eff_model.to_string());
                         tb.hop(TraceHop {

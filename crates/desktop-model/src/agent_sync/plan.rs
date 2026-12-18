@@ -172,7 +172,10 @@ pub fn build_agent_sync_input(
     rules: Option<&str>,
     skills: &[Value],
 ) -> Value {
-    let policy = AgentSyncPolicy::default();
+    let policy = AgentSyncPolicy {
+        mode: AgentOwnershipMode::DEFAULT_TAKEOVER,
+        ..AgentSyncPolicy::default()
+    };
     build_agent_sync_input_for(AgentSyncInputSpec {
         base_url,
         api_key,
@@ -788,48 +791,6 @@ async fn plan_agent_sync_inner<'a>(
     res.map_err(format_host_plan_error)
 }
 
-pub async fn plan_agent_sync(
-    admin: &AdminClient,
-    host: &LocalHost,
-    config_dir: &Path,
-    data_dir: &Path,
-    inference_url: &str,
-    plugin_id: &str,
-) -> Result<Preview, String> {
-    plan_agent_sync_with_options(
-        admin,
-        host,
-        config_dir,
-        data_dir,
-        inference_url,
-        plugin_id,
-        AgentSyncOptions::default(),
-    )
-    .await
-}
-
-pub async fn plan_agent_sync_with_options(
-    admin: &AdminClient,
-    host: &LocalHost,
-    config_dir: &Path,
-    data_dir: &Path,
-    inference_url: &str,
-    plugin_id: &str,
-    options: AgentSyncOptions,
-) -> Result<Preview, String> {
-    let store = AgentKeyStore::in_data_dir(data_dir);
-    plan_agent_sync_with_store_options(
-        admin,
-        host,
-        config_dir,
-        &store,
-        inference_url,
-        plugin_id,
-        options,
-    )
-    .await
-}
-
 pub async fn plan_agent_sync_with_store(
     admin: &AdminClient,
     host: &LocalHost,
@@ -850,32 +811,6 @@ pub async fn plan_agent_sync_with_store(
     .await
 }
 
-pub async fn plan_agent_sync_with_policy(
-    admin: &AdminClient,
-    host: &LocalHost,
-    config_dir: &Path,
-    data_dir: &Path,
-    inference_url: &str,
-    plugin_id: &str,
-    policy: &AgentSyncPolicy,
-) -> Result<Preview, String> {
-    let store = AgentKeyStore::in_data_dir(data_dir);
-    let home = zenpie_x::dirs::home_dir();
-    let os_config = home.as_deref().map(default_os_config_dir);
-    plan_agent_sync_for(AgentSyncPlanSpec {
-        admin,
-        host,
-        config_dir,
-        store: &store,
-        inference_url,
-        plugin_id,
-        policy,
-        user_home: home.as_deref(),
-        os_config_dir: os_config.as_deref(),
-    })
-    .await
-}
-
 pub async fn plan_agent_sync_with_store_options(
     admin: &AdminClient,
     host: &LocalHost,
@@ -886,6 +821,7 @@ pub async fn plan_agent_sync_with_store_options(
     options: AgentSyncOptions,
 ) -> Result<Preview, String> {
     let policy = AgentSyncPolicy {
+        mode: AgentOwnershipMode::DEFAULT_TAKEOVER,
         sync_rules: options.include_rules,
         ..AgentSyncPolicy::default()
     };

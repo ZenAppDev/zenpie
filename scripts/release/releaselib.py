@@ -12,7 +12,6 @@ SEMVER_STABLE_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 SEMVER_RC_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-rc\.([1-9]\d*)$")
 SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.([1-9]\d*))?$")
 BUMP_SUBJECT_RE = re.compile(r"^chore\(release\): bump to (\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?)$")
-CLEANUP_REF_RE = re.compile(r"^ci/release-[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[1-9][0-9]*)?-[0-9]+$")
 VERSION_FILES = ("Cargo.toml", "Cargo.lock", "CHANGELOG.md")
 
 
@@ -183,7 +182,7 @@ def promote_changelog(
     if not has_real_entries(changelog_section(text, version)):
         if allow_empty:
             return original
-        raise ReleaseError(f"CHANGELOG.md 的 {version} 区段没有真实变更条目（§3.3 非空门禁）")
+        raise ReleaseError(f"CHANGELOG.md 的 {version} 区段没有真实变更条目（非空门禁）")
     unreleased, this = _link_defs(prev, version, repo)
     lines = [l for l in text.rstrip("\n").splitlines()]
     lines = [l for l in lines if not l.startswith("[Unreleased]: ") and not l.startswith(f"[{version}]: ")]
@@ -223,8 +222,7 @@ def rewrite_cargo_toml(text: str, new: str) -> str:
     return result
 
 
-def rewrite_cargo_lock(text: str, new: str, old: Optional[str] = None) -> str:
-    _ = old
+def rewrite_cargo_lock(text: str, new: str) -> str:
     blocks = re.split(r"(?m)^(?=\[\[package\]\]\s*$)", text)
     out = []
     for b in blocks:
@@ -246,11 +244,6 @@ def git(args: Sequence[str], cwd: Optional[str] = None, check: bool = True, env:
     if check and p.returncode != 0:
         raise ReleaseError(f"git {' '.join(args)} 失败：{p.stderr.strip() or p.stdout.strip()}")
     return p.stdout.strip()
-
-
-def git_ok(args: Sequence[str], cwd: Optional[str] = None) -> Tuple[bool, str]:
-    p = subprocess.run(["git", *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    return p.returncode == 0, (p.stderr + p.stdout).strip()
 
 
 def is_ancestor(a: str, b: str, cwd: Optional[str] = None) -> bool:

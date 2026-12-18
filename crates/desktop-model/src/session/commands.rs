@@ -11,8 +11,8 @@ use super::agent_autosync::{
 };
 use super::commands_ops::dispatch_ops_command;
 use super::plugin_sync::{
-    push_plugins_local, spawn_catalog_sync, spawn_ensure_provider_models_fresh,
-    spawn_safe_plugin_updates,
+    push_plugins_local, push_plugins_local_snapshot, spawn_catalog_sync,
+    spawn_ensure_provider_models_fresh, spawn_safe_plugin_updates,
 };
 use super::plugin_ui::{
     handle_plugin_drawer_action, spawn_invoke_plugin_action, spawn_load_plugin_ui,
@@ -204,7 +204,7 @@ pub(super) async fn refresh_after_plugin_mutation(
             live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
         ));
     }
-    let local = push_plugins_local(&rt.plugins, false, tx).await;
+    let local = push_plugins_local_snapshot(&rt.plugins, false, tx).await;
     if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
         let _ = tx.send(s);
     }

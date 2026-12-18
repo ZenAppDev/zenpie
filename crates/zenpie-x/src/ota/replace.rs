@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::Duration;
 
+use crate::shell_wrapper::posix_single_quote as shell_quote;
 use crate::{suffixed, unique_stamp};
 
 use super::archive::sha256_file;
@@ -20,15 +21,6 @@ pub struct ApplyArgs {
     pub manifest: PathBuf,
     pub wait_pid: u32,
     pub relaunch: bool,
-}
-
-pub fn parse_apply_args<I, S>(args: I) -> Result<Option<ApplyArgs>, String>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let owned: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
-    parse_apply_args_os(owned.iter().map(OsStr::new))
 }
 
 pub fn parse_apply_args_os<I, S>(args: I) -> Result<Option<ApplyArgs>, String>
@@ -338,20 +330,6 @@ pub fn arm_replacer(
         let _ = manifest;
         arm_windows_helper(data_dir, manifest_path, current_exe, relaunch)
     }
-}
-
-pub fn shell_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for ch in s.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
 }
 
 pub fn render_unix_script(

@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use cpui::Waker;
 use zenpie_desktop::tray::{
-    PopoverAnchorEdge, RectF, TrayAnchor, TraySnapshot, resolve_anchor, tray_tooltip,
+    PopoverAnchorEdge, RectF, TrayAnchor, TrayStatusSummary, resolve_anchor, tray_tooltip,
 };
 use zenpie_desktop::ui::brand_icon_light;
 
@@ -710,15 +710,15 @@ pub(super) struct NativeTray {
 }
 
 impl NativeTray {
-    pub(super) fn create(initial: &TraySnapshot, waker: Waker) -> Result<Self, String> {
+    pub(super) fn create(initial: &TrayStatusSummary, waker: Waker) -> Result<Self, String> {
         let icon = brand_icon_light().ok_or_else(|| "解码系统托盘图标失败".to_string())?;
-        let tooltip = tray_tooltip(&initial.summary);
+        let tooltip = tray_tooltip(initial);
         let inner = platform::NativeTray::create(&icon, &tooltip, waker)?;
         Ok(Self { inner })
     }
 
-    pub(super) fn sync_from_snapshot(&self, snap: &TraySnapshot) {
-        self.inner.set_tooltip(&tray_tooltip(&snap.summary));
+    pub(super) fn sync_from_summary(&self, tip: &str) {
+        self.inner.set_tooltip(tip);
     }
 
     pub(super) fn drain_events(&self) -> Vec<NativeTrayEvent> {

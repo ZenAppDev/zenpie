@@ -180,18 +180,17 @@ pub fn select_auto_resync_candidates(
         .filter(|p| only_plugin_id.is_none_or(|want| want == p.id))
         .filter(|p| only_targets.is_none_or(|targets| target_matches_plugin(targets, &p.id)))
         .filter_map(|p| {
-            let policy = policies.get(&p.id).cloned().unwrap_or_default();
-            if policy.mode == AgentOwnershipMode::Private {
-                return None;
-            }
+            let policy = policies
+                .get(&p.id)
+                .filter(|policy| policy.mode != AgentOwnershipMode::Private)?;
             let first_takeover = !synced_plugin_ids.contains(&p.id);
-            if !first_takeover && !policy_matches_scope(&policy, scope) {
+            if !first_takeover && !policy_matches_scope(policy, scope) {
                 return None;
             }
             Some(AutoResyncCandidate {
                 plugin_id: p.id.clone(),
                 plugin_name: p.name.clone(),
-                policy,
+                policy: policy.clone(),
                 first_takeover,
             })
         })
@@ -234,7 +233,7 @@ pub async fn auto_resync_local_agents(
         return AutoResyncReport::default();
     }
     let _guard = ctx.lock.lock().await;
-    let synced_ids: BTreeSet<String> = ctx.host.agent_sync_states().into_keys().collect();
+    let synced_ids = ctx.host.agent_synced_ids();
     let detections = ctx.host.detect_agents();
     let policies = crate::agent_sync::load_agent_sync_policies(&ctx.config_dir);
     let plugins = ctx.host.plugins();
@@ -368,7 +367,7 @@ pub async fn auto_resync_local_agents(
     }
     if !takeover_names.is_empty() {
         let _ = ctx.tx.send(Update::Notice(format!(
-            "已自动接管 {}（默认覆盖本地，不想接管可在「Harness」关闭接管开关）",
+            "已接管 {}，之后的改动会自动写入（不想接管可在「Harness」关闭接管开关）",
             takeover_names.join("、")
         )));
     }

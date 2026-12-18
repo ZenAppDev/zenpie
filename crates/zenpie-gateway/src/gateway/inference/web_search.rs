@@ -147,7 +147,7 @@ pub(super) fn resolve_web_search_action(
                 ResolvedWebSearchAction::Strip
             }
         }
-        WebSearchMode::Auto => {
+        WebSearchMode::Auto | _ => {
             if native_supported {
                 ResolvedWebSearchAction::Native(quirks)
             } else if can_emulate {

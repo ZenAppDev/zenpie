@@ -294,7 +294,7 @@ pub fn rows_with_peers_and_tools(
         })
         .collect();
     let assigned = assignments_of(settings);
-    if capability == Capability::Mcp {
+    let (unified_tool_rows, peer_service_rows) = if capability == Capability::Mcp {
         let server_ids: BTreeSet<&str> = entries.iter().map(|(id, _)| id.as_str()).collect();
         let mut plugin_order: Vec<String> = Vec::new();
         for tool in reflected_tools {
@@ -461,41 +461,25 @@ pub fn rows_with_peers_and_tools(
                 assignment: Assignment { label, ..a.clone() },
             });
         }
-
-        let mut rows: Vec<MatrixRow> = entries
-            .into_iter()
-            .map(|(id, label)| MatrixRow {
-                capability,
-                plugin_id: plugin_id.to_string(),
-                assignment: match assigned.iter().find(|a| a.id == id) {
-                    Some(a) if a.label.is_empty() => Assignment {
-                        label: label.clone(),
-                        ..a.clone()
-                    },
-                    Some(a) => a.clone(),
-                    None => unassigned(&id, &label),
-                },
-            })
-            .collect();
-        rows.extend(unified_tool_rows);
-        rows.extend(peer_service_rows);
-        return rows;
-    }
-    entries
+        (unified_tool_rows, peer_service_rows)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let mut rows: Vec<MatrixRow> = entries
         .into_iter()
         .map(|(id, label)| MatrixRow {
             capability,
             plugin_id: plugin_id.to_string(),
             assignment: match assigned.iter().find(|a| a.id == id) {
-                Some(a) if a.label.is_empty() => Assignment {
-                    label: label.clone(),
-                    ..a.clone()
-                },
+                Some(a) if a.label.is_empty() => Assignment { label, ..a.clone() },
                 Some(a) => a.clone(),
                 None => unassigned(&id, &label),
             },
         })
-        .collect()
+        .collect();
+    rows.extend(unified_tool_rows);
+    rows.extend(peer_service_rows);
+    rows
 }
 
 pub fn remove_assignment(settings: &Value, entry_id: &str) -> Value {
@@ -674,6 +658,26 @@ impl Matrix {
         }
     }
 
+    async fn persist_settings(
+        &self,
+        c: Capability,
+        plugin: &str,
+        next: &Value,
+    ) -> Result<(), MatrixError> {
+        match (c, &self.agent) {
+            (Capability::Skills, Some(a)) => a
+                .set_settings(plugin, MODULE, next.clone())
+                .map_err(|e| MatrixError::Local(e.to_string())),
+            _ => {
+                self.admin
+                    .put_settings(plugin, MODULE, next)
+                    .await
+                    .map_err(|e| MatrixError::Api(e.to_string()))?;
+                Ok(())
+            }
+        }
+    }
+
     async fn peers(&self) -> Vec<PeerInfo> {
         self.admin.peers().await.unwrap_or_default()
     }
@@ -797,17 +801,7 @@ impl Matrix {
         } else {
             remove_assignment(&current, entry_id)
         };
-        match (c, &self.agent) {
-            (Capability::Skills, Some(a)) => a
-                .set_settings(&plugin, MODULE, next.clone())
-                .map_err(|e| MatrixError::Local(e.to_string()))?,
-            _ => {
-                self.admin
-                    .put_settings(&plugin, MODULE, &next)
-                    .await
-                    .map_err(|e| MatrixError::Api(e.to_string()))?;
-            }
-        }
+        self.persist_settings(c, &plugin, &next).await?;
         Ok(next)
     }
 
@@ -884,17 +878,7 @@ impl Matrix {
                 next = upsert(&next, assignment);
             }
         }
-        match (c, &self.agent) {
-            (Capability::Skills, Some(a)) => a
-                .set_settings(&plugin, MODULE, next.clone())
-                .map_err(|e| MatrixError::Local(e.to_string()))?,
-            _ => {
-                self.admin
-                    .put_settings(&plugin, MODULE, &next)
-                    .await
-                    .map_err(|e| MatrixError::Api(e.to_string()))?;
-            }
-        }
+        self.persist_settings(c, &plugin, &next).await?;
         Ok(next)
     }
 }

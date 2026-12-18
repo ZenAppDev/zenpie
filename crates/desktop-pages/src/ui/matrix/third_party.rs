@@ -37,17 +37,7 @@ impl ShellView {
         let loading = live.plugin_ui_loading.contains(plugin);
         let err = live.plugin_ui_errors.get(plugin).cloned();
 
-        let mut all_actions: Vec<ActionSpec> = Vec::new();
-        if let Some(desc) = &describe {
-            all_actions.extend(desc.actions.iter().cloned());
-            if let Some(schema) = &desc.config_schema {
-                for act in &schema.actions {
-                    if !all_actions.iter().any(|a| a.id == act.id) {
-                        all_actions.push(act.clone());
-                    }
-                }
-            }
-        }
+        let all_actions = crate::ui::plugins::merged_actions(describe.as_ref());
 
         let mut refresh_clicked = false;
         let mut invoke_direct: Option<String> = None;

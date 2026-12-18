@@ -45,7 +45,18 @@ pub(crate) fn same_protocol(a: &str, b: &str) -> bool {
     normalize_protocol(a) == normalize_protocol(b)
 }
 
-#[derive(Debug, Clone)]
+pub(crate) fn normalize_protocol_list<'a>(iter: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in iter {
+        let norm = normalize_protocol(raw);
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+#[derive(Debug)]
 struct CachedCapabilities {
     plugin_id: String,
     generation: u64,
@@ -61,7 +72,7 @@ struct ProviderDeclaredMeta {
 
 #[derive(Debug, Default)]
 pub(crate) struct ProtocolManager {
-    cache: Mutex<Option<CachedCapabilities>>,
+    cache: Mutex<Option<Arc<CachedCapabilities>>>,
     provider_meta: Mutex<Option<ProviderDeclaredMeta>>,
     compiled: ArcSwapOption<CompiledProtocolTable>,
     translations_ok: AtomicU64,
@@ -340,13 +351,13 @@ impl ProtocolManager {
         serde_json::from_slice::<Value>(&bytes).ok()
     }
 
-    async fn capabilities_entry(&self, s: &Shared) -> Option<CachedCapabilities> {
+    async fn capabilities_entry(&self, s: &Shared) -> Option<Arc<CachedCapabilities>> {
         let active = s.bus.active(Slot::Protocol)?;
         if let Some(cached) = lock(&self.cache).as_ref()
             && cached.plugin_id == active.plugin_id
             && cached.generation == active.generation
         {
-            return Some(cached.clone());
+            return Some(Arc::clone(cached));
         }
 
         let lease = match s.bus.acquire_exclusive(Slot::Protocol).await {
@@ -404,13 +415,13 @@ impl ProtocolManager {
                 return None;
             }
         };
-        let entry = CachedCapabilities {
+        let entry = Arc::new(CachedCapabilities {
             plugin_id: lease.plugin_id().to_string(),
             generation: lease.generation(),
             caps,
             telemetry_specs,
-        };
-        *lock(&self.cache) = Some(entry.clone());
+        });
+        *lock(&self.cache) = Some(Arc::clone(&entry));
         Some(entry)
     }
 
@@ -420,7 +431,7 @@ impl ProtocolManager {
     ) -> Option<(String, u64, ProtocolCapabilities)> {
         self.capabilities_entry(s)
             .await
-            .map(|e| (e.plugin_id, e.generation, e.caps))
+            .map(|e| (e.plugin_id.clone(), e.generation, e.caps.clone()))
     }
 
     pub(crate) async fn telemetry_spec(
@@ -438,12 +449,12 @@ impl ProtocolManager {
         if zenpie_core::router::is_passthrough_only_protocol(&norm_from) {
             return Vec::new();
         }
-        let Some((_, _, caps)) = self.capabilities(s).await else {
+        let Some(entry) = self.capabilities_entry(s).await else {
             return Vec::new();
         };
         let mut seen = BTreeSet::new();
         let mut targets = Vec::new();
-        for pair in &caps.pairs {
+        for pair in &entry.caps.pairs {
             if pair.from == norm_from
                 && pair.to != norm_from
                 && !zenpie_core::router::is_passthrough_only_protocol(&pair.to)

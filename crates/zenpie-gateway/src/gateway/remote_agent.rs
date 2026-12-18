@@ -191,12 +191,14 @@ async fn put_agent_policies(
     Ok(Json(req))
 }
 
-fn read_agent_settings_map(s: &Shared) -> Result<serde_json::Map<String, Value>, AdminError> {
+pub(crate) fn read_agent_settings_map(
+    s: &Shared,
+) -> Result<serde_json::Map<String, Value>, AdminError> {
     let path = agent_settings_path(s);
     match fs::read_to_string(&path) {
         Ok(raw) => serde_json::from_str::<Value>(&raw)
             .ok()
-            .and_then(|v| v.as_object().cloned())
+            .and_then(|mut v| v.as_object_mut().map(std::mem::take))
             .ok_or_else(|| internal_err("agent-settings.json 格式无效")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
         Err(e) => Err(internal_err(format!("读取 agent-settings.json 失败：{e}"))),

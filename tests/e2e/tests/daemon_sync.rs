@@ -62,12 +62,12 @@ async fn activate_plugin(admin: &AdminClient, id: &str) {
 async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
     let tmp = tempfile::tempdir().expect("tmp");
     let remote = MockSyncRemote::start().await;
-    let remote_url = remote.url();
+    let remote_url = remote.repo();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
-    install_sync_plugin(&home_a);
-    install_sync_plugin(&home_b);
+    install_sync_plugin(&home_a, &remote.base_url());
+    install_sync_plugin(&home_b, &remote.base_url());
     install_guest(&home_a, "sync-router", Slot::Router);
     install_guest(&home_a, "middleware-guard", Slot::Middleware);
     install_guest(&home_a, "observer-audit", Slot::Observer);
@@ -268,11 +268,8 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
         .find(|p| p.id == "sync-router")
         .expect("sync-router on B");
     assert!(
-        matches!(
-            b_router_plugin.state,
-            PluginState::PendingConfirmation { .. }
-        ),
-        "设备 B 同步激活的新插件必须停在 PendingConfirmation，实际 {:?}",
+        matches!(b_router_plugin.state, PluginState::Active { .. }),
+        "设备 B 拉取同步后应自动确认并启用同步里已启用的已安装插件，实际 {:?}",
         b_router_plugin.state
     );
 
@@ -291,12 +288,12 @@ async fn e2e_sync_001_roundtrip_and_hard_exclusions() {
 async fn e2e_sync_002_e2ee_secrets_aad_fail_closed_and_zero_diff() {
     let tmp = tempfile::tempdir().expect("tmp");
     let remote = MockSyncRemote::start().await;
-    let remote_url = remote.url();
+    let remote_url = remote.repo();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
-    install_sync_plugin(&home_a);
-    install_sync_plugin(&home_b);
+    install_sync_plugin(&home_a, &remote.base_url());
+    install_sync_plugin(&home_b, &remote.base_url());
     let daemon_a = Daemon::start(
         &home_a,
         &DaemonOptions {
@@ -553,9 +550,9 @@ async fn e2e_sync_003_cross_os_path_decoupling_and_unmapped_rejection() {
 
     let tmp = tempfile::tempdir().expect("tmp");
     let remote = MockSyncRemote::start().await;
-    let remote_url = remote.url();
+    let remote_url = remote.repo();
     let home = tmp.path().join("dev-path");
-    install_sync_plugin(&home);
+    install_sync_plugin(&home, &remote.base_url());
     fs::create_dir_all(home.join("config/profiles/projects")).expect("mkdir");
     fs::write(
         home.join("config/profiles/projects/bad.json"),

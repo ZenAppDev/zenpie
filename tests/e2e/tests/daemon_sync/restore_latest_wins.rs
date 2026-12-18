@@ -50,12 +50,12 @@ fn trust_local_agent(home: &Path, id: &str) {
 async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
     let tmp = tempfile::tempdir().expect("tmp");
     let remote = MockSyncRemote::start().await;
-    let remote_url = remote.url();
+    let remote_url = remote.repo();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
-    install_sync_plugin(&home_a);
-    install_sync_plugin(&home_b);
+    install_sync_plugin(&home_a, &remote.base_url());
+    install_sync_plugin(&home_b, &remote.base_url());
 
     install_local_agent(&home_a, "agent-claude");
     install_local_agent(&home_a, "agent-untrusted");
@@ -498,12 +498,12 @@ async fn e2e_sync_008_full_restore_latest_wins_and_zero_commit_idempotency() {
 async fn e2e_sync_009_remote_servers_and_encrypted_keys_roundtrip() {
     let tmp = tempfile::tempdir().expect("tmp");
     let remote = MockSyncRemote::start().await;
-    let remote_url = remote.url();
+    let remote_url = remote.repo();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
-    install_sync_plugin(&home_a);
-    install_sync_plugin(&home_b);
+    install_sync_plugin(&home_a, &remote.base_url());
+    install_sync_plugin(&home_b, &remote.base_url());
     fs::create_dir_all(home_a.join("data")).expect("mkdir a data");
     fs::create_dir_all(home_b.join("data")).expect("mkdir b data");
 

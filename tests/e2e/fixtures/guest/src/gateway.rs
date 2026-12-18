@@ -622,10 +622,23 @@ fn post_mock_sync(base: &str, path: &str, body: &Value) -> Result<Value, PluginE
 }
 
 #[cfg(target_arch = "wasm32")]
+fn mock_sync_base_url() -> String {
+    host::storage_read("mock_sync_base_url")
+        .ok()
+        .flatten()
+        .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(target_arch = "wasm32")]
 pub(super) fn invoke_action(args: Value) -> Option<Value> {
     let call = args.get("call").unwrap_or(&args);
     let action = str_of(call, "action");
-    let base = str_of(call, "remote_url");
+    let base = if action.starts_with("sync-remote-") {
+        mock_sync_base_url()
+    } else {
+        String::new()
+    };
     match action {
         "usage-recorder-info" => result(Ok(json!({
             "capability": "usage-recorder",
@@ -671,8 +684,8 @@ pub(super) fn invoke_action(args: Value) -> Option<Value> {
             "plan_merge": true,
         }))),
         "sync-plan-merge" => result(Ok(plan_mock_sync_merge(call))),
-        "sync-remote-check" => result(post_mock_sync(base, "/check", call)),
-        "sync-remote-fetch" => result(post_mock_sync(base, "/fetch", call)),
+        "sync-remote-check" => result(post_mock_sync(&base, "/check", call)),
+        "sync-remote-fetch" => result(post_mock_sync(&base, "/fetch", call)),
         "sync-remote-read-tree" => {
             let commit = str_of(call, "commit");
             let cache_only = call
@@ -690,7 +703,7 @@ pub(super) fn invoke_action(args: Value) -> Option<Value> {
                     None => result(Ok(json!({"cached": false, "files": {}}))),
                 };
             }
-            let res = post_mock_sync(base, "/read-tree", call);
+            let res = post_mock_sync(&base, "/read-tree", call);
             if let Ok(ref v) = res
                 && let Some(files) = v.get("files")
             {
@@ -700,7 +713,7 @@ pub(super) fn invoke_action(args: Value) -> Option<Value> {
             result(res)
         }
         "sync-remote-commit-push" => {
-            let res = post_mock_sync(base, "/commit-push", call);
+            let res = post_mock_sync(&base, "/commit-push", call);
             if let Ok(ref v) = res
                 && let Some(commit) = v.get("commit").and_then(Value::as_str)
                 && let Some(files) = call.get("files")

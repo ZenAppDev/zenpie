@@ -1,9 +1,10 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use cpui::Ui;
 use cpui_icons::IconName;
 use serde_json::Value;
-use zenpie_decl::{ActionSpec, ActionStyle, DeclNode};
+use zenpie_decl::{ActionSpec, ActionStyle, DeclNode, PluginUiDescribe};
 
 use super::decl_nodes::render_decl_key_value_row;
 use super::inspector::PluginInspectorState;
@@ -132,6 +133,22 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
     let prefix: String = text.chars().take(max_chars).collect();
     format!("{prefix}\n…（共 {count} 字符，已截断）")
+}
+
+pub(in crate::ui) fn merged_actions(desc: Option<&PluginUiDescribe>) -> Vec<ActionSpec> {
+    let Some(desc) = desc else {
+        return Vec::new();
+    };
+    let mut all_actions = desc.actions.clone();
+    if let Some(schema) = &desc.config_schema {
+        let mut seen: BTreeSet<&str> = desc.actions.iter().map(|a| a.id.as_str()).collect();
+        for act in &schema.actions {
+            if seen.insert(act.id.as_str()) {
+                all_actions.push(act.clone());
+            }
+        }
+    }
+    all_actions
 }
 
 impl PluginInspectorState {

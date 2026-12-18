@@ -525,7 +525,6 @@ pub(super) struct DispatchState<'a> {
     pub(super) s: Arc<Shared>,
     pub(super) cfg_snapshot: Arc<zenpie_core::config::GatewayConfig>,
     pub(super) local_zone: NetworkZone,
-    pub(super) proto_cfg: zenpie_core::config::ProtocolConfigRecord,
     pub(super) is_passthrough: bool,
     pub(super) caller: &'a Caller,
     pub(super) fed: &'a FederationContext,
@@ -588,7 +587,6 @@ async fn proxy_dispatch_with_guard(
     } = args;
     let cfg_snapshot = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg_snapshot.zone);
-    let proto_cfg = cfg_snapshot.protocol.clone();
     let is_passthrough = protocol.is_passthrough();
     let default_meta = DispatchMeta {
         zone: local_zone.as_str().to_string(),
@@ -951,7 +949,6 @@ async fn proxy_dispatch_with_guard(
         s: Arc::clone(&s),
         cfg_snapshot,
         local_zone,
-        proto_cfg,
         is_passthrough,
         caller,
         fed,

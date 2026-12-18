@@ -26,7 +26,6 @@ TARGETS = {
 FAMILIES = {"zenpie": ["zenpie"]}
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 
-BRAND_ICON_SVG = os.path.join(ROOT, "assets", "brand", "svg", "icon", "zenpie-icon-graphite-light.svg")
 BRAND_ICON_PNG_DIR = os.path.join(ROOT, "assets", "brand", "png", "icon", "graphite")
 
 class PackageError(Exception):
@@ -97,12 +96,6 @@ def package(family: str, version: str, target: str, bin_dir: str, out_dir: str) 
             with gzip.GzipFile(filename="", mode="wb", fileobj=f, compresslevel=9, mtime=0) as g:
                 g.write(raw.getvalue())
     return path, write_sidecar(path)
-
-
-
-def icon_svg() -> bytes:
-    with open(BRAND_ICON_SVG, "rb") as f:
-        return f.read()
 
 
 def icon_png(size: int = 1024) -> bytes:
@@ -189,7 +182,6 @@ def self_test() -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--self-test", action="store_true")
-    ap.add_argument("--icon-png", metavar="OUT", help="只输出 1024px 图标 PNG")
     ap.add_argument("--family", choices=sorted(FAMILIES))
     ap.add_argument("--version")
     ap.add_argument("--target")
@@ -198,10 +190,6 @@ def main() -> int:
     a = ap.parse_args()
     if a.self_test:
         self_test()
-        return 0
-    if a.icon_png:
-        with open(a.icon_png, "wb") as f:
-            f.write(icon_png())
         return 0
     if not (a.family and a.version and a.target and a.bin_dir):
         ap.error("需要 --family --version --target --bin-dir")

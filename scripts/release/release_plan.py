@@ -25,7 +25,6 @@ from releaselib import (
     has_real_entries,
     is_release_tag,
     parse_release_version,
-    parse_version,
     promote_changelog,
     rewrite_cargo_lock,
     rewrite_cargo_toml,
@@ -153,7 +152,7 @@ def plan(
         if prerelease:
             changelog = None
         else:
-            raise ReleaseError("仓库根目录缺少 CHANGELOG.md（§3.3）") from None
+            raise ReleaseError("仓库根目录缺少 CHANGELOG.md") from None
 
     if not prerelease:
         if (
@@ -215,7 +214,7 @@ def plan(
         else None
     )
     new_toml = rewrite_cargo_toml(cargo_toml, version)
-    new_lock = rewrite_cargo_lock(git(["show", f"{head}:Cargo.lock"], cwd=cwd), version, ws_raw)
+    new_lock = rewrite_cargo_lock(git(["show", f"{head}:Cargo.lock"], cwd=cwd), version)
 
     git(["checkout", "--quiet", "--detach", head], cwd=cwd)
     files_to_commit = [("Cargo.toml", new_toml), ("Cargo.lock", new_lock)]

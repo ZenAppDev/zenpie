@@ -668,18 +668,8 @@ pub fn effective_router_config(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let disabled_direct_models = router_settings
-        .get("disabled_direct_models")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let disabled_direct_models =
+        crate::ui::agents::model_picker::extract_disabled_direct_models(router_settings);
     RouterConfigDto {
         routes,
         aliases,
@@ -688,30 +678,36 @@ pub fn effective_router_config(
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub struct ProviderNameEntry {
+    pub plugin_id: String,
+    pub provider_id: String,
+    pub name: String,
+}
+
 pub fn resolve_provider_display_name(
-    caps: &[ProviderCapabilityInfo],
+    caps: &[ProviderNameEntry],
     plugin: Option<&str>,
     provider: Option<&str>,
 ) -> String {
+    let display = |found: &ProviderNameEntry| {
+        if found.name.trim().is_empty() {
+            found.provider_id.clone()
+        } else {
+            found.name.clone()
+        }
+    };
     if let (Some(pl), Some(pr)) = (plugin, provider)
         && let Some(found) = caps
             .iter()
             .find(|c| c.plugin_id == pl && c.provider_id == pr)
     {
-        return if found.name.trim().is_empty() {
-            found.provider_id.clone()
-        } else {
-            found.name.clone()
-        };
+        return display(found);
     }
     if let Some(pr) = provider
         && let Some(found) = caps.iter().find(|c| c.provider_id == pr)
     {
-        return if found.name.trim().is_empty() {
-            found.provider_id.clone()
-        } else {
-            found.name.clone()
-        };
+        return display(found);
     }
     provider
         .or(plugin)

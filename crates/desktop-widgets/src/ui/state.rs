@@ -148,9 +148,8 @@ pub mod preview_fixture;
 pub mod usage_state;
 
 impl LiveMatrix {
-    pub fn new_for_test() -> (Self, tokio::sync::mpsc::UnboundedReceiver<Command>) {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let live = Self {
+    pub fn base(tx: UnboundedSender<Command>) -> Self {
+        Self {
             tx,
             active_workspace: WorkspaceTarget::Local,
             local_inference_url: "http://127.0.0.1:3625".into(),
@@ -258,7 +257,11 @@ impl LiveMatrix {
             agent_pending_changes: BTreeMap::new(),
             status: Status::Ok,
             message: None,
-        };
-        (live, rx)
+        }
+    }
+
+    pub fn new_for_test() -> (Self, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (Self::base(tx), rx)
     }
 }

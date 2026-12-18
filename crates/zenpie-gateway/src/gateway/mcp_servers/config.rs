@@ -362,6 +362,52 @@ fn grant_host(cfg: &mut GatewayConfig, plugin_id: &str, host: &str) {
     }
 }
 
+pub(super) fn upsert_pool_secret(
+    cfg: &mut GatewayConfig,
+    master_key: &MasterKey,
+    plugin_id: &str,
+    pool: &str,
+    update_label: Option<&str>,
+    add_label: &str,
+    secret: &str,
+) -> Result<Option<(String, String, u64)>, GatewayError> {
+    let first_key = cfg
+        .keypools
+        .get(plugin_id)
+        .and_then(|pools| pools.get(pool))
+        .and_then(|spec| spec.keys.first().map(|k| k.id));
+    if let Some(key_id) = first_key {
+        cfg.update_pool_key(
+            master_key,
+            plugin_id,
+            pool,
+            key_id,
+            UpdatePoolKey {
+                label: update_label,
+                secret: Some(secret),
+                weight: None,
+                priority: None,
+            },
+        )
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+        Ok(Some((plugin_id.to_string(), pool.to_string(), key_id)))
+    } else {
+        cfg.add_pool_key(
+            master_key,
+            plugin_id,
+            pool,
+            NewPoolKey {
+                label: add_label,
+                secret,
+                weight: 1,
+                priority: 0,
+            },
+        )
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+        Ok(None)
+    }
+}
+
 fn apply_pool_secret_op(
     cfg: &mut GatewayConfig,
     master_key: &MasterKey,
@@ -372,41 +418,16 @@ fn apply_pool_secret_op(
     rotated: &mut Vec<(String, String, u64)>,
 ) -> Result<(), GatewayError> {
     if let Some(secret) = slot.secret.as_deref() {
-        let first_key = cfg
-            .keypools
-            .get(plugin_id)
-            .and_then(|pools| pools.get(pool))
-            .and_then(|spec| spec.keys.first().map(|k| k.id));
-        if let Some(key_id) = first_key {
-            cfg.update_pool_key(
-                master_key,
-                plugin_id,
-                pool,
-                key_id,
-                UpdatePoolKey {
-                    label: slot.label.as_deref(),
-                    secret: Some(secret),
-                    weight: None,
-                    priority: None,
-                },
-            )
-            .map_err(|e| GatewayError::Config(e.to_string()))?;
-            rotated.push((plugin_id.to_string(), pool.to_string(), key_id));
-        } else {
-            let label = slot.label.as_deref().unwrap_or(&slot.fallback_name);
-            cfg.add_pool_key(
-                master_key,
-                plugin_id,
-                pool,
-                NewPoolKey {
-                    label,
-                    secret,
-                    weight: 1,
-                    priority: 0,
-                },
-            )
-            .map_err(|e| GatewayError::Config(e.to_string()))?;
-        }
+        let add_label = slot.label.as_deref().unwrap_or(&slot.fallback_name);
+        rotated.extend(upsert_pool_secret(
+            cfg,
+            master_key,
+            plugin_id,
+            pool,
+            slot.label.as_deref(),
+            add_label,
+            secret,
+        )?);
     } else if !existed_on_server && !cfg.has_pool_keys(plugin_id, pool) {
         return Err(GatewayError::Invalid(format!(
             "KeyPool `{pool}` 缺少加密凭据"

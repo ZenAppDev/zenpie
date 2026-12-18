@@ -215,7 +215,7 @@ fn post_install_activation_plan_respects_install_only_and_install_and_enable() {
 }
 
 #[test]
-fn auto_resync_scope_and_candidate_selection_cover_pi_skip_private_and_take_over_unsynced() {
+fn auto_resync_scope_and_candidate_selection_only_cover_takeover_policies_and_first_takeover() {
     assert_eq!(
         AutoResyncScope::for_sse_event("provider.models_updated"),
         Some(AutoResyncScope::models())
@@ -265,6 +265,7 @@ fn auto_resync_scope_and_candidate_selection_cover_pi_skip_private_and_take_over
         make_agent("agent-zed", true),
         make_agent("agent-codex", true),
         make_agent("agent-claude", true),
+        make_agent("agent-gemini", true),
         make_agent("agent-disabled", false),
     ];
     let mut detections = BTreeMap::new();
@@ -273,6 +274,7 @@ fn auto_resync_scope_and_candidate_selection_cover_pi_skip_private_and_take_over
         "agent-zed",
         "agent-codex",
         "agent-claude",
+        "agent-gemini",
         "agent-disabled",
     ] {
         detections.insert(id.to_string(), (true, Some(format!("/bin/{id}"))));
@@ -283,7 +285,13 @@ fn auto_resync_scope_and_candidate_selection_cover_pi_skip_private_and_take_over
         .map(str::to_string)
         .collect();
     let mut policies = BTreeMap::new();
-    policies.insert("agent-pi".into(), AgentSyncPolicy::default());
+    policies.insert(
+        "agent-pi".into(),
+        AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
+            ..AgentSyncPolicy::default()
+        },
+    );
     policies.insert(
         "agent-zed".into(),
         AgentSyncPolicy {
@@ -294,8 +302,16 @@ fn auto_resync_scope_and_candidate_selection_cover_pi_skip_private_and_take_over
     policies.insert(
         "agent-codex".into(),
         AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
             sync_models: false,
             sync_mcp: true,
+            ..AgentSyncPolicy::default()
+        },
+    );
+    policies.insert(
+        "agent-gemini".into(),
+        AgentSyncPolicy {
+            mode: AgentOwnershipMode::Merge,
             ..AgentSyncPolicy::default()
         },
     );
@@ -310,7 +326,7 @@ fn auto_resync_scope_and_candidate_selection_cover_pi_skip_private_and_take_over
         None,
     );
     let model_ids: Vec<&str> = model_cands.iter().map(|c| c.plugin_id.as_str()).collect();
-    assert_eq!(model_ids, vec!["agent-pi", "agent-claude"]);
+    assert_eq!(model_ids, vec!["agent-pi", "agent-gemini"]);
     assert!(!model_cands[0].first_takeover && model_cands[1].first_takeover);
 
     let mcp_cands = select_auto_resync_candidates(
@@ -323,8 +339,9 @@ fn auto_resync_scope_and_candidate_selection_cover_pi_skip_private_and_take_over
         None,
     );
     let mcp_ids: Vec<&str> = mcp_cands.iter().map(|c| c.plugin_id.as_str()).collect();
-    assert_eq!(mcp_ids, vec!["agent-pi", "agent-codex", "agent-claude"]);
-    assert_eq!(model_cands[1].policy.mode, AgentOwnershipMode::FullTakeover);
+    assert_eq!(mcp_ids, vec!["agent-pi", "agent-codex", "agent-gemini"]);
+    assert_eq!(model_cands[1].policy.mode, AgentOwnershipMode::Merge);
+    assert!(mcp_cands[2].first_takeover);
 }
 
 #[test]

@@ -48,12 +48,7 @@ jobs:
     if: &pr-checks >-
       (github.event_name == 'pull_request' && github.event.action != 'labeled')
       || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none')
-      || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
-          && (contains(toJSON(github.event.commits.*.modified), 'Cargo.toml')
-              || contains(toJSON(github.event.commits.*.modified), 'Cargo.lock')
-              || contains(toJSON(github.event.commits.*.added), 'Cargo.toml')
-              || contains(toJSON(github.event.commits.*.modified), 'rust-toolchain.toml')
-              || contains(toJSON(github.event.commits.*.modified), '.github/workflows/ci.yml')))
+      || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]')
     name: PR Checks (fmt, deny, deps, package, scripts)
     runs-on: ubuntu-latest
     steps:
@@ -65,7 +60,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: pr-checks
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+          save-if: &cache-save-if ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       - name: Format check
         run: cargo fmt --all --check
       - name: Release scripts self-test
@@ -92,7 +88,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: pr-gateway-zero-c
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+          save-if: *cache-save-if
       - name: Build core, host & gateway crates with CC disabled
         env:
           CC: /bin/false
@@ -304,7 +301,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-${{ matrix.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: *cache-save-if
           cache-on-failure: true
       - uses: actions/setup-python@v5
         with:

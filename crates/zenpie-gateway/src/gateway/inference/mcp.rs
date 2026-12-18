@@ -97,10 +97,6 @@ pub(super) async fn local_mcp_catalog(
         "available_media_models": available_media_models,
     });
     let reflected = collect_plugin_tools(s, &tools_ctx).await;
-    let reflected_index: BTreeMap<(String, String), ReflectedTool> = reflected
-        .iter()
-        .map(|t| ((t.plugin_id.clone(), t.name.clone()), t.clone()))
-        .collect();
 
     if s.bus.active(Slot::Mcp).is_none() {
         return Ok(reflected
@@ -120,6 +116,11 @@ pub(super) async fn local_mcp_catalog(
             .collect());
     }
 
+    let reflected_index: BTreeMap<(&str, &str), &ReflectedTool> = reflected
+        .iter()
+        .map(|t| ((t.plugin_id.as_str(), t.name.as_str()), t))
+        .collect();
+
     let plugin_tools_json: Vec<Value> = reflected
         .iter()
         .map(ReflectedTool::to_mcp_ctx_value)
@@ -137,7 +138,10 @@ pub(super) async fn local_mcp_catalog(
     .unwrap_or_default();
     let v = invoke_mcp_bus_with_oauth_retry(s, "discover-catalog", &payload, None).await?;
     let items: Value = serde_json::from_slice(&v).unwrap_or(Value::Null);
-    let raw_items = items.as_array().cloned().unwrap_or_default();
+    let raw_items: Vec<Value> = match items {
+        Value::Array(arr) => arr,
+        _ => Vec::new(),
+    };
 
     let mut out = Vec::new();
     for t in raw_items {
@@ -154,8 +158,8 @@ pub(super) async fn local_mcp_catalog(
             })
             .or_else(|| parse_plugin_tool_id(id));
         let verified_reflected = match &declared_plugin_tool {
-            Some(key) => match reflected_index.get(key) {
-                Some(meta) => Some(meta),
+            Some(key) => match reflected_index.get(&(key.0.as_str(), key.1.as_str())) {
+                Some(meta) => Some(*meta),
                 None => {
                     tracing::warn!(
                         plugin = %key.0,

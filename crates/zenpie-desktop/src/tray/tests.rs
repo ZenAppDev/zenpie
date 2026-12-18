@@ -247,64 +247,15 @@ fn close_to_tray_vs_explicit_quit_decision_matrix() {
 }
 
 #[test]
-fn quick_menu_uses_everyday_chinese_and_separator_above_dual_quit() {
+fn quick_menu_placement_and_gateway_labels_use_everyday_chinese() {
     let mut summary = TrayStatusSummary {
         gateway_running: true,
         gateway_addr: "127.0.0.1:3625".into(),
         update_version: Some("0.5.0".into()),
         ..TrayStatusSummary::default()
     };
-    let menu = TrayMenuModel::from_summary(&summary, false, false);
-    assert_eq!(menu.items.len(), 7);
-    assert_eq!(
-        menu.items[0],
-        TrayMenuItem::Action {
-            id: MENU_ID_OPEN,
-            label: "打开 ZenPie 主窗口".into(),
-            enabled: true,
-        }
-    );
-    assert_eq!(
-        menu.items[1],
-        TrayMenuItem::Action {
-            id: MENU_ID_GATEWAY,
-            label: "服务运行中".into(),
-            enabled: true,
-        }
-    );
-    assert_eq!(
-        menu.items[2],
-        TrayMenuItem::Action {
-            id: MENU_ID_COPY_ADDR,
-            label: "复制服务地址".into(),
-            enabled: true,
-        }
-    );
-    assert_eq!(
-        menu.items[3],
-        TrayMenuItem::Action {
-            id: MENU_ID_UPDATE,
-            label: "有新版本 v0.5.0".into(),
-            enabled: true,
-        }
-    );
-    assert_eq!(menu.items[4], TrayMenuItem::Separator);
-    assert_eq!(
-        menu.items[5],
-        TrayMenuItem::Action {
-            id: MENU_ID_QUIT_UI,
-            label: "仅退出界面（保持本地服务运行）".into(),
-            enabled: true,
-        }
-    );
-    assert_eq!(
-        menu.items[6],
-        TrayMenuItem::Action {
-            id: MENU_ID_QUIT_ALL,
-            label: "全部退出（含本地服务）".into(),
-            enabled: true,
-        }
-    );
+    assert_eq!(tray_gateway_menu_label(&summary, false), "服务运行中");
+    assert_eq!(tray_gateway_menu_label(&summary, true), "正在暂停服务…");
 
     let work = RectF::new(0.0, 0.0, 1920.0, 1032.0);
     let anchor = TrayAnchor {
@@ -319,17 +270,6 @@ fn quick_menu_uses_everyday_chinese_and_separator_above_dual_quit() {
     assert_eq!(placed.bounds.bottom(), work.bottom() - POPOVER_EDGE_GAP);
     assert!(placed.bounds.right() <= work.right() - POPOVER_SCREEN_MARGIN + 0.01);
 
-    summary.gateway_running = false;
-    summary.update_version = None;
-    let stopped_menu = TrayMenuModel::from_summary(&summary, false, false);
-    assert_eq!(
-        stopped_menu.items[1],
-        TrayMenuItem::Action {
-            id: MENU_ID_GATEWAY,
-            label: "服务已暂停（点击启动）".into(),
-            enabled: true,
-        }
-    );
     let running_tip = tray_tooltip(&TrayStatusSummary {
         gateway_running: true,
         gateway_addr: "127.0.0.1:3625".into(),
@@ -337,16 +277,14 @@ fn quick_menu_uses_everyday_chinese_and_separator_above_dual_quit() {
     });
     assert_eq!(running_tip, "ZenPie · 运行中");
     assert!(!running_tip.contains("3625"));
+    summary.gateway_running = false;
+    summary.update_version = None;
+    assert_eq!(
+        tray_gateway_menu_label(&summary, false),
+        "服务已暂停（点击启动）"
+    );
     let stopped_tip = tray_tooltip(&summary);
     assert_eq!(stopped_tip, "ZenPie · 已暂停");
-    assert_eq!(
-        stopped_menu.items[3],
-        TrayMenuItem::Action {
-            id: MENU_ID_UPDATE,
-            label: "检查更新".into(),
-            enabled: true,
-        }
-    );
 }
 
 #[test]
@@ -685,19 +623,11 @@ fn tray_update_phase_labels_busy_guard_and_plugin_notices() {
         tray_update_phase_label(&summary, &TrayUpdatePhase::Idle),
         "检查并更新"
     );
-    assert_eq!(
-        tray_update_action_hint(&summary, &TrayUpdatePhase::Idle),
-        "立即更新"
-    );
 
     summary.update_version = Some("v0.5.0".into());
     assert_eq!(
         tray_update_phase_label(&summary, &TrayUpdatePhase::Idle),
         "立即更新 v0.5.0"
-    );
-    assert_eq!(
-        tray_update_action_hint(&summary, &TrayUpdatePhase::Idle),
-        "直接更新"
     );
     assert_eq!(
         tray_update_phase_label(

@@ -8,7 +8,7 @@ use zenpie_api::{
     RouterRouteDto,
 };
 use zenpie_desktop::agent_sync::{
-    AgentKeyStore, AgentSyncPolicy, plan_agent_sync_with_store_policy,
+    AgentKeyStore, AgentOwnershipMode, AgentSyncPolicy, plan_agent_sync_with_store_policy,
 };
 use zenpie_e2e::daemon::{Daemon, DaemonOptions, http_client};
 use zenpie_e2e::{GuestVariant, PluginSpec, guest_wasm};
@@ -338,7 +338,10 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
         &store,
         &inference_url,
         "agent-codex",
-        &AgentSyncPolicy::default(),
+        &AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
+            ..AgentSyncPolicy::default()
+        },
         Some(uh),
         Some(&uh.join(".config")),
     )
@@ -475,7 +478,10 @@ async fn e2e_pass_005_supported_apis_auto_discovery_and_coding_agent_zero_pollut
         &store2,
         &inf2,
         "agent-codex",
-        &AgentSyncPolicy::default(),
+        &AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
+            ..AgentSyncPolicy::default()
+        },
         Some(uh2.path()),
         Some(&uh2.path().join(".config")),
     )

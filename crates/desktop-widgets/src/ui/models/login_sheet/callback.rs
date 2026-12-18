@@ -66,42 +66,6 @@ impl LocalCallbackTarget {
     }
 }
 
-pub fn percent_decode_query_value(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hex = |b: u8| -> Option<u8> {
-                    match b {
-                        b'0'..=b'9' => Some(b - b'0'),
-                        b'a'..=b'f' => Some(b - b'a' + 10),
-                        b'A'..=b'F' => Some(b - b'A' + 10),
-                        _ => None,
-                    }
-                };
-                if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                    out.push((hi << 4) | lo);
-                    i += 3;
-                } else {
-                    out.push(b'%');
-                    i += 1;
-                }
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 pub fn parse_localhost_redirect_uri(raw: &str) -> Option<LocalCallbackTarget> {
     let trimmed = raw.trim();
     let rest = trimmed.strip_prefix("http://")?;
@@ -146,7 +110,7 @@ pub fn extract_localhost_callback_target(
             if !k.eq_ignore_ascii_case("redirect_uri") {
                 return None;
             }
-            let decoded = percent_decode_query_value(v);
+            let decoded = crate::federation::percent_decode(v);
             parse_localhost_redirect_uri(&decoded)
         })
     } else {

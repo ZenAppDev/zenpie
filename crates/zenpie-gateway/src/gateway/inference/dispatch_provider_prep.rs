@@ -194,7 +194,6 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         ref s,
         ref cfg_snapshot,
         local_zone,
-        ref proto_cfg,
         is_passthrough,
         caller,
         fed,
@@ -472,7 +471,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             "inbound_model": model,
             "upstream_model": eff_model,
             "stream": stream,
-            "lossy_mode": proto_cfg.lossy_mode,
+            "lossy_mode": cfg_snapshot.protocol.lossy_mode,
             "agent_id": effective_agent,
         });
         if let Some(ref eff) = inject_effort {
@@ -658,7 +657,10 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         }
     } else {
         if matches!(ws_action, Some(web_search::ResolvedWebSearchAction::Strip))
-            && proto_cfg.lossy_mode.eq_ignore_ascii_case("strict")
+            && cfg_snapshot
+                .protocol
+                .lossy_mode
+                .eq_ignore_ascii_case("strict")
         {
             if is_private_local {
                 *attempted_private_zone = true;
@@ -943,13 +945,11 @@ mod tests {
         let body = Bytes::from(serde_json::to_vec(&req_json).expect("json"));
         let mut tb = TraceBuilder::new_at(shared.instance_id(), "inference", shared.now_ms());
         let cfg_snapshot = shared.config();
-        let proto_cfg = cfg_snapshot.protocol.clone();
 
         let mut state = DispatchState {
             s: Arc::clone(&shared),
             cfg_snapshot,
             local_zone: NetworkZone::Local,
-            proto_cfg,
             is_passthrough: false,
             caller: &caller,
             fed: &fed,

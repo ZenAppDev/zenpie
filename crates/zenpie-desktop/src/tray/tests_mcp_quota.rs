@@ -48,52 +48,6 @@ fn sample_tool(plugin_id: &str, plugin_name: &str, name: &str) -> ReflectedToolI
 }
 
 #[test]
-fn tray_menu_from_snapshot_omits_abstract_entries_and_tracks_busy_state() {
-    let mut snap = TraySnapshot::default();
-    snap.summary.gateway_running = true;
-    snap.summary.update_version = Some("0.5.0".into());
-
-    let menu = TrayMenuModel::from_snapshot(&snap);
-    let labels: Vec<&str> = menu
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            TrayMenuItem::Action { label, .. } => Some(label.as_str()),
-            TrayMenuItem::Separator => None,
-        })
-        .collect();
-    assert!(!labels.iter().any(|l| l.contains("状态浮窗")));
-    assert!(!labels.iter().any(|l| l.contains("快捷操作浮层")));
-    assert!(labels.contains(&"打开 ZenPie 主窗口"));
-    assert!(labels.contains(&"复制服务地址"));
-    assert!(labels.contains(&"仅退出界面（保持本地服务运行）"));
-    assert!(labels.contains(&"全部退出（含本地服务）"));
-    assert!(labels.contains(&"立即更新 v0.5.0"));
-
-    snap.gateway_busy = true;
-    snap.update_phase = TrayUpdatePhase::Downloading {
-        version: "0.5.0".into(),
-    };
-    let busy_menu = TrayMenuModel::from_snapshot(&snap);
-    assert_eq!(
-        busy_menu.items[1],
-        TrayMenuItem::Action {
-            id: MENU_ID_GATEWAY,
-            label: "正在暂停服务…".into(),
-            enabled: false,
-        }
-    );
-    assert_eq!(
-        busy_menu.items[3],
-        TrayMenuItem::Action {
-            id: MENU_ID_UPDATE,
-            label: "正在下载 v0.5.0…".into(),
-            enabled: false,
-        }
-    );
-}
-
-#[test]
 fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_and_detached() {
     let servers = vec![
         sample_server("github", "GitHub", "https://api.githubcopilot.com/mcp/"),

@@ -79,8 +79,8 @@ impl ShellView {
             show_deprecated,
         } = filter;
         let p = *self.palette();
-        let remote_opt = self.live.as_ref().and_then(|l| l.remote_catalog.clone());
-        let local_opt = self.live.as_ref().and_then(|l| l.local_plugins.clone());
+        let remote_opt = self.live.as_ref().and_then(|l| l.remote_catalog.as_ref());
+        let local_opt = self.live.as_ref().and_then(|l| l.local_plugins.as_ref());
         let catalog_syncing = self.live.as_ref().is_some_and(|l| l.catalog_syncing);
 
         let Some(remote) = remote_opt else {
@@ -157,8 +157,8 @@ impl ShellView {
         }
 
         let (active_items, deprecated_items) = partition_and_sort_marketplace(
-            &remote,
-            local_opt.as_ref(),
+            remote,
+            local_opt,
             category,
             source_filter,
             hide_installed,
@@ -221,7 +221,7 @@ impl ShellView {
                     .children(|ui| {
                         for item in &active_items {
                             if let Some(act) =
-                                self.render_marketplace_card(ui, local_opt.as_ref(), item, false)
+                                self.render_marketplace_card(ui, local_opt, item, false)
                             {
                                 card_action = Some(act);
                             }
@@ -285,12 +285,9 @@ impl ShellView {
                             .items_stretch()
                             .children(|ui| {
                                 for item in &deprecated_items {
-                                    if let Some(act) = self.render_marketplace_card(
-                                        ui,
-                                        local_opt.as_ref(),
-                                        item,
-                                        true,
-                                    ) {
+                                    if let Some(act) =
+                                        self.render_marketplace_card(ui, local_opt, item, true)
+                                    {
                                         card_action = Some(act);
                                     }
                                 }
