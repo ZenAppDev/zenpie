@@ -37,98 +37,6 @@ pub enum ApprovalModalState {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiffKind {
-    Context,
-
-    Removed,
-
-    Added,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffLine {
-    pub kind: DiffKind,
-
-    pub text: String,
-}
-
-pub fn unified_diff_lines(before: Option<&str>, after: Option<&str>) -> Vec<DiffLine> {
-    let old: Vec<&str> = before.map(|s| s.lines().collect()).unwrap_or_default();
-    let new: Vec<&str> = after.map(|s| s.lines().collect()).unwrap_or_default();
-    if old == new {
-        return Vec::new();
-    }
-    const MAX_LCS_LINES: usize = 400;
-    if old.len() > MAX_LCS_LINES || new.len() > MAX_LCS_LINES {
-        let mut out = Vec::with_capacity(old.len() + new.len());
-        for l in old {
-            out.push(DiffLine {
-                kind: DiffKind::Removed,
-                text: l.to_string(),
-            });
-        }
-        for l in new {
-            out.push(DiffLine {
-                kind: DiffKind::Added,
-                text: l.to_string(),
-            });
-        }
-        return out;
-    }
-    let m = old.len();
-    let n = new.len();
-    let mut dp = vec![vec![0usize; n + 1]; m + 1];
-    for i in (0..m).rev() {
-        for j in (0..n).rev() {
-            dp[i][j] = if old[i] == new[j] {
-                dp[i + 1][j + 1] + 1
-            } else {
-                dp[i + 1][j].max(dp[i][j + 1])
-            };
-        }
-    }
-    let mut out = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    while i < m && j < n {
-        if old[i] == new[j] {
-            out.push(DiffLine {
-                kind: DiffKind::Context,
-                text: old[i].to_string(),
-            });
-            i += 1;
-            j += 1;
-        } else if dp[i + 1][j] >= dp[i][j + 1] {
-            out.push(DiffLine {
-                kind: DiffKind::Removed,
-                text: old[i].to_string(),
-            });
-            i += 1;
-        } else {
-            out.push(DiffLine {
-                kind: DiffKind::Added,
-                text: new[j].to_string(),
-            });
-            j += 1;
-        }
-    }
-    while i < m {
-        out.push(DiffLine {
-            kind: DiffKind::Removed,
-            text: old[i].to_string(),
-        });
-        i += 1;
-    }
-    while j < n {
-        out.push(DiffLine {
-            kind: DiffKind::Added,
-            text: new[j].to_string(),
-        });
-        j += 1;
-    }
-    out
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteAction {
     Goto(PageId),
@@ -212,20 +120,7 @@ pub fn pipeline_status_to_config(status: &PipelineStatus) -> PipelineConfig {
     }
 }
 
-pub fn format_bytes(bytes: u64) -> String {
-    const KIB: u64 = 1024;
-    const MIB: u64 = 1024 * 1024;
-    const GIB: u64 = 1024 * 1024 * 1024;
-    if bytes >= GIB {
-        format!("{:.2} GiB", bytes as f64 / GIB as f64)
-    } else if bytes >= MIB {
-        format!("{:.1} MiB", bytes as f64 / MIB as f64)
-    } else if bytes >= KIB {
-        format!("{:.1} KiB", bytes as f64 / KIB as f64)
-    } else {
-        format!("{bytes} B")
-    }
-}
+pub use desktop_model::format::format_bytes;
 
 pub fn format_synced_ago(ts: Option<u64>) -> String {
     let Some(ts) = ts else {

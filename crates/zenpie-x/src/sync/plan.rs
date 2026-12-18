@@ -156,6 +156,11 @@ pub fn parse_repo_slug(raw: &str) -> Option<(String, String)> {
         .or_else(|| trimmed.strip_prefix("http://"))
     {
         rest.split_once('/')?.1
+    } else if let Some(rest) = trimmed
+        .strip_prefix("github.com/")
+        .or_else(|| trimmed.strip_prefix("www.github.com/"))
+    {
+        rest
     } else if let Some((_, rhs)) = trimmed.split_once(':')
         && trimmed.contains('@')
         && !trimmed.contains("://")
@@ -356,10 +361,18 @@ mod tests {
             parse_repo_slug("alice/my-sync"),
             Some(("alice".into(), "my-sync".into()))
         );
-        assert_eq!(
-            parse_repo_slug("https://git.example.com/alice/my-sync.git"),
-            Some(("alice".into(), "my-sync".into()))
-        );
+        for raw in [
+            "https://git.example.com/alice/my-sync.git",
+            "github.com/alice/my-sync",
+            "www.github.com/alice/my-sync.git",
+        ] {
+            assert_eq!(
+                parse_repo_slug(raw),
+                Some(("alice".into(), "my-sync".into())),
+                "{raw}"
+            );
+        }
+        assert_eq!(parse_repo_slug("github.com/alice/my-sync/tree/main"), None);
         assert_eq!(
             format_repo_slug("alice", "my-sync.git").as_deref(),
             Some("alice/my-sync")

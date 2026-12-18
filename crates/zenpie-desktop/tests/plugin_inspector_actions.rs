@@ -1,98 +1,35 @@
 use std::time::Duration;
 
-use cpui::{Context, Offscreen, Theme};
-use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use serde_json::json;
 use zenpie_api::{RegistryEntryInfo, RegistrySlot};
 use zenpie_decl::{ActionSpec, ActionStyle, FieldKind, FieldSpec, PageLayout, PluginUiDescribe};
 use zenpie_desktop::plugins::{
-    CatalogPluginRow, InstalledPluginRow, LocalPluginsSnapshot, PluginDetailSnapshot,
-    PluginDispatchedEvent, PluginDrawerRequest, PluginDrawerResponse, PluginHost, PluginSessionTap,
-    RemoteCatalogSnapshot,
+    CatalogPluginRow, LocalPluginsSnapshot, PluginDispatchedEvent, PluginDrawerRequest, PluginHost,
+    PluginSessionTap, RemoteCatalogSnapshot,
 };
 use zenpie_desktop::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection};
 use zenpie_desktop::tokens::ThemeMode;
 use zenpie_desktop::ui::ShellView;
 
-struct TestHarness {
-    target: Offscreen,
-    ctx: Context,
-    shell: ShellView,
-}
+#[path = "common/drawer.rs"]
+mod drawer;
+#[path = "common/fixtures.rs"]
+mod fixtures;
+#[path = "common/harness.rs"]
+mod harness;
+#[path = "common/tap.rs"]
+mod tap;
 
-impl TestHarness {
-    fn new() -> (Self, PluginSessionTap) {
-        let mut shell = ShellView::new(PageId::Plugins, ThemeMode::Light, false);
-        shell.set_reduce_motion_for_test(true);
-        let tap = shell.connect_plugin_test_tap();
-        let target = Offscreen::new(1180.0, 840.0, 1.0).expect("offscreen");
-        let ctx = Context::new(Theme::light());
-        (Self { target, ctx, shell }, tap)
-    }
+use drawer::detail_reply_in;
+use fixtures::sample_installed;
+use harness::TestHarness;
+use tap::next_drawer_action;
 
-    fn draw(&mut self) {
-        self.ctx.frame(&mut self.target, &mut self.shell);
-        self.ctx.frame(&mut self.target, &mut self.shell);
-        self.shell.pump_plugin_test_tap();
-    }
-
-    fn click_bounds(&mut self, selector: &str) {
-        let rect = self
-            .shell
-            .plugin_debug_bounds(selector)
-            .unwrap_or_else(|| panic!("missing plugin_debug_bounds for `{selector}`"));
-        assert!(
-            rect.w > 0.0 && rect.h > 0.0,
-            "selector `{selector}` has zero size: {rect:?}"
-        );
-        let cx = rect.x + rect.w * 0.5;
-        let cy = rect.y + rect.h * 0.5;
-        self.ctx.input.pointer = Some((cx, cy));
-        self.ctx.input.pressed = true;
-        self.ctx.input.down = true;
-        self.ctx.frame(&mut self.target, &mut self.shell);
-        self.ctx.input.pointer = Some((cx, cy));
-        self.ctx.input.down = false;
-        self.ctx.input.released = true;
-        self.ctx.frame(&mut self.target, &mut self.shell);
-        self.draw();
-    }
-}
-
-fn sample_installed(id: &str, name: &str, slot: &str) -> InstalledPluginRow {
-    let slots = vec![slot.to_string()];
-    InstalledPluginRow {
-        id: id.into(),
-        name: name.into(),
-        version: "1.0.0".into(),
-        kind: "wasm".into(),
-        host: PluginHost::for_slots(&slots),
-        slots,
-        source: "official".into(),
-        enabled: true,
-        active: true,
-        state_label: "已激活".into(),
-        sha256: None,
-        update: None,
-        can_rollback: false,
-        pinned: false,
-        pending_reasons: Vec::new(),
-        capabilities: Value::Null,
-    }
-}
-
-fn next_drawer_action(
-    tap: &mut PluginSessionTap,
-) -> (
-    PluginDrawerRequest,
-    oneshot::Sender<Result<PluginDrawerResponse, String>>,
-) {
-    while let Some(ev) = tap.try_recv() {
-        if let PluginDispatchedEvent::DrawerAction { request, reply } = ev {
-            return (request, reply);
-        }
-    }
-    panic!("expected PluginDispatchedEvent::DrawerAction in PluginSessionTap");
+fn detail_reply(
+    id: &str,
+    settings: serde_json::Value,
+) -> Result<zenpie_desktop::plugins::PluginDrawerResponse, String> {
+    detail_reply_in(id, "default", settings, Vec::new())
 }
 
 fn has_pending_save(tap: &mut PluginSessionTap) -> bool {
@@ -110,21 +47,16 @@ fn has_pending_save(tap: &mut PluginSessionTap) -> bool {
     false
 }
 
-fn detail_reply(id: &str, settings: Value) -> Result<PluginDrawerResponse, String> {
-    Ok(PluginDrawerResponse::Detail(PluginDetailSnapshot {
-        id: id.into(),
-        host: PluginHost::Gateway,
-        module: "default".into(),
-        granted_hosts: Vec::new(),
-        settings,
-    }))
-}
-
 #[core::prelude::v1::test]
 fn visual_inspector_blocks_save_until_detail_loaded_and_when_raw_json_empty_then_saves() {
-    let (mut h, mut tap) = TestHarness::new();
+    let (mut h, mut tap) = TestHarness::new((1180.0, 840.0), ThemeMode::Light);
     let local = LocalPluginsSnapshot {
-        installed: vec![sample_installed("router-core", "智能路由", "router")],
+        installed: vec![sample_installed(
+            "router-core",
+            "智能路由",
+            "router",
+            "1.0.0",
+        )],
         ..LocalPluginsSnapshot::default()
     };
     h.shell.seed_plugin_test_state(local, None);
@@ -200,9 +132,14 @@ fn visual_inspector_blocks_save_until_detail_loaded_and_when_raw_json_empty_then
 
 #[core::prelude::v1::test]
 fn visual_inspector_load_and_save_timeouts_clear_busy_and_require_reload() {
-    let (mut h, mut tap) = TestHarness::new();
+    let (mut h, mut tap) = TestHarness::new((1180.0, 840.0), ThemeMode::Light);
     let local = LocalPluginsSnapshot {
-        installed: vec![sample_installed("router-core", "智能路由", "router")],
+        installed: vec![sample_installed(
+            "router-core",
+            "智能路由",
+            "router",
+            "1.0.0",
+        )],
         ..LocalPluginsSnapshot::default()
     };
     h.shell.seed_plugin_test_state(local, None);
@@ -282,11 +219,11 @@ fn visual_inspector_load_and_save_timeouts_clear_busy_and_require_reload() {
 
 #[core::prelude::v1::test]
 fn visual_inspector_plugin_switch_cancels_inflight_and_ignores_stale_reply() {
-    let (mut h, mut tap) = TestHarness::new();
+    let (mut h, mut tap) = TestHarness::new((1180.0, 840.0), ThemeMode::Light);
     let local = LocalPluginsSnapshot {
         installed: vec![
-            sample_installed("router-a", "路由 A", "router"),
-            sample_installed("router-b", "路由 B", "router"),
+            sample_installed("router-a", "路由 A", "router", "1.0.0"),
+            sample_installed("router-b", "路由 B", "router", "1.0.0"),
         ],
         ..LocalPluginsSnapshot::default()
     };
@@ -327,12 +264,12 @@ fn visual_inspector_plugin_switch_cancels_inflight_and_ignores_stale_reply() {
 
 #[core::prelude::v1::test]
 fn visual_inspector_native_page_jump_decl_actions_and_marketplace_cta_feedback() {
-    let (mut h, mut tap) = TestHarness::new();
+    let (mut h, mut tap) = TestHarness::new((1180.0, 840.0), ThemeMode::Light);
     let local = LocalPluginsSnapshot {
         installed: vec![
-            sample_installed("middleware-redact", "敏感信息保护", "middleware"),
-            sample_installed("mcp-hub", "MCP 工具", "mcp"),
-            sample_installed("tools-cleaner", "缓存清理助手", "tools"),
+            sample_installed("middleware-redact", "敏感信息保护", "middleware", "1.0.0"),
+            sample_installed("mcp-hub", "MCP 工具", "mcp", "1.0.0"),
+            sample_installed("tools-cleaner", "缓存清理助手", "tools", "1.0.0"),
         ],
         ..LocalPluginsSnapshot::default()
     };
@@ -491,8 +428,13 @@ fn visual_inspector_native_page_jump_decl_actions_and_marketplace_cta_feedback()
 
 #[core::prelude::v1::test]
 fn plugin_inspector_renders_generic_decl_action_result_below_actions() {
-    let (mut h, mut tap) = TestHarness::new();
-    let redact_row = sample_installed("middleware-redact", "脱敏与还原中间件", "middleware");
+    let (mut h, mut tap) = TestHarness::new((1180.0, 840.0), ThemeMode::Light);
+    let redact_row = sample_installed(
+        "middleware-redact",
+        "脱敏与还原中间件",
+        "middleware",
+        "1.0.0",
+    );
     h.shell.seed_plugin_test_state(
         LocalPluginsSnapshot {
             installed: vec![redact_row],

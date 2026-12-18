@@ -398,10 +398,7 @@ cardinality = "multi"
             PageId::parse("capability:custom-cap"),
             Some(PageId::Capability("custom-cap".into()))
         );
-        assert_eq!(
-            PageId::parse("settings"),
-            PageId::parse("settings:appearance")
-        );
+        assert_eq!(PageId::parse("settings"), PageId::parse("settings:general"));
     }
 
     #[test]

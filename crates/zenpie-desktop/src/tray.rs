@@ -77,7 +77,7 @@ pub const fn decide_window_close(input: CloseDecisionInput) -> CloseAction {
 
 const TRAY_CLICK_REOPEN_SUPPRESSION: Duration = Duration::from_millis(500);
 
-pub const TRAY_QUOTA_CACHE_TTL: Duration = Duration::from_secs(60);
+pub const TRAY_QUOTA_CACHE_TTL: Duration = Duration::from_secs(zenpie_api::PROVIDER_QUOTA_TTL_SECS);
 
 pub fn should_refresh_tray_quotas(last_fetched_elapsed: Option<Duration>, force: bool) -> bool {
     force || last_fetched_elapsed.is_none_or(|elapsed| elapsed >= TRAY_QUOTA_CACHE_TTL)
@@ -157,18 +157,7 @@ pub const TRAY_CONTEXT_PRESETS: &[(&str, u64)] = &[
     ("1M", 1_000_000),
 ];
 
-pub fn matches_context_cap_preset(current: Option<u64>, preset: Option<u64>) -> bool {
-    match (current, preset) {
-        (None, None) => true,
-        (Some(v), Some(128_000 | 131_072)) => matches!(v, 128_000 | 131_072),
-        (Some(v), Some(200_000)) => v == 200_000,
-        (Some(v), Some(256_000 | 262_144)) => matches!(v, 256_000 | 262_144),
-        (Some(v), Some(512_000 | 524_288)) => matches!(v, 512_000 | 524_288),
-        (Some(v), Some(1_000_000 | 1_048_576)) => matches!(v, 1_000_000 | 1_048_576),
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
-}
+pub use desktop_model::context_presets::matches_context_cap_preset;
 
 pub fn format_tray_context_cap(tokens: u64) -> String {
     if tokens >= 1_000_000 {
@@ -700,7 +689,7 @@ pub fn tray_tooltip(summary: &TrayStatusSummary) -> String {
         ));
     }
     if summary.active_agents > 0 {
-        parts.push(format!("{} 个 AI 工具", summary.active_agents));
+        parts.push(format!("{} 个 Harness", summary.active_agents));
     }
     if let Some(ver) = summary.update_version.as_deref() {
         parts.push(format!("有新版本 v{}", strip_leading_v(ver)));

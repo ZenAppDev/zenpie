@@ -199,42 +199,7 @@ pub fn effective_gen_ms(ttft_ms: Option<u64>, total_ms: u64, output_tokens: u64)
     }
 }
 
-pub fn format_token_count(n: u64) -> String {
-    const THOUSAND: u64 = 1_000;
-    const K_PROMOTE_THRESHOLD: u64 = 999_950;
-    const M_PROMOTE_THRESHOLD: u64 = 999_995_000;
-
-    fn format_hundredths(scaled_hundredths: u128, suffix: char) -> String {
-        let whole = scaled_hundredths / 100;
-        let frac = scaled_hundredths % 100;
-        if frac == 0 {
-            format!("{whole}{suffix}")
-        } else if frac % 10 == 0 {
-            format!("{whole}.{}{suffix}", frac / 10)
-        } else {
-            format!("{whole}.{frac:02}{suffix}")
-        }
-    }
-
-    if n >= M_PROMOTE_THRESHOLD {
-        let hundredths = (u128::from(n) + 5_000_000) / 10_000_000;
-        format_hundredths(hundredths, 'B')
-    } else if n >= K_PROMOTE_THRESHOLD {
-        let hundredths = (u128::from(n) + 5_000) / 10_000;
-        format_hundredths(hundredths, 'M')
-    } else if n >= THOUSAND {
-        let tenths = (u128::from(n) + 50) / 100;
-        let whole = tenths / 10;
-        let frac = tenths % 10;
-        if frac == 0 {
-            format!("{whole}K")
-        } else {
-            format!("{whole}.{frac}K")
-        }
-    } else {
-        n.to_string()
-    }
-}
+pub use desktop_model::format::format_token_count;
 
 pub fn format_duration_ms(ms: u64) -> String {
     if ms >= 60_000 {

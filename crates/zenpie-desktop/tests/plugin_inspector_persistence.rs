@@ -1,96 +1,22 @@
-use cpui::{Context, Offscreen, Theme};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::oneshot;
 use zenpie_decl::{ActionSpec, ActionStyle, ConfigSchema, FieldKind, FieldSpec, PluginUiDescribe};
 use zenpie_desktop::plugins::{
-    InstalledPluginRow, LocalPluginsSnapshot, PluginDetailSnapshot, PluginDispatchedEvent,
-    PluginDrawerRequest, PluginDrawerResponse, PluginHost, PluginSessionTap,
+    LocalPluginsSnapshot, PluginDispatchedEvent, PluginDrawerRequest, PluginDrawerResponse,
+    PluginSessionTap,
 };
-use zenpie_desktop::shell::PageId;
 use zenpie_desktop::tokens::ThemeMode;
-use zenpie_desktop::ui::ShellView;
 
-struct Harness {
-    target: Offscreen,
-    ctx: Context,
-    shell: ShellView,
-}
+#[path = "common/drawer.rs"]
+mod drawer;
+#[path = "common/fixtures.rs"]
+mod fixtures;
+#[path = "common/harness.rs"]
+mod harness;
 
-impl Harness {
-    fn new() -> (Self, PluginSessionTap) {
-        let mut shell = ShellView::new(PageId::Plugins, ThemeMode::Light, false);
-        shell.set_reduce_motion_for_test(true);
-        let tap = shell.connect_plugin_test_tap();
-        let target = Offscreen::new(1180.0, 760.0, 1.0).expect("offscreen");
-        let ctx = Context::new(Theme::light());
-        (Self { target, ctx, shell }, tap)
-    }
-
-    fn draw(&mut self) {
-        self.ctx.frame(&mut self.target, &mut self.shell);
-        self.ctx.frame(&mut self.target, &mut self.shell);
-        self.shell.pump_plugin_test_tap();
-    }
-
-    fn click_bounds(&mut self, selector: &str) {
-        let rect = self
-            .shell
-            .plugin_debug_bounds(selector)
-            .unwrap_or_else(|| panic!("missing plugin_debug_bounds for `{selector}`"));
-        assert!(
-            rect.w > 0.0 && rect.h > 0.0,
-            "selector `{selector}` has zero size: {rect:?}"
-        );
-        let cx = rect.x + rect.w * 0.5;
-        let cy = rect.y + rect.h * 0.5;
-        self.ctx.input.pointer = Some((cx, cy));
-        self.ctx.input.pressed = true;
-        self.ctx.input.down = true;
-        self.ctx.frame(&mut self.target, &mut self.shell);
-        self.ctx.input.pointer = Some((cx, cy));
-        self.ctx.input.down = false;
-        self.ctx.input.released = true;
-        self.ctx.frame(&mut self.target, &mut self.shell);
-        self.draw();
-    }
-}
-
-fn sample_installed(id: &str, name: &str, slot: &str) -> InstalledPluginRow {
-    let slots = vec![slot.to_string()];
-    InstalledPluginRow {
-        id: id.into(),
-        name: name.into(),
-        version: "0.2.0".into(),
-        kind: "wasm".into(),
-        host: PluginHost::for_slots(&slots),
-        slots,
-        source: "official".into(),
-        enabled: true,
-        active: true,
-        state_label: "已激活".into(),
-        sha256: None,
-        update: None,
-        can_rollback: false,
-        pinned: false,
-        pending_reasons: Vec::new(),
-        capabilities: Value::Null,
-    }
-}
-
-fn detail_reply(
-    id: &str,
-    module: &str,
-    settings: Value,
-    granted_hosts: Vec<String>,
-) -> Result<PluginDrawerResponse, String> {
-    Ok(PluginDrawerResponse::Detail(PluginDetailSnapshot {
-        id: id.into(),
-        host: PluginHost::Gateway,
-        module: module.into(),
-        granted_hosts,
-        settings,
-    }))
-}
+use drawer::detail_reply_in;
+use fixtures::sample_installed;
+use harness::TestHarness;
 
 fn drain_events(tap: &mut PluginSessionTap) -> Vec<PluginDispatchedEvent> {
     let mut out = Vec::new();
@@ -149,13 +75,14 @@ fn media_gen_describe() -> PluginUiDescribe {
 
 #[core::prelude::v1::test]
 fn universal_plugin_config_save_and_reload_persists_text_bool_and_sticky_save_bar() {
-    let (mut h, mut tap) = Harness::new();
+    let (mut h, mut tap) = TestHarness::new((1180.0, 760.0), ThemeMode::Light);
     h.shell.seed_plugin_test_state(
         LocalPluginsSnapshot {
             installed: vec![sample_installed(
                 "tools-media-gen",
                 "生图与生视频工具",
                 "tools",
+                "0.2.0",
             )],
             ..LocalPluginsSnapshot::default()
         },
@@ -201,7 +128,7 @@ fn universal_plugin_config_save_and_reload_persists_text_bool_and_sticky_save_ba
     );
 
     load_reply
-        .send(detail_reply(
+        .send(detail_reply_in(
             "tools-media-gen",
             "default",
             json!({
@@ -269,7 +196,7 @@ fn universal_plugin_config_save_and_reload_persists_text_bool_and_sticky_save_ba
     };
 
     save_reply
-        .send(detail_reply(
+        .send(detail_reply_in(
             "tools-media-gen",
             "default",
             persisted_settings.clone(),
@@ -298,7 +225,7 @@ fn universal_plugin_config_save_and_reload_persists_text_bool_and_sticky_save_ba
     let mut reopen_events = drain_events(&mut tap);
     let (_reopen_req, reopen_reply) = take_drawer_action(&mut reopen_events);
     reopen_reply
-        .send(detail_reply(
+        .send(detail_reply_in(
             "tools-media-gen",
             "default",
             persisted_settings,
@@ -324,13 +251,14 @@ fn universal_plugin_config_save_and_reload_persists_text_bool_and_sticky_save_ba
 
 #[core::prelude::v1::test]
 fn late_arriving_non_default_schema_module_refetches_and_hydrates_persisted_values() {
-    let (mut h, mut tap) = Harness::new();
+    let (mut h, mut tap) = TestHarness::new((1180.0, 760.0), ThemeMode::Light);
     h.shell.seed_plugin_test_state(
         LocalPluginsSnapshot {
             installed: vec![sample_installed(
                 "tools-web-search",
                 "联网搜索工具",
                 "tools",
+                "0.2.0",
             )],
             ..LocalPluginsSnapshot::default()
         },
@@ -346,7 +274,7 @@ fn late_arriving_non_default_schema_module_refetches_and_hydrates_persisted_valu
         PluginDrawerRequest::LoadDetail { ref module, .. } if module == "default"
     ));
     first_reply
-        .send(detail_reply(
+        .send(detail_reply_in(
             "tools-web-search",
             "default",
             json!({}),
@@ -396,7 +324,7 @@ fn late_arriving_non_default_schema_module_refetches_and_hydrates_persisted_valu
         "drawer must re-fetch non-default schema.module when describe arrives later"
     );
     refetch_reply
-        .send(detail_reply(
+        .send(detail_reply_in(
             "tools-web-search",
             "search",
             json!({
@@ -423,13 +351,14 @@ fn late_arriving_non_default_schema_module_refetches_and_hydrates_persisted_valu
 
 #[core::prelude::v1::test]
 fn invoke_action_autosaves_dirty_draft_aborts_on_failure_and_renders_generic_result() {
-    let (mut h, mut tap) = Harness::new();
+    let (mut h, mut tap) = TestHarness::new((1180.0, 760.0), ThemeMode::Light);
     h.shell.seed_plugin_test_state(
         LocalPluginsSnapshot {
             installed: vec![sample_installed(
                 "tools-web-search",
                 "联网搜索工具",
                 "tools",
+                "0.2.0",
             )],
             ..LocalPluginsSnapshot::default()
         },
@@ -486,7 +415,7 @@ fn invoke_action_autosaves_dirty_draft_aborts_on_failure_and_renders_generic_res
     let mut open_events = drain_events(&mut tap);
     let (_req, reply) = take_drawer_action(&mut open_events);
     reply
-        .send(detail_reply(
+        .send(detail_reply_in(
             "tools-web-search",
             "default",
             json!({"tavily_enabled": false}),
@@ -548,7 +477,7 @@ fn invoke_action_autosaves_dirty_draft_aborts_on_failure_and_renders_generic_res
     let mut ok_events = drain_events(&mut tap);
     let (_save_req2, save_ok_reply) = take_drawer_action(&mut ok_events);
     save_ok_reply
-        .send(detail_reply(
+        .send(detail_reply_in(
             "tools-web-search",
             "default",
             json!({"tavily_enabled": true}),

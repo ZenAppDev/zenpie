@@ -114,7 +114,7 @@ impl ShellView {
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
-                            "拉取后会先提示确认变更，再写入本机 AI 工具配置",
+                            "拉取后会先提示确认变更，再写入本机 Harness 配置",
                         )
                         .w_fill();
                     });

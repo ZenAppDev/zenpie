@@ -575,7 +575,7 @@ fn render_pipeline_topology_strip(
         .gap(12.0)
         .children(|ui| {
             ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
-                topology_endpoint_pill(ui, p, "AI 工具请求");
+                topology_endpoint_pill(ui, p, "Harness 请求");
                 if active_mws.is_empty() {
                     topology_arrow(ui, p);
                     label(ui, type_scale::CAPTION, p.text_tertiary, "直接转发");

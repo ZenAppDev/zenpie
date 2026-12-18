@@ -1,5 +1,7 @@
 use super::*;
 
+static SHARED_OTA_TEST_GUARD: Mutex<()> = Mutex::new(());
+
 fn sample_offer() -> ReleaseOffer {
     ReleaseOffer {
         version: "99.0.0".into(),
@@ -16,6 +18,9 @@ fn sample_offer() -> ReleaseOffer {
 
 #[test]
 fn apply_check_result_updates_authoritative_state_without_clobbering_ready() {
+    let _shared = SHARED_OTA_TEST_GUARD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let dir = tempfile::tempdir().expect("tempdir");
     let exe = dir.path().join("bin/zenpie.exe");
     let mut updater = DesktopUpdater::new(
@@ -61,6 +66,9 @@ fn begin_download_fails_fast_when_target_dir_missing_and_recovers_state() {
 
 #[test]
 fn begin_background_check_refreshes_network_config_and_guards_reentrancy() {
+    let _shared = SHARED_OTA_TEST_GUARD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let dir = tempfile::tempdir().expect("tempdir");
     let dirs = Dirs::under(dir.path());
     std::fs::create_dir_all(&dirs.config).expect("mkdir config");
@@ -306,6 +314,9 @@ fn update_preferences_serde_roundtrip() {
 
 #[test]
 fn switching_channel_updates_config_clears_stale_offer_and_formats_prerelease_hint() {
+    let _shared = SHARED_OTA_TEST_GUARD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let dir = tempfile::tempdir().expect("tempdir");
     let dirs = Dirs::under(dir.path());
     dirs.ensure().expect("dirs");
@@ -356,6 +367,9 @@ fn switching_channel_updates_config_clears_stale_offer_and_formats_prerelease_hi
 
 #[test]
 fn shared_offer_hydrates_new_updater_without_redundant_check() {
+    let _shared = SHARED_OTA_TEST_GUARD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let dir = tempfile::tempdir().expect("tempdir");
     let dirs = Dirs::under(dir.path());
     dirs.ensure().expect("dirs");
@@ -536,6 +550,9 @@ fn dropping_updater_cancels_armed_background_helper_instead_of_leaving_artifact(
 
 #[test]
 fn hydrate_staged_from_disk_promotes_available_failed_and_up_to_date_states_to_ready() {
+    let _shared = SHARED_OTA_TEST_GUARD
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let dir = tempfile::tempdir().expect("tempdir");
     let dirs = Dirs::under(dir.path());
     dirs.ensure().expect("dirs");

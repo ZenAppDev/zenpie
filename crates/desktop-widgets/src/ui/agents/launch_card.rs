@@ -1,5 +1,5 @@
 //! Restrained graphite Shell wrapper status & one-click launch command card shown below the
-//! model config subcard inside `AI 工具 → 工具配置 → 模型配置`.
+//! model config subcard inside `Harness → Harness 配置 → 模型配置`.
 //!
 //! Plain Chinese copy per `PRODUCT.md`; never renders plaintext API keys in visible labels.
 
@@ -62,9 +62,7 @@ pub fn render_launch_card(
         (
             Status::Warn,
             "待同步",
-            format!(
-                "点击右上角「预览变更」并确认写入后，新开终端运行 {binary} 即可自动接入 ZenPie。"
-            ),
+            format!("打开右上角「接管」开关后，新开终端运行 {binary} 即可自动接入 ZenPie。"),
         )
     };
 

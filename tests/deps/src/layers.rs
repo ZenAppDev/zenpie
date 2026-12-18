@@ -31,7 +31,7 @@ pub const LAYERS: &[Layer] = &[
     Layer {
         name: "zenpie-core",
         role: "网关双平面 / KeyPool / 加密存储",
-        allows: &["zenpie-abi", "zenpie-decl", "zenpie-x"],
+        allows: &["zenpie-abi", "zenpie-api", "zenpie-decl", "zenpie-x"],
     },
     Layer {
         name: "zenpie-host",

@@ -428,12 +428,13 @@ pub fn extract_dynamic_skills(index: &Value) -> Vec<Value> {
 pub fn collect_managed_skill_keep_names(
     skills: &[Value],
     dynamic_skills: &[Value],
+    progressive_skills: bool,
 ) -> BTreeSet<String> {
     let mut keep_names: BTreeSet<String> = skills
         .iter()
         .filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_string))
         .collect();
-    if !dynamic_skills.is_empty() {
+    if progressive_skills && !dynamic_skills.is_empty() {
         keep_names.insert(DYNAMIC_SKILLS_ROUTER_NAME.to_string());
     }
     keep_names

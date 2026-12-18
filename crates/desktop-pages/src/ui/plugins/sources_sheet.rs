@@ -217,7 +217,7 @@ impl ShellView {
                                             ui,
                                             type_scale::CAPTION,
                                             p.text_secondary,
-                                            "粘贴发布插件包的 GitHub 仓库地址（支持后台服务插件与本机 AI 工具/技能库插件），安装前会先展示权限确认框。",
+                                            "粘贴发布插件包的 GitHub 仓库地址（支持后台服务插件与本机 Harness/技能库插件），安装前会先展示权限确认框。",
                                         );
                                         ui.text_input(&mut drawer.repo_url)
                                             .placeholder(

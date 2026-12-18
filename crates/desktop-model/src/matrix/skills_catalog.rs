@@ -5,7 +5,7 @@ use serde::Deserialize;
 use zenpie_agent::skills_discovery as skills;
 
 const DEFAULT_FALLBACK_SUMMARY_TEMPLATE: &str =
-    "来自 {repository} 的公开技能（审阅 SKILL.md 通过后可按需同步给各 AI 工具）";
+    "来自 {repository} 的公开技能（审阅 SKILL.md 通过后可按需同步给各 Harness）";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkillTopicMeta {
@@ -331,7 +331,7 @@ mod tests {
                     {"topic": "frontend", "keywords": ["frontend", "react"]}
                 ]
             },
-            "fallback_summary_template": "来自 {repository} 的公开技能（审阅 SKILL.md 通过后可按需同步给各 AI 工具）",
+            "fallback_summary_template": "来自 {repository} 的公开技能（审阅 SKILL.md 通过后可按需同步给各 Harness）",
             "entries": [
                 {
                     "repository": "leonardomso/rust-skills",

@@ -63,7 +63,7 @@ pub enum PopoverTab {
 impl PopoverTab {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Agents => "AI 工具",
+            Self::Agents => "Harness",
             Self::Usage => "用量",
             Self::Requests => "请求记录",
             Self::Tools => "工具与技能",

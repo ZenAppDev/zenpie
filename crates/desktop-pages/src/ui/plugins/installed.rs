@@ -312,7 +312,7 @@ impl ShellView {
                     let (title, desc, cta_label) = if local.installed.is_empty() {
                         (
                             "尚未安装任何插件",
-                            "前往插件市场按需一键安装核心组件、模型供应商或 AI 工具插件。"
+                            "前往插件市场按需一键安装核心组件、模型供应商或 Harness 插件。"
                                 .to_string(),
                             "去插件市场浏览".to_string(),
                         )

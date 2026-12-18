@@ -20,8 +20,8 @@ pub use shell_wrapper::{
 };
 pub use skill::SkillRefTable;
 pub use types::{
-    ChangeGroup, ChangeKind, DEFAULT_DIFF_MAX_BYTES, DYNAMIC_SKILLS_ROUTER_NAME, FileChange,
-    LoadedFileDiff, Preview, SKILL_MANIFEST, SkillChangeSummary, SyncError,
+    ChangeGroup, ChangeKind, DYNAMIC_SKILLS_ROUTER_NAME, FileChange, Preview, SKILL_MANIFEST,
+    SyncError,
 };
 
 use skill::{StatCache, verify_source_file_under};
@@ -338,14 +338,6 @@ impl SyncExecutor {
         self.probe
             .resolve_for_write(caps, virt)
             .map_err(|e| SyncError::Denied(e.message))
-    }
-
-    pub fn load_file_diff(
-        &self,
-        change: &FileChange,
-        max_bytes: usize,
-    ) -> Result<LoadedFileDiff, SyncError> {
-        snapshot::load_file_diff(self.skills_root.as_deref(), change, max_bytes)
     }
 
     pub fn preview(&self, plan: &SyncPlan, caps: &Capabilities) -> Result<Preview, SyncError> {

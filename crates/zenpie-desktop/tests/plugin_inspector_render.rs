@@ -1,97 +1,42 @@
 use std::collections::BTreeMap;
 
-use cpui::{Context, Offscreen, Theme};
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
 use zenpie_api::{RegistryEntryInfo, RegistrySlot, SourceSyncInfo};
 use zenpie_decl::{DeclNode, PluginUiDescribe};
 use zenpie_desktop::plugins::{
-    CatalogPluginRow, ExclusiveSlotRow, InstalledPluginRow, LocalPluginsSnapshot,
-    PluginDetailSnapshot, PluginDispatchedEvent, PluginDrawerRequest, PluginDrawerResponse,
-    PluginHost, PluginSessionTap, RemoteCatalogSnapshot,
+    CatalogPluginRow, ExclusiveSlotRow, LocalPluginsSnapshot, PluginDrawerRequest, PluginHost,
+    RemoteCatalogSnapshot,
 };
 use zenpie_desktop::shell::{PageId, PluginCategory, PluginSection};
 use zenpie_desktop::tokens::ThemeMode;
-use zenpie_desktop::ui::ShellView;
 
-struct TestHarness {
-    target: Offscreen,
-    ctx: Context,
-    shell: ShellView,
+#[path = "common/drawer.rs"]
+mod drawer;
+#[path = "common/fixtures.rs"]
+mod fixtures;
+#[path = "common/harness.rs"]
+mod harness;
+#[path = "common/tap.rs"]
+mod tap;
+
+use drawer::detail_reply_in;
+use fixtures::sample_installed;
+use harness::TestHarness;
+use tap::next_drawer_action;
+
+fn detail_reply(
+    id: &str,
+    settings: serde_json::Value,
+) -> Result<zenpie_desktop::plugins::PluginDrawerResponse, String> {
+    detail_reply_in(id, "default", settings, Vec::new())
 }
 
 impl TestHarness {
-    fn new(mode: ThemeMode) -> (Self, PluginSessionTap) {
-        let mut shell = ShellView::new(PageId::Plugins, mode, false);
-        shell.set_reduce_motion_for_test(true);
-        let tap = shell.connect_plugin_test_tap();
-        let target = Offscreen::new(1180.0, 760.0, 1.0).expect("offscreen");
-        let theme = if mode == ThemeMode::Dark {
-            Theme::dark()
-        } else {
-            Theme::light()
-        };
-        let ctx = Context::new(theme);
-        (Self { target, ctx, shell }, tap)
-    }
-
-    fn draw(&mut self) {
-        self.ctx.frame(&mut self.target, &mut self.shell);
-        self.ctx.frame(&mut self.target, &mut self.shell);
-        self.shell.pump_plugin_test_tap();
-    }
-
     fn scroll(&mut self, x: f32, y: f32, dy: f32) {
         self.ctx.input.pointer = Some((x, y));
         self.ctx.input.scroll = dy;
         self.ctx.frame(&mut self.target, &mut self.shell);
         self.draw();
-    }
-
-    fn click_at(&mut self, cx: f32, cy: f32) {
-        self.ctx.input.pointer = Some((cx, cy));
-        self.ctx.input.pressed = true;
-        self.ctx.input.down = true;
-        self.ctx.frame(&mut self.target, &mut self.shell);
-        self.ctx.input.pointer = Some((cx, cy));
-        self.ctx.input.down = false;
-        self.ctx.input.released = true;
-        self.ctx.frame(&mut self.target, &mut self.shell);
-        self.draw();
-    }
-
-    fn click_bounds(&mut self, selector: &str) {
-        let rect = self
-            .shell
-            .plugin_debug_bounds(selector)
-            .unwrap_or_else(|| panic!("missing plugin_debug_bounds for `{selector}`"));
-        assert!(
-            rect.w > 0.0 && rect.h > 0.0,
-            "selector `{selector}` has zero size: {rect:?}"
-        );
-        self.click_at(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
-    }
-}
-
-fn sample_installed(id: &str, name: &str, slot: &str) -> InstalledPluginRow {
-    let slots = vec![slot.to_string()];
-    InstalledPluginRow {
-        id: id.into(),
-        name: name.into(),
-        version: "1.0.0".into(),
-        kind: "wasm".into(),
-        host: PluginHost::for_slots(&slots),
-        slots,
-        source: "official".into(),
-        enabled: true,
-        active: true,
-        state_label: "已激活".into(),
-        sha256: None,
-        update: None,
-        can_rollback: false,
-        pinned: false,
-        pending_reasons: Vec::new(),
-        capabilities: Value::Null,
     }
 }
 
@@ -132,30 +77,6 @@ fn sample_catalog(
     }
 }
 
-fn next_drawer_action(
-    tap: &mut PluginSessionTap,
-) -> (
-    PluginDrawerRequest,
-    oneshot::Sender<Result<PluginDrawerResponse, String>>,
-) {
-    while let Some(ev) = tap.try_recv() {
-        if let PluginDispatchedEvent::DrawerAction { request, reply } = ev {
-            return (request, reply);
-        }
-    }
-    panic!("expected PluginDispatchedEvent::DrawerAction in PluginSessionTap");
-}
-
-fn detail_reply(id: &str, settings: Value) -> Result<PluginDrawerResponse, String> {
-    Ok(PluginDrawerResponse::Detail(PluginDetailSnapshot {
-        id: id.into(),
-        host: PluginHost::Gateway,
-        module: "default".into(),
-        granted_hosts: Vec::new(),
-        settings,
-    }))
-}
-
 fn route_table_describe(rows: usize) -> PluginUiDescribe {
     let table_rows = (0..rows)
         .map(|idx| {
@@ -186,7 +107,7 @@ fn route_table_describe(rows: usize) -> PluginUiDescribe {
 
 #[core::prelude::v1::test]
 fn visual_plugins_two_axis_section_and_seven_category_switching() {
-    let (mut h, _tap) = TestHarness::new(ThemeMode::Light);
+    let (mut h, _tap) = TestHarness::new((1180.0, 760.0), ThemeMode::Light);
 
     let mut descriptions = BTreeMap::new();
     descriptions.insert("mcp-hub".into(), "内置 MCP 工具与网页搜索能力。".into());
@@ -195,12 +116,12 @@ fn visual_plugins_two_axis_section_and_seven_category_switching() {
 
     let local = LocalPluginsSnapshot {
         installed: vec![
-            sample_installed("mcp-hub", "MCP 工具", "mcp"),
-            sample_installed("router-core", "智能路由", "router"),
-            sample_installed("provider-glm", "智谱 GLM", "provider"),
-            sample_installed("agent-claude", "Claude Code", "agent"),
-            sample_installed("middleware-redact", "敏感信息保护", "middleware"),
-            sample_installed("observer-usage", "本地用量记录", "observer"),
+            sample_installed("mcp-hub", "MCP 工具", "mcp", "1.0.0"),
+            sample_installed("router-core", "智能路由", "router", "1.0.0"),
+            sample_installed("provider-glm", "智谱 GLM", "provider", "1.0.0"),
+            sample_installed("agent-claude", "Claude Code", "agent", "1.0.0"),
+            sample_installed("middleware-redact", "敏感信息保护", "middleware", "1.0.0"),
+            sample_installed("observer-usage", "本地用量记录", "observer", "1.0.0"),
         ],
         exclusive_slots: vec![
             ExclusiveSlotRow {
@@ -381,9 +302,14 @@ fn visual_plugins_two_axis_section_and_seven_category_switching() {
 
 #[core::prelude::v1::test]
 fn visual_inspector_survives_rerenders_scrolls_and_unmounts_on_close_and_navigation() {
-    let (mut h, mut tap) = TestHarness::new(ThemeMode::Dark);
+    let (mut h, mut tap) = TestHarness::new((1180.0, 760.0), ThemeMode::Dark);
     let local = LocalPluginsSnapshot {
-        installed: vec![sample_installed("router-core", "智能路由", "router")],
+        installed: vec![sample_installed(
+            "router-core",
+            "智能路由",
+            "router",
+            "1.0.0",
+        )],
         ..LocalPluginsSnapshot::default()
     };
     h.shell.seed_plugin_test_state(local, None);
@@ -524,7 +450,7 @@ fn visual_inspector_survives_rerenders_scrolls_and_unmounts_on_close_and_navigat
 
 #[core::prelude::v1::test]
 fn visual_inspector_long_settings_keep_drawer_scrollable_from_middle_band() {
-    let (mut h, mut tap) = TestHarness::new(ThemeMode::Light);
+    let (mut h, mut tap) = TestHarness::new((1180.0, 760.0), ThemeMode::Light);
     let routes: Vec<Value> = (0..60)
         .map(|idx| {
             json!({
@@ -535,7 +461,12 @@ fn visual_inspector_long_settings_keep_drawer_scrollable_from_middle_band() {
         })
         .collect();
     let local = LocalPluginsSnapshot {
-        installed: vec![sample_installed("router-core", "智能路由", "router")],
+        installed: vec![sample_installed(
+            "router-core",
+            "智能路由",
+            "router",
+            "1.0.0",
+        )],
         ..LocalPluginsSnapshot::default()
     };
     h.shell.seed_plugin_test_state(local, None);
@@ -593,11 +524,11 @@ fn visual_inspector_long_settings_keep_drawer_scrollable_from_middle_band() {
 
 #[core::prelude::v1::test]
 fn visual_inspector_table_caps_at_40_rows_and_key_value_wraps_within_520px() {
-    let (mut h, _tap) = TestHarness::new(ThemeMode::Light);
+    let (mut h, _tap) = TestHarness::new((1180.0, 760.0), ThemeMode::Light);
     let local = LocalPluginsSnapshot {
         installed: vec![
-            sample_installed("router-core", "智能路由", "router"),
-            sample_installed("provider-zenmux", "ZenMux", "provider"),
+            sample_installed("router-core", "智能路由", "router", "1.0.0"),
+            sample_installed("provider-zenmux", "ZenMux", "provider", "1.0.0"),
         ],
         ..LocalPluginsSnapshot::default()
     };

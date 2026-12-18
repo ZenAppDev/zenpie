@@ -9,7 +9,7 @@ use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use zenpie_x::sync::{
     ConflictEntry, ConflictResolution, FileStatus, SyncConfig, SyncConflictPolicy, SyncError,
-    SyncManifest, ThreeWayPlan, is_hard_excluded, sha256_hex,
+    SyncManifest, ThreeWayPlan, is_hard_excluded, parse_repo_slug, sha256_hex,
 };
 
 use crate::gateway::Shared;
@@ -175,26 +175,23 @@ fn default_branch_or(branch: &str) -> String {
 pub(super) async fn normalize_target(
     s: &Shared,
     backend: &SyncBackendPlugin,
-    owner: &str,
-    repo: &str,
-    remote_url: &str,
+    target: &str,
     branch: &str,
 ) -> Result<NormalizedSyncTarget, SyncError> {
-    let eff_owner = owner.trim();
-    let eff_repo = repo.trim();
-    let eff_url = remote_url.trim();
+    let eff_target = target.trim();
     let eff_branch = default_branch_or(branch);
     if !backend.normalize_target {
-        let slug = if !eff_owner.is_empty() && !eff_repo.is_empty() {
-            format!("{eff_owner}/{eff_repo}")
+        let (owner, repo) = parse_repo_slug(eff_target).unwrap_or_default();
+        let slug = if owner.is_empty() {
+            eff_target.to_string()
         } else {
-            eff_url.to_string()
+            format!("{owner}/{repo}")
         };
         return Ok(NormalizedSyncTarget {
-            owner: eff_owner.to_string(),
-            repo: eff_repo.to_string(),
+            owner,
+            repo,
             slug,
-            remote_url: eff_url.to_string(),
+            remote_url: eff_target.to_string(),
             branch: eff_branch,
         });
     }
@@ -203,9 +200,7 @@ pub(super) async fn normalize_target(
         &backend.plugin_id,
         json!({
             "action": "sync-normalize-target",
-            "owner": eff_owner,
-            "repo": eff_repo,
-            "remote_url": eff_url,
+            "target": eff_target,
             "branch": eff_branch,
         }),
         PROBE_BUDGET,
@@ -216,22 +211,22 @@ pub(super) async fn normalize_target(
         owner: val
             .get("owner")
             .and_then(Value::as_str)
-            .unwrap_or(eff_owner)
+            .unwrap_or_default()
             .to_string(),
         repo: val
             .get("repo")
             .and_then(Value::as_str)
-            .unwrap_or(eff_repo)
+            .unwrap_or_default()
             .to_string(),
         slug: val
             .get("slug")
             .and_then(Value::as_str)
-            .unwrap_or(eff_url)
+            .unwrap_or(eff_target)
             .to_string(),
         remote_url: val
             .get("remote_url")
             .and_then(Value::as_str)
-            .unwrap_or(eff_url)
+            .unwrap_or(eff_target)
             .to_string(),
         branch: val
             .get("branch")
@@ -244,18 +239,14 @@ pub(super) async fn normalize_target(
 pub(super) async fn test_connection(
     s: &Shared,
     backend: &SyncBackendPlugin,
-    owner: &str,
-    repo: &str,
-    remote_url: &str,
+    target: &str,
     branch: &str,
     token: Option<&str>,
 ) -> Result<SyncTestResult, SyncError> {
-    let target = normalize_target(s, backend, owner, repo, remote_url, branch).await?;
+    let target = normalize_target(s, backend, target, branch).await?;
     let mut call = json!({
         "action": "sync-remote-check",
-        "owner": target.owner,
-        "repo": target.repo,
-        "remote_url": target.remote_url,
+        "target": target.remote_url,
         "branch": target.branch,
     });
     if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
@@ -298,7 +289,7 @@ pub(super) async fn fetch_head(
 ) -> Result<Option<String>, SyncError> {
     let mut call = json!({
         "action": "sync-remote-fetch",
-        "remote_url": cfg.remote_url.trim(),
+        "target": cfg.remote_url.trim(),
         "branch": default_branch_or(&cfg.branch),
     });
     if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
@@ -325,7 +316,7 @@ pub(super) async fn read_tree(
 ) -> Result<BTreeMap<String, Vec<u8>>, SyncError> {
     let mut call = json!({
         "action": "sync-remote-read-tree",
-        "remote_url": cfg.remote_url.trim(),
+        "target": cfg.remote_url.trim(),
         "branch": default_branch_or(&cfg.branch),
         "commit": commit_hash,
         "cache_only": cache_only,
@@ -378,7 +369,7 @@ pub(super) async fn commit_and_push(
     }
     let mut call = json!({
         "action": "sync-remote-commit-push",
-        "remote_url": cfg.remote_url.trim(),
+        "target": cfg.remote_url.trim(),
         "branch": default_branch_or(&cfg.branch),
         "base_commit": base_commit,
         "files": Value::Object(encoded),

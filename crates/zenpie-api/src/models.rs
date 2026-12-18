@@ -185,6 +185,8 @@ pub struct ProviderQuotaResponse {
     pub entries: Vec<ProviderQuotaEntry>,
 }
 
+pub const PROVIDER_QUOTA_TTL_SECS: u64 = 5 * 60;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -526,7 +528,58 @@ fn lookup_by_agent<'a, V>(map: &'a BTreeMap<String, V>, agent: Option<&str>) -> 
         .map(|(_, v)| v)
 }
 
+fn normalize_agent_map<V: Clone>(
+    src: &BTreeMap<String, V>,
+    mut transform: impl FnMut(&V) -> Option<V>,
+) -> BTreeMap<String, V> {
+    let mut out = BTreeMap::new();
+    for prefer_canonical in [false, true] {
+        for (k, v) in src {
+            let trimmed = k.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let canonical = canonical_agent_policy_key(trimmed);
+            if canonical.is_empty() {
+                continue;
+            }
+            let is_canonical = trimmed == canonical;
+            if is_canonical != prefer_canonical {
+                continue;
+            }
+            if let Some(val) = transform(v) {
+                out.insert(canonical, val);
+            }
+        }
+    }
+    out
+}
+
 impl ModelPolicyDto {
+    pub fn is_empty(&self) -> bool {
+        self.global_max_context_tokens.is_none()
+            && self.per_agent_max_context_tokens.is_empty()
+            && self.per_agent_reasoning_effort.is_empty()
+    }
+
+    pub fn normalized(&self) -> Self {
+        let global_max_context_tokens = self.global_max_context_tokens.filter(|&v| v > 0);
+        let per_agent_max_context_tokens =
+            normalize_agent_map(&self.per_agent_max_context_tokens, |&v| {
+                (v > 0).then_some(v)
+            });
+        let per_agent_reasoning_effort =
+            normalize_agent_map(&self.per_agent_reasoning_effort, |v| {
+                let val = v.trim().to_ascii_lowercase();
+                (!val.is_empty()).then_some(val)
+            });
+        Self {
+            global_max_context_tokens,
+            per_agent_max_context_tokens,
+            per_agent_reasoning_effort,
+        }
+    }
+
     pub fn effective_context_cap(&self, agent: Option<&str>) -> Option<u64> {
         if let Some(&cap) = lookup_by_agent(&self.per_agent_max_context_tokens, agent)
             && cap > 0

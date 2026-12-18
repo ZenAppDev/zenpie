@@ -2,17 +2,14 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_x::ota::{
-    MAX_AUTO_APPLY_FAILURES, OtaError, PreparedUpdate, ReleaseOffer, UpdateState,
-    auto_apply_backoff,
-};
+use zenpie_x::ota::{MAX_AUTO_APPLY_FAILURES, OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
 
 use super::WorkspaceRuntime;
 use crate::session::Update;
 use crate::session::views::{manual_ota_check_feedback, ota_snapshot};
 use crate::updater::{
     DEFAULT_IDLE_AUTO_UPDATE_SECS, DesktopUpdater, IdleAutoUpdateCheck, OtaApplyLock,
-    is_ota_apply_in_progress, should_auto_apply_when_idle,
+    auto_update_backoff_deadline, is_ota_apply_in_progress, should_auto_apply_when_idle,
 };
 
 pub enum OtaBgEvent {
@@ -114,7 +111,7 @@ pub fn handle_ota_bg_event(
                     if !is_manual {
                         rt.idle_ota_guard
                             .record_failure(&version, &e, Instant::now());
-                        rt.idle_ota_earliest_at = backoff_deadline_for_guard(&rt.idle_ota_guard);
+                        rt.idle_ota_earliest_at = auto_update_backoff_deadline(&rt.idle_ota_guard);
                     }
                     let _ = tx.send(Update::Ota(ota_snapshot(u)));
                     if is_manual {
@@ -132,7 +129,7 @@ pub fn handle_ota_bg_event(
             if !is_manual {
                 rt.idle_ota_guard
                     .record_failure(&version, &e, Instant::now());
-                rt.idle_ota_earliest_at = backoff_deadline_for_guard(&rt.idle_ota_guard);
+                rt.idle_ota_earliest_at = auto_update_backoff_deadline(&rt.idle_ota_guard);
             }
             u.apply_stage_error(&e);
             let _ = tx.send(Update::Ota(ota_snapshot(u)));
@@ -175,27 +172,13 @@ fn start_background_stage(
             if !manual {
                 rt.idle_ota_guard
                     .record_failure(&version, &e, Instant::now());
-                rt.idle_ota_earliest_at = backoff_deadline_for_guard(&rt.idle_ota_guard);
+                rt.idle_ota_earliest_at = auto_update_backoff_deadline(&rt.idle_ota_guard);
             }
             let _ = tx.send(Update::Ota(ota_snapshot(u)));
             if manual {
                 let _ = tx.send(Update::Error(format!("启动自动下载失败：{e}")));
             }
         }
-    }
-}
-
-fn backoff_deadline_for_guard(
-    guard: &crate::updater::IdleAutoUpdateGuard,
-) -> Option<tokio::time::Instant> {
-    if guard.is_paused_non_retryable() || guard.consecutive_failures() >= MAX_AUTO_APPLY_FAILURES {
-        return None;
-    }
-    let delay = auto_apply_backoff(guard.consecutive_failures());
-    if delay.is_zero() {
-        None
-    } else {
-        Some(tokio::time::Instant::now() + delay)
     }
 }
 
@@ -280,7 +263,7 @@ pub async fn maybe_auto_apply_when_idle(
     match u.state().clone() {
         UpdateState::Available(offer) => {
             if !rt.idle_ota_guard.can_attempt(&offer.version, now) {
-                rt.idle_ota_earliest_at = backoff_deadline_for_guard(&rt.idle_ota_guard);
+                rt.idle_ota_earliest_at = auto_update_backoff_deadline(&rt.idle_ota_guard);
                 return false;
             }
             start_background_stage(rt, offer, false, tx);
@@ -288,7 +271,7 @@ pub async fn maybe_auto_apply_when_idle(
         }
         UpdateState::Ready(prep) => {
             if !rt.idle_ota_guard.can_attempt(&prep.version, now) {
-                rt.idle_ota_earliest_at = backoff_deadline_for_guard(&rt.idle_ota_guard);
+                rt.idle_ota_earliest_at = auto_update_backoff_deadline(&rt.idle_ota_guard);
                 return false;
             }
             let recent_ui_cmd = rt.last_user_cmd_at.elapsed() < grace;
@@ -378,7 +361,7 @@ pub async fn maybe_auto_apply_when_idle(
                 Err(err) => {
                     rt.idle_ota_guard
                         .record_failure(&version, &err, Instant::now());
-                    rt.idle_ota_earliest_at = backoff_deadline_for_guard(&rt.idle_ota_guard);
+                    rt.idle_ota_earliest_at = auto_update_backoff_deadline(&rt.idle_ota_guard);
                     tracing::warn!(version = %version, "空闲自动重启更新失败，已进入退避：{err}");
                     false
                 }

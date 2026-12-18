@@ -1,6 +1,6 @@
 use std::hash::{Hash, Hasher};
 
-use super::sheets::{clear_agent_sheet_states, open_agent_model_sheet_state};
+use super::sheets::open_agent_model_sheet_state;
 use super::{AgentUiAction, canonical_agent_id, format_context_tokens, with_agents_ui};
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::plugins::PluginHost;
@@ -18,7 +18,7 @@ impl ShellView {
                 if let Some(live) = &mut self.live {
                     live.agent_pending_changes.clear();
                     let _ = live.tx.send(Command::RedetectAgents);
-                    live.message = Some("正在重新检测本机 AI 工具…".into());
+                    live.message = Some("正在重新检测本机 Harness…".into());
                 }
             }
             AgentUiAction::GotoDefaults => {
@@ -40,7 +40,7 @@ impl ShellView {
                         host: PluginHost::Local,
                         enabled: true,
                     });
-                    live.message = Some("正在启用工具接入…".into());
+                    live.message = Some("正在启用 Harness 接入…".into());
                 }
             }
             AgentUiAction::OpenModelSheet {
@@ -59,9 +59,6 @@ impl ShellView {
                     gateway_default,
                     entries,
                 );
-                if let Some(live) = &mut self.live {
-                    live.agent_preview = None;
-                }
             }
             AgentUiAction::SaveEffort {
                 plugin_id,
@@ -190,42 +187,7 @@ impl ShellView {
                     self.apply_agent_policy(&pid, pol);
                 }
                 if count > 0 {
-                    self.push_toast(format!("已将默认接入策略应用到 {count} 个 AI 工具"), false);
-                }
-            }
-            AgentUiAction::PlanSync { plugin_id, policy } => {
-                clear_agent_sheet_states();
-                if let Some(live) = &mut self.live {
-                    let _ = live.tx.send(Command::PlanAgentSync { plugin_id, policy });
-                    live.message = Some("正在生成变更预览…".into());
-                }
-            }
-            AgentUiAction::SwitchPreviewMode { plugin_id, mode } => {
-                let effective = match mode {
-                    AgentOwnershipMode::FullTakeover => AgentOwnershipMode::FullTakeover,
-                    _ => AgentOwnershipMode::Merge,
-                };
-                with_agents_ui(|s| {
-                    s.draft_takeover_modes.insert(plugin_id.clone(), effective);
-                });
-                if let Some(live) = &mut self.live
-                    && let Some(st) = live
-                        .agent_preview
-                        .as_mut()
-                        .filter(|st| st.plugin_id == plugin_id)
-                {
-                    let next_policy = match &mut st.intent {
-                        crate::session::AgentPreviewIntent::StartTakeover { policy }
-                        | crate::session::AgentPreviewIntent::SyncUpdate { policy } => {
-                            policy.mode = effective;
-                            Some(policy.clone())
-                        }
-                        crate::session::AgentPreviewIntent::StopTakeover => None,
-                    };
-                    if let Some(policy) = next_policy {
-                        st.reloading = true;
-                        let _ = live.tx.send(Command::PlanAgentSync { plugin_id, policy });
-                    }
+                    self.push_toast(format!("已把这套设置应用到 {count} 个 Harness"), false);
                 }
             }
             AgentUiAction::ProbePending {
@@ -241,87 +203,9 @@ impl ShellView {
                     });
                 }
             }
-            AgentUiAction::PlanUnsync { plugin_id } => {
-                clear_agent_sheet_states();
-                if let Some(live) = &mut self.live {
-                    let _ = live.tx.send(Command::PlanAgentUnsync { plugin_id });
-                    live.message = Some("正在生成停止接管预览…".into());
-                }
-            }
-            AgentUiAction::ApplySync { plugin_id } => {
-                with_agents_ui(|s| {
-                    s.pending_probed.remove(&plugin_id);
-                });
-                if let Some(live) = &mut self.live {
-                    live.agent_pending_changes.remove(&plugin_id);
-                    if let Some(st) = live
-                        .agent_preview
-                        .as_ref()
-                        .filter(|st| st.plugin_id == plugin_id)
-                    {
-                        let _ = live.tx.send(Command::ApplyAgentSync {
-                            plugin_id,
-                            preview: (*st.preview).clone(),
-                            intent: st.intent.clone(),
-                        });
-                    }
-                }
-            }
-            AgentUiAction::TogglePreviewSkill(key) => {
-                if let Some(live) = &mut self.live
-                    && let Some(st) = &mut live.agent_preview
-                {
-                    st.toggle_skill(&key);
-                }
-            }
-            AgentUiAction::SetAllPreviewSkillsExpanded(expanded) => {
-                if let Some(live) = &mut self.live
-                    && let Some(st) = &mut live.agent_preview
-                {
-                    st.set_all_skills_expanded(expanded);
-                }
-            }
-            AgentUiAction::TogglePreviewSkillFile(path) => {
-                if let Some(live) = &mut self.live
-                    && let Some(st) = &mut live.agent_preview
-                    && let Some((digest, change)) = st.toggle_skill_file(&path)
-                {
-                    let _ = live
-                        .tx
-                        .send(Command::LoadAgentPreviewFileDiff { digest, change });
-                }
-            }
-            AgentUiAction::RetryPreviewFileDiff(path) => {
-                if let Some(live) = &mut self.live
-                    && let Some(st) = &mut live.agent_preview
-                    && let Some((digest, change)) = st.retry_file_diff(&path)
-                {
-                    let _ = live
-                        .tx
-                        .send(Command::LoadAgentPreviewFileDiff { digest, change });
-                }
-            }
-            AgentUiAction::RequestPreviewConfigDiff(path) => {
-                if let Some(live) = &mut self.live
-                    && let Some(st) = &mut live.agent_preview
-                    && let Some((digest, change)) = st.request_config_file_diff(&path)
-                {
-                    let _ = live
-                        .tx
-                        .send(Command::LoadAgentPreviewFileDiff { digest, change });
-                }
-            }
-            AgentUiAction::TogglePreviewFullDiff(path) => {
-                if let Some(live) = &mut self.live
-                    && let Some(st) = &mut live.agent_preview
-                {
-                    st.toggle_full_diff(&path);
-                }
-            }
             AgentUiAction::RollbackSync {
                 plugin_id,
                 snapshot,
-                close_preview,
             } => {
                 with_agents_ui(|s| {
                     s.pending_probed.remove(&plugin_id);
@@ -332,19 +216,11 @@ impl ShellView {
                         plugin_id,
                         snapshot,
                     });
-                    if close_preview {
-                        live.agent_preview = None;
-                    }
                 }
             }
             AgentUiAction::CopyLaunchCommand { plugin_id } => {
                 if let Some(live) = &mut self.live {
                     let _ = live.tx.send(Command::CopyAgentLaunchCmd { plugin_id });
-                }
-            }
-            AgentUiAction::ClosePreview => {
-                if let Some(live) = &mut self.live {
-                    live.agent_preview = None;
                 }
             }
         }

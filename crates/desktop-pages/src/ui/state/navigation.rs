@@ -136,7 +136,7 @@ impl ShellView {
                 let now = zenpie_x::now_unix_secs();
                 let cache_stale = live.provider_quotas.is_none()
                     || live.provider_quotas_fetched_at.is_none_or(|ts| {
-                        now.saturating_sub(ts) >= crate::session::quota_cache::QUOTA_CACHE_TTL_SECS
+                        now.saturating_sub(ts) >= zenpie_api::PROVIDER_QUOTA_TTL_SECS
                     });
                 if cache_stale && !live.provider_quotas_loading {
                     let _ = live.tx.send(Command::EnsureProviderQuotasFresh);

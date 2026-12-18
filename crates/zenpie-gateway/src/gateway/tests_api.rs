@@ -13,6 +13,37 @@ pub(super) fn with_json<T: serde::Serialize>(
         .body(serde_json::to_vec(body).expect("ser json"))
 }
 
+struct ListModelsRouter(Arc<Shared>);
+
+impl zenpie_host::bus::SlotHandler for ListModelsRouter {
+    fn invoke<'a>(
+        &'a self,
+        _ctx: &'a zenpie_host::bus::CallContext,
+        _method: &'a str,
+        _payload: &'a [u8],
+    ) -> zenpie_host::bus::BoxFuture<'a, Result<Vec<u8>, zenpie_host::bus::BusError>> {
+        let items: Vec<serde_json::Value> = self
+            .0
+            .config()
+            .router
+            .routes
+            .iter()
+            .map(|r| serde_json::json!({"id": r.name}))
+            .collect();
+        let bytes = serde_json::to_vec(&serde_json::Value::Array(items)).unwrap_or_default();
+        Box::pin(async move { Ok(bytes) })
+    }
+}
+
+pub(super) fn activate_list_models_router(s: &Arc<Shared>, plugin_id: &str) {
+    s.bus
+        .activate(
+            zenpie_host::Slot::Router,
+            plugin_id,
+            Arc::new(ListModelsRouter(Arc::clone(s))),
+        )
+        .expect("activate mock router");
+}
 #[tokio::test]
 async fn root_endpoints_return_200_json_and_dual_stack_loopback_works() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -341,34 +372,7 @@ async fn model_visibility_policy_network_hot_reload_and_log_files_apis() {
     })
     .expect("http client");
 
-    struct ListModelsRouter(std::sync::Arc<crate::gateway::Shared>);
-    impl zenpie_host::bus::SlotHandler for ListModelsRouter {
-        fn invoke<'a>(
-            &'a self,
-            _ctx: &'a zenpie_host::bus::CallContext,
-            _method: &'a str,
-            _payload: &'a [u8],
-        ) -> zenpie_host::bus::BoxFuture<'a, Result<Vec<u8>, zenpie_host::bus::BusError>> {
-            let items: Vec<Value> = self
-                .0
-                .config()
-                .router
-                .routes
-                .iter()
-                .map(|r| serde_json::json!({"id": r.name}))
-                .collect();
-            let bytes = serde_json::to_vec(&Value::Array(items)).unwrap_or_default();
-            Box::pin(async move { Ok(bytes) })
-        }
-    }
-    gw.shared
-        .bus
-        .activate(
-            zenpie_host::Slot::Router,
-            "router-core",
-            std::sync::Arc::new(ListModelsRouter(std::sync::Arc::clone(&gw.shared))),
-        )
-        .expect("activate mock router");
+    activate_list_models_router(&gw.shared, "router-core");
 
     let sel_all: ProviderModelsResponse = read_json(
         with_json(

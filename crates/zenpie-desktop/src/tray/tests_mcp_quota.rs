@@ -248,23 +248,26 @@ fn runtime_default_and_empty_mcp_never_leak_demo_entries() {
 }
 
 #[test]
-fn quota_cache_policy_respects_60s_ttl_and_force_refresh() {
-    assert_eq!(TRAY_QUOTA_CACHE_TTL, Duration::from_secs(60));
+fn quota_cache_policy_respects_ttl_and_force_refresh() {
+    assert_eq!(
+        TRAY_QUOTA_CACHE_TTL,
+        Duration::from_secs(zenpie_api::PROVIDER_QUOTA_TTL_SECS)
+    );
     assert!(should_refresh_tray_quotas(None, false));
     assert!(!should_refresh_tray_quotas(Some(Duration::ZERO), false));
     assert!(!should_refresh_tray_quotas(
-        Some(Duration::from_secs(59)),
+        Some(TRAY_QUOTA_CACHE_TTL - Duration::from_secs(1)),
         false
     ));
     assert!(should_refresh_tray_quotas(
-        Some(Duration::from_secs(60)),
+        Some(TRAY_QUOTA_CACHE_TTL),
         false
     ));
     assert!(should_refresh_tray_quotas(Some(Duration::ZERO), true));
 }
 
 #[tokio::test]
-async fn tray_worker_cached_quota_read_skips_fetch_within_60s_ttl() {
+async fn tray_worker_cached_quota_read_skips_fetch_within_ttl() {
     let tmp = tempfile::tempdir().expect("tmp");
     let dirs = Dirs::under(tmp.path());
     dirs.ensure().expect("dirs");
@@ -290,7 +293,7 @@ async fn tray_worker_cached_quota_read_skips_fetch_within_60s_ttl() {
     assert_eq!(
         changed.load(Ordering::SeqCst),
         0,
-        "passive EnsureQuotasCached inside 60s TTL must be a cache hit without mutating store"
+        "passive EnsureQuotasCached inside the TTL must be a cache hit without mutating store"
     );
     assert!(!store.snapshot().quotas_loading);
 }

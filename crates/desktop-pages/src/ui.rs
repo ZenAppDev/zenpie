@@ -14,6 +14,8 @@ mod remote_sheet;
 mod router;
 mod settings;
 mod state;
+#[cfg(test)]
+pub(crate) mod test_support;
 mod theme_sync;
 mod usage;
 
@@ -41,10 +43,7 @@ pub use state::TOAST_AUTO_DISMISS;
 pub use state::usage_state::{
     clean_mcp_tool_name, is_mcp_noise_inflight, is_mcp_noise_request_trace, strip_mcp_tool_prefix,
 };
-pub use state::{
-    DiffKind, DiffLine, compact_host_port, format_bytes, format_synced_ago,
-    pipeline_status_to_config, unified_diff_lines,
-};
+pub use state::{compact_host_port, format_bytes, format_synced_ago, pipeline_status_to_config};
 pub use theme_sync::{
     BackdropHook, apply_theme_to_ui, apply_window_backdrop, build_font_set, cached_font_file_count,
     cpui_appearance, palette_to_cpui_theme, register_backdrop_hook, theme_pair_for,
@@ -273,7 +272,7 @@ impl ShellView {
             self.clear_plugin_sources_drawer();
         }
         if !matches!(self.page, PageId::Agents | PageId::AgentDefaults) {
-            self.clear_agent_drawers();
+            self.clear_agent_sheets();
         }
         if self.page != PageId::Overview {
             self.flow_canvas_state.reset();
@@ -284,7 +283,7 @@ impl ShellView {
     pub(super) fn drop_window_subviews(&mut self) {
         self.clear_plugin_inspector();
         self.clear_plugin_sources_drawer();
-        self.clear_agent_drawers();
+        self.clear_agent_sheets();
         self.remote_sheet = None;
         self.flow_canvas_state.reset();
         self.models_ui = models::ModelsWindowState::default();
@@ -360,7 +359,6 @@ impl ShellView {
             !l.drafts.is_empty()
                 || l.approval.is_some()
                 || l.pending_remove.is_some()
-                || l.agent_preview.is_some()
                 || l.batch_updating_plugins
                 || !l.updating_plugins.is_empty()
                 || l.catalog_syncing

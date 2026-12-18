@@ -48,6 +48,8 @@ pub struct AgentLabelEntry {
     pub binary: Option<String>,
     /// Optional fallback binary probe paths declared by `list-agents` (`probe_paths`).
     pub probe_paths: Vec<String>,
+
+    pub progressive_skills: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -333,6 +335,11 @@ impl AgentLabelRegistry {
             entry.launch = merged_launch;
             entry.binary = merged_binary;
             entry.probe_paths = merged_probe_paths;
+            entry.progressive_skills = entry.progressive_skills.or_else(|| {
+                self.entries
+                    .get(&id)
+                    .and_then(|e| e.entry.progressive_skills)
+            });
             self.entries.insert(id, StoredEntry { entry, source });
         } else if let Some(existing) = self.entries.get_mut(&id) {
             for a in entry.aliases {
@@ -359,6 +366,9 @@ impl AgentLabelRegistry {
             }
             if existing.entry.probe_paths.is_empty() && !entry.probe_paths.is_empty() {
                 existing.entry.probe_paths = entry.probe_paths;
+            }
+            if existing.entry.progressive_skills.is_none() && entry.progressive_skills.is_some() {
+                existing.entry.progressive_skills = entry.progressive_skills;
             }
         }
     }
@@ -399,6 +409,7 @@ impl AgentLabelRegistry {
                 launch: None,
                 binary: None,
                 probe_paths: Vec::new(),
+                progressive_skills: None,
             },
             effective_source,
         );
@@ -502,6 +513,7 @@ impl AgentLabelRegistry {
                         .collect()
                 })
                 .unwrap_or_default();
+            let progressive_skills = obj.get("progressive_skills").and_then(Value::as_bool);
             self.register_entry(
                 AgentLabelEntry {
                     id: canonical_id,
@@ -513,6 +525,7 @@ impl AgentLabelRegistry {
                     launch,
                     binary,
                     probe_paths,
+                    progressive_skills,
                 },
                 AgentLabelSource::ListAgents,
             );
@@ -695,10 +708,6 @@ pub fn resolve_agent_label_with_fallback(plugin_id: &str, fallback_name: &str) -
     read_global(|reg| reg.resolve_label_with_fallback(plugin_id, fallback_name))
 }
 
-pub fn resolve_agent_short_label(raw: &str) -> String {
-    read_global(|reg| reg.resolve_short_label(raw))
-}
-
 pub fn auth_delivery_for(raw: &str) -> Option<AgentAuthDelivery> {
     read_global(|reg| reg.entry(raw).and_then(|e| e.auth_delivery.clone()))
 }
@@ -711,24 +720,12 @@ pub fn binary_for(raw: &str) -> Option<String> {
     read_global(|reg| reg.entry(raw).and_then(|e| e.binary.clone()))
 }
 
-pub fn probe_paths_for(raw: &str) -> Vec<String> {
+pub fn supports_progressive_skills(raw: &str) -> bool {
     read_global(|reg| {
         reg.entry(raw)
-            .map(|e| e.probe_paths.clone())
-            .unwrap_or_default()
+            .and_then(|e| e.progressive_skills)
+            .unwrap_or(true)
     })
-}
-
-pub fn resolve_agent_short_label_with_fallback(plugin_id: &str, fallback_name: &str) -> String {
-    read_global(|reg| reg.resolve_short_label_with_fallback(plugin_id, fallback_name))
-}
-
-pub fn register_agent_entry(entry: AgentLabelEntry) {
-    write_global(|state| {
-        state
-            .registry
-            .register_entry(entry, AgentLabelSource::ListAgents);
-    });
 }
 
 pub fn register_list_agents_json(value: &Value, fallback_plugin_id: Option<&str>) -> usize {

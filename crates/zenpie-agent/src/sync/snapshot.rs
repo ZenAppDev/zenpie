@@ -1,13 +1,12 @@
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io::Read as _;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use zenpie_x::crypto::sha256_hex;
 
-use super::skill::{is_valid_utf8_prefix, stream_hash_and_probe, verify_source_file_under};
-use super::types::{FileChange, LoadedFileDiff, SyncError};
+use super::skill::stream_hash_and_probe;
+use super::types::{FileChange, SyncError};
 use super::{io, is_symlink_or_junction, safe_token};
 
 const SNAPSHOT_SCHEMA_V2: u32 = 2;
@@ -163,161 +162,6 @@ pub(super) fn restore_entry(snap_dir: &Path, entry: &SnapshotEntry) -> Result<()
         zenpie_x::remove_if_exists(&entry.real).map_err(io)?;
     }
     Ok(())
-}
-
-struct BoundedRead {
-    text: Option<String>,
-    bytes: u64,
-    is_binary: bool,
-    truncated: bool,
-}
-
-fn read_bounded_text(path: &Path, max_bytes: usize) -> Result<Option<BoundedRead>, SyncError> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(io(e)),
-    };
-    if is_symlink_or_junction(path, &meta) || !meta.file_type().is_file() {
-        return Err(SyncError::Denied(format!(
-            "`{}` 不是普通文件或包含符号链接",
-            path.display()
-        )));
-    }
-    let total_bytes = meta.len();
-    let limit = max_bytes.max(1);
-    let file = File::open(path).map_err(io)?;
-    let mut buf = Vec::with_capacity((total_bytes as usize).min(limit + 1));
-    file.take(limit as u64 + 1)
-        .read_to_end(&mut buf)
-        .map_err(io)?;
-
-    let truncated = buf.len() > limit;
-    if truncated {
-        buf.truncate(limit);
-    }
-    if buf.contains(&0) {
-        return Ok(Some(BoundedRead {
-            text: None,
-            bytes: total_bytes,
-            is_binary: true,
-            truncated,
-        }));
-    }
-    if truncated {
-        if !is_valid_utf8_prefix(&buf) {
-            return Ok(Some(BoundedRead {
-                text: None,
-                bytes: total_bytes,
-                is_binary: true,
-                truncated: true,
-            }));
-        }
-        let valid_len = match std::str::from_utf8(&buf) {
-            Ok(_) => buf.len(),
-            Err(e) => e.valid_up_to(),
-        };
-        buf.truncate(valid_len);
-    }
-    match String::from_utf8(buf) {
-        Ok(text) => Ok(Some(BoundedRead {
-            text: Some(text),
-            bytes: total_bytes,
-            is_binary: false,
-            truncated,
-        })),
-        Err(_) => Ok(Some(BoundedRead {
-            text: None,
-            bytes: total_bytes,
-            is_binary: true,
-            truncated,
-        })),
-    }
-}
-
-fn clamp_inline_text(text: &str, max_bytes: usize) -> (String, bool) {
-    if text.len() <= max_bytes {
-        return (text.to_string(), false);
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (text[..end].to_string(), true)
-}
-
-pub(super) fn load_file_diff(
-    skills_root: Option<&Path>,
-    change: &FileChange,
-    max_bytes: usize,
-) -> Result<LoadedFileDiff, SyncError> {
-    let mut is_binary = change.is_binary;
-    let mut truncated = false;
-    let mut before_bytes = change.effective_before_bytes();
-    let mut after_bytes = change.effective_after_bytes();
-
-    let before = if let Some(inline) = &change.before {
-        let (clamped, cut) = clamp_inline_text(inline, max_bytes);
-        truncated |= cut;
-        Some(clamped)
-    } else if change.existed_before() && !is_binary {
-        match read_bounded_text(&change.real, max_bytes)? {
-            Some(res) => {
-                before_bytes = res.bytes;
-                is_binary |= res.is_binary;
-                truncated |= res.truncated;
-                res.text
-            }
-            None => None,
-        }
-    } else {
-        None
-    };
-
-    let after = if let Some(inline) = &change.after {
-        let (clamped, cut) = clamp_inline_text(inline, max_bytes);
-        truncated |= cut;
-        Some(clamped)
-    } else if let Some(src) = &change.source_real {
-        if !is_binary {
-            let verified_src = verify_source_file_under(skills_root, src)?;
-            match read_bounded_text(&verified_src, max_bytes)? {
-                Some(res) => {
-                    after_bytes = res.bytes;
-                    is_binary |= res.is_binary;
-                    truncated |= res.truncated;
-                    res.text
-                }
-                None => None,
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    if is_binary {
-        return Ok(LoadedFileDiff {
-            path: change.path.clone(),
-            before: None,
-            after: None,
-            is_binary: true,
-            truncated: false,
-            before_bytes,
-            after_bytes,
-        });
-    }
-
-    Ok(LoadedFileDiff {
-        path: change.path.clone(),
-        before,
-        after,
-        is_binary: false,
-        truncated,
-        before_bytes,
-        after_bytes,
-    })
 }
 
 pub(super) fn inline_sha(text: &str) -> String {

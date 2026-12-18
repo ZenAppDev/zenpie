@@ -4,6 +4,29 @@
 
 ### Added
 
+- 「设置 → 备份与同步 → 连接设置」的仓库输入合并为一个框：直接粘贴 `owner/repo`、`github.com/owner/repo` 或完整链接即可自动识别（配合 `tools-git-sync` ≥ 0.0.6），不再分开填用户名和仓库名。
+
+### Changed
+
+- 「AI 工具」更名为「Harness」：接管改为 Harness 详情页的「接管」开关，打开即按当前方式立即接管并持续自动同步，关闭立即恢复接管前的本机配置；移除「预览变更」抽屉与确认步骤，同步方式改为「合并本地 / 覆盖本地」直接切换。
+- Agent 插件通过 `list-agents` 的 `progressive_skills` 声明是否支持按需技能；声明不支持的 Harness（如 Pi）按需技能按常驻方式写入，不再生成路由技能。
+- 同步拉取到新的 AGENTS.md、技能或 MCP 配置后自动写入已接管的 Harness，不再要求手动确认；移除「待确认写入」提示。
+- 检测到已安装但从未接管的 Harness 时自动接管（默认「覆盖本地」，接管前照常做基线备份，钥匙串与本机 Key 一样不少），并弹出提示；不想接管的在「Harness」里关闭「接管」开关，本机配置立即恢复。
+- Harness 接管默认改为「覆盖本地」。
+- 备份与同步、Harness 页面的文案改为口语化表达。
+- 供应商额度快照缓存统一为 5 分钟，手动刷新最短间隔 15 秒；额度接口返回限流（429 / 422）的供应商按 60 秒起指数退避（上限 15 分钟），退避期内不再请求，恢复后自动复位。
+
+### Fixed
+
+- 日志分片测试改用当天日期，不再因写死日期过期而失败；Unix 专属测试补上平台门禁；`zenpie-preview` 页面键断言对齐默认设置页；更新器共享状态测试加锁串行，消除并行竞争。
+
+### Removed
+
+- 清理零引用代码：`desktop-model` 的 `resolve_agent_short_label` / `probe_paths_for` / `resolve_agent_short_label_with_fallback` / `register_agent_entry` / `DesktopUpdater::for_current_process` / `clear_applied_notice`，`zenpie-core` 的 `KeyPool::with_keys`，`zenpie-x` 的 `has_env_proxy` / `find_real_binary`，`zenpie-deps-guard` 的 `targets_of`。
+- 合并桌面端重复实现（`format_bytes` / `format_token_count` / `matches_context_cap_preset` / 退避截止时间 / POSIX 单引号转义）与测试辅助函数（desktop-pages `test_support`、desktop-model `plugins::test_support`、zenpie-desktop / zenpie-agent 集成测试 `tests/common`）。
+
+### Added
+
 - 新增模型供应商 OAuth 凭据主动刷新与后台保活机制：在推理请求、额度查询与模型列表刷新前，对临近过期（5 分钟内）的 OAuth 令牌发起单飞且免疫调用方取消的独立刷新，防止客户端断连或短超时中断旋转 `refresh_token` 写回；后台定时对闲置账号每 8 天错峰保活一次（每小时最多 1 个、瞬时失败指数退避，仅在 `oauth-keepalive.json` 中持久化不可逆指纹与时间戳而不落盘明文凭据）；刷新后的凭据经源凭据原子比对校验后再写回 `gateway.json` 与内存密钥池，`NeedsReauth` 失效标记同样先校验源凭据以避免误伤新登录账号，并将轮换下来的旧令牌保留在脱敏快照中防止日志泄露。
 - 多设备同步拉取与离线快照导入新增缺失插件自动安装能力：网关在导入快照后自动从已启用插件源安装并启用缺失的网关插件（自动确认待确认权限并切换独占槽位），桌面端同步后自动补装剩余的本机或目录插件，并在安装完成后自动刷新供应商模型与 AI 工具配置；未能自动安装的插件会在同步状态卡片与通知中列出以便手动处理。
 - 接入声明式终端自动启动同步与「AI 工具」详情页「终端自动启动」卡片：支持插件 `shell_wrapper` 安装前权限确认、Shell 配置文件受管区块 Diff 预览、备份、回滚与卸载清理；启动卡片在标题行紧凑展示「已写入配置」文件标签，并提供一键复制无明文密钥的 `zenpie agent run` 启动命令（自动读取最新配置与生效模型，避免密钥进入剪贴板与 Shell 历史，同步生效前禁用复制）。

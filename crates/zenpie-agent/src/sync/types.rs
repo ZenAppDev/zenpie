@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -11,8 +10,6 @@ use super::shell_wrapper::LauncherPlanOp;
 pub const SKILL_MANIFEST: &str = ".zenpie-managed.json";
 
 pub const DYNAMIC_SKILLS_ROUTER_NAME: &str = "zenpie-skills";
-
-pub const DEFAULT_DIFF_MAX_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -150,35 +147,6 @@ impl FileChange {
             .as_deref()
             .map_or(self.after_bytes, |s| s.len() as u64)
     }
-
-    pub fn has_inline_diff(&self) -> bool {
-        !self.is_binary
-            && (!self.existed_before() || self.before.is_some())
-            && (!self.exists_after() || self.after.is_some())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkillChangeSummary {
-    pub skill: String,
-    pub dynamic: bool,
-    pub kind: ChangeKind,
-    pub file_count: usize,
-    pub total_before_bytes: u64,
-    pub total_after_bytes: u64,
-    pub change_indices: Vec<usize>,
-    pub manifest_change_index: Option<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LoadedFileDiff {
-    pub path: String,
-    pub before: Option<String>,
-    pub after: Option<String>,
-    pub is_binary: bool,
-    pub truncated: bool,
-    pub before_bytes: u64,
-    pub after_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,103 +176,6 @@ impl Preview {
         self.keychain.clear();
         self.digest = digest_of(&self.changes, &self.keychain, self.launcher.as_ref());
         self
-    }
-
-    pub fn config_change_indices(&self) -> Vec<usize> {
-        self.changes
-            .iter()
-            .enumerate()
-            .filter_map(|(i, c)| matches!(c.group, ChangeGroup::Config).then_some(i))
-            .collect()
-    }
-
-    pub fn skill_summaries(&self) -> Vec<SkillChangeSummary> {
-        let mut order: Vec<(String, bool)> = Vec::new();
-        let mut buckets: BTreeMap<(String, bool), (Vec<usize>, Option<usize>)> = BTreeMap::new();
-
-        for (idx, ch) in self.changes.iter().enumerate() {
-            let ChangeGroup::Skill {
-                skill,
-                dynamic,
-                is_manifest,
-                ..
-            } = &ch.group
-            else {
-                continue;
-            };
-            let key = (skill.clone(), *dynamic);
-            if !buckets.contains_key(&key) {
-                order.push(key.clone());
-            }
-            let entry = buckets.entry(key).or_default();
-            if *is_manifest {
-                entry.1 = Some(idx);
-            } else {
-                entry.0.push(idx);
-            }
-        }
-
-        let mut out = Vec::with_capacity(order.len());
-        for (skill, dynamic) in order {
-            let Some((change_indices, manifest_change_index)) =
-                buckets.remove(&(skill.clone(), dynamic))
-            else {
-                continue;
-            };
-            let mut has_create = false;
-            let mut has_delete = false;
-            let mut has_update = false;
-            let mut total_before_bytes = 0u64;
-            let mut total_after_bytes = 0u64;
-
-            let inspect_indices: Vec<usize> = if !change_indices.is_empty() {
-                change_indices.clone()
-            } else {
-                manifest_change_index.into_iter().collect()
-            };
-
-            for &i in &inspect_indices {
-                let c = &self.changes[i];
-                total_before_bytes = total_before_bytes.saturating_add(c.effective_before_bytes());
-                total_after_bytes = total_after_bytes.saturating_add(c.effective_after_bytes());
-                match c.kind() {
-                    ChangeKind::Create => has_create = true,
-                    ChangeKind::Delete => has_delete = true,
-                    ChangeKind::Update => has_update = true,
-                }
-            }
-
-            let kind = if has_create && !has_delete && !has_update {
-                ChangeKind::Create
-            } else if has_delete && !has_create && !has_update {
-                ChangeKind::Delete
-            } else {
-                ChangeKind::Update
-            };
-            let file_count = if !change_indices.is_empty() {
-                change_indices.len()
-            } else {
-                usize::from(manifest_change_index.is_some())
-            };
-
-            out.push(SkillChangeSummary {
-                skill,
-                dynamic,
-                kind,
-                file_count,
-                total_before_bytes,
-                total_after_bytes,
-                change_indices,
-                manifest_change_index,
-            });
-        }
-        out
-    }
-
-    pub fn total_after_bytes(&self) -> u64 {
-        self.changes
-            .iter()
-            .fold(0u64, |acc, c| acc.saturating_add(c.effective_after_bytes()))
     }
 }
 

@@ -27,13 +27,13 @@ pub fn derive_global_policy_defaults(
     detected_rows: &[&LiveAgentRow],
 ) -> (AgentOwnershipMode, bool, bool, bool, bool, bool) {
     if detected_rows.is_empty() {
-        return (AgentOwnershipMode::Merge, true, true, true, true, false);
+        return (AgentOwnershipMode::default(), true, true, true, true, false);
     }
     let first = &detected_rows[0].policy;
     let mode = if detected_rows.iter().all(|r| r.policy.mode == first.mode) {
         first.mode
     } else {
-        AgentOwnershipMode::Merge
+        AgentOwnershipMode::default()
     };
     let sync_models = detected_rows.iter().any(|r| r.policy.sync_models);
     let sync_mcp = detected_rows.iter().any(|r| r.policy.sync_mcp);
@@ -66,7 +66,7 @@ pub fn format_context_override_summary(
     detected_rows: &[&LiveAgentRow],
 ) -> String {
     if detected_rows.is_empty() {
-        return "安装并启用 AI 工具后，未单独覆盖的工具将自动继承该全局上限。".to_string();
+        return "安装并启用 Harness 后，未单独覆盖的将自动继承该全局上限。".to_string();
     }
     let mut overrides = Vec::new();
     for row in detected_rows {
@@ -83,19 +83,19 @@ pub fn format_context_override_summary(
     }
     if overrides.is_empty() {
         format!(
-            "当前全部 {} 个已启用工具均跟随此全局上限。",
+            "当前全部 {} 个已启用 Harness 均跟随此全局上限。",
             detected_rows.len()
         )
     } else {
         let following = detected_rows.len().saturating_sub(overrides.len());
         if following == 0 {
             format!(
-                "已单独覆盖：{}（可在「工具配置」切回跟随全局）。",
+                "已单独覆盖：{}（可在「Harness 配置」切回跟随全局）。",
                 overrides.join("、")
             )
         } else {
             format!(
-                "已单独覆盖：{}；其余 {} 个工具跟随全局。",
+                "已单独覆盖：{}；其余 {} 个 Harness 跟随全局。",
                 overrides.join("、"),
                 following
             )
@@ -285,7 +285,7 @@ pub fn render_global_strategy_strip(
         derive_global_policy_defaults(detected_rows);
     let mut next_mode = match mode {
         AgentOwnershipMode::FullTakeover => AgentOwnershipMode::FullTakeover,
-        _ => AgentOwnershipMode::Merge,
+        _ => AgentOwnershipMode::default(),
     };
     let mode_idx = usize::from(next_mode == AgentOwnershipMode::FullTakeover);
     let mut changed = false;
@@ -309,7 +309,7 @@ pub fn render_global_strategy_strip(
                             ui,
                             p,
                             "默认接入策略",
-                            "一键批量调整所有已启用 AI 工具的同步范围与写入方式；单个工具可在「工具配置」中单独覆盖。",
+                            "一键批量调整所有已启用 Harness 的同步范围与写入方式；单个 Harness 可在「Harness 配置」中单独覆盖。",
                         );
                     });
                     if !detected_rows.is_empty() {
@@ -317,9 +317,9 @@ pub fn render_global_strategy_strip(
                             ui,
                             p,
                             if has_divergence {
-                                format!("{} 个工具存在差异", detected_rows.len())
+                                format!("{} 个 Harness 存在差异", detected_rows.len())
                             } else {
-                                format!("作用于 {} 个已启用工具", detected_rows.len())
+                                format!("作用于 {} 个已启用 Harness", detected_rows.len())
                             },
                         );
                     }
@@ -338,7 +338,7 @@ pub fn render_global_strategy_strip(
                             ui,
                             type_scale::SUB,
                             p.text_tertiary(),
-                            "暂未检测到已启用的本机 AI 工具；安装并启用后可在此一键批量配置接入策略。",
+                            "暂未检测到已启用的本机 Harness；安装并启用后可在此一键批量配置接入策略。",
                         )
                         .w_fill();
                     });
@@ -388,7 +388,7 @@ pub fn render_global_strategy_strip(
                                     .gap(14.0)
                                     .children(|ui| {
                                         ui.column().w(1.0).h(22.0).bg(c(p.hairline));
-                                        label(ui, type_scale::SUB, p.text_secondary, "接入方式");
+                                        label(ui, type_scale::SUB, p.text_secondary, "怎么接管");
                                         ui.row()
                                             .p(3.0)
                                             .gap(2.0)
@@ -450,7 +450,7 @@ pub fn render_global_strategy_strip(
                                 ui,
                                 type_scale::CAPTION,
                                 p.text_tertiary(),
-                                "各工具当前配置不完全一致，点击以上任意开关或方式后将统一应用到全部已启用工具。",
+                                "各 Harness 当前配置不完全一致，点击以上任意开关或方式后将统一应用到全部已启用 Harness。",
                             )
                             .w_fill();
                         }

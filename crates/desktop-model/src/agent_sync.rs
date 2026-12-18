@@ -35,8 +35,8 @@ pub use self::inspect::{
 };
 pub use self::keys::{
     AgentKeyStore, desktop_sync_key_label, ensure_agent_api_key, is_managed_desktop_sync_key,
-    parse_desktop_sync_key_agent, peek_valid_agent_api_key, prune_agent_keys_for_plugin,
-    prune_stale_agent_api_keys, self_heal_duplicate_agent_api_keys,
+    local_key_id_for, parse_desktop_sync_key_agent, peek_valid_agent_api_key,
+    prune_agent_keys_for_plugin, prune_stale_agent_api_keys, self_heal_duplicate_agent_api_keys,
 };
 pub use self::launch::{
     AgentLaunchUiStatus, ManualLaunchCommandInput, build_manual_launch_command,
@@ -50,10 +50,10 @@ pub use self::models::{
     resolve_effective_agent_effort, resolve_sync_reasoning_effort,
 };
 pub use self::plan::{
-    AgentSyncInputSpec, AgentSyncPlanSpec, DEFERRED_AGENT_KEY_PLACEHOLDER, SharedAgentSyncContext,
-    build_agent_sync_input, build_agent_sync_input_for, build_agent_sync_input_with_details,
+    AgentSyncInputSpec, AgentSyncPlanSpec, SharedAgentSyncContext, build_agent_sync_input,
+    build_agent_sync_input_for, build_agent_sync_input_with_details,
     build_agent_sync_input_with_policy, build_agent_unsync_input, plan_agent_stop_takeover,
-    plan_agent_sync, plan_agent_sync_for, plan_agent_sync_preview, plan_agent_sync_unattended,
+    plan_agent_sync, plan_agent_sync_for, plan_agent_sync_unattended,
     plan_agent_sync_unattended_with_context, plan_agent_sync_with_options,
     plan_agent_sync_with_policy, plan_agent_sync_with_store, plan_agent_sync_with_store_options,
     plan_agent_sync_with_store_policy, plan_agent_unsync, probe_agent_sync_has_changes,
@@ -83,9 +83,9 @@ fn schema_v1() -> u32 {
 pub enum AgentOwnershipMode {
     Private,
 
-    #[default]
     Merge,
 
+    #[default]
     FullTakeover,
 }
 
@@ -100,9 +100,9 @@ impl AgentOwnershipMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Private => "私有保留",
-            Self::Merge => "合并共管",
-            Self::FullTakeover => "全权接管",
+            Self::Private => "未接管",
+            Self::Merge => "合并本地",
+            Self::FullTakeover => "覆盖本地",
         }
     }
 }
@@ -134,7 +134,7 @@ pub struct AgentSyncPolicy {
 impl Default for AgentSyncPolicy {
     fn default() -> Self {
         Self {
-            mode: AgentOwnershipMode::Merge,
+            mode: AgentOwnershipMode::default(),
             sync_models: true,
             sync_mcp: true,
             sync_skills: true,

@@ -135,25 +135,11 @@ fn is_bare_safe_arg(arg: &str) -> bool {
         })
 }
 
-fn posix_single_quote(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    out.push('\'');
-    for ch in raw.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
-}
-
 fn posix_arg_quote(arg: &str) -> String {
     if is_bare_safe_arg(arg) {
         arg.to_string()
     } else {
-        posix_single_quote(arg)
+        zenpie_x::shell_wrapper::posix_single_quote(arg)
     }
 }
 

@@ -108,6 +108,14 @@ pub fn render_skills_tab(
     ctx: &DetailTabCtx<'_>,
     actions: &mut Vec<AgentUiAction>,
 ) {
+    if !crate::agent_labels::supports_progressive_skills(&ctx.row.plugin_id) {
+        label(
+            ui,
+            type_scale::CAPTION,
+            ctx.p.text_tertiary(),
+            "该 Harness 不支持按需技能，按需技能会按常驻方式写入",
+        );
+    }
     render_capability_matrix_tab(ui, ctx, Capability::Skills, actions);
 }
 
@@ -217,7 +225,7 @@ pub fn render_capability_matrix_tab(
                             ui,
                             type_scale::CAPTION,
                             p.text_tertiary(),
-                            "取消勾选可为当前工具单独选择",
+                            "取消勾选可为当前 Harness 单独选择",
                         );
                     } else if !items.is_empty() {
                         ui.row().items_center().gap(6.0).children(|ui| {
@@ -293,7 +301,7 @@ pub fn render_capability_matrix_tab(
                         type_scale::SUB,
                         p.text_tertiary(),
                         format!(
-                            "当前未为该工具启用任何 {cap_noun}，可在「{cap_page}」页勾选分配或取消上方「跟随默认」单独配置。"
+                            "当前未为该 Harness 启用任何 {cap_noun}，可在「{cap_page}」页勾选分配或取消上方「跟随默认」单独配置。"
                         ),
                     );
                 } else {
@@ -419,7 +427,7 @@ pub fn render_rules_tab(ui: &mut Ui<'_>, ctx: &DetailTabCtx<'_>, actions: &mut V
                     let rules_lbl = if has_global {
                         "跟随默认"
                     } else {
-                        "此工具仅支持项目级规则文件"
+                        "此 Harness 仅支持项目级规则文件"
                     };
                     if ui
                         .checkbox(&mut sync_rules, rules_lbl)
@@ -474,7 +482,7 @@ pub fn render_rules_tab(ui: &mut Ui<'_>, ctx: &DetailTabCtx<'_>, actions: &mut V
                 }
                 (true, false) => "当前规则文件包含本机手写内容，尚未写入 ZenPie 同步区。",
                 (false, true) => "当前规则文件已包含 ZenPie 托管规则区。",
-                (false, false) => "本机暂未检测到该工具的规则文件，首次同步时自动创建。",
+                (false, false) => "本机暂未检测到该 Harness 的规则文件，首次同步时自动创建。",
             };
             label(ui, type_scale::SUB, p.text_tertiary(), state_desc);
         });
@@ -514,7 +522,7 @@ pub fn render_history_tab(
                                 ui,
                                 type_scale::CAPTION,
                                 p.text_tertiary(),
-                                "仅撤销最近一次同步改动；如需彻底退出接管并恢复原配置，请点击右上角「停止接管」。",
+                                "仅撤销最近一次同步改动；如需彻底退出接管并恢复原配置，请关闭右上角的「接管」开关。",
                             )
                             .w_fill();
                         } else {
@@ -539,7 +547,6 @@ pub fn render_history_tab(
                         actions.push(AgentUiAction::RollbackSync {
                             plugin_id: pid.to_owned(),
                             snapshot: snap.clone(),
-                            close_preview: false,
                         });
                     }
                 });

@@ -260,22 +260,43 @@ pub fn build_agent_unsync_input(scope: &str, skill_names: &[String]) -> Value {
     Value::Object(root)
 }
 
-pub async fn resolve_agent_id(host: &LocalHost, plugin_id: &str) -> String {
-    if let Ok(list) = host.call_agent(plugin_id, "list-agents", json!({})).await
-        && let Some(id) = list
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(|item| item.get("id"))
+pub struct AgentIdentity {
+    pub id: String,
+    pub progressive_skills: bool,
+}
+
+pub async fn resolve_agent_identity(host: &LocalHost, plugin_id: &str) -> AgentIdentity {
+    let fallback_id = || {
+        plugin_id
+            .strip_prefix("agent-")
+            .unwrap_or(plugin_id)
+            .to_string()
+    };
+    let Ok(list) = host.call_agent(plugin_id, "list-agents", json!({})).await else {
+        return AgentIdentity {
+            id: fallback_id(),
+            progressive_skills: true,
+        };
+    };
+    let Some(item) = list.as_array().and_then(|a| a.first()) else {
+        return AgentIdentity {
+            id: fallback_id(),
+            progressive_skills: true,
+        };
+    };
+    AgentIdentity {
+        id: item
+            .get("id")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-    {
-        return id.to_string();
+            .map(str::to_string)
+            .unwrap_or_else(fallback_id),
+        progressive_skills: item
+            .get("progressive_skills")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
     }
-    plugin_id
-        .strip_prefix("agent-")
-        .unwrap_or(plugin_id)
-        .to_string()
 }
 
 async fn load_router_settings(
@@ -313,9 +334,9 @@ fn format_host_plan_error(err: zenpie_agent::HostError) -> String {
     match err {
         zenpie_agent::HostError::NotReady { id, state } => {
             if state == "Inactive" {
-                format!("插件 {id} 尚未启用，请在卡片右上角点击「启用插件」后再预览 Diff")
+                format!("插件 {id} 尚未启用，请在卡片右上角点击「启用插件」后再同步")
             } else if state.starts_with("PendingConfirmation") {
-                format!("插件 {id} 待确认信任，请前往「插件中心」点击「确认信任」后再预览 Diff")
+                format!("插件 {id} 待确认信任，请前往「插件中心」点击「确认信任」后再同步")
             } else {
                 format!("插件 {id} 未就绪（{state}），请前往「插件中心」检查状态或重新安装")
             }
@@ -330,7 +351,7 @@ pub async fn plan_agent_unsync(
     user_home: Option<&Path>,
     os_config_dir: Option<&Path>,
 ) -> Result<Preview, String> {
-    let agent_id = resolve_agent_id(host, plugin_id).await;
+    let agent_id = resolve_agent_identity(host, plugin_id).await.id;
     let plugins_dir = host.dirs().plugins();
     let managed_skills = match (user_home, os_config_dir) {
         (Some(h), Some(c)) => {
@@ -380,60 +401,14 @@ pub struct AgentSyncPlanSpec<'a> {
     pub os_config_dir: Option<&'a Path>,
 }
 
-pub const DEFERRED_AGENT_KEY_PLACEHOLDER: &str = "<将在确认应用时自动创建专属密钥>";
-
 #[derive(Debug, Clone, Copy)]
-enum AgentKeyPlanMode<'a> {
+enum AgentKeyPlanMode {
     EnsureKey,
     ExistingOnly,
-    Placeholder(&'a str),
 }
 
 pub async fn plan_agent_sync_for(spec: AgentSyncPlanSpec<'_>) -> Result<Preview, String> {
     plan_agent_sync_inner(spec, AgentKeyPlanMode::EnsureKey, None).await
-}
-
-pub async fn plan_agent_sync_preview(
-    admin: &AdminClient,
-    host: &LocalHost,
-    config_dir: &Path,
-    data_dir: &Path,
-    inference_url: &str,
-    plugin_id: &str,
-    policy: &AgentSyncPolicy,
-) -> Result<(Preview, bool), String> {
-    let store = AgentKeyStore::in_data_dir(data_dir);
-    let agent_id = resolve_agent_id(host, plugin_id).await;
-    let key_id = effective_agent_key_id(plugin_id, &agent_id);
-    let needs_new_key = policy.mode != AgentOwnershipMode::Private
-        && (policy.sync_models || policy.sync_mcp)
-        && peek_valid_agent_api_key(admin, &store, &key_id)
-            .await?
-            .is_none();
-    let mode = if needs_new_key {
-        AgentKeyPlanMode::Placeholder(DEFERRED_AGENT_KEY_PLACEHOLDER)
-    } else {
-        AgentKeyPlanMode::ExistingOnly
-    };
-    let home = zenpie_x::dirs::home_dir();
-    let os_config = home.as_deref().map(default_os_config_dir);
-    let preview = plan_agent_sync_inner(
-        AgentSyncPlanSpec {
-            admin,
-            host,
-            config_dir,
-            store: &store,
-            inference_url,
-            plugin_id,
-            policy,
-            user_home: home.as_deref(),
-            os_config_dir: os_config.as_deref(),
-        },
-        mode,
-        None,
-    )
-    .await?;
-    Ok((preview, needs_new_key))
 }
 
 pub async fn plan_agent_sync_unattended(
@@ -545,7 +520,7 @@ pub async fn probe_agent_sync_has_changes(
             .map(|preview| !preview.is_empty());
     }
     let store = AgentKeyStore::in_data_dir(data_dir);
-    let agent_id = resolve_agent_id(host, plugin_id).await;
+    let agent_id = resolve_agent_identity(host, plugin_id).await.id;
     let key_id = effective_agent_key_id(plugin_id, &agent_id);
     if (policy.sync_models || policy.sync_mcp)
         && peek_valid_agent_api_key(admin, &store, &key_id)
@@ -575,10 +550,10 @@ pub async fn probe_agent_sync_has_changes(
     .map(|preview| !preview.is_empty())
 }
 
-async fn plan_agent_sync_inner(
-    spec: AgentSyncPlanSpec<'_>,
-    key_mode: AgentKeyPlanMode<'_>,
-    shared: Option<&SharedAgentSyncContext>,
+async fn plan_agent_sync_inner<'a>(
+    spec: AgentSyncPlanSpec<'a>,
+    key_mode: AgentKeyPlanMode,
+    shared: Option<&'a SharedAgentSyncContext>,
 ) -> Result<Preview, String> {
     let AgentSyncPlanSpec {
         admin,
@@ -594,7 +569,7 @@ async fn plan_agent_sync_inner(
 
     if policy.mode == AgentOwnershipMode::Private {
         return Err(format!(
-            "{plugin_id} 当前设为「私有保留」模式：ZenPie 不会写入其配置（可切为「合并共管 / 全权接管」，或点击「预览解绑」撤回旧条目）"
+            "{plugin_id} 还没接管：ZenPie 不会动它的配置（可以切成「合并本地 / 覆盖本地」，在「Harness」页打开接管开关即可）"
         ));
     }
 
@@ -615,19 +590,14 @@ async fn plan_agent_sync_inner(
         }
     };
 
-    let agent_id = resolve_agent_id(host, plugin_id).await;
+    let identity = resolve_agent_identity(host, plugin_id).await;
+    let agent_id = identity.id;
     let key_id = effective_agent_key_id(plugin_id, &agent_id);
     let api_key = if policy.sync_models || policy.sync_mcp {
         match key_mode {
             AgentKeyPlanMode::EnsureKey => Some(ensure_agent_api_key(admin, store, &key_id).await?),
             AgentKeyPlanMode::ExistingOnly => {
                 peek_valid_agent_api_key(admin, store, &key_id).await?
-            }
-            AgentKeyPlanMode::Placeholder(placeholder) => {
-                match peek_valid_agent_api_key(admin, store, &key_id).await? {
-                    Some(secret) => Some(secret),
-                    None => Some(placeholder.to_string()),
-                }
             }
         }
     } else {
@@ -747,8 +717,11 @@ async fn plan_agent_sync_inner(
             .skills_catalog
             .resolve_for_agent(host, &agent_id)
             .await?;
-        let keep_names =
-            collect_managed_skill_keep_names(&resolved.skills, &resolved.dynamic_skills);
+        let keep_names = collect_managed_skill_keep_names(
+            &resolved.skills,
+            &resolved.dynamic_skills,
+            identity.progressive_skills,
+        );
         let plugins_dir = host.dirs().plugins();
         let (remove_skills, prune_files) =
             if let (Some(home), Some(os_cfg)) = (user_home, os_config_dir) {

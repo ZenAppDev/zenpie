@@ -461,7 +461,7 @@ pub fn edit_managed_block(
     Ok(result)
 }
 
-fn posix_single_quote(raw: &str) -> String {
+pub fn posix_single_quote(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
     out.push('\'');
     for ch in raw.chars() {
@@ -658,18 +658,18 @@ fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    meta.is_file() && has_exec_bit(&meta)
+}
+
+#[cfg(unix)]
+fn has_exec_bit(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn has_exec_bit(_meta: &fs::Metadata) -> bool {
+    true
 }
 
 fn is_same_file(a: &Path, b: &Path) -> bool {
@@ -733,19 +733,6 @@ fn candidate_files_in_dir(dir: &Path, bin: &str) -> Vec<PathBuf> {
     {
         vec![dir.join(bin)]
     }
-}
-
-pub fn find_real_binary(bin: &str, probe_paths: &[String]) -> Option<PathBuf> {
-    let path_env = std::env::var_os("PATH");
-    let home = crate::dirs::home_dir();
-    let self_exe = std::env::current_exe().ok();
-    find_real_binary_with(
-        bin,
-        probe_paths,
-        path_env.as_deref(),
-        home.as_deref(),
-        self_exe.as_deref(),
-    )
 }
 
 pub fn find_real_binary_with(

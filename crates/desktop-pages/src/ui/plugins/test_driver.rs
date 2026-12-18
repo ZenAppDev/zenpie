@@ -144,7 +144,6 @@ impl ShellView {
             pending_remove: None,
             agent_rows: Vec::new(),
             global_rules: GlobalRulesSnapshot::default(),
-            agent_preview: None,
             agent_pending_changes: BTreeMap::new(),
             status: Status::Ok,
             message: None,

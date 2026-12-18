@@ -634,7 +634,7 @@ pub fn preview_plugins() -> (LocalPluginsSnapshot, RemoteCatalogSnapshot) {
         ),
         (
             s("skills-hub"),
-            s("统一管理本机与远端 AI 技能包并按需分发至各编程工具。"),
+            s("统一管理本机与远端 AI 技能包并按需分发至各 Harness。"),
         ),
     ]);
 

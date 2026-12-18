@@ -980,13 +980,21 @@ fn dynamic_skills_extraction_disk_loading_and_router_keep_names() {
     });
     assert!(payload_disabled.get("dynamic_skills").is_none());
 
-    let keep_with_dyn = collect_managed_skill_keep_names(&static_skills, &disk_dyn);
+    let keep_with_dyn = collect_managed_skill_keep_names(&static_skills, &disk_dyn, true);
     assert!(keep_with_dyn.contains("static-review"));
     assert!(keep_with_dyn.contains(DYNAMIC_SKILLS_ROUTER_NAME));
 
-    let keep_without_dyn = collect_managed_skill_keep_names(&static_skills, &[]);
+    let keep_without_dyn = collect_managed_skill_keep_names(&static_skills, &[], true);
     assert!(keep_without_dyn.contains("static-review"));
     assert!(!keep_without_dyn.contains(DYNAMIC_SKILLS_ROUTER_NAME));
+
+    let keep_without_progressive =
+        collect_managed_skill_keep_names(&static_skills, &disk_dyn, false);
+    assert!(keep_without_progressive.contains("static-review"));
+    assert!(
+        !keep_without_progressive.contains(DYNAMIC_SKILLS_ROUTER_NAME),
+        "agents without progressive skills must drop a stale router"
+    );
 
     let previously_managed = [
         "static-review".to_string(),

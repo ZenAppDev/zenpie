@@ -14,9 +14,8 @@ pub use skills_external::{
 };
 
 pub use sync::{
-    ChangeGroup, ChangeKind, DEFAULT_DIFF_MAX_BYTES, DYNAMIC_SKILLS_ROUTER_NAME, FileChange,
-    KeychainChange, KeychainRecord, KeychainStore, LauncherPlanOp, LauncherRollbackRecord,
-    LoadedFileDiff, Preview, SKILL_MANIFEST, ShellWrapperPlanRequest, ShellWrapperStatus,
-    SkillChangeSummary, SkillRefTable, SyncError, SyncExecutor, display_profile_path,
-    is_dir_tree_empty, os_keychain,
+    ChangeGroup, ChangeKind, DYNAMIC_SKILLS_ROUTER_NAME, FileChange, KeychainChange,
+    KeychainRecord, KeychainStore, LauncherPlanOp, LauncherRollbackRecord, Preview, SKILL_MANIFEST,
+    ShellWrapperPlanRequest, ShellWrapperStatus, SkillRefTable, SyncError, SyncExecutor,
+    display_profile_path, is_dir_tree_empty, os_keychain,
 };

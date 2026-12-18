@@ -8,6 +8,7 @@ use crate::matrix::{Capability, MatrixRow};
 use crate::shell::{CapabilityPlugin, PageId};
 use crate::tokens::{AppearanceMode, ThemeMode, ThemePreset, size};
 use crate::ui::state::LiveMatrix;
+use crate::ui::test_support::click_at;
 use crate::ui::{ShellView, build_font_set, palette_to_cpui_theme};
 
 fn sample_tools_matrix() -> LiveMatrix {
@@ -218,19 +219,6 @@ fn make_mcp_shell(theme: ThemeMode, live: LiveMatrix) -> (ShellView, Context, Of
     let off = Offscreen::with_fonts(size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, 1.0, &fonts)
         .expect("offscreen with fonts");
     (shell, ctx, off)
-}
-
-fn click_at(ctx: &mut Context, off: &mut Offscreen, shell: &mut ShellView, x: f32, y: f32) {
-    ctx.input.pointer = Some((x, y));
-    ctx.input.pressed = true;
-    ctx.input.down = true;
-    ctx.frame(off, shell);
-    ctx.input.pressed = false;
-    ctx.input.released = true;
-    ctx.input.down = false;
-    ctx.frame(off, shell);
-    ctx.input.released = false;
-    ctx.frame(off, shell);
 }
 
 fn press_key(ctx: &mut Context, off: &mut Offscreen, shell: &mut ShellView, key: Key) {
