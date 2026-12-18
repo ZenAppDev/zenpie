@@ -6,6 +6,7 @@ mod global_rules;
 mod key_sheet;
 mod matrix;
 mod models;
+mod oobe;
 mod overlays;
 mod overview;
 mod plugins;
@@ -133,6 +134,10 @@ pub struct ShellView {
     matrix_search: matrix::MatrixSearchStore,
     quota_key_modal: Option<key_sheet::PoolKeyModalState>,
     gateway_tab: settings::GatewayTab,
+    oobe_selected: BTreeSet<String>,
+    oobe_auto_update: bool,
+    oobe_autostart: bool,
+    requests_filter: usize,
 }
 
 impl std::fmt::Debug for ShellView {
@@ -239,6 +244,10 @@ impl ShellView {
             matrix_search: matrix::MatrixSearchStore::default(),
             quota_key_modal: None,
             gateway_tab: settings::GatewayTab::default(),
+            oobe_selected: oobe::default_oobe_selection(),
+            oobe_auto_update: true,
+            oobe_autostart: true,
+            requests_filter: 0,
         };
         view.goto(page);
         view
@@ -430,6 +439,7 @@ impl ShellView {
 
         self.command_palette_overlay(ui);
         self.remote_pairing_sheet_overlay(ui);
+        self.oobe_overlay(ui);
         self.flush_toasts(ui);
         self.sync_ui_busy();
         self.schedule_pending_timers(ui);

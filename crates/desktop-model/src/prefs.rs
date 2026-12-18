@@ -114,6 +114,9 @@ pub struct DesktopPrefs {
     pub hide_accounts: bool,
 
     #[serde(default)]
+    pub oobe_completed: bool,
+
+    #[serde(default)]
     pub window: WindowPrefs,
 
     #[serde(default)]
@@ -180,6 +183,7 @@ impl Default for DesktopPrefs {
             close_to_tray: true,
             reduce_motion: false,
             hide_accounts: false,
+            oobe_completed: false,
             window: WindowPrefs::default(),
             sidebar_collapsed: false,
             last_page: default_page(),
@@ -374,7 +378,13 @@ impl DesktopPrefs {
     pub fn resolve_page(&self, active_capabilities: &[CapabilityPlugin]) -> PageId {
         let mcp_enabled = active_capabilities.iter().any(|c| c.slot == "mcp");
         let skills_enabled = active_capabilities.iter().any(|c| c.slot == "skills");
-        self.resolve_page_with_flags(active_capabilities, mcp_enabled, skills_enabled)
+        let router_enabled = active_capabilities.iter().any(|c| c.slot == "router");
+        self.resolve_page_with_flags(
+            active_capabilities,
+            mcp_enabled,
+            skills_enabled,
+            router_enabled,
+        )
     }
 
     pub fn resolve_page_with_flags(
@@ -382,6 +392,7 @@ impl DesktopPrefs {
         active_capabilities: &[CapabilityPlugin],
         mcp_enabled: bool,
         skills_enabled: bool,
+        router_enabled: bool,
     ) -> PageId {
         match PageId::parse(&self.last_page) {
             Some(PageId::Mcp) => {
@@ -394,6 +405,13 @@ impl DesktopPrefs {
             Some(PageId::Skills) => {
                 if skills_enabled {
                     PageId::Skills
+                } else {
+                    PageId::Overview
+                }
+            }
+            Some(PageId::Routing) => {
+                if router_enabled {
+                    PageId::Routing
                 } else {
                     PageId::Overview
                 }
@@ -527,9 +545,12 @@ mod tests {
             ..DesktopPrefs::default()
         };
         assert_eq!(prefs.resolve_page(&[]), PageId::Overview);
-        assert_eq!(prefs.resolve_page_with_flags(&[], true, false), PageId::Mcp);
         assert_eq!(
-            prefs.resolve_page_with_flags(&[], false, true),
+            prefs.resolve_page_with_flags(&[], true, false, false),
+            PageId::Mcp
+        );
+        assert_eq!(
+            prefs.resolve_page_with_flags(&[], false, true, false),
             PageId::Overview
         );
     }

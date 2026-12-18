@@ -22,6 +22,7 @@ use super::remote::{
     RemoteHealthEntry, connect_remote_server, handle_probe_managed_server,
     handle_update_remote_server, probe_all_managed_servers, probe_remote_server,
 };
+use super::sync_auto_install::auto_install_pending_sync_plugins;
 use super::views::{
     fetch_plugin_ui, live_agent_rows, push_runtime_views, snapshot, spawn_external_skills_scan,
 };
@@ -609,6 +610,20 @@ pub async fn dispatch_command(
         }
         Command::SyncPlugins { force, mark_seen } => {
             spawn_catalog_sync(rt.make_sync_ctx(tx), force, mark_seen);
+        }
+        Command::InstallRecommendedPlugins { ids } => {
+            if !ids.is_empty() {
+                let _ = tx.send(Update::Notice("正在安装所选核心插件…".into()));
+                let remaining = auto_install_pending_sync_plugins(rt, &ids, tx).await;
+                if remaining.is_empty() {
+                    let _ = tx.send(Update::Notice("核心插件已安装完成".into()));
+                } else {
+                    let _ = tx.send(Update::Error(format!(
+                        "以下核心插件未能自动安装：{}",
+                        remaining.join("、")
+                    )));
+                }
+            }
         }
         Command::ApplySafePluginUpdates => {
             spawn_safe_plugin_updates(rt.make_sync_ctx(tx), true);

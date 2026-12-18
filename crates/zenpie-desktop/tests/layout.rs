@@ -108,7 +108,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
         ]
     );
 
-    let hidden_both = NavModel::build_with_visibility(&sample_capabilities(), false, false);
+    let hidden_both = NavModel::build_with_visibility(&sample_capabilities(), false, false, false);
     let cap_hidden = hidden_both
         .group(NavGroupId::Capabilities)
         .expect("Capabilities group remains visible for built-in GlobalRules");
@@ -127,7 +127,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
             .any(|i| matches!(i.page, PageId::Mcp | PageId::Skills))
     );
 
-    let mcp_only = NavModel::build_with_visibility(&sample_capabilities(), true, false);
+    let mcp_only = NavModel::build_with_visibility(&sample_capabilities(), true, false, false);
     let cap_mcp = mcp_only
         .group(NavGroupId::Capabilities)
         .expect("capabilities group when mcp_enabled");
@@ -136,7 +136,7 @@ fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
         vec![&PageId::Mcp, &PageId::GlobalRules]
     );
 
-    let skills_only = NavModel::build_with_visibility(&sample_capabilities(), false, true);
+    let skills_only = NavModel::build_with_visibility(&sample_capabilities(), false, true, false);
     let cap_skills = skills_only
         .group(NavGroupId::Capabilities)
         .expect("capabilities group when skills_enabled");

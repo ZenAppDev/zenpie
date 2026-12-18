@@ -248,6 +248,7 @@ impl Shared {
             revision: self.revision(),
             mcp_enabled: self.mcp_enabled(),
             skills_enabled: false,
+            router_enabled: self.router_enabled(),
             web_search_mode: api_web_search_mode(cfg.web_search_mode),
             active_requests: self.active_requests(),
             idle_secs: self.idle_secs(),

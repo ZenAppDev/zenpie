@@ -98,6 +98,7 @@ impl ShellView {
                 admin_addr: s("127.0.0.1:3626"),
                 uptime_secs: 7_420,
                 mcp_enabled: true,
+                router_enabled: true,
                 ..GatewayStatus::default()
             },
             agent_count: 3,
@@ -223,7 +224,10 @@ impl ShellView {
                 ..SyncStatus::default()
             }),
             generated_sync_key: None,
-            prefs: DesktopPrefs::default(),
+            prefs: DesktopPrefs {
+                oobe_completed: true,
+                ..DesktopPrefs::default()
+            },
             plugin_section: PluginSection::Installed,
             installed_plugin_category: PluginCategory::All,
             marketplace_plugin_category: PluginCategory::All,
@@ -231,6 +235,7 @@ impl ShellView {
             pending_focus_agent: None,
             mcp_enabled: true,
             skills_enabled: true,
+            router_enabled: true,
             plugin_ui_cache: BTreeMap::new(),
             plugin_status_views: prov.status_views,
             plugin_ui_loading: BTreeSet::new(),

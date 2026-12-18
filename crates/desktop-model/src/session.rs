@@ -325,6 +325,9 @@ pub enum Command {
         force: bool,
         mark_seen: bool,
     },
+    InstallRecommendedPlugins {
+        ids: Vec<String>,
+    },
     ApplySafePluginUpdates,
     SaveDesktopPrefs(DesktopPrefs),
     ClearCache,

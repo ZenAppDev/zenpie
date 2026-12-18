@@ -22,6 +22,7 @@ fn sample_overview(mcp_enabled: bool, skills_enabled: bool) -> LiveOverview {
             revision: 1,
             mcp_enabled,
             skills_enabled,
+            router_enabled: false,
             web_search_mode: zenpie_api::WebSearchMode::Off,
             active_requests: 0,
             idle_secs: 0,
