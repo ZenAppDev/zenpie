@@ -6,8 +6,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use zenpie_api::{
-    NetworkZone, PluginState, ProviderModelFetchStatus, ReflectedToolInfo, ReflectedToolsResponse,
-    paths,
+    NetworkZone, ProviderModelFetchStatus, ReflectedToolInfo, ReflectedToolsResponse, paths,
 };
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use zenpie_host::wasm::unwrap_result;
@@ -88,12 +87,8 @@ impl ReflectedTool {
 
 pub(crate) fn active_tools_plugins(s: &Shared) -> Vec<String> {
     let mut ids: Vec<String> = s
-        .plugin_infos()
+        .active_slot_plugin_infos("tools")
         .into_iter()
-        .filter(|info| {
-            matches!(info.state, PluginState::Active { .. })
-                && info.slots.iter().any(|sl| sl.slot == "tools")
-        })
         .map(|info| info.id)
         .collect();
     ids.sort();

@@ -403,6 +403,16 @@ impl Shared {
         }
     }
 
+    pub fn active_slot_plugin_infos(&self, slot: &str) -> Vec<PluginInfo> {
+        self.plugin_infos()
+            .into_iter()
+            .filter(|info| {
+                matches!(info.state, PluginState::Active { .. })
+                    && info.slots.iter().any(|s| s.slot == slot)
+            })
+            .collect()
+    }
+
     pub fn plugin_infos(&self) -> Vec<PluginInfo> {
         let active: BTreeSet<String> = self.config().active_plugins.iter().cloned().collect();
         lock(&self.plugins)

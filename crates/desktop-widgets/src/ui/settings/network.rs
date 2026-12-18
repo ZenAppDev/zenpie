@@ -4,7 +4,7 @@ use crate::agent_labels::{
     canonical_agent_key, resolve_agent_label, resolve_agent_label_with_fallback,
 };
 pub use crate::agent_labels::{
-    is_raw_ascii_slug, split_trailing_paren, strip_prefix_ci, strip_suffix_ci,
+    is_raw_ascii_slug, split_trailing_paren, strip_brand_affixes, strip_prefix_ci, strip_suffix_ci,
 };
 use crate::ui::state::LiveMatrix;
 use std::collections::BTreeMap;
@@ -308,23 +308,16 @@ pub fn build_agent_route_rows(
 }
 
 pub fn clean_brand_text(plugin_id: &str, raw: &str) -> Option<String> {
-    let mut s = raw.trim();
-    if s.is_empty()
-        || s.eq_ignore_ascii_case(plugin_id)
-        || strip_prefix_ci(s, "provider-").is_some()
-        || strip_prefix_ci(s, "provider_").is_some()
-        || s.contains('/')
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case(plugin_id)
+        || strip_prefix_ci(trimmed, "provider-").is_some()
+        || strip_prefix_ci(trimmed, "provider_").is_some()
+        || trimmed.contains('/')
     {
         return None;
     }
-    if let Some(rest) = strip_prefix_ci(s, "ZenPie ") {
-        s = rest.trim();
-    }
-    for suffix in [" Provider", " Plugin", " 供应商", " 插件"] {
-        if let Some(rest) = strip_suffix_ci(s, suffix) {
-            s = rest.trim();
-        }
-    }
+    let s = strip_brand_affixes(trimmed);
     (!s.is_empty() && !s.eq_ignore_ascii_case(plugin_id) && !is_raw_ascii_slug(s))
         .then(|| s.to_string())
 }

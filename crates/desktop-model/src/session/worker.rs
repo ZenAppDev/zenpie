@@ -214,6 +214,7 @@ impl WorkspaceRuntime {
             tx: tx.clone(),
             auto_update_plugins: Arc::clone(&self.auto_update_plugins),
             batch_update_in_flight: Arc::clone(&self.plugin_batch_update_in_flight),
+            autosync_ctx: self.make_auto_resync_ctx(tx),
         }
     }
 

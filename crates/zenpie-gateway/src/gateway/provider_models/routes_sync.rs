@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 use zenpie_api::{
-    ModelWebSearchCapability, PluginState, ProviderModelFetchStatus, ProviderModelItem,
-    ProviderModelLimit, ProviderModelsEntry, ProviderModelsResponse,
+    ModelWebSearchCapability, ProviderModelFetchStatus, ProviderModelItem, ProviderModelLimit,
+    ProviderModelsEntry, ProviderModelsResponse,
 };
 use zenpie_core::config::{GatewayConfig, ModelSelectionMode, ProviderModelSelection};
 
@@ -333,12 +333,8 @@ pub(crate) fn effective_entry_pool(entry: &ProviderModelsEntry) -> &str {
 }
 
 pub(crate) fn active_provider_plugins(s: &Shared) -> BTreeSet<String> {
-    s.plugin_infos()
+    s.active_slot_plugin_infos("provider")
         .into_iter()
-        .filter(|info| {
-            matches!(info.state, PluginState::Active { .. })
-                && info.slots.iter().any(|sl| sl.slot == "provider")
-        })
         .map(|info| info.id)
         .collect()
 }

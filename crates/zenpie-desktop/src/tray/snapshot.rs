@@ -7,9 +7,9 @@ use crate::client::AdminClient;
 use serde::Deserialize;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
-    InFlightRequest, McpServerInfo, ModelPolicyDto, PeerInfo, PluginInfo, PluginState,
-    ProviderQuotaResponse, ProviderQuotaStatus, ReflectedToolInfo, RequestPhase, RequestTrace,
-    RouterConfigDto, Status as GatewayStatus,
+    InFlightRequest, McpServerInfo, ModelPolicyDto, PeerInfo, ProviderQuotaResponse,
+    ProviderQuotaStatus, ReflectedToolInfo, RequestPhase, RequestTrace, RouterConfigDto,
+    Status as GatewayStatus,
 };
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::Endpoint;
@@ -418,17 +418,6 @@ pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaIt
         });
     }
     items
-}
-
-fn active_mcp_hub_id(plugins: &[PluginInfo]) -> Option<String> {
-    plugins
-        .iter()
-        .find(|p| {
-            p.enabled
-                && matches!(p.state, PluginState::Active { .. })
-                && p.slots.iter().any(|s| s.slot == "mcp")
-        })
-        .map(|p| p.id.clone())
 }
 
 pub(super) fn build_mcp_items(
@@ -881,7 +870,7 @@ pub(super) async fn pull_live_snapshot(
             admin.peers(),
         );
         let hub_id = match plugins_res {
-            Ok(plugins) => active_mcp_hub_id(&plugins),
+            Ok(plugins) => desktop_model::session::active_mcp_plugin_id(&plugins),
             Err(_) => None,
         };
         if let Some(hub_id) = hub_id {

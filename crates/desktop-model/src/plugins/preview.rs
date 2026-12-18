@@ -263,10 +263,7 @@ impl PluginCenter {
                 .await
                 .map_err(|e| PluginCenterError::Gateway(e.to_string()))?,
             PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let agent = self.local_agent()?;
                 let raw = agent
                     .preview_update_json(&self.cache_dir, id, source)
                     .await
@@ -289,10 +286,7 @@ impl PluginCenter {
                 .await
                 .map_err(|e| PluginCenterError::Gateway(e.to_string()))?,
             PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let agent = self.local_agent()?;
                 let raw = agent
                     .preview_update_json(&self.cache_dir, id, None)
                     .await
@@ -324,10 +318,7 @@ impl PluginCenter {
             Err(gw_err) => {
                 let gw_msg = gw_err.to_string();
                 if is_local_only_slot_rejection(&gw_msg) {
-                    let agent = self
-                        .agent
-                        .as_ref()
-                        .ok_or(PluginCenterError::LocalUnavailable)?;
+                    let agent = self.local_agent()?;
                     let raw = agent
                         .preview_repo_json(&self.cache_dir, repository, release_api_url)
                         .await
@@ -366,10 +357,7 @@ impl PluginCenter {
                 .await
                 .map_err(|e| PluginCenterError::Gateway(e.to_string())),
             PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let agent = self.local_agent()?;
                 let out = agent
                     .apply_staged(&dialog.plugin_id, confirmed_sha256)
                     .await

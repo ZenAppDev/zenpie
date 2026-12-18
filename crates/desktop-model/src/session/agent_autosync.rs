@@ -234,11 +234,7 @@ pub async fn auto_resync_local_agents(
         return AutoResyncReport::default();
     }
     let _guard = ctx.lock.lock().await;
-    let states = ctx.host.agent_sync_states();
-    let synced_ids: BTreeSet<String> = states.keys().cloned().collect();
-    if only_plugin_id.is_none() && synced_ids.is_empty() {
-        return AutoResyncReport::default();
-    }
+    let synced_ids: BTreeSet<String> = ctx.host.agent_sync_states().into_keys().collect();
     let detections = ctx.host.detect_agents();
     let policies = crate::agent_sync::load_agent_sync_policies(&ctx.config_dir);
     let plugins = ctx.host.plugins();

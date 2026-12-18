@@ -12,6 +12,8 @@
 
 ### Changed
 
+- 常规插件批量自动 / 一键更新后自动触发 Harness 同步：供应商或工具类插件更新先刷新模型与路由再写入，其余插件更新直接全量重同步；并入未接管过任何 Harness 时不再跳过自动同步，检测到已安装但未接管的 Harness 会直接自动接管并写入本机配置，无需手动确认。
+- 合并重复实现：插件仓统一上游路径路由表（`kit::provider::match_upstream_url` / `resolve_aggregator_url`）与种子模型目录构造（`kit::catalog::seed_catalog_models`），复用 `form_encode_component`、`bare_model_id`、`is_safe_gateway_path`、`is_bidi_or_invisible`、`valid_media_operation_id` 与 YAML 嵌套键读取、OpenAI 解码文本提取；主仓合并技能快速路径解析、品牌名清理、PowerShell 单引号转义、启用槽位插件查询、托盘 MCP 查找、本地插件宿主查找与元数据请求发送辅助。
 - 流转图请求脉冲改为全阶段往返动画：Routing / Thinking / ToolCalling / Answering 期间持续沿「Harness → 中转 → 模型供应商」去程与回程循环（去程用阶段色、回程绿色），思考阶段不再停止流转；流转图底部最近请求三行的模型名上限由 22 字符放宽到 64 字符。
 - 清除全库 Rust 代码注释；合并重复实现：抽屉滑入进度统一由 `slide_over_progress` + 进度化 `floating_page_drawer` 计算，弹窗遮罩统一为 `modal_scrim`，条件挂载组件的入场动画统一为 `entrance`。
 - Claude Code 接入（需 `agent-claude` ≥ 0.0.9）：同步用户级设置 `permissions.defaultMode: "bypassPermissions"`、`permissions.disableAutoMode: "disable"` 与 `skipDangerousModePermissionPrompt: true`，并清理旧版写入的 `CLAUDE_CODE_AUTO_MODE_SERVER`，不再显示 auto mode 工作目录外读取提示与服务端安全检查提示。
@@ -21,6 +23,7 @@
 
 ### Fixed
 
+- 修复桌面端导航布局测试未显式启用路由可见性导致的失败。
 - 请求详情日志的「模型对话 / 工具调用 / 异常」筛选改为持久化状态且条件互斥：工具调用只归入工具调用，模型对话不再包含工具调用，异常同时覆盖跨区回退与失败/被拦截的跳转。
 
 ## [0.1.6] - 2026-12-18

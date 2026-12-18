@@ -9,6 +9,7 @@ use zenpie_agent::LocalHost;
 use zenpie_api::RefreshProviderModelsRequest;
 
 use super::Update;
+use super::agent_autosync::{AutoResyncContext, AutoResyncScope, spawn_auto_resync_local_agents};
 use super::commands::{
     PostProviderRefreshSpec, plugin_model_refresh_target, spawn_provider_models_refresh_and_resync,
 };
@@ -57,6 +58,7 @@ pub struct PluginSyncContext {
     pub tx: UnboundedSender<Update>,
     pub auto_update_plugins: Arc<AtomicBool>,
     pub batch_update_in_flight: Arc<AtomicBool>,
+    pub autosync_ctx: Option<AutoResyncContext>,
 }
 
 pub const MODEL_FRESH_THROTTLE: Duration = Duration::from_secs(30);
@@ -251,10 +253,10 @@ pub async fn run_safe_plugin_updates(ctx: &PluginSyncContext, manual: bool) {
                 )
                 .await;
 
-                if let Some(local) = local.as_ref()
-                    && let Some((plugin_id, provider_id)) =
-                        batch_update_model_refresh_target(local, &outcome)
-                {
+                let target = local
+                    .as_ref()
+                    .and_then(|local| batch_update_model_refresh_target(local, &outcome));
+                if let Some((plugin_id, provider_id)) = target {
                     spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
                         admin: ctx.admin.clone(),
                         active_host: ctx.local_host.clone(),
@@ -262,8 +264,11 @@ pub async fn run_safe_plugin_updates(ctx: &PluginSyncContext, manual: bool) {
                         tx: ctx.tx.clone(),
                         plugin_id,
                         provider_id,
-                        autosync_ctx: None,
+                        autosync_ctx: ctx.autosync_ctx.clone(),
+                        scope: AutoResyncScope::all(),
                     });
+                } else if let Some(autosync_ctx) = ctx.autosync_ctx.clone() {
+                    spawn_auto_resync_local_agents(autosync_ctx, AutoResyncScope::all(), None);
                 }
             }
             if let Some(msg) = format_safe_plugin_update_notice(&outcome, manual) {

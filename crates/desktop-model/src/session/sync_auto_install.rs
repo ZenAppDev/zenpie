@@ -1,6 +1,7 @@
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::Update;
+use super::agent_autosync::AutoResyncScope;
 use super::commands::{
     PostInstallActivationPlan, PostProviderRefreshSpec, plan_post_install_activation,
     plugin_model_refresh_target, refresh_after_plugin_mutation,
@@ -129,6 +130,7 @@ pub(super) async fn auto_install_pending_sync_plugins(
                 plugin_id,
                 provider_id,
                 autosync_ctx: rt.make_auto_resync_ctx(tx),
+                scope: AutoResyncScope::models(),
             });
         }
     }

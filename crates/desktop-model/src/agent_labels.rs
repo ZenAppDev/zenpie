@@ -178,6 +178,19 @@ pub fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     }
 }
 
+pub fn strip_brand_affixes(raw: &str) -> &str {
+    let mut s = raw.trim();
+    if let Some(rest) = strip_prefix_ci(s, "ZenPie ") {
+        s = rest.trim();
+    }
+    for suffix in [" Provider", " Plugin", " 供应商", " 插件"] {
+        if let Some(rest) = strip_suffix_ci(s, suffix) {
+            s = rest.trim();
+        }
+    }
+    s
+}
+
 pub fn split_trailing_paren(name: &str) -> (&str, Option<&str>) {
     let trimmed = name.trim();
     for (open, close) in [('(', ')'), ('（', '）')] {
