@@ -577,12 +577,50 @@ mod platform {
         out
     }
 
+    fn opaque_bounds(src: &[u8], src_w: u32, src_h: u32) -> Option<(u32, u32, u32, u32)> {
+        let mut min_x = src_w;
+        let mut min_y = src_h;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        for y in 0..src_h {
+            for x in 0..src_w {
+                let off = ((y * src_w + x) * 4) as usize;
+                if src.get(off + 3).is_some_and(|&a| a > 8) {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        (min_x <= max_x && min_y <= max_y).then_some((min_x, min_y, max_x + 1, max_y + 1))
+    }
+
+    fn crop_rgba(src: &[u8], src_w: u32, bounds: (u32, u32, u32, u32)) -> (Vec<u8>, u32, u32) {
+        let (x0, y0, x1, y1) = bounds;
+        let w = x1 - x0;
+        let h = y1 - y0;
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in y0..y1 {
+            let row_start = ((y * src_w + x0) * 4) as usize;
+            let row_end = row_start + (w * 4) as usize;
+            out.extend_from_slice(src.get(row_start..row_end).unwrap_or(&[]));
+        }
+        (out, w, h)
+    }
+
     fn build_tray_hicon(icon: &Bitmap) -> HICON {
         let size = u32::try_from(unsafe { GetSystemMetrics(SM_CXSMICON) })
             .unwrap_or(16)
             .max(16);
         let (src_w, src_h) = icon.size();
-        let rgba = scale_rgba_box(icon.rgba(), src_w, src_h, size);
+        let rgba = match opaque_bounds(icon.rgba(), src_w, src_h) {
+            Some(bounds) => {
+                let (cropped, w, h) = crop_rgba(icon.rgba(), src_w, bounds);
+                scale_rgba_box(&cropped, w, h, size)
+            }
+            None => scale_rgba_box(icon.rgba(), src_w, src_h, size),
+        };
         let header = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: size as i32,

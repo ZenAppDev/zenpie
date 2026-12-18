@@ -130,6 +130,7 @@ fn agents_two_pane_master_detail_and_defaults_subpages_render_cleanly_offscreen(
                         sync_mcp: true,
                         sync_skills: true,
                         sync_rules: true,
+                        ..AgentSyncPolicy::default()
                     },
                     launch_status: None,
                 },
@@ -154,6 +155,7 @@ fn agents_two_pane_master_detail_and_defaults_subpages_render_cleanly_offscreen(
                         sync_mcp: true,
                         sync_skills: true,
                         sync_rules: true,
+                        ..AgentSyncPolicy::default()
                     },
                     launch_status: None,
                 },
@@ -175,6 +177,7 @@ fn agents_two_pane_master_detail_and_defaults_subpages_render_cleanly_offscreen(
                         sync_mcp: true,
                         sync_skills: true,
                         sync_rules: true,
+                        ..AgentSyncPolicy::default()
                     },
                     launch_status: None,
                 },
@@ -573,6 +576,7 @@ fn keep_existing_model_config_disables_controls_and_hugs_three_rows_offscreen() 
             sync_mcp: true,
             sync_skills: true,
             sync_rules: true,
+            ..AgentSyncPolicy::default()
         },
         launch_status: None,
     };
@@ -723,6 +727,7 @@ fn agent_launch_card_renders_below_config_subcard_cleanly_offscreen() {
                     sync_mcp: true,
                     sync_skills: true,
                     sync_rules: true,
+                    ..AgentSyncPolicy::default()
                 },
                 launch_status: Some(AgentLaunchUiStatus {
                     agent_id: "nova".into(),

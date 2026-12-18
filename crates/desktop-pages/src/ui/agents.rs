@@ -22,6 +22,7 @@ use actions::{agent_sync_fingerprint, resolve_agent_has_pending_changes};
 use cpui::Ui;
 use cpui_icons::IconName;
 use detail::{AgentDetailViewFlags, render_agent_detail_card};
+use model_list::render_agent_model_list_sheet;
 use model_picker::{ModelPickerInput, build_model_picker_entries_for_router, resolve_model_entry};
 use sections::{
     render_agent_rail_item, render_global_context_limit_section, render_global_strategy_strip,
@@ -534,6 +535,7 @@ impl ShellView {
 
             let mut sheet_actions = Vec::new();
             render_agent_model_sheet(ui, &p, allow_escape, &mut sheet_actions);
+            render_agent_model_list_sheet(ui, &p, allow_escape, &mut sheet_actions);
             for action in sheet_actions {
                 self.handle_agent_action(action);
             }

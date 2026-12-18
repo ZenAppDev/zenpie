@@ -659,6 +659,12 @@ pub struct AgentSyncPolicyDto {
     pub default_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked_models: Option<Vec<String>>,
+    #[serde(default)]
+    pub tier_rows_hidden: bool,
 }
 
 impl Default for AgentSyncPolicyDto {
@@ -671,6 +677,9 @@ impl Default for AgentSyncPolicyDto {
             sync_rules: true,
             default_model: None,
             reasoning_effort: None,
+            hidden_models: Vec::new(),
+            picked_models: None,
+            tier_rows_hidden: false,
         }
     }
 }

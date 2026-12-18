@@ -129,6 +129,24 @@ pub struct AgentSyncPolicy {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_models: Vec<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked_models: Option<Vec<String>>,
+
+    #[serde(default)]
+    pub tier_rows_hidden: bool,
+}
+
+impl AgentSyncPolicy {
+    pub fn shows_model(&self, model_id: &str) -> bool {
+        match &self.picked_models {
+            Some(picked) => picked.iter().any(|id| id == model_id),
+            None => !self.hidden_models.iter().any(|id| id == model_id),
+        }
+    }
 }
 
 impl Default for AgentSyncPolicy {
@@ -141,6 +159,9 @@ impl Default for AgentSyncPolicy {
             sync_rules: true,
             default_model: None,
             reasoning_effort: None,
+            hidden_models: Vec::new(),
+            picked_models: None,
+            tier_rows_hidden: false,
         }
     }
 }

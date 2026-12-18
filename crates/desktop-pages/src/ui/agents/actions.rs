@@ -1,5 +1,6 @@
 use std::hash::{Hash, Hasher};
 
+use super::model_list::open_agent_model_list_sheet_state;
 use super::sheets::open_agent_model_sheet_state;
 use super::{AgentUiAction, canonical_agent_id, format_context_tokens, with_agents_ui};
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
@@ -74,6 +75,24 @@ impl ShellView {
                     &current_model_policy,
                     effort,
                 );
+            }
+            AgentUiAction::OpenModelListSheet {
+                plugin_id,
+                agent_name,
+                policy,
+                gateway_default,
+                entries,
+            } => {
+                open_agent_model_list_sheet_state(
+                    plugin_id,
+                    agent_name,
+                    policy,
+                    gateway_default,
+                    entries,
+                );
+            }
+            AgentUiAction::ApplyModelList { plugin_id, policy } => {
+                self.apply_agent_policy(&plugin_id, policy);
             }
             AgentUiAction::SaveContextCap {
                 plugin_id,
@@ -244,6 +263,9 @@ pub(super) fn agent_sync_fingerprint(live: &LiveMatrix, row: &LiveAgentRow) -> u
     .hash(&mut h);
     row.policy.default_model.hash(&mut h);
     row.policy.reasoning_effort.hash(&mut h);
+    row.policy.hidden_models.hash(&mut h);
+    row.policy.picked_models.hash(&mut h);
+    row.policy.tier_rows_hidden.hash(&mut h);
     row.policy.sync_models.hash(&mut h);
     row.policy.sync_mcp.hash(&mut h);
     row.policy.sync_skills.hash(&mut h);

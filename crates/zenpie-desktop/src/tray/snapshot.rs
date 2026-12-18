@@ -584,7 +584,7 @@ pub(super) fn inflight_to_tray_item(req: &InFlightRequest) -> TrayInFlightItem {
             .to_string()
     };
     let phase_label = match req.phase {
-        RequestPhase::Routing => "连接中".into(),
+        RequestPhase::Routing => "等待响应".into(),
         RequestPhase::Thinking => "思考中".into(),
         RequestPhase::ToolCalling => match req
             .active_tool

@@ -997,7 +997,7 @@ pub fn cancelled_flight_exits_promptly_as_cancelled_without_error_ripple_or_stal
     engine.advance(1.0);
     assert!(engine.has_live_flights());
     assert_eq!(engine.flights().len(), 1);
-    assert_eq!(engine.flights()[0].phase_badge(1.0), "连接中");
+    assert_eq!(engine.flights()[0].phase_badge(1.0), "等待响应");
 
     let mut cancelled_req = routing_req.clone();
     cancelled_req.phase = RequestPhase::Cancelled;
