@@ -6,123 +6,14 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use zenpie_api::SourceInfo;
 use zenpie_x::dirs::Dirs;
+use zenpie_x::icon::{MAX_PLUGIN_ICON_BYTES, validate_icon_svg};
 use zenpie_x::ota::{HttpClient, http_client_with_network_config};
 use zenpie_x::proxy::{NetworkConfig, load_network_config};
 
 use super::CatalogPluginRow;
 
-pub const MAX_PLUGIN_ICON_BYTES: usize = 32 * 1024;
 const ICON_FETCH_TIMEOUT: Duration = Duration::from_secs(6);
 const ICON_FETCH_CONCURRENCY: usize = 6;
-
-pub fn validate_plugin_icon_svg(svg: &str) -> bool {
-    let trimmed = svg.trim();
-    if trimmed.is_empty() || svg.len() > MAX_PLUGIN_ICON_BYTES {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if !lower.contains("<svg") {
-        return false;
-    }
-    for forbidden in [
-        "<script",
-        "</script",
-        "<foreignobject",
-        "<iframe",
-        "<object",
-        "<embed",
-        "<!doctype",
-        "<!entity",
-        "javascript:",
-        "vbscript:",
-        "data:",
-    ] {
-        if lower.contains(forbidden) {
-            return false;
-        }
-    }
-    !contains_inline_event_handler(&lower) && !contains_external_reference(&lower)
-}
-
-fn contains_inline_event_handler(lower: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-    while i + 4 < len {
-        if bytes[i].is_ascii_whitespace()
-            && bytes[i + 1] == b'o'
-            && bytes[i + 2] == b'n'
-            && bytes[i + 3].is_ascii_alphabetic()
-        {
-            let mut j = i + 3;
-            while j < len && bytes[j].is_ascii_alphabetic() {
-                j += 1;
-            }
-            while j < len && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < len && bytes[j] == b'=' {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-fn contains_external_reference(lower: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let len = bytes.len();
-    let mut pos = 0;
-    while let Some(rel) = lower[pos..].find("url(") {
-        let start = pos + rel + 4;
-        let rest = lower[start..].trim_start();
-        let unquoted = rest
-            .strip_prefix('"')
-            .or_else(|| rest.strip_prefix('\''))
-            .unwrap_or(rest)
-            .trim_start();
-        if has_external_scheme(unquoted) {
-            return true;
-        }
-        pos = start;
-    }
-    for needle in ["href", "src"] {
-        let mut search = 0;
-        while let Some(rel) = lower[search..].find(needle) {
-            let idx = search + rel;
-            let before_ok =
-                idx == 0 || bytes[idx - 1].is_ascii_whitespace() || bytes[idx - 1] == b':';
-            let mut after = idx + needle.len();
-            if before_ok {
-                while after < len && bytes[after].is_ascii_whitespace() {
-                    after += 1;
-                }
-                if after < len && bytes[after] == b'=' {
-                    let val = lower[after + 1..].trim_start();
-                    let unquoted = val
-                        .strip_prefix('"')
-                        .or_else(|| val.strip_prefix('\''))
-                        .unwrap_or(val)
-                        .trim_start();
-                    if has_external_scheme(unquoted) {
-                        return true;
-                    }
-                }
-            }
-            search = idx + needle.len();
-        }
-    }
-    false
-}
-
-fn has_external_scheme(value: &str) -> bool {
-    value.starts_with("http://")
-        || value.starts_with("https://")
-        || value.starts_with("//")
-        || value.starts_with("file:")
-        || value.starts_with("ftp:")
-}
 
 fn is_safe_segment(s: &str) -> bool {
     !s.is_empty()
@@ -204,7 +95,7 @@ pub fn load_cached_catalog_icons(
             && meta.is_file()
             && meta.len() <= MAX_PLUGIN_ICON_BYTES as u64
             && let Ok(text) = std::fs::read_to_string(&svg_path)
-            && validate_plugin_icon_svg(&text)
+            && validate_icon_svg(&text).is_ok()
         {
             icons.insert(item.entry.id.clone(), text);
         }
@@ -243,7 +134,7 @@ async fn fetch_svg_text(client: &HttpClient, url: &str) -> Option<String> {
         buf.extend_from_slice(&chunk);
     }
     let text = String::from_utf8(buf).ok()?;
-    validate_plugin_icon_svg(&text).then_some(text)
+    validate_icon_svg(&text).is_ok().then_some(text)
 }
 
 pub async fn sync_missing_catalog_icons(
@@ -272,9 +163,7 @@ pub async fn sync_missing_catalog_icons(
         let cached_stamp = std::fs::read_to_string(&ver_path).ok();
         if cached_stamp.as_deref() == Some(expected_stamp.as_str())
             && svg_path.is_file()
-            && std::fs::read_to_string(&svg_path)
-                .ok()
-                .is_some_and(|s| validate_plugin_icon_svg(&s))
+            && std::fs::read_to_string(&svg_path).is_ok_and(|s| validate_icon_svg(&s).is_ok())
         {
             continue;
         }
@@ -354,18 +243,5 @@ mod tests {
             catalog_icon_url("file:///tmp/registry.json", "core/mcp-hub"),
             None
         );
-    }
-
-    #[test]
-    fn validates_svg_safety() {
-        assert!(validate_plugin_icon_svg(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>"#
-        ));
-        assert!(!validate_plugin_icon_svg(
-            r#"<svg><script>alert(1)</script></svg>"#
-        ));
-        assert!(!validate_plugin_icon_svg(
-            r#"<svg onload="x()"><path d="M0 0"/></svg>"#
-        ));
     }
 }

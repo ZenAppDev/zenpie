@@ -172,7 +172,7 @@ pub fn render_scope_and_entity_routing_card(
     let tab_labels = [
         fmt_tab("系统功能", scope_overrides),
         fmt_tab("模型供应商", prov_overrides),
-        fmt_tab("AI 工具", agent_overrides),
+        fmt_tab("Harness", agent_overrides),
     ];
 
     tonal_section(ui, p).p(20.0).gap(14.0).children(|ui| {
@@ -462,7 +462,7 @@ pub fn render_agents_routing_tab(
                 ui,
                 type_scale::SUB,
                 p.text_secondary,
-                "优先级高于模型供应商：来自指定 AI 工具的请求优先按这里的代理线路发送",
+                "优先级高于模型供应商：来自指定 Harness 的请求优先按这里的代理线路发送",
             );
             if agent_overrides > 0 && ui.button("全部恢复继承").ghost().clicked() {
                 clear_all = true;
@@ -482,7 +482,7 @@ pub fn render_agents_routing_tab(
             ui,
             type_scale::SUB,
             p.text_secondary,
-            "暂未检测到已接入的 AI 工具；接入 Claude Code、Codex、OpenCode 等工具后，可在此按工具单独分流。",
+            "暂未检测到已接入的 Harness；接入 Claude Code、Codex、OpenCode 等 Harness 后，可在此按 Harness 单独分流。",
         );
         return;
     }

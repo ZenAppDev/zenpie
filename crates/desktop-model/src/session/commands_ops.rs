@@ -3,12 +3,11 @@ use zenpie_api::{ProviderModelFetchStatus, ProviderModelsResponse, RefreshProvid
 use zenpie_x::ota::UpdateState;
 
 use super::agent_autosync::{
-    AutoResyncScope, auto_resync_local_agents, handle_apply_agent_sync,
-    handle_load_agent_preview_file_diff, handle_plan_agent_sync, handle_plan_agent_unsync,
-    spawn_auto_resync_local_agents,
+    AutoResyncScope, auto_resync_local_agents, spawn_auto_resync_local_agents, stop_agent_takeover,
 };
 use super::commands::CommandFlow;
 use super::commands_sync::dispatch_sync_and_io_command;
+use crate::agent_sync::AgentOwnershipMode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -100,7 +99,7 @@ fn format_refresh_models_outcome(
 fn reject_if_remote_for_local_files(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) -> bool {
     if !rt.active_workspace.is_local() {
         let _ = tx.send(Update::Error(
-            "当前正在操作远程服务器；为保护本机 AI 编程工具配置不被误改，请先切回「本机」".into(),
+            "当前正在操作远程服务器；为保护本机 Harness 配置不被误改，请先切回「本机」".into(),
         ));
         true
     } else {
@@ -581,23 +580,31 @@ pub async fn dispatch_ops_command(
         }
         Command::SaveAgentSyncPolicy { plugin_id, policy } => {
             if rt.active_workspace.is_local() {
+                let was_taken_over = crate::agent_sync::load_agent_sync_policies(&rt.config_dir)
+                    .get(&plugin_id)
+                    .is_some_and(|p| p.mode != AgentOwnershipMode::Private);
+                let stops_takeover = policy.mode == AgentOwnershipMode::Private;
                 match crate::agent_sync::save_agent_sync_policy(&rt.config_dir, &plugin_id, policy)
                 {
                     Ok(_) => {
-                        if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                            let _ = auto_resync_local_agents(
-                                &ctx,
-                                AutoResyncScope::all(),
-                                Some(&plugin_id),
-                                None,
-                            )
-                            .await;
-                        }
-                        let _ = tx.send(Update::Agents(
-                            live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
-                        ));
                         let _ =
                             tx.send(Update::Notice(format!("已保存 {plugin_id} 同步方式与范围")));
+                        if was_taken_over && stops_takeover {
+                            stop_agent_takeover(rt, &plugin_id, tx).await;
+                        } else {
+                            if !stops_takeover && let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                                let _ = auto_resync_local_agents(
+                                    &ctx,
+                                    AutoResyncScope::all(),
+                                    Some(&plugin_id),
+                                    None,
+                                )
+                                .await;
+                            }
+                            let _ = tx.send(Update::Agents(
+                                live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+                            ));
+                        }
                     }
                     Err(e) => {
                         let _ = tx.send(Update::Error(e));
@@ -629,12 +636,6 @@ pub async fn dispatch_ops_command(
                 }
             }
         }
-        Command::PlanAgentSync { plugin_id, policy } => {
-            if reject_if_remote_for_local_files(rt, tx) {
-                return CommandFlow::Continue;
-            }
-            handle_plan_agent_sync(rt, plugin_id, policy, tx).await;
-        }
         Command::ProbeAgentPending {
             plugin_id,
             policy,
@@ -660,25 +661,6 @@ pub async fn dispatch_ops_command(
                 fingerprint,
                 has_changes,
             });
-        }
-        Command::PlanAgentUnsync { plugin_id } => {
-            if reject_if_remote_for_local_files(rt, tx) {
-                return CommandFlow::Continue;
-            }
-            handle_plan_agent_unsync(rt, plugin_id, tx).await;
-        }
-        Command::LoadAgentPreviewFileDiff { digest, change } => {
-            handle_load_agent_preview_file_diff(rt, digest, change, tx);
-        }
-        Command::ApplyAgentSync {
-            plugin_id,
-            preview,
-            intent,
-        } => {
-            if reject_if_remote_for_local_files(rt, tx) {
-                return CommandFlow::Continue;
-            }
-            handle_apply_agent_sync(rt, plugin_id, preview, intent, tx).await;
         }
         Command::RollbackAgentSync {
             plugin_id,
@@ -707,7 +689,7 @@ pub async fn dispatch_ops_command(
             }
             crate::agent_labels::refresh_from_local_host_async(&rt.host).await;
             let Some(spec) = crate::agent_labels::launch_spec_for(&plugin_id) else {
-                let _ = tx.send(Update::Error("该工具未声明终端启动命令配置".into()));
+                let _ = tx.send(Update::Error("该 Harness 未声明终端启动命令配置".into()));
                 return CommandFlow::Continue;
             };
             if let Err(e) = spec.validate() {
@@ -720,8 +702,7 @@ pub async fn dispatch_ops_command(
             let wrapper = rt.host.inspect_shell_wrapper_status(&plugin_id, &agent_id);
             if !wrapper.launcher_active {
                 let _ = tx.send(Update::Error(
-                    "终端自动启动尚未同步生效，请先点击「预览变更」并确认写入后再复制启动命令"
-                        .into(),
+                    "终端自动启动尚未写入，请先打开「接管」开关并重新保存后再复制启动命令".into(),
                 ));
                 return CommandFlow::Continue;
             }
@@ -763,12 +744,12 @@ pub async fn dispatch_ops_command(
                 push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
             }
             let notice = if detected_total == 0 {
-                "重新检测完成：本机暂未检测到已安装的 AI 工具".to_string()
+                "重新检测完成：本机暂未检测到已安装的 Harness".to_string()
             } else if detected_active == detected_total {
-                format!("重新检测完成：本机已检测到 {detected_total} 个 AI 工具")
+                format!("重新检测完成：本机已检测到 {detected_total} 个 Harness")
             } else {
                 format!(
-                    "重新检测完成：本机已检测到 {detected_total} 个 AI 工具（其中 {detected_active} 个已启用）"
+                    "重新检测完成：本机已检测到 {detected_total} 个 Harness（其中 {detected_active} 个已启用）"
                 )
             };
             let _ = tx.send(Update::Notice(notice));

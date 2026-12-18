@@ -178,7 +178,7 @@ pub fn render_agent_model_sheet(
     let mut picked_choice: Option<AgentModelChoice> = None;
     let title = format!("选择 {} 默认模型", state.agent_name);
     let subtitle = format!(
-        "仅调整 {} 的默认模型，不影响其他工具或全局默认模型。",
+        "仅调整 {} 的默认模型，不影响其他 Harness 或全局默认模型。",
         state.agent_name
     );
 
@@ -333,7 +333,7 @@ pub fn render_agent_model_picker_body(
                                     } else {
                                         p.text_secondary
                                     },
-                                    "不同步模型配置，保留工具本地模型设置",
+                                    "不同步模型配置，保留 Harness 本地模型设置",
                                 )
                                 .w_fill();
                             });

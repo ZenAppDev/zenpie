@@ -311,24 +311,6 @@ pub struct UsageTraceSummaryDto {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct UsageTracesPageDto {
-    #[serde(default)]
-    pub available: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plugin_id: Option<String>,
-    #[serde(default)]
-    pub total: usize,
-    #[serde(default)]
-    pub offset: usize,
-    #[serde(default)]
-    pub limit: usize,
-    #[serde(default)]
-    pub items: Vec<UsageTraceSummaryDto>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TraceDetailDto {
     #[serde(default)]
     pub available: bool,

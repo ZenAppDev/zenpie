@@ -58,7 +58,7 @@ impl ShellView {
             .map(|o| o.agent_count)
             .unwrap_or(0);
         let overview_subtitle = if detected_agent_count > 0 {
-            format!("查看当前服务运行状态、已检测到的 {detected_agent_count} 款 AI 工具与近期摘要")
+            format!("查看当前服务运行状态、已检测到的 {detected_agent_count} 个 Harness 与近期摘要")
         } else {
             "查看当前服务运行状态、实时路由与近期运行摘要".into()
         };
@@ -83,13 +83,13 @@ impl ShellView {
         if !is_remote {
             items.extend([
                 PaletteItem {
-                    title: "AI 工具 · 工具配置".into(),
-                    subtitle: "管理各款 AI 编程工具的模型、思考强度、上下文与 MCP/技能/规则同步，支持预览变更与还原".into(),
+                    title: "Harness · 配置".into(),
+                    subtitle: "管理各款 Harness 的模型、思考强度、上下文与 MCP/技能/规则同步，支持一键接管与还原".into(),
                     keywords: agent_keywords,
                     action: PaletteAction::Goto(PageId::Agents),
                 },
                 PaletteItem {
-                    title: "AI 工具 · 默认策略".into(),
+                    title: "Harness · 默认策略".into(),
                     subtitle: "统一设置全局上下文上限、默认联网搜索方式与批量接入策略".into(),
                     keywords: "agents defaults policy context cap web search 全局上下文 联网搜索 默认接入策略".into(),
                     action: PaletteAction::Goto(PageId::AgentDefaults),
@@ -141,7 +141,7 @@ impl ShellView {
         if self.is_skills_enabled() {
             items.push(PaletteItem {
                 title: "工具与技能 · 技能库".into(),
-                subtitle: "浏览并管理 AI 技能指令文件（SKILL.md），按需同步给各 AI 工具".into(),
+                subtitle: "浏览并管理 AI 技能指令文件（SKILL.md），按需同步给各 Harness".into(),
                 keywords: "capability skills library markdown".into(),
                 action: PaletteAction::Goto(PageId::Skills),
             });
@@ -149,7 +149,7 @@ impl ShellView {
         if !is_remote {
             items.push(PaletteItem {
                 title: "工具与技能 · 全局规则".into(),
-                subtitle: "集中编写并保存所有 AI 工具共享的全局规则（AGENTS.md）".into(),
+                subtitle: "集中编写并保存所有 Harness 共享的全局规则（AGENTS.md）".into(),
                 keywords: "rules global agents.md instructions markdown 规则 全局规则".into(),
                 action: PaletteAction::Goto(PageId::GlobalRules),
             });

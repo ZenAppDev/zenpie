@@ -1,12 +1,12 @@
 use self::path::{PathData, PathSeg, parse_path_d, parse_points_list};
 use super::components::c;
-use crate::plugins::icons::validate_plugin_icon_svg;
 use cpui::{Color, FillRule, LineCap, LineJoin, Path, StrokeStyle, Ui};
 use cpui_icons::IconName;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock, RwLock};
+use zenpie_x::icon::validate_icon_svg;
 
 pub const SVG_CACHE_CAPACITY: usize = 256;
 
@@ -273,7 +273,7 @@ pub fn parse_svg_icon(svg: &str) -> Option<Arc<ParsedSvgIcon>> {
         return entry.clone();
     }
 
-    let parsed = if validate_plugin_icon_svg(svg) {
+    let parsed = if validate_icon_svg(svg).is_ok() {
         parse_svg_document(svg).map(Arc::new)
     } else {
         None

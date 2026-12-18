@@ -1,4 +1,3 @@
-use super::state::DiffKind;
 use crate::pages::Status;
 use crate::tokens::{GradientSpec, Palette, size, type_scale};
 use cpui::{
@@ -470,25 +469,6 @@ pub fn empty_state_card(
             label(ui, type_scale::GROUP, p.text_primary, title);
             label(ui, type_scale::SUB, p.text_secondary, description);
             ui.row().pt(4.0).children(action);
-        });
-}
-
-pub fn diff_line_row(ui: &mut Ui<'_>, p: &Palette, kind: DiffKind, line: &str) {
-    let (fg, bg, prefix) = match kind {
-        DiffKind::Context => (p.text_secondary, None, "  "),
-        DiffKind::Removed => (p.error, Some(c(p.error_soft)), "- "),
-        DiffKind::Added => (p.ok, Some(c(p.ok_soft)), "+ "),
-    };
-
-    ui.column()
-        .w_fill()
-        .min_w(0.0)
-        .px(8.0)
-        .py(2.0)
-        .rounded(4.0)
-        .when_some(bg, |col_el, col| col_el.bg(col))
-        .children(|ui| {
-            mono_text(ui, fg, format_args!("{prefix}{line}")).w_fill();
         });
 }
 

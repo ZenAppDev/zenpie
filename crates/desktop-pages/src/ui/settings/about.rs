@@ -306,7 +306,7 @@ impl ShellView {
                                     ui,
                                     type_scale::SUB,
                                     p.text_secondary,
-                                    "面向多款 AI 编程工具的轻量纯 Rust 桌面工作台与本地网关",
+                                    "面向多款 Harness 的轻量纯 Rust 桌面工作台与本地网关",
                                 )
                                 .w_fill();
                             });

@@ -303,7 +303,9 @@ pub async fn prune_agent_keys_for_plugin(
     plugin_id: &str,
 ) -> usize {
     let store = AgentKeyStore::in_data_dir(data_dir);
-    let agent_id = super::plan::resolve_agent_id(host, plugin_id).await;
+    let agent_id = super::plan::resolve_agent_identity(host, plugin_id)
+        .await
+        .id;
     let mut pruned = prune_stale_agent_api_keys(admin, &store, &agent_id)
         .await
         .unwrap_or(0);

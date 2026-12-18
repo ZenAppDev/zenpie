@@ -23,8 +23,8 @@ use cpui::Ui;
 #[cfg(test)]
 use helpers::OTA_DOWNLOADING_MESSAGE;
 pub use helpers::{
-    APPLIED_NOTICE_AUTO_DISMISS, DiffKind, DiffLine, TOAST_AUTO_DISMISS, compact_host_port,
-    format_bytes, format_synced_ago, pipeline_status_to_config, unified_diff_lines,
+    APPLIED_NOTICE_AUTO_DISMISS, TOAST_AUTO_DISMISS, compact_host_port, format_bytes,
+    format_synced_ago, pipeline_status_to_config,
 };
 pub(in crate::ui) use helpers::{
     ApprovalLoadingContext, ApprovalModalState, OTA_CHECKING_MESSAGE, PaletteAction, PaletteItem,
@@ -32,7 +32,6 @@ pub(in crate::ui) use helpers::{
     recover_startup_connection_status, row_key,
 };
 use helpers::{initial_cli_install_info, initial_install_info};
-pub(in crate::ui) use preview_cache::AgentPreviewState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -177,7 +176,6 @@ impl ShellView {
             pending_remove: None,
             agent_rows: vec![],
             global_rules: GlobalRulesSnapshot::default(),
-            agent_preview: None,
             agent_pending_changes: BTreeMap::new(),
             status: Status::Idle,
             message: Some("正在连接本地服务…".into()),
@@ -376,7 +374,6 @@ impl ShellView {
                     live.approval = None;
                     live.pending_remove = None;
                     live.agent_rows.clear();
-                    live.agent_preview = None;
                     live.agent_pending_changes.clear();
                     live.usage = usage_state::LiveUsageState::default();
                     crate::ui::agents::reset_agents_ui_for_workspace_switch();
@@ -768,23 +765,6 @@ impl ShellView {
                 crate::agent_labels::sync_from_live_agent_rows(&live.agent_rows);
             }
             Update::GlobalRules(snap) => live.global_rules = snap,
-            Update::AgentPreview {
-                plugin_id,
-                preview,
-                intent,
-            } => {
-                live.agent_preview =
-                    Some(AgentPreviewState::with_intent(plugin_id, preview, intent));
-            }
-            Update::AgentPreviewFileDiff {
-                digest,
-                path,
-                result,
-            } => {
-                if let Some(st) = &mut live.agent_preview {
-                    st.apply_loaded_file_diff(&digest, &path, result);
-                }
-            }
             Update::AgentPendingChanges {
                 plugin_id,
                 fingerprint,
@@ -797,7 +777,6 @@ impl ShellView {
                 plugin_id,
                 snapshot,
             } => {
-                live.agent_preview = None;
                 live.agent_pending_changes.remove(&plugin_id);
                 if let Some(r) = live
                     .agent_rows

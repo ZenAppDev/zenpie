@@ -50,10 +50,10 @@ pub use self::models::{
     resolve_effective_agent_effort, resolve_sync_reasoning_effort,
 };
 pub use self::plan::{
-    AgentSyncInputSpec, AgentSyncPlanSpec, DEFERRED_AGENT_KEY_PLACEHOLDER, SharedAgentSyncContext,
-    build_agent_sync_input, build_agent_sync_input_for, build_agent_sync_input_with_details,
+    AgentSyncInputSpec, AgentSyncPlanSpec, SharedAgentSyncContext, build_agent_sync_input,
+    build_agent_sync_input_for, build_agent_sync_input_with_details,
     build_agent_sync_input_with_policy, build_agent_unsync_input, plan_agent_stop_takeover,
-    plan_agent_sync, plan_agent_sync_for, plan_agent_sync_preview, plan_agent_sync_unattended,
+    plan_agent_sync, plan_agent_sync_for, plan_agent_sync_unattended,
     plan_agent_sync_unattended_with_context, plan_agent_sync_with_options,
     plan_agent_sync_with_policy, plan_agent_sync_with_store, plan_agent_sync_with_store_options,
     plan_agent_sync_with_store_policy, plan_agent_unsync, probe_agent_sync_has_changes,

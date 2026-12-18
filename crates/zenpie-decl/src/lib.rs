@@ -36,5 +36,3 @@ pub use validate::{
 };
 
 pub const DECL_VERSION: &str = "1.0";
-
-pub const DECL_SCHEMA_VERSION: &str = "1.1";

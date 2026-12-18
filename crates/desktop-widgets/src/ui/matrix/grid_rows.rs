@@ -251,7 +251,7 @@ impl MatrixWorkbenchState {
                     ui,
                     type_scale::SUB,
                     p.text_tertiary,
-                    "本机暂未检测到 AI 工具（默认全局可用）",
+                    "本机暂未检测到 Harness（默认全局可用）",
                 );
             });
             return;

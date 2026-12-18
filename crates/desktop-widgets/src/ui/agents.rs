@@ -138,40 +138,18 @@ pub enum AgentUiAction {
         sync_skills: bool,
         sync_rules: bool,
     },
-    PlanSync {
-        plugin_id: String,
-        policy: AgentSyncPolicy,
-    },
-    SwitchPreviewMode {
-        plugin_id: String,
-        mode: AgentOwnershipMode,
-    },
     ProbePending {
         plugin_id: String,
         policy: AgentSyncPolicy,
         fingerprint: u64,
     },
-    PlanUnsync {
-        plugin_id: String,
-    },
-    ApplySync {
-        plugin_id: String,
-    },
-    TogglePreviewSkill(crate::ui::state::SkillBundleKey),
-    SetAllPreviewSkillsExpanded(bool),
-    TogglePreviewSkillFile(String),
-    RetryPreviewFileDiff(String),
-    RequestPreviewConfigDiff(String),
-    TogglePreviewFullDiff(String),
     RollbackSync {
         plugin_id: String,
         snapshot: String,
-        close_preview: bool,
     },
     CopyLaunchCommand {
         plugin_id: String,
     },
-    ClosePreview,
 }
 
 pub fn canonical_agent_id(plugin_id: &str) -> String {
@@ -288,7 +266,6 @@ impl AgentRowColumns {
 
 pub mod detail;
 pub mod detail_tabs;
-pub mod drawer;
 pub mod launch_card;
 pub mod model_picker;
 #[cfg(test)]

@@ -64,15 +64,15 @@ pub(super) fn build_agent_columns(
             let short = registry.resolve_short_label_with_fallback(&ar.plugin_id, &ar.name);
             let incompatible_reason = if ar.policy.mode == AgentOwnershipMode::Private {
                 Some(format!(
-                    "{display} 当前设为「仅保留本地」，请在「AI 工具」页切换为「合并同步」"
+                    "{display} 当前设为「仅保留本地」，请在「Harness」页切换为「合并同步」"
                 ))
             } else if capability == Capability::Mcp && !ar.policy.sync_mcp {
                 Some(format!(
-                    "{display} 已关闭 MCPs 同步，请在「AI 工具」页开启 MCPs 同步开关"
+                    "{display} 已关闭 MCPs 同步，请在「Harness」页开启 MCPs 同步开关"
                 ))
             } else if capability == Capability::Skills && !ar.policy.sync_skills {
                 Some(format!(
-                    "{display} 已关闭技能同步，请在「AI 工具」页开启技能同步开关"
+                    "{display} 已关闭技能同步，请在「Harness」页开启技能同步开关"
                 ))
             } else {
                 None
@@ -198,9 +198,9 @@ impl ShellView {
                         "尚未启用 MCPs 核心组件"
                     },
                     if is_skills {
-                        "在「插件管理 · 插件市场」一键安装官方「技能库」核心组件后，即可浏览精选技能市场并按需分配给各款 AI 工具。"
+                        "在「插件管理 · 插件市场」一键安装官方「技能库」核心组件后，即可浏览精选技能市场并按需分配给各款 Harness。"
                     } else {
-                        "在「插件管理 · 插件市场」一键安装官方「MCPs」核心组件后，即可浏览市场、接入远程或本机 MCPs，并按 AI 工具统一分配扩展工具。"
+                        "在「插件管理 · 插件市场」一键安装官方「MCPs」核心组件后，即可浏览市场、接入远程或本机 MCPs，并按 Harness 统一分配扩展工具。"
                     },
                     |ui| {
                         if ui

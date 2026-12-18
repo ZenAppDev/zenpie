@@ -44,7 +44,7 @@ impl TrayPopoverView {
                                 .size(18.0)
                                 .text_color(c(p.text_secondary));
                         });
-                    ui.text("暂未检测到已接入的 AI 工具")
+                    ui.text("暂未检测到已接入的 Harness")
                         .text_size(13.5)
                         .font_weight(weight(600))
                         .line_height(18.0)
@@ -63,7 +63,7 @@ impl TrayPopoverView {
                         .hover(|s| s.bg(primary_hover))
                         .center()
                         .children_with_response(|ui| {
-                            ui.text("前往配置 AI 工具")
+                            ui.text("前往配置 Harness")
                                 .text_size(12.5)
                                 .font_weight(weight(500))
                                 .text_color(c(p.on_primary_container))
@@ -112,7 +112,7 @@ impl TrayPopoverView {
                 .justify_between()
                 .gap(8.0)
                 .children(|ui| {
-                    ui.text(format_args!("已发现 {} 个 AI 工具", snap.agents.len()))
+                    ui.text(format_args!("已发现 {} 个 Harness", snap.agents.len()))
                         .text_size(12.0)
                         .line_height(16.0)
                         .tabular_nums(true)

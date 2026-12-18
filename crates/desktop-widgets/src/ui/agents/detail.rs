@@ -104,13 +104,6 @@ pub fn format_agent_sync_summary(
     if !row.detected {
         return "这台电脑上没找到它".to_string();
     }
-    if row.policy.mode == AgentOwnershipMode::Private {
-        return "已停止接管 · 想再接管就点「开始接管」".to_string();
-    }
-    let mode_lbl = match row.policy.mode {
-        AgentOwnershipMode::FullTakeover => "覆盖本地",
-        _ => "合并本地",
-    };
     let mut parts = Vec::new();
     if row.policy.sync_models {
         parts.push("模型");
@@ -125,11 +118,16 @@ pub fn format_agent_sync_summary(
         parts.push("规则");
     }
     if parts.is_empty() {
-        format!("{mode_lbl} · 还没勾选要同步的内容")
+        "还没勾选要同步的内容".to_string()
     } else {
-        format!("{mode_lbl} · 同步 {}", parts.join("、"))
+        format!("同步 {}", parts.join("、"))
     }
 }
+
+const TAKEOVER_MODES: [(AgentOwnershipMode, &str); 2] = [
+    (AgentOwnershipMode::Merge, "合并本地"),
+    (AgentOwnershipMode::FullTakeover, "覆盖本地"),
+];
 
 pub fn render_agent_detail_card(
     ui: &mut Ui<'_>,
@@ -159,12 +157,23 @@ pub fn render_agent_detail_card(
     } else if mode == AgentOwnershipMode::FullTakeover && row.private_state.has_any_private() {
         (Status::Warn, "覆盖本地")
     } else if mode == AgentOwnershipMode::Private {
-        (Status::Idle, "已停止接管")
+        (Status::Idle, "未接管")
     } else {
         (Status::Ok, "已接管")
     };
 
     let sync_summary = format_agent_sync_summary(row, flags.mcp_enabled, flags.skills_enabled);
+    let taken_over = mode != AgentOwnershipMode::Private;
+    let takeover_mode = if taken_over {
+        mode
+    } else {
+        with_agents_ui(|s| {
+            s.draft_takeover_modes
+                .get(pid)
+                .copied()
+                .unwrap_or(AgentOwnershipMode::default())
+        })
+    };
 
     let tabs = AgentDetailTab::visible_tabs(flags.mcp_enabled, flags.skills_enabled);
     let active_tab = if tabs.iter().any(|(t, _)| *t == flags.active_tab) {
@@ -225,50 +234,35 @@ pub fn render_agent_detail_card(
                                     status_pill(ui, p, pill_status, status_text);
                                 });
 
-                            if is_detected_active && mode != AgentOwnershipMode::Private {
-                                let mode_lbl = match mode {
-                                    AgentOwnershipMode::FullTakeover => "覆盖本地",
-                                    _ => "合并本地",
-                                };
-                                let suffix = sync_summary
-                                    .strip_prefix(mode_lbl)
-                                    .unwrap_or(&sync_summary);
-                                let hover_bg = state_layer_hover(p, false);
-                                ui.row().min_w(0.0).items_center().gap(2.0).children(|ui| {
-                                    let (_, mode_resp) = ui
-                                        .row()
-                                        .px(5.0)
-                                        .py(1.0)
-                                        .rounded(5.0)
-                                        .when(is_local, |r| r.hover(|s| s.bg(hover_bg)))
-                                        .items_center()
-                                        .children_with_response(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::CAPTION,
-                                                if is_local {
-                                                    p.accent_text()
-                                                } else {
-                                                    p.text_secondary
-                                                },
-                                                mode_lbl,
-                                            )
-                                            .font_weight(weight(500));
-                                        });
-                                    if is_local {
-                                        ui.tooltip(
-                                            &mode_resp,
-                                            "点一下切换「合并本地 / 覆盖本地」",
-                                        );
-                                        pointer_on_hover(ui, &mode_resp);
-                                        if mode_resp.clicked() {
-                                            actions.push(AgentUiAction::PlanSync {
-                                                plugin_id: pid.to_owned(),
-                                                policy: policy.clone(),
-                                            });
+                            if is_detected_active {
+                                ui.row().min_w(0.0).items_center().gap(4.0).children(|ui| {
+                                    for (candidate, candidate_label) in TAKEOVER_MODES {
+                                        let selected = takeover_mode == candidate;
+                                        if inline_choice_pill(ui, p, candidate_label, selected, false)
+                                            && !selected
+                                            && is_local
+                                        {
+                                            let mut next = policy.clone();
+                                            if taken_over {
+                                                next.mode = candidate;
+                                                actions.push(AgentUiAction::ApplyPolicy {
+                                                    plugin_id: pid.to_owned(),
+                                                    policy: next,
+                                                });
+                                            } else {
+                                                with_agents_ui(|s| {
+                                                    s.draft_takeover_modes
+                                                        .insert(pid.to_owned(), candidate);
+                                                });
+                                            }
                                         }
                                     }
-                                    label(ui, type_scale::CAPTION, p.text_secondary, suffix)
+                                    let caption = if taken_over {
+                                        format!("· {sync_summary}")
+                                    } else {
+                                        "· 尚未接管".to_string()
+                                    };
+                                    label(ui, type_scale::CAPTION, p.text_secondary, caption)
                                         .truncate();
                                 });
                             } else {
@@ -285,75 +279,48 @@ pub fn render_agent_detail_card(
                             }
                         });
                     } else if is_detected_active {
-                        let has_pending = flags.has_pending_changes;
                         ui.row().items_center().gap(10.0).children(|ui| {
-                            match mode {
-                                AgentOwnershipMode::Private => {
-                                    let draft_mode = with_agents_ui(|s| {
-                                        s.draft_takeover_modes
-                                            .get(pid)
-                                            .copied()
-                                            .unwrap_or(AgentOwnershipMode::default())
+                            if taken_over && is_local && flags.has_pending_changes {
+                                ui.row().items_center().gap(5.0).children(|ui| {
+                                    dot(ui, p, Status::Warn);
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        p.text_secondary,
+                                        "有改动还没写进去",
+                                    );
+                                });
+                                if ui.button("立即写入").outline().clicked() {
+                                    actions.push(AgentUiAction::ApplyPolicy {
+                                        plugin_id: pid.to_owned(),
+                                        policy: policy.clone(),
                                     });
-                                    if ui
-                                        .button("开始接管")
-                                        .primary()
-                                        .disabled(!is_local)
-                                        .tooltip(if !is_local {
-                                            "远程模式下不能改这台电脑的工具配置"
-                                        } else {
-                                            "先看会改哪些文件，确认后开始接管"
-                                        })
-                                        .clicked()
-                                    {
-                                        let mut target = policy.clone();
-                                        target.mode = draft_mode;
-                                        actions.push(AgentUiAction::PlanSync {
-                                            plugin_id: pid.to_owned(),
-                                            policy: target,
-                                        });
-                                    }
                                 }
-                                AgentOwnershipMode::Merge | AgentOwnershipMode::FullTakeover => {
-                                    if is_local && has_pending {
-                                        ui.row().items_center().gap(5.0).children(|ui| {
-                                            dot(ui, p, Status::Warn);
-                                            label(
-                                                ui,
-                                                type_scale::CAPTION,
-                                                p.text_secondary,
-                                                "有改动还没写进去",
-                                            );
-                                        });
-                                        if ui
-                                            .button("查看改动")
-                                            .icon(IconName::Eye)
-                                            .primary()
-                                            .tooltip("先看会改哪些文件，确认后写入")
-                                            .clicked()
-                                        {
-                                            actions.push(AgentUiAction::PlanSync {
-                                                plugin_id: pid.to_owned(),
-                                                policy: policy.clone(),
-                                            });
-                                        }
-                                    }
-                                    if ui
-                                        .button("停止接管")
-                                        .outline()
-                                        .disabled(!is_local)
-                                        .tooltip(if !is_local {
-                                            "远程模式下不能改这台电脑的工具配置"
-                                        } else {
-                                            "看看 ZenPie 改过哪些文件，然后恢复原样"
-                                        })
-                                        .clicked()
-                                    {
-                                        actions.push(AgentUiAction::PlanUnsync {
-                                            plugin_id: pid.to_owned(),
-                                        });
-                                    }
-                                }
+                            }
+
+                            let mut switch_on = taken_over;
+                            if ui
+                                .switch(&mut switch_on, "接管")
+                                .disabled(!is_local)
+                                .tooltip(if !is_local {
+                                    "远程模式下不能改这台电脑的 Harness 配置"
+                                } else if taken_over {
+                                    "关闭后立即恢复接管前的本机配置"
+                                } else {
+                                    "打开后立即接管，并持续自动同步"
+                                })
+                                .changed()
+                            {
+                                let mut next = policy.clone();
+                                next.mode = if switch_on {
+                                    takeover_mode
+                                } else {
+                                    AgentOwnershipMode::Private
+                                };
+                                actions.push(AgentUiAction::ApplyPolicy {
+                                    plugin_id: pid.to_owned(),
+                                    policy: next,
+                                });
                             }
                         });
                     }
@@ -436,9 +403,9 @@ pub fn render_agent_detail_card(
                             type_scale::SUB,
                             p.text_secondary,
                             if !row.active {
-                                "该 AI 工具接入插件当前处于停用状态，启用后即可参与本机检测与一键同步。"
+                                "该 Harness 接入插件当前处于停用状态，启用后即可参与本机检测与一键同步。"
                             } else {
-                                "尚未在本机检测到该工具安装路径；安装对应客户端后，点击左侧刷新图标重新检测。"
+                                "尚未在本机检测到该 Harness 的安装路径；安装对应客户端后，点击左侧刷新图标重新检测。"
                             },
                         )
                         .w_fill();
@@ -622,7 +589,7 @@ pub fn render_config_tab(
                         p,
                         AgentDetailTab::Config.icon(),
                         "默认模型",
-                        "选择默认模型，或保持工具原有模型配置",
+                        "选择默认模型，或保持 Harness 原有模型配置",
                     );
 
                     let (_, model_resp) = ui
@@ -884,7 +851,7 @@ pub fn render_config_tab(
                             if !model_controls_disabled {
                                 ui.tooltip(
                                     &jump_resp,
-                                    "前往「AI 工具 → 默认策略」设置全局上下文上限",
+                                    "前往「Harness → 默认策略」设置全局上下文上限",
                                 );
                                 pointer_on_hover(ui, &jump_resp);
                                 if jump_resp.clicked() {
