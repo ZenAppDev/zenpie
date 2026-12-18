@@ -121,50 +121,13 @@ opt-level = 3
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 16
 panic = "abort"
 strip = "symbols"
 
-[profile.release.package.desktop-model]
-opt-level = "s"
-
-[profile.release.package.desktop-widgets]
-opt-level = "s"
-
-[profile.release.package.desktop-pages]
-opt-level = "s"
-
-[profile.release.package.zenpie-desktop]
-opt-level = "s"
-
 [profile.dist]
 inherits = "release"
 
-[profile.dist.package.desktop-model]
-opt-level = "s"
-
-[profile.dist.package.desktop-widgets]
-opt-level = "s"
-
-[profile.dist.package.desktop-pages]
-opt-level = "s"
-
-[profile.dist.package.zenpie-desktop]
-opt-level = "s"
-
 [profile.dist-rc]
 inherits = "dist"
-lto = false
-
-[profile.dist-rc.package.desktop-model]
-opt-level = "s"
-
-[profile.dist-rc.package.desktop-widgets]
-opt-level = "s"
-
-[profile.dist-rc.package.desktop-pages]
-opt-level = "s"
-
-[profile.dist-rc.package.zenpie-desktop]
-opt-level = "s"
