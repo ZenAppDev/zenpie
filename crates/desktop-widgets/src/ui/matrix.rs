@@ -498,10 +498,10 @@ impl MatrixWorkbenchState {
                 if !props.workspace_is_local {
                     let banner_text = match cap {
                         Capability::Mcp => {
-                            "正在管理远程服务器的 MCP 服务：支持 HTTP / SSE 远程 MCP 与 OAuth 登录，修改直接生效于当前服务器，不影响本机 AI 工具配置。本地命令行（stdio）MCP 仅支持在本机工作区使用。"
+                            "正在管理远程服务器的 MCP 服务：支持 HTTP / SSE 远程 MCP 与 OAuth 登录，修改直接生效于当前服务器，不影响本机 Harness 配置。本地命令行（stdio）MCP 仅支持在本机工作区使用。"
                         }
                         Capability::Skills => {
-                            "正在管理远程服务器技能库：技能检索与安全审阅在本机完成，安装、分配与删除直接写入当前远程服务器，不影响本机 AI 工具配置。"
+                            "正在管理远程服务器技能库：技能检索与安全审阅在本机完成，安装、分配与删除直接写入当前远程服务器，不影响本机 Harness 配置。"
                         }
                     };
                     ui.row()

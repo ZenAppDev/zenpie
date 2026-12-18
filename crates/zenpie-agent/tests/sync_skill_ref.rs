@@ -5,9 +5,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use serde_json::json;
-use zenpie_agent::{
-    ChangeGroup, ChangeKind, DEFAULT_DIFF_MAX_BYTES, SkillRefTable, SyncError, SyncExecutor,
-};
+use zenpie_agent::{ChangeGroup, ChangeKind, SkillRefTable, SyncError, SyncExecutor};
 use zenpie_decl::{KeyEdit, StructuredFormat, SyncOp, SyncPlan};
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::FsLocalProbe;
@@ -119,10 +117,11 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
     let ex = executor(h, &skills_root);
     let preview = ex.preview(&sync_plan, &caps()).expect("preview");
 
-    let cfg_idx = preview.config_change_indices();
-    let cfg_paths: Vec<&str> = cfg_idx
+    let cfg_paths: Vec<&str> = preview
+        .changes
         .iter()
-        .map(|&i| preview.changes[i].path.as_str())
+        .filter(|c| matches!(c.group, ChangeGroup::Config))
+        .map(|c| c.path.as_str())
         .collect();
     assert_eq!(
         cfg_paths,
@@ -131,21 +130,31 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
             "~/.codex/skills/zenpie-skills/SKILL.md"
         ]
     );
-    for &i in &cfg_idx {
-        assert!(preview.changes[i].has_inline_diff());
+    for c in preview
+        .changes
+        .iter()
+        .filter(|c| matches!(c.group, ChangeGroup::Config))
+    {
+        assert!(
+            !c.is_binary
+                && (!c.existed_before() || c.before.is_some())
+                && (!c.exists_after() || c.after.is_some()),
+            "config change must inline before/after"
+        );
     }
 
-    let summaries = preview.skill_summaries();
-    let pdf_sum = summaries
+    let pdf_changes: Vec<&zenpie_agent::FileChange> = preview
+        .changes
         .iter()
-        .find(|s| s.skill == "pdf")
-        .expect("pdf summary");
-    assert!(!pdf_sum.dynamic);
-    assert_eq!(pdf_sum.kind, ChangeKind::Create);
-    assert_eq!(pdf_sum.file_count, 3);
-    assert!(pdf_sum.manifest_change_index.is_some());
-    for &i in &pdf_sum.change_indices {
-        let ch = &preview.changes[i];
+        .filter(|c| {
+            matches!(&c.group, ChangeGroup::Skill { skill, dynamic: false, is_manifest: false, .. } if skill == "pdf")
+        })
+        .collect();
+    assert_eq!(pdf_changes.len(), 3);
+    assert!(preview.changes.iter().any(|c| {
+        matches!(&c.group, ChangeGroup::Skill { skill, dynamic: false, is_manifest: true, .. } if skill == "pdf")
+    }));
+    for ch in &pdf_changes {
         assert!(
             ch.before.is_none() && ch.after.is_none(),
             "disk-backed skill must not inline body"
@@ -153,30 +162,26 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
         assert!(ch.source_real.is_some());
         assert!(ch.after_sha256.is_some());
     }
-    let dyn_sum = summaries
+    assert!(pdf_changes.iter().all(|c| c.kind() == ChangeKind::Create));
+    let deep_research_files = preview
+        .changes
         .iter()
-        .find(|s| s.skill == "deep-research")
-        .expect("dynamic summary");
-    assert!(dyn_sum.dynamic);
-    assert_eq!(dyn_sum.file_count, 1);
+        .filter(|c| {
+            matches!(&c.group, ChangeGroup::Skill { skill, dynamic: true, .. } if skill == "deep-research")
+        })
+        .count();
+    assert_eq!(deep_research_files, 1);
 
     let pdf_md_change = preview
         .changes
         .iter()
         .find(|c| c.path == "~/.codex/skills/pdf/SKILL.md")
         .expect("pdf md change");
-    let loaded_full = ex
-        .load_file_diff(pdf_md_change, DEFAULT_DIFF_MAX_BYTES)
-        .expect("load full diff");
-    assert!(!loaded_full.is_binary && !loaded_full.truncated);
-    assert_eq!(loaded_full.before, None);
-    assert_eq!(loaded_full.after.as_deref(), Some(pdf_md_v1.as_str()));
-
-    let loaded_trunc = ex
-        .load_file_diff(pdf_md_change, 64)
-        .expect("load truncated");
-    assert!(loaded_trunc.truncated);
-    assert!(loaded_trunc.after.as_deref().expect("text").len() <= 64);
+    assert_eq!(
+        std::fs::read_to_string(pdf_md_change.source_real.as_deref().expect("source_real"))
+            .expect("read source"),
+        pdf_md_v1
+    );
 
     let pdf_bin_change = preview
         .changes
@@ -184,12 +189,8 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
         .find(|c| c.path == "~/.codex/skills/pdf/assets/logo.bin")
         .expect("pdf bin change");
     assert!(pdf_bin_change.is_binary);
-    let loaded_bin = ex
-        .load_file_diff(pdf_bin_change, DEFAULT_DIFF_MAX_BYTES)
-        .expect("load bin diff");
-    assert!(loaded_bin.is_binary);
-    assert!(loaded_bin.before.is_none() && loaded_bin.after.is_none());
-    assert_eq!(loaded_bin.after_bytes, pdf_bin.len() as u64);
+    assert!(pdf_bin_change.before.is_none() && pdf_bin_change.after.is_none());
+    assert_eq!(pdf_bin_change.effective_after_bytes(), pdf_bin.len() as u64);
 
     let snap1 = ex.apply(&preview, &preview.digest).expect("apply v1");
     assert_eq!(read(h, ".codex/skills/pdf/SKILL.md"), pdf_md_v1);
@@ -244,11 +245,15 @@ fn skill_ref_sync_tiered_preview_on_demand_diff_binary_and_lightweight_snapshot_
             is_manifest: false
         } if skill == "pdf" && rel_path == "SKILL.md"
     ));
-    let diff2 = ex
-        .load_file_diff(upd_change, DEFAULT_DIFF_MAX_BYTES)
-        .expect("load update diff");
-    assert_eq!(diff2.before.as_deref(), Some(pdf_md_v1.as_str()));
-    assert_eq!(diff2.after.as_deref(), Some(pdf_md_v2));
+    assert_eq!(
+        std::fs::read_to_string(&upd_change.real).expect("read before"),
+        pdf_md_v1
+    );
+    assert_eq!(
+        std::fs::read_to_string(upd_change.source_real.as_deref().expect("source_real"))
+            .expect("read after"),
+        pdf_md_v2
+    );
 
     let snap2 = ex.apply(&preview2, &preview2.digest).expect("apply v2");
     assert_eq!(read(h, ".codex/skills/pdf/SKILL.md"), pdf_md_v2);
@@ -410,7 +415,15 @@ fn benchmark_20_skills_multi_file_large_sync_preview_apply_incremental_and_snaps
     let preview = ex.preview(&plan, &caps()).expect("initial preview");
     let preview_ms = t0.elapsed().as_millis();
     assert_eq!(preview.changes.len(), 20 * 6);
-    assert_eq!(preview.skill_summaries().len(), 20);
+    let skills: std::collections::BTreeSet<&str> = preview
+        .changes
+        .iter()
+        .filter_map(|c| match &c.group {
+            ChangeGroup::Skill { skill, .. } => Some(skill.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(skills.len(), 20);
 
     let preview_json_bytes = serde_json::to_vec(&preview).expect("ser preview").len();
     assert!(
@@ -445,8 +458,11 @@ fn benchmark_20_skills_multi_file_large_sync_preview_apply_incremental_and_snaps
     let inc = ex.preview(&plan, &caps()).expect("incremental preview");
     let inc_ms = t3.elapsed().as_millis();
     assert_eq!(inc.changes.len(), 2);
-    assert_eq!(inc.skill_summaries().len(), 1);
-    assert_eq!(inc.skill_summaries()[0].skill, "skill-07");
+    assert!(
+        inc.changes
+            .iter()
+            .all(|c| matches!(&c.group, ChangeGroup::Skill { skill, .. } if skill == "skill-07"))
+    );
 
     let t4 = Instant::now();
     ex.rollback(&snap_id).expect("rollback 20 skills");

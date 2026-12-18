@@ -199,15 +199,6 @@ impl fmt::Debug for LocalHost {
 }
 
 impl LocalHost {
-    pub fn open_for_current_user(data_dir: PathBuf) -> Result<Self, HostError> {
-        let home =
-            zenpie_x::dirs::home_dir().ok_or_else(|| HostError::Io("未找到用户目录".into()))?;
-        Ok(
-            Self::open(data_dir, FsLocalProbe::for_current_user(home))?
-                .with_keychain(os_keychain()),
-        )
-    }
-
     pub fn open_for_current_user_dirs(dirs: Dirs) -> Result<Self, HostError> {
         let home =
             zenpie_x::dirs::home_dir().ok_or_else(|| HostError::Io("未找到用户目录".into()))?;

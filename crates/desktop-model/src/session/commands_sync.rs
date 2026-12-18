@@ -299,10 +299,10 @@ pub async fn dispatch_sync_and_io_command(
                         let target_desc = if synced_names.len() == 1 {
                             format!("{first} 配置")
                         } else {
-                            format!("{first} 等 {} 个工具配置", synced_names.len())
+                            format!("{first} 等 {} 个 Harness", synced_names.len())
                         };
                         let fail_suffix = if failed_count > 0 {
-                            format!("，另有 {failed_count} 个工具同步失败")
+                            format!("，另有 {failed_count} 个 Harness 同步失败")
                         } else {
                             String::new()
                         };
@@ -311,10 +311,10 @@ pub async fn dispatch_sync_and_io_command(
                         )
                     } else if failed_count > 0 {
                         format!(
-                            "已保存模型与上下文策略，但自动同步 {failed_count} 个工具配置失败，请到「AI 工具」页手动同步"
+                            "已保存模型与上下文策略，但自动同步 {failed_count} 个 Harness 失败，请到「Harness」页手动同步"
                         )
                     } else {
-                        "已保存模型与上下文策略（已打开的 AI 工具会话请执行 /reload、重选 /model 或重启生效）"
+                        "已保存模型与上下文策略（已打开的 Harness 会话请执行 /reload、重选 /model 或重启生效）"
                             .to_string()
                     };
                     let _ = tx.send(Update::Notice(notice));
@@ -527,7 +527,7 @@ pub async fn dispatch_sync_and_io_command(
                             res.id, res.files_copied
                         )];
                         if synced_agents > 0 {
-                            parts.push(format!("已自动同步 {synced_agents} 个 AI 工具"));
+                            parts.push(format!("已自动同步 {synced_agents} 个 Harness"));
                         }
                         if let Some(snap) = &res.snapshot_id {
                             parts.push(format!("原目录已备份快照 {snap}"));

@@ -162,7 +162,6 @@ pub struct WorkspaceRuntime {
     pub models_fresh_in_flight: Arc<AtomicBool>,
     pub last_models_fresh_check: ModelsFreshStamp,
     pub agent_autosync_lock: Arc<tokio::sync::Mutex<()>>,
-    pub deferred_agent_sync_plans: BTreeMap<String, (String, crate::agent_sync::AgentSyncPolicy)>,
     pub stream: Option<EventStream>,
     pub sse_reconnect_at: Option<tokio::time::Instant>,
 }
@@ -611,7 +610,6 @@ pub async fn run(
         models_fresh_in_flight: Arc::new(AtomicBool::new(false)),
         last_models_fresh_check: Arc::new(Mutex::new(None)),
         agent_autosync_lock: Arc::new(tokio::sync::Mutex::new(())),
-        deferred_agent_sync_plans: BTreeMap::new(),
         stream: None,
         sse_reconnect_at: None,
     };

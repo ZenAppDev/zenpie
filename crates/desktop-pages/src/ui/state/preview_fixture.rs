@@ -263,7 +263,6 @@ impl ShellView {
                     "# 全局 AI 编程规则\n\n- 优先保持改动小而可验证\n- 不在代码与日志中写入密钥\n",
                 ),
             },
-            agent_preview: None,
             agent_pending_changes: BTreeMap::new(),
             status: Status::Ok,
             message: None,

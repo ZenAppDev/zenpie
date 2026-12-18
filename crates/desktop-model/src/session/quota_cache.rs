@@ -7,9 +7,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::Update;
 use crate::client::AdminClient;
 
-pub const QUOTA_CACHE_TTL: Duration = Duration::from_secs(60);
-
-pub const QUOTA_CACHE_TTL_SECS: u64 = 60;
+pub const QUOTA_CACHE_TTL: Duration = Duration::from_secs(zenpie_api::PROVIDER_QUOTA_TTL_SECS);
 
 pub type QuotaFetchStamp = Arc<Mutex<Option<Instant>>>;
 
@@ -102,7 +100,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quota_cache_respects_sixty_second_ttl_and_force_bypass() {
+    fn quota_cache_respects_ttl_and_force_bypass() {
         let t0 = Instant::now();
         assert!(
             should_fetch_quotas(None, t0, QUOTA_CACHE_TTL, false),
@@ -111,29 +109,15 @@ mod tests {
         assert!(
             !should_fetch_quotas(
                 Some(t0),
-                t0 + Duration::from_secs(10),
+                t0 + QUOTA_CACHE_TTL - Duration::from_secs(1),
                 QUOTA_CACHE_TTL,
                 false
             ),
-            "fresh cache (<60s) must skip automatic refetch on page visit"
+            "fresh cache must skip automatic refetch on page visit"
         );
         assert!(
-            !should_fetch_quotas(
-                Some(t0),
-                t0 + Duration::from_secs(59),
-                QUOTA_CACHE_TTL,
-                false
-            ),
-            "59s elapsed is still fresh"
-        );
-        assert!(
-            should_fetch_quotas(
-                Some(t0),
-                t0 + Duration::from_secs(60),
-                QUOTA_CACHE_TTL,
-                false
-            ),
-            "60s elapsed must refresh"
+            should_fetch_quotas(Some(t0), t0 + QUOTA_CACHE_TTL, QUOTA_CACHE_TTL, false),
+            "expired cache must refresh"
         );
         assert!(
             should_fetch_quotas(Some(t0), t0 + Duration::from_secs(5), QUOTA_CACHE_TTL, true),

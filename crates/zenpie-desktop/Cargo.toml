@@ -14,7 +14,6 @@ path = "src/lib.rs"
 [dependencies]
 desktop-model = { workspace = true }
 desktop-pages = { workspace = true }
-desktop-widgets = { workspace = true }
 cpui = { workspace = true }
 cpui-icons = { workspace = true }
 serde.workspace = true

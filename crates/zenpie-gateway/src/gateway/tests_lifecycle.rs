@@ -1,4 +1,4 @@
-use super::tests_api::{read_json, with_json};
+use super::tests_api::{activate_list_models_router, read_json, with_json};
 use super::*;
 
 #[tokio::test]
@@ -248,34 +248,7 @@ async fn disabled_models_and_keypool_removal_never_leak_into_catalog_endpoints()
     )
     .await;
 
-    struct ListModelsRouter(std::sync::Arc<crate::gateway::Shared>);
-    impl zenpie_host::bus::SlotHandler for ListModelsRouter {
-        fn invoke<'a>(
-            &'a self,
-            _ctx: &'a zenpie_host::bus::CallContext,
-            _method: &'a str,
-            _payload: &'a [u8],
-        ) -> zenpie_host::bus::BoxFuture<'a, Result<Vec<u8>, zenpie_host::bus::BusError>> {
-            let items: Vec<Value> = self
-                .0
-                .config()
-                .router
-                .routes
-                .iter()
-                .map(|r| serde_json::json!({"id": r.name}))
-                .collect();
-            let bytes = serde_json::to_vec(&Value::Array(items)).unwrap_or_default();
-            Box::pin(async move { Ok(bytes) })
-        }
-    }
-    gw.shared
-        .bus
-        .activate(
-            zenpie_host::Slot::Router,
-            "router-core",
-            std::sync::Arc::new(ListModelsRouter(std::sync::Arc::clone(&gw.shared))),
-        )
-        .expect("activate mock router");
+    activate_list_models_router(&gw.shared, "router-core");
 
     let models_json: Value = read_json(
         client
@@ -761,29 +734,6 @@ async fn provider_plugin_disable_remove_safe_mode_and_enabled_non_active_route_p
         ADMIN_HEADER, NewKeyRequest, NewKeyResponse, PluginState, ProviderModelItem, paths,
     };
     use zenpie_core::router::RouterConfig;
-    use zenpie_host::Slot;
-    use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};
-
-    struct ListModelsRouter(Arc<Shared>);
-    impl SlotHandler for ListModelsRouter {
-        fn invoke<'a>(
-            &'a self,
-            _ctx: &'a CallContext,
-            _method: &'a str,
-            _payload: &'a [u8],
-        ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-            let items: Vec<Value> = self
-                .0
-                .config()
-                .router
-                .routes
-                .iter()
-                .map(|r| json!({"id": r.name}))
-                .collect();
-            let bytes = serde_json::to_vec(&Value::Array(items)).unwrap_or_default();
-            Box::pin(async move { Ok(bytes) })
-        }
-    }
 
     let write_provider = |plugins_dir: &std::path::Path, id: &str, ver: &str| {
         let pdir = plugins_dir.join(id);
@@ -835,13 +785,7 @@ async fn provider_plugin_disable_remove_safe_mode_and_enabled_non_active_route_p
         PluginState::PendingConfirmation { .. }
     ));
 
-    s.bus
-        .activate(
-            Slot::Router,
-            "mock-router",
-            Arc::new(ListModelsRouter(Arc::clone(s))),
-        )
-        .expect("activate router");
+    activate_list_models_router(s, "mock-router");
 
     let seed = |shared: &Arc<Shared>| {
         shared

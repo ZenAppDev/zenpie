@@ -491,7 +491,10 @@ impl PluginCenter {
             if !trimmed_desc.is_empty() {
                 descriptions.insert(p.id.clone(), trimmed_desc.to_string());
             }
-            if let Some(svg) = p.icon_svg.filter(|s| icons::validate_plugin_icon_svg(s)) {
+            if let Some(svg) = p
+                .icon_svg
+                .filter(|s| zenpie_x::icon::validate_icon_svg(s).is_ok())
+            {
                 icons.insert(p.id.clone(), svg);
             }
             installed.push(InstalledPluginRow {
@@ -535,7 +538,10 @@ impl PluginCenter {
                 if !trimmed_desc.is_empty() {
                     descriptions.insert(p.id.clone(), trimmed_desc.to_string());
                 }
-                if let Some(svg) = p.icon_svg.filter(|s| icons::validate_plugin_icon_svg(s)) {
+                if let Some(svg) = p
+                    .icon_svg
+                    .filter(|s| zenpie_x::icon::validate_icon_svg(s).is_ok())
+                {
                     icons.insert(p.id.clone(), svg);
                 }
                 installed.push(InstalledPluginRow {

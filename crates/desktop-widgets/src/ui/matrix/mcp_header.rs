@@ -150,12 +150,12 @@ impl MatrixWorkbenchState {
             ),
             Capability::Mcp => (
                 "刷新 MCP 市场目录",
-                "管理已添加的 MCP 服务与 AI 工具分配，或从 MCP 市场发现并一键接入",
+                "管理已添加的 MCP 服务与 Harness 分配，或从 MCP 市场发现并一键接入",
                 "MCP市场",
             ),
             Capability::Skills => (
                 "刷新技能市场目录",
-                "管理已添加的技能与 AI 工具分配，或从技能市场发现并一键安装",
+                "管理已添加的技能与 Harness 分配，或从技能市场发现并一键安装",
                 "技能市场",
             ),
         };

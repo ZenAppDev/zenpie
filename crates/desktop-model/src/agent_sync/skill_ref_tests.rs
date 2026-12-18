@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
-use zenpie_agent::{ChangeGroup, FileChange, LocalHost};
 use zenpie_decl::{SyncOp, SyncPlan};
 
 use super::plan::{
@@ -297,30 +296,11 @@ fn large_multi_skill_sync_uses_tiny_ref_json_and_reuses_catalog_across_agents() 
             .is_some_and(|md| md.contains("Dynamic frontmatter summary 0"))
     );
 
-    let host = LocalHost::open_for_current_user(data_dir.clone()).expect("open host");
     let source_skill_md = skills_root.join("static-skill-00/SKILL.md");
-    let target_skill_md = tmp.path().join("target-agent/static-skill-00/SKILL.md");
-    let change = FileChange {
-        path: "~/.demo-a/skills/static-skill-00/SKILL.md".into(),
-        real: target_skill_md,
-        source_real: Some(source_skill_md),
-        after_bytes: big_chunk.len() as u64,
-        group: ChangeGroup::Skill {
-            skill: "static-skill-00".into(),
-            rel_path: "SKILL.md".into(),
-            dynamic: false,
-            is_manifest: false,
-        },
-        ..FileChange::default()
-    };
-    let loaded = host.load_change_diff(&change).expect("load_change_diff");
-    assert!(loaded.before.is_none());
-    assert!(!loaded.is_binary);
     assert!(
-        loaded
-            .after
-            .as_deref()
-            .is_some_and(|s| s.contains("ZenPie reference-based skill sync payload line."))
+        std::fs::read_to_string(&source_skill_md)
+            .expect("read source skill")
+            .contains("ZenPie reference-based skill sync payload line.")
     );
 }
 
@@ -493,7 +473,7 @@ fn index_resolver_preserves_inline_compat_and_handles_custom_entry_files_and_sym
         other => panic!("expected hydrated SyncSkillRef for zenpie-skills, got {other:?}"),
     }
 
-    let keep = collect_managed_skill_keep_names(&resolved.skills, &resolved.dynamic_skills);
+    let keep = collect_managed_skill_keep_names(&resolved.skills, &resolved.dynamic_skills, true);
     assert!(keep.contains("inline-static"));
     assert!(keep.contains("nested-only"));
     assert!(keep.contains(DYNAMIC_SKILLS_ROUTER_NAME));

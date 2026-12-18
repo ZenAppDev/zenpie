@@ -1,12 +1,10 @@
 pub mod helpers;
 pub use helpers::{
-    APPLIED_NOTICE_AUTO_DISMISS, ApprovalLoadingContext, ApprovalModalState, DiffKind, DiffLine,
-    OTA_CHECKING_MESSAGE, OTA_DOWNLOADING_MESSAGE, PaletteAction, PaletteItem, RowKey,
-    TOAST_AUTO_DISMISS, compact_host_port, filter_palette_items, format_bytes, format_synced_ago,
+    APPLIED_NOTICE_AUTO_DISMISS, ApprovalLoadingContext, ApprovalModalState, OTA_CHECKING_MESSAGE,
+    OTA_DOWNLOADING_MESSAGE, PaletteAction, PaletteItem, RowKey, TOAST_AUTO_DISMISS,
+    compact_host_port, filter_palette_items, format_bytes, format_synced_ago,
     initial_cli_install_info, initial_install_info, pipeline_status_to_config, row_key,
-    unified_diff_lines,
 };
-pub use preview_cache::{AgentPreviewState, SkillBundleKey};
 
 use super::protocol::{ProtocolCatalogMeta, ProtocolSnippetsMeta};
 use crate::agent_sync::GlobalRulesSnapshot;
@@ -140,13 +138,11 @@ pub struct LiveMatrix {
     pub pending_remove: Option<RemoveConfirmModel>,
     pub agent_rows: Vec<LiveAgentRow>,
     pub global_rules: GlobalRulesSnapshot,
-    pub agent_preview: Option<AgentPreviewState>,
     pub agent_pending_changes: BTreeMap<String, (u64, bool)>,
     pub status: Status,
     pub message: Option<String>,
 }
 
-pub mod preview_cache;
 pub mod preview_fixture;
 pub mod usage_state;
 
@@ -257,7 +253,6 @@ impl LiveMatrix {
             pending_remove: None,
             agent_rows: vec![],
             global_rules: Default::default(),
-            agent_preview: None,
             agent_pending_changes: BTreeMap::new(),
             status: Status::Ok,
             message: None,

@@ -14,10 +14,7 @@ use zenpie_host::{
 use crate::sync::shell_wrapper::{
     apply_launcher_op, load_launchers_file, rollback_launcher_record,
 };
-use crate::sync::{
-    DEFAULT_DIFF_MAX_BYTES, FileChange, KeychainRecord, LoadedFileDiff, Preview,
-    ShellWrapperPlanRequest, SkillRefTable,
-};
+use crate::sync::{KeychainRecord, Preview, ShellWrapperPlanRequest, SkillRefTable};
 
 use super::{
     ACTIVE_FILE, AgentSyncRecord, HostError, LEDGER_FILE, LocalHost, LocalPlugin, LocalState,
@@ -703,12 +700,6 @@ impl LocalHost {
         input: Value,
     ) -> Result<Preview, HostError> {
         self.plan(id, "plan-unsync", agent_id, input, None).await
-    }
-
-    pub fn load_change_diff(&self, change: &FileChange) -> Result<LoadedFileDiff, HostError> {
-        self.executor
-            .load_file_diff(change, DEFAULT_DIFF_MAX_BYTES)
-            .map_err(HostError::from)
     }
 
     pub fn apply(&self, preview: &Preview, confirmed_digest: &str) -> Result<String, HostError> {

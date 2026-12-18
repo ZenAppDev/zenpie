@@ -462,7 +462,7 @@ pub fn render_trace_drawer(
                                 render_kv_cell_spanned(
                                     ui,
                                     p,
-                                    "AI 工具 / 密钥",
+                                    "Harness / 密钥",
                                     &agent_key_val,
                                     p.text_primary,
                                     false,

@@ -13,9 +13,7 @@ use zenpie_api::{
     ProxyProfileDto, ProxyTargetDto, RequestTrace, RouterCandidateDto, RouterConfigDto,
     RouterRouteDto, RouterStatus, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
 };
-use zenpie_core::config::{
-    GatewayConfig, ModelPolicyConfig, WebSearchMode as CoreWebSearchMode, ZoneProfileRecord,
-};
+use zenpie_core::config::{GatewayConfig, WebSearchMode as CoreWebSearchMode, ZoneProfileRecord};
 use zenpie_core::router::{RouteCandidateConfig, RouteGroupConfig, RouterConfig};
 use zenpie_host::Slot;
 use zenpie_host::bus::CallContext;
@@ -310,28 +308,15 @@ pub(super) async fn test_network(
     }))
 }
 
-fn model_policy_to_dto(policy: &ModelPolicyConfig) -> ModelPolicyDto {
-    ModelPolicyDto {
-        global_max_context_tokens: policy.global_max_context_tokens,
-        per_agent_max_context_tokens: policy.per_agent_max_context_tokens.clone(),
-        per_agent_reasoning_effort: policy.per_agent_reasoning_effort.clone(),
-    }
-}
-
 pub(super) async fn get_model_policy(State(s): State<Arc<Shared>>) -> Json<ModelPolicyDto> {
-    Json(model_policy_to_dto(&s.config().model_policy))
+    Json(s.config().model_policy.clone())
 }
 
 pub(super) async fn put_model_policy(
     State(s): State<Arc<Shared>>,
     Json(req): Json<ModelPolicyDto>,
 ) -> AdminResult<ModelPolicyDto> {
-    let next = ModelPolicyConfig {
-        global_max_context_tokens: req.global_max_context_tokens,
-        per_agent_max_context_tokens: req.per_agent_max_context_tokens,
-        per_agent_reasoning_effort: req.per_agent_reasoning_effort,
-    }
-    .normalized();
+    let next = req.normalized();
     for (agent, effort) in &next.per_agent_reasoning_effort {
         if !provider_models::is_canonical_effort(effort) {
             return Err(AdminError::new(
@@ -344,7 +329,7 @@ pub(super) async fn put_model_policy(
             ));
         }
     }
-    let out = model_policy_to_dto(&next);
+    let out = next.clone();
     s.mutate_config("models.policy_updated", |cfg| {
         cfg.model_policy = next;
         Ok(())

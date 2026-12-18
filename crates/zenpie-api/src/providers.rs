@@ -128,8 +128,6 @@ pub struct KeyPoolSpec {
     pub console_url: Option<String>,
 }
 
-pub type ProviderExtraPoolSpec = KeyPoolSpec;
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProviderCapabilityInfo {
     pub plugin_id: String,

@@ -151,7 +151,7 @@ impl ShellView {
 
         let (connected_agents, synced_agents) = count_detected_agents(&live.agent_rows);
         let agent_sub = if connected_agents == 0 {
-            "点击前往配置工具".to_string()
+            "点击前往接入 Harness".to_string()
         } else if synced_agents > 0 {
             format!("已同步 {synced_agents} 个配置")
         } else {
@@ -201,7 +201,7 @@ impl ShellView {
             ),
             (
                 "ov-metric-agents",
-                "已连 AI 工具",
+                "已连 Harness",
                 connected_agents.to_string(),
                 agent_sub,
                 PageId::Agents,
@@ -405,7 +405,7 @@ impl ShellView {
                                     ui,
                                     type_scale::SUB,
                                     p.text_secondary,
-                                    "通过任意 AI 工具发起对话后，最近的模型请求和耗时都会显示在这里。",
+                                    "通过任意 Harness 发起对话后，最近的模型请求和耗时都会显示在这里。",
                                 );
                             });
                     } else {

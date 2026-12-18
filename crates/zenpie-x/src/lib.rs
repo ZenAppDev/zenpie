@@ -4,6 +4,7 @@ pub mod archive;
 pub mod autostart;
 pub mod crypto;
 pub mod dirs;
+pub mod icon;
 pub mod ipc;
 pub mod local_time;
 pub mod logging;

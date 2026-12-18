@@ -457,7 +457,7 @@ impl MatrixWorkbenchState {
                     if !props.workspace_is_local {
                         "开启本条目后，以上能力将通过当前远程服务器对外提供。服务商密钥、接口地址与允许访问的域名可在「配置插件与密钥…」中统一设置。"
                     } else if tools.len() > 1 {
-                        "开启本条目并勾选 AI 工具后，以上能力会一并提供给对应工具，无需分别开关。服务商密钥、接口地址与允许访问的域名可在「配置插件与密钥…」中统一设置。"
+                        "开启本条目并勾选 Harness 后，以上能力会一并提供给对应 Harness，无需分别开关。服务商密钥、接口地址与允许访问的域名可在「配置插件与密钥…」中统一设置。"
                     } else {
                         "服务商密钥、自定义接口地址与允许访问的域名可在上方「配置插件与密钥…」中统一设置。"
                     },
@@ -641,7 +641,7 @@ impl MatrixWorkbenchState {
                             )
                         } else if props.workspace_is_local && !is_assigned_and_enabled {
                             format!(
-                                "已探测到 {n} 个工具；启用并分配给任意 AI 工具（或切换为「全部工具」）后点击「测试连接」即可查看完整接口列表。"
+                                "已探测到 {n} 个工具；启用并分配给任意 Harness（或切换为「全部 Harness」）后点击「测试连接」即可查看完整接口列表。"
                             )
                         } else {
                             format!(

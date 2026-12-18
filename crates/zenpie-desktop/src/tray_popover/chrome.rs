@@ -636,7 +636,7 @@ impl TrayPopoverView {
                                 .font_weight(weight(500))
                                 .text_color(c(p.text_primary))
                                 .truncate();
-                            ui.text("保持本地服务运行，AI 工具不受影响")
+                            ui.text("保持本地服务运行，Harness 不受影响")
                                 .text_size(11.5)
                                 .text_color(c(p.text_secondary))
                                 .truncate();

@@ -21,7 +21,7 @@ mod worker;
 use std::path::PathBuf;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use zenpie_agent::{AdoptExternalSkillRequest, ExternalSkill, FileChange, LoadedFileDiff, Preview};
+use zenpie_agent::{AdoptExternalSkillRequest, ExternalSkill};
 use zenpie_api::{
     AddPeerRequest, FlowMetricsDto, InFlightRequest, InferenceModelItem, KeySummary, LogEntry,
     LogFileInfo, McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkZone,
@@ -276,23 +276,6 @@ pub struct OtaSnapshot {
     pub auto_disabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AgentPreviewIntent {
-    StartTakeover { policy: AgentSyncPolicy },
-
-    SyncUpdate { policy: AgentSyncPolicy },
-
-    StopTakeover,
-}
-
-impl Default for AgentPreviewIntent {
-    fn default() -> Self {
-        Self::SyncUpdate {
-            policy: AgentSyncPolicy::default(),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub enum Command {
     SelectWorkspaceScope(WorkspaceTarget),
@@ -472,27 +455,10 @@ pub enum Command {
         plugin_id: String,
         policy: AgentSyncPolicy,
     },
-    PlanAgentSync {
-        plugin_id: String,
-        policy: AgentSyncPolicy,
-    },
     ProbeAgentPending {
         plugin_id: String,
         policy: AgentSyncPolicy,
         fingerprint: u64,
-    },
-    PlanAgentUnsync {
-        plugin_id: String,
-    },
-
-    LoadAgentPreviewFileDiff {
-        digest: String,
-        change: FileChange,
-    },
-    ApplyAgentSync {
-        plugin_id: String,
-        preview: Preview,
-        intent: AgentPreviewIntent,
     },
     RollbackAgentSync {
         plugin_id: String,
@@ -724,16 +690,6 @@ pub enum Update {
     },
     Agents(Vec<LiveAgentRow>),
     GlobalRules(GlobalRulesSnapshot),
-    AgentPreview {
-        plugin_id: String,
-        preview: Preview,
-        intent: AgentPreviewIntent,
-    },
-    AgentPreviewFileDiff {
-        digest: String,
-        path: String,
-        result: Result<LoadedFileDiff, String>,
-    },
     AgentPendingChanges {
         plugin_id: String,
         fingerprint: u64,

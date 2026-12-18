@@ -995,6 +995,36 @@ fn model_policy_dto_canonical_agent_lookup_handles_aliases_and_exact_precedence(
 }
 
 #[test]
+fn model_policy_dto_normalized_deduplicates_aliases_preferring_canonical_key() {
+    let normalized = ModelPolicyDto {
+        global_max_context_tokens: Some(262_144),
+        per_agent_max_context_tokens: BTreeMap::from([
+            ("Alpha Agent".into(), 100_000),
+            ("alpha".into(), 200_000),
+            ("agent_beta".into(), 128_000),
+        ]),
+        per_agent_reasoning_effort: BTreeMap::from([
+            ("agent-alpha".into(), "low".into()),
+            ("alpha".into(), "HIGH".into()),
+            ("Beta Agent".into(), "medium".into()),
+        ]),
+    }
+    .normalized();
+
+    assert_eq!(
+        normalized.per_agent_max_context_tokens,
+        BTreeMap::from([("alpha".into(), 200_000), ("beta".into(), 128_000)])
+    );
+    assert_eq!(
+        normalized.per_agent_reasoning_effort,
+        BTreeMap::from([
+            ("alpha".into(), "high".into()),
+            ("beta".into(), "medium".into())
+        ])
+    );
+}
+
+#[test]
 fn mcp_oauth_dtos_roundtrip_and_redact_secrets_in_debug() {
     assert_eq!(
         paths::mcp_server_oauth_authorize("notion"),

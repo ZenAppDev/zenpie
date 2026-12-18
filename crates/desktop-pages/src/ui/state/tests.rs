@@ -4,30 +4,6 @@ use crate::shell::PageId;
 use zenpie_x::ota::UpdateState;
 
 #[core::prelude::v1::test]
-fn unified_diff_computes_added_removed_and_context_lines() {
-    let before = "line1\nold_url = \"http://old\"\nline3\n";
-    let after = "line1\nnew_url = \"http://127.0.0.1:3625\"\nline3\nextra = true\n";
-    let lines = unified_diff_lines(Some(before), Some(after));
-    assert!(lines.contains(&DiffLine {
-        kind: DiffKind::Context,
-        text: "line1".into(),
-    }));
-    assert!(lines.contains(&DiffLine {
-        kind: DiffKind::Removed,
-        text: "old_url = \"http://old\"".into(),
-    }));
-    assert!(lines.contains(&DiffLine {
-        kind: DiffKind::Added,
-        text: "new_url = \"http://127.0.0.1:3625\"".into(),
-    }));
-    assert!(lines.contains(&DiffLine {
-        kind: DiffKind::Added,
-        text: "extra = true".into(),
-    }));
-    assert!(unified_diff_lines(Some(after), Some(after)).is_empty());
-}
-
-#[core::prelude::v1::test]
 fn live_matrix_test_constructor_starts_on_local_workspace() {
     let (live, _rx) = LiveMatrix::new_for_test();
     assert_eq!(live.active_workspace, WorkspaceTarget::Local);
@@ -455,7 +431,7 @@ fn approval_modal_dispatches_install_only_and_install_and_enable_flags() {
 }
 
 #[core::prelude::v1::test]
-fn navigating_to_usage_or_overview_uses_60s_quota_cache() {
+fn navigating_to_usage_or_overview_uses_quota_cache_ttl() {
     use zenpie_api::ProviderQuotaResponse;
 
     use crate::session::Command;
@@ -495,11 +471,12 @@ fn navigating_to_usage_or_overview_uses_60s_quota_cache() {
             c,
             Command::EnsureProviderQuotasFresh | Command::RefreshProviderQuotas
         )),
-        "fresh (<60s) quota cache must skip refetch on tab switches, got {fresh_cmds:?}"
+        "fresh quota cache must skip refetch on tab switches, got {fresh_cmds:?}"
     );
 
     if let Some(live) = shell.live.as_mut() {
-        live.provider_quotas_fetched_at = Some(now.saturating_sub(65));
+        live.provider_quotas_fetched_at =
+            Some(now.saturating_sub(zenpie_api::PROVIDER_QUOTA_TTL_SECS + 5));
     }
     shell.navigate_to(PageId::Usage);
     let stale_cmds: Vec<Command> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
@@ -507,7 +484,7 @@ fn navigating_to_usage_or_overview_uses_60s_quota_cache() {
         stale_cmds
             .iter()
             .any(|c| matches!(c, Command::EnsureProviderQuotasFresh)),
-        "stale (>=60s) quota cache must trigger EnsureProviderQuotasFresh, got {stale_cmds:?}"
+        "stale quota cache must trigger EnsureProviderQuotasFresh, got {stale_cmds:?}"
     );
 }
 
