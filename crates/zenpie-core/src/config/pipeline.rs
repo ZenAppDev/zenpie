@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
+pub use zenpie_api::DEFAULT_OBSERVER_EVENTS;
+pub use zenpie_api::{
+    DEFAULT_PROTOCOL_MAX_INSTANCES, MAX_PROTOCOL_INSTANCES as MAX_PROTOCOL_MAX_INSTANCES,
+};
 
 use super::default_true;
 
@@ -9,15 +13,6 @@ pub const DEFAULT_OBSERVER_TIMEOUT_MS: u64 = 3000;
 pub const DEFAULT_OBSERVER_QUEUE_CAPACITY: usize = 1024;
 pub const MAX_OBSERVER_QUEUE_CAPACITY: usize = 8192;
 pub const DEFAULT_OBSERVER_FLUSH_INTERVAL_SECS: u64 = 30;
-
-pub const DEFAULT_OBSERVER_EVENTS: &[&str] = &[
-    "request.started",
-    "request.completed",
-    "request.failed",
-    "keypool.outcome",
-    "mcp.tool_called",
-    "plugin.lifecycle",
-];
 
 fn default_surfaces() -> Vec<String> {
     vec!["inference".into(), "mcp".into()]
@@ -182,9 +177,6 @@ impl PipelineConfigRecord {
         Ok(())
     }
 }
-
-pub const DEFAULT_PROTOCOL_MAX_INSTANCES: usize = 32;
-pub const MAX_PROTOCOL_MAX_INSTANCES: usize = 128;
 
 fn default_lossy_mode() -> String {
     "best_effort".into()

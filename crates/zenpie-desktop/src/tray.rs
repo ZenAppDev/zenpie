@@ -20,12 +20,11 @@ use crate::plugins::BatchUpdateOutcome;
 use crate::shell::PageId;
 
 pub use self::geometry::{
-    AnchorProbe, OpenButtonPlacement, POPOVER_DEFAULT_HEIGHT, POPOVER_EDGE_GAP,
-    POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT, POPOVER_SCREEN_MARGIN,
-    POPOVER_WIDTH, PopoverAnchorEdge, PopoverPlacement, QUICK_MENU_MAX_HEIGHT,
-    QUICK_MENU_MIN_HEIGHT, QUICK_MENU_WIDTH, RectF, TrayAnchor, compute_anchored_popup_placement,
-    compute_popover_placement, compute_quick_menu_placement, infer_anchor_edge,
-    logical_rect_to_physical, normalize_scale_factor, open_button_placement,
+    AnchorProbe, OpenButtonPlacement, POPOVER_EDGE_GAP, POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT,
+    POPOVER_MIN_HEIGHT, POPOVER_SCREEN_MARGIN, POPOVER_WIDTH, PopoverAnchorEdge, PopoverPlacement,
+    QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, QUICK_MENU_WIDTH, RectF, TrayAnchor,
+    compute_anchored_popup_placement, compute_popover_placement, compute_quick_menu_placement,
+    infer_anchor_edge, logical_rect_to_physical, normalize_scale_factor, open_button_placement,
     physical_rect_to_logical, point_in_physical_rect, reconcile_tray_icon_rect,
     register_anchor_probe, resolve_anchor,
 };
@@ -39,13 +38,6 @@ pub use self::popup::{
     strip_popup_noactivate_ex_style,
 };
 pub use self::worker::{TraySyncHandle, spawn_tray_sync_worker_with_callbacks};
-
-pub const MENU_ID_OPEN: &str = "zenpie.tray.open";
-pub const MENU_ID_GATEWAY: &str = "zenpie.tray.gateway";
-pub const MENU_ID_COPY_ADDR: &str = "zenpie.tray.copy_addr";
-pub const MENU_ID_UPDATE: &str = "zenpie.tray.update";
-pub const MENU_ID_QUIT_UI: &str = "zenpie.tray.quit_ui";
-pub const MENU_ID_QUIT_ALL: &str = "zenpie.tray.quit_all";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseAction {
@@ -485,104 +477,6 @@ impl TraySnapshot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TrayMenuItem {
-    Action {
-        id: &'static str,
-        label: String,
-        enabled: bool,
-    },
-    Separator,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrayMenuModel {
-    pub items: Vec<TrayMenuItem>,
-}
-
-impl TrayMenuModel {
-    pub fn from_summary(
-        summary: &TrayStatusSummary,
-        gateway_busy: bool,
-        checking_updates: bool,
-    ) -> Self {
-        Self {
-            items: vec![
-                TrayMenuItem::Action {
-                    id: MENU_ID_OPEN,
-                    label: "打开 ZenPie 主窗口".into(),
-                    enabled: true,
-                },
-                TrayMenuItem::Action {
-                    id: MENU_ID_GATEWAY,
-                    label: tray_gateway_menu_label(summary, gateway_busy),
-                    enabled: !gateway_busy,
-                },
-                TrayMenuItem::Action {
-                    id: MENU_ID_COPY_ADDR,
-                    label: "复制服务地址".into(),
-                    enabled: true,
-                },
-                TrayMenuItem::Action {
-                    id: MENU_ID_UPDATE,
-                    label: tray_update_menu_label(summary, checking_updates),
-                    enabled: !checking_updates,
-                },
-                TrayMenuItem::Separator,
-                TrayMenuItem::Action {
-                    id: MENU_ID_QUIT_UI,
-                    label: "仅退出界面（保持本地服务运行）".into(),
-                    enabled: true,
-                },
-                TrayMenuItem::Action {
-                    id: MENU_ID_QUIT_ALL,
-                    label: "全部退出（含本地服务）".into(),
-                    enabled: true,
-                },
-            ],
-        }
-    }
-
-    pub fn from_snapshot(snap: &TraySnapshot) -> Self {
-        let update_busy = snap.update_phase.is_busy();
-        Self {
-            items: vec![
-                TrayMenuItem::Action {
-                    id: MENU_ID_OPEN,
-                    label: "打开 ZenPie 主窗口".into(),
-                    enabled: true,
-                },
-                TrayMenuItem::Action {
-                    id: MENU_ID_GATEWAY,
-                    label: tray_gateway_menu_label(&snap.summary, snap.gateway_busy),
-                    enabled: !snap.gateway_busy,
-                },
-                TrayMenuItem::Action {
-                    id: MENU_ID_COPY_ADDR,
-                    label: "复制服务地址".into(),
-                    enabled: true,
-                },
-                TrayMenuItem::Action {
-                    id: MENU_ID_UPDATE,
-                    label: tray_update_phase_label(&snap.summary, &snap.update_phase),
-                    enabled: !update_busy,
-                },
-                TrayMenuItem::Separator,
-                TrayMenuItem::Action {
-                    id: MENU_ID_QUIT_UI,
-                    label: "仅退出界面（保持本地服务运行）".into(),
-                    enabled: true,
-                },
-                TrayMenuItem::Action {
-                    id: MENU_ID_QUIT_ALL,
-                    label: "全部退出（含本地服务）".into(),
-                    enabled: true,
-                },
-            ],
-        }
-    }
-}
-
 pub(crate) fn strip_leading_v(ver: &str) -> &str {
     ver.trim().trim_start_matches('v')
 }
@@ -602,16 +496,6 @@ pub fn tray_gateway_menu_label(summary: &TrayStatusSummary, gateway_busy: bool) 
         "服务运行中".into()
     } else {
         "服务已暂停（点击启动）".into()
-    }
-}
-
-pub fn tray_update_menu_label(summary: &TrayStatusSummary, checking: bool) -> String {
-    if checking {
-        "正在检查更新…".into()
-    } else if let Some(ver) = summary.update_version.as_deref() {
-        format!("有新版本 v{}", strip_leading_v(ver))
-    } else {
-        "检查更新".into()
     }
 }
 
@@ -635,26 +519,6 @@ pub fn tray_update_phase_label(summary: &TrayStatusSummary, phase: &TrayUpdatePh
             Some(ver) => format!("立即更新 v{}", strip_leading_v(ver)),
             None => "检查并更新".into(),
         },
-    }
-}
-
-pub fn tray_update_action_hint(
-    summary: &TrayStatusSummary,
-    phase: &TrayUpdatePhase,
-) -> &'static str {
-    match phase {
-        TrayUpdatePhase::Checking
-        | TrayUpdatePhase::Downloading { .. }
-        | TrayUpdatePhase::Applying { .. } => "进行中…",
-        TrayUpdatePhase::Ready { .. } => "立即重启",
-        TrayUpdatePhase::Failed(_) => "重试",
-        TrayUpdatePhase::Idle => {
-            if summary.update_version.is_some() {
-                "直接更新"
-            } else {
-                "立即更新"
-            }
-        }
     }
 }
 

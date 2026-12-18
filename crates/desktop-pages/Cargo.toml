@@ -16,7 +16,6 @@ cpui = { workspace = true }
 cpui-icons = { workspace = true }
 desktop-model = { workspace = true }
 desktop-widgets = { workspace = true }
-serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 zenpie-agent = { workspace = true }

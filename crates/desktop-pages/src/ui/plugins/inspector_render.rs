@@ -3,7 +3,7 @@ use std::time::Duration;
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::PluginUpdateStatus;
-use zenpie_decl::{ActionSpec, DeclNode, FieldKind};
+use zenpie_decl::{DeclNode, FieldKind};
 
 use super::decl_form::save_row;
 use super::inspector::{
@@ -514,17 +514,7 @@ impl PluginInspectorState {
                 .any(|f| matches!(f.kind, FieldKind::AllowHosts))
         });
 
-        let mut all_actions: Vec<ActionSpec> = Vec::new();
-        if let Some(desc) = &self.describe {
-            all_actions.extend(desc.actions.iter().cloned());
-            if let Some(s) = &desc.config_schema {
-                for act in &s.actions {
-                    if !all_actions.iter().any(|a| a.id == act.id) {
-                        all_actions.push(act.clone());
-                    }
-                }
-            }
-        }
+        let all_actions = super::decl_actions::merged_actions(self.describe.as_ref());
         let decl_nodes: Vec<DeclNode> = self
             .describe
             .as_ref()

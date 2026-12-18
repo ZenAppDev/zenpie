@@ -3,7 +3,6 @@ use std::sync::RwLock;
 pub const POPOVER_WIDTH: f32 = 440.0;
 pub const POPOVER_MIN_HEIGHT: f32 = 240.0;
 pub const POPOVER_FIXED_HEIGHT: f32 = 392.0;
-pub const POPOVER_DEFAULT_HEIGHT: f32 = POPOVER_FIXED_HEIGHT;
 pub const POPOVER_MAX_HEIGHT: f32 = 500.0;
 pub const QUICK_MENU_WIDTH: f32 = 248.0;
 pub const QUICK_MENU_MIN_HEIGHT: f32 = 220.0;

@@ -24,6 +24,7 @@ use zenpie_core::crypto::{hash_secret, verify_secret_hash};
 use zenpie_core::router::RouterConfig;
 use zenpie_host::wasm::{CallError, unwrap_result};
 
+pub(crate) use self::config_routes::router_status;
 use self::config_routes::{
     add_zone_profile, clear_cache, clear_logs, flush_observer, get_grants, get_model_policy,
     get_network, get_pipeline, get_protocol, get_router, get_web_search_policy, list_log_files,
@@ -33,7 +34,6 @@ use self::config_routes::{
     usage_clear, usage_flow_metrics, usage_list_traces, usage_status, usage_summary,
     usage_trace_detail, usage_trace_preview,
 };
-pub(crate) use self::config_routes::{api_web_search_mode, router_status};
 pub(crate) use self::keys::{
     ApiKeySpec, create_admin_key, create_api_key, delete_admin_key, delete_api_key,
     generate_pkce_s256, pool_key_statuses,
@@ -249,7 +249,7 @@ impl Shared {
             mcp_enabled: self.mcp_enabled(),
             skills_enabled: false,
             router_enabled: self.router_enabled(),
-            web_search_mode: api_web_search_mode(cfg.web_search_mode),
+            web_search_mode: cfg.web_search_mode,
             active_requests: self.active_requests(),
             idle_secs: self.idle_secs(),
         }

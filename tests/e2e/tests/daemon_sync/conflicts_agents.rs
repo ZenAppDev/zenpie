@@ -13,12 +13,12 @@ use crate::{
 async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
     let tmp = tempfile::tempdir().expect("tmp");
     let remote = MockSyncRemote::start().await;
-    let remote_url = remote.url();
+    let remote_url = remote.repo();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
-    install_sync_plugin(&home_a);
-    install_sync_plugin(&home_b);
+    install_sync_plugin(&home_a, &remote.base_url());
+    install_sync_plugin(&home_b, &remote.base_url());
     install_guest(&home_a, "router-core", Slot::Router);
     install_guest(&home_b, "router-core", Slot::Router);
     install_guest(&home_a, "mcp-hub", Slot::Mcp);
@@ -177,12 +177,12 @@ async fn e2e_sync_004_three_way_conflict_pause_resolve_and_auto_merge() {
 async fn e2e_sync_005_no_subprocess_sandbox_and_agent_plan_only_boundary() {
     let tmp = tempfile::tempdir().expect("tmp");
     let remote = MockSyncRemote::start().await;
-    let remote_url = remote.url();
+    let remote_url = remote.repo();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
-    install_sync_plugin(&home_a);
-    install_sync_plugin(&home_b);
+    install_sync_plugin(&home_a, &remote.base_url());
+    install_sync_plugin(&home_b, &remote.base_url());
     let hook_marker = tmp.path().join("hook-executed.txt");
 
     let fake_claude = home_b.join(".claude/settings.json");
@@ -285,12 +285,12 @@ async fn e2e_sync_005_no_subprocess_sandbox_and_agent_plan_only_boundary() {
 async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
     let tmp = tempfile::tempdir().expect("tmp");
     let remote = MockSyncRemote::start().await;
-    let remote_url = remote.url();
+    let remote_url = remote.repo();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
-    install_sync_plugin(&home_a);
-    install_sync_plugin(&home_b);
+    install_sync_plugin(&home_a, &remote.base_url());
+    install_sync_plugin(&home_b, &remote.base_url());
     install_local_agent(&home_b, "agent-opencode");
 
     fs::create_dir_all(home_a.join("config/agents-md")).expect("mkdir agents-md");
@@ -516,12 +516,12 @@ async fn e2e_sync_006_agents_md_roundtrip_scope_toggle_and_conflict() {
 async fn e2e_sync_007_skills_manifest_and_local_skills_roundtrip() {
     let tmp = tempfile::tempdir().expect("tmp");
     let remote = MockSyncRemote::start().await;
-    let remote_url = remote.url();
+    let remote_url = remote.repo();
 
     let home_a = tmp.path().join("dev-a");
     let home_b = tmp.path().join("dev-b");
-    install_sync_plugin(&home_a);
-    install_sync_plugin(&home_b);
+    install_sync_plugin(&home_a, &remote.base_url());
+    install_sync_plugin(&home_b, &remote.base_url());
     install_local_agent(&home_b, "agent-claude");
     let daemon_a = Daemon::start(&home_a, &DaemonOptions::default());
     let daemon_b = Daemon::start(&home_b, &DaemonOptions::default());

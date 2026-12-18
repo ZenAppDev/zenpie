@@ -493,7 +493,7 @@ async fn catalog_and_federation_propagate_peer_metadata_and_route_reasoning_over
             health: PeerHealth::Online,
             latency_ms: Some(8),
             last_error: None,
-            catalog: Some(FederationCatalog {
+            catalog: Some(Arc::new(FederationCatalog {
                 protocol_version: FEDERATION_PROTOCOL_VERSION,
                 instance_id: "inst_office".into(),
                 name: "office".into(),
@@ -515,7 +515,7 @@ async fn catalog_and_federation_propagate_peer_metadata_and_route_reasoning_over
                 }],
                 mcp_tools: Vec::new(),
                 mcp_services: Vec::new(),
-            }),
+            })),
             consecutive_failures: 0,
         },
     );
@@ -757,7 +757,7 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
             health: PeerHealth::Online,
             latency_ms: Some(4),
             last_error: None,
-            catalog: Some(FederationCatalog {
+            catalog: Some(Arc::new(FederationCatalog {
                 protocol_version: FEDERATION_PROTOCOL_VERSION,
                 instance_id: "inst_lab".into(),
                 name: "lab".into(),
@@ -776,7 +776,7 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
                 }],
                 mcp_tools: Vec::new(),
                 mcp_services: Vec::new(),
-            }),
+            })),
             consecutive_failures: 0,
         },
     );
@@ -803,7 +803,6 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
         s: Arc::clone(&shared),
         cfg_snapshot: cfg_snapshot.clone(),
         local_zone: NetworkZone::Local,
-        proto_cfg: cfg_snapshot.protocol.clone(),
         is_passthrough: false,
         caller: &caller,
         fed: &fed,
@@ -865,7 +864,6 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
         s: Arc::clone(&shared),
         cfg_snapshot: cfg_snapshot.clone(),
         local_zone: NetworkZone::Local,
-        proto_cfg: cfg_snapshot.protocol.clone(),
         is_passthrough: false,
         caller: &caller,
         fed: &fed,

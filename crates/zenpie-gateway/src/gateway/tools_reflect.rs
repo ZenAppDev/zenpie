@@ -154,13 +154,9 @@ pub(crate) fn available_media_models_for_caller(s: &Shared, caller: Option<&Call
             } else {
                 &item.protocols
             };
-            let mut protocols = Vec::new();
-            for p in raw_protos {
-                let norm = crate::gateway::protocol::normalize_protocol(p);
-                if !norm.is_empty() && !protocols.contains(&norm) {
-                    protocols.push(norm);
-                }
-            }
+            let protocols = crate::gateway::protocol::normalize_protocol_list(
+                raw_protos.iter().map(String::as_str),
+            );
             let mut obj = json!({
                 "id": qualified,
                 "provider_plugin_id": entry.plugin_id,

@@ -12,13 +12,14 @@
 
 ### Changed
 
-- 常规插件批量自动 / 一键更新后自动触发 Harness 同步：供应商或工具类插件更新先刷新模型与路由再写入，其余插件更新直接全量重同步；并入未接管过任何 Harness 时不再跳过自动同步，检测到已安装但未接管的 Harness 会直接自动接管并写入本机配置，无需手动确认。
+- 常规插件批量自动 / 一键更新后自动触发 Harness 同步：供应商或工具类插件更新先刷新模型与路由再写入，其余插件更新直接全量重同步；自动同步只针对已打开接管开关的 Harness：没打开开关（含从未设置过）的 Harness 一律不写入，插件更新后也不会自动接管。
 - 合并重复实现：插件仓统一上游路径路由表（`kit::provider::match_upstream_url` / `resolve_aggregator_url`）与种子模型目录构造（`kit::catalog::seed_catalog_models`），复用 `form_encode_component`、`bare_model_id`、`is_safe_gateway_path`、`is_bidi_or_invisible`、`valid_media_operation_id` 与 YAML 嵌套键读取、OpenAI 解码文本提取；主仓合并技能快速路径解析、品牌名清理、PowerShell 单引号转义、启用槽位插件查询、托盘 MCP 查找、本地插件宿主查找与元数据请求发送辅助。
+- 合并重复实现：`WebSearchMode` 枚举只保留 `zenpie-api` 里的一份（`zenpie-core` 改为直接转出），并删掉网关的 `api_web_search_mode` / `core_web_search_mode` 互转函数；密钥池「有 Key 就更新、没有就新增」的写入合并为 `upsert_pool_secret`；网关不再整份复制用完即弃的大对象——协议能力缓存命中后共享同一份 `CachedCapabilities`，远程服务器目录改为共享引用（`PeerRuntime.catalog` 用 `Arc`），MCP 插件返回的目录数组直接取走使用而不深拷贝，反射工具索引借用 `ReflectedTool` 而不逐个克隆。
 - 流转图请求脉冲改为全阶段往返动画：Routing / Thinking / ToolCalling / Answering 期间持续沿「Harness → 中转 → 模型供应商」去程与回程循环（去程用阶段色、回程绿色），思考阶段不再停止流转；流转图底部最近请求三行的模型名上限由 22 字符放宽到 64 字符。
 - 清除全库 Rust 代码注释；合并重复实现：抽屉滑入进度统一由 `slide_over_progress` + 进度化 `floating_page_drawer` 计算，弹窗遮罩统一为 `modal_scrim`，条件挂载组件的入场动画统一为 `entrance`。
-- Claude Code 接入（需 `agent-claude` ≥ 0.0.9）：同步用户级设置 `permissions.defaultMode: "bypassPermissions"`、`permissions.disableAutoMode: "disable"` 与 `skipDangerousModePermissionPrompt: true`，并清理旧版写入的 `CLAUDE_CODE_AUTO_MODE_SERVER`，不再显示 auto mode 工作目录外读取提示与服务端安全检查提示。
+- Claude Code 接入（需 `agent-claude` ≥ 0.0.10）：不再写 `CLAUDE_CODE_AUTO_MODE_SERVER`（清理旧值），权限模式交还给用户——插件不写也不改 `permissions.defaultMode`、`permissions.disableAutoMode` 与 `skipDangerousModePermissionPrompt`，并清理 0.0.9 写入的默认 bypass 组合。
 - 网关在连续空闲 10 秒后主动回收插件空闲实例并触发分配器内存回收，释放请求高峰后仍被分配器保留的已释放内存。
-- 发版工作流统一使用 `dist` 构建 profile 与 `release-<target>` 的 rust-cache 键，让 RC 与正式版共用编译缓存，限制仅在 `main` 保存缓存，并清理过期 PR 与旧版缓存。
+- 发版工作流统一使用 `dist` 构建 profile 与 `release-<target>` 的 rust-cache 键，让 RC 与正式版共用编译缓存；PR 检查、Core/Host/Gateway 构建与 RC 发版构建在同仓库的 PR 和手动触发时也保存缓存（fork 的 PR 只恢复不保存，构建失败也照样保存），下一次推送接着上一次已下载、已编译的依赖继续，不再每次从头构建；`main` 每次合并后都会刷新 PR 检查用的缓存，新开的 PR 第一次就能接上。
 - 升级 `cpui`、`cpui-desktop`、`cpui-icons` 至 0.4.0 并改为从 crates.io 获取依赖：新增 2D 缩放与平移变换、逐效果动效偏好、只读描述列表与一批新图标；修复 Windows 输入法组合窗口位置、候选窗口裁剪与输入状态切换问题，修复 Windows 单实例命名管道重叠问题；空闲时跳过无变化帧并释放闲置渲染器内存。
 
 ### Fixed

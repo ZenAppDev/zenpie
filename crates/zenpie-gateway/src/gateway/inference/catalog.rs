@@ -23,7 +23,7 @@ use super::route_resolve::ask_router;
 use super::sanitize_query_api_key;
 use crate::gateway::Shared;
 use crate::gateway::pipeline::PipelineResponse;
-use crate::gateway::protocol::{normalize_protocol, same_protocol};
+use crate::gateway::protocol::{normalize_protocol_list, same_protocol};
 use crate::gateway::provider_models::{
     active_provider_plugins, has_configured_key, normalize_effort_list,
 };
@@ -273,6 +273,16 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             let mut merged_limit: Option<ProviderModelLimit> = None;
             let mut merged_efforts: Vec<String> = Vec::new();
             let mut default_effort: Option<String> = None;
+            let mut merge_meta =
+                |limit: Option<&ProviderModelLimit>, efforts: &[String], def: Option<&String>| {
+                    if merged_limit.is_none() && limit.is_some() {
+                        merged_limit = limit.cloned();
+                    }
+                    merged_efforts.extend(efforts.iter().cloned());
+                    if default_effort.is_none() && def.is_some() {
+                        default_effort = def.cloned();
+                    }
+                };
 
             if !raw_origins.is_empty() {
                 for (plugin, provider, pool, up_model) in &raw_origins {
@@ -317,13 +327,11 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                         if meta.is_media_only_model() {
                             continue;
                         }
-                        if merged_limit.is_none() && meta.limit.is_some() {
-                            merged_limit = meta.limit.clone();
-                        }
-                        merged_efforts.extend(meta.reasoning_efforts.iter().cloned());
-                        if default_effort.is_none() && meta.default_reasoning_effort.is_some() {
-                            default_effort = meta.default_reasoning_effort.clone();
-                        }
+                        merge_meta(
+                            meta.limit.as_ref(),
+                            &meta.reasoning_efforts,
+                            meta.default_reasoning_effort.as_ref(),
+                        );
                     }
                     let label = provider_labels
                         .get(&(eff_plugin, provider.as_str()))
@@ -362,13 +370,11 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     if !enabled_providers.contains(&origin) {
                         enabled_providers.push(origin);
                     }
-                    if merged_limit.is_none() && item.limit.is_some() {
-                        merged_limit = item.limit.clone();
-                    }
-                    merged_efforts.extend(item.reasoning_efforts.iter().cloned());
-                    if default_effort.is_none() && item.default_reasoning_effort.is_some() {
-                        default_effort = item.default_reasoning_effort.clone();
-                    }
+                    merge_meta(
+                        item.limit.as_ref(),
+                        &item.reasoning_efforts,
+                        item.default_reasoning_effort.as_ref(),
+                    );
                 }
             }
 
@@ -399,13 +405,11 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                         && *health != PeerHealth::Unreachable
                         && let Some(pm) = cat.models.iter().find(|m| m.id == up_model)
                     {
-                        if merged_limit.is_none() && pm.limit.is_some() {
-                            merged_limit = pm.limit.clone();
-                        }
-                        merged_efforts.extend(pm.reasoning_efforts.iter().cloned());
-                        if default_effort.is_none() && pm.default_reasoning_effort.is_some() {
-                            default_effort = pm.default_reasoning_effort.clone();
-                        }
+                        merge_meta(
+                            pm.limit.as_ref(),
+                            &pm.reasoning_efforts,
+                            pm.default_reasoning_effort.as_ref(),
+                        );
                     }
                 }
             }
@@ -512,17 +516,6 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
         }
     }
 
-    out
-}
-
-pub(super) fn normalize_protocol_list<'a>(iter: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in iter {
-        let norm = normalize_protocol(raw);
-        if !norm.is_empty() && !out.contains(&norm) {
-            out.push(norm);
-        }
-    }
     out
 }
 

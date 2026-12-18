@@ -116,10 +116,6 @@ pub fn fixed_popover_height(text_scale: f32) -> f32 {
         .clamp(POPOVER_MIN_HEIGHT, POPOVER_MAX_HEIGHT)
 }
 
-pub fn desired_popover_height(_snapshot: &TraySnapshot, _tab: PopoverTab) -> f32 {
-    fixed_popover_height(1.0)
-}
-
 pub const fn popover_backdrop_for_os(palette: &Palette, is_windows: bool) -> WindowBackdrop {
     if is_windows {
         WindowBackdrop::Transparent

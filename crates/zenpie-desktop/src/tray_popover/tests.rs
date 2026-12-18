@@ -75,21 +75,9 @@ fn edge_aware_open_button_follows_platform_tray_edge() {
 }
 
 #[core::prelude::v1::test]
-fn fixed_popover_height_is_invariant_across_tabs_and_item_counts() {
-    let empty = TraySnapshot::default();
-    let demo = TraySnapshot::demo();
+fn fixed_popover_height_stays_constant_and_clamped_across_text_scales() {
     let expected = fixed_popover_height(1.0);
     assert_eq!(expected, POPOVER_FIXED_HEIGHT);
-
-    for tab in [
-        PopoverTab::Agents,
-        PopoverTab::Usage,
-        PopoverTab::Requests,
-        PopoverTab::Tools,
-    ] {
-        assert_eq!(desired_popover_height(&empty, tab), expected);
-        assert_eq!(desired_popover_height(&demo, tab), expected);
-    }
 
     assert!(fixed_popover_height(1.25) > fixed_popover_height(1.0));
     assert!(fixed_popover_height(0.90) < fixed_popover_height(1.0));

@@ -38,7 +38,7 @@
 ### Connect your first harness
 
 1. **Install the adapter for your tool.** Open **Plugin Management → Marketplace**, pick the adapter for any harness you use, review its requested permissions, and confirm installation.
-2. **Turn on takeover.** Open **Harness → Harness Configuration** and switch **Take over** on. ZenPie writes the config immediately and keeps it in sync from then on; switching it off restores the original files. Shared context limits, default web search mode, and batch integration rules live under **Harness → Default Policy**. Every write is backed up first, preserves your existing comments and formatting, and can be rolled back from **Change History**.
+2. **Turn on takeover.** Open **Harness → Harness Configuration** and switch **Take over** on. ZenPie writes the config immediately and keeps it in sync from then on; switching it off restores the original files. Shared context limits, default web search mode, and batch integration rules live under **Harness → Default Policy**. Every write is backed up first, preserves your existing comments and formatting, and can be rolled back from **Change History**. A harness whose switch stays off is never modified, plugin updates included.
 
 ## Remote Docker server
 

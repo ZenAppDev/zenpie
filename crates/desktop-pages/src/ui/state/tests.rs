@@ -5,6 +5,7 @@ use zenpie_x::ota::UpdateState;
 
 #[core::prelude::v1::test]
 fn live_matrix_test_constructor_starts_on_local_workspace() {
+    use crate::session::WorkspaceTarget;
     let (live, _rx) = LiveMatrix::new_for_test();
     assert_eq!(live.active_workspace, WorkspaceTarget::Local);
     assert!(live.rows.is_empty());

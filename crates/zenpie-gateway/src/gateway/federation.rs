@@ -67,7 +67,7 @@ pub(crate) struct PeerRuntime {
     pub(crate) health: PeerHealth,
     pub(crate) latency_ms: Option<u64>,
     pub(crate) last_error: Option<String>,
-    pub(crate) catalog: Option<FederationCatalog>,
+    pub(crate) catalog: Option<Arc<FederationCatalog>>,
     pub(crate) consecutive_failures: u32,
 }
 
@@ -174,10 +174,10 @@ impl PeerManager {
         f: impl FnOnce(Option<&FederationCatalog>) -> R,
     ) -> R {
         let states = self.lock_states();
-        f(states.get(id).and_then(|rt| rt.catalog.as_ref()))
+        f(states.get(id).and_then(|rt| rt.catalog.as_deref()))
     }
 
-    pub(crate) fn catalogs(&self) -> BTreeMap<String, (PeerHealth, FederationCatalog)> {
+    pub(crate) fn catalogs(&self) -> BTreeMap<String, (PeerHealth, Arc<FederationCatalog>)> {
         self.lock_states()
             .iter()
             .filter_map(|(id, rt)| rt.catalog.clone().map(|c| (id.clone(), (rt.health, c))))
@@ -241,7 +241,7 @@ fn to_peer_info(rec: &PeerRecord, rt: &PeerRuntime) -> PeerInfo {
         .map_or_else(Vec::new, |c| c.models.clone());
     let mcp_services = rt
         .catalog
-        .as_ref()
+        .as_deref()
         .map(zenpie_api::resolved_federation_mcp_services)
         .unwrap_or_default();
     PeerInfo {
@@ -415,7 +415,7 @@ impl Shared {
                     rt.health = PeerHealth::Online;
                     rt.latency_ms = Some(latency);
                     rt.last_error = None;
-                    rt.catalog = Some(catalog);
+                    rt.catalog = Some(Arc::new(catalog));
                 }
                 Err((health, err)) => {
                     if err.contains("federation_loop_detected") {
@@ -531,7 +531,7 @@ impl Shared {
                     rt.health = PeerHealth::Online;
                     rt.latency_ms = Some(latency);
                     rt.last_error = None;
-                    rt.catalog = Some(catalog);
+                    rt.catalog = Some(Arc::new(catalog));
                     rt.consecutive_failures = 0;
                 }
                 Err((health, err)) => {
@@ -595,8 +595,7 @@ impl Shared {
         let client = self
             .peers
             .get_or_build_client(&self.dirs, &self.config().net, &rec)?;
-        let prev = self.peers.runtime(id);
-        let mut next = prev.clone();
+        let mut next = self.peers.runtime(id);
         match fetch_peer_catalog(self.instance_id(), &client, &rec.inference_url, &secret).await {
             Ok((catalog, latency)) => {
                 if catalog.instance_id == self.instance_id() {
@@ -604,12 +603,12 @@ impl Shared {
                         "federation_self_peer: 不能添加当前服务自身作为远程服务器".into(),
                     ));
                 }
-                let catalog_changed = next.catalog.as_ref() != Some(&catalog);
+                let catalog_changed = next.catalog.as_deref() != Some(&catalog);
                 next.instance_id = Some(catalog.instance_id.clone());
                 next.health = PeerHealth::Online;
                 next.latency_ms = Some(latency);
                 next.last_error = None;
-                next.catalog = Some(catalog);
+                next.catalog = Some(Arc::new(catalog));
                 next.consecutive_failures = 0;
                 self.peers.set_runtime(id, next.clone());
                 self.emit(
@@ -754,6 +753,8 @@ mod tests {
 
     #[test]
     fn to_peer_info_exposes_cached_catalog_models() {
+        use std::sync::Arc;
+
         use super::{PeerRuntime, to_peer_info};
         use zenpie_api::{FederationCatalog, FederationModel, NetworkZone, PeerHealth};
         use zenpie_core::config::PeerRecord;
@@ -777,7 +778,7 @@ mod tests {
             last_error: None,
             consecutive_failures: 0,
             instance_id: Some("inst_hk".into()),
-            catalog: Some(FederationCatalog {
+            catalog: Some(Arc::new(FederationCatalog {
                 protocol_version: 1,
                 instance_id: "inst_hk".into(),
                 name: "香港服务器".into(),
@@ -810,7 +811,7 @@ mod tests {
                     service_id: Some("context7".into()),
                 }],
                 mcp_services: Vec::new(),
-            }),
+            })),
         };
 
         let info = to_peer_info(&rec, &rt);

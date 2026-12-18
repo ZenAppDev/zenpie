@@ -10,7 +10,7 @@ use zenpie_desktop::shell::PageId;
 use zenpie_desktop::tray::compute_quick_menu_placement;
 use zenpie_desktop::tray::{
     POPUP_TOGGLE_DEBOUNCE, QuitScope, TrayAnchor, TrayEvent, TraySnapshot, TrayStore,
-    TraySyncHandle, compute_popover_placement, spawn_tray_sync_worker_with_callbacks,
+    TraySyncHandle, compute_popover_placement, spawn_tray_sync_worker_with_callbacks, tray_tooltip,
 };
 use zenpie_desktop::tray_memory::{TrayWindowLifecycle, reclaim_tray_idle_memory};
 #[cfg(windows)]
@@ -151,8 +151,7 @@ impl TrayCoordinator {
     pub(super) fn ensure_tray_initialized(&mut self, waker: Waker) -> bool {
         if !self.tray_init_tried {
             self.tray_init_tried = true;
-            let snap = self.store.snapshot();
-            match NativeTray::create(&snap, waker) {
+            match self.store.read(|s| NativeTray::create(&s.summary, waker)) {
                 Ok(tray) => {
                     self.native_tray = Some(tray);
                 }
@@ -337,9 +336,9 @@ impl TrayCoordinator {
         let mut actions = Vec::new();
 
         if self.snapshot_dirty.swap(false, Ordering::SeqCst) {
-            let snap = self.store.snapshot();
             if let Some(tray) = self.native_tray.as_ref() {
-                tray.sync_from_snapshot(&snap);
+                let tip = self.store.read(|s| tray_tooltip(&s.summary));
+                tray.sync_from_summary(&tip);
             }
             if self.popover_view.is_some() || self.quick_menu_view.is_some() {
                 let prefs = self.load_prefs_cached();

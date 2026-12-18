@@ -202,17 +202,13 @@ pub(super) fn parse_model_web_search_capability(
     raw: Option<&Value>,
 ) -> Option<ModelWebSearchCapability> {
     let obj = raw?.as_object()?;
-    let mut protocols = Vec::new();
-    if let Some(arr) = obj.get("protocols").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(s) = item.as_str() {
-                let norm = zenpie_x::protocol::normalize_protocol(s);
-                if !norm.is_empty() && !protocols.contains(&norm) {
-                    protocols.push(norm);
-                }
-            }
-        }
-    }
+    let mut protocols = obj
+        .get("protocols")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            crate::gateway::protocol::normalize_protocol_list(arr.iter().filter_map(Value::as_str))
+        })
+        .unwrap_or_default();
     protocols.sort();
     let with_function_tools = obj
         .get("with_function_tools")

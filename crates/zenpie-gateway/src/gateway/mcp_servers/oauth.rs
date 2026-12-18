@@ -24,12 +24,11 @@ use zenpie_api::{
     McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse, McpOAuthFinishRequest,
     McpOAuthFinishResponse, McpOAuthLogoutResponse, McpServerInfo,
 };
-use zenpie_core::config::{GatewayConfig, NewPoolKey, UpdatePoolKey};
-use zenpie_core::crypto::MasterKey;
+use zenpie_core::config::GatewayConfig;
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::HttpPolicy;
 
-use super::config::{commit_prepared_delete, normalized_record_to_info};
+use super::config::{commit_prepared_delete, normalized_record_to_info, upsert_pool_secret};
 use super::{
     MODULE, invalid, invoke_mcp_ui_action, map_action_err, map_plan_rejection, pool_snapshot_lists,
     resolve_mcp_plugin_id,
@@ -339,51 +338,6 @@ fn sanitize_oauth_metadata(oauth_val: &Value) -> Value {
     clean
 }
 
-fn upsert_encrypted_oauth_pool_key(
-    cfg: &mut GatewayConfig,
-    master_key: &MasterKey,
-    plugin_id: &str,
-    pool: &str,
-    secret_json: &str,
-    rotated: &mut Vec<(String, String, u64)>,
-) -> Result<(), GatewayError> {
-    let first_key = cfg
-        .keypools
-        .get(plugin_id)
-        .and_then(|pools| pools.get(pool))
-        .and_then(|spec| spec.keys.first().map(|k| k.id));
-    if let Some(key_id) = first_key {
-        cfg.update_pool_key(
-            master_key,
-            plugin_id,
-            pool,
-            key_id,
-            UpdatePoolKey {
-                label: Some("oauth"),
-                secret: Some(secret_json),
-                weight: None,
-                priority: None,
-            },
-        )
-        .map_err(|e| GatewayError::Config(e.to_string()))?;
-        rotated.push((plugin_id.to_string(), pool.to_string(), key_id));
-    } else {
-        cfg.add_pool_key(
-            master_key,
-            plugin_id,
-            pool,
-            NewPoolKey {
-                label: "oauth",
-                secret: secret_json,
-                weight: 1,
-                priority: 0,
-            },
-        )
-        .map_err(|e| GatewayError::Config(e.to_string()))?;
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(super) enum OAuthPatchGuard<'a> {
     ServerUrl {
@@ -509,17 +463,17 @@ pub(super) fn commit_oauth_credential_and_meta(
         serde_json::to_string(credential).map_err(|e| GatewayError::Config(e.to_string()))?;
     let master_key = s.key.clone();
     let rotated = s.mutate_config(audit_what, |cfg| {
-        let mut rotated = Vec::new();
         patch_server_oauth_in_config(cfg, plugin_id, server_id, next_oauth, guard)?;
-        upsert_encrypted_oauth_pool_key(
+        let rotated_key = upsert_pool_secret(
             cfg,
             &master_key,
             plugin_id,
             pool,
+            Some("oauth"),
+            "oauth",
             &secret_json,
-            &mut rotated,
         )?;
-        Ok(rotated)
+        Ok(rotated_key.into_iter().collect::<Vec<_>>())
     })?;
     s.rebuild_keypools_resetting_many(&rotated)?;
     s.emit(

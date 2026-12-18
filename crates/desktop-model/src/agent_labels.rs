@@ -301,55 +301,31 @@ impl AgentLabelRegistry {
         }
 
         if should_replace {
-            let merged_aliases = match self.entries.get(&id) {
-                Some(existing) => {
-                    let mut combined = entry.aliases.clone();
-                    for a in &existing.entry.aliases {
-                        if !combined.iter().any(|x| x.eq_ignore_ascii_case(a)) {
-                            combined.push(a.clone());
-                        }
+            if let Some(existing) = self.entries.get(&id) {
+                for a in &existing.entry.aliases {
+                    if !entry.aliases.iter().any(|x| x.eq_ignore_ascii_case(a)) {
+                        entry.aliases.push(a.clone());
                     }
-                    combined
                 }
-                None => entry.aliases.clone(),
-            };
-            let merged_skills_dir = entry.skills_dir.clone().or_else(|| {
-                self.entries
-                    .get(&id)
-                    .and_then(|e| e.entry.skills_dir.clone())
-            });
-            let merged_auth_delivery = entry.auth_delivery.clone().or_else(|| {
-                self.entries
-                    .get(&id)
-                    .and_then(|e| e.entry.auth_delivery.clone())
-            });
-            let merged_launch = entry
-                .launch
-                .clone()
-                .or_else(|| self.entries.get(&id).and_then(|e| e.entry.launch.clone()));
-            let merged_binary = entry
-                .binary
-                .clone()
-                .or_else(|| self.entries.get(&id).and_then(|e| e.entry.binary.clone()));
-            let merged_probe_paths = if !entry.probe_paths.is_empty() {
-                entry.probe_paths.clone()
-            } else {
-                self.entries
-                    .get(&id)
-                    .map(|e| e.entry.probe_paths.clone())
-                    .unwrap_or_default()
-            };
-            entry.aliases = merged_aliases;
-            entry.skills_dir = merged_skills_dir;
-            entry.auth_delivery = merged_auth_delivery;
-            entry.launch = merged_launch;
-            entry.binary = merged_binary;
-            entry.probe_paths = merged_probe_paths;
-            entry.progressive_skills = entry.progressive_skills.or_else(|| {
-                self.entries
-                    .get(&id)
-                    .and_then(|e| e.entry.progressive_skills)
-            });
+                if entry.skills_dir.is_none() {
+                    entry.skills_dir = existing.entry.skills_dir.clone();
+                }
+                if entry.auth_delivery.is_none() {
+                    entry.auth_delivery = existing.entry.auth_delivery.clone();
+                }
+                if entry.launch.is_none() {
+                    entry.launch = existing.entry.launch.clone();
+                }
+                if entry.binary.is_none() {
+                    entry.binary = existing.entry.binary.clone();
+                }
+                if entry.probe_paths.is_empty() {
+                    entry.probe_paths = existing.entry.probe_paths.clone();
+                }
+                entry.progressive_skills = entry
+                    .progressive_skills
+                    .or(existing.entry.progressive_skills);
+            }
             self.entries.insert(id, StoredEntry { entry, source });
         } else if let Some(existing) = self.entries.get_mut(&id) {
             for a in entry.aliases {

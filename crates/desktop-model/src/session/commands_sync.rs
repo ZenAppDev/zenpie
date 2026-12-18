@@ -964,6 +964,7 @@ mod tests {
             loaded["agent-beta"].reasoning_effort.as_deref(),
             Some("medium")
         );
+        assert_eq!(loaded["agent-beta"].mode, AgentOwnershipMode::Private);
 
         assert!(!loaded.contains_key("agent-gamma"));
 
@@ -992,6 +993,7 @@ mod tests {
             loaded2["agent-gamma"].reasoning_effort.as_deref(),
             Some("max")
         );
+        assert_eq!(loaded2["agent-gamma"].mode, AgentOwnershipMode::Private);
         assert_eq!(
             loaded2["agent-beta"].reasoning_effort.as_deref(),
             Some("medium")

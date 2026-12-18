@@ -242,8 +242,8 @@ impl ShellView {
         inspected_id: Option<&str>,
     ) {
         let p = *self.palette();
-        let local_opt = self.live.as_ref().and_then(|l| l.local_plugins.clone());
-        let remote_opt = self.live.as_ref().and_then(|l| l.remote_catalog.clone());
+        let local_opt = self.live.as_ref().and_then(|l| l.local_plugins.as_ref());
+        let remote_opt = self.live.as_ref().and_then(|l| l.remote_catalog.as_ref());
         let catalog_syncing = self.live.as_ref().is_some_and(|l| l.catalog_syncing);
 
         let Some(local) = local_opt else {
@@ -270,8 +270,7 @@ impl ShellView {
                 .installed
                 .iter()
                 .filter(|r| {
-                    let desc =
-                        resolve_installed_description(&r.id, Some(&local), remote_opt.as_ref());
+                    let desc = resolve_installed_description(&r.id, Some(local), remote_opt);
                     category.matches_plugin(&r.id, &r.slots)
                         && installed_matches_search(r, desc, query)
                 })
@@ -352,8 +351,8 @@ impl ShellView {
                                     ui,
                                     InstalledRowRenderCtx {
                                         idx,
-                                        local: &local,
-                                        remote_catalog: remote_opt.as_ref(),
+                                        local,
+                                        remote_catalog: remote_opt,
                                         catalog_syncing,
                                         row,
                                         selected,

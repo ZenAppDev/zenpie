@@ -557,6 +557,7 @@ pub fn rules_snapshot_from_dto(dto: AgentRulesDto) -> crate::agent_sync::GlobalR
 pub fn policy_from_dto(dto: &AgentSyncPolicyDto) -> crate::agent_sync::AgentSyncPolicy {
     let mode = match dto.mode.trim().to_ascii_lowercase().as_str() {
         "private" => crate::agent_sync::AgentOwnershipMode::Private,
+        "merge" => crate::agent_sync::AgentOwnershipMode::Merge,
         "full_takeover" => crate::agent_sync::AgentOwnershipMode::FullTakeover,
         _ => crate::agent_sync::AgentOwnershipMode::default(),
     };

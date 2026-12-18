@@ -868,7 +868,6 @@ mod tests {
         let mut state = DispatchState {
             s: Arc::clone(&shared),
             local_zone: NetworkZone::parse_lossy(&cfg_snapshot.zone),
-            proto_cfg: cfg_snapshot.protocol.clone(),
             cfg_snapshot: cfg_snapshot.clone(),
             is_passthrough: false,
             caller: &caller,
@@ -927,7 +926,6 @@ mod tests {
         let mut state2 = DispatchState {
             s: Arc::clone(&shared),
             local_zone: NetworkZone::parse_lossy(&cfg_snapshot.zone),
-            proto_cfg: cfg_snapshot.protocol.clone(),
             cfg_snapshot,
             is_passthrough: false,
             caller: &caller,

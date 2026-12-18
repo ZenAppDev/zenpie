@@ -1,13 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
 use cpui::Rect;
 use serde_json::Value;
-use zenpie_api::{
-    ModelPolicyDto, NetworkConfigDto, PipelineStatus, ProtocolStatus, ProviderModelsResponse,
-    RouterConfigDto, WebSearchPolicyDto,
-};
 use zenpie_decl::{PluginUiDescribe, StatusView};
 use zenpie_x::dirs::Dirs;
 
@@ -15,15 +10,13 @@ use super::inspector::DETAIL_ACTION_TIMEOUT;
 use super::search::{
     TestTapBridge, mark_test_tap_active, pump_test_tap, read_plugins_ui, with_plugins_ui_mut,
 };
-use crate::agent_sync::GlobalRulesSnapshot;
-use crate::pages::Status;
 use crate::plugins::{
     ApprovalDialogModel, LocalPluginsSnapshot, PluginDispatchedEvent, PluginInspectorDebugSnapshot,
     PluginSessionTap, RemoteCatalogSnapshot,
 };
 use crate::prefs::DesktopPrefs;
-use crate::session::{Command, InstanceConnectionState, Update, WorkspaceTarget};
-use crate::shell::{CapabilityPlugin, PluginCategory, PluginSection};
+use crate::session::{Command, Update};
+use crate::shell::CapabilityPlugin;
 use crate::ui::ShellView;
 use crate::ui::state::{ApprovalModalState, LiveMatrix};
 use crate::win_install::windows_install_info;
@@ -41,113 +34,17 @@ impl ShellView {
         let install_info = windows_install_info(&fallback_dirs);
 
         self.live = Some(LiveMatrix {
-            tx: cmd_tx,
-            active_workspace: WorkspaceTarget::Local,
-            local_inference_url: "http://127.0.0.1:3625".into(),
-            local_connection: InstanceConnectionState::Running,
-            local_version: Some(env!("CARGO_PKG_VERSION").into()),
-            remote_connection: InstanceConnectionState::Running,
-            workspace_servers: Vec::new(),
-            remote_probe_testing: false,
-            remote_probe_result: None,
-            probing_servers: BTreeSet::new(),
-            remote_connect_busy: false,
-            remote_connect_result: None,
-            rows: Vec::new(),
-            agents: Vec::new(),
-            selected: BTreeMap::new(),
-            drafts: BTreeMap::new(),
-            overview: None,
-            keypools: Vec::new(),
-            providers: Vec::new(),
-            provider_capabilities: Vec::new(),
-            provider_models: ProviderModelsResponse::default(),
-            model_policy: ModelPolicyDto::default(),
-            web_search_policy: WebSearchPolicyDto::default(),
-            detailed_models: Vec::new(),
-            provider_models_refreshing: false,
-            models_tab: 0,
-            mcp_servers: Vec::new(),
-            reflected_tools: Vec::new(),
-            mcp_settings: Value::Null,
-            mcp_test_results: BTreeMap::new(),
-            pending_delete_mcp: None,
-            router_settings: Value::Null,
-            router_config: RouterConfigDto::default(),
-            router_status: None,
-            provider_std_settings: Value::Null,
-            peers: Vec::new(),
-            api_keys: Vec::new(),
-            admin_keys: Vec::new(),
-            zone_profiles: Vec::new(),
-            issued_key: None,
-            logs: Vec::new(),
-            log_files: Vec::new(),
-            selected_log_file: None,
-            log_tail_content: String::new(),
-            log_tail_loading: false,
-            traces: Vec::new(),
-            selected_trace_id: None,
-            usage: crate::ui::state::usage_state::LiveUsageState::default(),
-            network_config: NetworkConfigDto::default(),
-            network_config_seq: 0,
-            network_test_result: None,
-            network_testing: false,
-            provider_quotas: None,
-            provider_quotas_fetched_at: None,
-            provider_quotas_loading: false,
-            sse_connected: true,
-            usage_last_refreshed: None,
-            pipeline: PipelineStatus::default(),
-            protocol: ProtocolStatus::default(),
-            log_filter: 0,
-            autostart: false,
-            ota: None,
-            local_plugins: Some(LocalPluginsSnapshot::default()),
-            remote_catalog: None,
-            catalog_syncing: false,
-            batch_updating_plugins: false,
-            updating_plugins: BTreeSet::new(),
-            storage: None,
-            sync: None,
-            generated_sync_key: None,
-            prefs: DesktopPrefs::default(),
-            plugin_section: PluginSection::Installed,
-            installed_plugin_category: PluginCategory::All,
-            marketplace_plugin_category: PluginCategory::All,
-            snapshot_loaded: true,
-            pending_focus_agent: None,
-            mcp_enabled: true,
-            skills_enabled: true,
-            router_enabled: true,
-            plugin_ui_cache: BTreeMap::new(),
-            plugin_status_views: BTreeMap::new(),
-            plugin_ui_loading: BTreeSet::new(),
-            plugin_ui_errors: BTreeMap::new(),
-            plugin_action_results: BTreeMap::new(),
-            plugin_action_latest: BTreeMap::new(),
-            plugin_action_running: BTreeMap::new(),
-            mcp_curated_meta: crate::matrix::catalog::McpCuratedCatalogMeta::default(),
-            mcp_curated_meta_plugin: None,
-            skills_curated_meta: crate::matrix::skills_catalog::SkillsCuratedCatalogMeta::default(),
-            skills_curated_meta_plugin: None,
-            protocol_catalog: None,
-            protocol_snippets: None,
-            protocol_meta_plugin: None,
-            custom_provider_presets: None,
-            custom_provider_presets_plugin: None,
-            meta_requests_sent: std::sync::Mutex::new(BTreeSet::new()),
             install_info,
             cli_install_info: crate::cli_install::CliInstallInfo::default(),
-            cli_install_busy: false,
-            approval: None,
-            approval_request_seq: 0,
-            pending_remove: None,
-            agent_rows: Vec::new(),
-            global_rules: GlobalRulesSnapshot::default(),
-            agent_pending_changes: BTreeMap::new(),
-            status: Status::Ok,
-            message: None,
+            sse_connected: true,
+            local_plugins: Some(LocalPluginsSnapshot::default()),
+            snapshot_loaded: true,
+            skills_enabled: true,
+            prefs: DesktopPrefs {
+                oobe_completed: true,
+                ..DesktopPrefs::default()
+            },
+            ..LiveMatrix::base(cmd_tx)
         });
         self.rebuild_nav();
         with_plugins_ui_mut(self, |st| {

@@ -23,15 +23,34 @@ pub async fn push_plugins_local(
     plugins: &PluginCenter,
     mark_seen: bool,
     tx: &UnboundedSender<Update>,
+) {
+    if let Ok(snap) = plugins.local_snapshot().await {
+        let _ = tx.send(Update::LocalPlugins(snap));
+    }
+    push_cached_catalog(plugins, mark_seen, tx).await;
+}
+
+pub async fn push_plugins_local_snapshot(
+    plugins: &PluginCenter,
+    mark_seen: bool,
+    tx: &UnboundedSender<Update>,
 ) -> Option<LocalPluginsSnapshot> {
     let local = plugins.local_snapshot().await.ok();
     if let Some(snap) = &local {
         let _ = tx.send(Update::LocalPlugins(snap.clone()));
     }
+    push_cached_catalog(plugins, mark_seen, tx).await;
+    local
+}
+
+async fn push_cached_catalog(
+    plugins: &PluginCenter,
+    mark_seen: bool,
+    tx: &UnboundedSender<Update>,
+) {
     if let Ok(remote) = plugins.cached_catalog(mark_seen).await {
         let _ = tx.send(Update::RemoteCatalog(remote));
     }
-    local
 }
 
 pub fn batch_update_model_refresh_target(
@@ -241,7 +260,7 @@ pub async fn run_safe_plugin_updates(ctx: &PluginSyncContext, manual: bool) {
                         live_agent_rows(host, &ctx.config_dir, &ctx.data_dir).await,
                     ));
                 }
-                let local = push_plugins_local(&ctx.plugins, false, &ctx.tx).await;
+                let local = push_plugins_local_snapshot(&ctx.plugins, false, &ctx.tx).await;
                 if let Ok(s) = snapshot(&ctx.admin, ctx.local_host.as_deref(), &ctx.matrix).await {
                     let _ = ctx.tx.send(s);
                 }

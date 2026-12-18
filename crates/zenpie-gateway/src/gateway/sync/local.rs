@@ -395,7 +395,7 @@ fn collect_policy_agents(policies_doc: &Value, out: &mut BTreeSet<String>) {
 
 use crate::gateway::remote_agent::{
     agent_settings_path, is_valid_rel_file as is_valid_skill_rel_path, is_valid_skill_id,
-    skills_local_dir, skills_lock_path,
+    read_agent_settings_map, skills_local_dir, skills_lock_path,
 };
 
 fn has_skills_hub_settings(s: &Shared) -> bool {
@@ -405,8 +405,10 @@ fn has_skills_hub_settings(s: &Shared) -> bool {
     fs::read_to_string(agent_settings_path(s))
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| v.get(&pid).cloned())
-        .is_some_and(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+        .is_some_and(|v| {
+            v.get(&pid)
+                .is_some_and(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+        })
 }
 
 fn export_skills_files(
@@ -596,11 +598,7 @@ fn import_skills_manifest(
             .or_else(|| skills_plugin_id(s))
     {
         let settings_path = agent_settings_path(s);
-        let mut current = fs::read_to_string(&settings_path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
+        let mut current = read_agent_settings_map(s).unwrap_or_default();
         current.insert(target_pid, hub_val.clone());
         atomic_write(
             &settings_path,

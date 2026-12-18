@@ -5,9 +5,8 @@
 )]
 
 pub use desktop_model::{
-    agent_labels, agent_sync, autostart, cli_install, client, context_presets, daemonctl,
-    federation, format, hub, local_import, matrix, model_names, pages, plugins, prefs,
-    protocol_meta, session, shell, skill_meta, tokens, tray_memory, updater, win_install,
+    agent_labels, agent_sync, cli_install, context_presets, federation, hub, local_import, matrix,
+    model_names, pages, plugins, prefs, protocol_meta, session, shell, tokens, win_install,
 };
 
 pub mod ui;

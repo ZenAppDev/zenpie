@@ -7,9 +7,7 @@ use crate::crypto::sha256_hex as sha256_bytes;
 
 use super::*;
 use archive::{extract_verified_binaries, parse_checksum_sidecar};
-use replace::{
-    apply_manifest_atomic, lock_path_for, parse_apply_args, render_unix_script, shell_quote,
-};
+use replace::{apply_manifest_atomic, lock_path_for, render_unix_script};
 
 #[test]
 fn target_spec_supports_macos_windows_and_skips_linux_native() {
@@ -119,27 +117,8 @@ fn checksum_sidecar_validation() {
 #[test]
 fn shell_quote_keeps_metacharacters_literal() {
     let tricky = "/tmp/a'b $HOME `id` \"x\"";
-    let quoted = shell_quote(tricky);
+    let quoted = crate::shell_wrapper::posix_single_quote(tricky);
     assert_eq!(quoted, "'/tmp/a'\\''b $HOME `id` \"x\"'");
-}
-
-#[test]
-fn apply_args_parsing() {
-    assert_eq!(parse_apply_args(["zenpie", "--version"]).expect("ok"), None);
-    let parsed = parse_apply_args([
-        "helper.exe",
-        APPLY_ARG,
-        "--manifest",
-        "/tmp/m.json",
-        "--wait-pid",
-        "42",
-        "--relaunch",
-    ])
-    .expect("ok")
-    .expect("some");
-    assert_eq!(parsed.manifest, PathBuf::from("/tmp/m.json"));
-    assert_eq!(parsed.wait_pid, 42);
-    assert!(parsed.relaunch);
 }
 
 #[test]
@@ -291,6 +270,14 @@ fn parse_apply_args_os_preserves_spaces_and_unicode_paths() {
     assert_eq!(parsed.manifest, path);
     assert_eq!(parsed.wait_pid, 4242);
     assert!(parsed.relaunch);
+}
+
+#[test]
+fn parse_apply_args_os_skips_invocations_without_apply_flag() {
+    assert_eq!(
+        replace::parse_apply_args_os(["zenpie", "--version"]).expect("ok"),
+        None
+    );
 }
 
 #[test]

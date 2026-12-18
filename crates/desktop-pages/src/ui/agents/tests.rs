@@ -488,32 +488,6 @@ fn model_picker_hides_disabled_vendors_and_never_duplicates_single_provider_glm(
 }
 
 #[test]
-fn agent_row_columns_align_model_and_effort_pills_identically_across_rows() {
-    let normal = AgentRowColumns::compute(false, true);
-    assert!(normal.show_effort_col);
-    assert_eq!(normal.name_w, AgentRowColumns::NORMAL_NAME_W);
-    assert_eq!(normal.model_w, AgentRowColumns::NORMAL_MODEL_W);
-    assert_eq!(normal.effort_w, AgentRowColumns::NORMAL_EFFORT_W);
-    assert_eq!(normal.context_w, AgentRowColumns::NORMAL_CONTEXT_W);
-    assert_eq!(normal.model_col_x(), 126.0);
-    assert_eq!(normal.effort_col_x(), 338.0);
-    assert_eq!(normal.context_col_x(), 500.0);
-    assert!(normal.effort_w >= 152.0);
-    assert!(normal.context_col_x() + normal.context_w + 180.0 <= 796.0);
-
-    let no_effort = AgentRowColumns::compute(false, false);
-    assert!(!no_effort.show_effort_col);
-    assert_eq!(no_effort.effort_w, 0.0);
-    assert_eq!(no_effort.context_col_x(), 338.0);
-
-    let drawer = AgentRowColumns::compute(true, true);
-    assert!(drawer.show_effort_col);
-    assert!(drawer.model_w < normal.model_w);
-    assert!(drawer.effort_col_x() < normal.effort_col_x());
-    assert!(drawer.context_col_x() < normal.context_col_x());
-}
-
-#[test]
 fn model_picker_never_steals_reasoning_efforts_across_providers() {
     let pm = ProviderModelsResponse {
         providers: vec![
@@ -801,6 +775,7 @@ fn assigned_matrix_items_filter_per_agent_and_honor_drafts() {
 
 #[test]
 fn agent_pending_changes_fingerprint_and_button_state_track_real_diffs() {
+    use crate::agent_sync::AgentOwnershipMode;
     use crate::shell::PageId;
     use crate::ui::{ShellView, ThemeMode};
 
@@ -816,7 +791,10 @@ fn agent_pending_changes_fingerprint_and_button_state_track_real_diffs() {
         last_snapshot: Some("snap-1".into()),
         rules_support: AgentRulesSupport::default(),
         private_state: AgentPrivateState::default(),
-        policy: AgentSyncPolicy::default(),
+        policy: AgentSyncPolicy {
+            mode: AgentOwnershipMode::FullTakeover,
+            ..AgentSyncPolicy::default()
+        },
         launch_status: None,
     };
 

@@ -11,9 +11,9 @@ use zenpie_api::{
     NetworkScopeRoutesDto, NetworkTestRequest, NetworkTestResultDto, NetworkZone,
     ObserverFlushResult, PipelineConfig, PipelineStatus, ProtocolConfig, ProtocolStatus,
     ProxyProfileDto, ProxyTargetDto, RequestTrace, RouterCandidateDto, RouterConfigDto,
-    RouterRouteDto, RouterStatus, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
+    RouterRouteDto, RouterStatus, WebSearchPolicyDto, ZoneProfile,
 };
-use zenpie_core::config::{GatewayConfig, WebSearchMode as CoreWebSearchMode, ZoneProfileRecord};
+use zenpie_core::config::{GatewayConfig, ZoneProfileRecord};
 use zenpie_core::router::{RouteCandidateConfig, RouteGroupConfig, RouterConfig};
 use zenpie_host::Slot;
 use zenpie_host::bus::CallContext;
@@ -828,32 +828,13 @@ pub(super) async fn put_router(
     Ok(Json(json!({"ok": true, "revision": s.revision()})))
 }
 
-pub(crate) fn api_web_search_mode(mode: CoreWebSearchMode) -> WebSearchMode {
-    match mode {
-        CoreWebSearchMode::Auto => WebSearchMode::Auto,
-        CoreWebSearchMode::NativeOnly => WebSearchMode::NativeOnly,
-        CoreWebSearchMode::Emulate => WebSearchMode::Emulate,
-        CoreWebSearchMode::Off => WebSearchMode::Off,
-    }
-}
-
-fn core_web_search_mode(mode: WebSearchMode) -> CoreWebSearchMode {
-    match mode {
-        WebSearchMode::Auto => CoreWebSearchMode::Auto,
-        WebSearchMode::NativeOnly => CoreWebSearchMode::NativeOnly,
-        WebSearchMode::Emulate => CoreWebSearchMode::Emulate,
-        WebSearchMode::Off => CoreWebSearchMode::Off,
-        _ => CoreWebSearchMode::Auto,
-    }
-}
-
 fn web_search_policy_to_dto(cfg: &GatewayConfig) -> WebSearchPolicyDto {
     WebSearchPolicyDto {
-        mode: api_web_search_mode(cfg.web_search_mode),
+        mode: cfg.web_search_mode,
         per_provider: cfg
             .provider_web_search_modes
             .iter()
-            .map(|(k, v)| (k.clone(), api_web_search_mode(*v)))
+            .map(|(k, v)| (k.clone(), *v))
             .collect(),
     }
 }
@@ -879,9 +860,9 @@ pub(super) async fn put_web_search_policy(
                 "无效的供应商联网搜索策略键",
             ));
         }
-        sanitized.insert(trimmed.to_string(), core_web_search_mode(mode));
+        sanitized.insert(trimmed.to_string(), mode);
     }
-    let global_mode = core_web_search_mode(req.mode);
+    let global_mode = req.mode;
     let updated = s.mutate_config("web_search.policy_updated", |cfg| {
         cfg.web_search_mode = global_mode;
         cfg.provider_web_search_modes = sanitized.clone();

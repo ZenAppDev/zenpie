@@ -1,5 +1,5 @@
 use super::route_catalog::{
-    DirectModelEntry, RouteCatalog, build_direct_models, build_route_catalog,
+    DirectModelEntry, ProviderNameEntry, RouteCatalog, build_direct_models, build_route_catalog,
     is_legacy_router_only, partition_router_routes, router_config_to_legacy_settings,
 };
 use super::route_rail::RouteRailParams;
@@ -28,7 +28,7 @@ pub const ROUTE_RAIL_W: f32 = 260.0;
 pub struct RouteEditorSnapshot {
     pub router_cfg: RouterConfigDto,
     pub legacy_base: Option<Value>,
-    pub caps: Vec<ProviderCapabilityInfo>,
+    pub caps: Vec<ProviderNameEntry>,
     pub catalog: RouteCatalog,
     pub direct_models: Vec<DirectModelEntry>,
     pub router_schema: RouterUiSchema,
@@ -173,7 +173,14 @@ impl RouteEditorState {
         RouteEditorSnapshot {
             router_cfg: router_cfg.clone(),
             legacy_base,
-            caps: caps.to_vec(),
+            caps: caps
+                .iter()
+                .map(|c| ProviderNameEntry {
+                    plugin_id: c.plugin_id.clone(),
+                    provider_id: c.provider_id.clone(),
+                    name: c.name.clone(),
+                })
+                .collect(),
             catalog,
             direct_models,
             router_schema,

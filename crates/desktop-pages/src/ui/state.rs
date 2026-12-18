@@ -10,13 +10,10 @@ mod remote_workspace_tests;
 mod tests;
 
 use super::ShellView;
-use crate::agent_sync::GlobalRulesSnapshot;
 use crate::matrix::catalog::McpCuratedCatalogMeta;
 use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
 use crate::pages::Status;
-use crate::prefs::DesktopPrefs;
-use crate::session::{self, Command, InstanceConnectionState, Update, WorkspaceTarget};
-use crate::shell::{PluginCategory, PluginSection};
+use crate::session::{self, Command, InstanceConnectionState, Update};
 use crate::tokens::size;
 pub(in crate::ui) use appearance::FontDownloadOutcome;
 use cpui::Ui;
@@ -31,14 +28,10 @@ pub(in crate::ui) use helpers::{
     apply_ota_update, dismiss_applied_ota_hint, filter_palette_items, is_applied_update_hint,
     recover_startup_connection_status, row_key,
 };
-use helpers::{initial_cli_install_info, initial_install_info};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use zenpie_api::{
-    ModelPolicyDto, NetworkConfigDto, PipelineStatus, ProtocolStatus, ProviderModelsResponse,
-    RouterConfigDto, WebSearchPolicyDto,
-};
+use zenpie_api::{NetworkConfigDto, ProviderModelsResponse, RouterConfigDto};
 
 impl ShellView {
     pub fn attach_waker(&mut self, waker: cpui::Waker) {
@@ -73,113 +66,15 @@ impl ShellView {
         self.updates_rx = Some(updates);
         self.capabilities.clear();
         self.live = Some(LiveMatrix {
-            tx,
-            active_workspace: WorkspaceTarget::Local,
-            local_inference_url: "http://127.0.0.1:3625".into(),
             local_connection: InstanceConnectionState::Connecting,
             local_version: None,
             remote_connection: InstanceConnectionState::Connecting,
-            workspace_servers: vec![],
-            remote_probe_testing: false,
-            remote_probe_result: None,
-            probing_servers: BTreeSet::new(),
-            remote_connect_busy: false,
-            remote_connect_result: None,
-            rows: vec![],
-            agents: vec![],
-            selected: BTreeMap::new(),
-            drafts: BTreeMap::new(),
-            overview: None,
-            keypools: vec![],
-            providers: vec![],
-            provider_capabilities: vec![],
-            provider_models: ProviderModelsResponse::default(),
-            model_policy: ModelPolicyDto::default(),
-            web_search_policy: WebSearchPolicyDto::default(),
-            detailed_models: vec![],
-            provider_models_refreshing: false,
             models_tab: usize::from(self.page == crate::shell::PageId::Routing),
-            mcp_servers: vec![],
-            reflected_tools: vec![],
-            mcp_settings: serde_json::Value::Null,
-            mcp_test_results: BTreeMap::new(),
-            pending_delete_mcp: None,
-            router_settings: serde_json::Value::Null,
-            router_config: RouterConfigDto::default(),
-            router_status: None,
-            provider_std_settings: serde_json::Value::Null,
-            peers: vec![],
-            api_keys: vec![],
-            admin_keys: vec![],
-            zone_profiles: vec![],
-            issued_key: None,
-            logs: vec![],
-            log_files: vec![],
-            selected_log_file: None,
-            log_tail_content: String::new(),
-            log_tail_loading: false,
-            traces: vec![],
-            selected_trace_id: None,
-            usage: usage_state::LiveUsageState::default(),
-            network_config: NetworkConfigDto::default(),
-            network_config_seq: 0,
-            network_test_result: None,
-            network_testing: false,
-            provider_quotas: None,
-            provider_quotas_fetched_at: None,
-            provider_quotas_loading: false,
-            sse_connected: false,
-            usage_last_refreshed: None,
-            pipeline: PipelineStatus::default(),
-            protocol: ProtocolStatus::default(),
-            log_filter: 0,
-            autostart: false,
-            ota: None,
-            local_plugins: None,
-            remote_catalog: None,
-            catalog_syncing: false,
-            batch_updating_plugins: false,
-            updating_plugins: BTreeSet::new(),
-            storage: None,
-            sync: None,
-            generated_sync_key: None,
-            prefs: DesktopPrefs::default(),
-            plugin_section: PluginSection::Installed,
-            installed_plugin_category: PluginCategory::All,
-            marketplace_plugin_category: PluginCategory::All,
-            snapshot_loaded: false,
-            pending_focus_agent: None,
             mcp_enabled: false,
-            skills_enabled: false,
             router_enabled: false,
-            plugin_ui_cache: BTreeMap::new(),
-            plugin_status_views: BTreeMap::new(),
-            plugin_ui_loading: BTreeSet::new(),
-            plugin_ui_errors: BTreeMap::new(),
-            plugin_action_results: BTreeMap::new(),
-            plugin_action_latest: BTreeMap::new(),
-            plugin_action_running: BTreeMap::new(),
-            mcp_curated_meta: McpCuratedCatalogMeta::default(),
-            mcp_curated_meta_plugin: None,
-            skills_curated_meta: SkillsCuratedCatalogMeta::default(),
-            skills_curated_meta_plugin: None,
-            protocol_catalog: None,
-            protocol_snippets: None,
-            protocol_meta_plugin: None,
-            custom_provider_presets: None,
-            custom_provider_presets_plugin: None,
-            meta_requests_sent: std::sync::Mutex::new(BTreeSet::new()),
-            install_info: initial_install_info(),
-            cli_install_info: initial_cli_install_info(),
-            cli_install_busy: false,
-            approval: None,
-            approval_request_seq: 0,
-            pending_remove: None,
-            agent_rows: vec![],
-            global_rules: GlobalRulesSnapshot::default(),
-            agent_pending_changes: BTreeMap::new(),
             status: Status::Idle,
             message: Some("正在连接本地服务…".into()),
+            ..LiveMatrix::base(tx)
         });
         self.rebuild_nav();
         self.on_page_entered();

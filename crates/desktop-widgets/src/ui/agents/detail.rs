@@ -171,7 +171,7 @@ pub fn render_agent_detail_card(
             s.draft_takeover_modes
                 .get(pid)
                 .copied()
-                .unwrap_or(AgentOwnershipMode::default())
+                .unwrap_or(AgentOwnershipMode::DEFAULT_TAKEOVER)
         })
     };
 

@@ -284,8 +284,8 @@ pub fn render_global_strategy_strip(
     let (mode, mut sync_models, mut sync_mcp, mut sync_skills, mut sync_rules, has_divergence) =
         derive_global_policy_defaults(detected_rows);
     let mut next_mode = match mode {
-        AgentOwnershipMode::FullTakeover => AgentOwnershipMode::FullTakeover,
-        _ => AgentOwnershipMode::default(),
+        AgentOwnershipMode::Merge | AgentOwnershipMode::FullTakeover => mode,
+        AgentOwnershipMode::Private => AgentOwnershipMode::DEFAULT_TAKEOVER,
     };
     let mode_idx = usize::from(next_mode == AgentOwnershipMode::FullTakeover);
     let mut changed = false;

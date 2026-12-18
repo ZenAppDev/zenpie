@@ -1,5 +1,7 @@
 use super::decl_form::{DeclChipStyle, decl_option_chip};
-use super::decl_merge::is_field_visible;
+use super::decl_merge::{
+    is_field_visible, parse_integer_field, parse_json_object_field, parse_number_field,
+};
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{c, label, pointer_on_hover, weight};
 use cpui::Ui;
@@ -428,7 +430,7 @@ impl DeclActionFormState {
                     let raw = self
                         .text
                         .get(&field.key)
-                        .map(|s| s.trim().to_string())
+                        .map(|s| s.trim())
                         .unwrap_or_default();
                     if raw.is_empty() {
                         if field.required {
@@ -436,26 +438,14 @@ impl DeclActionFormState {
                         }
                         continue;
                     }
-                    let n = raw
-                        .parse::<i64>()
-                        .map_err(|_| format!("「{flabel}」需要填写整数"))?;
-                    if let Some(lo) = min
-                        && n < *lo
-                    {
-                        return Err(format!("「{flabel}」不能小于 {lo}"));
-                    }
-                    if let Some(hi) = max
-                        && n > *hi
-                    {
-                        return Err(format!("「{flabel}」不能大于 {hi}"));
-                    }
+                    let n = parse_integer_field(raw, flabel, min, max)?;
                     map.insert(field.key.clone(), Value::from(n));
                 }
                 FieldKind::Number { min, max } => {
                     let raw = self
                         .text
                         .get(&field.key)
-                        .map(|s| s.trim().to_string())
+                        .map(|s| s.trim())
                         .unwrap_or_default();
                     if raw.is_empty() {
                         if field.required {
@@ -463,22 +453,7 @@ impl DeclActionFormState {
                         }
                         continue;
                     }
-                    let n = raw
-                        .parse::<f64>()
-                        .map_err(|_| format!("「{flabel}」需要填写数字"))?;
-                    if !n.is_finite() {
-                        return Err(format!("「{flabel}」必须是有效数字"));
-                    }
-                    if let Some(lo) = min
-                        && n < *lo
-                    {
-                        return Err(format!("「{flabel}」不能小于 {lo}"));
-                    }
-                    if let Some(hi) = max
-                        && n > *hi
-                    {
-                        return Err(format!("「{flabel}」不能大于 {hi}"));
-                    }
+                    let n = parse_number_field(raw, flabel, min, max)?;
                     map.insert(field.key.clone(), Value::from(n));
                 }
                 FieldKind::StringList => {
@@ -497,7 +472,7 @@ impl DeclActionFormState {
                     let raw = self
                         .text
                         .get(&field.key)
-                        .map(|s| s.trim().to_string())
+                        .map(|s| s.trim())
                         .unwrap_or_default();
                     if raw.is_empty() {
                         if field.required {
@@ -505,11 +480,7 @@ impl DeclActionFormState {
                         }
                         continue;
                     }
-                    let parsed: Value = serde_json::from_str(&raw)
-                        .map_err(|e| format!("「{flabel}」JSON 格式有误：{e}"))?;
-                    if !parsed.is_object() {
-                        return Err(format!("「{flabel}」需要填写 JSON 对象（{{ ... }}）"));
-                    }
+                    let parsed = parse_json_object_field(raw, flabel)?;
                     map.insert(field.key.clone(), parsed);
                 }
                 FieldKind::MultilineText => {

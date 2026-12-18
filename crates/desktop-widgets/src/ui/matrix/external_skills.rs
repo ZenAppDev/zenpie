@@ -3,6 +3,7 @@ use crate::matrix::Capability;
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::agents::model_list::render_checkbox;
 use crate::ui::components::{
     c, dot, floating_page_drawer_sized, hairline_h, label, pointer_on_hover, scroll_column,
     state_layer_hover, status_color, status_pill, weight,
@@ -131,25 +132,7 @@ fn render_selection_checkbox(ui: &mut Ui<'_>, p: &Palette, checked: bool) -> boo
         .hover(|s| s.bg(hover_bg))
         .center()
         .children_with_response(|ui| {
-            if checked {
-                ui.row()
-                    .size(16.0, 16.0)
-                    .rounded(4.0)
-                    .bg(c(p.accent))
-                    .border(1.0, c(p.accent))
-                    .center()
-                    .children(|ui| {
-                        ui.icon(IconName::Check)
-                            .size(11.0)
-                            .text_color(c(p.on_primary));
-                    });
-            } else {
-                ui.row()
-                    .size(16.0, 16.0)
-                    .rounded(4.0)
-                    .bg(c(p.canvas))
-                    .border(1.0, c(p.border_strong));
-            }
+            render_checkbox(ui, p, checked);
         });
     pointer_on_hover(ui, &resp);
     resp.clicked()

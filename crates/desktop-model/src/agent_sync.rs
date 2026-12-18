@@ -53,9 +53,8 @@ pub use self::plan::{
     AgentSyncInputSpec, AgentSyncPlanSpec, SharedAgentSyncContext, build_agent_sync_input,
     build_agent_sync_input_for, build_agent_sync_input_with_details,
     build_agent_sync_input_with_policy, build_agent_unsync_input, plan_agent_stop_takeover,
-    plan_agent_sync, plan_agent_sync_for, plan_agent_sync_unattended,
-    plan_agent_sync_unattended_with_context, plan_agent_sync_with_options,
-    plan_agent_sync_with_policy, plan_agent_sync_with_store, plan_agent_sync_with_store_options,
+    plan_agent_sync_for, plan_agent_sync_unattended, plan_agent_sync_unattended_with_context,
+    plan_agent_sync_with_store, plan_agent_sync_with_store_options,
     plan_agent_sync_with_store_policy, plan_agent_unsync, probe_agent_sync_has_changes,
 };
 pub use self::protocols::{
@@ -81,15 +80,17 @@ fn schema_v1() -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentOwnershipMode {
+    #[default]
     Private,
 
     Merge,
 
-    #[default]
     FullTakeover,
 }
 
 impl AgentOwnershipMode {
+    pub const DEFAULT_TAKEOVER: Self = Self::FullTakeover;
+
     pub fn as_plan_str(self) -> &'static str {
         match self {
             Self::Private => "private",
@@ -225,13 +226,13 @@ pub fn save_agent_sync_policy(
     policies.insert(plugin_id.to_string(), policy);
     let file = AgentSyncPoliciesFile {
         schema_version: 1,
-        policies: policies.clone(),
+        policies,
     };
     let bytes = serde_json::to_vec_pretty(&file)
         .map_err(|e| format!("序列化 {AGENT_POLICIES_FILE} 失败：{e}"))?;
     zenpie_x::atomic_write(&path, &bytes)
         .map_err(|e| format!("保存 {AGENT_POLICIES_FILE} 失败：{e}"))?;
-    Ok(policies)
+    Ok(file.policies)
 }
 
 pub fn global_rules_path(config_dir: &Path) -> PathBuf {

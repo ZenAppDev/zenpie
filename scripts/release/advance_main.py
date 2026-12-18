@@ -17,7 +17,6 @@ from releaselib import (
     VERSION_FILES,
     ReleaseError,
     changelog_section,
-    fmt_version,
     git,
     is_ancestor,
     parse_version,
@@ -83,9 +82,7 @@ def replay(cwd: str, built_sha: str, base: str) -> str:
     main_version = parse_version(workspace_version(main_toml))
     if main_version < parse_version(version):
         new_toml = rewrite_cargo_toml(main_toml, version)
-        new_lock = rewrite_cargo_lock(
-            git(["show", f"{base}:Cargo.lock"], cwd=cwd) + "\n", version, fmt_version(main_version)
-        )
+        new_lock = rewrite_cargo_lock(git(["show", f"{base}:Cargo.lock"], cwd=cwd) + "\n", version)
     else:
         new_toml, new_lock = None, None
     new_changelog = merge_changelog(

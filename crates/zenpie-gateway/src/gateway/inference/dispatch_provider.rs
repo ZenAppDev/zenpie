@@ -155,8 +155,8 @@ pub(super) async fn dispatch_provider_candidate(
     };
     let DispatchState {
         ref s,
+        ref cfg_snapshot,
         local_zone,
-        ref proto_cfg,
         is_passthrough,
         fed,
         effective_agent,
@@ -683,7 +683,7 @@ pub(super) async fn dispatch_provider_candidate(
             "inbound_model": model,
             "upstream_model": eff_model,
             "stream": stream && status < 400,
-            "lossy_mode": proto_cfg.lossy_mode,
+            "lossy_mode": cfg_snapshot.protocol.lossy_mode,
             "is_error": status >= 400,
             "request_meta": req_meta,
         });
@@ -717,7 +717,11 @@ pub(super) async fn dispatch_provider_candidate(
                         HeaderValue::from_static("true"),
                     );
                 }
-                attach_warning_header(&mut tr.headers, &warnings, proto_cfg.expose_warning_header);
+                attach_warning_header(
+                    &mut tr.headers,
+                    &warnings,
+                    cfg_snapshot.protocol.expose_warning_header,
+                );
                 let tr_ok = tr.status < 400;
                 let tr_aff_break = !tr_ok && should_break_affinity(Some(tr.status), None);
                 tb.hop(TraceHop {

@@ -119,7 +119,7 @@ fn filtered_entries(state: &AgentModelListSheetState) -> Vec<usize> {
         .collect()
 }
 
-fn render_checkbox(ui: &mut Ui<'_>, p: &Palette, checked: bool) {
+pub(crate) fn render_checkbox(ui: &mut Ui<'_>, p: &Palette, checked: bool) {
     if checked {
         ui.row()
             .size(16.0, 16.0)

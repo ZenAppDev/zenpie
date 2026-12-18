@@ -24,6 +24,7 @@ use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::{size, type_scale};
 use cpui::Ui;
 use cpui_icons::IconName;
+pub(in crate::ui) use decl_actions::merged_actions;
 use search::{clear_debug_bounds, pump_test_tap, record_debug_bounds, with_plugins_ui_mut};
 
 impl ShellView {
