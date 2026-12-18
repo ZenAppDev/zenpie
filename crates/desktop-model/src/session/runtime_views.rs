@@ -651,6 +651,7 @@ mod tests {
             revision: 1,
             mcp_enabled: false,
             skills_enabled,
+            router_enabled: false,
             web_search_mode: WebSearchMode::Off,
             active_requests: 0,
             idle_secs: 0,

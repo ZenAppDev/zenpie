@@ -461,22 +461,34 @@ async fn start_inner(
                 .await;
         }));
     }
+    let idle_allocator_purge_after = Duration::from_secs(10);
+    let reclaim_poll = Duration::from_secs(10);
     let s = Arc::clone(&shared);
     tasks.push(tokio::spawn(async move {
         let stop = shutdown_signal(Arc::clone(&s));
         tokio::pin!(stop);
+        let mut idle_purged = false;
         loop {
+            if !s.is_idle_for(idle_allocator_purge_after) {
+                idle_purged = false;
+            } else if !idle_purged {
+                s.loader.reclaim_idle();
+                collect_allocator_memory();
+                idle_purged = true;
+                continue;
+            }
             let Some(delay) = s.loader.next_reclaim_delay() else {
                 tokio::select! {
                     () = &mut stop => break,
                     () = s.loader.wait_for_reclaim_activity() => continue,
+                    () = tokio::time::sleep(reclaim_poll) => continue,
                 }
             };
             if delay.is_zero() && s.loader.reclaim_idle() > 0 {
                 collect_allocator_memory();
                 continue;
             }
-            let wait = delay.max(Duration::from_millis(100));
+            let wait = delay.max(Duration::from_millis(100)).min(reclaim_poll);
             tokio::select! {
                 () = &mut stop => break,
                 () = tokio::time::sleep(wait) => {

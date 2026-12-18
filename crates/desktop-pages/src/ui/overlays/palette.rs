@@ -166,19 +166,21 @@ impl ShellView {
             }
         }
 
-        items.extend([
-            PaletteItem {
-                title: "模型供应商".into(),
-                subtitle: "添加与管理各平台账号、API 密钥与可用模型列表".into(),
-                keywords: "models providers keys openai anthropic gemini".into(),
-                action: PaletteAction::Goto(PageId::Providers),
-            },
-            PaletteItem {
+        items.push(PaletteItem {
+            title: "模型供应商".into(),
+            subtitle: "添加与管理各平台账号、API 密钥与可用模型列表".into(),
+            keywords: "models providers keys openai anthropic gemini".into(),
+            action: PaletteAction::Goto(PageId::Providers),
+        });
+        if self.is_router_enabled() {
+            items.push(PaletteItem {
                 title: "路由与转发".into(),
                 subtitle: "设置默认模型、模型别名与故障自动切换顺序".into(),
                 keywords: "routing router strategy fallback alias".into(),
                 action: PaletteAction::Goto(PageId::Routing),
-            },
+            });
+        }
+        items.extend([
             PaletteItem {
                 title: "服务与密钥".into(),
                 subtitle: "查看服务接口地址、AI 调用密钥、快速接入代码与协议兼容策略".into(),

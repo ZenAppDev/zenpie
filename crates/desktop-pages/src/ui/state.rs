@@ -151,6 +151,7 @@ impl ShellView {
             pending_focus_agent: None,
             mcp_enabled: false,
             skills_enabled: false,
+            router_enabled: false,
             plugin_ui_cache: BTreeMap::new(),
             plugin_status_views: BTreeMap::new(),
             plugin_ui_loading: BTreeSet::new(),
@@ -461,6 +462,7 @@ impl ShellView {
                 }
                 live.mcp_enabled = ov.status.mcp_enabled;
                 live.skills_enabled = ov.status.skills_enabled;
+                live.router_enabled = ov.status.router_enabled;
                 live.web_search_policy.mode = ov.status.web_search_mode;
                 live.overview = Some(ov);
                 self.rebuild_nav();

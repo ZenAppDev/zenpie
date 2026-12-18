@@ -87,10 +87,23 @@ impl ShellView {
         }
     }
 
+    pub(in crate::ui) fn is_router_enabled(&self) -> bool {
+        match &self.live {
+            Some(live) => live.router_enabled,
+            None => self.capabilities.iter().any(|c| c.slot == "router"),
+        }
+    }
+
     pub(in crate::ui) fn rebuild_nav(&mut self) {
         let mcp_enabled = self.is_mcp_enabled();
         let skills_enabled = self.is_skills_enabled();
-        self.nav = NavModel::build_with_visibility(&self.capabilities, mcp_enabled, skills_enabled);
+        let router_enabled = self.is_router_enabled();
+        self.nav = NavModel::build_with_visibility(
+            &self.capabilities,
+            mcp_enabled,
+            skills_enabled,
+            router_enabled,
+        );
 
         let overview_hydrated = self.live.as_ref().is_none_or(|l| l.overview.is_some());
         let snapshot_hydrated = self.live.as_ref().is_none_or(|l| l.snapshot_loaded);
@@ -99,6 +112,7 @@ impl ShellView {
             page if is_remote && page.is_local_only() => true,
             PageId::Mcp => overview_hydrated && !mcp_enabled,
             PageId::Skills => overview_hydrated && !skills_enabled,
+            PageId::Routing => overview_hydrated && !router_enabled,
             PageId::Capability(pid) => {
                 snapshot_hydrated && !self.capabilities.iter().any(|c| &c.plugin_id == pid)
             }
@@ -179,6 +193,7 @@ impl ShellView {
         let page = match page {
             PageId::Mcp if overview_hydrated && !self.is_mcp_enabled() => PageId::Overview,
             PageId::Skills if overview_hydrated && !self.is_skills_enabled() => PageId::Overview,
+            PageId::Routing if overview_hydrated && !self.is_router_enabled() => PageId::Overview,
             other => other,
         };
         if let Some(parent) = page.parent_group() {

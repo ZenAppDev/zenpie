@@ -495,13 +495,15 @@ impl NavModel {
     pub fn build(capabilities: &[CapabilityPlugin]) -> Self {
         let mcp_enabled = capabilities.iter().any(|c| c.slot == "mcp");
         let skills_enabled = capabilities.iter().any(|c| c.slot == "skills");
-        Self::build_with_visibility(capabilities, mcp_enabled, skills_enabled)
+        let router_enabled = capabilities.iter().any(|c| c.slot == "router");
+        Self::build_with_visibility(capabilities, mcp_enabled, skills_enabled, router_enabled)
     }
 
     pub fn build_with_visibility(
         capabilities: &[CapabilityPlugin],
         mcp_enabled: bool,
         skills_enabled: bool,
+        router_enabled: bool,
     ) -> Self {
         let mut caps: Vec<&CapabilityPlugin> = capabilities.iter().collect();
         caps.sort_by(|a, b| a.slot.cmp(&b.slot).then(a.plugin_id.cmp(&b.plugin_id)));
@@ -580,31 +582,32 @@ impl NavModel {
             }));
         }
 
+        let mut models_gateway_children = vec![leaf(
+            PageId::Providers,
+            "模型供应商",
+            "供",
+            NavSection::ModelsGateway,
+        )];
+        if router_enabled {
+            models_gateway_children.push(leaf(
+                PageId::Routing,
+                "路由与转发",
+                "路",
+                NavSection::ModelsGateway,
+            ));
+        }
+        models_gateway_children.push(leaf(
+            PageId::Gateway,
+            "服务与密钥",
+            "服",
+            NavSection::ModelsGateway,
+        ));
         nodes.push(NavNode::Group(NavGroup {
             id: NavGroupId::ModelsGateway,
             label: "模型与服务".into(),
             section: NavSection::ModelsGateway,
             default_page: PageId::Providers,
-            children: vec![
-                leaf(
-                    PageId::Providers,
-                    "模型供应商",
-                    "供",
-                    NavSection::ModelsGateway,
-                ),
-                leaf(
-                    PageId::Routing,
-                    "路由与转发",
-                    "路",
-                    NavSection::ModelsGateway,
-                ),
-                leaf(
-                    PageId::Gateway,
-                    "服务与密钥",
-                    "服",
-                    NavSection::ModelsGateway,
-                ),
-            ],
+            children: models_gateway_children,
         }));
 
         nodes.push(NavNode::Group(NavGroup {
@@ -894,7 +897,7 @@ mod tests {
 
     #[test]
     fn capabilities_strictly_omit_disabled_plugins_while_keeping_global_rules() {
-        let nav = NavModel::build_with_visibility(&[], false, false);
+        let nav = NavModel::build_with_visibility(&[], false, false, false);
         let group = nav
             .group(NavGroupId::Capabilities)
             .expect("capabilities group stays visible for built-in global rules");
@@ -907,7 +910,7 @@ mod tests {
                 .any(|i| matches!(i.page, PageId::Mcp | PageId::Skills))
         );
 
-        let mcp_only = NavModel::build_with_visibility(&[], true, false);
+        let mcp_only = NavModel::build_with_visibility(&[], true, false, false);
         let group = mcp_only
             .group(NavGroupId::Capabilities)
             .expect("mcp-only capabilities");
@@ -916,7 +919,7 @@ mod tests {
             vec![&PageId::Mcp, &PageId::GlobalRules]
         );
 
-        let skills_only = NavModel::build_with_visibility(&[], false, true);
+        let skills_only = NavModel::build_with_visibility(&[], false, true, false);
         let group = skills_only
             .group(NavGroupId::Capabilities)
             .expect("skills-only capabilities");

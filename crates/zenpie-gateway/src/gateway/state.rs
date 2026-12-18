@@ -759,15 +759,23 @@ impl Shared {
         })
     }
 
-    pub(crate) fn mcp_enabled(&self) -> bool {
-        self.bus.active(Slot::Mcp).is_some()
+    pub(crate) fn slot_enabled(&self, slot: Slot) -> bool {
+        self.bus.active(slot).is_some()
             || lock(&self.plugins).values().any(|rec| {
                 matches!(rec.state, PluginState::Active { .. })
                     && rec
                         .candidate
                         .as_ref()
-                        .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == Slot::Mcp))
+                        .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == slot))
             })
+    }
+
+    pub(crate) fn mcp_enabled(&self) -> bool {
+        self.slot_enabled(Slot::Mcp)
+    }
+
+    pub(crate) fn router_enabled(&self) -> bool {
+        self.slot_enabled(Slot::Router)
     }
 
     pub(crate) fn init_keypools(&self) -> Result<(), GatewayError> {

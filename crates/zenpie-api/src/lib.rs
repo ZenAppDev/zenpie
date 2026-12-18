@@ -413,6 +413,8 @@ pub struct Status {
     #[serde(default)]
     pub skills_enabled: bool,
     #[serde(default)]
+    pub router_enabled: bool,
+    #[serde(default)]
     pub web_search_mode: WebSearchMode,
     #[serde(default)]
     pub active_requests: u64,

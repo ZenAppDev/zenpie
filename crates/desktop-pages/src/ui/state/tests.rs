@@ -807,6 +807,7 @@ fn instance_connection_state_stays_consistent_and_isolated_from_action_errors() 
             revision: 1,
             mcp_enabled: true,
             skills_enabled: true,
+            router_enabled: true,
             web_search_mode: zenpie_api::WebSearchMode::Off,
             active_requests: 0,
             idle_secs: 0,

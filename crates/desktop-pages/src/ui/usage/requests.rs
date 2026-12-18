@@ -34,7 +34,7 @@ impl ShellView {
             self.select_trace(None);
         }
 
-        let mut req_filter = ui.local("requests-filter", || 0usize);
+        let mut req_filter = self.requests_filter;
         let Some(live) = self.live.as_ref() else {
             return;
         };
@@ -57,11 +57,15 @@ impl ShellView {
             .enumerate()
             .filter(|(_, t)| !is_mcp_noise_trace(t))
             .filter(|(_, t)| match req_filter {
-                1 => t.kind != "mcp",
+                1 => t.kind != "mcp" && !trace_has_tool_call(t),
                 2 => trace_has_tool_call(t),
                 3 => {
                     t.status >= 400
                         || t.error_summary.is_some()
+                        || t.cross_zone_fallback
+                        || t.hops
+                            .iter()
+                            .any(|h| h.outcome == "failed" || h.outcome == "blocked")
                         || trace_model_mismatch(t).is_some()
                 }
                 _ => true,
@@ -274,7 +278,7 @@ impl ShellView {
             }
         });
 
-        ui.local_mut("requests-filter", || 0usize, |slot| *slot = req_filter);
+        self.requests_filter = req_filter;
 
         if let Some(card_state) = updated_card_state
             && let Some(live) = &mut self.live

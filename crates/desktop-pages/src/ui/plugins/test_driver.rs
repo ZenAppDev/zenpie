@@ -119,6 +119,7 @@ impl ShellView {
             pending_focus_agent: None,
             mcp_enabled: true,
             skills_enabled: true,
+            router_enabled: true,
             plugin_ui_cache: BTreeMap::new(),
             plugin_status_views: BTreeMap::new(),
             plugin_ui_loading: BTreeSet::new(),
