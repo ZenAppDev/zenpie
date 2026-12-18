@@ -303,22 +303,11 @@ pub fn provider_group_key(cap: &ProviderCapabilityInfo) -> String {
 }
 
 pub use crate::agent_labels::{
-    is_raw_ascii_slug, split_trailing_paren, strip_prefix_ci, strip_suffix_ci,
+    is_raw_ascii_slug, split_trailing_paren, strip_brand_affixes, strip_prefix_ci, strip_suffix_ci,
 };
 
 pub fn clean_plugin_brand_name(plugin_id: &str, plugin_name: &str) -> Option<String> {
-    let mut s = plugin_name.trim();
-    if s.is_empty() || s.eq_ignore_ascii_case(plugin_id) {
-        return None;
-    }
-    if let Some(rest) = strip_prefix_ci(s, "ZenPie ") {
-        s = rest.trim();
-    }
-    for suffix in [" Provider", " Plugin", " 供应商", " 插件"] {
-        if let Some(rest) = strip_suffix_ci(s, suffix) {
-            s = rest.trim();
-        }
-    }
+    let s = strip_brand_affixes(plugin_name);
     (!s.is_empty() && !s.eq_ignore_ascii_case(plugin_id)).then(|| s.to_string())
 }
 

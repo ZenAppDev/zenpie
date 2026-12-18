@@ -8,6 +8,7 @@ mod models;
 mod plugin_sync;
 mod plugin_ui;
 pub mod quota_cache;
+pub use views::active_mcp_plugin_id;
 mod remote;
 #[cfg(test)]
 mod remote_tests;

@@ -146,6 +146,7 @@ pub struct PostProviderRefreshSpec {
     pub plugin_id: Option<String>,
     pub provider_id: Option<String>,
     pub autosync_ctx: Option<AutoResyncContext>,
+    pub scope: AutoResyncScope,
 }
 
 pub fn spawn_provider_models_refresh_and_resync(spec: PostProviderRefreshSpec) {
@@ -166,7 +167,7 @@ pub fn spawn_provider_models_refresh_and_resync(spec: PostProviderRefreshSpec) {
             .await;
         }
         if let Some(ctx) = spec.autosync_ctx {
-            let _ = auto_resync_local_agents(&ctx, AutoResyncScope::models(), None, None).await;
+            let _ = auto_resync_local_agents(&ctx, spec.scope, None, None).await;
         }
     });
 }
@@ -189,6 +190,7 @@ fn maybe_spawn_plugin_model_refresh(
             plugin_id,
             provider_id,
             autosync_ctx: rt.make_auto_resync_ctx(tx),
+            scope: AutoResyncScope::models(),
         });
     }
 }
@@ -452,6 +454,7 @@ pub async fn dispatch_command(
                                     plugin_id,
                                     provider_id,
                                     autosync_ctx,
+                                    scope: AutoResyncScope::models(),
                                 });
                             } else if let Some(scope) = resync_scope
                                 && let Some(ctx) = autosync_ctx
@@ -807,6 +810,7 @@ pub async fn dispatch_command(
                                 plugin_id,
                                 provider_id,
                                 autosync_ctx: rt.make_auto_resync_ctx(tx),
+                                scope: AutoResyncScope::models(),
                             });
                         }
                     }

@@ -63,13 +63,7 @@ pub enum ManagedBlockStatus {
 }
 
 pub fn is_valid_agent_id(agent_id: &str) -> bool {
-    let bytes = agent_id.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 64
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    is_valid_binary_name(agent_id) && !agent_id.contains('.')
 }
 
 pub fn is_valid_binary_name(binary: &str) -> bool {
@@ -489,7 +483,7 @@ fn fish_single_quote(raw: &str) -> String {
     out
 }
 
-fn powershell_single_quote(raw: &str) -> String {
+pub fn powershell_single_quote(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
     out.push('\'');
     for ch in raw.chars() {

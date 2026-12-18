@@ -28,13 +28,13 @@ fn sample_capabilities() -> Vec<CapabilityPlugin> {
 }
 
 fn all_pages() -> Vec<PageId> {
-    let nav = NavModel::build(&sample_capabilities());
+    let nav = NavModel::build_with_visibility(&sample_capabilities(), true, true, true);
     nav.items.into_iter().map(|i| i.page).collect()
 }
 
 #[test]
 fn e2e_desktop_001_two_level_navigation_and_capability_visibility() {
-    let nav = NavModel::build(&sample_capabilities());
+    let nav = NavModel::build_with_visibility(&sample_capabilities(), true, true, true);
 
     let top: Vec<_> = nav
         .section(NavSection::Top)

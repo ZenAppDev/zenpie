@@ -216,13 +216,19 @@ impl LiveMatrix {
         {
             return;
         }
-        let key = format!("ui-probe:{pid}");
+        self.send_meta_request(
+            format!("ui-probe:{pid}"),
+            Command::LoadPluginUi(pid.to_string()),
+        );
+    }
+
+    fn send_meta_request(&self, key: String, cmd: Command) {
         if self
             .meta_requests_sent
             .lock()
             .is_ok_and(|mut g| g.insert(key))
         {
-            let _ = self.tx.send(Command::LoadPluginUi(pid.to_string()));
+            let _ = self.tx.send(cmd);
         }
     }
 
@@ -231,14 +237,10 @@ impl LiveMatrix {
         if pid.is_empty() || self.mcp_curated_meta_plugin.as_deref() == Some(pid) {
             return;
         }
-        let key = format!("mcp:{pid}");
-        if self
-            .meta_requests_sent
-            .lock()
-            .is_ok_and(|mut g| g.insert(key))
-        {
-            let _ = self.tx.send(Command::LoadMcpCuratedMeta(pid.to_string()));
-        }
+        self.send_meta_request(
+            format!("mcp:{pid}"),
+            Command::LoadMcpCuratedMeta(pid.to_string()),
+        );
     }
 
     pub fn ensure_skills_curated_meta_loaded(&self, plugin_id: &str) {
@@ -246,16 +248,10 @@ impl LiveMatrix {
         if pid.is_empty() || self.skills_curated_meta_plugin.as_deref() == Some(pid) {
             return;
         }
-        let key = format!("skills:{pid}");
-        if self
-            .meta_requests_sent
-            .lock()
-            .is_ok_and(|mut g| g.insert(key))
-        {
-            let _ = self
-                .tx
-                .send(Command::LoadSkillsCuratedMeta(pid.to_string()));
-        }
+        self.send_meta_request(
+            format!("skills:{pid}"),
+            Command::LoadSkillsCuratedMeta(pid.to_string()),
+        );
     }
 
     pub fn ensure_protocol_meta_loaded(&self, base_url: &str) {
@@ -280,17 +276,13 @@ impl LiveMatrix {
         if self.protocol_meta_plugin.as_deref() == Some(pid.as_str()) {
             return;
         };
-        let key = format!("protocol:{pid}");
-        if self
-            .meta_requests_sent
-            .lock()
-            .is_ok_and(|mut g| g.insert(key))
-        {
-            let _ = self.tx.send(Command::LoadProtocolMeta {
+        self.send_meta_request(
+            format!("protocol:{pid}"),
+            Command::LoadProtocolMeta {
                 plugin_id: pid,
                 base_url: base_url.to_string(),
-            });
-        }
+            },
+        );
     }
 
     pub fn ensure_custom_provider_presets_loaded(&self, plugin_id: &str) {
@@ -298,15 +290,9 @@ impl LiveMatrix {
         if pid.is_empty() || self.custom_provider_presets_plugin.as_deref() == Some(pid) {
             return;
         }
-        let key = format!("presets:{pid}");
-        if self
-            .meta_requests_sent
-            .lock()
-            .is_ok_and(|mut g| g.insert(key))
-        {
-            let _ = self
-                .tx
-                .send(Command::LoadCustomProviderPresets(pid.to_string()));
-        }
+        self.send_meta_request(
+            format!("presets:{pid}"),
+            Command::LoadCustomProviderPresets(pid.to_string()),
+        );
     }
 }

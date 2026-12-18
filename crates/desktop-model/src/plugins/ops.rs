@@ -5,10 +5,7 @@ use super::{PluginCenter, PluginCenterError, PluginDetailSnapshot, PluginHost};
 
 impl PluginCenter {
     pub fn switch_plugin_to_registry_source(&self, id: &str) -> Result<String, PluginCenterError> {
-        let agent = self
-            .agent
-            .as_ref()
-            .ok_or(PluginCenterError::LocalUnavailable)?;
+        let agent = self.local_agent()?;
         agent
             .rebind_plugin_to_registry_source(id)
             .map_err(|e| PluginCenterError::Local(e.to_string()))
@@ -29,10 +26,7 @@ impl PluginCenter {
             .map(|_| ())
             .map_err(|e| PluginCenterError::Gateway(e.to_string())),
             PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let agent = self.local_agent()?;
                 agent
                     .set_enabled(id, enabled)
                     .await
@@ -55,10 +49,7 @@ impl PluginCenter {
                 .map(|_| ())
                 .map_err(|e| PluginCenterError::Gateway(e.to_string())),
             PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let agent = self.local_agent()?;
                 agent
                     .switch_exclusive(slot, id)
                     .await
@@ -81,10 +72,7 @@ impl PluginCenter {
                 .map(|_| ())
                 .map_err(|e| PluginCenterError::Gateway(e.to_string())),
             PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let agent = self.local_agent()?;
                 agent
                     .confirm(id, expected_sha256)
                     .await
@@ -102,10 +90,7 @@ impl PluginCenter {
                 .map(|_| ())
                 .map_err(|e| PluginCenterError::Gateway(e.to_string())),
             PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let agent = self.local_agent()?;
                 agent
                     .remove_plugin(id)
                     .await
@@ -157,10 +142,7 @@ impl PluginCenter {
             .map(|_| ())
             .map_err(|e| PluginCenterError::Gateway(e.to_string())),
             PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let agent = self.local_agent()?;
                 agent
                     .set_pinned(id, pinned)
                     .map_err(|e| PluginCenterError::Local(e.to_string()))
@@ -177,10 +159,7 @@ impl PluginCenter {
                 .map(|_| ())
                 .map_err(|e| PluginCenterError::Gateway(e.to_string())),
             PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let agent = self.local_agent()?;
                 agent
                     .reload_plugin(id)
                     .await
@@ -214,10 +193,7 @@ impl PluginCenter {
                 })
             }
             PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let agent = self.local_agent()?;
                 let settings = agent.settings(id, module);
                 Ok(PluginDetailSnapshot {
                     id: id.to_string(),
@@ -257,10 +233,7 @@ impl PluginCenter {
                     .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
             }
             PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let agent = self.local_agent()?;
                 agent
                     .set_settings(id, module, settings.clone())
                     .map_err(|e| PluginCenterError::Local(e.to_string()))?;
@@ -278,10 +251,7 @@ impl PluginCenter {
                 .map(|r| r.version)
                 .map_err(|e| PluginCenterError::Gateway(e.to_string())),
             PluginHost::Local => {
-                let agent = self
-                    .agent
-                    .as_ref()
-                    .ok_or(PluginCenterError::LocalUnavailable)?;
+                let agent = self.local_agent()?;
                 agent
                     .rollback_plugin(id)
                     .await

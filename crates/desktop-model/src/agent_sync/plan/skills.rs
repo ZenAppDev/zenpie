@@ -182,69 +182,7 @@ impl SharedSkillsCatalog {
         else {
             return None;
         };
-        let mut skills = Vec::new();
-        let mut dynamic_skills = Vec::new();
-        let mut seen_dynamic = BTreeSet::new();
-
-        for entry in entries {
-            let (visible, mode) = match assignments.iter().find(|a| a.id == entry.id) {
-                Some(a) => (a.visible_to(Some(agent_id)), a.load_mode),
-                None => (true, LoadMode::Static),
-            };
-            if !visible {
-                continue;
-            }
-            match mode {
-                LoadMode::Static => {
-                    if let Some(files) = &entry.inline_files {
-                        skills.push(json!({"name": entry.id, "files": files}));
-                    } else if let Some(dref) = &entry.disk_ref {
-                        let mut files = Map::new();
-                        files.insert(dref.entry_rel.clone(), Value::String(dref.token.clone()));
-                        skills.push(json!({"name": entry.id, "files": Value::Object(files)}));
-                    }
-                }
-                LoadMode::Dynamic | _ => {
-                    let Some(dyn_name) = sanitize_dynamic_skill_name(&entry.id) else {
-                        continue;
-                    };
-                    if !seen_dynamic.insert(dyn_name.clone()) {
-                        continue;
-                    }
-                    let description = (!entry.summary.is_empty())
-                        .then(|| entry.summary.clone())
-                        .or_else(|| {
-                            entry
-                                .disk_ref
-                                .as_ref()
-                                .and_then(|d| d.frontmatter_desc.clone())
-                        });
-                    let mut obj = Map::new();
-                    obj.insert("name".into(), Value::String(dyn_name));
-                    if let Some(desc) = description {
-                        obj.insert("description".into(), Value::String(desc));
-                    }
-                    if let Some(files) = &entry.inline_files {
-                        obj.insert("files".into(), Value::Object(files.clone()));
-                    } else if let Some(dref) = &entry.disk_ref {
-                        let mut files = Map::new();
-                        files.insert(dref.entry_rel.clone(), Value::String(dref.token.clone()));
-                        obj.insert("files".into(), Value::Object(files));
-                    } else {
-                        obj.insert(
-                            "path".into(),
-                            Value::String(resolved_skill_md_path(skills_root, &entry.rel_path)),
-                        );
-                    }
-                    dynamic_skills.push(Value::Object(obj));
-                }
-            }
-        }
-        Some(ResolvedAgentSkills {
-            skills,
-            dynamic_skills,
-            refs: refs.clone(),
-        })
+        Some(resolve_settings_fast_path(entries, assignments, refs, skills_root, agent_id).0)
     }
 
     pub async fn resolve_for_agent(
@@ -260,91 +198,20 @@ impl SharedSkillsCatalog {
                 refs,
                 skills_root,
             } => {
-                let mut skills = Vec::new();
-                let mut dynamic_skills = Vec::new();
-                let mut seen_dynamic = BTreeSet::new();
-
-                for entry in entries {
-                    let (visible, mode) = match assignments.iter().find(|a| a.id == entry.id) {
-                        Some(a) => (a.visible_to(Some(agent_id)), a.load_mode),
-                        None => (true, LoadMode::Static),
-                    };
-                    if !visible {
+                let (mut resolved, fallback_candidates) =
+                    resolve_settings_fast_path(entries, assignments, refs, skills_root, agent_id);
+                for (idx, entry_id) in fallback_candidates {
+                    let Some(body) = load_skill_body_fallback(host, &entry_id).await else {
                         continue;
-                    }
-                    match mode {
-                        LoadMode::Static => {
-                            if let Some(files) = &entry.inline_files {
-                                skills.push(json!({
-                                    "name": entry.id,
-                                    "files": files,
-                                }));
-                            } else if let Some(dref) = &entry.disk_ref {
-                                let mut files = Map::new();
-                                files.insert(
-                                    dref.entry_rel.clone(),
-                                    Value::String(dref.token.clone()),
-                                );
-                                skills.push(json!({
-                                    "name": entry.id,
-                                    "files": Value::Object(files),
-                                }));
-                            }
-                        }
-                        LoadMode::Dynamic | _ => {
-                            let Some(dyn_name) = sanitize_dynamic_skill_name(&entry.id) else {
-                                continue;
-                            };
-                            if !seen_dynamic.insert(dyn_name.clone()) {
-                                continue;
-                            }
-                            let description = (!entry.summary.is_empty())
-                                .then(|| entry.summary.clone())
-                                .or_else(|| {
-                                    entry
-                                        .disk_ref
-                                        .as_ref()
-                                        .and_then(|d| d.frontmatter_desc.clone())
-                                });
-                            let mut obj = Map::new();
-                            obj.insert("name".into(), Value::String(dyn_name));
-                            if let Some(desc) = description {
-                                obj.insert("description".into(), Value::String(desc));
-                            }
-                            if let Some(files) = &entry.inline_files {
-                                obj.insert("files".into(), Value::Object(files.clone()));
-                            } else if let Some(dref) = &entry.disk_ref {
-                                let mut files = Map::new();
-                                files.insert(
-                                    dref.entry_rel.clone(),
-                                    Value::String(dref.token.clone()),
-                                );
-                                obj.insert("files".into(), Value::Object(files));
-                            } else if let Some(body) =
-                                load_skill_body_fallback(host, &entry.id).await
-                            {
-                                let mut files = Map::new();
-                                files.insert("SKILL.md".into(), Value::String(body));
-                                obj.insert("files".into(), Value::Object(files));
-                            } else {
-                                obj.insert(
-                                    "path".into(),
-                                    Value::String(resolved_skill_md_path(
-                                        skills_root,
-                                        &entry.rel_path,
-                                    )),
-                                );
-                            }
-                            dynamic_skills.push(Value::Object(obj));
-                        }
+                    };
+                    if let Some(obj) = resolved.dynamic_skills[idx].as_object_mut() {
+                        let mut files = Map::new();
+                        files.insert("SKILL.md".into(), Value::String(body));
+                        obj.insert("files".into(), Value::Object(files));
+                        obj.remove("path");
                     }
                 }
-
-                Ok(ResolvedAgentSkills {
-                    skills,
-                    dynamic_skills,
-                    refs: refs.clone(),
-                })
+                Ok(resolved)
             }
             CatalogMode::PluginFallback { skills_root } => {
                 let index = host
@@ -355,6 +222,83 @@ impl SharedSkillsCatalog {
             }
         }
     }
+}
+
+fn resolve_settings_fast_path(
+    entries: &[CatalogSkillEntry],
+    assignments: &[Assignment],
+    refs: &SkillRefTable,
+    skills_root: &Path,
+    agent_id: &str,
+) -> (ResolvedAgentSkills, Vec<(usize, String)>) {
+    let mut skills = Vec::new();
+    let mut dynamic_skills = Vec::new();
+    let mut seen_dynamic = BTreeSet::new();
+    let mut fallback_candidates = Vec::new();
+
+    for entry in entries {
+        let (visible, mode) = match assignments.iter().find(|a| a.id == entry.id) {
+            Some(a) => (a.visible_to(Some(agent_id)), a.load_mode),
+            None => (true, LoadMode::Static),
+        };
+        if !visible {
+            continue;
+        }
+        match mode {
+            LoadMode::Static => {
+                if let Some(files) = &entry.inline_files {
+                    skills.push(json!({"name": entry.id, "files": files}));
+                } else if let Some(dref) = &entry.disk_ref {
+                    let mut files = Map::new();
+                    files.insert(dref.entry_rel.clone(), Value::String(dref.token.clone()));
+                    skills.push(json!({"name": entry.id, "files": Value::Object(files)}));
+                }
+            }
+            LoadMode::Dynamic | _ => {
+                let Some(dyn_name) = sanitize_dynamic_skill_name(&entry.id) else {
+                    continue;
+                };
+                if !seen_dynamic.insert(dyn_name.clone()) {
+                    continue;
+                }
+                let description = (!entry.summary.is_empty())
+                    .then(|| entry.summary.clone())
+                    .or_else(|| {
+                        entry
+                            .disk_ref
+                            .as_ref()
+                            .and_then(|d| d.frontmatter_desc.clone())
+                    });
+                let mut obj = Map::new();
+                obj.insert("name".into(), Value::String(dyn_name));
+                if let Some(desc) = description {
+                    obj.insert("description".into(), Value::String(desc));
+                }
+                if let Some(files) = &entry.inline_files {
+                    obj.insert("files".into(), Value::Object(files.clone()));
+                } else if let Some(dref) = &entry.disk_ref {
+                    let mut files = Map::new();
+                    files.insert(dref.entry_rel.clone(), Value::String(dref.token.clone()));
+                    obj.insert("files".into(), Value::Object(files));
+                } else {
+                    fallback_candidates.push((dynamic_skills.len(), entry.id.clone()));
+                    obj.insert(
+                        "path".into(),
+                        Value::String(resolved_skill_md_path(skills_root, &entry.rel_path)),
+                    );
+                }
+                dynamic_skills.push(Value::Object(obj));
+            }
+        }
+    }
+    (
+        ResolvedAgentSkills {
+            skills,
+            dynamic_skills,
+            refs: refs.clone(),
+        },
+        fallback_candidates,
+    )
 }
 
 pub async fn resolve_skills_from_index(

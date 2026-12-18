@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{
-    KeyPoolSpec, PluginState, ProviderAuthMethod, ProviderCapabilityInfo, ProviderQuotaEntry,
+    KeyPoolSpec, ProviderAuthMethod, ProviderCapabilityInfo, ProviderQuotaEntry,
     ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
     UpdateProviderProtocolRequest,
 };
@@ -435,12 +435,8 @@ pub(super) fn interpret_quota_value(
 
 fn active_provider_plugins(s: &Shared) -> Vec<(String, String)> {
     let mut list: Vec<(String, String)> = s
-        .plugin_infos()
+        .active_slot_plugin_infos("provider")
         .into_iter()
-        .filter(|info| {
-            matches!(info.state, PluginState::Active { .. })
-                && info.slots.iter().any(|sl| sl.slot == "provider")
-        })
         .map(|info| (info.id, info.name))
         .collect();
     list.sort_by(|a, b| a.0.cmp(&b.0));

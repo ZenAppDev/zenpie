@@ -445,6 +445,12 @@ impl PluginCenter {
         }
     }
 
+    fn local_agent(&self) -> Result<&Arc<LocalHost>, PluginCenterError> {
+        self.agent
+            .as_ref()
+            .ok_or(PluginCenterError::LocalUnavailable)
+    }
+
     pub async fn local_snapshot(&self) -> Result<LocalPluginsSnapshot, PluginCenterError> {
         let (gw_plugins_res, gw_updates_res) =
             tokio::join!(self.admin.plugins(), self.admin.plugin_updates());
