@@ -713,8 +713,9 @@ dependencies = [
 
 [[package]]
 name = "cpui"
-version = "0.3.0"
-source = "git+https://github.com/DEEIX-AI/cpui?branch=dev#3d3d123623f4b7e209e429f7dec20456507f0179"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84d00bfa1dcbe909d6ae939596cb83786968f9e6edbf2a396a1adf7562f338da"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -743,8 +744,9 @@ dependencies = [
 
 [[package]]
 name = "cpui-desktop"
-version = "0.3.0"
-source = "git+https://github.com/DEEIX-AI/cpui?branch=dev#3d3d123623f4b7e209e429f7dec20456507f0179"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95c82decc7ff7f54aa5a7881dffc2b6dda00ae22a355af4ab40e466e66c82138"
 dependencies = [
  "async-channel",
  "cpui",
@@ -758,13 +760,15 @@ dependencies = [
 
 [[package]]
 name = "cpui-icons"
-version = "0.3.0"
-source = "git+https://github.com/DEEIX-AI/cpui?branch=dev#3d3d123623f4b7e209e429f7dec20456507f0179"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ccf4337ecee30083cf63be2bc59805b708d2466b1298ba06e1ba81e3bed8300"
 
 [[package]]
 name = "cpui-render"
-version = "0.3.0"
-source = "git+https://github.com/DEEIX-AI/cpui?branch=dev#3d3d123623f4b7e209e429f7dec20456507f0179"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eda992b4da2267af9122f86652979506c04db09d23554ece58d6700149b06ea2"
 dependencies = [
  "fontconfig",
  "harfrust",
@@ -791,6 +795,7 @@ dependencies = [
  "web-time",
  "windows-sys 0.59.0",
  "winit",
+ "x11rb",
  "yeslogic-fontconfig-sys",
  "zeno",
 ]
