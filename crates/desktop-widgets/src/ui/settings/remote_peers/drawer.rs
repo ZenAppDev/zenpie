@@ -6,7 +6,7 @@ use crate::ui::components::{
     c, c_alpha, dot, drawer_header_bar, floating_page_drawer, hairline_h, label, mask_account,
     mono_chip, mono_text, scroll_column, subtle_pill, weight,
 };
-use crate::ui::motion::motion_for;
+use crate::ui::motion::slide_over_progress;
 use cpui::{Key, Ui};
 use std::collections::BTreeSet;
 use tokio::sync::mpsc::UnboundedSender;
@@ -216,11 +216,7 @@ pub fn render_peer_sheet(
         reduce_motion,
         allow_escape,
     } = ctx;
-    let progress = ui.animate_with(
-        "settings-peer-form-drawer",
-        if state.open { 1.0 } else { 0.0 },
-        motion_for(reduce_motion, 0.18),
-    );
+    let progress = slide_over_progress(ui, "settings-peer-form-drawer", state.open, reduce_motion);
     if !state.open || progress <= 0.0 {
         return None;
     }
@@ -255,12 +251,11 @@ pub fn render_peer_sheet(
     let manageable_now = live_srv.map_or(state.manageable, |s| s.manageable);
     let has_peer_now = live_peer.is_some() || state.has_peer;
 
-    let slide_offset = 24.0 * (1.0 - progress);
     let mut close_now = false;
     let mut submit_cmd: Option<Command> = None;
     let mut started_probe_id: Option<String> = None;
 
-    let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer(ui, p, progress, |ui| {
         if drawer_header_bar(ui, p, title, subtitle_buf.as_deref()).clicked() {
             close_now = true;
         }

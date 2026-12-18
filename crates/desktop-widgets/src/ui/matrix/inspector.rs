@@ -16,6 +16,7 @@ use crate::ui::components::{
     subtle_pill, tonal_section, weight,
 };
 use crate::ui::hub_drawer::open_external_url;
+use crate::ui::motion::slide_over_progress;
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use std::borrow::Cow;
@@ -33,7 +34,10 @@ impl MatrixWorkbenchState {
         props: &WorkbenchProps,
         effects: &mut Vec<MatrixSideEffect>,
     ) {
-        if self.inspected_entry_id.is_none() {
+        let is_open = self.inspected_entry_id.is_some();
+        let progress =
+            slide_over_progress(ui, "matrix-inspector-drawer", is_open, props.reduce_motion);
+        if !is_open || progress <= 0.0 {
             return;
         }
         if !props.key_sheet_open
@@ -49,7 +53,7 @@ impl MatrixWorkbenchState {
         }
 
         let mut close_now = false;
-        let drawer = floating_page_drawer(ui, &props.palette, 0.0, 1.0, |ui| {
+        let drawer = floating_page_drawer(ui, &props.palette, progress, |ui| {
             close_now = self.render_inspector_contents(ui, props, effects);
         });
 

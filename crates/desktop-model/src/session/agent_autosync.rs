@@ -124,7 +124,6 @@ pub struct AutoResyncCandidate {
     pub plugin_id: String,
     pub plugin_name: String,
     pub policy: AgentSyncPolicy,
-    /// 从未接管过的工具：首次自动接管不受触发范围限制，全量写入。
     pub first_takeover: bool,
 }
 

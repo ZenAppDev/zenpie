@@ -12,7 +12,10 @@ use super::ShellView;
 use crate::shell::PageId;
 use cpui::Ui;
 pub(in crate::ui) use overview::{observer_has_network_destination, resolve_observer_display_name};
-pub(in crate::ui) use requests::trace_model_window_and_reasoning;
+pub(in crate::ui) use requests::{
+    ReasoningBadgeTone, format_row_reasoning_badge, trace_cache_hit_pct,
+    trace_model_window_and_reasoning, trace_output_tps,
+};
 
 impl ShellView {
     pub(in crate::ui) fn select_trace(&mut self, trace_id: Option<String>) {

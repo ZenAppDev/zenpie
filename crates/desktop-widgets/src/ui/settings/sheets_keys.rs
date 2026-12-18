@@ -4,7 +4,7 @@ use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
     c, drawer_header_bar, floating_page_drawer, hairline_h, label, mono_text, scroll_column,
 };
-use crate::ui::motion::motion_for;
+use crate::ui::motion::slide_over_progress;
 use cpui::{Key, Ui};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{NetworkZone, NewKeyRequest, ZoneProfile};
@@ -168,22 +168,18 @@ pub fn render_api_key_sheet(
     state: &mut ApiKeyFormState,
     ctx: &KeysZonesRenderCtx<'_>,
 ) {
-    let progress = ui.animate_with(
-        "settings-api-key-drawer",
-        if state.open { 1.0 } else { 0.0 },
-        motion_for(ctx.reduce_motion, 0.18),
-    );
+    let progress =
+        slide_over_progress(ui, "settings-api-key-drawer", state.open, ctx.reduce_motion);
     if !state.open || progress <= 0.0 {
         return;
     }
 
     let zone_profiles = ctx.zone_profiles;
     let agents = ctx.agents;
-    let slide_offset = 24.0 * (1.0 - progress);
     let mut close_now = false;
     let mut submit_req: Option<NewKeyRequest> = None;
 
-    let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer(ui, p, progress, |ui| {
         if drawer_header_bar(ui, p, "创建 AI 调用密钥", None).clicked() {
             close_now = true;
         }
@@ -348,20 +344,20 @@ pub fn render_admin_key_sheet(
     state: &mut AdminKeyFormState,
     ctx: &KeysZonesRenderCtx<'_>,
 ) {
-    let progress = ui.animate_with(
+    let progress = slide_over_progress(
+        ui,
         "settings-admin-key-drawer",
-        if state.open { 1.0 } else { 0.0 },
-        motion_for(ctx.reduce_motion, 0.18),
+        state.open,
+        ctx.reduce_motion,
     );
     if !state.open || progress <= 0.0 {
         return;
     }
 
-    let slide_offset = 24.0 * (1.0 - progress);
     let mut close_now = false;
     let mut submit_label: Option<String> = None;
 
-    let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer(ui, p, progress, |ui| {
         if drawer_header_bar(ui, p, "创建管理密钥", None).clicked() {
             close_now = true;
         }
@@ -431,10 +427,11 @@ pub fn render_zone_profile_sheet(
     state: &mut ZoneProfileFormState,
     ctx: &KeysZonesRenderCtx<'_>,
 ) {
-    let progress = ui.animate_with(
+    let progress = slide_over_progress(
+        ui,
         "settings-zone-profile-drawer",
-        if state.open { 1.0 } else { 0.0 },
-        motion_for(ctx.reduce_motion, 0.18),
+        state.open,
+        ctx.reduce_motion,
     );
     if !state.open || progress <= 0.0 {
         return;
@@ -446,11 +443,10 @@ pub fn render_zone_profile_sheet(
     } else {
         "新增访问范围规则"
     };
-    let slide_offset = 24.0 * (1.0 - progress);
     let mut close_now = false;
     let mut submit_profile: Option<(bool, ZoneProfile)> = None;
 
-    let drawer = floating_page_drawer(ui, p, slide_offset, progress, |ui| {
+    let drawer = floating_page_drawer(ui, p, progress, |ui| {
         if drawer_header_bar(ui, p, title, None).clicked() {
             close_now = true;
         }

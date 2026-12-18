@@ -969,7 +969,7 @@ impl PluginInspectorState {
         let secret_outcome = self
             .secret_modal
             .as_mut()
-            .map(|modal| modal.render(ui, &p, &self.tx));
+            .map(|modal| modal.render(ui, &p, &self.tx, shell.reduce_motion()));
         if let Some(outcome) = secret_outcome {
             if outcome.closed {
                 self.secret_modal = None;

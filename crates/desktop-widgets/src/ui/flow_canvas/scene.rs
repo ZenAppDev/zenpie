@@ -1,7 +1,8 @@
-use super::engine::{FlowDirection, FlowFlight, HubRipple};
+use super::engine::{FlowDirection, FlowFlight, HubRipple, PulseLeg};
 use super::paint::{
-    CanvasAlign, CanvasLabelStyle, SignalPalette, paint_bezier_stroke, paint_canvas_label,
-    paint_circle_stroke, paint_radial_glow, paint_signal_pulse, paint_signal_rail,
+    CanvasAlign, CanvasLabelStyle, SignalChannelStyle, SignalPalette, paint_bezier_stroke,
+    paint_canvas_label, paint_circle_stroke, paint_radial_glow, paint_signal_pulse,
+    paint_signal_rail,
 };
 use super::scene_nodes::paint_hub_and_nodes;
 use super::snapshot::FlowSnapshot;
@@ -133,6 +134,19 @@ pub fn paint_scene(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) {
     }
 
     paint_hub_and_nodes(scene, painter);
+}
+
+fn pulse_style(signal: &SignalPalette, phase: zenpie_api::RequestPhase) -> SignalChannelStyle {
+    match phase {
+        zenpie_api::RequestPhase::Thinking => signal.thinking(),
+        zenpie_api::RequestPhase::ToolCalling | zenpie_api::RequestPhase::Cancelled => {
+            signal.tool_calling()
+        }
+        zenpie_api::RequestPhase::Answering | zenpie_api::RequestPhase::Completed => {
+            signal.returning()
+        }
+        _ => signal.outbound(),
+    }
 }
 
 pub fn paint_active_and_retained_conduits(
@@ -268,22 +282,25 @@ pub fn paint_active_and_retained_conduits(
                     _ => (signal.outbound(), op),
                 };
                 paint_signal_rail(painter, in_curve, (0.0, 1.0), intensity, exiting, style);
-                if let Some(t) = flight.routing_ingress_t(now_secs) {
-                    paint_signal_pulse(
-                        painter,
-                        in_curve,
-                        t,
-                        FlowDirection::Forward,
-                        signal.outbound(),
-                    );
-                } else if let Some(t) = flight.answering_ingress_t(now_secs) {
-                    paint_signal_pulse(
-                        painter,
-                        in_curve,
-                        t,
-                        FlowDirection::Reverse,
-                        signal.returning(),
-                    );
+                if let Some((leg, t)) = flight.pulse_leg(now_secs) {
+                    let phase_style = pulse_style(signal, flight.phase);
+                    match leg {
+                        PulseLeg::IngressOutbound => paint_signal_pulse(
+                            painter,
+                            in_curve,
+                            t,
+                            FlowDirection::Forward,
+                            phase_style,
+                        ),
+                        PulseLeg::IngressReturn => paint_signal_pulse(
+                            painter,
+                            in_curve,
+                            t,
+                            FlowDirection::Reverse,
+                            signal.returning(),
+                        ),
+                        PulseLeg::EgressOutbound | PulseLeg::EgressReturn => {}
+                    }
                 }
             }
         }
@@ -308,30 +325,25 @@ pub fn paint_active_and_retained_conduits(
                 _ => (signal.outbound(), op),
             };
             paint_signal_rail(painter, out_curve, (0.0, 1.0), intensity, exiting, style);
-            if let Some(t) = flight.routing_egress_t(now_secs) {
-                paint_signal_pulse(
-                    painter,
-                    out_curve,
-                    t,
-                    FlowDirection::Forward,
-                    signal.outbound(),
-                );
-            } else if let Some(t) = flight.tool_egress_t(now_secs) {
-                paint_signal_pulse(
-                    painter,
-                    out_curve,
-                    t,
-                    FlowDirection::Forward,
-                    signal.tool_calling(),
-                );
-            } else if let Some(t) = flight.answering_egress_t(now_secs) {
-                paint_signal_pulse(
-                    painter,
-                    out_curve,
-                    t,
-                    FlowDirection::Reverse,
-                    signal.returning(),
-                );
+            if let Some((leg, t)) = flight.pulse_leg(now_secs) {
+                let phase_style = pulse_style(signal, flight.phase);
+                match leg {
+                    PulseLeg::EgressOutbound => paint_signal_pulse(
+                        painter,
+                        out_curve,
+                        t,
+                        FlowDirection::Forward,
+                        phase_style,
+                    ),
+                    PulseLeg::EgressReturn => paint_signal_pulse(
+                        painter,
+                        out_curve,
+                        t,
+                        FlowDirection::Reverse,
+                        signal.returning(),
+                    ),
+                    PulseLeg::IngressOutbound | PulseLeg::IngressReturn => {}
+                }
             }
         }
     }

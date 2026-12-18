@@ -294,6 +294,7 @@ impl ShellView {
                             );
                         });
 
+                    render_usage_composition_card(ui, &p, &tel, tel.avg_thinking_ms);
 
                     #[cfg(test)]
                     rendered_sections.push("provider_quotas");
@@ -432,10 +433,11 @@ impl ShellView {
             return;
         };
         let p = self.palette;
+        let reduce_motion = self.reduce_motion;
         let outcome = self
             .quota_key_modal
             .as_mut()
-            .map(|modal| modal.render(ui, &p, &tx));
+            .map(|modal| modal.render(ui, &p, &tx, reduce_motion));
         if let Some(outcome) = outcome
             && outcome.closed
         {

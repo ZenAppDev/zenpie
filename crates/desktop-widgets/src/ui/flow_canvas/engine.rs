@@ -1,4 +1,6 @@
-use super::snapshot::{canonical_agent_key, canonical_provider_key, short_model_label};
+use super::snapshot::{
+    canonical_agent_key, canonical_provider_key, long_model_label, short_model_label,
+};
 use super::{
     COMPLETION_EXIT_SECS, HUB_RIPPLE_SECS, LIVE_PULSE_CYCLE_SECS, MAX_CONCURRENT_FLIGHTS,
     ease_in_out_cubic, ease_out_cubic,
@@ -18,6 +20,14 @@ pub enum FlowDirection {
     Forward,
 
     Reverse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PulseLeg {
+    IngressOutbound,
+    EgressOutbound,
+    EgressReturn,
+    IngressReturn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,48 +110,19 @@ impl FlowFlight {
         (age % LIVE_PULSE_CYCLE_SECS) / LIVE_PULSE_CYCLE_SECS
     }
 
-    pub fn routing_ingress_t(&self, now_secs: f64) -> Option<f32> {
-        if !self.is_active() || self.phase != RequestPhase::Routing {
+    pub fn pulse_leg(&self, now_secs: f64) -> Option<(PulseLeg, f32)> {
+        if !self.is_active() || self.is_error {
             return None;
         }
-        let u = self.cycle_t(now_secs);
-        (u <= 0.50).then(|| ease_in_out_cubic(u / 0.50))
-    }
-
-    pub fn routing_egress_t(&self, now_secs: f64) -> Option<f32> {
-        if !self.is_active() || self.phase != RequestPhase::Routing {
-            return None;
+        let scaled = self.cycle_t(now_secs) * 4.0;
+        let leg = scaled.floor().min(3.0) as u8;
+        let eased = ease_in_out_cubic(scaled - f32::from(leg));
+        match leg {
+            0 => Some((PulseLeg::IngressOutbound, eased)),
+            1 => Some((PulseLeg::EgressOutbound, eased)),
+            2 => Some((PulseLeg::EgressReturn, 1.0 - eased)),
+            _ => Some((PulseLeg::IngressReturn, 1.0 - eased)),
         }
-        let u = self.cycle_t(now_secs);
-        (u > 0.50).then(|| ease_in_out_cubic((u - 0.50) / 0.50))
-    }
-
-    pub fn tool_egress_t(&self, now_secs: f64) -> Option<f32> {
-        if !self.is_active() || self.phase != RequestPhase::ToolCalling {
-            return None;
-        }
-        let u = self.cycle_t(now_secs);
-        if u <= 0.50 {
-            Some(ease_in_out_cubic(u / 0.50))
-        } else {
-            Some(1.0 - ease_in_out_cubic((u - 0.50) / 0.50))
-        }
-    }
-
-    pub fn answering_egress_t(&self, now_secs: f64) -> Option<f32> {
-        if !self.is_active() || self.phase != RequestPhase::Answering {
-            return None;
-        }
-        let u = self.cycle_t(now_secs);
-        (u <= 0.50).then(|| 1.0 - ease_in_out_cubic(u / 0.50))
-    }
-
-    pub fn answering_ingress_t(&self, now_secs: f64) -> Option<f32> {
-        if !self.is_active() || self.phase != RequestPhase::Answering {
-            return None;
-        }
-        let u = self.cycle_t(now_secs);
-        (u > 0.50).then(|| 1.0 - ease_in_out_cubic((u - 0.50) / 0.50))
     }
 
     pub fn phase_badge(&self, now_secs: f64) -> String {
@@ -249,17 +230,17 @@ pub fn clean_flight_target_label(item: &InFlightRequest) -> String {
             .as_deref()
             .and_then(clean_mcp_tool_name)
             .or_else(|| item.model.as_deref().and_then(clean_mcp_tool_name))
-            .and_then(|clean| short_model_label(&clean))
+            .and_then(|clean| long_model_label(&clean))
             .unwrap_or_default();
     }
     item.model
         .as_deref()
-        .and_then(short_model_label)
+        .and_then(long_model_label)
         .or_else(|| {
             item.active_tool
                 .as_deref()
                 .and_then(clean_mcp_tool_name)
-                .and_then(|clean| short_model_label(&clean))
+                .and_then(|clean| long_model_label(&clean))
         })
         .unwrap_or_default()
 }

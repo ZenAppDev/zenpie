@@ -199,6 +199,8 @@ fn missing_router_plugin_always_shows_install_card_even_with_saved_routes() {
     );
 
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
+
+    shell.reduce_motion = true;
     shell.live = Some(live);
     let uninstalled_px = render_routing_offscreen(&mut shell, false);
 
@@ -278,6 +280,7 @@ fn router_schema_drives_edit_route_edit_alias_and_triggers_describe_load() {
     let (mut live, mut rx) = LiveMatrix::new_for_test();
     live.router_status = Some(active_router_status());
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Dark, true);
+    shell.reduce_motion = true;
     shell.live = Some(live);
     let _ = render_routing_offscreen(&mut shell, true);
 
@@ -582,6 +585,8 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
     });
 
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
+
+    shell.reduce_motion = true;
     shell.live = Some(live);
 
     let coding_px = render_routing_offscreen(&mut shell, false);

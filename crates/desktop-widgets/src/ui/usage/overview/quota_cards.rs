@@ -8,7 +8,7 @@ use crate::prefs::quota_provider_key;
 use crate::shell::PageId;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    c, dot, empty_state_card, hairline_h, label, mask_account, mono_chip, section_heading,
+    c, c_alpha, dot, empty_state_card, hairline_h, label, mask_account, mono_chip, section_heading,
     state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::state::{LiveMatrix, format_synced_ago};
@@ -406,6 +406,14 @@ pub fn render_quota_card(
             .when(is_hidden, |card| card.opacity(0.62))
             .justify_between()
             .children_with_response(|ui| {
+                ui.row()
+                    .w_fill()
+                    .h(3.0)
+                    .rounded_full()
+                    .bg(c(crate::ui::components::status_color(p, card_status)))
+                    .when(is_hidden || card_status == Status::Idle, |r| {
+                        r.opacity(0.28)
+                    });
                 ui.column().w_fill().min_w(0.0).gap(12.0).children(|ui| {
                     ui.row()
                         .w_fill()
@@ -456,7 +464,7 @@ pub fn render_quota_card(
                                         .is_some_and(|b| b < 0.0);
                                     label(
                                         ui,
-                                        (17.0, 600, 22.0),
+                                        (20.0, 650, 25.0),
                                         if neg { p.error } else { p.text_primary },
                                         bal,
                                     )
@@ -703,7 +711,7 @@ pub fn render_quota_card_window(
         _ => p.text_primary,
     };
 
-    ui.column().w_fill().min_w(0.0).gap(5.0).children(|ui| {
+    ui.column().w_fill().min_w(0.0).gap(6.0).children(|ui| {
         ui.row()
             .w_fill()
             .min_w(0.0)
@@ -711,11 +719,11 @@ pub fn render_quota_card_window(
             .justify_between()
             .gap(8.0)
             .children(|ui| {
-                label(ui, type_scale::CAPTION, p.text_secondary, &win.name)
+                label(ui, type_scale::SUB, p.text_secondary, &win.name)
                     .font_weight(weight(500))
                     .truncate();
-                label(ui, type_scale::CAPTION, pct_color, &headline)
-                    .font_weight(weight(600))
+                label(ui, type_scale::SUB, pct_color, &headline)
+                    .font_weight(weight(650))
                     .tabular_nums(true);
             });
 
@@ -728,7 +736,7 @@ pub fn render_quota_card_window(
                 p.primary()
             });
             let track_color = c(p.surface_container_high());
-            ui.canvas(Sizing::FILL, 6.0).paint(move |painter| {
+            ui.canvas(Sizing::FILL, 8.0).paint(move |painter| {
                 let (w, h) = painter.size();
                 let radius = h * 0.5;
                 painter.rounded(Rect::new(0.0, 0.0, w, h), radius, track_color);
@@ -752,7 +760,15 @@ pub fn render_quota_card_window(
                         label(ui, type_scale::CAPTION, p.text_secondary, sub).tabular_nums(true);
                     }
                     if let Some(r) = &reset {
-                        label(ui, type_scale::CAPTION, p.text_tertiary(), r).tabular_nums(true);
+                        ui.row()
+                            .px(6.0)
+                            .py(1.0)
+                            .rounded(5.0)
+                            .bg(c_alpha(p.surface_container_high(), 0.72))
+                            .children(|ui| {
+                                label(ui, type_scale::CAPTION, p.text_tertiary(), r)
+                                    .tabular_nums(true);
+                            });
                     }
                 });
         }

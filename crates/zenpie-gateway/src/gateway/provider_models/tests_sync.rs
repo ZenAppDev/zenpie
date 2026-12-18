@@ -894,8 +894,6 @@ fn route_sync_removes_legacy_routes_from_persisted_router_settings_not_only_cfg_
     assert_eq!(healed, 0);
     assert!(cfg.router.is_empty(), "遗留路由是仅有的路由");
 
-    // `cfg.router` 清空后宿主会原样下发路由插件的持久化设置：清理必须落到那里，
-    // 否则遗留路由会在下一次选路时复活。
     let persisted = cfg.settings("router-core", "default");
     assert_eq!(persisted["routes"], json!([]));
     assert_eq!(persisted["aliases"], json!({}));

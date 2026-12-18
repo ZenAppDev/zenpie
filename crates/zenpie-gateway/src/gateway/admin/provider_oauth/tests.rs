@@ -402,7 +402,6 @@ async fn single_flight_deduplicates_concurrent_refreshes_and_preserves_key_id() 
         "concurrent callers must share 1 flight"
     );
 
-    // 校验磁盘配置中 key_id / label / weight / priority 及其他密钥均保持不变
     let disk_cfg = GatewayConfig::load(&shared.dirs.data.join("gateway.json"), &shared.key)
         .expect("reload gateway.json");
     let keys = disk_cfg
@@ -423,7 +422,6 @@ async fn single_flight_deduplicates_concurrent_refreshes_and_preserves_key_id() 
         .expect("other key intact");
     assert_eq!(k2.secret, "sk-other-key-unchanged");
 
-    // 校验内存中 HostKeyPools 与脱敏快照包含新旧令牌
     let mem_entries = shared.keypools.pool_entries("provider-codex", "codex");
     let mem_k1 = mem_entries
         .iter()
@@ -483,7 +481,6 @@ async fn cancel_immune_refresh_persists_rotated_token_even_when_caller_drops() {
         key_id,
     };
 
-    // 模拟调用方在刷新中途断开/超时，主动 drop future
     let timed_out = tokio::time::timeout(
         Duration::from_millis(40),
         shared.provider_oauth.refresh_key(
@@ -499,7 +496,6 @@ async fn cancel_immune_refresh_persists_rotated_token_even_when_caller_drops() {
         "caller future must be dropped on timeout"
     );
 
-    // 确认后台任务仍在执行并放行
     release.notify_one();
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -543,7 +539,6 @@ async fn concurrent_relogin_is_not_overwritten_by_stale_refresh_or_marked_invali
         0,
     );
 
-    // 场景 1：刷新中途用户重新登录，过时刷新成功返回不能覆盖新凭据
     let started1 = Arc::new(Notify::new());
     let release1 = Arc::new(Notify::new());
     let mock1 = MockExecutor::new(vec![ScriptedCall {
@@ -574,7 +569,6 @@ async fn concurrent_relogin_is_not_overwritten_by_stale_refresh_or_marked_invali
     });
 
     started1.notified().await;
-    // 用户并发重新登录写入新凭据
     let user_new_secret = oauth_secret_json(
         &user_new_jwt,
         "rt_user_fresh_login",
@@ -596,7 +590,6 @@ async fn concurrent_relogin_is_not_overwritten_by_stale_refresh_or_marked_invali
         "fresh user login must not be overwritten by stale refresh"
     );
 
-    // 场景 2：刷新中途用户再次重新登录，过时刷新返回 needs-reauth 不能把新凭据标为 Invalid
     let started2 = Arc::new(Notify::new());
     let release2 = Arc::new(Notify::new());
     let mock2 = MockExecutor::new(vec![ScriptedCall {
@@ -655,7 +648,6 @@ async fn keepalive_pass_handles_expiring_idle_stagger_backoff_and_needs_reauth()
     let long_jwt = make_jwt(base_now + 30 * 86400, base_now - 10 * 86400);
     let fresh_jwt = make_jwt(base_now + 24 * 3600, base_now - 60);
 
-    // 1. 临近过期（exp <= now + 5m）
     let k_expiring = add_pool_key_and_rebuild(
         &shared,
         "provider-codex",
@@ -670,7 +662,6 @@ async fn keepalive_pass_handles_expiring_idle_stagger_backoff_and_needs_reauth()
         1,
         0,
     );
-    // 2. 闲置 10 天（>= 8d）
     let k_idle_a = add_pool_key_and_rebuild(
         &shared,
         "provider-codex",
@@ -685,7 +676,6 @@ async fn keepalive_pass_handles_expiring_idle_stagger_backoff_and_needs_reauth()
         1,
         1,
     );
-    // 3. 闲置 9 天（>= 8d，验证错峰：同轮只刷新 1 个闲置账号）
     let k_idle_b = add_pool_key_and_rebuild(
         &shared,
         "provider-codex",
@@ -700,7 +690,6 @@ async fn keepalive_pass_handles_expiring_idle_stagger_backoff_and_needs_reauth()
         1,
         2,
     );
-    // 4. 新鲜账号（不应触发刷新）
     let _k_fresh = add_pool_key_and_rebuild(
         &shared,
         "provider-codex",
@@ -718,7 +707,6 @@ async fn keepalive_pass_handles_expiring_idle_stagger_backoff_and_needs_reauth()
 
     let new_jwt = make_jwt(base_now + 20 * 86400, base_now);
     let mock = MockExecutor::new(vec![
-        // Pass 1: expiring 成功
         ScriptedCall {
             delay: Duration::ZERO,
             gate_started: None,
@@ -731,7 +719,6 @@ async fn keepalive_pass_handles_expiring_idle_stagger_backoff_and_needs_reauth()
                 "last_refresh": base_now,
             })),
         },
-        // Pass 1: idle_a（最久未刷新）成功
         ScriptedCall {
             delay: Duration::ZERO,
             gate_started: None,
@@ -744,14 +731,12 @@ async fn keepalive_pass_handles_expiring_idle_stagger_backoff_and_needs_reauth()
                 "last_refresh": base_now,
             })),
         },
-        // Pass 3 (+1h): idle_b 遭遇临时错误（超时）-> 不标 Invalid，进入退避
         ScriptedCall {
             delay: Duration::ZERO,
             gate_started: None,
             gate_release: None,
             result: Err(RefreshExecError::Call(CallError::Timeout)),
         },
-        // Pass 5 (退避结束后): idle_b 返回 needs-reauth -> 标记 Invalid
         ScriptedCall {
             delay: Duration::ZERO,
             gate_started: None,
@@ -764,7 +749,6 @@ async fn keepalive_pass_handles_expiring_idle_stagger_backoff_and_needs_reauth()
     ]);
     shared.provider_oauth.set_executor(Arc::clone(&mock) as _);
 
-    // Pass 1: 刷新 expiring + idle_a（跳过 idle_b 错峰，跳过 fresh）
     let _ = shared
         .provider_oauth
         .run_keepalive_pass(&shared, base_now)
@@ -789,21 +773,18 @@ async fn keepalive_pass_handles_expiring_idle_stagger_backoff_and_needs_reauth()
         ]
     );
 
-    // 校验 oauth-keepalive.json 不含任何令牌明文
     let state_raw = std::fs::read_to_string(shared.dirs.state.join(KEEPALIVE_STATE_FILENAME))
         .expect("state file");
     assert!(!state_raw.contains("rt_exp_rotated"));
     assert!(!state_raw.contains("rt_idle_a_rotated"));
     assert!(!state_raw.contains(&new_jwt));
 
-    // Pass 2 (+5m): 仍在 1h 错峰窗口内，不刷新 idle_b
     let _ = shared
         .provider_oauth
         .run_keepalive_pass(&shared, base_now + 300)
         .await;
     assert_eq!(mock.call_count(), 2);
 
-    // Pass 3 (+1h): 错峰结束，尝试刷新 idle_b，遭遇临时超时错误 -> 保持 Healthy 且进入 60s 退避
     let _ = shared
         .provider_oauth
         .run_keepalive_pass(&shared, base_now + 3600)
@@ -817,14 +798,12 @@ async fn keepalive_pass_handles_expiring_idle_stagger_backoff_and_needs_reauth()
         "transient error must NOT mark key Invalid"
     );
 
-    // Pass 4 (+1h + 30s): 仍在 60s 退避期内，跳过 idle_b
     let _ = shared
         .provider_oauth
         .run_keepalive_pass(&shared, base_now + 3630)
         .await;
     assert_eq!(mock.call_count(), 3);
 
-    // Pass 5 (+1h + 61s): 退避结束，idle_b 返回 needs-reauth -> 标记 Invalid 并落盘 keypool-health.json
     let _ = shared
         .provider_oauth
         .run_keepalive_pass(&shared, base_now + 3661)
@@ -840,7 +819,6 @@ async fn keepalive_pass_handles_expiring_idle_stagger_backoff_and_needs_reauth()
         std::fs::read_to_string(shared.dirs.keypool_health_path()).expect("health file");
     assert!(health_file.contains("\"status\": \"invalid\""));
 
-    // Pass 6 (+2h): Invalid 账号不再被保活轮询重试
     let _ = shared
         .provider_oauth
         .run_keepalive_pass(&shared, base_now + 7200)
@@ -864,7 +842,6 @@ async fn pre_call_refresh_before_models_rotates_token_and_recovers_cooling_healt
         1,
         0,
     );
-    // 先标记为冷却态，验证刷新成功后原地恢复为 Healthy
     shared.keypools.report(
         "provider-codex",
         "codex",
@@ -892,7 +869,6 @@ async fn pre_call_refresh_before_models_rotates_token_and_recovers_cooling_healt
     }]);
     shared.provider_oauth.set_executor(Arc::clone(&mock) as _);
 
-    // 模拟 models 派发前调用 ensure_pool_fresh_before_call
     shared
         .provider_oauth
         .ensure_pool_fresh_before_call(&shared, "provider-codex", "codex", "codex")
@@ -905,7 +881,6 @@ async fn pre_call_refresh_before_models_rotates_token_and_recovers_cooling_healt
         Some(Health::Healthy)
     );
 
-    // KeyPool 现在直接把新令牌租给 models / call，且二次预检不再触发刷新
     let lease = shared
         .keypools
         .acquire("provider-codex", "codex")
@@ -934,7 +909,6 @@ async fn unsupported_refresh_skips_until_secret_changes_and_pre_call_survives_mo
     let exp_jwt = make_jwt(now + 30, now - 3600);
     let new_jwt = make_jwt(now + 7200, now);
 
-    // 1. 测试 unsupported：不标记 Invalid，相同指纹后续巡检跳过，更换凭据后恢复刷新
     let k_unsup = add_pool_key_and_rebuild(
         &shared,
         "provider-codex",
@@ -980,14 +954,12 @@ async fn unsupported_refresh_skips_until_secret_changes_and_pre_call_survives_mo
             .key_health("provider-codex", "codex", k_unsup),
         Some(Health::Healthy)
     );
-    // 相同 secret 再次巡检被跳过
     let _ = shared
         .provider_oauth
         .run_keepalive_pass(&shared, now + 60)
         .await;
     assert_eq!(mock_unsup.call_count(), 1);
 
-    // 更换 secret 后不再被旧 unsupported 屏蔽，顺利完成刷新
     let replaced_secret =
         oauth_secret_json(&exp_jwt, "rt_unsup_v2", Some(now + 30), Some(now - 3600));
     replace_pool_key_secret(
@@ -1006,7 +978,6 @@ async fn unsupported_refresh_skips_until_secret_changes_and_pre_call_survives_mo
     let entries = shared.keypools.pool_entries("provider-codex", "codex");
     assert!(entries[0].1.contains("rt_unsup_v2_rotated"));
 
-    // 2. 模拟 models 调用方在 pre-call 刷新期间被短超时取消，脱离任务仍完成写回
     let exp2_secret = oauth_secret_json(
         &exp_jwt,
         "rt_models_race_old",

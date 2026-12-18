@@ -25,27 +25,16 @@ use super::providers::{parse_provider_descriptors, redact_quota_message};
 use crate::gateway::provider_models::active_provider_plugins;
 use crate::gateway::{GatewayError, Shared, lock, shutdown_signal};
 
-/// 距离访问令牌过期不足 5 分钟时触发主动刷新（对齐 codex-rs / magpie）。
 pub(crate) const PROACTIVE_EXPIRY_LEAD_SECS: u64 = 5 * 60;
-/// 闲置账号每 8 天保活一次（对齐 codex-rs `TOKEN_REFRESH_INTERVAL` 与 magpie `keepAliveEvery`）。
 pub(crate) const KEEP_ALIVE_IDLE_SECS: u64 = 8 * 24 * 3600;
-/// `provider#refresh` 脱离调用方取消的独立超时预算。
 pub(crate) const PROVIDER_REFRESH_BUDGET: Duration = Duration::from_secs(30);
-/// 后台保活循环首次巡检延迟。
 const KEEPALIVE_INITIAL_DELAY: Duration = Duration::from_secs(30);
-/// 后台保活循环最短休眠，防止退避态自旋。
 const KEEPALIVE_MIN_POLL: Duration = Duration::from_secs(15);
-/// 后台保活循环最长休眠，保证新登录凭据及时被发现。
 const KEEPALIVE_MAX_POLL: Duration = Duration::from_secs(5 * 60);
-/// `list-providers` 元数据查询预算。
 const PROVIDER_LIST_BUDGET: Duration = Duration::from_secs(10);
-/// 临近过期刷新失败的指数退避上限（30 分钟，对齐 magpie `keepAliveBackoff`）。
 const PROACTIVE_BACKOFF_MAX_SECS: u64 = 30 * 60;
-/// 8 天闲置保活失败的指数退避上限（6 小时，对齐 magpie `keepAliveRetry`）。
 const SCHEDULED_BACKOFF_MAX_SECS: u64 = 6 * 3600;
-/// 多账号闲置保活错峰间隔（每小时最多 1 个闲置账号，对齐 magpie `keepAliveAtOnce = 1`）。
 const SCHEDULED_STAGGER_SECS: u64 = 3600;
-/// 持久化状态文件名（仅保存不可逆指纹与时间戳，不含任何凭据明文）。
 const KEEPALIVE_STATE_FILENAME: &str = "oauth-keepalive.json";
 const KEEPALIVE_STATE_SCHEMA_VERSION: u32 = 1;
 
@@ -204,7 +193,6 @@ impl Drop for FlightCleanupGuard {
     }
 }
 
-/// 宿主机侧 Provider OAuth 单飞刷新与后台保活协调器。
 pub(crate) struct ProviderOAuthCoordinator {
     state_path: PathBuf,
     persist_lock: Mutex<()>,
@@ -428,8 +416,6 @@ impl ProviderOAuthCoordinator {
         }
     }
 
-    /// 单飞且免疫调用方取消的 OAuth 刷新入口。
-    /// 即使调用方 future 被 drop / 超时取消，后台脱离任务仍会完成刷新并原子写回新令牌。
     #[cfg(test)]
     pub(crate) async fn refresh_key(
         self: &Arc<Self>,
@@ -727,8 +713,6 @@ impl ProviderOAuthCoordinator {
         }
     }
 
-    /// 在 `models` / `quota` / `call` 派发前对临近过期（`exp <= now + 5m`）的 OAuth 密钥执行
-    /// 脱离调用超时预算的主动刷新。对 API Key 或未临期令牌是纯内存快速路径。
     pub(crate) async fn ensure_pool_fresh_before_call(
         self: &Arc<Self>,
         s: &Arc<Shared>,
@@ -778,8 +762,6 @@ impl ProviderOAuthCoordinator {
         }
     }
 
-    /// 执行一轮后台保活巡检：刷新临近过期凭据，以及错峰刷新最多 1 个 8 天闲置凭据，
-    /// 返回距离下次巡检的建议休眠时长。
     pub(crate) async fn run_keepalive_pass(
         self: &Arc<Self>,
         s: &Arc<Shared>,
@@ -943,7 +925,6 @@ async fn resolve_pool_provider_ids(
     map
 }
 
-/// 网关后台 Provider OAuth 保活任务。
 pub(crate) async fn background_keepalive_loop(s: Arc<Shared>) {
     let stop = shutdown_signal(Arc::clone(&s));
     tokio::pin!(stop);

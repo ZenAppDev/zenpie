@@ -3,8 +3,8 @@ use crate::hub;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{c, hairline_h, label};
-use crate::ui::motion::overlay_shadow;
-use cpui::{Color, Place, Ui};
+use crate::ui::motion::{entrance, modal_scrim, overlay_shadow};
+use cpui::{Place, Ui};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{AddPoolKeyRequest, PoolKeyStatus, UpdatePoolKeyRequest};
 
@@ -79,6 +79,7 @@ impl PoolKeyModalState {
         ui: &mut Ui<'_>,
         p: &Palette,
         tx: &UnboundedSender<Command>,
+        reduce_motion: bool,
     ) -> PoolKeyModalOutcome {
         if let Some(call) = self.inflight.as_mut()
             && let Some(res) = call.poll(ui)
@@ -102,7 +103,8 @@ impl PoolKeyModalState {
 
         let busy = self.inflight.is_some();
         let is_edit = self.edit_key_id.is_some();
-        let scrim = Color::hex(0x000000).alpha(if p.is_dark() { 0.56 } else { 0.35 });
+        let shown = entrance(ui, "pool-key-modal", reduce_motion, 0.18);
+        let scrim = modal_scrim(p, shown);
         let (blur, oy, shadow_col) = overlay_shadow(p);
         let mut close_clicked = false;
         let mut submit_clicked = false;
@@ -121,6 +123,8 @@ impl PoolKeyModalState {
                     .bg(c(p.elevated))
                     .border(1.0, c(p.border_strong))
                     .shadow(blur, oy, shadow_col)
+                    .offset(0.0, 8.0 * (1.0 - shown))
+                    .opacity(shown)
                     .children(|ui| {
                         label(ui, type_scale::H1, p.text_primary, &self.title).w_fill();
                         if let Some(desc) = &self.description {

@@ -1,16 +1,11 @@
 use base64::Engine as _;
 use serde_json::Value;
 
-/// 从 KeyPool 凭据原文中提取的可刷新 OAuth 元信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OAuthSecretInfo {
-    /// 非空 refresh_token（用于判断凭据是否可刷新及并发改密校验）。
     pub(crate) refresh_token: String,
-    /// 原文 SHA-256 十六进制指纹（仅作不可逆指纹，绝不落盘明文）。
     pub(crate) secret_sha256: String,
-    /// Access Token 过期时间戳（Unix 秒），优先读取显式 `expires_at` / `expiresAt`，回退 JWT `exp`。
     pub(crate) expires_at: Option<u64>,
-    /// 上次刷新时间戳（Unix 秒），读取 `last_refresh` / `lastRefresh` / `updated_at`，回退 JWT `iat`。
     pub(crate) last_refresh: Option<u64>,
 }
 
@@ -67,7 +62,6 @@ fn pick_timestamp(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Option
     None
 }
 
-/// 解析 JWT payload 中的 `(exp, iat)` Unix 秒时间戳。
 pub(crate) fn decode_jwt_times(token: &str) -> (Option<u64>, Option<u64>) {
     let mut parts = token.trim().split('.');
     let (Some(_header), Some(payload), Some(_sig), None) =
@@ -89,7 +83,6 @@ pub(crate) fn decode_jwt_times(token: &str) -> (Option<u64>, Option<u64>) {
     (exp, iat)
 }
 
-/// 纯 Rust RFC3339 时间字符串解析（支持 `Z`、`±HH:MM` 与小数秒），返回 Unix 秒。
 pub(crate) fn parse_rfc3339_unix_secs(input: &str) -> Option<u64> {
     let s = input.trim();
     if s.len() < 20 {
@@ -153,7 +146,6 @@ pub(crate) fn parse_rfc3339_unix_secs(input: &str) -> Option<u64> {
     u64::try_from(utc_secs).ok()
 }
 
-/// Howard Hinnant civil-to-days 算法：将公历年月日转换为距 1970-01-01 的天数。
 fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     let max_day = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
@@ -177,7 +169,6 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     Some(era * 146_097 + (doe as i64) - 719_468)
 }
 
-/// 检测一条 KeyPool 明文是否为包含 `refresh_token` 的可刷新 OAuth 凭据。
 pub(crate) fn inspect_oauth_secret(raw: &str) -> Option<OAuthSecretInfo> {
     let trimmed = raw.trim_start();
     if !trimmed.starts_with('{') {
@@ -219,8 +210,6 @@ pub(crate) fn secret_fingerprint(raw: &str) -> String {
     zenpie_x::crypto::sha256_hex(raw.as_bytes())
 }
 
-/// 校验 `provider#refresh` 返回的 JSON 是否为可落盘的完整凭据对象，
-/// 避免非令牌响应（如 `{"refreshed": true}`）误覆盖原始密钥。
 pub(crate) fn is_valid_refreshed_credential(val: &Value) -> bool {
     let Some(map) = val.as_object() else {
         return false;
@@ -254,8 +243,6 @@ pub(crate) fn is_valid_refreshed_credential(val: &Value) -> bool {
         })
 }
 
-/// 校验当前配置中该 key_id 对应的凭据是否仍与刷新启动时的源凭据一致，
-/// 防止后台刷新回写覆盖用户并发重新登录的新凭据（对应 magpie 的 `sameRefreshToken`）。
 pub(crate) fn matches_refresh_origin(current_raw: &str, started: &OAuthSecretInfo) -> bool {
     if secret_fingerprint(current_raw) == started.secret_sha256 {
         return true;

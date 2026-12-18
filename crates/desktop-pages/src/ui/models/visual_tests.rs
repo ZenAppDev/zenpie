@@ -221,6 +221,8 @@ fn providers_2pane_tabs_inline_keys_batch_and_120_models_render_cleanly() {
     populate_sample_providers(&mut live);
 
     let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+
+    shell.reduce_motion = true;
     shell.live = Some(live);
     shell.models_ui.selected_group = Some("provider-openai".into());
 
@@ -348,6 +350,8 @@ fn routing_top_tabs_inline_composer_aliases_and_4x4_matrix_render_cleanly() {
     }];
 
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Dark, true);
+
+    shell.reduce_motion = true;
     shell.live = Some(live);
 
     let routes_px = render_offscreen(&mut shell, true);
@@ -383,6 +387,8 @@ fn tray_close_reopen_resets_window_state_and_renders_cleanly() {
     populate_sample_providers(&mut live);
 
     let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+
+    shell.reduce_motion = true;
     shell.live = Some(live);
     shell.models_ui.provider_search_query = "o3-reasoner".into();
     shell.models_ui.provider_tab = ProviderDetailTab::Models;
@@ -579,6 +585,7 @@ fn empty_custom_provider_plugin_is_probed_once_and_resolved_via_list_presets() {
         ..LocalPluginsSnapshot::default()
     });
     let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+    shell.reduce_motion = true;
     shell.live = Some(live);
     let _ = render_offscreen(&mut shell, false);
     let _ = render_offscreen(&mut shell, false);
@@ -620,6 +627,8 @@ fn custom_std_dialog_renders_templates_protocols_and_basic_info_cleanly() {
     })));
 
     let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+
+    shell.reduce_motion = true;
     shell.live = Some(live);
     shell
         .models_ui
@@ -752,6 +761,8 @@ fn providers_keys_tab_omits_quota_card_and_plugin_tab_fills_detail_width() {
     assert_eq!(team_cap.protocols, vec!["openai", "anthropic", "gemini"]);
 
     let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
+
+    shell.reduce_motion = true;
     shell.live = Some(live);
     shell.models_ui.selected_group = Some("provider-openai".into());
 

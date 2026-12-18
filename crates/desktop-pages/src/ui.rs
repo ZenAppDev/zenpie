@@ -429,7 +429,20 @@ impl ShellView {
                             .children(|ui| {
                                 self.remote_workspace_banner(ui);
                                 ui.column().fill().overflow_hidden().children(|ui| {
-                                    self.content(ui);
+                                    let page_progress = crate::ui::motion::entrance(
+                                        ui,
+                                        ("page-content", &self.page),
+                                        self.reduce_motion,
+                                        0.16,
+                                    );
+                                    ui.column()
+                                        .fill()
+                                        .min_w(0.0)
+                                        .offset(0.0, 6.0 * (1.0 - page_progress))
+                                        .opacity(page_progress)
+                                        .children(|ui| {
+                                            self.content(ui);
+                                        });
                                     self.render_key_sheets_overlay(ui);
                                 });
                             });

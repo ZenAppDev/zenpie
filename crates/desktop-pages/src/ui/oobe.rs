@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use cpui::{Color, Place, Ui};
+use cpui::{Place, Ui};
 use cpui_icons::IconName;
 use zenpie_x::ota::UpdateChannel;
 
@@ -8,7 +8,7 @@ use crate::session::Command;
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{c, c_alpha, label};
-use crate::ui::motion::{motion_for, overlay_shadow};
+use crate::ui::motion::{modal_scrim, overlay_shadow, slide_over_progress};
 
 pub(in crate::ui) struct RecommendedPlugin {
     pub id: &'static str,
@@ -56,16 +56,12 @@ impl ShellView {
     }
 
     pub(in crate::ui) fn oobe_overlay(&mut self, ui: &mut Ui<'_>) {
-        let shown = ui.animate_with(
-            "oobe-shown",
-            if self.oobe_visible() { 1.0 } else { 0.0 },
-            motion_for(self.reduce_motion, 0.18),
-        );
+        let shown = slide_over_progress(ui, "oobe-shown", self.oobe_visible(), self.reduce_motion);
         if !self.oobe_visible() || shown <= 0.01 {
             return;
         }
         let p = *self.palette();
-        let scrim = Color::hex(0x000000).alpha(if p.is_dark() { 0.56 } else { 0.35 } * shown);
+        let scrim = modal_scrim(&p, shown);
         let (blur, oy, shadow_col) = overlay_shadow(&p);
         let installed: Vec<bool> = RECOMMENDED_PLUGINS
             .iter()
@@ -91,6 +87,7 @@ impl ShellView {
                     .bg(c(p.elevated))
                     .border(1.0, c_alpha(p.hairline, 0.9))
                     .shadow(blur, oy, shadow_col)
+                    .offset(0.0, 8.0 * (1.0 - shown))
                     .opacity(shown)
                     .children(|ui| {
                         ui.row().items_center().gap(10.0).children(|ui| {

@@ -2,6 +2,7 @@ pub use super::components::state_layer_hover;
 use super::components::{c, label, tonal_section};
 use crate::tokens::{Palette, grid_columns, size, type_scale};
 use cpui::{Color, Motion, Ui};
+use std::hash::Hash;
 
 #[inline]
 pub fn motion_for(reduce_motion: bool, seconds: f32) -> Motion {
@@ -10,6 +11,44 @@ pub fn motion_for(reduce_motion: bool, seconds: f32) -> Motion {
     } else {
         Motion::new(seconds).cubic_bezier(0.2, 0.0, 0.0, 1.0)
     }
+}
+
+pub fn entrance(ui: &mut Ui<'_>, key: impl Hash, reduce_motion: bool, seconds: f32) -> f32 {
+    if reduce_motion {
+        return 1.0;
+    }
+    let first = ui.local_mut(
+        ("entrance-local", &key),
+        || true,
+        |pending| std::mem::replace(pending, false),
+    );
+    let shown = ui.animate_with(
+        ("entrance", &key),
+        if first { 0.0 } else { 1.0 },
+        motion_for(reduce_motion, seconds),
+    );
+    if first {
+        ui.request_repaint();
+    }
+    shown
+}
+
+pub fn slide_over_progress(
+    ui: &mut Ui<'_>,
+    key: impl Hash,
+    open: bool,
+    reduce_motion: bool,
+) -> f32 {
+    ui.animate_with(
+        key,
+        if open { 1.0 } else { 0.0 },
+        motion_for(reduce_motion, 0.18),
+    )
+}
+
+#[inline]
+pub fn modal_scrim(p: &Palette, shown: f32) -> Color {
+    Color::hex(0x000000).alpha(if p.is_dark() { 0.56 } else { 0.35 } * shown)
 }
 
 #[inline]

@@ -22,6 +22,7 @@ pub struct UsageTelemetrySummary {
     pub cache_write_tokens: u64,
     pub cache_hit_rate_pct: Option<f64>,
     pub avg_ttft_ms: Option<u64>,
+    pub avg_thinking_ms: Option<u64>,
     pub p50_ttft_ms: Option<u64>,
     pub avg_latency_ms: Option<u64>,
     pub output_tokens_per_sec: Option<f64>,
@@ -49,6 +50,7 @@ impl UsageTelemetrySummary {
             cache_write_tokens: s.cache_write_tokens,
             cache_hit_rate_pct: s.cache_hit_rate_pct,
             avg_ttft_ms: s.avg_ttft_ms,
+            avg_thinking_ms: None,
             p50_ttft_ms: s.p50_ttft_ms,
             avg_latency_ms: s.avg_latency_ms,
             output_tokens_per_sec: s.output_tps,
@@ -67,6 +69,7 @@ impl UsageTelemetrySummary {
             ..Self::default()
         };
         let mut ttfts: Vec<u64> = Vec::new();
+        let mut thinking_ttfts: Vec<u64> = Vec::new();
         let mut latency_sum: u64 = 0;
         let mut tps_tokens: u64 = 0;
         let mut tps_gen_ms: u64 = 0;
@@ -100,6 +103,9 @@ impl UsageTelemetrySummary {
             latency_sum = latency_sum.saturating_add(t.total_ms);
             if let Some(ttft) = t.ttft_ms {
                 ttfts.push(ttft);
+                if t.reasoning_tokens.unwrap_or(0) > 0 || t.reasoning_observed {
+                    thinking_ttfts.push(ttft);
+                }
             }
             if let Some(inp) = t.input_tokens {
                 s.has_token_data = true;
@@ -150,6 +156,10 @@ impl UsageTelemetrySummary {
             } else {
                 (ttfts[mid - 1] + ttfts[mid]) / 2
             });
+        }
+        if !thinking_ttfts.is_empty() {
+            let sum: u64 = thinking_ttfts.iter().copied().sum();
+            s.avg_thinking_ms = Some(sum / thinking_ttfts.len() as u64);
         }
         if s.inference_requests > 0 {
             s.avg_latency_ms = Some(latency_sum / s.inference_requests as u64);

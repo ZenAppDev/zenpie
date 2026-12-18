@@ -534,8 +534,9 @@ impl ShellView {
             }
 
             let mut sheet_actions = Vec::new();
-            render_agent_model_sheet(ui, &p, allow_escape, &mut sheet_actions);
-            render_agent_model_list_sheet(ui, &p, allow_escape, &mut sheet_actions);
+            let reduce_motion = self.reduce_motion();
+            render_agent_model_sheet(ui, &p, allow_escape, reduce_motion, &mut sheet_actions);
+            render_agent_model_list_sheet(ui, &p, allow_escape, reduce_motion, &mut sheet_actions);
             for action in sheet_actions {
                 self.handle_agent_action(action);
             }

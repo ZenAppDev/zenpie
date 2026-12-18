@@ -1,5 +1,3 @@
-//! 遗留路由把请求引向已卸载的供应商插件时，网关应剔除该候选并回退到直连解析。
-
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -19,8 +17,6 @@ use super::{
 use crate::gateway::provider_models::ProviderMeta;
 use crate::gateway::trace::TraceBuilder;
 
-/// 模拟 router-core 对「供应商/模型」的聚合：只按 provider + model 匹配已配置的候选，
-/// 不校验候选的插件是否还在。
 struct LegacyRouteRouter;
 
 impl SlotHandler for LegacyRouteRouter {
@@ -65,7 +61,6 @@ async fn router_candidate_of_uninstalled_provider_plugin_falls_back_to_direct_re
         .activate(Slot::Router, "router-core", Arc::new(LegacyRouteRouter))
         .expect("activate router");
 
-    // 该模型实际由仍在运行的 provider-kimi 提供。
     shared
         .bus
         .activate_multi(Slot::Provider, "provider-kimi", Arc::new(NoopProvider))
@@ -139,8 +134,6 @@ async fn router_candidate_of_uninstalled_provider_plugin_falls_back_to_direct_re
     )
     .await;
 
-    // 测试里的供应商只是总线上的替身，没有可加载的 wasm 实例，所以止步于 provider_unavailable；
-    // 关键在于请求已交给仍在运行的 provider-kimi，而不是 404「没有可用路由」。
     assert_eq!(resp.status, StatusCode::BAD_GATEWAY);
     let err: serde_json::Value =
         serde_json::from_slice(&resp.body.collect().await.expect("body")).expect("json");
