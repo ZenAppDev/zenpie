@@ -2,6 +2,8 @@ pub use desktop_widgets::ui::*;
 
 mod agents;
 mod chrome;
+#[cfg(test)]
+mod chrome_tests;
 mod global_rules;
 mod key_sheet;
 mod matrix;

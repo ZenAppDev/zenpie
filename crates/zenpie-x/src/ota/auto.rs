@@ -20,7 +20,7 @@ pub struct UpdatePreferences {
     pub auto_download: bool,
     #[serde(default = "default_true")]
     pub auto_apply_when_idle: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub auto_update_plugins: bool,
     #[serde(default)]
     pub channel: UpdateChannel,
@@ -36,7 +36,7 @@ impl Default for UpdatePreferences {
             auto_check: true,
             auto_download: false,
             auto_apply_when_idle: true,
-            auto_update_plugins: false,
+            auto_update_plugins: true,
             channel: UpdateChannel::Stable,
         }
     }
@@ -181,6 +181,23 @@ mod tests {
         opt_out.save(dir.path()).expect("save");
         let reloaded = UpdatePreferences::load(dir.path());
         assert_eq!(reloaded, opt_out);
+    }
+
+    #[test]
+    fn update_preferences_update_plugins_unless_the_user_turned_it_off() {
+        assert!(UpdatePreferences::default().auto_update_plugins);
+        let without_field: UpdatePreferences =
+            serde_json::from_str(r#"{"auto_check":true,"auto_download":false,"channel":"stable"}"#)
+                .expect("parse prefs without auto_update_plugins");
+        assert!(
+            without_field.auto_update_plugins,
+            "auto_update_plugins missing from update-prefs.json must default to true"
+        );
+        let opted_out: UpdatePreferences = serde_json::from_str(
+            r#"{"auto_check":true,"auto_download":false,"auto_update_plugins":false,"channel":"stable"}"#,
+        )
+        .expect("parse prefs with auto_update_plugins off");
+        assert!(!opted_out.auto_update_plugins);
     }
 
     #[test]

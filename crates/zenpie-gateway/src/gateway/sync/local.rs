@@ -817,12 +817,16 @@ fn is_default_desktop_prefs(v: &Value) -> bool {
 pub(super) fn effective_base_hashes(
     state: &SyncState,
     local_files: &BTreeMap<String, Vec<u8>>,
+    remote_files: &BTreeMap<String, Vec<u8>>,
     sync_plugin_id: Option<&str>,
 ) -> BTreeMap<String, String> {
     let mut base = state.base_hashes.clone();
     if state.last_synced_commit.is_none() {
         for (rel, bytes) in local_files {
-            if !base.contains_key(rel) && is_empty_default_local_file(rel, bytes, sync_plugin_id) {
+            if !base.contains_key(rel)
+                && (remote_files.contains_key(rel)
+                    || is_empty_default_local_file(rel, bytes, sync_plugin_id))
+            {
                 base.insert(rel.clone(), sha256_hex(bytes));
             }
         }
@@ -1019,5 +1023,48 @@ mod tests {
             br#"{"plugins":[{"id":"tools-git-sync","active":true}],"agent_active":[]}"#,
             Some("tools-git-sync")
         ));
+    }
+
+    #[test]
+    fn unsynced_device_treats_its_copies_of_remote_files_as_the_base() {
+        let mut local = BTreeMap::new();
+        local.insert(
+            "gateway/router.json".to_string(),
+            br#"{"settings":{"request_timeout_secs":5}}"#.to_vec(),
+        );
+        local.insert(
+            "gateway/providers.json".to_string(),
+            br#"{"settings":{"tools-model-catalog":{"seeded":true}}}"#.to_vec(),
+        );
+        let mut remote = BTreeMap::new();
+        remote.insert(
+            "gateway/router.json".to_string(),
+            br#"{"settings":{"request_timeout_secs":600}}"#.to_vec(),
+        );
+
+        let base = effective_base_hashes(&SyncState::default(), &local, &remote, None);
+
+        assert_eq!(
+            base.get("gateway/router.json"),
+            Some(&sha256_hex(&local["gateway/router.json"]))
+        );
+        assert!(
+            !base.contains_key("gateway/providers.json"),
+            "a file only this device has is still published"
+        );
+
+        let empty_remote = BTreeMap::new();
+        let synced = SyncState {
+            last_synced_commit: Some("commit".into()),
+            ..SyncState::default()
+        };
+        assert!(
+            effective_base_hashes(&synced, &local, &empty_remote, None).is_empty(),
+            "a device that has synced keeps real three-way comparisons"
+        );
+        assert!(
+            effective_base_hashes(&SyncState::default(), &local, &empty_remote, None).is_empty(),
+            "an empty remote is filled from this device"
+        );
     }
 }

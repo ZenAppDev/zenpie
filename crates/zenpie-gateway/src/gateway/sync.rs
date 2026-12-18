@@ -230,7 +230,12 @@ pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
             )
             .unwrap_or_default();
             let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
-            let eff_base = effective_base_hashes(&state, &local_files, sync_plugin_id.as_deref());
+            let eff_base = effective_base_hashes(
+                &state,
+                &local_files,
+                &remote_scoped,
+                sync_plugin_id.as_deref(),
+            );
             let (plan, _) = plugin_transport::plan_merge(
                 s,
                 backend.as_ref(),
@@ -434,7 +439,12 @@ pub(crate) async fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
         now_unix_secs(),
         Some(&backend.plugin_id),
     );
-    let eff_base = effective_base_hashes(&state, &local_files, Some(&backend.plugin_id));
+    let eff_base = effective_base_hashes(
+        &state,
+        &local_files,
+        &remote_scoped,
+        Some(&backend.plugin_id),
+    );
     let (plan, _) = plugin_transport::plan_merge(
         s,
         Some(&backend),
@@ -499,7 +509,12 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
         BTreeMap::new()
     };
 
-    let eff_base = effective_base_hashes(&state, &local_files, Some(&backend.plugin_id));
+    let eff_base = effective_base_hashes(
+        &state,
+        &local_files,
+        &remote_scoped,
+        Some(&backend.plugin_id),
+    );
     let (plan, auto_resolutions) = plugin_transport::plan_merge(
         s,
         Some(&backend),
@@ -679,7 +694,12 @@ async fn sync_push_with_cfg(
         )?;
         let remote_scoped = filter_remote_for_scope(&remote_full, include_local, cfg);
         refresh_local_timestamps(&mut state, &local_files, now, Some(&backend.plugin_id));
-        let eff_base = effective_base_hashes(&state, &local_files, Some(&backend.plugin_id));
+        let eff_base = effective_base_hashes(
+            &state,
+            &local_files,
+            &remote_scoped,
+            Some(&backend.plugin_id),
+        );
         let (plan, _) = plugin_transport::plan_merge(
             s,
             Some(&backend),

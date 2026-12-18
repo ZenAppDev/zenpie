@@ -170,7 +170,7 @@ impl ShellView {
                             for (title, summary, checked) in [
                                 (
                                     "自动更新（含测试版）",
-                                    "启动与每日自动检查更新，空闲时自动安装重启，并接收预发布测试版。",
+                                    "启动与每日自动检查应用与插件更新，空闲时自动安装重启，并接收预发布测试版。",
                                     &mut auto_update,
                                 ),
                                 (
@@ -263,6 +263,7 @@ impl ShellView {
                     next.auto_apply_when_idle = false;
                     next.channel = UpdateChannel::Stable;
                 }
+                next.auto_update_plugins = self.oobe_auto_update;
                 let _ = live.tx.send(Command::SetUpdatePrefs(next));
                 if live.autostart != self.oobe_autostart {
                     live.autostart = self.oobe_autostart;
