@@ -43,9 +43,13 @@ pub(in crate::ui) fn default_oobe_selection() -> BTreeSet<String> {
 
 impl ShellView {
     pub(in crate::ui) fn oobe_visible(&self) -> bool {
-        self.live
-            .as_ref()
-            .is_some_and(|live| live.snapshot_loaded && !live.prefs.oobe_completed)
+        self.live.as_ref().is_some_and(|live| {
+            let has_plugins = live
+                .local_plugins
+                .as_ref()
+                .is_some_and(|snap| !snap.installed.is_empty());
+            live.snapshot_loaded && !live.prefs.oobe_completed && !has_plugins
+        })
     }
 
     fn plugin_installed(&self, id: &str) -> bool {
