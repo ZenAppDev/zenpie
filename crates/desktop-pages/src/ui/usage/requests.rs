@@ -332,6 +332,7 @@ fn render_request_compact_row(
     let route_alias = trace_route_alias(t);
     let mismatch = trace_model_mismatch(t);
     let tool_badge = format_tool_calls_badge(t);
+    let ws_badge = format_web_search_badge(t);
 
     let latency_tps = match trace_output_tps(t) {
         Some(tps) if tps >= 10.0 => {
@@ -520,6 +521,28 @@ fn render_request_compact_row(
                                         .bg(c_alpha(
                                             p.accent,
                                             if p.is_dark() { 0.18 } else { 0.11 },
+                                        ))
+                                        .items_center()
+                                        .children(|ui| {
+                                            ui.text(badge)
+                                                .text_size(11.5)
+                                                .font_weight(weight(500))
+                                                .text_color(c(if selected {
+                                                    p.on_primary_container()
+                                                } else {
+                                                    p.accent_text()
+                                                }));
+                                        });
+                                }
+
+                                if let Some(badge) = &ws_badge {
+                                    ui.row()
+                                        .px(6.0)
+                                        .py(1.0)
+                                        .rounded(5.0)
+                                        .bg(c_alpha(
+                                            p.accent,
+                                            if p.is_dark() { 0.14 } else { 0.08 },
                                         ))
                                         .items_center()
                                         .children(|ui| {

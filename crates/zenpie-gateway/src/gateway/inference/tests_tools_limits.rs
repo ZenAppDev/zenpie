@@ -628,26 +628,17 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
         .expect("catalog");
     assert!(cat.is_empty());
 
-    let h1 = super::web_search::run_mcp_web_search(
-        &shared,
-        Some("claude"),
-        "rust async",
-        Some(5),
-        &[],
-        &[],
-    )
-    .await
-    .expect("first search");
-    let h2 = super::web_search::run_mcp_web_search(
-        &shared,
-        Some("claude"),
-        "rust async",
-        Some(5),
-        &[],
-        &[],
-    )
-    .await
-    .expect("second cached search");
+    let meta = super::web_search::SearchCallMeta {
+        request_id: None,
+        agent: Some("claude"),
+        caller_key_id: None,
+    };
+    let h1 = super::web_search::run_mcp_web_search(&shared, &meta, "rust async", Some(5), &[], &[])
+        .await
+        .expect("first search");
+    let h2 = super::web_search::run_mcp_web_search(&shared, &meta, "rust async", Some(5), &[], &[])
+        .await
+        .expect("second cached search");
     assert_eq!(hub_builtin.upstream_hits.load(Ordering::SeqCst), 1);
     let h1_inner: Value =
         serde_json::from_str(h1["content"][0]["text"].as_str().expect("h1 text")).expect("h1 json");
@@ -665,10 +656,9 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
         .bus
         .activate(Slot::Mcp, "mcp-hub", hub_delegated)
         .expect("activate delegated");
-    let h3 =
-        super::web_search::run_mcp_web_search(&shared, Some("claude"), "mcp docs", None, &[], &[])
-            .await
-            .expect("delegated search");
+    let h3 = super::web_search::run_mcp_web_search(&shared, &meta, "mcp docs", None, &[], &[])
+        .await
+        .expect("delegated search");
     let text = h3["content"][0]["text"].as_str().expect("raw text content");
     assert!(text.contains("https://mcp.example.test/doc"));
     assert!(text.contains("https://mcp.example.test/ref"));

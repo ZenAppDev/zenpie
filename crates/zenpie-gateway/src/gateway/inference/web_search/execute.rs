@@ -8,8 +8,8 @@ use zenpie_host::bus::{CallContext, PluginError};
 use zenpie_host::wasm::{Body, CallOutput, WasmPlugin, unwrap_result};
 
 use super::{
-    InboundWebSearchInfo, MAX_EMULATED_ROUNDS, mint_synthetic_search_id, parse_str_list,
-    run_mcp_web_search,
+    InboundWebSearchInfo, MAX_EMULATED_ROUNDS, SearchCallMeta, mint_synthetic_search_id,
+    parse_str_list, run_mcp_web_search,
 };
 use crate::gateway::Shared;
 use crate::gateway::inference::telemetry::{ServedModelSlot, extract_served_model_from_bytes};
@@ -34,6 +34,7 @@ pub(in crate::gateway::inference) struct EmulateParams {
     pub(in crate::gateway::inference) inbound_model: String,
     pub(in crate::gateway::inference) request_id: String,
     pub(in crate::gateway::inference) effective_agent: Option<String>,
+    pub(in crate::gateway::inference) caller_key_id: Option<String>,
     pub(in crate::gateway::inference) stream: bool,
     pub(in crate::gateway::inference) has_next: bool,
     pub(in crate::gateway::inference) standin_tool_name: String,
@@ -350,13 +351,19 @@ async fn run_standin_searches(
                 parse_str_list(args.get("blocked_domains"))
             };
             let shared = Arc::clone(&params.shared);
+            let request_id = params.request_id.clone();
             let agent = params.effective_agent.clone();
+            let caller_key_id = params.caller_key_id.clone();
             async move {
                 let res = if query.is_empty() {
                     Err("empty search query".to_string())
                 } else {
-                    run_mcp_web_search(&shared, agent.as_deref(), &query, count, &allowed, &blocked)
-                        .await
+                    let meta = SearchCallMeta {
+                        request_id: Some(request_id.as_str()),
+                        agent: agent.as_deref(),
+                        caller_key_id: caller_key_id.as_deref(),
+                    };
+                    run_mcp_web_search(&shared, &meta, &query, count, &allowed, &blocked).await
                 };
                 (call_id, query, res)
             }

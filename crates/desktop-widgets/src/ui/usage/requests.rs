@@ -96,6 +96,25 @@ pub fn format_trace_target_label(t: &TraceRow) -> String {
     }
 }
 
+pub fn format_web_search_badge(t: &TraceRow) -> Option<String> {
+    let mode = t
+        .web_search_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let count = t.web_search_requests.filter(|&n| n > 0);
+    let label = match (mode, count) {
+        (Some(m), Some(n)) if n > 1 => {
+            format!("{} ×{n}", super::trace_drawer::format_web_search_mode(m))
+        }
+        (Some(m), _) => super::trace_drawer::format_web_search_mode(m),
+        (None, Some(n)) if n > 1 => format!("联网搜索 ×{n}"),
+        (None, Some(_)) => "联网搜索".into(),
+        (None, None) => return None,
+    };
+    Some(label)
+}
+
 pub fn format_tool_calls_badge(t: &TraceRow) -> Option<String> {
     if !t.tool_calls.is_empty() {
         let total: u32 = t.tool_calls.iter().map(|c| c.count.max(1)).sum();

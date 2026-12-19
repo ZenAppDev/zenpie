@@ -125,6 +125,16 @@ pub fn format_drawer_reasoning_effort(t: &TraceRow, supports_reasoning: Option<b
     }
 }
 
+pub fn format_web_search_mode(mode: &str) -> String {
+    match mode.trim() {
+        "native" => "原生搜索".into(),
+        "emulated" => "MCP 模拟".into(),
+        "mcp" => "MCP 直调".into(),
+        "stripped" | "drop" => "已移除".into(),
+        other => other.to_string(),
+    }
+}
+
 pub fn format_stop_reason(reason: &str) -> String {
     match reason.trim() {
         "end_turn" | "stop" | "STOP" | "completed" => "正常完成".into(),
@@ -699,7 +709,10 @@ pub fn render_trace_drawer(
                                                 .as_deref()
                                                 .filter(|s| !s.trim().is_empty())
                                             {
-                                                Some(mode) => format!("{ws_count} 次（{mode}）"),
+                                                Some(mode) => format!(
+                                                    "{ws_count} 次（{}）",
+                                                    format_web_search_mode(mode)
+                                                ),
                                                 None => format!("{ws_count} 次"),
                                             };
                                             render_kv_cell(
@@ -715,11 +728,12 @@ pub fn render_trace_drawer(
                                             .as_deref()
                                             .filter(|s| !s.trim().is_empty())
                                         {
+                                            let mode_label = format_web_search_mode(mode);
                                             render_kv_cell(
                                                 ui,
                                                 p,
-                                                "联网搜索模式",
-                                                mode,
+                                                "联网搜索方式",
+                                                &mode_label,
                                                 p.text_primary,
                                                 false,
                                             );

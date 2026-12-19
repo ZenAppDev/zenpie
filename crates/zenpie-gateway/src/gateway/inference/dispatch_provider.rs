@@ -227,6 +227,7 @@ pub(super) async fn dispatch_provider_candidate(
             inbound_model: model.clone(),
             request_id: fed.request_id.clone(),
             effective_agent: effective_agent.map(str::to_string),
+            caller_key_id: tb.trace.key_id.clone(),
             stream,
             has_next,
             standin_tool_name,
