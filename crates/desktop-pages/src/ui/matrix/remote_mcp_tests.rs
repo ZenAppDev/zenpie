@@ -68,11 +68,11 @@ fn remote_workspace_mcp_table_and_inspector_omit_agent_and_load_mode_columns() {
     assert_eq!(probes.row_ids_rendered, vec!["context7"]);
     assert!(
         probes.header_col_centers.is_empty(),
-        "远程服务器 MCP 列表不应渲染 Harness 列"
+        "远程服务器 MCP 列表不应渲染 AI 工具列"
     );
     assert!(
         probes.cell_centers.is_empty(),
-        "远程服务器 MCP 列表不应渲染 Harness 勾选单元格"
+        "远程服务器 MCP 列表不应渲染 AI 工具勾选单元格"
     );
     assert!(
         !probes.load_mode_col_rendered,
@@ -88,7 +88,7 @@ fn remote_workspace_mcp_table_and_inspector_omit_agent_and_load_mode_columns() {
     let insp_probes = &shell.matrix_search.workbench.test_probes;
     assert!(
         !insp_probes.inspector_targets_card_rendered,
-        "远程服务器 MCP 详情不应显示 Harness 分配卡片"
+        "远程服务器 MCP 详情不应显示 AI 工具分配卡片"
     );
     assert!(
         !insp_probes.inspector_load_mode_card_rendered,
@@ -196,7 +196,7 @@ fn local_workspace_mcp_flattens_remote_server_services_into_individual_rows() {
     assert_eq!(
         probes.header_col_centers.len(),
         2,
-        "本地实例应保留全部 Harness 列"
+        "本地实例应保留全部 AI 工具列"
     );
     assert!(probes.load_mode_col_rendered, "本地实例应保留加载方式列");
     assert!(probes.switch_col_rendered, "本地实例应保留启用开关列");

@@ -331,7 +331,7 @@ impl PasteImportState {
                 ui,
                 type_scale::SUB,
                 p.text_primary,
-                "启用到哪些 Harness（不选则默认全部可用）",
+                "启用到哪些 AI 工具（不选则默认全部可用）",
             );
             ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
                 for agent in &self.agents {

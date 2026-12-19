@@ -572,6 +572,9 @@ pub fn policy_from_dto(dto: &AgentSyncPolicyDto) -> crate::agent_sync::AgentSync
         hidden_models: dto.hidden_models.clone(),
         picked_models: dto.picked_models.clone(),
         tier_rows_hidden: dto.tier_rows_hidden,
+        yolo_mode: dto.yolo_mode,
+        commit_attribution: dto.commit_attribution.clone(),
+        tier_models: dto.tier_models.clone(),
     }
 }
 
@@ -587,6 +590,9 @@ pub fn policy_to_dto(policy: &crate::agent_sync::AgentSyncPolicy) -> AgentSyncPo
         hidden_models: policy.hidden_models.clone(),
         picked_models: policy.picked_models.clone(),
         tier_rows_hidden: policy.tier_rows_hidden,
+        yolo_mode: policy.yolo_mode,
+        commit_attribution: policy.commit_attribution.clone(),
+        tier_models: policy.tier_models.clone(),
     }
 }
 

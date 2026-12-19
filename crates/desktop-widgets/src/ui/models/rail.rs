@@ -118,6 +118,7 @@ pub fn render_provider_left_rail(
                                         plugin_icon_badge(
                                             ui,
                                             p,
+                                            &group.plugin_id,
                                             icon_svg,
                                             IconName::Cpu,
                                             38.0,
@@ -391,11 +392,14 @@ pub fn render_provider_left_rail(
                                                         params.live.plugin_icon_svg(&pl.id),
                                                         IconName::Cpu,
                                                         15.0,
-                                                        if selected {
+                                                        super::super::svg_icon::plugin_brand_color(
+                                                            &pl.id,
+                                                        )
+                                                        .unwrap_or(if selected {
                                                             p.on_primary_container
                                                         } else {
                                                             p.text_secondary
-                                                        },
+                                                        }),
                                                     );
                                                     ui.column().w_fill().min_w(0.0).children(
                                                         |ui| {

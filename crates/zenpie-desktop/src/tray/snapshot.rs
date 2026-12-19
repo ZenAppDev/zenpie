@@ -51,27 +51,6 @@ pub(super) async fn probe_local_admin(dirs: &Dirs) -> Option<(AdminClient, Strin
     Some((client, inference_addr))
 }
 
-fn provider_badge_for_model(model: &str, router: Option<&RouterConfigDto>) -> String {
-    if let Some(cfg) = router {
-        let route_provider = |target: &str| {
-            cfg.routes
-                .iter()
-                .find(|r| r.name == target)
-                .and_then(|r| r.candidates.first())
-                .and_then(|c| c.provider.as_deref())
-        };
-        if let Some(prov) =
-            route_provider(model).or_else(|| cfg.aliases.get(model).and_then(|t| route_provider(t)))
-        {
-            return pretty_provider_name(prov);
-        }
-    }
-    if let Some((prefix, _)) = model.split_once('/') {
-        return pretty_provider_name(prefix);
-    }
-    "模型供应商".into()
-}
-
 fn pretty_provider_name(raw: &str) -> String {
     let trimmed = raw.trim().strip_prefix("provider-").unwrap_or(raw.trim());
     if trimmed.is_empty() {
@@ -150,12 +129,18 @@ use crate::ui::{
     strip_mcp_tool_prefix,
 };
 
+fn read_agent_icon(dirs: &Dirs, plugin_id: &str) -> Option<String> {
+    let svg = std::fs::read_to_string(dirs.plugins().join(plugin_id).join("icon.svg")).ok()?;
+    zenpie_x::icon::validate_icon_svg(&svg).ok()?;
+    Some(svg)
+}
+
 fn clean_traffic_model(raw: Option<&str>) -> Option<String> {
     let m = raw?.trim();
     if m.is_empty() || matches!(m, "—" | "-" | "MCPs") || m.starts_with("tool:") {
         None
     } else {
-        Some(m.to_string())
+        Some(desktop_model::model_names::display_model_name(m))
     }
 }
 
@@ -267,13 +252,14 @@ pub(super) fn build_agent_items_with_traffic(
             }
             let policy = policies.get(&p.id).cloned().unwrap_or_default();
             let traffic_model = traffic_agents.get(&agent_id).cloned().flatten();
-            let active_model = policy
+            let raw_active_model = policy
                 .default_model
                 .clone()
                 .filter(|m| !m.trim().is_empty())
                 .or(traffic_model)
                 .unwrap_or_else(|| default_route.clone());
-            let provider_badge = provider_badge_for_model(&active_model, router);
+            let active_model = desktop_model::model_names::display_model_name(&raw_active_model);
+            let icon_svg = read_agent_icon(dirs, &p.id);
             let synced = synced_record || seen_in_traffic;
             let mode_label = if synced_record {
                 policy.mode.label().into()
@@ -292,7 +278,7 @@ pub(super) fn build_agent_items_with_traffic(
                 agent_id,
                 name: display_name,
                 active_model,
-                provider_badge,
+                icon_svg,
                 synced,
                 mode_label,
                 context_cap,
@@ -328,13 +314,14 @@ pub(super) fn build_agent_items_with_traffic(
         if !from_traffic && !synced_record {
             continue;
         }
-        let active_model = policy
+        let raw_active_model = policy
             .default_model
             .clone()
             .filter(|m| !m.trim().is_empty())
             .or(traffic_model)
             .unwrap_or_else(|| default_route.clone());
-        let provider_badge = provider_badge_for_model(&active_model, router);
+        let active_model = desktop_model::model_names::display_model_name(&raw_active_model);
+        let icon_svg = read_agent_icon(dirs, &plugin_id);
         let display_name = crate::agent_labels::read_manifest_ui_label(&dirs.plugins(), &plugin_id)
             .map(|lbl| crate::agent_labels::resolve_agent_label_with_fallback(&plugin_id, &lbl))
             .unwrap_or_else(|| crate::agent_labels::resolve_agent_label(&agent_id));
@@ -350,7 +337,7 @@ pub(super) fn build_agent_items_with_traffic(
             agent_id,
             name: display_name,
             active_model,
-            provider_badge,
+            icon_svg,
             synced: true,
             mode_label,
             context_cap,
@@ -568,9 +555,8 @@ pub(super) fn inflight_to_tray_item(req: &InFlightRequest) -> TrayInFlightItem {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| s.rsplit('/').next().unwrap_or(s))
-            .unwrap_or("路由中")
-            .to_string()
+            .map(desktop_model::model_names::display_model_name)
+            .unwrap_or_else(|| "路由中".to_string())
     };
     let phase_label = match req.phase {
         RequestPhase::Routing => "等待响应".into(),
@@ -640,19 +626,13 @@ pub(super) fn apply_inflight_phase_event(store: &TrayStore, req: InFlightRequest
             if !agent_id.is_empty() && !snap.agents.iter().any(|a| a.agent_id == agent_id) {
                 let active_model =
                     clean_traffic_model(req.model.as_deref()).unwrap_or_else(|| "默认模型".into());
-                let provider_badge = req
-                    .provider
-                    .as_deref()
-                    .filter(|p| !p.trim().is_empty())
-                    .map(pretty_provider_name)
-                    .unwrap_or_else(|| provider_badge_for_model(&active_model, None));
                 let global_context_cap = snap.agents.first().and_then(|a| a.global_context_cap);
                 snap.agents.push(TrayAgentItem {
                     id: format!("agent-{agent_id}"),
                     name: crate::agent_labels::resolve_agent_label(&agent_id),
                     agent_id,
                     active_model,
-                    provider_badge,
+                    icon_svg: None,
                     synced: true,
                     mode_label: "已接入流量".into(),
                     context_cap: None,
@@ -691,8 +671,8 @@ pub(super) fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Ve
                     .or(t.served_model.as_deref())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("未命名模型")
-                    .to_string()
+                    .map(desktop_model::model_names::display_model_name)
+                    .unwrap_or_else(|| "未命名模型".to_string())
             };
             let total_tokens = t
                 .input_tokens

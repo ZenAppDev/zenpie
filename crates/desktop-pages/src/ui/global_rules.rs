@@ -102,7 +102,7 @@ impl ShellView {
                     ui,
                     &p,
                     "全局规则",
-                    Some("集中编写所有 Harness 共享的全局规则（AGENTS.md），按需同步到各 Harness"),
+                    Some("集中编写所有 AI 工具共享的全局规则（AGENTS.md），按需同步到各 AI 工具"),
                     |_| {},
                 );
                 tonal_section(ui, &p).p(20.0).children(|ui| {
@@ -164,7 +164,7 @@ impl ShellView {
         };
 
         let subtitle = if is_local {
-            "集中编写所有 Harness 共享的全局规则（AGENTS.md）"
+            "集中编写所有 AI 工具共享的全局规则（AGENTS.md）"
         } else {
             "正在编辑当前远程服务器的全局规则（AGENTS.md），保存后将在该服务器生效"
         };
@@ -220,7 +220,7 @@ impl ShellView {
                                             subtle_pill(
                                                 ui,
                                                 &p,
-                                                format!("{synced_agents_count} 个 Harness 已同步"),
+                                                format!("{synced_agents_count} 个 AI 工具已同步"),
                                             );
                                         }
                                     });
@@ -263,7 +263,7 @@ impl ShellView {
                                     .mono()
                                     .unframed()
                                     .placeholder(
-                                        "在这里输入所有 Harness 通用的协作习惯、代码规范与安全约束（支持 Markdown）…",
+                                        "在这里输入所有 AI 工具通用的协作习惯、代码规范与安全约束（支持 Markdown）…",
                                     );
                             });
 
@@ -292,7 +292,7 @@ impl ShellView {
                                             ui,
                                             type_scale::CAPTION,
                                             p.text_secondary,
-                                            "保存后自动同步到已接管的 Harness",
+                                            "保存后自动同步到已接管的 AI 工具",
                                         )
                                         .w_fill();
                                     });

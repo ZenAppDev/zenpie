@@ -202,7 +202,7 @@ async fn proxy_inner(
                     "zone": zone,
                     "status": 499,
                     "error_code": "client_canceled",
-                    "error_summary": "客户端已取消请求",
+                    "error_summary": "客户端已取消请求（等待响应）",
                     "stage": "client_disconnect",
                     "latency_ms": total_ms,
                 }),

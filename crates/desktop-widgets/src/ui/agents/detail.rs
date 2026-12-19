@@ -3,17 +3,20 @@ use cpui_icons::IconName;
 
 #[cfg(any(test, feature = "test-probes"))]
 use super::LAST_AGENTS_PROBE;
+use super::attribution::commit_attribution_summary;
 pub use super::detail_tabs::{
     all_matrix_items_for_agent, assigned_matrix_items_for_agent, is_following_default_matrix,
 };
 use super::detail_tabs::{render_history_tab, render_mcp_tab, render_rules_tab, render_skills_tab};
 use super::model_picker::{ModelPickerEntry, resolve_model_entry};
 use super::row::inline_choice_pill;
+use super::tier_models::tier_models_summary;
 use super::{
     AGENT_CONTEXT_PRESETS, AgentUiAction, canonical_agent_id, effort_display_label,
     format_context_tokens, friendly_tool_name, keep_existing_model_label, with_agents_ui,
 };
 use crate::agent_sync::{AgentOwnershipMode, resolve_effective_agent_effort};
+use crate::model_names::display_model_name;
 use crate::pages::Status;
 use crate::session::LiveAgentRow;
 use crate::tokens::{Palette, type_scale};
@@ -214,6 +217,7 @@ pub fn render_agent_detail_card(
                         plugin_icon_badge(
                             ui,
                             p,
+                            &row.plugin_id,
                             live.plugin_icon_svg(&row.plugin_id),
                             IconName::Terminal,
                             34.0,
@@ -303,7 +307,7 @@ pub fn render_agent_detail_card(
                                 .switch(&mut switch_on, "接管")
                                 .disabled(!is_local)
                                 .tooltip(if !is_local {
-                                    "远程模式下不能改这台电脑的 Harness 配置"
+                                    "远程模式下不能改这台电脑的 AI 工具配置"
                                 } else if taken_over {
                                     "关闭后立即恢复接管前的本机配置"
                                 } else {
@@ -403,9 +407,9 @@ pub fn render_agent_detail_card(
                             type_scale::SUB,
                             p.text_secondary,
                             if !row.active {
-                                "该 Harness 接入插件当前处于停用状态，启用后即可参与本机检测与一键同步。"
+                                "该 AI 工具接入插件当前处于停用状态，启用后即可参与本机检测与一键同步。"
                             } else {
-                                "尚未在本机检测到该 Harness 的安装路径；安装对应客户端后，点击左侧刷新图标重新检测。"
+                                "尚未在本机检测到该 AI 工具的安装路径；安装对应客户端后，点击左侧刷新图标重新检测。"
                             },
                         )
                         .w_fill();
@@ -521,10 +525,12 @@ pub fn render_config_tab(
         keep_existing_model_label(display_name)
     } else {
         match (pinned_model, resolved_model, effective_model_id) {
-            (Some(_), Some(entry), _) => entry.inline_label(),
-            (None, Some(entry), _) => format!("默认 · {}", entry.inline_label()),
-            (Some(raw), None, _) => raw.to_string(),
-            (None, None, Some(raw)) => format!("默认 · {raw}"),
+            (Some(_), Some(entry), _) => display_model_name(&entry.display_model),
+            (None, Some(entry), _) => {
+                format!("默认 · {}", display_model_name(&entry.display_model))
+            }
+            (Some(raw), None, _) => display_model_name(raw),
+            (None, None, Some(raw)) => format!("默认 · {}", display_model_name(raw)),
             (None, None, None) => "选择模型".to_string(),
         }
     };
@@ -589,7 +595,7 @@ pub fn render_config_tab(
                         p,
                         AgentDetailTab::Config.icon(),
                         "默认模型",
-                        "选择默认模型，或保持 Harness 原有模型配置",
+                        "选择默认模型，或保持 AI 工具原有模型配置",
                     );
 
                     let (_, model_resp) = ui
@@ -634,6 +640,118 @@ pub fn render_config_tab(
                     }
                 });
 
+            if agent_id == "claude" {
+                hairline_h(ui, p);
+                let tier_summary = tier_models_summary(policy);
+                ui.row()
+                    .w_fill()
+                    .py(18.0)
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(16.0)
+                    .when(model_controls_disabled, |r| r.opacity(0.48))
+                    .children(|ui| {
+                        render_setting_label_col(
+                            ui,
+                            p,
+                            IconName::Layers,
+                            "档位模型",
+                            "分别为 Opus / Sonnet / Haiku 与子代理选择模型",
+                        );
+                        let (_, tier_resp) = ui
+                            .row()
+                            .w_fill()
+                            .min_w(220.0)
+                            .min_h(40.0)
+                            .px(14.0)
+                            .py(6.0)
+                            .rounded(10.0)
+                            .bg(c(p.surface_container_high()))
+                            .border(1.0, c_alpha(p.hairline, 0.95))
+                            .when(!model_controls_disabled, |r| r.hover(|s| s.bg(hover_bg)))
+                            .items_center()
+                            .justify_between()
+                            .gap(10.0)
+                            .children_with_response(|ui| {
+                                label(ui, type_scale::BODY, p.text_primary, tier_summary.as_str())
+                                    .w_fill()
+                                    .font_weight(weight(500));
+                                ui.icon(IconName::ChevronRight)
+                                    .size(14.0)
+                                    .text_color(c(p.text_secondary));
+                            });
+                        if !model_controls_disabled {
+                            pointer_on_hover(ui, &tier_resp);
+                            if tier_resp.clicked() {
+                                actions.push(AgentUiAction::OpenTierSheet {
+                                    plugin_id: pid.to_owned(),
+                                    agent_name: display_name.to_string(),
+                                    policy: policy.clone(),
+                                    entries: entries.to_vec(),
+                                });
+                            }
+                        }
+                    });
+
+                hairline_h(ui, p);
+                let attribution_summary = commit_attribution_summary(policy);
+                ui.row()
+                    .w_fill()
+                    .py(18.0)
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(16.0)
+                    .when(model_controls_disabled, |r| r.opacity(0.48))
+                    .children(|ui| {
+                        render_setting_label_col(
+                            ui,
+                            p,
+                            IconName::GitBranch,
+                            "Git 提交署名",
+                            "关闭或自定义 Co-Authored-By 等提交与 PR 署名",
+                        );
+                        let (_, attr_resp) = ui
+                            .row()
+                            .w_fill()
+                            .min_w(220.0)
+                            .min_h(40.0)
+                            .px(14.0)
+                            .py(6.0)
+                            .rounded(10.0)
+                            .bg(c(p.surface_container_high()))
+                            .border(1.0, c_alpha(p.hairline, 0.95))
+                            .when(!model_controls_disabled, |r| r.hover(|s| s.bg(hover_bg)))
+                            .items_center()
+                            .justify_between()
+                            .gap(10.0)
+                            .children_with_response(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::BODY,
+                                    p.text_primary,
+                                    attribution_summary.as_str(),
+                                )
+                                .w_fill()
+                                .font_weight(weight(500));
+                                ui.icon(IconName::ChevronRight)
+                                    .size(14.0)
+                                    .text_color(c(p.text_secondary));
+                            });
+                        if !model_controls_disabled {
+                            pointer_on_hover(ui, &attr_resp);
+                            if attr_resp.clicked() {
+                                actions.push(AgentUiAction::OpenAttributionSheet {
+                                    plugin_id: pid.to_owned(),
+                                    agent_name: display_name.to_string(),
+                                    policy: policy.clone(),
+                                });
+                            }
+                        }
+                    });
+            }
+
             hairline_h(ui, p);
 
             let model_list_summary_text = super::model_list::model_list_summary(policy, entries);
@@ -651,7 +769,7 @@ pub fn render_config_tab(
                         p,
                         IconName::Modules,
                         "模型列表",
-                        "选择出现在该 Harness 模型列表里的模型",
+                        "选择出现在该 AI 工具模型列表里的模型",
                     );
 
                     let (_, pill_resp) = ui
@@ -914,7 +1032,7 @@ pub fn render_config_tab(
                             if !model_controls_disabled {
                                 ui.tooltip(
                                     &jump_resp,
-                                    "前往「Harness → 默认策略」设置全局上下文上限",
+                                    "前往「AI 工具 → 默认策略」设置全局上下文上限",
                                 );
                                 pointer_on_hover(ui, &jump_resp);
                                 if jump_resp.clicked() {

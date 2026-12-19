@@ -378,6 +378,25 @@ pub(in crate::gateway::inference) fn wrap_telemetry_body(
     )
 }
 
+fn cancel_stage_detail(tracker: &StreamTelemetryTracker) -> String {
+    if tracker.ttft_ms.is_none() && tracker.first_chunk_ms.is_none() {
+        return "等待首字".to_string();
+    }
+    match tracker.current_phase {
+        Some(RequestPhase::Thinking) => "思考中".to_string(),
+        Some(RequestPhase::ToolCalling) => tracker
+            .active_tool
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|tool| format!("调用工具 {tool}"))
+            .unwrap_or_else(|| "调用工具".to_string()),
+        Some(RequestPhase::Answering) => "输出中".to_string(),
+        Some(RequestPhase::Routing) => "等待响应".to_string(),
+        _ => "已收到部分响应".to_string(),
+    }
+}
+
 fn finalize_telemetry_completion(
     s: &Arc<Shared>,
     status: u16,
@@ -396,6 +415,7 @@ fn finalize_telemetry_completion(
         inbound_protocol,
         ..
     } = completion;
+    let cancel_detail = cancel_stage_detail(&tracker);
     let final_tel = tracker.finish();
     apply_telemetry_to_trace(&mut trace, final_tel);
     if let Some(upstream_model) = dmeta
@@ -411,7 +431,7 @@ fn finalize_telemetry_completion(
         502
     } else if client_dropped {
         if trace.error_summary.is_none() {
-            trace.error_summary = Some("客户端已取消请求".to_string());
+            trace.error_summary = Some(format!("客户端已取消请求（{cancel_detail}）"));
         }
         499
     } else {

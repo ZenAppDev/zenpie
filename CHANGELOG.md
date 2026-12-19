@@ -9,6 +9,9 @@
 - 「用量与额度」页新增「Token 组成与思考」卡片：以堆叠占比条拆分非缓存输入、缓存读取、思考与输出 Token，并展示平均思考耗时、平均首字延迟、平均总耗时与输出速度；KPI 卡片与供应商额度卡片视觉升级。
 - 首次启动新增 OOBE 引导弹窗：默认勾选预装 `tools-git-sync`、`observer-usage`、`tools-model-catalog` 三个核心插件，并可一并开启「自动更新（含测试版）」与「开机自动启动」，确认后自动安装所选插件并保存偏好；「自动更新」开关同时作用于应用与插件。
 - 「路由与转发」导航项与命令面板入口改为仅在启用路由插件时显示，未安装路由插件时不可访问该页。
+- 模型供应商：聚合供应商（如 ZenMux）的模型按基础模型合并分组并排序，点击基础模型展开 / 收起各供应商变体（`:provider_slug`）；AI 工具的模型选择器同样按组展示并按名称排序（需 `provider-zenmux` ≥ 0.0.9）。
+- AI 工具详情（Claude Code）：新增「档位模型」可分别为 Opus / Sonnet / Haiku 与子代理指定模型（未指定时跟随主模型），并新增「Git 提交署名」可关闭或自定义 Claude Code 的 `Co-Authored-By` 署名；同步策略持久化并随网关配置下发（需 `agent-claude` ≥ 0.0.11）。
+- 多设备同步：新增同步自动更新偏好（`local/update-prefs.json`）与各 AI 工具插件设置（`local/agent-settings.json`），桌面偏好白名单补齐插件页分类、列表筛选与选择状态、供应商额度卡片排序与隐藏；拉取到本机后立即应用到界面。
 
 ### Changed
 
@@ -18,10 +21,13 @@
 - 合并重复实现：`WebSearchMode` 枚举只保留 `zenpie-api` 里的一份（`zenpie-core` 改为直接转出），并删掉网关的 `api_web_search_mode` / `core_web_search_mode` 互转函数；密钥池「有 Key 就更新、没有就新增」的写入合并为 `upsert_pool_secret`；网关不再整份复制用完即弃的大对象——协议能力缓存命中后共享同一份 `CachedCapabilities`，远程服务器目录改为共享引用（`PeerRuntime.catalog` 用 `Arc`），MCP 插件返回的目录数组直接取走使用而不深拷贝，反射工具索引借用 `ReflectedTool` 而不逐个克隆。
 - 流转图请求脉冲改为全阶段往返动画：Routing / Thinking / ToolCalling / Answering 期间持续沿「Harness → 中转 → 模型供应商」去程与回程循环（去程用阶段色、回程绿色），思考阶段不再停止流转；流转图底部最近请求三行的模型名上限由 22 字符放宽到 64 字符。
 - 清除全库 Rust 代码注释；合并重复实现：抽屉滑入进度统一由 `slide_over_progress` + 进度化 `floating_page_drawer` 计算，弹窗遮罩统一为 `modal_scrim`，条件挂载组件的入场动画统一为 `entrance`。
-- Claude Code 接入（需 `agent-claude` ≥ 0.0.10）：不再写 `CLAUDE_CODE_AUTO_MODE_SERVER`（清理旧值），权限模式交还给用户——插件不写也不改 `permissions.defaultMode`、`permissions.disableAutoMode` 与 `skipDangerousModePermissionPrompt`，并清理 0.0.9 写入的默认 bypass 组合。
+- Claude Code 接入（需 `agent-claude` ≥ 0.0.11）：清理旧版 `CLAUDE_CODE_AUTO_MODE_SERVER`；同步时默认开启 YOLO 免确认模式（写入 `permissions.defaultMode = "bypassPermissions"`、`permissions.disableAutoMode = "disable"` 与 `skipDangerousModePermissionPrompt: true`），可在 AI 工具详情关闭，关闭、解绑或关闭「同步模型配置」时清掉 0.0.9 版或当前版本写下的整组，用户自己设置的权限项不动。
 - 网关在连续空闲 10 秒后主动回收插件空闲实例并触发分配器内存回收，释放请求高峰后仍被分配器保留的已释放内存。
 - 发版工作流统一使用 `dist` 构建 profile 与 `release-<target>` 的 rust-cache 键，让 RC 与正式版共用编译缓存；PR 检查、Core/Host/Gateway 构建与 RC 发版构建在同仓库的 PR 和手动触发时也保存缓存（fork 的 PR 只恢复不保存，构建失败也照样保存），下一次推送接着上一次已下载、已编译的依赖继续，不再每次从头构建；`main` 每次合并后都会刷新 PR 检查用的缓存，新开的 PR 第一次就能接上。
 - 升级 `cpui`、`cpui-desktop`、`cpui-icons` 至 0.4.0 并改为从 crates.io 获取依赖：新增 2D 缩放与平移变换、逐效果动效偏好、只读描述列表与一批新图标；修复 Windows 输入法组合窗口位置、候选窗口裁剪与输入状态切换问题，修复 Windows 单实例命名管道重叠问题；空闲时跳过无变化帧并释放闲置渲染器内存。
+- 「Harness」相关文案与页面标题恢复为「AI 工具」与「工具配置」，导航、托盘、设置页与 README 同步调整。
+- 托盘浮窗与快捷菜单收窄至 400px / 224px，用量与请求列表只显示模型名不再显示供应商前缀；AI 工具行不展示供应商前缀，模型展示前移并修复插件图标。
+- Windows MSVC 构建增加 `/DEBUG:NONE` 链接参数，关闭调试目录与符号输出。
 
 ### Fixed
 
@@ -29,6 +35,11 @@
 - 修复首次连接同步仓库的设备把本机默认配置推上去覆盖仓库：从没同步过的设备现在以仓库为准，两端都有的文件一律采用仓库版本并拉到本机，只发布仅本机才有的文件；仓库为空时仍由本机首次推送。
 - 修复桌面端导航布局测试未显式启用路由可见性导致的失败。
 - 请求详情日志的「模型对话 / 工具调用 / 异常」筛选改为持久化状态且条件互斥：工具调用只归入工具调用，模型对话不再包含工具调用，异常同时覆盖跨区回退与失败/被拦截的跳转。
+- 修复请求页筛选「全部 / 模型对话 / 工具调用 / 异常」失效：带 `:provider_slug` 后缀的正常请求不再被误判为模型不一致或异常；总览「最近请求」与请求详情共用同一套模型不一致规则并直接在列表显示警告。
+- 修复 Claude Code 恢复会话时模型被改回默认：未显式指定档位模型时不再写入 `ANTHROPIC_DEFAULT_*_MODEL` 与 `ANTHROPIC_SMALL_FAST_MODEL` 并清理旧值，同步保留 `/model` 选择的有效模型与已配置的档位名，自动同步不再覆盖用户选择（需 `agent-claude` ≥ 0.0.11）。
+- 修复 AI 工具与供应商图标显示为黑色或缺失：按插件品牌色着色，AI 工具列表读取插件自带图标（Claude Code 等）。
+- 请求详情支持 499 取消说明：网关记录客户端取消时所处阶段（等待首字 / 思考中 / 调用工具 / 输出中 / 等待响应），请求详情直接显示具体原因。
+- 修复同步拉取外观偏好后未立即生效的问题：主题、强调色、字体与缩放等偏好在导入后即时刷新界面。
 
 ## [0.1.6] - 2026-12-18
 

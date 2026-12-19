@@ -483,7 +483,7 @@ fn gateway_three_tabs_render_layout_order_and_actions_cleanly() {
         "Tab 2 must render selected protocol endpoint copy action"
     );
     assert!(
-        find_bounds_containing(&ctx, "Harness 同步").is_some(),
+        find_bounds_containing(&ctx, "AI 工具同步").is_some(),
         "Tab 2 must render AI tool sync shortcut"
     );
     assert!(

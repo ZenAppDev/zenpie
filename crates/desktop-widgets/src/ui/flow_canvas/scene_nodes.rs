@@ -253,7 +253,7 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
             painter,
             layout.standby_agent_pill,
             Vec2::new(layout.standby_agent_pill.2, layout.hub_center.y),
-            "本地 Harness",
+            "本地 AI 工具",
             &agent_sub,
             ghost_fill,
             ghost_border,

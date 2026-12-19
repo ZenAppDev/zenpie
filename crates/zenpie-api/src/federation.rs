@@ -665,6 +665,12 @@ pub struct AgentSyncPolicyDto {
     pub picked_models: Option<Vec<String>>,
     #[serde(default)]
     pub tier_rows_hidden: bool,
+    #[serde(default = "default_true")]
+    pub yolo_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_attribution: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tier_models: BTreeMap<String, String>,
 }
 
 impl Default for AgentSyncPolicyDto {
@@ -680,6 +686,9 @@ impl Default for AgentSyncPolicyDto {
             hidden_models: Vec::new(),
             picked_models: None,
             tier_rows_hidden: false,
+            yolo_mode: true,
+            commit_attribution: None,
+            tier_models: BTreeMap::new(),
         }
     }
 }

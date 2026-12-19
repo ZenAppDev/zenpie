@@ -2,12 +2,14 @@ use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::matrix::MatrixRow;
 use crate::session::LiveAgentRow;
 pub use crate::ui::key_sheet::format_context_tokens;
+use attribution::AgentAttributionSheetState;
 use detail::AgentDetailTab;
 use model_list::AgentModelListSheetState;
 use model_picker::ModelPickerEntry;
 use sheets::AgentDefaultModelSheetState;
 use std::collections::BTreeMap;
 use std::sync::{LazyLock, Mutex};
+use tier_models::AgentTierSheetState;
 use zenpie_api::{ModelPolicyDto, WebSearchMode};
 
 #[derive(Debug, Clone, Default)]
@@ -72,6 +74,8 @@ pub struct AgentsUiState {
     pub global_ctx_error: Option<String>,
     pub model_sheet: Option<AgentDefaultModelSheetState>,
     pub model_list_sheet: Option<AgentModelListSheetState>,
+    pub tier_sheet: Option<AgentTierSheetState>,
+    pub attribution_sheet: Option<AgentAttributionSheetState>,
 }
 
 pub static AGENTS_UI_STATE: LazyLock<Mutex<AgentsUiState>> =
@@ -121,6 +125,17 @@ pub enum AgentUiAction {
     },
     ApplyModelList {
         plugin_id: String,
+        policy: AgentSyncPolicy,
+    },
+    OpenTierSheet {
+        plugin_id: String,
+        agent_name: String,
+        policy: AgentSyncPolicy,
+        entries: Vec<ModelPickerEntry>,
+    },
+    OpenAttributionSheet {
+        plugin_id: String,
+        agent_name: String,
         policy: AgentSyncPolicy,
     },
     SaveContextCap {
@@ -205,6 +220,7 @@ pub fn effort_display_label(level: &str, has_both_off_and_none: bool) -> String 
     }
 }
 
+pub mod attribution;
 pub mod detail;
 pub mod detail_tabs;
 pub mod launch_card;
@@ -215,4 +231,5 @@ pub mod route_picker_tests;
 pub mod row;
 pub mod sections;
 pub mod sheets;
+pub mod tier_models;
 pub use row::inline_choice_pill;

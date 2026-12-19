@@ -898,6 +898,7 @@ pub async fn run(
                             .unwrap_or_else(Update::Error);
                         if tx.send(update).is_err() { break; }
                         if rt.active_workspace.is_local() {
+                            super::commands_sync::reload_local_prefs(&mut rt, tx);
                             push_global_rules(&rt.config_dir, tx);
                             crate::agent_labels::refresh_from_local_host_async(&rt.host).await;
                             let _ = tx.send(Update::Agents(

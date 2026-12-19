@@ -180,6 +180,18 @@ pub(crate) fn normalize_provider_models(
                     .or_else(|| obj.get("capabilities").and_then(|c| c.get("web_search"))),
             )
         };
+        let provider_slug = obj
+            .get("provider_slug")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let provider_name = obj
+            .get("provider_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         out.push(ProviderModelItem {
             id: id.to_string(),
             name,
@@ -193,6 +205,8 @@ pub(crate) fn normalize_provider_models(
             reasoning_efforts,
             default_reasoning_effort,
             web_search,
+            provider_slug,
+            provider_name,
         });
     }
     out

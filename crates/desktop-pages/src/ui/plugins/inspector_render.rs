@@ -553,6 +553,7 @@ impl PluginInspectorState {
                             plugin_icon_tile(
                                 ui,
                                 &p,
+                                &self.row.id,
                                 icon_svg.as_deref(),
                                 &self.row.slots,
                                 self.row.active,

@@ -109,7 +109,7 @@ impl ShellView {
                             ui,
                             type_scale::CAPTION,
                             p.text_secondary,
-                            "Harness 或自定义脚本访问本机服务所用的 API 密钥；通过「Harness」同步时会自动为每个 Harness 生成 1 把专属密钥。",
+                            "AI 工具或自定义脚本访问本机服务所用的 API 密钥；通过「AI 工具」同步时会自动为每个 AI 工具生成 1 把专属密钥。",
                         )
                         .w_fill();
                     });
@@ -152,7 +152,7 @@ impl ShellView {
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
-                            "点击右上角「创建密钥」即可为 Harness 或自定义脚本生成独立密钥。",
+                            "点击右上角「创建密钥」即可为 AI 工具或自定义脚本生成独立密钥。",
                         )
                         .w_fill();
                     });
@@ -559,7 +559,7 @@ impl ShellView {
                             };
                             subtle_pill(ui, &p, shown_agent);
                         } else {
-                            label(ui, type_scale::CAPTION, p.text_tertiary, "全部 Harness")
+                            label(ui, type_scale::CAPTION, p.text_tertiary, "全部 AI 工具")
                                 .truncate();
                         }
                     });

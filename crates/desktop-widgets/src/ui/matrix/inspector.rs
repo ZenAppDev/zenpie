@@ -426,7 +426,7 @@ impl MatrixWorkbenchState {
                         if props.workspace_is_local {
                             "保存在本机受管技能目录，不会被外部同步覆盖；删除仅移除 ZenPie 托管副本，不影响外部目录里用户自建的技能。"
                         } else {
-                            "保存在当前远程服务器的技能目录，可直接调整 Harness 分配或从远程服务器删除。"
+                            "保存在当前远程服务器的技能目录，可直接调整 AI 工具分配或从远程服务器删除。"
                         },
                     )
                     .w_fill();
@@ -635,7 +635,7 @@ impl MatrixWorkbenchState {
                     type_scale::SUB,
                     p.text_secondary,
                     format!(
-                        "由远程服务器「{peer_name}」（{}）提供。启用并勾选 Harness 后，本机 Harness 将经单跳转发调用该服务。",
+                        "由远程服务器「{peer_name}」（{}）提供。启用并勾选 AI 工具后，本机 AI 工具将经单跳转发调用该服务。",
                         peer.inference_url
                     ),
                 )
@@ -783,11 +783,11 @@ pub fn render_inspector_targets_card(
             .justify_between()
             .gap(10.0)
             .children(|ui| {
-                label(ui, type_scale::GROUP, p.text_primary, "分配给哪些 Harness");
+                label(ui, type_scale::GROUP, p.text_primary, "分配给哪些 AI 工具");
                 if let Some(idx) = segmented_control(
                     ui,
                     p,
-                    &["全部 Harness", "指定 Harness"],
+                    &["全部 AI 工具", "指定 AI 工具"],
                     usize::from(is_specific),
                 ) {
                     let all_cols: Vec<String> = if idx == 0 {
@@ -900,16 +900,16 @@ pub fn render_inspector_load_mode_card(
     let is_dynamic = primary_row.assignment.load_mode == LoadMode::Dynamic;
     let hint = match (props.capability, is_dynamic) {
         (Capability::Skills, true) => {
-            "按需加载：平时只向 Harness 提供技能简短目录，匹配到相关任务时再自动读取完整 SKILL.md，节省上下文空间。"
+            "按需加载：平时只向 AI 工具提供技能简短目录，匹配到相关任务时再自动读取完整 SKILL.md，节省上下文空间。"
         }
         (Capability::Skills, false) => {
-            "常驻加载：直接写入 Harness 的技能目录，适合每天高频使用的核心技能。"
+            "常驻加载：直接写入 AI 工具的技能目录，适合每天高频使用的核心技能。"
         }
         (Capability::Mcp, true) => {
-            "按需加载：平时隐藏详细参数结构，由 Harness 在需要时自动检索并展开，显著节省上下文占用。"
+            "按需加载：平时隐藏详细参数结构，由 AI 工具在需要时自动检索并展开，显著节省上下文占用。"
         }
         (Capability::Mcp, false) => {
-            "常驻加载：始终将该服务的完整工具列表直接提供给已勾选的 Harness。"
+            "常驻加载：始终将该服务的完整工具列表直接提供给已勾选的 AI 工具。"
         }
     };
 

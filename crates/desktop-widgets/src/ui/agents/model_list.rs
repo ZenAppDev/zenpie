@@ -25,6 +25,7 @@ pub struct AgentModelListSheetState {
     pub shown: BTreeSet<String>,
     pub picked_only: bool,
     pub tier_rows_hidden: bool,
+    pub yolo_mode: bool,
     pub is_claude: bool,
 }
 
@@ -75,6 +76,7 @@ pub fn open_agent_model_list_sheet_state(
         .collect();
     let picked_only = policy.picked_models.is_some();
     let tier_rows_hidden = policy.tier_rows_hidden;
+    let yolo_mode = policy.yolo_mode;
     let is_claude = canonical_agent_id(&plugin_id) == "claude";
     with_agents_ui(|s| {
         s.model_list_sheet = Some(AgentModelListSheetState {
@@ -87,6 +89,7 @@ pub fn open_agent_model_list_sheet_state(
             shown,
             picked_only,
             tier_rows_hidden,
+            yolo_mode,
             is_claude,
         });
     });
@@ -161,7 +164,7 @@ pub fn render_agent_model_list_sheet(
     let mut save_policy: Option<AgentSyncPolicy> = None;
     let title = format!("{} 的模型列表", state.agent_name);
     let subtitle = format!(
-        "关掉的模型不会出现在 {} 的模型列表里，其他 Harness 照常能用。",
+        "关掉的模型不会出现在 {} 的模型列表里，其他 AI 工具照常能用。",
         state.agent_name
     );
     let in_use = model_list_default_id(
@@ -197,6 +200,13 @@ pub fn render_agent_model_list_sheet(
                             type_scale::CAPTION,
                             p.text_secondary,
                             "关闭时在 /model 附带 Opus / Sonnet / Haiku 档位行；打开后只列模型行。",
+                        );
+                        ui.switch(&mut state.yolo_mode, "YOLO 免确认模式");
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_secondary,
+                            "打开后自动绕过权限确认，不再弹出授权提示。",
                         );
                     }
                 });
@@ -366,6 +376,7 @@ pub fn render_agent_model_list_sheet(
                         });
                         if state.is_claude {
                             next.tier_rows_hidden = state.tier_rows_hidden;
+                            next.yolo_mode = state.yolo_mode;
                         }
                         save_policy = Some(next);
                         close_sheet = true;

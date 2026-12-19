@@ -201,9 +201,9 @@ pub fn render_api_key_sheet(
                 });
 
                 ui.column().w_fill().gap(6.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "绑定 Harness（选填）");
+                    label(ui, type_scale::SUB, p.text_primary, "绑定 AI 工具（选填）");
                     ui.text_input(&mut state.agent)
-                        .placeholder("选填：绑定 Harness 名称（如 claude / opencode）")
+                        .placeholder("选填：绑定 AI 工具名称（如 claude / opencode）")
                         .w_fill();
                     if !agents.is_empty() {
                         ui.flow().w_fill().gap(6.0).children(|ui| {

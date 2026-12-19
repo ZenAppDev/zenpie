@@ -491,8 +491,13 @@ impl DesktopUpdater {
     }
 
     pub fn set_prefs(&mut self, prefs: UpdatePreferences) -> Result<(), OtaError> {
-        let channel_changed = self.prefs.channel != prefs.channel;
         prefs.save(&self.dirs.config)?;
+        self.adopt_prefs(prefs);
+        Ok(())
+    }
+
+    pub fn adopt_prefs(&mut self, prefs: UpdatePreferences) {
+        let channel_changed = self.prefs.channel != prefs.channel;
         self.prefs = prefs;
         self.config.channel = self.prefs.channel;
         if channel_changed {
@@ -504,7 +509,6 @@ impl DesktopUpdater {
                 self.state = UpdateState::Idle;
             }
         }
-        Ok(())
     }
 
     pub fn applied_notice(&self) -> Option<&str> {

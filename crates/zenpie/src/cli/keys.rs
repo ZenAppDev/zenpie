@@ -375,7 +375,7 @@ fn pair_keys(
         "  管理密钥（{}）：{}",
         payload.admin_key.id, payload.admin_key.secret
     );
-    println!("  Harness 调用地址：{}/v1", payload.inference_url);
+    println!("  AI 工具调用地址：{}/v1", payload.inference_url);
     println!(
         "  AI 调用密钥（{}）：{}",
         payload.api_key.id, payload.api_key.secret
@@ -663,7 +663,7 @@ pub(super) fn format_first_boot_box(
     let _ = writeln!(out, "    {pairing_uri}\n");
     let _ = writeln!(out, "  管理接口地址：{admin_url}");
     let _ = writeln!(out, "  管理密钥（仅首次显示）：{}\n", boot.admin_key.secret);
-    let _ = writeln!(out, "  Harness 调用地址：{inference_url}/v1");
+    let _ = writeln!(out, "  AI 工具调用地址：{inference_url}/v1");
     let _ = writeln!(
         out,
         "  AI 调用密钥（仅首次显示）：{}\n",

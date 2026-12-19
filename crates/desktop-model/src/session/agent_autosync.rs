@@ -367,7 +367,7 @@ pub async fn auto_resync_local_agents(
     }
     if !takeover_names.is_empty() {
         let _ = ctx.tx.send(Update::Notice(format!(
-            "已接管 {}，之后的改动会自动写入（不想接管可在「Harness」关闭接管开关）",
+            "已接管 {}，之后的改动会自动写入（不想接管可在「AI 工具」关闭接管开关）",
             takeover_names.join("、")
         )));
     }

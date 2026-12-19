@@ -71,8 +71,43 @@ pub fn strip_cloud_version_suffix(model: &str) -> &str {
     }
 }
 
+fn is_window_tag(tag: &str) -> bool {
+    let digits = tag.strip_suffix(['k', 'K', 'm', 'M']).unwrap_or(tag);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_provider_slug_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        && tag.bytes().any(|b| b.is_ascii_lowercase())
+}
+
+fn strip_model_decorations(raw: &str) -> &str {
+    let mut s = raw;
+    if s.ends_with(']')
+        && let Some((base, _)) = s.rsplit_once('[')
+    {
+        s = base.trim_end();
+    }
+    if let Some((base, tag)) = s.rsplit_once('@')
+        && !base.is_empty()
+        && is_window_tag(tag)
+    {
+        s = base;
+    }
+    if let Some((base, tag)) = s.rsplit_once(':')
+        && base.contains('/')
+        && is_provider_slug_tag(tag)
+    {
+        s = base;
+    }
+    s
+}
+
 pub fn canonicalize_model_id(raw: &str) -> String {
-    let trimmed = raw.trim();
+    let trimmed = strip_model_decorations(raw.trim());
     let base = trimmed
         .rsplit_once('/')
         .map(|(_, tail)| tail.trim())
@@ -162,10 +197,76 @@ pub fn is_benign_snapshot_suffix(tag: &str) -> bool {
     false
 }
 
+fn squash_model(s: &str) -> String {
+    s.chars()
+        .filter(|c| !matches!(c, '.' | '-' | '_' | ' '))
+        .collect()
+}
+
+fn strip_region_tail(model: &str) -> &str {
+    model
+        .rsplit_once(['-', '_'])
+        .filter(|(base, tail)| {
+            !base.is_empty() && matches!(*tail, "sg" | "us" | "eu" | "cn" | "intl" | "global")
+        })
+        .map_or(model, |(base, _)| base)
+}
+
+fn strip_uncensored_tail(model: &str) -> &str {
+    model
+        .rsplit_once(['-', '_'])
+        .filter(|(base, tail)| !base.is_empty() && *tail == "uncensored")
+        .map_or(model, |(base, _)| base)
+}
+
+fn strip_vendor_build(model: &str) -> &str {
+    if model.starts_with("grok-")
+        && let Some((base, rest)) = model.split_once("-build")
+        && (rest.is_empty() || rest.starts_with('-'))
+    {
+        return base;
+    }
+    model
+}
+
+fn squash_vendor_alias(exp: &str, srv: &str) -> bool {
+    let a = squash_model(exp);
+    let b = squash_model(srv);
+    (a == "deepseekflash" && b == "deepseekv41flash")
+        || (b == "deepseekflash" && a == "deepseekv41flash")
+}
+
+fn relay_renamed(exp: &str, srv: &str) -> bool {
+    let b = squash_model(srv);
+    if b.is_empty()
+        || !b.contains(|c: char| c.is_ascii_digit())
+        || !b.chars().any(|c| c.is_alphabetic())
+    {
+        return false;
+    }
+    exp.char_indices()
+        .any(|(i, ch)| ch == '-' && i + 1 < exp.len() && squash_model(&exp[i + 1..]) == b)
+}
+
+fn has_benign_tail(longer: &str, shorter: &str) -> bool {
+    longer
+        .strip_prefix(shorter)
+        .and_then(|rest| {
+            rest.as_bytes()
+                .first()
+                .filter(|&&b| matches!(b, b'-' | b'@' | b'.' | b'_'))
+                .map(|_| &rest[1..])
+        })
+        .is_some_and(is_benign_snapshot_suffix)
+}
+
 pub fn models_equivalent_for_served(expected: &str, served: &str) -> bool {
     let exp_norm = canonicalize_model_id(expected);
     let srv_norm = canonicalize_model_id(served);
     if exp_norm.is_empty() || srv_norm.is_empty() {
+        return true;
+    }
+    if exp_norm == "auto" || srv_norm == "auto" {
         return true;
     }
     let exp_mod = if !srv_norm.contains(':') {
@@ -177,19 +278,36 @@ pub fn models_equivalent_for_served(expected: &str, served: &str) -> bool {
         .strip_suffix("-latest")
         .filter(|base| !base.is_empty())
         .unwrap_or(exp_mod);
-    if exp_eff == srv_norm {
+    let srv_eff = srv_norm
+        .strip_suffix("-latest")
+        .filter(|base| !base.is_empty())
+        .unwrap_or(&srv_norm);
+    let exp_build = strip_vendor_build(exp_eff);
+    let srv_build = strip_vendor_build(srv_eff);
+    if exp_build == srv_build
+        || squash_model(exp_build) == squash_model(srv_build)
+        || has_benign_tail(srv_build, exp_build)
+        || has_benign_tail(exp_build, srv_build)
+    {
         return true;
     }
-    if let Some(rest) = srv_norm.strip_prefix(exp_eff)
-        && let Some(first) = rest.as_bytes().first().copied()
-        && matches!(first, b'-' | b'@' | b'.')
+    let exp_region = strip_region_tail(exp_build);
+    let srv_region = strip_region_tail(srv_build);
+    if (exp_region != exp_build) != (srv_region != srv_build)
+        && !exp_region.is_empty()
+        && squash_model(exp_region) == squash_model(srv_region)
     {
-        let suffix = &rest[1..];
-        if is_benign_snapshot_suffix(suffix) {
-            return true;
-        }
+        return true;
     }
-    false
+    let exp_unc = strip_uncensored_tail(exp_build);
+    let srv_unc = strip_uncensored_tail(srv_build);
+    if (exp_unc != exp_build) != (srv_unc != srv_build)
+        && !exp_unc.is_empty()
+        && squash_model(exp_unc) == squash_model(srv_unc)
+    {
+        return true;
+    }
+    squash_vendor_alias(exp_build, srv_build) || relay_renamed(exp_build, srv_build)
 }
 
 pub fn trace_model_mismatch(t: &TraceRow) -> Option<ModelMismatch> {

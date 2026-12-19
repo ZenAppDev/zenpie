@@ -428,7 +428,15 @@ pub fn render_quota_card(
                                 .items_center()
                                 .gap(10.0)
                                 .children(|ui| {
-                                    plugin_icon_badge(ui, p, icon_svg, IconName::Cpu, 34.0, 17.0);
+                                    plugin_icon_badge(
+                                        ui,
+                                        p,
+                                        &entry.plugin_id,
+                                        icon_svg,
+                                        IconName::Cpu,
+                                        34.0,
+                                        17.0,
+                                    );
                                     ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                                         label(
                                             ui,
@@ -837,6 +845,7 @@ pub fn render_unconfigured_quota_card(
                                         plugin_icon_badge(
                                             ui,
                                             p,
+                                            &entry.plugin_id,
                                             icon_svg,
                                             IconName::Cpu,
                                             34.0,

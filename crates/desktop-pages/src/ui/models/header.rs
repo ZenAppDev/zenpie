@@ -110,7 +110,15 @@ pub(super) fn render_provider_header(
                 .gap(12.0)
                 .children(|ui| {
                     ui.row().min_w(0.0).items_center().gap(12.0).children(|ui| {
-                        plugin_icon_badge(ui, p, params.icon_svg, IconName::Cpu, 38.0, 22.0);
+                        plugin_icon_badge(
+                            ui,
+                            p,
+                            &group.plugin_id,
+                            params.icon_svg,
+                            IconName::Cpu,
+                            38.0,
+                            22.0,
+                        );
                         ui.column().min_w(0.0).gap(3.0).children(|ui| {
                             ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
                                 label(ui, type_scale::H1, p.text_primary, &group.title);
@@ -333,7 +341,7 @@ pub(super) fn render_inactive_provider_detail(
                     .gap(12.0)
                     .children(|ui| {
                         ui.row().min_w(0.0).items_center().gap(12.0).children(|ui| {
-                            plugin_icon_badge(ui, p, icon_svg, IconName::Cpu, 38.0, 22.0);
+                            plugin_icon_badge(ui, p, &plugin.id, icon_svg, IconName::Cpu, 38.0, 22.0);
                             ui.column().min_w(0.0).gap(3.0).children(|ui| {
                                 ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
                                     label(ui, type_scale::H1, p.text_primary, title);

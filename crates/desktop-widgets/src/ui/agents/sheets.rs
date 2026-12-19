@@ -93,6 +93,8 @@ pub fn clear_agent_sheet_states() {
     with_agents_ui(|s| {
         s.model_sheet = None;
         s.model_list_sheet = None;
+        s.tier_sheet = None;
+        s.attribution_sheet = None;
     });
 }
 
@@ -186,7 +188,7 @@ pub fn render_agent_model_sheet(
     let mut picked_choice: Option<AgentModelChoice> = None;
     let title = format!("选择 {} 默认模型", state.agent_name);
     let subtitle = format!(
-        "仅调整 {} 的默认模型，不影响其他 Harness 或全局默认模型。",
+        "仅调整 {} 的默认模型，不影响其他 AI 工具或全局默认模型。",
         state.agent_name
     );
 
@@ -273,7 +275,12 @@ pub fn render_agent_model_picker_body(
         .map(str::trim)
         .filter(|gw| !gw.is_empty())
         .and_then(|gw| resolve_model_entry(gw, &state.entries))
-        .map(|found| format!("跟随路由默认模型（{}）", found.inline_label()));
+        .map(|found| {
+            format!(
+                "跟随路由默认模型（{}）",
+                crate::model_names::display_model_name(&found.display_model)
+            )
+        });
     let follow_selected = sync_models && current.is_none() && follow_label.is_some();
 
     ui.column().w_fill().gap(12.0).children(|ui| {
@@ -341,7 +348,7 @@ pub fn render_agent_model_picker_body(
                                     } else {
                                         p.text_secondary
                                     },
-                                    "不同步模型配置，保留 Harness 本地模型设置",
+                                    "不同步模型配置，保留 AI 工具本地模型设置",
                                 )
                                 .w_fill();
                             });

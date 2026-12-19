@@ -1,5 +1,5 @@
 use super::components::{c, label, pointer_on_hover, state_layer_hover, weight};
-use super::svg_icon::render_plugin_icon;
+use super::svg_icon::{plugin_icon_tint, render_plugin_icon};
 use crate::pages::Status;
 use crate::plugins::{
     EXCLUSIVE_SLOTS, InstalledPluginRow, LocalPluginsSnapshot, RemoteCatalogSnapshot,
@@ -47,13 +47,14 @@ pub fn slot_icon_for(slots: &[String]) -> IconName {
 pub fn plugin_icon_tile(
     ui: &mut Ui<'_>,
     p: &Palette,
+    plugin_id: &str,
     icon_svg: Option<&str>,
     slots: &[String],
     active: bool,
 ) {
     let icon = slot_icon_for(slots);
     let fg = if active {
-        p.text_primary
+        plugin_icon_tint(plugin_id, p, icon_svg)
     } else {
         p.text_secondary
     };

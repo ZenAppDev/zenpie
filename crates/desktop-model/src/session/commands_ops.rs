@@ -99,7 +99,7 @@ fn format_refresh_models_outcome(
 fn reject_if_remote_for_local_files(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) -> bool {
     if !rt.active_workspace.is_local() {
         let _ = tx.send(Update::Error(
-            "当前正在操作远程服务器；为保护本机 Harness 配置不被误改，请先切回「本机」".into(),
+            "当前正在操作远程服务器；为保护本机 AI 工具配置不被误改，请先切回「本机」".into(),
         ));
         true
     } else {
@@ -689,7 +689,7 @@ pub async fn dispatch_ops_command(
             }
             crate::agent_labels::refresh_from_local_host_async(&rt.host).await;
             let Some(spec) = crate::agent_labels::launch_spec_for(&plugin_id) else {
-                let _ = tx.send(Update::Error("该 Harness 未声明终端启动命令配置".into()));
+                let _ = tx.send(Update::Error("该 AI 工具未声明终端启动命令配置".into()));
                 return CommandFlow::Continue;
             };
             if let Err(e) = spec.validate() {
@@ -744,12 +744,12 @@ pub async fn dispatch_ops_command(
                 push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
             }
             let notice = if detected_total == 0 {
-                "重新检测完成：本机暂未检测到已安装的 Harness".to_string()
+                "重新检测完成：本机暂未检测到已安装的 AI 工具".to_string()
             } else if detected_active == detected_total {
-                format!("重新检测完成：本机已检测到 {detected_total} 个 Harness")
+                format!("重新检测完成：本机已检测到 {detected_total} 个 AI 工具")
             } else {
                 format!(
-                    "重新检测完成：本机已检测到 {detected_total} 个 Harness（其中 {detected_active} 个已启用）"
+                    "重新检测完成：本机已检测到 {detected_total} 个 AI 工具（其中 {detected_active} 个已启用）"
                 )
             };
             let _ = tx.send(Update::Notice(notice));
