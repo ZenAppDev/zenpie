@@ -294,7 +294,7 @@ fn render_protocol_engine_strip(
                 {
                     actions.push(ProtocolAction::EnablePlugin(pid.clone()));
                 }
-                if ui.button("Harness 同步").outline().clicked() {
+                if ui.button("AI 工具同步").outline().clicked() {
                     actions.push(ProtocolAction::Goto(PageId::Agents));
                 }
                 if ui.button("管理引擎").outline().clicked() {
@@ -871,7 +871,7 @@ fn render_passthrough_quickstart_detail(
             ui,
             type_scale::SUB,
             p.text_secondary,
-            "共用同一把 AI 调用密钥，支持多密钥轮换、故障自动切换与转发至远程服务器；一键同步 Harness 时会自动过滤这类非对话模型。",
+            "共用同一把 AI 调用密钥，支持多密钥轮换、故障自动切换与转发至远程服务器；一键同步 AI 工具时会自动过滤这类非对话模型。",
         )
         .w_fill();
     });

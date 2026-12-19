@@ -1,6 +1,7 @@
 mod http;
 mod install;
 mod local;
+mod local_agent_settings;
 mod plugin_transport;
 mod snapshot;
 

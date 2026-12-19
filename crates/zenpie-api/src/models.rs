@@ -235,6 +235,10 @@ pub struct ProviderModelItem {
     pub default_reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_search: Option<ModelWebSearchCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
 }
 
 impl Default for ProviderModelItem {
@@ -252,6 +256,8 @@ impl Default for ProviderModelItem {
             reasoning_efforts: Vec::new(),
             default_reasoning_effort: None,
             web_search: None,
+            provider_slug: None,
+            provider_name: None,
         }
     }
 }

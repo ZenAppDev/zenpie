@@ -319,6 +319,69 @@ pub fn render_svg_icon(ui: &mut Ui<'_>, svg: &str, icon_size: f32, color: u32) -
     true
 }
 
+pub fn plugin_brand_color(plugin_id: &str) -> Option<u32> {
+    let trimmed = plugin_id.trim();
+    let id = trimmed.strip_prefix("agent-").unwrap_or(trimmed);
+    Some(match id {
+        "claude" => 0xD97757,
+        "provider-codex" => 0x10A37F,
+        "codex" => 0x10A37F,
+        "provider-deepseek" => 0x4D6BFE,
+        "dsh" => 0x4D6BFE,
+        "agy" => 0x4285F4,
+        "omp" => 0xEC4899,
+        "opencode" => 0x8B5CF6,
+        "pi" => 0xF97316,
+        "zed" => 0x084CCF,
+        "provider-anthropic" => 0xD97757,
+        "provider-copilot" => 0x6E40C9,
+        "provider-custom" => 0x64748B,
+        "provider-gemini" => 0x3186FF,
+        "provider-glm" => 0x3859FF,
+        "provider-groq" => 0xF55036,
+        "provider-kimi" => 0x4F6BFF,
+        "provider-mimo" => 0xFF6900,
+        "provider-minimax" => 0xE2167E,
+        "provider-mistral" => 0xFF8205,
+        "provider-ollama" => 0x6B7280,
+        "provider-openai" => 0x10A37F,
+        "provider-opendesign" => 0x6366F1,
+        "provider-openrouter" => 0x7C3AED,
+        "provider-qwen" => 0x6336E7,
+        "provider-siliconflow" => 0x6E29F6,
+        "provider-stepfun" => 0x2563EB,
+        "provider-vercel" => 0x475569,
+        "provider-volcengine" => 0x006EFF,
+        "provider-xai" => 0x6B7280,
+        "provider-zenmux" => 0x6366F1,
+        "mcp-hub" => 0x6D28D9,
+        "protocol-bridge" => 0x0EA5E9,
+        "router-core" => 0x8B5CF6,
+        "skills-hub" => 0xF59E0B,
+        "middleware-redact" => 0xDC2626,
+        "observer-budget" => 0x10B981,
+        "observer-otel" => 0x425CC7,
+        "observer-usage" => 0x06B6D4,
+        "tools-git-sync" => 0x6B7280,
+        "tools-media-gen" => 0xEC4899,
+        "tools-model-catalog" => 0x0EA5E9,
+        "tools-web-search" => 0x3B82F6,
+        _ => return None,
+    })
+}
+
+pub fn plugin_icon_tint(
+    plugin_id: &str,
+    palette: &crate::tokens::Palette,
+    svg: Option<&str>,
+) -> u32 {
+    if svg.is_some() {
+        plugin_brand_color(plugin_id).unwrap_or(palette.accent_text())
+    } else {
+        palette.text_primary
+    }
+}
+
 pub fn render_plugin_icon(
     ui: &mut Ui<'_>,
     svg: Option<&str>,
@@ -337,11 +400,13 @@ pub fn render_plugin_icon(
 pub fn plugin_icon_badge(
     ui: &mut Ui<'_>,
     p: &crate::tokens::Palette,
+    plugin_id: &str,
     svg: Option<&str>,
     fallback: IconName,
     box_size: f32,
     icon_size: f32,
 ) {
+    let tint = plugin_icon_tint(plugin_id, p, svg);
     ui.row()
         .size(box_size, box_size)
         .rounded((box_size * 0.25).clamp(6.0, 10.0))
@@ -349,7 +414,7 @@ pub fn plugin_icon_badge(
         .border(1.0, c(p.hairline))
         .center()
         .children(|ui| {
-            render_plugin_icon(ui, svg, fallback, icon_size, p.text_primary);
+            render_plugin_icon(ui, svg, fallback, icon_size, tint);
         });
 }
 

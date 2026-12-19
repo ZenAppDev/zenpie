@@ -86,7 +86,7 @@ pub fn paint_scene(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) {
     paint_canvas_label(
         painter,
         Vec2::new(left_header_x + 2.0, 14.0),
-        "Harness",
+        "AI 工具",
         lane_label_style,
     );
     let right_header_x = layout

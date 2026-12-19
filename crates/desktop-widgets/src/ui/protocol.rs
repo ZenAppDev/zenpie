@@ -499,7 +499,7 @@ pub fn summarize_configured_provider_protocols(
     let provider_formats = ordered.join(" / ");
     if active_protocols.is_empty() {
         return format!(
-            "你已配置的供应商原生支持 {provider_formats}；安装并启用接口协议转换组件后，其他接口协议的 Harness 也可直接调用这些模型。"
+            "你已配置的供应商原生支持 {provider_formats}；安装并启用接口协议转换组件后，其他接口协议的 AI 工具也可直接调用这些模型。"
         );
     }
 

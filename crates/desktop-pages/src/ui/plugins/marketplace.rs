@@ -397,6 +397,7 @@ impl ShellView {
                                         plugin_icon_tile(
                                             ui,
                                             &p,
+                                            id,
                                             icon_svg,
                                             &slots,
                                             is_installed_active,

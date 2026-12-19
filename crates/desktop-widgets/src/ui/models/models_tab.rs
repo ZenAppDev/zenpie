@@ -16,7 +16,7 @@ use crate::ui::motion::mount_gated_shimmer;
 use crate::ui::state::LiveMatrix;
 use cpui::{Align, Ui};
 use cpui_icons::IconName;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{ProviderModelFetchStatus, ProviderModelItem};
 
@@ -38,6 +38,89 @@ pub enum ModelsTabAction {
     GotoKeysTab,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelVariantGroup {
+    pub base: ProviderModelItem,
+    pub variants: Vec<ProviderModelItem>,
+}
+
+fn is_provider_slug(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn variant_identity(m: &ProviderModelItem, known_ids: &BTreeSet<&str>) -> Option<(String, String)> {
+    let known_label = |m: &ProviderModelItem, slug: &str| {
+        m.provider_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                m.name
+                    .rsplit_once(" · ")
+                    .map(|(_, p)| p.trim())
+                    .filter(|p| !p.is_empty())
+            })
+            .unwrap_or(slug)
+            .to_string()
+    };
+    if let Some(slug) = m
+        .provider_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| is_provider_slug(s))
+    {
+        let suffix = format!(":{slug}");
+        if let Some(base) = m.id.strip_suffix(&suffix)
+            && known_ids.contains(base)
+        {
+            return Some((base.to_string(), known_label(m, slug)));
+        }
+    }
+    let (base, slug) = m.id.rsplit_once(':')?;
+    if !is_provider_slug(slug) || !base.contains('/') || !known_ids.contains(base) {
+        return None;
+    }
+    Some((base.to_string(), known_label(m, slug)))
+}
+
+pub fn build_variant_groups(models: &[ProviderModelItem]) -> Vec<ModelVariantGroup> {
+    let known: BTreeSet<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    let mut variants_by_base: BTreeMap<String, Vec<(String, ProviderModelItem)>> = BTreeMap::new();
+    let mut bases: Vec<&ProviderModelItem> = Vec::new();
+    for m in models {
+        match variant_identity(m, &known) {
+            Some((base, label)) if base != m.id => {
+                variants_by_base
+                    .entry(base)
+                    .or_default()
+                    .push((label, m.clone()));
+            }
+            _ => bases.push(m),
+        }
+    }
+    bases.sort_by_key(|m| {
+        (
+            crate::model_names::item_title(m).trim().to_lowercase(),
+            m.id.clone(),
+        )
+    });
+    let mut groups = Vec::with_capacity(bases.len());
+    for base in bases {
+        let mut variants = variants_by_base.remove(&base.id).unwrap_or_default();
+        variants.sort_by_key(|(provider, m)| (provider.to_lowercase(), m.id.clone()));
+        groups.push(ModelVariantGroup {
+            base: base.clone(),
+            variants: variants.into_iter().map(|(_, m)| m).collect(),
+        });
+    }
+    groups
+}
+
 #[derive(Debug, Default)]
 pub struct ProviderModelsTabState {
     pub last_group_key: String,
@@ -50,6 +133,16 @@ pub struct ProviderModelsTabState {
     pub only_enabled: bool,
     pub cap_filter: ModelCapabilityFilter,
     pub search_query: String,
+    pub expanded_models: BTreeSet<String>,
+}
+
+struct ModelRowView<'a> {
+    hover_bg: cpui::Color,
+    title: &'a str,
+    subtitle: Option<&'a str>,
+    variant_count: usize,
+    expandable: Option<bool>,
+    indent: f32,
 }
 
 impl ProviderModelsTabState {
@@ -71,6 +164,7 @@ impl ProviderModelsTabState {
             if target_changed {
                 self.cap_filter = ModelCapabilityFilter::All;
                 self.only_enabled = false;
+                self.expanded_models.clear();
             }
             self.last_group_key = snap.group_key.clone();
             self.last_provider_id = snap.active_provider_id.clone();
@@ -112,6 +206,16 @@ impl ProviderModelsTabState {
             || m.owned_by
                 .as_deref()
                 .is_some_and(|o| o.to_ascii_lowercase().contains(q))
+            || m.provider_slug
+                .as_deref()
+                .is_some_and(|s| s.to_ascii_lowercase().contains(q))
+            || m.provider_name
+                .as_deref()
+                .is_some_and(|s| s.to_ascii_lowercase().contains(q))
+    }
+
+    fn matches_visible(&self, m: &ProviderModelItem, q: &str) -> bool {
+        (!self.only_enabled || self.enabled_set.contains(&m.id)) && self.matches_scope_filter(m, q)
     }
 
     pub fn batch_target_indices(&self, models: &[ProviderModelItem]) -> Vec<usize> {
@@ -146,12 +250,153 @@ impl ProviderModelsTabState {
         models
             .iter()
             .enumerate()
-            .filter(|(_, m)| {
-                (!self.only_enabled || self.enabled_set.contains(&m.id))
-                    && self.matches_scope_filter(m, &q)
-            })
+            .filter(|(_, m)| self.matches_visible(m, &q))
             .map(|(idx, _)| idx)
             .collect()
+    }
+
+    fn render_model_pills(
+        ui: &mut Ui<'_>,
+        p: &Palette,
+        snap: &ModelsTabSnapshot,
+        m: &ProviderModelItem,
+    ) {
+        let ctx_tag = m
+            .limit
+            .as_ref()
+            .and_then(|l| l.context)
+            .map(format_context_tokens);
+        let distinct_protos: Vec<&'static str> = m
+            .protocols
+            .iter()
+            .filter(|proto| {
+                let norm = crate::agent_sync::normalize_protocol(proto);
+                !snap.provider_protocols.contains(&norm)
+            })
+            .map(|proto| format_protocol_name(proto))
+            .take(2)
+            .collect();
+        ui.row().items_center().gap(8.0).children(|ui| {
+            ui.row().min_w(68.0).items_center().children(|ui| {
+                if let Some(ctx_str) = &ctx_tag {
+                    subtle_pill(ui, p, ctx_str);
+                }
+            });
+            ui.row()
+                .min_w(168.0)
+                .items_center()
+                .flex_wrap()
+                .gap(5.0)
+                .children(|ui| {
+                    if model_has_image_gen(m) {
+                        info_pill(ui, p, "图像生成");
+                    }
+                    if model_has_video_gen(m) {
+                        info_pill(ui, p, "视频生成");
+                    }
+                    if model_has_reasoning(m) {
+                        subtle_pill(ui, p, "深度思考");
+                    }
+                    if model_has_vision(m) {
+                        subtle_pill(ui, p, "视觉理解");
+                    }
+                    if model_has_web_search(m) {
+                        subtle_pill(ui, p, "联网搜索");
+                    }
+                    for proto_lbl in &distinct_protos {
+                        subtle_pill(ui, p, *proto_lbl);
+                    }
+                });
+        });
+    }
+
+    fn render_model_row(
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Palette,
+        snap: &ModelsTabSnapshot,
+        m: &ProviderModelItem,
+        view: ModelRowView<'_>,
+    ) -> (bool, bool) {
+        let ModelRowView {
+            hover_bg,
+            title,
+            subtitle,
+            variant_count,
+            expandable,
+            indent,
+        } = view;
+        let mut is_on = self.enabled_set.contains(&m.id);
+        let mut toggled = false;
+        let mut expand_clicked = false;
+        ui.key(&m.id, |ui| {
+            ui.row()
+                .w_fill()
+                .min_h(52.0)
+                .px(16.0)
+                .py(10.0)
+                .hover(|h| h.bg(hover_bg))
+                .items_center()
+                .justify_between()
+                .gap(14.0)
+                .children(|ui| {
+                    let title_builder = ui.row().w_fill().min_w(140.0).items_center().gap(8.0);
+                    let (_, title_resp) = title_builder.children_with_response(|ui| {
+                        if indent > 0.0 {
+                            ui.row().w(indent);
+                        }
+                        if let Some(expanded) = expandable {
+                            ui.icon(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(14.0)
+                            .text_color(c(p.text_secondary));
+                        }
+                        ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                            ui.row().items_center().gap(6.0).children(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::BODY,
+                                    if is_on {
+                                        p.text_primary
+                                    } else {
+                                        p.text_secondary
+                                    },
+                                    title,
+                                )
+                                .font_weight(weight(if is_on { 600 } else { 500 }))
+                                .truncate();
+                                if variant_count > 0 {
+                                    subtle_pill(ui, p, format!("{variant_count} 个供应商"));
+                                }
+                            });
+                            if let Some(sub) = subtitle {
+                                mono_text(ui, p.text_tertiary, sub).truncate();
+                            }
+                        });
+                    });
+                    if expandable.is_some() {
+                        pointer_on_hover(ui, &title_resp);
+                        if title_resp.clicked() {
+                            expand_clicked = true;
+                        }
+                    }
+
+                    Self::render_model_pills(ui, p, snap, m);
+
+                    if ui.switch(&mut is_on, "").changed() {
+                        if is_on {
+                            self.enabled_set.insert(m.id.clone());
+                        } else {
+                            self.enabled_set.remove(&m.id);
+                        }
+                        toggled = true;
+                    }
+                });
+        });
+        (toggled, expand_clicked)
     }
 
     pub fn render(
@@ -175,7 +420,6 @@ impl ProviderModelsTabState {
         let mut selection_dirty = false;
 
         ui.column().fill().children(|ui| {
-
             ui.column()
                 .w_fill()
                 .px(24.0)
@@ -183,7 +427,6 @@ impl ProviderModelsTabState {
                 .pb(10.0)
                 .gap(10.0)
                 .children(|ui| {
-
                     ui.row()
                         .w_fill()
                         .items_center()
@@ -193,7 +436,7 @@ impl ProviderModelsTabState {
                         .children(|ui| {
                             ui.row().w_fill().max_w(340.0).children(|ui| {
                                 ui.text_input(&mut self.search_query)
-                                    .placeholder("搜索模型名称或 ID…")
+                                    .placeholder("搜索模型名称、ID 或供应商…")
                                     .icon(IconName::Search)
                                     .clearable()
                                     .w_fill();
@@ -235,7 +478,6 @@ impl ProviderModelsTabState {
                                 }
                             });
                         });
-
 
                     ui.row()
                         .w_fill()
@@ -338,8 +580,37 @@ impl ProviderModelsTabState {
 
             hairline_h(ui, p);
 
-            let filtered = self.filtered_indices(&snap.models);
-
+            let groups = build_variant_groups(&snap.models);
+            let q = self.search_query.trim().to_ascii_lowercase();
+            let filtering = !q.is_empty()
+                || self.cap_filter != ModelCapabilityFilter::All
+                || self.only_enabled;
+            let visible: Vec<(usize, Vec<usize>, bool)> = groups
+                .iter()
+                .enumerate()
+                .filter_map(|(gi, g)| {
+                    let base_visible = self.matches_visible(&g.base, &q);
+                    let variant_hits: Vec<usize> = g
+                        .variants
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, v)| self.matches_visible(v, &q))
+                        .map(|(vi, _)| vi)
+                        .collect();
+                    if !base_visible && variant_hits.is_empty() {
+                        return None;
+                    }
+                    let expanded = filtering || self.expanded_models.contains(&g.base.id);
+                    let variants = if filtering && !variant_hits.is_empty() {
+                        variant_hits
+                    } else if expanded {
+                        (0..g.variants.len()).collect()
+                    } else {
+                        Vec::new()
+                    };
+                    Some((gi, variants, expanded))
+                })
+                .collect();
 
             scroll_column(ui).px(24.0).py(14.0).gap(10.0).children(|ui| {
                 if snap.refreshing && snap.models.is_empty() {
@@ -366,7 +637,7 @@ impl ProviderModelsTabState {
                             action = Some(ModelsTabAction::GotoKeysTab);
                         }
                     });
-                } else if filtered.is_empty() {
+                } else if visible.is_empty() {
                     tonal_section(ui, p).p(20.0).children(|ui| {
                         label(
                             ui,
@@ -377,113 +648,84 @@ impl ProviderModelsTabState {
                     });
                 } else {
                     tonal_section(ui, p).children(|ui| {
-                        for (pos, idx) in filtered.into_iter().enumerate() {
-                            let Some(m) = snap.models.get(idx) else {
+                        let mut first_row = true;
+                        for (gi, variant_indices, expanded) in visible {
+                            let Some(group) = groups.get(gi) else {
                                 continue;
                             };
-                            if pos > 0 {
+                            if !first_row {
                                 hairline_h(ui, p);
                             }
-                            let mut is_on = self.enabled_set.contains(&m.id);
-                            let primary_title = crate::model_names::item_title(m);
-                            let ctx_tag = m
-                                .limit
-                                .as_ref()
-                                .and_then(|l| l.context)
-                                .map(format_context_tokens);
-                            let has_think = model_has_reasoning(m);
-                            let has_vis = model_has_vision(m);
-                            let has_img_gen = model_has_image_gen(m);
-                            let has_vid_gen = model_has_video_gen(m);
-                            let has_web = model_has_web_search(m);
-
-
-                            let distinct_protos: Vec<&'static str> = m
-                                .protocols
-                                .iter()
-                                .filter(|proto| {
-                                    let norm = crate::agent_sync::normalize_protocol(proto);
-                                    !snap.provider_protocols.contains(&norm)
-                                })
-                                .map(|proto| format_protocol_name(proto))
-                                .take(2)
-                                .collect();
-
-                            ui.key(&m.id, |ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .min_h(52.0)
-                                    .px(16.0)
-                                    .py(10.0)
-                                    .hover(|h| h.bg(hover_bg))
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(14.0)
-                                    .children(|ui| {
-
-                                        ui.column().w_fill().min_w(140.0).gap(2.0).children(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::BODY,
-                                                if is_on {
-                                                    p.text_primary
-                                                } else {
-                                                    p.text_secondary
-                                                },
-                                                &primary_title,
-                                            )
-                                            .font_weight(weight(if is_on { 600 } else { 500 }))
-                                            .truncate();
-                                            if primary_title != m.id {
-                                                mono_text(ui, p.text_tertiary, &m.id).truncate();
-                                            }
-                                        });
-
-
-                                        ui.row().items_center().gap(8.0).children(|ui| {
-                                            ui.row().min_w(68.0).items_center().children(|ui| {
-                                                if let Some(ctx_str) = &ctx_tag {
-                                                    subtle_pill(ui, p, ctx_str);
-                                                }
-                                            });
-                                            ui.row()
-                                                .min_w(168.0)
-                                                .items_center()
-                                                .flex_wrap()
-                                                .gap(5.0)
-                                                .children(|ui| {
-                                                    if has_img_gen {
-                                                        info_pill(ui, p, "图像生成");
-                                                    }
-                                                    if has_vid_gen {
-                                                        info_pill(ui, p, "视频生成");
-                                                    }
-                                                    if has_think {
-                                                        subtle_pill(ui, p, "深度思考");
-                                                    }
-                                                    if has_vis {
-                                                        subtle_pill(ui, p, "视觉理解");
-                                                    }
-                                                    if has_web {
-                                                        subtle_pill(ui, p, "联网搜索");
-                                                    }
-                                                    for proto_lbl in &distinct_protos {
-                                                        subtle_pill(ui, p, *proto_lbl);
-                                                    }
-                                                });
-                                        });
-
-
-                                        if ui.switch(&mut is_on, "").changed() {
-                                            if is_on {
-                                                self.enabled_set.insert(m.id.clone());
-                                            } else {
-                                                self.enabled_set.remove(&m.id);
-                                            }
-                                            selection_dirty = true;
-                                        }
+                            first_row = false;
+                            let base_title = crate::model_names::item_title(&group.base).into_owned();
+                            let base_subtitle =
+                                (base_title != group.base.id).then_some(group.base.id.as_str());
+                            let has_variants = !group.variants.is_empty();
+                            let (toggled, expand_clicked) = self.render_model_row(
+                                ui,
+                                p,
+                                snap,
+                                &group.base,
+                                ModelRowView {
+                                    hover_bg,
+                                    title: &base_title,
+                                    subtitle: base_subtitle,
+                                    variant_count: group.variants.len(),
+                                    expandable: has_variants.then_some(expanded),
+                                    indent: 0.0,
+                                },
+                            );
+                            if toggled {
+                                selection_dirty = true;
+                            }
+                            if expand_clicked {
+                                if self.expanded_models.contains(&group.base.id) {
+                                    self.expanded_models.remove(&group.base.id);
+                                } else {
+                                    self.expanded_models.insert(group.base.id.clone());
+                                }
+                            }
+                            for vi in variant_indices {
+                                let Some(v) = group.variants.get(vi) else {
+                                    continue;
+                                };
+                                hairline_h(ui, p);
+                                let provider = v
+                                    .provider_name
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .or_else(|| {
+                                        v.name
+                                            .rsplit_once(" · ")
+                                            .map(|(_, p)| p.trim())
+                                            .filter(|p| !p.is_empty())
+                                    })
+                                    .or(v.provider_slug.as_deref())
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| {
+                                        crate::model_names::item_title(v).into_owned()
                                     });
-                            });
+                                let subtitle =
+                                    (provider != v.id).then_some(v.id.as_str());
+                                let (toggled, _) = self.render_model_row(
+                                    ui,
+                                    p,
+                                    snap,
+                                    v,
+                                    ModelRowView {
+                                        hover_bg,
+                                        title: &provider,
+                                        subtitle,
+                                        variant_count: 0,
+                                        expandable: None,
+                                        indent: 16.0,
+                                    },
+                                );
+                                if toggled {
+                                    selection_dirty = true;
+                                }
+                            }
                         }
                     });
                 }

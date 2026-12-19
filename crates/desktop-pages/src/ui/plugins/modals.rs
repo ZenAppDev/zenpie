@@ -83,6 +83,7 @@ impl ShellView {
                                     plugin_icon_tile(
                                         ui,
                                         &p,
+                                        &model.id,
                                         remove_icon_svg.as_deref(),
                                         &model.slots,
                                         model.active,
@@ -118,15 +119,15 @@ impl ShellView {
                             } else if model.slots.iter().any(|s| s == "mcp") {
                                 "卸载后将暂停外部 MCP 服务与扩展工具的统一分发；已登记的远程 MCP 服务清单与加密密钥会安全保留，重新安装后可继续使用。"
                             } else if model.slots.iter().any(|s| s == "skills") {
-                                "卸载后将暂停技能库分发与更新；本机已保存的技能文件、全局规则与 Harness 配置备份会完整保留。"
+                                "卸载后将暂停技能库分发与更新；本机已保存的技能文件、全局规则与 AI 工具配置备份会完整保留。"
                             } else {
-                                "卸载后会立即停用该插件并清理其安装包与插件独立设置；你已保存的密钥、模型路线、技能库与 Harness 配置备份会安全保留。"
+                                "卸载后会立即停用该插件并清理其安装包与插件独立设置；你已保存的密钥、模型路线、技能库与 AI 工具配置备份会安全保留。"
                             };
                             label(ui, type_scale::BODY, p.text_secondary, remove_impact).w_fill();
 
                             if model.active {
                                 let active_warn = if model.host == PluginHost::Local {
-                                    "该插件当前正在启用中，卸载后将从列表中移除，已写入的 Harness 配置文件保持不变。"
+                                    "该插件当前正在启用中，卸载后将从列表中移除，已写入的 AI 工具配置文件保持不变。"
                                 } else {
                                     "该插件当前正在运行，卸载前会等待正在处理的请求完成后再移除。"
                                 };
@@ -396,6 +397,7 @@ impl ShellView {
                                     plugin_icon_tile(
                                         ui,
                                         &p,
+                                        approval_plugin_id,
                                         approval_icon_svg.as_deref(),
                                         &approval_slots,
                                         true,

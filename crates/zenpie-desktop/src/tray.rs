@@ -175,7 +175,7 @@ pub struct TrayAgentItem {
     pub agent_id: String,
     pub name: String,
     pub active_model: String,
-    pub provider_badge: String,
+    pub icon_svg: Option<String>,
     pub synced: bool,
     pub mode_label: String,
     pub context_cap: Option<u64>,
@@ -334,7 +334,7 @@ impl TraySnapshot {
                     agent_id: "demo-alpha".into(),
                     name: "Alpha CLI".into(),
                     active_model: "model-alpha-pro".into(),
-                    provider_badge: "Provider A".into(),
+                    icon_svg: None,
                     synced: true,
                     mode_label: "合并同步".into(),
                     context_cap: Some(524_288),
@@ -345,7 +345,7 @@ impl TraySnapshot {
                     agent_id: "demo-beta".into(),
                     name: "Beta CLI".into(),
                     active_model: "model-beta-coder".into(),
-                    provider_badge: "Provider B".into(),
+                    icon_svg: None,
                     synced: true,
                     mode_label: "合并同步".into(),
                     context_cap: None,
@@ -356,7 +356,7 @@ impl TraySnapshot {
                     agent_id: "demo-gamma".into(),
                     name: "Gamma CLI".into(),
                     active_model: "model-gamma-fast".into(),
-                    provider_badge: "Provider C".into(),
+                    icon_svg: None,
                     synced: true,
                     mode_label: "合并同步".into(),
                     context_cap: Some(200_000),
@@ -553,7 +553,7 @@ pub fn tray_tooltip(summary: &TrayStatusSummary) -> String {
         ));
     }
     if summary.active_agents > 0 {
-        parts.push(format!("{} 个 Harness", summary.active_agents));
+        parts.push(format!("{} 个 AI 工具", summary.active_agents));
     }
     if let Some(ver) = summary.update_version.as_deref() {
         parts.push(format!("有新版本 v{}", strip_leading_v(ver)));

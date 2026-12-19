@@ -19,6 +19,7 @@ use crate::session::LiveAgentRow;
 use crate::tokens::{sidebar_collapsed, size, type_scale};
 pub(super) use crate::ui::key_sheet::format_context_tokens;
 use actions::{agent_sync_fingerprint, resolve_agent_has_pending_changes};
+use attribution::render_agent_attribution_sheet;
 use cpui::Ui;
 use cpui_icons::IconName;
 use detail::{AgentDetailViewFlags, render_agent_detail_card};
@@ -29,6 +30,7 @@ use sections::{
     render_web_search_mode_section,
 };
 use sheets::{clear_agent_sheet_states, render_agent_model_sheet};
+use tier_models::render_agent_tier_sheet;
 
 impl ShellView {
     pub(super) fn clear_agent_sheets(&mut self) {
@@ -174,7 +176,7 @@ impl ShellView {
                                                 segmented_control(
                                                     ui,
                                                     &p,
-                                                    &["Harness 配置", "默认策略"],
+                                                    &["工具配置", "默认策略"],
                                                     0,
                                                 )
                                             });
@@ -193,10 +195,10 @@ impl ShellView {
                                         ui,
                                         &p,
                                         IconName::Wrench,
-                                        "还没有已安装的 Harness 插件",
-                                        "前往插件管理安装所需 Harness 接入插件，即可一键同步模型、MCPs 与全局规则。",
+                                        "还没有已安装的 AI 工具插件",
+                                        "前往插件管理安装所需 AI 工具接入插件，即可一键同步模型、MCPs 与全局规则。",
                                         |ui| {
-                                            if ui.button("浏览 Harness 插件").primary().clicked() {
+                                            if ui.button("浏览 AI 工具插件").primary().clicked() {
                                                 actions.push(AgentUiAction::OpenPluginsMarketplace);
                                             }
                                         },
@@ -252,8 +254,14 @@ impl ShellView {
                                 let eff = pinned.or(gateway_default_model.as_deref());
                                 match eff {
                                     Some(mid) => resolve_model_entry(mid, &catalog_entries)
-                                        .map(|e| e.display_model.clone())
-                                        .unwrap_or_else(|| mid.to_string()),
+                                        .map(|e| {
+                                            desktop_model::model_names::display_model_name(
+                                                &e.display_model,
+                                            )
+                                        })
+                                        .unwrap_or_else(|| {
+                                            desktop_model::model_names::display_model_name(mid)
+                                        }),
                                     None => "未选择模型".to_string(),
                                 }
                             };
@@ -268,7 +276,7 @@ impl ShellView {
                                         ui.row().w_fill().items_center().gap(6.0).children(|ui| {
                                             ui.row().w_fill().min_w(0.0).children(|ui| {
                                                 ui.text_input(search_query)
-                                                    .placeholder("搜索 Harness 名称…")
+                                                    .placeholder("搜索 AI 工具名称…")
                                                     .icon(IconName::Search)
                                                     .clearable()
                                                     .w_fill();
@@ -279,7 +287,7 @@ impl ShellView {
                                                     .icon(IconName::Refresh)
                                                     .ghost()
                                                     .icon_only()
-                                                    .tooltip("重新检测本机 Harness")
+                                                    .tooltip("重新检测本机 AI 工具")
                                                     .clicked()
                                             {
                                                 actions.push(AgentUiAction::Redetect);
@@ -294,7 +302,7 @@ impl ShellView {
                                                     segmented_control(
                                                         ui,
                                                         &p,
-                                                        &["Harness 配置", "默认策略"],
+                                                        &["工具配置", "默认策略"],
                                                         0,
                                                     )
                                                 });
@@ -327,7 +335,7 @@ impl ShellView {
                                                             ui,
                                                             type_scale::SUB,
                                                             p.text_tertiary(),
-                                                            "没有匹配的 Harness",
+                                                            "没有匹配的 AI 工具",
                                                         );
                                                     });
                                             } else {
@@ -408,7 +416,7 @@ impl ShellView {
                                         .flex_wrap()
                                         .gap(6.0)
                                         .children(|ui| {
-                                            if ui.button("+ 添加 Harness").outline().clicked() {
+                                            if ui.button("+ 添加 AI 工具").outline().clicked() {
                                                 actions.push(AgentUiAction::OpenPluginsMarketplace);
                                             }
                                             if ui.button("插件市场").ghost().clicked() {
@@ -537,6 +545,8 @@ impl ShellView {
             let reduce_motion = self.reduce_motion();
             render_agent_model_sheet(ui, &p, allow_escape, reduce_motion, &mut sheet_actions);
             render_agent_model_list_sheet(ui, &p, allow_escape, reduce_motion, &mut sheet_actions);
+            render_agent_tier_sheet(ui, &p, allow_escape, reduce_motion, &mut sheet_actions);
+            render_agent_attribution_sheet(ui, &p, allow_escape, reduce_motion, &mut sheet_actions);
             for action in sheet_actions {
                 self.handle_agent_action(action);
             }
@@ -572,7 +582,7 @@ impl ShellView {
                         &p,
                         "默认策略",
                         Some(
-                            "统一配置所有 Harness 共享的上下文上限、默认联网搜索方式与批量接入策略",
+                            "统一配置所有 AI 工具共享的上下文上限、默认联网搜索方式与批量接入策略",
                         ),
                         |_| {},
                     );
@@ -601,12 +611,12 @@ impl ShellView {
                     ui,
                     &p,
                     "默认策略",
-                    Some("统一配置所有 Harness 共享的上下文上限、默认联网搜索方式与批量接入策略；单个 Harness 可在「Harness 配置」中单独覆盖"),
+                    Some("统一配置所有 AI 工具共享的上下文上限、默认联网搜索方式与批量接入策略；单个 AI 工具可在「工具配置」中单独覆盖"),
                     |ui| {
                         if effective_collapsed {
                             let (picked, sw_resp) =
                                 ui.row().items_center().children_with_response(|ui| {
-                                    segmented_control(ui, &p, &["Harness 配置", "默认策略"], 1)
+                                    segmented_control(ui, &p, &["工具配置", "默认策略"], 1)
                                 });
                             #[cfg(test)]
                             LAST_AGENTS_PROBE.with(|slot| {

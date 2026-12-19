@@ -311,7 +311,7 @@ impl ShellView {
                     let (title, desc, cta_label) = if local.installed.is_empty() {
                         (
                             "尚未安装任何插件",
-                            "前往插件市场按需一键安装核心组件、模型供应商或 Harness 插件。"
+                            "前往插件市场按需一键安装核心组件、模型供应商或 AI 工具插件。"
                                 .to_string(),
                             "去插件市场浏览".to_string(),
                         )
@@ -466,7 +466,7 @@ impl ShellView {
                         } else {
                             row.slots.as_slice()
                         };
-                        plugin_icon_tile(ui, &p, icon_svg, icon_slots, row.active);
+                        plugin_icon_tile(ui, &p, &row.id, icon_svg, icon_slots, row.active);
                         ui.column().w_fill().gap(4.0).children(|ui| {
                             ui.flow().w_fill().items_center().gap(7.0).children(|ui| {
                                 label(

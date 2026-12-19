@@ -114,7 +114,7 @@ impl ShellView {
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
-                            "拉取后会先提示确认变更，再写入本机 Harness 配置",
+                            "拉取后会先提示确认变更，再写入本机 AI 工具配置",
                         )
                         .w_fill();
                     });
@@ -145,7 +145,7 @@ impl ShellView {
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
-                            "同步主题、强调色与缩放设置，自动忽略各台电脑不同的窗口尺寸与位置",
+                            "同步主题、强调色、缩放、插件页分类、用量卡片排序与隐藏、列表筛选与选择状态、自动更新偏好，以及 AI 工具插件设置；自动忽略各台电脑不同的窗口尺寸与位置",
                         )
                         .w_fill();
                     });

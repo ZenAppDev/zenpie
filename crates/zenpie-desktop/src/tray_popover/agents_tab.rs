@@ -7,6 +7,7 @@ use crate::tray::{
     TRAY_CONTEXT_PRESETS, TrayAgentItem, TrayEvent, TraySnapshot, format_tray_context_cap,
 };
 use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, weight};
+use crate::ui::svg_icon::plugin_icon_badge;
 
 use super::chrome::PagerAction;
 use super::{AGENTS_PER_PAGE, TrayPopoverView, paginate_slice};
@@ -44,7 +45,7 @@ impl TrayPopoverView {
                                 .size(18.0)
                                 .text_color(c(p.text_secondary));
                         });
-                    ui.text("暂未检测到已接入的 Harness")
+                    ui.text("暂未检测到已接入的 AI 工具")
                         .text_size(13.5)
                         .font_weight(weight(600))
                         .line_height(18.0)
@@ -63,7 +64,7 @@ impl TrayPopoverView {
                         .hover(|s| s.bg(primary_hover))
                         .center()
                         .children_with_response(|ui| {
-                            ui.text("前往配置 Harness")
+                            ui.text("前往配置 AI 工具")
                                 .text_size(12.5)
                                 .font_weight(weight(500))
                                 .text_color(c(p.on_primary_container))
@@ -112,7 +113,7 @@ impl TrayPopoverView {
                 .justify_between()
                 .gap(8.0)
                 .children(|ui| {
-                    ui.text(format_args!("已发现 {} 个 Harness", snap.agents.len()))
+                    ui.text(format_args!("已发现 {} 个 AI 工具", snap.agents.len()))
                         .text_size(12.0)
                         .line_height(16.0)
                         .tabular_nums(true)
@@ -180,7 +181,6 @@ impl TrayPopoverView {
         ctx_open: bool,
     ) -> Option<AgentAction> {
         let hover_bg = state_layer_hover(p, false);
-        let dot_color = if agent.synced { p.ok } else { p.text_tertiary };
         let badge_bg = c_alpha(
             p.surface_container_high,
             if p.is_dark() { 0.82 } else { 0.92 },
@@ -212,8 +212,16 @@ impl TrayPopoverView {
                     .gap(8.0)
                     .children_with_response(|ui| {
                         ui.row().w_fill().items_center().gap(10.0).children(|ui| {
-                            Self::render_status_dot(ui, dot_color);
-                            ui.column().w_fill().gap(2.0).children(|ui| {
+                            plugin_icon_badge(
+                                ui,
+                                p,
+                                &agent.id,
+                                agent.icon_svg.as_deref(),
+                                IconName::Terminal,
+                                26.0,
+                                14.0,
+                            );
+                            ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
                                 ui.text(&agent.name)
                                     .w_fill()
                                     .text_size(13.0)
@@ -234,14 +242,18 @@ impl TrayPopoverView {
                             });
                         });
 
-                        ui.row().max_w(122.0).items_center().children(|ui| {
-                            ui.text(&agent.active_model)
-                                .text_size(12.0)
-                                .font_weight(weight(500))
-                                .line_height(16.0)
-                                .text_color(c(p.text_secondary))
-                                .truncate();
-                        });
+                        ui.row()
+                            .max_w(164.0)
+                            .min_w(0.0)
+                            .items_center()
+                            .children(|ui| {
+                                ui.text(&agent.active_model)
+                                    .text_size(12.0)
+                                    .font_weight(weight(500))
+                                    .line_height(16.0)
+                                    .text_color(c(p.text_secondary))
+                                    .truncate();
+                            });
                     });
                 pointer_on_hover(ui, &open_resp);
                 if open_resp.clicked() {

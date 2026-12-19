@@ -223,7 +223,7 @@ impl ShellView {
                                     "当前筛选下暂无匹配请求"
                                 },
                                 if visible_total == 0 {
-                                    "当 Harness 通过 ZenPie 发起对话或工具调用时，记录会实时出现在这里。"
+                                    "当 AI 工具通过 ZenPie 发起对话或工具调用时，记录会实时出现在这里。"
                                 } else {
                                     "切换上方筛选条件即可查看其余请求记录。"
                                 },

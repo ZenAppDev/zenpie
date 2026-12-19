@@ -57,6 +57,8 @@ use super::usage::{
     ReasoningBadgeTone, format_duration_ms, format_row_reasoning_badge, format_token_count,
     normalized_trace_input_tokens, trace_cache_hit_pct, trace_output_tps,
 };
+use desktop_widgets::ui::usage::mismatch::trace_model_mismatch;
+use desktop_widgets::ui::usage::requests::trace_status_kind;
 
 fn format_trace_ago(started_at_ms: u64, now_ms: u64) -> String {
     let diff_secs = now_ms.saturating_sub(started_at_ms) / 1000;
@@ -155,7 +157,7 @@ impl ShellView {
 
         let (connected_agents, synced_agents) = count_detected_agents(&live.agent_rows);
         let agent_sub = if connected_agents == 0 {
-            "点击前往接入 Harness".to_string()
+            "点击前往接入 AI 工具".to_string()
         } else if synced_agents > 0 {
             format!("已同步 {synced_agents} 个配置")
         } else {
@@ -205,7 +207,7 @@ impl ShellView {
             ),
             (
                 "ov-metric-agents",
-                "已连 Harness",
+                "已连 AI 工具",
                 connected_agents.to_string(),
                 agent_sub,
                 PageId::Agents,
@@ -409,7 +411,7 @@ impl ShellView {
                                     ui,
                                     type_scale::SUB,
                                     p.text_secondary,
-                                    "通过任意 Harness 发起对话后，最近的模型请求和耗时都会显示在这里。",
+                                    "通过任意 AI 工具发起对话后，最近的模型请求和耗时都会显示在这里。",
                                 );
                             });
                     } else {
@@ -417,13 +419,8 @@ impl ShellView {
                             for (idx, tr) in
                                 visible_traces.iter().copied().take(6).enumerate()
                             {
-                                let row_status = if (200..300).contains(&tr.status) {
-                                    Status::Ok
-                                } else if (400..500).contains(&tr.status) {
-                                    Status::Warn
-                                } else {
-                                    Status::Error
-                                };
+                                let row_status = trace_status_kind(tr);
+                                let model_mismatch = trace_model_mismatch(tr);
                                 let model_display = tr
                                     .actual_model
                                     .as_deref()
@@ -566,6 +563,15 @@ impl ShellView {
                                                             )
                                                             .font_weight(weight(560))
                                                             .truncate();
+                                                            if model_mismatch.is_some() {
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::SUB,
+                                                                    p.warn,
+                                                                    "（与请求不一致）",
+                                                                )
+                                                                .font_weight(weight(500));
+                                                            }
                                                             if let Some((badge, tone)) =
                                                                 &reasoning_badge
                                                             {

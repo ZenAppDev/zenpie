@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
@@ -14,11 +15,37 @@ use super::remote::probe_all_managed_servers;
 use super::sync_auto_install::auto_install_pending_sync_plugins;
 use super::views::{
     live_agent_rows, load_managed_nodes, load_workspace_log_files, open_directory_in_explorer,
-    push_global_rules, push_remote_global_rules, push_runtime_views, remote_agent_rows, snapshot,
-    spawn_external_skills_scan,
+    ota_snapshot, push_global_rules, push_remote_global_rules, push_runtime_views,
+    remote_agent_rows, snapshot, spawn_external_skills_scan,
 };
 use super::worker::WorkspaceRuntime;
 use super::{Command, Update};
+use crate::prefs::DesktopPrefs;
+use crate::updater::UpdatePreferences;
+
+pub(super) fn reload_local_prefs(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
+    if !rt.active_workspace.is_local() {
+        return;
+    }
+    let (prefs, _) = DesktopPrefs::load(&rt.config_dir);
+    let _ = tx.send(Update::DesktopPrefs(prefs));
+    let disk_update = UpdatePreferences::load(&rt.config_dir);
+    let prev_auto = rt.auto_update_plugins.load(Ordering::Acquire);
+    let mut ota_changed = false;
+    if let Some(updater) = &mut rt.updater
+        && updater.prefs() != &disk_update
+    {
+        updater.adopt_prefs(disk_update.clone());
+        let _ = tx.send(Update::Ota(ota_snapshot(updater)));
+        ota_changed = true;
+    }
+    rt.auto_update_plugins
+        .store(disk_update.auto_update_plugins, Ordering::Release);
+    if ota_changed || prev_auto != disk_update.auto_update_plugins {
+        rt.idle_ota_guard.reset();
+        rt.idle_ota_earliest_at = None;
+    }
+}
 
 pub async fn dispatch_sync_and_io_command(
     rt: &mut WorkspaceRuntime,
@@ -74,6 +101,7 @@ pub async fn dispatch_sync_and_io_command(
                     if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
                         let _ = tx.send(s);
                     }
+                    reload_local_prefs(rt, tx);
                     if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
                         spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
                     }
@@ -201,6 +229,7 @@ pub async fn dispatch_sync_and_io_command(
                         }
                         push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx)
                             .await;
+                        reload_local_prefs(rt, tx);
                         if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
                             spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
                         }
@@ -299,10 +328,10 @@ pub async fn dispatch_sync_and_io_command(
                         let target_desc = if synced_names.len() == 1 {
                             format!("{first} 配置")
                         } else {
-                            format!("{first} 等 {} 个 Harness", synced_names.len())
+                            format!("{first} 等 {} 个 AI 工具", synced_names.len())
                         };
                         let fail_suffix = if failed_count > 0 {
-                            format!("，另有 {failed_count} 个 Harness 同步失败")
+                            format!("，另有 {failed_count} 个 AI 工具同步失败")
                         } else {
                             String::new()
                         };
@@ -311,10 +340,10 @@ pub async fn dispatch_sync_and_io_command(
                         )
                     } else if failed_count > 0 {
                         format!(
-                            "已保存模型与上下文策略，但自动同步 {failed_count} 个 Harness 失败，请到「Harness」页手动同步"
+                            "已保存模型与上下文策略，但自动同步 {failed_count} 个 AI 工具失败，请到「AI 工具」页手动同步"
                         )
                     } else {
-                        "已保存模型与上下文策略（已打开的 Harness 会话请执行 /reload、重选 /model 或重启生效）"
+                        "已保存模型与上下文策略（已打开的 AI 工具会话请执行 /reload、重选 /model 或重启生效）"
                             .to_string()
                     };
                     let _ = tx.send(Update::Notice(notice));
@@ -527,7 +556,7 @@ pub async fn dispatch_sync_and_io_command(
                             res.id, res.files_copied
                         )];
                         if synced_agents > 0 {
-                            parts.push(format!("已自动同步 {synced_agents} 个 Harness"));
+                            parts.push(format!("已自动同步 {synced_agents} 个 AI 工具"));
                         }
                         if let Some(snap) = &res.snapshot_id {
                             parts.push(format!("原目录已备份快照 {snap}"));

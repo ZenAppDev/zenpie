@@ -174,6 +174,7 @@ pub(super) fn render_pipeline_observer_section(
                                                     plugin_icon_badge(
                                                         ui,
                                                         p,
+                                                        &obs.plugin_id,
                                                         icon_svg,
                                                         IconName::Diagram,
                                                         34.0,

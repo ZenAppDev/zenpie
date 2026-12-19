@@ -5,8 +5,11 @@ fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let has_gui = std::env::var_os("CARGO_FEATURE_GUI").is_some();
-    if target_os == "windows" && target_env == "msvc" && has_gui {
-        println!("cargo:rustc-link-arg=/STACK:8388608");
+    if target_os == "windows" && target_env == "msvc" {
+        println!("cargo:rustc-link-arg=/DEBUG:NONE");
+        if has_gui {
+            println!("cargo:rustc-link-arg=/STACK:8388608");
+        }
     }
 
     #[cfg(windows)]

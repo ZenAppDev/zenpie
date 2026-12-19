@@ -29,7 +29,7 @@ impl ShellView {
                     ui,
                     &p,
                     "网络与代理",
-                    Some("统一配置全局默认代理、多代理网关表，以及按功能、供应商与 Harness 的分流策略"),
+                    Some("统一配置全局默认代理、多代理网关表，以及按功能、供应商与 AI 工具的分流策略"),
                     |_| {},
                 );
                 scroll_column(ui).gap(16.0).children(|ui| {
@@ -71,7 +71,7 @@ impl ShellView {
                 ui,
                 &p,
                 "网络与代理",
-                Some("统一配置全局默认代理、多代理网关表，以及按功能、供应商与 Harness 的分流策略"),
+                Some("统一配置全局默认代理、多代理网关表，以及按功能、供应商与 AI 工具的分流策略"),
                 |_| {},
             );
 
@@ -402,7 +402,7 @@ fn render_proxy_gateways_card(
             ui,
             type_scale::SUB,
             p.text_secondary,
-            "可同时登记公司内网网关、本地代理软件（http:// / https:// / socks5:// / socks5h://）或海外节点，并在下方按功能、供应商或 Harness 独立分流。",
+            "可同时登记公司内网网关、本地代理软件（http:// / https:// / socks5:// / socks5h://）或海外节点，并在下方按功能、供应商或 AI 工具独立分流。",
         );
 
         for (idx, prof) in proxies.iter_mut().enumerate() {

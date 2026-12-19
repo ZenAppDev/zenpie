@@ -12,6 +12,22 @@ pub fn bare_id<'a>(id: &'a str, provider: &str) -> &'a str {
         .unwrap_or(id)
 }
 
+pub fn display_model_name(model_id: &str) -> String {
+    let trimmed = model_id.trim();
+    let base = trimmed
+        .rsplit_once(':')
+        .filter(|(head, tail)| {
+            head.contains('/') && !tail.is_empty() && !tail.contains(char::is_whitespace)
+        })
+        .map_or(trimmed, |(head, _)| head);
+    let bare = base
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(base);
+    title(bare, "", None).into_owned()
+}
+
 fn same_spelling(name: &str, canonical: &str) -> bool {
     let separator = |c: char| c.is_whitespace() || matches!(c, '-' | '_');
     let matches = |candidate: &str| {

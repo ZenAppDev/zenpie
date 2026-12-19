@@ -64,7 +64,7 @@ pub fn summarize_external_skills_banner(
 ) -> (Status, String) {
     if skills.is_empty() {
         return if loading {
-            (Status::Idle, "正在扫描本机 Harness 全局技能目录…".into())
+            (Status::Idle, "正在扫描本机 AI 工具全局技能目录…".into())
         } else {
             (Status::Idle, "未发现未纳入 ZenPie 的本机技能".into())
         };
@@ -292,7 +292,7 @@ impl MatrixWorkbenchState {
                             ui,
                             type_scale::CAPTION,
                             p.text_secondary,
-                            "已自动扫描本机 Harness 目录，勾选即可统一纳管",
+                            "已自动扫描本机 AI 工具目录，勾选即可统一纳管",
                         );
                     });
                     ui.row().items_center().gap(4.0).children(|ui| {
@@ -346,7 +346,7 @@ impl MatrixWorkbenchState {
                                         type_scale::SUB,
                                         p.text_secondary,
                                         if loading {
-                                            "正在扫描本机 Harness 全局技能目录…"
+                                            "正在扫描本机 AI 工具全局技能目录…"
                                         } else {
                                             "本机外部目录中的技能已全部处理完毕"
                                         },

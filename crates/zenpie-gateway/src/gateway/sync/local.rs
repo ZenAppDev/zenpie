@@ -12,7 +12,6 @@ const SKILL_MANAGED_MARKER: &str = ".zenpie-managed.json";
 const MAX_SKILL_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SKILLS_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const DESKTOP_PREFS_WHITELIST: &[&str] = &[
-    "theme",
     "theme_preset",
     "appearance_mode",
     "accent",
@@ -23,9 +22,15 @@ const DESKTOP_PREFS_WHITELIST: &[&str] = &[
     "reduce_motion",
     "hide_accounts",
     "sidebar_collapsed",
+    "plugin_section",
+    "installed_plugin_category",
+    "marketplace_plugin_category",
     "last_page",
     "last_scope",
-    "preferred_scope",
+    "selections",
+    "filters",
+    "quota_provider_order",
+    "hidden_quota_providers",
 ];
 use zenpie_x::sync::{
     PathContext, SyncConfig, SyncError, SyncManifest, SyncState, canonical_json_bytes,
@@ -34,6 +39,12 @@ use zenpie_x::sync::{
 use zenpie_x::{atomic_write, atomic_write_restricted};
 
 use crate::gateway::Shared;
+
+use super::local_agent_settings::{
+    AGENT_SETTINGS_PATH, UPDATE_PREFS_PATH, export_agent_settings, export_update_prefs,
+    has_agent_plugin_settings, import_agent_settings, import_update_prefs,
+    is_default_desktop_prefs, is_default_update_prefs,
+};
 
 fn skills_plugin_id(s: &Shared) -> Option<String> {
     crate::gateway::remote_agent::resolve_skills_plugin_id_from_disk(s)
@@ -172,6 +183,12 @@ pub(super) fn export_local_files(
                 );
             }
         }
+        if let Some(bytes) = export_update_prefs(s) {
+            files.insert(UPDATE_PREFS_PATH.into(), bytes);
+        }
+    }
+    if let Some(bytes) = export_agent_settings(s, path_ctx)? {
+        files.insert(AGENT_SETTINGS_PATH.into(), bytes);
     }
     Ok(files)
 }
@@ -299,6 +316,12 @@ pub(super) fn import_local_files(
                 &canonical_json_bytes(&Value::Object(current)),
             )
             .map_err(|e| SyncError::Io(e.to_string()))?;
+            applied.push(rel.clone());
+        } else if rel == UPDATE_PREFS_PATH {
+            import_update_prefs(s, bytes)?;
+            applied.push(rel.clone());
+        } else if rel == AGENT_SETTINGS_PATH {
+            import_agent_settings(s, bytes)?;
             applied.push(rel.clone());
         }
     }
@@ -652,9 +675,11 @@ pub(super) fn has_local_domain_data(s: &Shared, sync_cfg: &SyncConfig) -> bool {
         || skills_local_dir(s).is_dir()
         || skills_lock_path(s).is_file()
         || has_skills_hub_settings(s)
+        || has_agent_plugin_settings(s)
         || agent_sync_policies_path(s).is_file()
         || (sync_cfg.sync_peers_template && desktop_nodes_disk_path(s).is_file())
-        || (sync_cfg.sync_desktop_prefs && s.dirs.desktop_config_path().is_file())
+        || (sync_cfg.sync_desktop_prefs
+            && (s.dirs.desktop_config_path().is_file() || s.dirs.update_prefs_path().is_file()))
         || (sync_cfg.sync_agents_md
             && (s.dirs.global_agents_md_path().is_file() || s.dirs.agents_md_dir().is_dir()))
 }
@@ -668,8 +693,10 @@ pub(super) fn remote_has_enabled_local_domain(
             || k == SKILLS_MANIFEST_PATH
             || k == AGENT_SYNC_POLICIES_PATH
             || (sync_cfg.sync_peers_template && k == DESKTOP_NODES_PATH)
+            || k == AGENT_SETTINGS_PATH
             || k.starts_with(LOCAL_SKILLS_PREFIX)
-            || (sync_cfg.sync_desktop_prefs && k == "local/desktop-prefs.json")
+            || (sync_cfg.sync_desktop_prefs
+                && (k == "local/desktop-prefs.json" || k == UPDATE_PREFS_PATH))
             || (sync_cfg.sync_agents_md && k.starts_with("local/agents-md/"))
     })
 }
@@ -789,29 +816,16 @@ pub(super) fn is_empty_default_local_file(
             })
         }
         AGENT_SYNC_POLICIES_PATH => empty_obj("policies"),
+        AGENT_SETTINGS_PATH => v.as_object().is_some_and(|m| {
+            m.values()
+                .all(|mods| mods.as_object().is_none_or(|o| o.is_empty()))
+        }),
         DESKTOP_NODES_PATH => v.as_array().is_some_and(Vec::is_empty),
         "local/desktop-prefs.json" => is_default_desktop_prefs(&v),
+        UPDATE_PREFS_PATH => is_default_update_prefs(&v),
         "secrets/secrets.enc.json" => empty_obj("entries"),
         _ => false,
     }
-}
-
-fn is_default_desktop_prefs(v: &Value) -> bool {
-    let Some(obj) = v.as_object() else {
-        return false;
-    };
-    obj.iter().all(|(k, val)| match k.as_str() {
-        "theme_preset" => val.as_str() == Some("graphite_light"),
-        "appearance_mode" => val.as_str() == Some("light"),
-        "accent" => val.as_str() == Some("graphite"),
-        "ui_font" | "mono_font" => val.is_null(),
-        "text_scale" => val.as_f64().is_some_and(|n| (n - 1.0).abs() < 1e-6),
-        "close_to_tray" => val.as_bool() == Some(true),
-        "reduce_motion" | "hide_accounts" | "sidebar_collapsed" => val.as_bool() == Some(false),
-        "last_page" => val.as_str() == Some("overview"),
-        "last_scope" => val.as_str() == Some("local"),
-        _ => false,
-    })
 }
 
 pub(super) fn effective_base_hashes(
@@ -848,7 +862,9 @@ pub(super) fn filter_remote_for_scope(
             if k.starts_with("local/") && !include_local {
                 return false;
             }
-            if k.as_str() == "local/desktop-prefs.json" && !sync_cfg.sync_desktop_prefs {
+            if (k.as_str() == "local/desktop-prefs.json" || k.as_str() == UPDATE_PREFS_PATH)
+                && !sync_cfg.sync_desktop_prefs
+            {
                 return false;
             }
             if k.starts_with("local/agents-md/") && !sync_cfg.sync_agents_md {

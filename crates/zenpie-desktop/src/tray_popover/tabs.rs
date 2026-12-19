@@ -494,7 +494,7 @@ impl TrayPopoverView {
                                         .font_weight(weight(500))
                                         .line_height(18.0)
                                         .text_color(c(p.text_primary));
-                                    ui.text("Harness 经本地网关发起请求后会实时显示在这里")
+                                    ui.text("AI 工具经本地网关发起请求后会实时显示在这里")
                                         .text_size(12.0)
                                         .line_height(16.0)
                                         .text_color(c(p.text_secondary));

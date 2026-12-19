@@ -1,7 +1,9 @@
 use std::hash::{Hash, Hasher};
 
+use super::attribution::open_agent_attribution_sheet_state;
 use super::model_list::open_agent_model_list_sheet_state;
 use super::sheets::open_agent_model_sheet_state;
+use super::tier_models::open_agent_tier_sheet_state;
 use super::{AgentUiAction, canonical_agent_id, format_context_tokens, with_agents_ui};
 use crate::agent_sync::{AgentOwnershipMode, AgentSyncPolicy};
 use crate::plugins::PluginHost;
@@ -19,7 +21,7 @@ impl ShellView {
                 if let Some(live) = &mut self.live {
                     live.agent_pending_changes.clear();
                     let _ = live.tx.send(Command::RedetectAgents);
-                    live.message = Some("正在重新检测本机 Harness…".into());
+                    live.message = Some("正在重新检测本机 AI 工具…".into());
                 }
             }
             AgentUiAction::GotoDefaults => {
@@ -41,7 +43,7 @@ impl ShellView {
                         host: PluginHost::Local,
                         enabled: true,
                     });
-                    live.message = Some("正在启用 Harness 接入…".into());
+                    live.message = Some("正在启用 AI 工具接入…".into());
                 }
             }
             AgentUiAction::OpenModelSheet {
@@ -93,6 +95,21 @@ impl ShellView {
             }
             AgentUiAction::ApplyModelList { plugin_id, policy } => {
                 self.apply_agent_policy(&plugin_id, policy);
+            }
+            AgentUiAction::OpenTierSheet {
+                plugin_id,
+                agent_name,
+                policy,
+                entries,
+            } => {
+                open_agent_tier_sheet_state(plugin_id, agent_name, policy, entries);
+            }
+            AgentUiAction::OpenAttributionSheet {
+                plugin_id,
+                agent_name,
+                policy,
+            } => {
+                open_agent_attribution_sheet_state(plugin_id, agent_name, policy);
             }
             AgentUiAction::SaveContextCap {
                 plugin_id,
@@ -206,7 +223,7 @@ impl ShellView {
                     self.apply_agent_policy(&pid, pol);
                 }
                 if count > 0 {
-                    self.push_toast(format!("已把这套设置应用到 {count} 个 Harness"), false);
+                    self.push_toast(format!("已把这套设置应用到 {count} 个 AI 工具"), false);
                 }
             }
             AgentUiAction::ProbePending {
@@ -266,6 +283,9 @@ pub(super) fn agent_sync_fingerprint(live: &LiveMatrix, row: &LiveAgentRow) -> u
     row.policy.hidden_models.hash(&mut h);
     row.policy.picked_models.hash(&mut h);
     row.policy.tier_rows_hidden.hash(&mut h);
+    row.policy.yolo_mode.hash(&mut h);
+    row.policy.commit_attribution.hash(&mut h);
+    row.policy.tier_models.hash(&mut h);
     row.policy.sync_models.hash(&mut h);
     row.policy.sync_mcp.hash(&mut h);
     row.policy.sync_skills.hash(&mut h);

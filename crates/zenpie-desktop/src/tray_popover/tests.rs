@@ -202,7 +202,7 @@ fn cpui_tray_popover_renders_all_tabs_edges_and_themes_without_overflow() {
             agent_id: format!("{i}"),
             name: format!("AI Tool {i}"),
             active_model: "claude-sonnet-4".into(),
-            provider_badge: "Anthropic".into(),
+            icon_svg: None,
             synced: true,
             mode_label: "合并同步".into(),
             context_cap: (i % 2 == 0).then_some(262_144),
@@ -283,7 +283,7 @@ fn cpui_tray_popover_renders_all_tabs_edges_and_themes_without_overflow() {
             ctx.frame(&mut target, &mut app);
 
             let rendered = target.snapshot();
-            assert_eq!((rendered.width, rendered.height), (440, 392));
+            assert_eq!((rendered.width, rendered.height), (400, 392));
             assert_eq!(rendered.pixels[0] >> 24, 0, "rounded corner must be clear");
             let (colors, non_corner) = snapshot_stats(rendered);
             assert!(
@@ -295,7 +295,7 @@ fn cpui_tray_popover_renders_all_tabs_edges_and_themes_without_overflow() {
             let body_bg = rendered.pixels[104 * rendered.width as usize + 24];
             for y in 104..320usize {
                 let row = y * rendered.width as usize;
-                for x in 24..416usize {
+                for x in 24..376usize {
                     let px = rendered.pixels[row + x];
                     if px != body_bg {
                         body_non_bg += 1;
@@ -454,7 +454,7 @@ fn cpui_tray_quick_menu_renders_themes_and_dismisses_on_escape() {
         ctx.frame(&mut target, &mut app);
         ctx.frame(&mut target, &mut app);
         let snap = target.snapshot();
-        assert_eq!((snap.width, snap.height), (248, 252));
+        assert_eq!((snap.width, snap.height), (224, 252));
         assert_eq!(
             snap.pixels[0] >> 24,
             0,

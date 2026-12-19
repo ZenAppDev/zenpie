@@ -101,12 +101,17 @@ pub fn render_candidate_origin_icon(
             .size(icon_size)
             .text_color(c(color));
     } else {
+        let tint = cand
+            .plugin
+            .as_deref()
+            .and_then(super::super::svg_icon::plugin_brand_color)
+            .unwrap_or(color);
         render_plugin_icon(
             ui,
             candidate_plugin_icon_svg(snap, cand),
             IconName::Cpu,
             icon_size,
-            color,
+            tint,
         );
     }
 }
@@ -214,7 +219,7 @@ pub fn render_inline_provider_picker(
                         snap.plugin_icon_svg(&opt.plugin_id),
                         IconName::Cpu,
                         14.0,
-                        st.fg,
+                        super::super::svg_icon::plugin_brand_color(&opt.plugin_id).unwrap_or(st.fg),
                     );
                     label(ui, type_scale::SUB, st.fg, &opt.name)
                         .font_weight(weight(if is_selected { 600 } else { 400 }));

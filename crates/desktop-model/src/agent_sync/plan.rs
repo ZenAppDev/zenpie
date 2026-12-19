@@ -109,7 +109,22 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
     if spec.policy.tier_rows_hidden {
         gateway.insert("picker_tiers_hidden".into(), Value::Bool(true));
     }
-
+    gateway.insert("yolo_mode".into(), Value::Bool(spec.policy.yolo_mode));
+    let attribution = match spec.policy.commit_attribution.as_deref() {
+        None => Value::Null,
+        Some(text) => json!({
+            "commit": if text.trim().is_empty() { "" } else { text },
+            "pr": "",
+            "sessionUrl": false,
+        }),
+    };
+    gateway.insert("commit_attribution".into(), attribution);
+    if !spec.policy.tier_models.is_empty() {
+        gateway.insert(
+            "tier_models".into(),
+            serde_json::to_value(&spec.policy.tier_models).unwrap_or(Value::Null),
+        );
+    }
     let mut root = Map::new();
     root.insert("scope".into(), Value::String("global".into()));
     if spec.policy.mode == AgentOwnershipMode::FullTakeover {
@@ -575,7 +590,7 @@ async fn plan_agent_sync_inner<'a>(
 
     if policy.mode == AgentOwnershipMode::Private {
         return Err(format!(
-            "{plugin_id} 还没接管：ZenPie 不会动它的配置（可以切成「合并本地 / 覆盖本地」，在「Harness」页打开接管开关即可）"
+            "{plugin_id} 还没接管：ZenPie 不会动它的配置（可以切成「合并本地 / 覆盖本地」，在「AI 工具」页打开接管开关即可）"
         ));
     }
 

@@ -462,7 +462,7 @@ pub fn render_trace_drawer(
                                 render_kv_cell_spanned(
                                     ui,
                                     p,
-                                    "Harness / 密钥",
+                                    "AI 工具 / 密钥",
                                     &agent_key_val,
                                     p.text_primary,
                                     false,
@@ -825,24 +825,48 @@ pub fn render_trace_drawer(
 
 
                     if t.status >= 400 || t.error_summary.is_some() {
-                        let summary = t
+                        let cancelled = t.status == 499;
+                        let raw_summary = t
                             .error_summary
                             .as_deref()
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
-                            .unwrap_or(
-                                "请求返回异常状态，请检查上方转发路径中的失败步骤或查看运行日志。",
-                            );
+                            .map(str::to_string)
+                            .unwrap_or_else(|| {
+                                if cancelled {
+                                    "请求被客户端取消，未返回完整响应。".to_string()
+                                } else {
+                                    "请求返回异常状态，请检查上方转发路径中的失败步骤或查看运行日志。"
+                                        .to_string()
+                                }
+                            });
+                        let summary = if cancelled && raw_summary == "客户端已取消请求" {
+                            let stage = if t.ttft_ms.is_some() {
+                                "已收到部分响应"
+                            } else {
+                                "等待首字"
+                            };
+                            format!("客户端已取消请求（{stage}）")
+                        } else {
+                            raw_summary
+                        };
+                        let (diag_color, diag_title) = if cancelled {
+                            (p.warn, "取消说明")
+                        } else {
+                            (p.error, "错误诊断")
+                        };
                         ui.column()
                             .w_fill()
                             .p(14.0)
                             .rounded(12.0)
-                            .bg(c_alpha(p.error, if p.is_dark() { 0.14 } else { 0.08 }))
+                            .bg(c_alpha(diag_color, if p.is_dark() { 0.14 } else { 0.08 }))
                             .gap(6.0)
                             .children(|ui| {
                                 ui.row().items_center().gap(6.0).children(|ui| {
-                                    ui.icon(IconName::Warning).size(15.0).text_color(c(p.error));
-                                    label(ui, type_scale::GROUP, p.error, "错误诊断");
+                                    ui.icon(IconName::Warning)
+                                        .size(15.0)
+                                        .text_color(c(diag_color));
+                                    label(ui, type_scale::GROUP, diag_color, diag_title);
                                 });
                                 label(ui, type_scale::BODY, p.text_primary, summary).selectable();
                                 for hop in t.hops.iter().filter(|h| h.outcome == "failed") {

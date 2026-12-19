@@ -3,8 +3,8 @@ use cpui_icons::IconName;
 
 use crate::tokens::Palette;
 use crate::tray::{
-    OpenButtonPlacement, TrayEvent, TraySnapshot, TrayUpdatePhase, format_endpoint_url,
-    open_button_placement,
+    OpenButtonPlacement, QUICK_MENU_WIDTH, TrayEvent, TraySnapshot, TrayUpdatePhase,
+    format_endpoint_url, open_button_placement,
 };
 use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, weight};
 
@@ -619,7 +619,7 @@ impl TrayPopoverView {
         ui.popover(trigger)
             .side(Side::Top)
             .align(Align::End)
-            .w(248.0)
+            .w(QUICK_MENU_WIDTH)
             .children(|ui| {
                 ui.column().w_fill().gap(2.0).children(|ui| {
                     let (_, ui_resp) = ui
@@ -636,7 +636,7 @@ impl TrayPopoverView {
                                 .font_weight(weight(500))
                                 .text_color(c(p.text_primary))
                                 .truncate();
-                            ui.text("保持本地服务运行，Harness 不受影响")
+                            ui.text("保持本地服务运行，AI 工具不受影响")
                                 .text_size(11.5)
                                 .text_color(c(p.text_secondary))
                                 .truncate();
