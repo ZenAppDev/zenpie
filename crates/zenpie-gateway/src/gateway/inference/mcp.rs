@@ -30,7 +30,8 @@ pub(super) use progressive::matches_find_tools_query;
 use progressive::{
     progressive_find, progressive_instructions, progressive_meta_tools, progressive_resolve,
 };
-use telemetry::{ToolTelemetry, apply_tool_telemetry_to_trace, extract_and_strip_tool_telemetry};
+use telemetry::apply_tool_telemetry_to_trace;
+pub(super) use telemetry::{ToolTelemetry, extract_and_strip_tool_telemetry};
 
 use super::CONTROL_BUDGET;
 use super::auth::{
@@ -645,6 +646,7 @@ pub(super) fn build_mcp_completed_payload(
             ("provider", provider),
             ("stop_reason", tr.stop_reason),
             ("error_summary", tr.error_summary),
+            ("web_search_mode", tr.web_search_mode),
         ] {
             if let Some(val) = v {
                 m.insert(k.into(), Value::String(val));
@@ -653,6 +655,7 @@ pub(super) fn build_mcp_completed_payload(
         for (k, v) in [
             ("input_tokens", tr.input_tokens),
             ("output_tokens", tr.output_tokens),
+            ("web_search_requests", tr.web_search_requests.map(u64::from)),
         ] {
             if let Some(n) = v {
                 m.insert(k.into(), json!(n));
@@ -971,6 +974,15 @@ pub(super) async fn mcp(
                                     }
                                     if let Some(proto) = &tel.protocol {
                                         ev["protocol"] = json!(proto);
+                                    }
+                                    if let Some(mode) = &tel.web_search_mode {
+                                        ev["web_search_mode"] = json!(mode);
+                                    }
+                                    if let Some(count) = tel.web_search_requests {
+                                        ev["web_search_requests"] = json!(count);
+                                    }
+                                    if let Some(detail) = &tel.detail {
+                                        ev["detail"] = json!(detail);
                                     }
                                 }
                                 invoked_tool = Some((entry.id.clone(), entry.name.clone(), tr));

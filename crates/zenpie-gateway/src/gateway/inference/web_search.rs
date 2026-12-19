@@ -159,14 +159,22 @@ pub(super) fn resolve_web_search_action(
     }
 }
 
+pub(in crate::gateway::inference) struct SearchCallMeta<'a> {
+    pub(in crate::gateway::inference) request_id: Option<&'a str>,
+    pub(in crate::gateway::inference) agent: Option<&'a str>,
+    pub(in crate::gateway::inference) caller_key_id: Option<&'a str>,
+}
+
 pub(in crate::gateway::inference) async fn run_mcp_web_search(
     shared: &Shared,
-    agent: Option<&str>,
+    meta: &SearchCallMeta<'_>,
     query: &str,
     count: Option<u64>,
     allowed_domains: &[String],
     blocked_domains: &[String],
 ) -> Result<Value, String> {
+    let t0 = std::time::Instant::now();
+    let started_ms = shared.now_ms();
     let mut args = Map::new();
     args.insert("query".into(), json!(query));
     if let Some(c) = count {
@@ -178,13 +186,15 @@ pub(in crate::gateway::inference) async fn run_mcp_web_search(
         args.insert("blocked_domains".into(), json!(blocked_domains));
     }
     let ctx_val = json!({
-        "agent": agent,
+        "agent": meta.agent,
+        "caller_key_id": meta.caller_key_id,
+        "parent_request_id": meta.request_id,
         "now_unix_secs": zenpie_x::now_unix_secs(),
         "from_inference": true,
     });
-    let val = if let Some((plugin_id, tool_name)) =
-        crate::gateway::tools_reflect::find_plugin_tool_by_name(shared, "web_search").await
-    {
+    let plugin_match =
+        crate::gateway::tools_reflect::find_plugin_tool_by_name(shared, "web_search").await;
+    let raw_res = if let Some((ref plugin_id, ref tool_name)) = plugin_match {
         let args_val = Value::Object(args);
         let payload = json!({
             "ctx": ctx_val,
@@ -193,16 +203,16 @@ pub(in crate::gateway::inference) async fn run_mcp_web_search(
             "arguments": args_val.clone(),
             "args": args_val,
         });
-        crate::gateway::tools_reflect::invoke_tools_plugin(shared, &plugin_id, "call-tool", payload)
+        crate::gateway::tools_reflect::invoke_tools_plugin(shared, plugin_id, "call-tool", payload)
             .await
-            .map_err(|e| e.message)?
+            .map_err(|e| e.message)
     } else {
         let payload = json!({
             "ctx": ctx_val,
             "tool-id": "web_search",
             "args": Value::Object(args),
         });
-        let raw = shared
+        shared
             .bus
             .invoke(
                 &shared.mcp_call_ctx(CONTROL_BUDGET),
@@ -211,15 +221,147 @@ pub(in crate::gateway::inference) async fn run_mcp_web_search(
                 &serde_json::to_vec(&payload).unwrap_or_default(),
             )
             .await
-            .map_err(|e| e.into_plugin_error().message)?;
-        serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null)
+            .map_err(|e| e.into_plugin_error().message)
+            .map(|raw| serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null))
     };
-    if val.get("isError").and_then(Value::as_bool) == Some(true) {
-        let msg = val
-            .pointer("/content/0/text")
+    let elapsed_ms = t0.elapsed().as_millis() as u64;
+    let (plugin_id_opt, tool_name_str) = match &plugin_match {
+        Some((pid, tn)) => (Some(pid.as_str()), tn.as_str()),
+        None => (None, "web_search"),
+    };
+    let tool_id = plugin_id_opt
+        .map(|pid| format!("tool:{pid}::{tool_name_str}"))
+        .unwrap_or_else(|| tool_name_str.to_string());
+
+    let mut val = match raw_res {
+        Ok(v) => v,
+        Err(err) => {
+            emit_emulated_search_trace(
+                shared,
+                meta,
+                (&tool_id, tool_name_str, plugin_id_opt),
+                None,
+                (started_ms, elapsed_ms, Some(err.as_str())),
+            );
+            return Err(err);
+        }
+    };
+    let tel = super::mcp::extract_and_strip_tool_telemetry(&mut val);
+    let is_error = val.get("isError").and_then(Value::as_bool) == Some(true);
+    let err_msg = is_error.then(|| {
+        val.pointer("/content/0/text")
             .and_then(Value::as_str)
-            .unwrap_or("web_search tool returned error");
-        return Err(msg.to_string());
+            .unwrap_or("web_search tool returned error")
+            .to_string()
+    });
+    emit_emulated_search_trace(
+        shared,
+        meta,
+        (&tool_id, tool_name_str, plugin_id_opt),
+        tel.as_ref(),
+        (started_ms, elapsed_ms, err_msg.as_deref()),
+    );
+    if let Some(msg) = err_msg {
+        return Err(msg);
     }
     Ok(val)
+}
+
+fn emit_emulated_search_trace(
+    shared: &Shared,
+    meta: &SearchCallMeta<'_>,
+    (tool_id, tool_name, plugin_id): (&str, &str, Option<&str>),
+    tel: Option<&super::mcp::ToolTelemetry>,
+    (started_ms, elapsed_ms, err_msg): (u64, u64, Option<&str>),
+) {
+    let Some(parent_id) = meta.request_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let seq = SYNTH_SEQ.fetch_add(1, Ordering::Relaxed);
+    let is_error = err_msg.is_some();
+    let outcome = if is_error { "failed" } else { "ok" };
+    let provider_id = tel
+        .and_then(|t| t.provider_id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let hop_detail = match (tel.and_then(|t| t.detail.as_deref()), err_msg) {
+        (Some(t), Some(e)) => Some(format!("{t} · {e}")),
+        (Some(t), None) => Some(t.to_string()),
+        (None, Some(e)) => Some(e.to_string()),
+        (None, None) => {
+            let caller = meta.agent.or(meta.caller_key_id);
+            Some(match caller {
+                Some(c) => format!("方式: MCP 模拟 · 调用方: {c}"),
+                None => "方式: MCP 模拟".to_string(),
+            })
+        }
+    };
+    let mut hops = Vec::new();
+    if let Some(pid) = plugin_id {
+        let mut tool_hop = zenpie_api::TraceHop {
+            plugin: Some(pid.to_string()),
+            model: Some(tool_id.to_string()),
+            detail: provider_id.is_none().then(|| hop_detail.clone()).flatten(),
+            ..crate::gateway::trace::hop("tools", outcome)
+        };
+        tool_hop.latency_ms = elapsed_ms;
+        hops.push(tool_hop);
+    }
+    if let Some(prov) = provider_id {
+        let mut prov_hop = zenpie_api::TraceHop {
+            plugin: tel.and_then(|t| t.provider_plugin_id.clone()),
+            provider: Some(prov.to_string()),
+            upstream_protocol: Some("mcp".to_string()),
+            detail: hop_detail,
+            ..crate::gateway::trace::hop("provider", outcome)
+        };
+        prov_hop.latency_ms = elapsed_ms;
+        hops.push(prov_hop);
+    } else if hops.is_empty() {
+        let mut mcp_hop = zenpie_api::TraceHop {
+            model: Some(tool_id.to_string()),
+            detail: hop_detail,
+            ..crate::gateway::trace::hop("mcp", outcome)
+        };
+        mcp_hop.latency_ms = elapsed_ms;
+        hops.push(mcp_hop);
+    }
+    let mut ev = json!({
+        "request_id": format!("{parent_id}:ws-{seq}"),
+        "instance_id": shared.instance_id(),
+        "started_at_ms": started_ms,
+        "surface": "mcp",
+        "agent_id": meta.agent,
+        "key_id": meta.caller_key_id,
+        "target_type": "mcp",
+        "target_id": tool_name,
+        "tool_id": tool_id,
+        "tool": tool_name,
+        "model": tool_name,
+        "protocol": "mcp",
+        "zone": shared.config().zone,
+        "cross_zone_fallback": false,
+        "status": if is_error { 502 } else { 200 },
+        "latency_ms": elapsed_ms,
+        "stop_reason": if is_error { "error" } else { "completed" },
+        "web_search_mode": tel
+            .and_then(|t| t.web_search_mode.as_deref())
+            .unwrap_or("emulated"),
+        "web_search_requests": tel.and_then(|t| t.web_search_requests).unwrap_or(1),
+        "hops": hops,
+    });
+    if let Value::Object(ref mut m) = ev {
+        if let Some(prov) = provider_id {
+            m.insert("provider".into(), Value::String(prov.to_string()));
+        }
+        if let Some(err) = err_msg {
+            m.insert(
+                "error_summary".into(),
+                Value::String(err.chars().take(160).collect()),
+            );
+        }
+    }
+    shared
+        .pipeline
+        .emit_event(shared, "request.completed", ev, &[]);
 }
