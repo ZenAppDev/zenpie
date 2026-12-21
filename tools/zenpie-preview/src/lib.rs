@@ -479,12 +479,12 @@ cardinality = "multi"
             1.0,
         )
         .expect("tray popover render");
-        assert_eq!((pop.width, pop.height), (440, 392));
+        assert_eq!((pop.width, pop.height), (400, 392));
         assert!(pop.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(pop.distinct_colors >= 4 && pop.non_background_pixels > 1_000);
 
         let menu = render_tray_menu(PreviewTheme::DARK, 1.0).expect("tray menu render");
-        assert_eq!((menu.width, menu.height), (248, 252));
+        assert_eq!((menu.width, menu.height), (224, 252));
         assert!(menu.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(menu.distinct_colors >= 4 && menu.non_background_pixels > 500);
     }
