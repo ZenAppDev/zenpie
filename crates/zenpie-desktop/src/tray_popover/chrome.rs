@@ -1,14 +1,16 @@
-use cpui::{Align, Container, Response, Side, Ui};
+use cpui::{Align, Container, Font, Response, Side, Ui};
 use cpui_icons::IconName;
 
 use crate::tokens::Palette;
 use crate::tray::{
-    OpenButtonPlacement, QUICK_MENU_WIDTH, TrayEvent, TraySnapshot, TrayUpdatePhase,
+    OpenButtonPlacement, POPOVER_WIDTH, QUICK_MENU_WIDTH, TrayEvent, TraySnapshot, TrayUpdatePhase,
     format_endpoint_url, open_button_placement,
 };
 use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, weight};
 
-use super::{TrayPopoverView, normalize_tab, status_dot_color, strip_leading_v, visible_tabs};
+use super::{
+    PopoverTab, TrayPopoverView, normalize_tab, status_dot_color, strip_leading_v, visible_tabs,
+};
 
 fn render_refresh_icon_button(ui: &mut Ui<'_>, p: &Palette, hover_bg: cpui::Color) -> bool {
     let (_, ref_resp) = ui
@@ -32,6 +34,24 @@ pub(super) enum PagerAction {
     None,
     Prev,
     Next,
+}
+
+const TAB_TEXT_SIZE: f32 = 12.5;
+const TAB_LINE_HEIGHT: f32 = 16.0;
+const TAB_ICON_SIZE: f32 = 13.0;
+const TAB_GAP: f32 = 5.0;
+const TAB_PAD_X: f32 = 8.0;
+const TAB_ACTIVE_WEIGHT: u16 = 600;
+const TAB_IDLE_WEIGHT: u16 = 500;
+const TRACK_OUTER_PAD_X: f32 = 16.0;
+const TRACK_PAD: f32 = 3.0;
+const TRACK_BORDER: f32 = 1.0;
+const TRACK_GAP: f32 = 2.0;
+
+fn tab_natural_width(ui: &Ui<'_>, tab: PopoverTab, icon: bool) -> f32 {
+    let font = Font::ui(ui.theme().text_size(TAB_TEXT_SIZE)).weight(weight(TAB_ACTIVE_WEIGHT));
+    let label = ui.font_system().measure(font, tab.label());
+    TAB_PAD_X * 2.0 + label + if icon { TAB_ICON_SIZE + TAB_GAP } else { 0.0 }
 }
 
 impl TrayPopoverView {
@@ -373,51 +393,78 @@ impl TrayPopoverView {
         let hover_bg = state_layer_hover(p, false);
         let mut picked = None;
 
-        ui.column().w_fill().px(16.0).pb(10.0).children(|ui| {
-            ui.row()
-                .w_fill()
-                .h(36.0)
-                .p(3.0)
-                .rounded_full()
-                .bg(track_bg)
-                .border(1.0, track_border)
-                .items_center()
-                .gap(2.0)
-                .children(|ui| {
-                    for tab in tabs {
-                        let is_active = tab == active_tab;
-                        let fg = if is_active {
-                            p.on_primary_container
-                        } else {
-                            p.text_secondary
-                        };
-                        let (_, resp) = ui
-                            .row()
-                            .w_fill()
-                            .h(28.0)
-                            .px(8.0)
-                            .rounded_full()
-                            .when(is_active, |r| r.bg(c(p.primary_container)))
-                            .when(!is_active, |r| r.hover(|s| s.bg(hover_bg)))
-                            .items_center()
-                            .justify_center()
-                            .gap(5.0)
-                            .children_with_response(|ui| {
-                                ui.icon(tab.icon()).size(13.0).text_color(c(fg));
-                                ui.text(tab.label())
-                                    .text_size(12.5)
-                                    .font_weight(weight(if is_active { 600 } else { 500 }))
-                                    .line_height(16.0)
-                                    .text_color(c(fg))
-                                    .truncate();
-                            });
-                        pointer_on_hover(ui, &resp);
-                        if resp.clicked() {
-                            picked = Some(tab);
+        let track_inner_width =
+            POPOVER_WIDTH - 2.0 * (TRACK_OUTER_PAD_X + TRACK_PAD + TRACK_BORDER);
+        let gaps = TRACK_GAP * tabs.len().saturating_sub(1) as f32;
+        let icon_widths: Vec<f32> = tabs
+            .iter()
+            .map(|tab| tab_natural_width(ui, *tab, true))
+            .collect();
+        let show_icons = icon_widths.iter().sum::<f32>() + gaps <= track_inner_width;
+        let widths: Vec<f32> = if show_icons {
+            icon_widths
+        } else {
+            tabs.iter()
+                .map(|tab| tab_natural_width(ui, *tab, false))
+                .collect()
+        };
+
+        ui.column()
+            .w_fill()
+            .px(TRACK_OUTER_PAD_X)
+            .pb(10.0)
+            .children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .h(36.0)
+                    .p(TRACK_PAD)
+                    .rounded_full()
+                    .bg(track_bg)
+                    .border(TRACK_BORDER, track_border)
+                    .items_center()
+                    .gap(TRACK_GAP)
+                    .children(|ui| {
+                        for (tab, natural) in tabs.into_iter().zip(widths) {
+                            let is_active = tab == active_tab;
+                            let fg = if is_active {
+                                p.on_primary_container
+                            } else {
+                                p.text_secondary
+                            };
+                            let (_, resp) = ui
+                                .row()
+                                .w_fill()
+                                .min_w(natural)
+                                .h(28.0)
+                                .px(TAB_PAD_X)
+                                .rounded_full()
+                                .when(is_active, |r| r.bg(c(p.primary_container)))
+                                .when(!is_active, |r| r.hover(|s| s.bg(hover_bg)))
+                                .items_center()
+                                .justify_center()
+                                .gap(TAB_GAP)
+                                .children_with_response(|ui| {
+                                    if show_icons {
+                                        ui.icon(tab.icon()).size(TAB_ICON_SIZE).text_color(c(fg));
+                                    }
+                                    ui.text(tab.label())
+                                        .text_size(TAB_TEXT_SIZE)
+                                        .font_weight(weight(if is_active {
+                                            TAB_ACTIVE_WEIGHT
+                                        } else {
+                                            TAB_IDLE_WEIGHT
+                                        }))
+                                        .line_height(TAB_LINE_HEIGHT)
+                                        .text_color(c(fg))
+                                        .truncate();
+                                });
+                            pointer_on_hover(ui, &resp);
+                            if resp.clicked() {
+                                picked = Some(tab);
+                            }
                         }
-                    }
-                });
-        });
+                    });
+            });
 
         if let Some(tab) = picked {
             self.select_tab(tab, snap);
