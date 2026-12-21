@@ -94,7 +94,7 @@ zenpie key rotate <key-id>
 
 ## 开发指引
 
-通过 `rustup` 安装 Rust。[`rust-toolchain.toml`](rust-toolchain.toml) 跟随 `nightly` 渠道（不锁日期）并自动安装 `wasm32-unknown-unknown` 目标。
+通过 `rustup` 安装 Rust。[`rust-toolchain.toml`](rust-toolchain.toml) 跟随 `nightly` 渠道（不锁日期）并自动安装 `wasm32-unknown-unknown` 目标。本地构建经 [`.cargo/config.toml`](.cargo/config.toml) 向 `rustc` 传 `-Zunstable-options --jobs-frontend=8`；CI 与 Docker 镜像在 `RUSTFLAGS` 里设置同样的标志。
 
 PR 门禁会执行 `fmt`、`deps`、`gateway-zero-c`、`publishable` 与 `check-release`。`clippy` 与全量测试建议在本地运行，也会在手动触发 `workflow_dispatch` 且 `release_mode=none` 时执行。
 
