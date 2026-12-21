@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-21
+
 ### Changed
 
 - 构建工具链切换到 Rust `nightly` 渠道并启用并行前端（`-Zunstable-options --jobs-frontend=8`），CI 与 Docker 镜像同步开启；`wasmparser` 升至 0.264、`cpui` 升至 0.4.2、`windows` 升至 0.101。
@@ -520,7 +522,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/ZenAppDev/zenpie/compare/v0.1.8...v0.1.9
 [0.1.7]: https://github.com/ZenAppDev/zenpie/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/ZenAppDev/zenpie/compare/v0.1.5...v0.1.6
 [0.1.3]: https://github.com/ZenAppDev/zenpie/compare/v0.1.2...v0.1.3

@@ -859,7 +859,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "desktop-model"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cpui",
  "reqwest",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-pages"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cpui",
  "cpui-icons",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-widgets"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cpui",
  "cpui-icons",
@@ -4513,7 +4513,7 @@ checksum = "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524"
 
 [[package]]
 name = "zenpie"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "clap",
  "cpui",
@@ -4538,14 +4538,14 @@ dependencies = [
 
 [[package]]
 name = "zenpie-abi"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "wit-parser",
 ]
 
 [[package]]
 name = "zenpie-agent"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "futures-util",
  "jsonc-parser",
@@ -4564,7 +4564,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-api"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -4573,7 +4573,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "reqwest",
  "serde",
@@ -4587,7 +4587,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-decl"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -4596,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-deps-guard"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cargo_metadata",
  "serde_json",
@@ -4604,7 +4604,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-desktop"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cpui",
  "cpui-icons",
@@ -4623,7 +4623,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-e2e"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "axum",
  "bytes",
@@ -4652,7 +4652,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-gateway"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "arc-swap",
  "axum",
@@ -4674,7 +4674,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-host"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "arc-swap",
  "base64",
@@ -4699,7 +4699,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-plugin"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -4709,7 +4709,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-preview"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "clap",
  "cpui",
@@ -4723,7 +4723,7 @@ dependencies = [
 
 [[package]]
 name = "zenpie-x"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64",
  "dunce",
