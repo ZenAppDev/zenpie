@@ -41,7 +41,7 @@ cpui-desktop = { workspace = true, optional = true }
 vc-ltl.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", optional = true, features = [
+windows = { version = "0.101", optional = true, features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
