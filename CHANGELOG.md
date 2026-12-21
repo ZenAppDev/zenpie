@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 构建工具链切换到 Rust `nightly` 渠道并启用并行前端（`-Zunstable-options --jobs-frontend=8`），CI 与 Docker 镜像同步开启；`wasmparser` 升至 0.264、`cpui` 升至 0.4.2、`windows` 升至 0.101。
+- AI 工具思考强度只在用户在 ZenPie 中改动时下发并写入配置（`agent-claude` ≥ 0.0.13），同步不再覆盖 Claude Code 内 `/effort` 的手动选择；未显式配置强度时不再默认下发 `high`。
+
+### Fixed
+
+- 托盘浮窗顶部 4 个标签页按文字宽度自适应，文字放大放不下图标时隐藏图标，不再截断标签文字。
+
 ## [0.1.8] - 2026-12-19
 
 ### Added
