@@ -442,6 +442,7 @@ impl SyncExecutor {
             .filter(|f| f.effective_before_sha256() != f.effective_after_sha256())
             .collect();
         Ok(Preview {
+            applied_fields: Default::default(),
             agent: plan.agent.clone(),
             digest: digest_of(&changes, &keychain, None),
             changes,

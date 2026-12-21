@@ -753,12 +753,60 @@ impl LocalHost {
                 drift_detected: false,
                 keychain,
                 launcher_rollback,
+                applied_fields: prev
+                    .map(|prev| prev.applied_fields.clone())
+                    .unwrap_or_default(),
             };
             state.agents.insert(preview.agent.clone(), rec);
             serde_json::to_vec_pretty(&*state).map_err(io)?
         };
         let _ = zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes);
         Ok(snap_id)
+    }
+
+    pub fn record_applied_fields(
+        &self,
+        plugin_id: &str,
+        fields: &BTreeMap<String, Option<String>>,
+    ) -> Result<(), HostError> {
+        if fields.is_empty() {
+            return Ok(());
+        }
+        let bytes = {
+            let mut state = lock(&self.sync_state);
+            let Some(rec) = state.agents.get_mut(plugin_id) else {
+                return Ok(());
+            };
+            for (key, value) in fields {
+                match value {
+                    Some(value) => {
+                        rec.applied_fields.insert(key.clone(), value.clone());
+                    }
+                    None => {
+                        rec.applied_fields.remove(key);
+                    }
+                }
+            }
+            serde_json::to_vec_pretty(&*state).map_err(io)?
+        };
+        zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes).map_err(io)?;
+        Ok(())
+    }
+
+    pub fn clear_applied_fields(&self, plugin_id: &str) -> Result<(), HostError> {
+        let bytes = {
+            let mut state = lock(&self.sync_state);
+            let Some(rec) = state.agents.get_mut(plugin_id) else {
+                return Ok(());
+            };
+            if rec.applied_fields.is_empty() {
+                return Ok(());
+            }
+            rec.applied_fields.clear();
+            serde_json::to_vec_pretty(&*state).map_err(io)?
+        };
+        zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes).map_err(io)?;
+        Ok(())
     }
 
     pub fn rollback(&self, snapshot: &str) -> Result<(), HostError> {

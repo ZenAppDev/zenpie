@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -158,6 +159,8 @@ pub struct Preview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher: Option<LauncherPlanOp>,
     pub digest: String,
+    #[serde(skip)]
+    pub applied_fields: BTreeMap<String, Option<String>>,
 }
 
 impl Preview {
