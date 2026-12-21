@@ -38,9 +38,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  RUSTFLAGS: -D warnings
-  RUST_TOOLCHAIN: stable
-  RUSTUP_TOOLCHAIN: stable
+  RUSTFLAGS: -D warnings -Zunstable-options --jobs-frontend=8
+  RUST_TOOLCHAIN: nightly
+  RUSTUP_TOOLCHAIN: nightly
   IMAGE: ghcr.io/zenappdev/zenpie
 
 jobs:
@@ -144,15 +144,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-cjk
       - name: Checkout official plugins (e2e fixtures)
-        uses: actions/checkout@v4
-        with:
-          repository: ZenAppDev/zenpie-plugins
-          ref: ${{ vars.ZENPIE_PLUGINS_REF || 'main' }}
-          path: .zenpie-plugins
+        run: |
+          git init -q "${{ runner.temp }}/zenpie-plugins"
+          git -C "${{ runner.temp }}/zenpie-plugins" fetch -q --depth 1 https://github.com/ZenAppDev/zenpie-plugins "${{ vars.ZENPIE_PLUGINS_REF || 'main' }}"
+          git -C "${{ runner.temp }}/zenpie-plugins" checkout -q FETCH_HEAD
       - name: E2E scenarios (zenpie-e2e)
         env:
           ZENPIE_E2E_ARTIFACT_DIR: ${{ runner.temp }}/zenpie-e2e-artifacts
-          ZENPIE_PLUGINS_REPO: ${{ github.workspace }}/.zenpie-plugins
+          ZENPIE_PLUGINS_REPO: ${{ runner.temp }}/zenpie-plugins
         run: cargo test -p zenpie-e2e
       - name: Wasm proxy perf smoke (E2E-PERF-001, quick)
         if: runner.os == 'Linux'

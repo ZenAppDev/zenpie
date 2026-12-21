@@ -94,7 +94,7 @@ zenpie key rotate <key-id>
 
 ## Development guide
 
-Install Rust via `rustup`. [`rust-toolchain.toml`](rust-toolchain.toml) tracks the `nightly` channel and installs the `wasm32-unknown-unknown` target.
+Install Rust via `rustup`. [`rust-toolchain.toml`](rust-toolchain.toml) tracks the `nightly` channel and installs the `wasm32-unknown-unknown` target. Builds pass `-Zunstable-options --jobs-frontend=8` to `rustc` through [`.cargo/config.toml`](.cargo/config.toml); CI and the Docker image set the same flags in `RUSTFLAGS`.
 
 PR checks run `fmt`, `deps`, `gateway-zero-c`, `publishable`, and `check-release`. `clippy` and the full test suite are recommended locally and run in CI on manual `workflow_dispatch` with `release_mode=none`.
 

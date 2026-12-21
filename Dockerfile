@@ -2,11 +2,12 @@ FROM lukemathwalker/cargo-chef:latest-rust-1-slim-bookworm AS chef-bin
 
 FROM rust:1-slim-bookworm AS chef
 
-ARG RUST_TOOLCHAIN=stable
+ARG RUST_TOOLCHAIN=nightly
 WORKDIR /src
 
 ENV CARGO_TERM_COLOR=never \
-    CARGO_INCREMENTAL=0
+    CARGO_INCREMENTAL=0 \
+    RUSTFLAGS="-Zunstable-options --jobs-frontend=8"
 
 COPY --from=chef-bin /usr/local/cargo/bin/cargo-chef /usr/local/cargo/bin/cargo-chef
 
