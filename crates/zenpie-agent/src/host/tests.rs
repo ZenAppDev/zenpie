@@ -506,6 +506,7 @@ fn apply_preserves_and_merges_managed_file_hashes_across_partial_and_empty_previ
     let file_b = sandbox.path().join(".pi/agent/settings.json");
 
     let preview_full = Preview {
+        applied_fields: Default::default(),
         agent: "agent-pi".into(),
         changes: vec![
             FileChange::inline(
@@ -533,6 +534,7 @@ fn apply_preserves_and_merges_managed_file_hashes_across_partial_and_empty_previ
     assert_eq!(st1.managed_files_sha256.len(), 2);
 
     let preview_partial = Preview {
+        applied_fields: Default::default(),
         agent: "agent-pi".into(),
         changes: vec![FileChange::inline(
             "~/.pi/agent/models.json",
@@ -560,6 +562,7 @@ fn apply_preserves_and_merges_managed_file_hashes_across_partial_and_empty_previ
     );
 
     let preview_empty = Preview {
+        applied_fields: Default::default(),
         agent: "agent-pi".into(),
         changes: Vec::new(),
         keychain: Vec::new(),

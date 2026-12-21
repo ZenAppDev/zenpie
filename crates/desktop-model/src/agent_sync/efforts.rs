@@ -3,6 +3,13 @@ use zenpie_api::ModelPolicyDto;
 use super::{AgentModelDetail, AgentSyncPolicy};
 
 pub const DEFAULT_REASONING_EFFORT: &str = "high";
+pub const REASONING_EFFORT_FIELD: &str = "reasoning_effort";
+
+fn clean_effort(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        .map(str::to_string)
+}
 
 pub fn highest_supported_effort(efforts: &[String]) -> Option<&str> {
     const RANKED: [&str; 6] = ["max", "xhigh", "high", "medium", "low", "minimal"];
@@ -38,7 +45,7 @@ pub fn reconcile_effort_for_model(current: Option<&str>, efforts: &[String]) -> 
     resolve_effective_agent_effort(current, None, efforts)
 }
 
-pub fn resolve_effective_agent_effort(
+pub fn explicit_agent_effort(
     policy_effort: Option<&str>,
     gateway_effort: Option<&str>,
     efforts: &[String],
@@ -46,16 +53,20 @@ pub fn resolve_effective_agent_effort(
     if efforts.is_empty() {
         return None;
     }
-    for candidate in [policy_effort, gateway_effort] {
-        if let Some(cur) = candidate
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
-            && let Some(clamped) = clamp_effort_nearest(cur, efforts)
-        {
-            return Some(clamped);
-        }
-    }
-    default_supported_effort(efforts)
+    [policy_effort, gateway_effort]
+        .into_iter()
+        .find_map(|candidate| {
+            clean_effort(candidate).and_then(|cur| clamp_effort_nearest(&cur, efforts))
+        })
+}
+
+pub fn resolve_effective_agent_effort(
+    policy_effort: Option<&str>,
+    gateway_effort: Option<&str>,
+    efforts: &[String],
+) -> Option<String> {
+    explicit_agent_effort(policy_effort, gateway_effort, efforts)
+        .or_else(|| default_supported_effort(efforts))
 }
 
 pub fn resolve_sync_reasoning_effort(
@@ -69,9 +80,18 @@ pub fn resolve_sync_reasoning_effort(
         .map(|d| d.reasoning_efforts.as_slice())
         .unwrap_or(&[]);
     let gateway_effort = model_policy.and_then(|p| p.reasoning_effort_for_agent(Some(agent_id)));
-    resolve_effective_agent_effort(
+    explicit_agent_effort(
         policy.reasoning_effort.as_deref(),
         gateway_effort,
         active_efforts,
     )
+}
+
+pub fn sync_effort_update(desired: Option<&str>, applied: Option<&str>) -> Option<Option<String>> {
+    let normalize = |raw: Option<&str>| clean_effort(raw).map(|s| s.to_ascii_lowercase());
+    let desired = normalize(desired);
+    if desired == normalize(applied) {
+        return None;
+    }
+    Some(desired)
 }

@@ -305,6 +305,9 @@ pub async fn auto_resync_local_agents(
                     preview.without_keychain()
                 };
                 if preview.is_empty() {
+                    let _ = ctx
+                        .host
+                        .record_applied_fields(&candidate.plugin_id, &preview.applied_fields);
                     continue;
                 }
                 if candidate.policy.mode == AgentOwnershipMode::FullTakeover
@@ -322,6 +325,9 @@ pub async fn auto_resync_local_agents(
                 }
                 match ctx.host.apply(&preview, &preview.digest) {
                     Ok(_) => {
+                        let _ = ctx
+                            .host
+                            .record_applied_fields(&candidate.plugin_id, &preview.applied_fields);
                         if candidate.first_takeover {
                             finish_first_takeover(ctx, &candidate).await;
                             takeover_names.push(candidate.plugin_name.clone());
@@ -422,6 +428,7 @@ pub async fn stop_agent_takeover(
             }
         }
     };
+    let _ = rt.host.clear_applied_fields(plugin_id);
     crate::agent_sync::clear_takeover_baseline(&rt.data_dir, plugin_id);
     let _ = tx.send(Update::AgentSynced {
         plugin_id: plugin_id.to_string(),

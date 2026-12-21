@@ -438,6 +438,7 @@ mod tests {
         let mut no_cap = allowed_caps();
         no_cap.shell_wrapper = false;
         let mut p1 = Preview {
+            applied_fields: Default::default(),
             agent: "agent-acme".into(),
             changes: vec![],
             keychain: vec![],
@@ -527,6 +528,7 @@ mod tests {
         let spec = sample_spec();
 
         let mut preview = Preview {
+            applied_fields: Default::default(),
             agent: "agent-acme".into(),
             changes: vec![],
             keychain: vec![],
@@ -586,6 +588,7 @@ mod tests {
         }
 
         let mut preview_noop = Preview {
+            applied_fields: Default::default(),
             agent: "agent-acme".into(),
             changes: vec![],
             keychain: vec![],
@@ -622,6 +625,7 @@ mod tests {
         let snap2 = host.apply(&preview, &digest).expect("re-apply");
         assert!(!snap2.is_empty());
         let mut preview_remove = Preview {
+            applied_fields: Default::default(),
             agent: "agent-acme".into(),
             changes: vec![],
             keychain: vec![],
@@ -665,6 +669,7 @@ mod tests {
             .replace("agent run acme", "agent run tampered");
         std::fs::write(&zshrc, tampered).expect("write tampered");
         let mut preview_drift = Preview {
+            applied_fields: Default::default(),
             agent: "agent-acme".into(),
             changes: vec![],
             keychain: vec![],

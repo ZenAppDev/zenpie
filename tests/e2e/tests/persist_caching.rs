@@ -328,6 +328,7 @@ async fn e2e_persist_003_cross_restart_full_persistence() {
         keychain: Vec::new(),
         launcher: None,
         digest: String::new(),
+        applied_fields: Default::default(),
     }
     .with_computed_digest();
     let snap_id = agent_host

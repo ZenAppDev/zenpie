@@ -2,7 +2,7 @@ mod batch;
 mod progressive;
 mod skills;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::client::AdminClient;
@@ -30,9 +30,8 @@ use super::inspect::{
 use super::keys::{AgentKeyStore, ensure_agent_api_key, peek_valid_agent_api_key};
 use super::launch::effective_agent_key_id;
 use super::models::{
-    apply_agent_default_model, build_agent_model_details,
-    merge_live_or_fallback_models_with_plugins, reconcile_effort_for_model,
-    resolve_sync_reasoning_effort,
+    REASONING_EFFORT_FIELD, apply_agent_default_model, build_agent_model_details,
+    merge_live_or_fallback_models_with_plugins, resolve_sync_reasoning_effort, sync_effort_update,
 };
 use super::protocols::{
     collect_known_pure_passthrough_ids, filter_chat_live_models,
@@ -51,6 +50,8 @@ pub struct AgentSyncInputSpec<'a> {
     pub model_details: &'a [AgentModelDetail],
 
     pub reasoning_effort: Option<&'a str>,
+
+    pub reasoning_effort_changed: bool,
 
     pub mcp_description: Option<&'a str>,
 
@@ -85,18 +86,18 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
     {
         gateway.insert("model_details".into(), details_val);
     }
-    let effective_effort = if let Some(active) = spec.model_details.first() {
-        reconcile_effort_for_model(spec.reasoning_effort, &active.reasoning_efforts)
-    } else {
-        spec.reasoning_effort
-            .map(str::trim)
-            .filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("default"))
-            .map(str::to_string)
-    };
-    if let Some(effort) = effective_effort {
+    if let Some(effort) = spec
+        .reasoning_effort
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
         gateway.insert(
             "reasoning_effort".into(),
             Value::String(effort.to_ascii_lowercase()),
+        );
+        gateway.insert(
+            "reasoning_effort_changed".into(),
+            Value::Bool(spec.reasoning_effort_changed),
         );
     }
     if spec.policy.sync_mcp
@@ -197,6 +198,7 @@ pub fn build_agent_sync_input(
         models,
         model_details: &[],
         reasoning_effort: None,
+        reasoning_effort_changed: false,
         mcp_description: None,
         rules,
         skills,
@@ -227,6 +229,7 @@ pub fn build_agent_sync_input_with_policy(
         models,
         model_details: &[],
         reasoning_effort: policy.reasoning_effort.as_deref(),
+        reasoning_effort_changed: true,
         mcp_description: None,
         rules,
         skills,
@@ -259,6 +262,7 @@ pub fn build_agent_sync_input_with_details(
         models,
         model_details,
         reasoning_effort,
+        reasoning_effort_changed: true,
         mcp_description: None,
         rules,
         skills,
@@ -726,6 +730,20 @@ async fn plan_agent_sync_inner<'a>(
     } else {
         (Vec::new(), Vec::new(), None)
     };
+    let applied_effort = host
+        .agent_sync_state(plugin_id)
+        .and_then(|record| record.applied_fields.get(REASONING_EFFORT_FIELD).cloned());
+    let effort_update = if policy.sync_models {
+        sync_effort_update(effective_effort.as_deref(), applied_effort.as_deref())
+    } else if applied_effort.is_some() {
+        Some(None)
+    } else {
+        None
+    };
+    let effort_changed = matches!(effort_update, Some(Some(_)));
+    let applied_fields = effort_update
+        .map(|value| BTreeMap::from([(REASONING_EFFORT_FIELD.to_string(), value)]))
+        .unwrap_or_default();
 
     let mcp_description = if policy.sync_mcp {
         ctx.mcp_description_for(&agent_id)
@@ -789,6 +807,7 @@ async fn plan_agent_sync_inner<'a>(
         models: &models,
         model_details: &model_details,
         reasoning_effort: effective_effort.as_deref(),
+        reasoning_effort_changed: effort_changed,
         mcp_description: mcp_description.as_deref(),
         rules,
         skills: &resolved_skills.skills,
@@ -803,7 +822,11 @@ async fn plan_agent_sync_inner<'a>(
         host.plan_sync_with_refs(plugin_id, &agent_id, input, &resolved_skills.refs)
             .await
     };
-    res.map_err(format_host_plan_error)
+    res.map(|mut preview| {
+        preview.applied_fields = applied_fields;
+        preview
+    })
+    .map_err(format_host_plan_error)
 }
 
 pub async fn plan_agent_sync_with_store(

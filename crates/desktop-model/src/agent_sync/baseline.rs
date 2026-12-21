@@ -405,6 +405,7 @@ mod tests {
         std::fs::write(&cfg_real, orig_cfg).expect("write cfg");
 
         let first_preview = Preview {
+            applied_fields: Default::default(),
             agent: "agent-pi".into(),
             changes: vec![
                 FileChange::inline(
@@ -447,6 +448,7 @@ mod tests {
         std::fs::write(&cfg_real, user_edited_cfg).expect("write user edited cfg");
 
         let second_preview = Preview {
+            applied_fields: Default::default(),
             agent: "agent-pi".into(),
             changes: vec![FileChange::inline(
                 "~/.pi/agent/AGENTS.md",
@@ -485,6 +487,7 @@ mod tests {
 }
 "#;
         let base_unsync = Preview {
+            applied_fields: Default::default(),
             agent: "agent-pi".into(),
             changes: vec![FileChange::inline(
                 "~/.pi/agent/mcp.json",

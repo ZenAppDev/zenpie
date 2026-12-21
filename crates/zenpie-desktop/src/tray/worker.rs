@@ -740,6 +740,7 @@ impl SyncWorker {
             Ok(preview) => {
                 let preview = preview.without_keychain();
                 if preview.is_empty() {
+                    let _ = host.record_applied_fields(&plugin.id, &preview.applied_fields);
                     return format!(
                         "已切换上下文上限为 {cap_label}（{} 配置已是最新）",
                         plugin.name
@@ -747,6 +748,7 @@ impl SyncWorker {
                 }
                 match host.apply(&preview, &preview.digest) {
                     Ok(_) => {
+                        let _ = host.record_applied_fields(&plugin.id, &preview.applied_fields);
                         let _ =
                             prune_agent_keys_for_plugin(client, host, &self.dirs.data, &plugin.id)
                                 .await;

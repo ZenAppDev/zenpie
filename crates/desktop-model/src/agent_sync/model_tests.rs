@@ -305,7 +305,7 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
         Some("zpk_test"),
         &["gpt-4o".into()],
         &non_reasoning_details,
-        Some("high"),
+        None,
         None,
         &[],
         &[],
@@ -321,7 +321,7 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
     let unset_policy = AgentSyncPolicy::default();
     let default_eff =
         resolve_sync_reasoning_effort(&reasoning_details, &unset_policy, None, "opencode");
-    assert_eq!(default_eff.as_deref(), Some("high"));
+    assert_eq!(default_eff, None);
     let default_sync_input = build_agent_sync_input_with_details(
         "http://127.0.0.1:3625",
         Some("zpk_test"),
@@ -334,7 +334,11 @@ fn adaptive_effort_defaults_to_highest_adapts_unsupported_and_clears_non_reasoni
         &[],
         &unset_policy,
     );
-    assert_eq!(default_sync_input["gateway"]["reasoning_effort"], "high");
+    assert!(
+        default_sync_input["gateway"]
+            .get("reasoning_effort")
+            .is_none()
+    );
 
     assert_eq!(
         resolve_sync_reasoning_effort(
