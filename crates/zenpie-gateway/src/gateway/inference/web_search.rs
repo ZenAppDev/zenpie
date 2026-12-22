@@ -182,7 +182,8 @@ pub(in crate::gateway::inference) async fn run_mcp_web_search(
     }
     if !allowed_domains.is_empty() {
         args.insert("allowed_domains".into(), json!(allowed_domains));
-    } else if !blocked_domains.is_empty() {
+    }
+    if !blocked_domains.is_empty() {
         args.insert("blocked_domains".into(), json!(blocked_domains));
     }
     let ctx_val = json!({
@@ -241,11 +242,15 @@ pub(in crate::gateway::inference) async fn run_mcp_web_search(
                 meta,
                 (&tool_id, tool_name_str, plugin_id_opt),
                 None,
-                (started_ms, elapsed_ms, Some(err.as_str())),
+                (started_ms, elapsed_ms, Some(err.as_str()), None),
             );
             return Err(err);
         }
     };
+    let tel_status = val
+        .pointer("/_meta/zenpie~1telemetry/upstream_status")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok());
     let tel = super::mcp::extract_and_strip_tool_telemetry(&mut val);
     let is_error = val.get("isError").and_then(Value::as_bool) == Some(true);
     let err_msg = is_error.then(|| {
@@ -259,7 +264,7 @@ pub(in crate::gateway::inference) async fn run_mcp_web_search(
         meta,
         (&tool_id, tool_name_str, plugin_id_opt),
         tel.as_ref(),
-        (started_ms, elapsed_ms, err_msg.as_deref()),
+        (started_ms, elapsed_ms, err_msg.as_deref(), tel_status),
     );
     if let Some(msg) = err_msg {
         return Err(msg);
@@ -272,7 +277,7 @@ fn emit_emulated_search_trace(
     meta: &SearchCallMeta<'_>,
     (tool_id, tool_name, plugin_id): (&str, &str, Option<&str>),
     tel: Option<&super::mcp::ToolTelemetry>,
-    (started_ms, elapsed_ms, err_msg): (u64, u64, Option<&str>),
+    (started_ms, elapsed_ms, err_msg, upstream_status): (u64, u64, Option<&str>, Option<u16>),
 ) {
     let Some(parent_id) = meta.request_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return;
@@ -341,13 +346,20 @@ fn emit_emulated_search_trace(
         "protocol": "mcp",
         "zone": shared.config().zone,
         "cross_zone_fallback": false,
-        "status": if is_error { 502 } else { 200 },
+        "status": if is_error {
+            upstream_status.filter(|&s| s >= 400).unwrap_or(502)
+        } else {
+            200
+        },
         "latency_ms": elapsed_ms,
         "stop_reason": if is_error { "error" } else { "completed" },
         "web_search_mode": tel
             .and_then(|t| t.web_search_mode.as_deref())
             .unwrap_or("emulated"),
-        "web_search_requests": tel.and_then(|t| t.web_search_requests).unwrap_or(1),
+        "web_search_requests": match tel {
+            Some(t) => t.web_search_requests.unwrap_or(0),
+            None => u32::from(!is_error),
+        },
         "hops": hops,
     });
     if let Value::Object(ref mut m) = ev {

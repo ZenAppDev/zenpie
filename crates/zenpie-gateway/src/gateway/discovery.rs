@@ -5,6 +5,7 @@ mod tests;
 pub(crate) use self::stage::admin_routes;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 use zenpie_api::{
@@ -139,6 +140,8 @@ impl Shared {
         };
         all.sources.push(src.clone());
         all.save(&self.dirs.plugin_sources_path()).map_err(de)?;
+        self.discovery_generation.fetch_add(1, Ordering::SeqCst);
+        UpdateSummaryCache::invalidate(&self.dirs.cache);
         self.emit("plugin.sources_changed", json!({"added": id}));
         Ok(src)
     }
@@ -152,6 +155,8 @@ impl Shared {
         }
         all.save(&self.dirs.plugin_sources_path()).map_err(de)?;
         discovery::remove_source_cache(&self.dirs.cache, id);
+        self.discovery_generation.fetch_add(1, Ordering::SeqCst);
+        UpdateSummaryCache::invalidate(&self.dirs.cache);
         self.emit("plugin.sources_changed", json!({"removed": id}));
         Ok(())
     }
@@ -334,6 +339,7 @@ impl Shared {
         indexes: &BTreeMap<String, RegistryIndex>,
         enabled_sources: &BTreeSet<String>,
     ) -> Result<Vec<UpdateStatus>, GatewayError> {
+        let generation = self.discovery_generation.load(Ordering::Acquire);
         let mut installed = Vec::new();
         for (_id, (_dir, m)) in discovery::find_installed_plugins(&self.dirs.plugins()) {
             let state = InstallState::load(&self.dirs.data, &m.id);
@@ -368,7 +374,10 @@ impl Shared {
         let has_source_unavailable = out
             .iter()
             .any(|u| matches!(u, UpdateStatus::SourceUnavailable { .. }));
-        if all_enabled_cached && !has_source_unavailable {
+        if all_enabled_cached
+            && !has_source_unavailable
+            && self.discovery_generation.load(Ordering::Acquire) == generation
+        {
             let summary = UpdateSummaryCache {
                 schema_version: UpdateSummaryCache::SCHEMA_VERSION,
                 fingerprint: fp,
@@ -384,6 +393,7 @@ impl Shared {
         &self,
         req: &PluginSyncRequest,
     ) -> Result<PluginSyncResponse, GatewayError> {
+        let generation = self.discovery_generation.load(Ordering::Acquire);
         let mode = if req.force {
             CacheMode::ForceRefresh
         } else {
@@ -418,7 +428,7 @@ impl Shared {
         let last_synced_at = sources.iter().filter_map(|s| s.fetched_at).max();
         let any_changed = sources.iter().any(|s| s.outcome == "fetched");
 
-        if any_changed {
+        if any_changed && self.discovery_generation.load(Ordering::Acquire) == generation {
             let enabled_sources: BTreeSet<String> = self
                 .sources()?
                 .sources

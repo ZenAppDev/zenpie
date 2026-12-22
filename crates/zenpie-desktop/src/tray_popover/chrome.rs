@@ -137,12 +137,12 @@ impl TrayPopoverView {
     }
 
     pub(super) fn tonal_panel<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, 'a> {
-        let alpha = if p.is_dark() { 0.74 } else { 0.88 };
-        let border_alpha = if p.is_dark() { 0.55 } else { 0.75 };
+        let alpha = if p.is_dark() { 0.86 } else { 0.96 };
+        let border_alpha = if p.is_dark() { 0.72 } else { 0.88 };
         ui.column()
             .w_fill()
             .rounded(12.0)
-            .bg(c_alpha(p.canvas, alpha))
+            .bg(c_alpha(p.elevated, alpha))
             .border(1.0, c_alpha(p.hairline, border_alpha))
     }
 
@@ -530,20 +530,22 @@ impl TrayPopoverView {
                 .justify_between()
                 .gap(10.0)
                 .show(|ui| {
+                    let update_pill_hover = state_layer_hover(p, has_update);
                     let (_, status_resp) = ui
                         .row()
                         .w_fill()
                         .h(28.0)
-                        .px(6.0)
+                        .px(if has_update { 10.0 } else { 6.0 })
                         .rounded_full()
-                        .hover(|s| s.bg(hover_bg))
+                        .when(has_update, |r| r.bg(c(p.primary_container)))
+                        .hover(|s| s.bg(update_pill_hover))
                         .items_center()
                         .gap(6.0)
                         .show_with_response(|ui| {
                             Self::render_status_dot(
                                 ui,
                                 if has_update {
-                                    p.accent
+                                    p.on_primary_container
                                 } else {
                                     status_dot_color(p, snap)
                                 },
@@ -554,7 +556,7 @@ impl TrayPopoverView {
                                 .font_weight(weight(if has_update { 500 } else { 400 }))
                                 .tabular_nums(true)
                                 .text_color(c(if has_update {
-                                    p.accent_text
+                                    p.on_primary_container
                                 } else {
                                     p.text_secondary
                                 }))

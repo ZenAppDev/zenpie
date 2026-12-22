@@ -2,14 +2,29 @@
 
 ## [Unreleased]
 
+### Added
+
+- 桌面端 Google 风格视觉体系与小窗口交互：默认主题切换为 `GoogleLight` / `GoogleDark` + `GoogleBlue` 强调色，引入 `surface_card`、`tonal_card`、`filter_chip`、`banner_card`、居中模态小窗口（`ModalSize` / `modal_window*` / `modal_header_bar` / `modal_footer_bar`）与纯 `cpui::Painter` 图表原语（`render_time_series_bar_chart`、`render_attribution_bar_rows`）；全部 19 处侧滑抽屉与 OOBE / 远程配对浮层迁移为居中模态小窗口并移除旧 `floating_page_drawer*`。
+- 全新「用量与额度」与「用量用途」分析页：新增 `UsagePurpose`（14 类用途归因）、`BillingMode`（`payg` / `subscription` / `free` / `local`）、时间范围（`24h` / `今日` / `7天` / `30天` / `全部`）与计费模式筛选条、4 卡片 KPI 摘要（实付 vs 标价折算、缓存节省金额、日/月预算进度条、P95 延迟与输出速度）、7:5 用量趋势柱状图与用量用途归因条、9 维拆解表（按用途 / Agent / 模型 / 供应商 / 路由 / API Key / 计费模式 / 上下文构成 / 工具，支持点击穿透筛选请求列表）及预算规则卡片；请求详情小窗口展示用途标签、计费模式、路由命中、请求 vs 生效思考强度、1h 缓存写入与费用明细。
+- 统一 OTA 状态机与插件自动更新体系：新增 `zenpie_x::ota::{OtaDriver, OtaStatus, OtaLock, BlockedVersions, PendingHealth}` 持久化状态与原子锁（支持断点续传、20 秒启动健康检查、启动失败自动回滚并拉黑故障版本、Homebrew/Scoop 外部包管理器检测）；桌面顶栏统一软件与插件更新状态胶囊并新增紧凑型「软件与插件更新」小窗口，支持实时下载字节进度条、版本亮点预览与安全插件一键升级；插件自动更新新增官方源校验、退避抑制状态（`auto-update-state.json`）、`DELETE /api/v1/plugins/{id}/update/staged` 清理与 `POST /api/v1/plugins/{id}/rebind-source` 切回官方源。
+- `zenpie-api` v2 用量与预算协议及 `GET /api/v1/usage/budget`、过滤版 `usage/summary` / `usage/traces` 接口，配套 `zenpie-host` 持久化 `DirStorage` CAS 原子更新；`zenpie-plugins` 同步升级 `observer-usage`（0.2.0，`usage-v2.json` 分小时聚合与全维筛选）、`observer-budget`（0.1.0，统一消费规范计费字段与 `budget-status` 动作）、`observer-otel`（0.0.6，上报完整用途/计费/缓存属性）与 `tools-model-catalog`（0.0.7，保留 1h 缓存与分层定价、IMF-fixdate 解析及聚合器目录补全）。
+- AI 工具声明式能力矩阵（`AgentCapabilities`：`model_support` / `supports_mcp` / `supports_reasoning_effort` / `rules_paths` / `launch` / `auth_delivery`）：`agent-agy` 声明 `ModelSupport::None`、`agent-cursor` / `agent-trae` 声明 `Manual`、`agent-aider` 声明 `supports_mcp: false`；桌面端 AI 工具详情、全局默认策略与托盘浮窗按能力动态显隐模型配置、思考强度、终端启动卡片与动态规则文件名（如 `GEMINI.md`、`CLAUDE.md`、`AGENTS.md`），并在页首以横幅展示 `auth_delivery.notice`。
+
 ### Changed
 
+- 桌面端顶部栏与侧边栏改版：顶栏搜索框、工作区切换器与更新状态提示升级为胶囊形态；侧边栏导航采用 MD3 胶囊激活态与折叠居中 `52×32` 胶囊指示器，移除纵向树状连接线；托盘浮窗面板与更新提示统一对齐 Google 表面层级与色调。
+- 网关推理与插件边界加固：无密钥本地/自建供应商（`allows_anonymous_auth`）保留可见与可路由；按请求追踪 KeyPool 租约并支持 401/402/403/429 池内密钥轮换与 60 秒限额冷却；执行 `HttpPolicy::allow_plain_http` 策略；网关插件变更统一经 `Shared::on_plugin_mutated` 递增 revision 并清理路由、目录、额度与协议缓存，同时在桌面端 `Update::LocalPlugins` / `Update::Snapshot` 变化时清理前端插件 UI 与精选目录缓存；本地插件变更写入单调 `data/plugins/.local-rev` 供桌面会话与托盘感知。
+- 全部 20 款 AI 工具插件（`zenpie-plugins` `kit/src/agent*` 与 `agents/*`）无条件启用清理钩子、UTF-8 BOM 剥离、所有权守卫 `plan-unsync` 与显式清空 `reasoning_effort`，并支持 Windows OneDrive 路径下的 PowerShell Profile 发现、NTFS Junction 校验与 JSONC/TOML/YAML 基线恢复。
 - 构建工具链切回 Rust `stable`（移除 `.cargo/config.toml` nightly 并行前端参数），CI 与 Docker 镜像同步切换以复用标准稳定版编译缓存；发布配置改为 `opt-level = "s"` + `lto = "thin"` + `codegen-units = 16` + `panic = "abort"`（仅对 WASM 与字体/压缩热路径保留 `opt-level = 3`），Windows MSVC 发布构建开启 `/OPT:REF` 与 `/OPT:ICF`。
 - 消除桌面端 `cpui::Container::children`（1,900+ 处调用）、高频泛型 UI 辅助函数、管理端 HTTP 客户端及 `wasmi` 宿主调用的泛型单态化膨胀；全仓 JSON 编解码统一收敛到 `zenpie_x::json` 单一 `SliceRead` + `Vec` 后端并移除 `axum` 的 `json` 特性，桌面端发布体积从约 52.7 MB 降至约 24.5 MB（压缩包约 10.1 MB），发布链接耗时大幅缩短。
 - 清理全仓死代码、冗余依赖及臃肿的 E2E 与离线视觉探测测试；合并脱控进程拉起、阻塞 IPC、ISO-8601/RFC-3339 时间解析、耗时格式化、弹窗窗口控制、JSONC 去注释、十六进制解码、本地守护进程辅助、网关请求头解码、声明式表单字段辅助、Windows 窗口枚举与 macOS Objective-C FFI 重复实现。
 
 ### Fixed
 
+- 修复请求回滚同步后桌面端 `Update::Agents` 重新复活已删除 `last_snapshot` 的问题；修复桌面端手动触发下载与后台更新进度不同步的问题。
+- 修复供应商额度缓存后台刷新误清冷却/重置状态或丢失原生币种/积分单位的问题；修复无档位思考模型被错误补齐 `["low","medium","high"]` 与聚合器目录名称丢失前缀的问题；修复路由别名状态分裂、`select_cas` 复活已清除故障与 `router-auto` 默认路由回退问题。
+- 修复 Windows Stdio MCP 命令解析与环境变量白名单缺失，新增带空闲回收的 `init_steps` 会话池与脱敏 stderr 截断；修复 MCP OAuth 2.1 401 响应式单次刷新、`tools/call` N+1 扇出、`Bearer Bearer` 重复拼接与 `claude mcp add` 参数解析；统一 Skills YAML frontmatter 解析、允许带 `.` 的技能 ID 与受限二进制资源安装。
+- 修复 `zenpie-plugins` 生态全量审计问题：`core/protocol-bridge`（0.0.12）修复 Anthropic 思考预算输出余量、多块 `ThinkingSignatureDelta` 签名损坏、无头流式 JSON 误判与 `ws_emulate` 错误吞没；34 款模型供应商插件修复流式管线死锁、配额耗尽识别、OAuth 刷新锁与分页拉取；`middleware-redact`（0.0.10）修复嵌套 JSON 工具参数脱敏、占位符边界与主密钥并发竞态；`servers/zenpie-browser` 修复 Host/Origin 严格校验、`--upload-root` 路径校验与弹窗等待泄漏；`tools-web-search`（0.0.10）、`tools-media-gen`（0.0.7）、`tools-git-sync`（0.0.7）及网关对应模块修复 KeyPool 轮换、视频路径校验与签名绑定、首次同步冲突保护与远端删除同步。
 - 修复 macOS CI 与发布流程：GitHub Actions 切换至 `macos-15` 运行器并增加 `aarch64-apple-darwin` 交叉 `clippy` 检查；修复 `macos_activation` 两处 Objective-C ABI 返回值类型不匹配及 `x86_64` / `clippy` 编译问题；DMG 打包与 Apple `notarytool` 公证增加重试与强制卸载兜底。
 - 修复桌面端托盘与单实例 IPC 收到外部唤醒时未触发 `cpui` 界面唤醒的问题。
 

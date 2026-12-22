@@ -3,40 +3,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-
-const SKILLS_MANIFEST_PATH: &str = "local/skills-manifest.json";
-const AGENT_SYNC_POLICIES_PATH: &str = "local/agent-sync-policies.json";
-const DESKTOP_NODES_PATH: &str = "local/desktop-nodes.json";
-const LOCAL_SKILLS_PREFIX: &str = "local/skills/";
-const SKILL_MANAGED_MARKER: &str = ".zenpie-managed.json";
-const MAX_SKILL_FILE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SKILLS_TOTAL_BYTES: usize = 16 * 1024 * 1024;
-const DESKTOP_PREFS_WHITELIST: &[&str] = &[
-    "theme_preset",
-    "appearance_mode",
-    "accent",
-    "ui_font",
-    "mono_font",
-    "text_scale",
-    "close_to_tray",
-    "reduce_motion",
-    "hide_accounts",
-    "sidebar_collapsed",
-    "plugin_section",
-    "installed_plugin_category",
-    "marketplace_plugin_category",
-    "last_page",
-    "last_scope",
-    "selections",
-    "filters",
-    "quota_provider_order",
-    "hidden_quota_providers",
-];
+use zenpie_x::sync::paths::is_safe_sync_segment;
 use zenpie_x::sync::{
     PathContext, SyncConfig, SyncError, SyncManifest, SyncState, canonical_json_bytes,
     is_hard_excluded, normalize_lf, resolve_value_paths, sanitize_value_paths, sha256_hex,
 };
-use zenpie_x::{atomic_write, atomic_write_restricted};
+use zenpie_x::{atomic_write, atomic_write_restricted, remove_if_exists};
 
 use crate::gateway::Shared;
 
@@ -46,8 +18,131 @@ use super::local_agent_settings::{
     is_default_desktop_prefs, is_default_update_prefs,
 };
 
+const SKILLS_MANIFEST_PATH: &str = "local/skills-manifest.json";
+const AGENT_SYNC_POLICIES_PATH: &str = "local/agent-sync-policies.json";
+const DESKTOP_NODES_PATH: &str = "local/desktop-nodes.json";
+const LOCAL_SKILLS_PREFIX: &str = "local/skills/";
+const SKILL_MANAGED_MARKER: &str = ".zenpie-managed.json";
+const MAX_SKILL_FILE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SKILLS_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+const DESKTOP_PREFS_WHITELIST: &str = "theme_preset,appearance_mode,accent,ui_font,mono_font,text_scale,close_to_tray,reduce_motion,hide_accounts,sidebar_collapsed,plugin_section,installed_plugin_category,marketplace_plugin_category,last_page,last_scope,selections,filters,quota_provider_order,hidden_quota_providers";
+
+fn read_json_file(path: &Path, label: &str) -> Result<Value, SyncError> {
+    let raw = fs::read_to_string(path).map_err(|e| SyncError::Io(e.to_string()))?;
+    zenpie_x::json::from_str(&raw).map_err(|e| SyncError::Invalid(format!("{label} 格式错误：{e}")))
+}
+
+fn parse_json_slice(bytes: &[u8], rel: &str) -> Result<Value, SyncError> {
+    zenpie_x::json::from_slice(bytes)
+        .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))
+}
+
+fn write_canonical(path: &Path, val: &Value) -> Result<(), SyncError> {
+    atomic_write(path, &canonical_json_bytes(val)).map_err(|e| SyncError::Io(e.to_string()))
+}
+
+fn sorted_dir_entries(dir: &Path) -> Result<Vec<fs::DirEntry>, SyncError> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .map_err(|e| SyncError::Io(e.to_string()))?
+        .flatten()
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    Ok(entries)
+}
+
+fn parse_utf8_lf(bytes: &[u8], rel: &str) -> Result<Vec<u8>, SyncError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| SyncError::Invalid(format!("{rel} 不是有效 UTF-8 文本：{e}")))?;
+    Ok(normalize_lf(text))
+}
+
+fn resolve_skill_file_path(
+    s: &Shared,
+    full_rel: &str,
+    rest: &str,
+) -> Result<(PathBuf, PathBuf), SyncError> {
+    let Some((skill_id, rel_file)) = rest.split_once('/') else {
+        return Err(SyncError::ExcludedPath(full_rel.to_string()));
+    };
+    if !is_valid_skill_id(skill_id)
+        || !is_safe_sync_segment(skill_id)
+        || !is_valid_skill_rel_path(rel_file)
+        || !rel_file.split('/').all(is_safe_sync_segment)
+    {
+        return Err(SyncError::ExcludedPath(full_rel.to_string()));
+    }
+    let skill_dir = skills_local_dir(s).join(skill_id);
+    let mut dest = skill_dir.clone();
+    for seg in rel_file.split('/') {
+        dest.push(seg);
+    }
+    Ok((skill_dir, dest))
+}
+
 fn skills_plugin_id(s: &Shared) -> Option<String> {
     crate::gateway::remote_agent::resolve_skills_plugin_id_from_disk(s)
+}
+
+fn apply_desktop_prefs(
+    s: &Shared,
+    src: Option<&serde_json::Map<String, Value>>,
+) -> Result<(), SyncError> {
+    let desktop_path = s.dirs.desktop_config_path();
+    let existing = read_json_file(&desktop_path, "desktop-prefs.json")
+        .ok()
+        .and_then(|v| v.as_object().cloned());
+    let mut current = match (existing, src) {
+        (Some(m), _) => m,
+        (None, Some(_)) => serde_json::Map::new(),
+        (None, None) => return Ok(()),
+    };
+    for key in DESKTOP_PREFS_WHITELIST.split(',') {
+        if let Some(v) = src.and_then(|m| m.get(key)) {
+            current.insert(key.to_string(), v.clone());
+        } else {
+            current.remove(key);
+        }
+    }
+    write_canonical(&desktop_path, &Value::Object(current))
+}
+
+fn check_skill_sizes(
+    rel: &str,
+    len: usize,
+    total_bytes: &mut usize,
+    import: bool,
+) -> Result<(), SyncError> {
+    if len > MAX_SKILL_FILE_BYTES {
+        return Err(SyncError::Invalid(format!(
+            "技能文件 {rel} 超过单文件同步上限（{MAX_SKILL_FILE_BYTES} 字节）"
+        )));
+    }
+    *total_bytes = total_bytes.saturating_add(len);
+    if *total_bytes > MAX_SKILLS_TOTAL_BYTES {
+        let label = if import {
+            "导入本机自建技能"
+        } else {
+            "本机自建技能"
+        };
+        return Err(SyncError::Invalid(format!(
+            "{label}总大小超过同步上限（{MAX_SKILLS_TOTAL_BYTES} 字节）"
+        )));
+    }
+    Ok(())
+}
+
+fn export_sanitized_json(
+    path: &Path,
+    label: &str,
+    rel: &str,
+    path_ctx: &PathContext,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), SyncError> {
+    if path.is_file() {
+        let clean = sanitize_value_paths(&read_json_file(path, label)?, path_ctx)?;
+        files.insert(rel.to_string(), canonical_json_bytes(&clean));
+    }
+    Ok(())
 }
 
 pub(super) fn export_local_files(
@@ -58,40 +153,23 @@ pub(super) fn export_local_files(
     let mut files = BTreeMap::new();
     let profiles_dir = s.dirs.profiles_dir();
     if profiles_dir.is_dir() {
-        let global_path = profiles_dir.join("global.json");
-        if global_path.is_file() {
-            let raw = fs::read_to_string(&global_path).map_err(|e| SyncError::Io(e.to_string()))?;
-            let val: Value = zenpie_x::json::from_str(&raw)
-                .map_err(|e| SyncError::Invalid(format!("global.json 格式错误：{e}")))?;
-            let clean = sanitize_value_paths(&val, path_ctx)?;
-            files.insert(
-                "local/profiles/global.json".into(),
-                canonical_json_bytes(&clean),
-            );
-        }
+        export_sanitized_json(
+            &profiles_dir.join("global.json"),
+            "global.json",
+            "local/profiles/global.json",
+            path_ctx,
+            &mut files,
+        )?;
         let projects_dir = profiles_dir.join("projects");
         if projects_dir.is_dir() {
-            let mut entries: Vec<_> = fs::read_dir(&projects_dir)
-                .map_err(|e| SyncError::Io(e.to_string()))?
-                .flatten()
-                .collect();
-            entries.sort_by_key(|e| e.file_name());
-            for entry in entries {
+            for entry in sorted_dir_entries(&projects_dir)? {
                 let p = entry.path();
-                if p.extension().and_then(|x| x.to_str()) != Some("json") {
-                    continue;
+                if let Some(fname) = p.file_name().and_then(|x| x.to_str())
+                    && is_safe_single_filename(fname, ".json")
+                {
+                    let rel = format!("local/profiles/projects/{fname}");
+                    export_sanitized_json(&p, fname, &rel, path_ctx, &mut files)?;
                 }
-                let Some(fname) = p.file_name().and_then(|x| x.to_str()) else {
-                    continue;
-                };
-                let raw = fs::read_to_string(&p).map_err(|e| SyncError::Io(e.to_string()))?;
-                let val: Value = zenpie_x::json::from_str(&raw)
-                    .map_err(|e| SyncError::Invalid(format!("{fname} 格式错误：{e}")))?;
-                let clean = sanitize_value_paths(&val, path_ctx)?;
-                files.insert(
-                    format!("local/profiles/projects/{fname}"),
-                    canonical_json_bytes(&clean),
-                );
             }
         }
     }
@@ -110,72 +188,48 @@ pub(super) fn export_local_files(
         }
         let agents_md_dir = s.dirs.agents_md_dir();
         if agents_md_dir.is_dir() {
-            let mut entries: Vec<_> = fs::read_dir(&agents_md_dir)
-                .map_err(|e| SyncError::Io(e.to_string()))?
-                .flatten()
-                .collect();
-            entries.sort_by_key(|e| e.file_name());
-            for entry in entries {
+            for entry in sorted_dir_entries(&agents_md_dir)? {
                 if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
                     continue;
                 }
                 let p = entry.path();
-                let Some(fname) = p.file_name().and_then(|x| x.to_str()) else {
-                    continue;
-                };
-                if !fname.ends_with(".md")
-                    || fname.eq_ignore_ascii_case("AGENTS.md")
-                    || fname.contains('/')
-                    || fname.contains('\\')
-                    || fname.contains("..")
+                if let Some(fname) = p.file_name().and_then(|x| x.to_str())
+                    && is_safe_single_filename(fname, ".md")
+                    && !fname.eq_ignore_ascii_case("AGENTS.md")
                 {
-                    continue;
-                }
-                let raw = fs::read_to_string(&p).map_err(|e| SyncError::Io(e.to_string()))?;
-                if !raw.trim().is_empty() {
-                    files.insert(format!("local/agents-md/{fname}"), normalize_lf(&raw));
+                    let raw = fs::read_to_string(&p).map_err(|e| SyncError::Io(e.to_string()))?;
+                    if !raw.trim().is_empty() {
+                        files.insert(format!("local/agents-md/{fname}"), normalize_lf(&raw));
+                    }
                 }
             }
         }
     }
 
     export_skills_files(s, path_ctx, &mut files)?;
+    export_sanitized_json(
+        &agent_sync_policies_path(s),
+        "agent-sync-policies.json",
+        AGENT_SYNC_POLICIES_PATH,
+        path_ctx,
+        &mut files,
+    )?;
 
-    let policies_path = agent_sync_policies_path(s);
-    if policies_path.is_file() {
-        let raw = fs::read_to_string(&policies_path).map_err(|e| SyncError::Io(e.to_string()))?;
-        let val: Value = zenpie_x::json::from_str(&raw)
-            .map_err(|e| SyncError::Invalid(format!("agent-sync-policies.json 格式错误：{e}")))?;
-        let clean = sanitize_value_paths(&val, path_ctx)?;
-        files.insert(
-            AGENT_SYNC_POLICIES_PATH.into(),
-            canonical_json_bytes(&clean),
-        );
-    }
-
-    if sync_cfg.sync_peers_template {
-        let nodes_path = desktop_nodes_disk_path(s);
-        if nodes_path.is_file() {
-            let raw = fs::read_to_string(&nodes_path).map_err(|e| SyncError::Io(e.to_string()))?;
-            let val: Value = zenpie_x::json::from_str(&raw)
-                .map_err(|e| SyncError::Invalid(format!("desktop-nodes.json 格式错误：{e}")))?;
-            let sanitized_nodes = sanitize_desktop_nodes_value(&val)?;
-            let clean = sanitize_value_paths(&sanitized_nodes, path_ctx)?;
-            files.insert(DESKTOP_NODES_PATH.into(), canonical_json_bytes(&clean));
-        }
+    let nodes_path = desktop_nodes_disk_path(s);
+    if sync_cfg.sync_peers_template && nodes_path.is_file() {
+        let val = read_json_file(&nodes_path, "desktop-nodes.json")?;
+        let clean = sanitize_value_paths(&sanitize_desktop_nodes_value(&val)?, path_ctx)?;
+        files.insert(DESKTOP_NODES_PATH.into(), canonical_json_bytes(&clean));
     }
 
     if sync_cfg.sync_desktop_prefs {
-        let desktop_path = s.dirs.desktop_config_path();
-        if let Ok(raw) = fs::read_to_string(&desktop_path)
+        if let Ok(raw) = fs::read_to_string(s.dirs.desktop_config_path())
             && let Ok(Value::Object(map)) = zenpie_x::json::from_str::<Value>(&raw)
         {
-            let mut safe = serde_json::Map::new();
-            for key in DESKTOP_PREFS_WHITELIST {
-                if let Some(v) = map.get(*key) {
-                    safe.insert((*key).to_string(), v.clone());
-                }
-            }
+            let safe: serde_json::Map<String, Value> = DESKTOP_PREFS_WHITELIST
+                .split(',')
+                .filter_map(|k| map.get(k).map(|v| (k.to_string(), v.clone())))
+                .collect();
             if !safe.is_empty() {
                 files.insert(
                     "local/desktop-prefs.json".into(),
@@ -193,6 +247,32 @@ pub(super) fn export_local_files(
     Ok(files)
 }
 
+fn import_resolved_json(
+    path: &Path,
+    bytes: &[u8],
+    rel: &str,
+    path_ctx: &PathContext,
+) -> Result<Value, SyncError> {
+    let resolved = resolve_value_paths(&parse_json_slice(bytes, rel)?, path_ctx)?;
+    write_canonical(path, &resolved)?;
+    Ok(resolved)
+}
+
+fn safe_sub_path(
+    dir: PathBuf,
+    fname: &str,
+    suffix: &str,
+    rel: &str,
+    disallow_upper: Option<&str>,
+) -> Result<PathBuf, SyncError> {
+    if !is_safe_single_filename(fname, suffix)
+        || disallow_upper.is_some_and(|d| fname.eq_ignore_ascii_case(d))
+    {
+        return Err(SyncError::ExcludedPath(rel.to_string()));
+    }
+    Ok(dir.join(fname))
+}
+
 pub(super) fn import_local_files(
     s: &Shared,
     local_updates: &BTreeMap<String, Vec<u8>>,
@@ -207,46 +287,34 @@ pub(super) fn import_local_files(
             continue;
         }
         if rel == "local/profiles/global.json" {
-            let val: Value = zenpie_x::json::from_slice(bytes)
-                .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
-            let resolved = resolve_value_paths(&val, path_ctx)?;
-            let dest = s.dirs.profiles_dir().join("global.json");
-            atomic_write(&dest, &canonical_json_bytes(&resolved))
-                .map_err(|e| SyncError::Io(e.to_string()))?;
-            collect_profile_agents(s, &resolved, &mut pending_agents);
-            applied.push(rel.clone());
+            let v = import_resolved_json(
+                &s.dirs.profiles_dir().join("global.json"),
+                bytes,
+                rel,
+                path_ctx,
+            )?;
+            collect_profile_agents(s, &v, &mut pending_agents);
         } else if let Some(fname) = rel.strip_prefix("local/profiles/projects/") {
-            if !is_safe_single_filename(fname, ".json") {
-                return Err(SyncError::ExcludedPath(rel.clone()));
-            }
-            let val: Value = zenpie_x::json::from_slice(bytes)
-                .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
-            let resolved = resolve_value_paths(&val, path_ctx)?;
-            let dest = s.dirs.profiles_dir().join("projects").join(fname);
-            atomic_write(&dest, &canonical_json_bytes(&resolved))
-                .map_err(|e| SyncError::Io(e.to_string()))?;
-            collect_profile_agents(s, &resolved, &mut pending_agents);
-            applied.push(rel.clone());
+            let dest = safe_sub_path(
+                s.dirs.profiles_dir().join("projects"),
+                fname,
+                ".json",
+                rel,
+                None,
+            )?;
+            let v = import_resolved_json(&dest, bytes, rel, path_ctx)?;
+            collect_profile_agents(s, &v, &mut pending_agents);
         } else if rel == "local/agents-md/AGENTS.md" {
-            let text = std::str::from_utf8(bytes)
-                .map_err(|e| SyncError::Invalid(format!("{rel} 不是有效 UTF-8 文本：{e}")))?;
-            atomic_write(&s.dirs.global_agents_md_path(), &normalize_lf(text))
+            atomic_write(&s.dirs.global_agents_md_path(), &parse_utf8_lf(bytes, rel)?)
                 .map_err(|e| SyncError::Io(e.to_string()))?;
             collect_installed_agents(s, &mut pending_agents);
-            applied.push(rel.clone());
         } else if let Some(fname) = rel.strip_prefix("local/agents-md/") {
-            if !is_safe_single_filename(fname, ".md") || fname.eq_ignore_ascii_case("AGENTS.md") {
-                return Err(SyncError::ExcludedPath(rel.clone()));
-            }
-            let text = std::str::from_utf8(bytes)
-                .map_err(|e| SyncError::Invalid(format!("{rel} 不是有效 UTF-8 文本：{e}")))?;
-            atomic_write(&s.dirs.agents_md_dir().join(fname), &normalize_lf(text))
+            let dest = safe_sub_path(s.dirs.agents_md_dir(), fname, ".md", rel, Some("AGENTS.md"))?;
+            atomic_write(&dest, &parse_utf8_lf(bytes, rel)?)
                 .map_err(|e| SyncError::Io(e.to_string()))?;
             collect_installed_agents(s, &mut pending_agents);
-            applied.push(rel.clone());
         } else if rel == SKILLS_MANIFEST_PATH {
             import_skills_manifest(s, bytes, path_ctx, &mut pending_agents)?;
-            applied.push(rel.clone());
         } else if let Some(rest) = rel.strip_prefix(LOCAL_SKILLS_PREFIX) {
             import_local_skill_file(
                 s,
@@ -256,25 +324,15 @@ pub(super) fn import_local_files(
                 &mut imported_skill_bytes,
                 &mut pending_agents,
             )?;
-            applied.push(rel.clone());
         } else if rel == AGENT_SYNC_POLICIES_PATH {
-            let val: Value = zenpie_x::json::from_slice(bytes)
-                .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
-            let resolved = resolve_value_paths(&val, path_ctx)?;
-            atomic_write(
-                &agent_sync_policies_path(s),
-                &canonical_json_bytes(&resolved),
-            )
-            .map_err(|e| SyncError::Io(e.to_string()))?;
-            collect_policy_agents(&resolved, &mut pending_agents);
-            applied.push(rel.clone());
+            let v = import_resolved_json(&agent_sync_policies_path(s), bytes, rel, path_ctx)?;
+            collect_policy_agents(&v, &mut pending_agents);
         } else if rel == DESKTOP_NODES_PATH {
-            let val: Value = zenpie_x::json::from_slice(bytes)
-                .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
-            let sanitized_nodes = sanitize_desktop_nodes_value(&val)?;
+            let sanitized_nodes = sanitize_desktop_nodes_value(&parse_json_slice(bytes, rel)?)?;
             let mut resolved = resolve_value_paths(&sanitized_nodes, path_ctx)?;
             let disk_path = desktop_nodes_disk_path(s);
-            let existing_keys = load_existing_desktop_node_keys(&disk_path);
+            let existing_keys =
+                super::snapshot::read_desktop_node_admin_keys(&disk_path).unwrap_or_default();
             if !existing_keys.is_empty()
                 && let Some(arr) = resolved.as_array_mut()
             {
@@ -289,85 +347,159 @@ pub(super) fn import_local_files(
             }
             atomic_write_restricted(&disk_path, &canonical_json_bytes(&resolved))
                 .map_err(|e| SyncError::Io(e.to_string()))?;
-            applied.push(rel.clone());
         } else if rel == "local/desktop-prefs.json" {
-            let val: Value = zenpie_x::json::from_slice(bytes)
-                .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
-            let desktop_path = s.dirs.desktop_config_path();
-            let mut current = fs::read_to_string(&desktop_path)
-                .ok()
-                .and_then(|t| zenpie_x::json::from_str::<Value>(&t).ok())
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
-            if let Some(src) = val.as_object() {
-                for key in DESKTOP_PREFS_WHITELIST {
-                    match src.get(*key) {
-                        Some(v) => {
-                            current.insert((*key).to_string(), v.clone());
-                        }
-                        None => {
-                            current.remove(*key);
-                        }
-                    }
-                }
-            }
-            atomic_write(
-                &desktop_path,
-                &canonical_json_bytes(&Value::Object(current)),
-            )
-            .map_err(|e| SyncError::Io(e.to_string()))?;
-            applied.push(rel.clone());
+            let val = parse_json_slice(bytes, rel)?;
+            apply_desktop_prefs(s, Some(val.as_object().unwrap_or(&serde_json::Map::new())))?;
         } else if rel == UPDATE_PREFS_PATH {
             import_update_prefs(s, bytes)?;
-            applied.push(rel.clone());
         } else if rel == AGENT_SETTINGS_PATH {
             import_agent_settings(s, bytes)?;
-            applied.push(rel.clone());
+        } else {
+            continue;
         }
+        applied.push(rel.clone());
     }
     Ok((applied, pending_agents.into_iter().collect()))
 }
 
+fn simple_delete_target(s: &Shared, rel: &str) -> Result<Option<(PathBuf, bool)>, SyncError> {
+    Ok(match rel {
+        "local/profiles/global.json" => Some((s.dirs.profiles_dir().join("global.json"), true)),
+        "local/agents-md/AGENTS.md" => Some((s.dirs.global_agents_md_path(), true)),
+        AGENT_SYNC_POLICIES_PATH => Some((agent_sync_policies_path(s), true)),
+        DESKTOP_NODES_PATH => Some((desktop_nodes_disk_path(s), false)),
+        UPDATE_PREFS_PATH => Some((s.dirs.update_prefs_path(), false)),
+        _ => {
+            if let Some(f) = rel.strip_prefix("local/profiles/projects/") {
+                Some((
+                    safe_sub_path(
+                        s.dirs.profiles_dir().join("projects"),
+                        f,
+                        ".json",
+                        rel,
+                        None,
+                    )?,
+                    true,
+                ))
+            } else if let Some(f) = rel.strip_prefix("local/agents-md/") {
+                Some((
+                    safe_sub_path(s.dirs.agents_md_dir(), f, ".md", rel, Some("AGENTS.md"))?,
+                    true,
+                ))
+            } else {
+                None
+            }
+        }
+    })
+}
+
+pub(super) fn delete_local_files(
+    s: &Shared,
+    local_deletions: &[String],
+) -> Result<(Vec<String>, Vec<String>), SyncError> {
+    let mut applied = Vec::new();
+    let mut pending_agents: BTreeSet<String> = BTreeSet::new();
+    let skills_root = skills_local_dir(s);
+    for rel in local_deletions {
+        if !rel.starts_with("local/") || is_hard_excluded(rel) {
+            continue;
+        }
+        if let Some((path, mark_agents)) = simple_delete_target(s, rel)? {
+            remove_if_exists(&path).map_err(|e| SyncError::Io(e.to_string()))?;
+            if mark_agents {
+                collect_installed_agents(s, &mut pending_agents);
+            }
+        } else if let Some(rest) = rel.strip_prefix(LOCAL_SKILLS_PREFIX) {
+            let (skill_dir, target) = resolve_skill_file_path(s, rel, rest)?;
+            remove_if_exists(&target).map_err(|e| SyncError::Io(e.to_string()))?;
+            prune_empty_skill_dirs(&skills_root, &skill_dir, target.parent());
+            collect_installed_agents(s, &mut pending_agents);
+        } else if rel == "local/desktop-prefs.json" {
+            apply_desktop_prefs(s, None)?;
+        } else if rel == SKILLS_MANIFEST_PATH {
+            remove_if_exists(&skills_lock_path(s)).map_err(|e| SyncError::Io(e.to_string()))?;
+            if let Some(pid) = skills_plugin_id(s) {
+                let mut current = read_agent_settings_map(s).unwrap_or_default();
+                if current.remove(&pid).is_some() {
+                    write_canonical(&agent_settings_path(s), &Value::Object(current))?;
+                }
+            }
+            collect_installed_agents(s, &mut pending_agents);
+        } else if rel == AGENT_SETTINGS_PATH {
+            let skills_pid = skills_plugin_id(s);
+            let mut current = read_agent_settings_map(s).unwrap_or_default();
+            let before = current.len();
+            current.retain(|pid, _| Some(pid.as_str()) == skills_pid.as_deref());
+            if current.len() != before {
+                atomic_write_restricted(
+                    &agent_settings_path(s),
+                    &canonical_json_bytes(&Value::Object(current)),
+                )
+                .map_err(|e| SyncError::Io(e.to_string()))?;
+            }
+        } else {
+            continue;
+        }
+        applied.push(rel.clone());
+    }
+    Ok((applied, pending_agents.into_iter().collect()))
+}
+
+fn prune_empty_skill_dirs(skills_root: &Path, skill_dir: &Path, start: Option<&Path>) {
+    let mut cur = start;
+    while let Some(dir) = cur.filter(|d| *d != skills_root && d.starts_with(skills_root)) {
+        if dir == skill_dir {
+            let entries: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().collect();
+            if entries.len() == 1 && entries[0].file_name().to_str() == Some(SKILL_MANAGED_MARKER) {
+                let _ = remove_if_exists(&dir.join(SKILL_MANAGED_MARKER));
+            }
+        }
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        cur = dir.parent();
+    }
+}
+
 fn collect_installed_agents(s: &Shared, out: &mut BTreeSet<String>) {
     let scan = zenpie_host::scan_root(&s.dirs.plugins(), &zenpie_host::HostPolicy::default());
-    for plugin in scan.plugins {
-        if plugin
-            .manifest
-            .modules
-            .iter()
-            .any(|m| m.slot == zenpie_host::Slot::Agent)
-        {
-            out.insert(plugin.manifest.id);
-        }
-    }
-    if let Ok(raw) = fs::read_to_string(agent_sync_policies_path(s))
-        && let Ok(val) = zenpie_x::json::from_str::<Value>(&raw)
-    {
+    out.extend(
+        scan.plugins
+            .into_iter()
+            .filter(|p| {
+                p.manifest
+                    .modules
+                    .iter()
+                    .any(|m| m.slot == zenpie_host::Slot::Agent)
+            })
+            .map(|p| p.manifest.id),
+    );
+    if let Ok(val) = read_json_file(&agent_sync_policies_path(s), "agent-sync-policies.json") {
         collect_policy_agents(&val, out);
     }
 }
 
 fn collect_profile_agents(s: &Shared, profile: &Value, out: &mut BTreeSet<String>) {
     let before = out.len();
-    if let Some(arr) = profile.get("agents").and_then(Value::as_array) {
-        for a in arr {
-            if let Some(id) = a.as_str()
-                && !id.trim().is_empty()
-            {
-                out.insert(id.to_string());
-            }
-        }
-    }
+    out.extend(
+        profile
+            .get("agents")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_string),
+    );
     if out.len() == before {
         collect_installed_agents(s, out);
     }
 }
 
 fn is_safe_single_filename(fname: &str, required_suffix: &str) -> bool {
-    if fname.is_empty()
-        || !fname.ends_with(required_suffix)
-        || fname.contains(['/', '\\', ':'])
-        || fname.contains("..")
+    if !fname.ends_with(required_suffix)
+        || fname.contains(['/', '\\'])
+        || !is_safe_sync_segment(fname)
     {
         return false;
     }
@@ -380,24 +512,21 @@ fn desktop_nodes_disk_path(s: &Shared) -> PathBuf {
     s.dirs.data.join("desktop-nodes.json")
 }
 
-fn load_existing_desktop_node_keys(path: &Path) -> BTreeMap<String, String> {
-    super::snapshot::read_desktop_node_admin_keys(path).unwrap_or_default()
-}
-
 fn sanitize_desktop_nodes_value(val: &Value) -> Result<Value, SyncError> {
     let arr = val
         .as_array()
         .ok_or_else(|| SyncError::Invalid("desktop-nodes.json 必须是数组".into()))?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        let mut obj = item
-            .as_object()
-            .cloned()
-            .ok_or_else(|| SyncError::Invalid("desktop-nodes.json 条目必须是对象".into()))?;
-        obj.remove("admin_key");
-        obj.remove("admin_key_storage");
-        out.push(Value::Object(obj));
-    }
+    let out =
+        arr.iter()
+            .map(|item| {
+                let mut obj = item.as_object().cloned().ok_or_else(|| {
+                    SyncError::Invalid("desktop-nodes.json 条目必须是对象".into())
+                })?;
+                obj.remove("admin_key");
+                obj.remove("admin_key_storage");
+                Ok(Value::Object(obj))
+            })
+            .collect::<Result<Vec<_>, SyncError>>()?;
     Ok(Value::Array(out))
 }
 
@@ -407,12 +536,12 @@ fn agent_sync_policies_path(s: &Shared) -> PathBuf {
 
 fn collect_policy_agents(policies_doc: &Value, out: &mut BTreeSet<String>) {
     if let Some(map) = policies_doc.get("policies").and_then(Value::as_object) {
-        for raw_id in map.keys() {
-            let agent_id = raw_id.trim();
-            if !agent_id.is_empty() {
-                out.insert(agent_id.to_string());
-            }
-        }
+        out.extend(
+            map.keys()
+                .map(|k| k.trim())
+                .filter(|k| !k.is_empty())
+                .map(str::to_string),
+        );
     }
 }
 
@@ -422,16 +551,13 @@ use crate::gateway::remote_agent::{
 };
 
 fn has_skills_hub_settings(s: &Shared) -> bool {
-    let Some(pid) = skills_plugin_id(s) else {
-        return false;
-    };
-    fs::read_to_string(agent_settings_path(s))
-        .ok()
-        .and_then(|raw| zenpie_x::json::from_str::<Value>(&raw).ok())
-        .is_some_and(|v| {
+    skills_plugin_id(s).is_some_and(|pid| {
+        read_json_file(&agent_settings_path(s), "agent-settings.json").is_ok_and(|v| {
             v.get(&pid)
-                .is_some_and(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+                .and_then(Value::as_object)
+                .is_some_and(|m| !m.is_empty())
         })
+    })
 }
 
 fn export_skills_files(
@@ -439,36 +565,25 @@ fn export_skills_files(
     path_ctx: &PathContext,
     files: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<(), SyncError> {
-    let lock_val = if skills_lock_path(s).is_file() {
-        let raw =
-            fs::read_to_string(skills_lock_path(s)).map_err(|e| SyncError::Io(e.to_string()))?;
-        Some(
-            zenpie_x::json::from_str::<Value>(&raw)
-                .map_err(|e| SyncError::Invalid(format!("skills-lock.json 格式错误：{e}")))?,
-        )
-    } else {
-        None
-    };
-
+    let lock_path = skills_lock_path(s);
+    let lock_val = lock_path
+        .is_file()
+        .then(|| read_json_file(&lock_path, "skills-lock.json"))
+        .transpose()?;
     let resolved_skills_pid = skills_plugin_id(s);
-    let hub_val = if let Some(pid) = resolved_skills_pid.as_deref()
-        && agent_settings_path(s).is_file()
-    {
-        let raw =
-            fs::read_to_string(agent_settings_path(s)).map_err(|e| SyncError::Io(e.to_string()))?;
-        let parsed = zenpie_x::json::from_str::<Value>(&raw)
-            .map_err(|e| SyncError::Invalid(format!("agent-settings.json 格式错误：{e}")))?;
-        parsed
-            .get(pid)
-            .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
-            .cloned()
-    } else {
-        None
+    let settings_path = agent_settings_path(s);
+    let hub_val = match resolved_skills_pid.as_deref() {
+        Some(pid) if settings_path.is_file() => {
+            read_json_file(&settings_path, "agent-settings.json")?
+                .get(pid)
+                .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+                .cloned()
+        }
+        _ => None,
     };
 
     if lock_val.is_some() || hub_val.is_some() {
-        let mut manifest = serde_json::Map::new();
-        manifest.insert("schema_version".into(), json!(1));
+        let mut manifest = serde_json::Map::from_iter([("schema_version".into(), json!(1))]);
         if let Some(lock) = lock_val {
             manifest.insert("skills_lock".into(), lock);
         }
@@ -487,29 +602,22 @@ fn export_skills_files(
         .symlink_metadata()
         .is_ok_and(|m| m.file_type().is_dir())
     {
-        let mut skill_dirs: Vec<_> = fs::read_dir(&local_root)
-            .map_err(|e| SyncError::Io(e.to_string()))?
-            .flatten()
-            .collect();
-        skill_dirs.sort_by_key(|e| e.file_name());
         let mut total_bytes = 0usize;
-        for entry in skill_dirs {
+        for entry in sorted_dir_entries(&local_root)? {
             let Ok(meta) = fs::symlink_metadata(entry.path()) else {
                 continue;
             };
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
                 continue;
             }
-            let Some(skill_id) = entry.file_name().to_str().map(str::to_string) else {
-                continue;
-            };
-            if !is_valid_skill_id(&skill_id) {
-                continue;
+            if let Some(skill_id) = entry.file_name().to_str()
+                && is_valid_skill_id(skill_id)
+                && is_safe_sync_segment(skill_id)
+            {
+                walk_local_skill_dir(skill_id, &entry.path(), "", &mut total_bytes, files)?;
             }
-            walk_local_skill_dir(&skill_id, &entry.path(), "", &mut total_bytes, files)?;
         }
     }
-
     Ok(())
 }
 
@@ -520,13 +628,7 @@ fn walk_local_skill_dir(
     total_bytes: &mut usize,
     files: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<(), SyncError> {
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .map_err(|e| SyncError::Io(e.to_string()))?
-        .flatten()
-        .collect();
-    entries.sort_by_key(|e| e.file_name());
-
-    for entry in entries {
+    for entry in sorted_dir_entries(dir)? {
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
@@ -538,9 +640,8 @@ fn walk_local_skill_dir(
             continue;
         };
         if name == SKILL_MANAGED_MARKER
-            || name == ".git"
-            || name.contains('/')
-            || name.contains('\\')
+            || name.contains(['/', '\\'])
+            || !is_safe_sync_segment(&name)
         {
             continue;
         }
@@ -549,23 +650,19 @@ fn walk_local_skill_dir(
         } else {
             format!("{rel_prefix}/{name}")
         };
+        if !is_valid_skill_rel_path(&rel_file) {
+            continue;
+        }
         if meta.file_type().is_dir() {
-            if !is_valid_skill_rel_path(&rel_file) {
-                continue;
-            }
             walk_local_skill_dir(skill_id, &path, &rel_file, total_bytes, files)?;
         } else if meta.file_type().is_file() {
-            if !is_valid_skill_rel_path(&rel_file) {
-                continue;
-            }
             let repo_rel = format!("{LOCAL_SKILLS_PREFIX}{skill_id}/{rel_file}");
             if is_hard_excluded(&repo_rel) {
                 continue;
             }
             if meta.len() > (MAX_SKILL_FILE_BYTES as u64).saturating_mul(2) {
                 return Err(SyncError::Invalid(format!(
-                    "技能文件 {repo_rel} 超过单文件同步上限（{} 字节）",
-                    MAX_SKILL_FILE_BYTES
+                    "技能文件 {repo_rel} 超过单文件同步上限（{MAX_SKILL_FILE_BYTES} 字节）"
                 )));
             }
             let raw = fs::read(&path).map_err(|e| SyncError::Io(e.to_string()))?;
@@ -573,19 +670,7 @@ fn walk_local_skill_dir(
                 Ok(text) if !raw.contains(&0) => normalize_lf(text),
                 _ => raw,
             };
-            if out_bytes.len() > MAX_SKILL_FILE_BYTES {
-                return Err(SyncError::Invalid(format!(
-                    "技能文件 {repo_rel} 超过单文件同步上限（{} 字节）",
-                    MAX_SKILL_FILE_BYTES
-                )));
-            }
-            *total_bytes = total_bytes.saturating_add(out_bytes.len());
-            if *total_bytes > MAX_SKILLS_TOTAL_BYTES {
-                return Err(SyncError::Invalid(format!(
-                    "本机自建技能总大小超过同步上限（{} 字节）",
-                    MAX_SKILLS_TOTAL_BYTES
-                )));
-            }
+            check_skill_sizes(&repo_rel, out_bytes.len(), total_bytes, false)?;
             files.insert(repo_rel, out_bytes);
         }
     }
@@ -598,8 +683,7 @@ fn import_skills_manifest(
     path_ctx: &PathContext,
     pending_agents: &mut BTreeSet<String>,
 ) -> Result<(), SyncError> {
-    let val: Value = zenpie_x::json::from_slice(bytes)
-        .map_err(|e| SyncError::Invalid(format!("{SKILLS_MANIFEST_PATH} 不是合法 JSON：{e}")))?;
+    let val = parse_json_slice(bytes, SKILLS_MANIFEST_PATH)?;
     let posix_ctx = PathContext {
         is_windows: false,
         ..path_ctx.clone()
@@ -607,8 +691,7 @@ fn import_skills_manifest(
     let resolved = resolve_value_paths(&val, &posix_ctx)?;
 
     if let Some(lock_val) = resolved.get("skills_lock").filter(|v| !v.is_null()) {
-        atomic_write(&skills_lock_path(s), &canonical_json_bytes(lock_val))
-            .map_err(|e| SyncError::Io(e.to_string()))?;
+        write_canonical(&skills_lock_path(s), lock_val)?;
     }
 
     if let Some(hub_val) = resolved.get("skills_hub").filter(|v| v.is_object())
@@ -620,14 +703,9 @@ fn import_skills_manifest(
             .map(str::to_string)
             .or_else(|| skills_plugin_id(s))
     {
-        let settings_path = agent_settings_path(s);
         let mut current = read_agent_settings_map(s).unwrap_or_default();
         current.insert(target_pid, hub_val.clone());
-        atomic_write(
-            &settings_path,
-            &canonical_json_bytes(&Value::Object(current)),
-        )
-        .map_err(|e| SyncError::Io(e.to_string()))?;
+        write_canonical(&agent_settings_path(s), &Value::Object(current))?;
     }
 
     collect_installed_agents(s, pending_agents);
@@ -642,29 +720,8 @@ fn import_local_skill_file(
     total_bytes: &mut usize,
     pending_agents: &mut BTreeSet<String>,
 ) -> Result<(), SyncError> {
-    let Some((skill_id, rel_file)) = rest.split_once('/') else {
-        return Err(SyncError::ExcludedPath(full_rel.to_string()));
-    };
-    if !is_valid_skill_id(skill_id) || !is_valid_skill_rel_path(rel_file) {
-        return Err(SyncError::ExcludedPath(full_rel.to_string()));
-    }
-    if bytes.len() > MAX_SKILL_FILE_BYTES {
-        return Err(SyncError::Invalid(format!(
-            "技能文件 {full_rel} 超过单文件同步上限（{} 字节）",
-            MAX_SKILL_FILE_BYTES
-        )));
-    }
-    *total_bytes = total_bytes.saturating_add(bytes.len());
-    if *total_bytes > MAX_SKILLS_TOTAL_BYTES {
-        return Err(SyncError::Invalid(format!(
-            "导入本机自建技能总大小超过同步上限（{} 字节）",
-            MAX_SKILLS_TOTAL_BYTES
-        )));
-    }
-    let mut dest = skills_local_dir(s).join(skill_id);
-    for seg in rel_file.split('/') {
-        dest.push(seg);
-    }
+    let (_, dest) = resolve_skill_file_path(s, full_rel, rest)?;
+    check_skill_sizes(full_rel, bytes.len(), total_bytes, true)?;
     atomic_write(&dest, bytes).map_err(|e| SyncError::Io(e.to_string()))?;
     collect_installed_agents(s, pending_agents);
     Ok(())
@@ -701,6 +758,26 @@ pub(super) fn remote_has_enabled_local_domain(
     })
 }
 
+fn empty_obj_field(v: &Value, k: &str) -> bool {
+    v.get(k)
+        .and_then(Value::as_object)
+        .is_none_or(|m| m.is_empty())
+}
+
+fn empty_arr_field(v: &Value, k: &str) -> bool {
+    v.get(k)
+        .and_then(Value::as_array)
+        .is_none_or(|a| a.is_empty())
+}
+
+fn is_null_or_empty_obj(v: Option<&Value>, sub_key: &str) -> bool {
+    v.is_none_or(|o| {
+        o.is_null()
+            || o.as_object()
+                .is_some_and(|m| m.is_empty() || empty_obj_field(o, sub_key))
+    })
+}
+
 pub(super) fn is_empty_default_local_file(
     rel: &str,
     bytes: &[u8],
@@ -709,29 +786,14 @@ pub(super) fn is_empty_default_local_file(
     let Ok(v) = zenpie_x::json::from_slice::<Value>(bytes) else {
         return false;
     };
-    let empty_obj = |k: &str| {
-        v.get(k)
-            .and_then(Value::as_object)
-            .is_none_or(|m| m.is_empty())
-    };
-    let empty_arr = |k: &str| {
-        v.get(k)
-            .and_then(Value::as_array)
-            .is_none_or(|a| a.is_empty())
-    };
     match rel {
         "gateway/router.json" => {
-            empty_obj("settings")
-                && empty_arr("zone_profiles")
+            empty_obj_field(&v, "settings")
+                && empty_arr_field(&v, "zone_profiles")
                 && v.get("router").is_none_or(|r| {
                     r.is_null()
-                        || (r
-                            .get("routes")
-                            .and_then(Value::as_array)
-                            .is_none_or(|a| a.is_empty())
-                            && r.get("aliases")
-                                .and_then(Value::as_object)
-                                .is_none_or(|m| m.is_empty())
+                        || (empty_arr_field(r, "routes")
+                            && empty_obj_field(r, "aliases")
                             && r.get("default_route").is_none_or(Value::is_null))
                 })
         }
@@ -741,89 +803,60 @@ pub(super) fn is_empty_default_local_file(
                     || (mp
                         .get("global_max_context_tokens")
                         .is_none_or(Value::is_null)
-                        && mp
-                            .get("per_agent_max_context_tokens")
-                            .and_then(Value::as_object)
-                            .is_none_or(|m| m.is_empty())
-                        && mp
-                            .get("per_agent_reasoning_effort")
-                            .and_then(Value::as_object)
-                            .is_none_or(|m| m.is_empty()))
+                        && empty_obj_field(mp, "per_agent_max_context_tokens")
+                        && empty_obj_field(mp, "per_agent_reasoning_effort"))
             }) && v
                 .get("web_search_mode")
                 .and_then(Value::as_str)
                 .is_none_or(|s| s == "auto")
-                && empty_obj("provider_web_search_modes")
+                && empty_obj_field(&v, "provider_web_search_modes")
         }
-        "gateway/mcp.json" => empty_obj("settings"),
+        "gateway/mcp.json" => empty_obj_field(&v, "settings"),
         "gateway/pipeline.json" => {
-            empty_obj("settings")
+            empty_obj_field(&v, "settings")
                 && v.get("pipeline").is_none_or(|p| {
                     p.is_null()
-                        || (p
-                            .get("middlewares")
-                            .and_then(Value::as_array)
-                            .is_none_or(|a| a.is_empty())
-                            && p.get("observers")
-                                .and_then(Value::as_array)
-                                .is_none_or(|a| a.is_empty()))
+                        || (empty_arr_field(p, "middlewares") && empty_arr_field(p, "observers"))
                 })
         }
-        "gateway/providers.json" => {
-            empty_obj("settings")
-                && empty_obj("keypools")
-                && empty_obj("granted_hosts")
-                && empty_obj("model_visibility")
-        }
+        "gateway/providers.json" => ["settings", "keypools", "granted_hosts", "model_visibility"]
+            .iter()
+            .all(|k| empty_obj_field(&v, k)),
         "gateway/plugins-desired.json" => {
             v.get("plugins")
                 .and_then(Value::as_array)
                 .is_none_or(|arr| {
                     arr.iter().all(|p| {
-                        let active = p.get("active").and_then(Value::as_bool).unwrap_or(false);
-                        !active
+                        !p.get("active").and_then(Value::as_bool).unwrap_or(false)
                             || sync_plugin_id
                                 .is_some_and(|sid| p.get("id").and_then(Value::as_str) == Some(sid))
                     })
                 })
-                && empty_arr("agent_active")
+                && empty_arr_field(&v, "agent_active")
         }
-        "gateway/peers-template.json" => empty_arr("peers"),
+        "gateway/peers-template.json" => empty_arr_field(&v, "peers"),
         SKILLS_MANIFEST_PATH => {
-            v.get("skills_lock").is_none_or(|lock| {
-                lock.is_null()
-                    || lock.as_object().is_some_and(|m| {
-                        m.is_empty()
-                            || m.get("skills")
-                                .and_then(Value::as_object)
-                                .is_some_and(|s| s.is_empty())
-                    })
-            }) && v.get("skills_hub").is_none_or(|hub| {
-                hub.is_null()
-                    || hub.as_object().is_some_and(|m| {
-                        m.is_empty()
-                            || m.get("default")
-                                .and_then(Value::as_object)
-                                .is_some_and(|d| {
-                                    d.get("skills")
-                                        .and_then(Value::as_array)
-                                        .is_none_or(|a| a.is_empty())
-                                        && d.get("assignments")
-                                            .and_then(Value::as_array)
-                                            .is_none_or(|a| a.is_empty())
+            is_null_or_empty_obj(v.get("skills_lock"), "skills")
+                && v.get("skills_hub").is_none_or(|hub| {
+                    hub.is_null()
+                        || hub.as_object().is_some_and(|m| {
+                            m.is_empty()
+                                || hub.get("default").is_some_and(|d| {
+                                    empty_arr_field(d, "skills")
+                                        && empty_arr_field(d, "assignments")
                                 })
-                    })
-            })
+                        })
+                })
         }
-        AGENT_SYNC_POLICIES_PATH => empty_obj("policies"),
+        AGENT_SYNC_POLICIES_PATH => empty_obj_field(&v, "policies"),
         AGENT_SETTINGS_PATH => v.as_object().is_some_and(|m| {
             m.values()
-                .all(|mods| mods.as_object().is_none_or(|o| o.is_empty()))
+                .all(|o| o.as_object().is_none_or(|x| x.is_empty()))
         }),
         DESKTOP_NODES_PATH => v.as_array().is_some_and(Vec::is_empty),
         "local/desktop-prefs.json" => is_default_desktop_prefs(&v),
         UPDATE_PREFS_PATH => is_default_update_prefs(&v),
-        "secrets/secrets.enc.json" => empty_obj("entries"),
+        "secrets/secrets.enc.json" => empty_obj_field(&v, "entries"),
         _ => false,
     }
 }
@@ -838,8 +871,8 @@ pub(super) fn effective_base_hashes(
     if state.last_synced_commit.is_none() {
         for (rel, bytes) in local_files {
             if !base.contains_key(rel)
-                && (remote_files.contains_key(rel)
-                    || is_empty_default_local_file(rel, bytes, sync_plugin_id))
+                && remote_files.contains_key(rel)
+                && is_empty_default_local_file(rel, bytes, sync_plugin_id)
             {
                 base.insert(rel.clone(), sha256_hex(bytes));
             }
@@ -856,30 +889,15 @@ pub(super) fn filter_remote_for_scope(
     remote
         .iter()
         .filter(|(k, _)| {
-            if k.as_str() == "manifest.json" {
-                return false;
-            }
-            if k.starts_with("local/") && !include_local {
-                return false;
-            }
-            if (k.as_str() == "local/desktop-prefs.json" || k.as_str() == UPDATE_PREFS_PATH)
-                && !sync_cfg.sync_desktop_prefs
-            {
-                return false;
-            }
-            if k.starts_with("local/agents-md/") && !sync_cfg.sync_agents_md {
-                return false;
-            }
-            if k.as_str() == "gateway/peers-template.json" && !sync_cfg.sync_peers_template {
-                return false;
-            }
-            if k.as_str() == DESKTOP_NODES_PATH && !sync_cfg.sync_peers_template {
-                return false;
-            }
-            if k.starts_with("secrets/") && !sync_cfg.sync_secrets {
-                return false;
-            }
-            true
+            let p = k.as_str();
+            p != "manifest.json"
+                && (include_local || !p.starts_with("local/"))
+                && (sync_cfg.sync_desktop_prefs
+                    || (p != "local/desktop-prefs.json" && p != UPDATE_PREFS_PATH))
+                && (sync_cfg.sync_agents_md || !p.starts_with("local/agents-md/"))
+                && (sync_cfg.sync_peers_template
+                    || (p != "gateway/peers-template.json" && p != DESKTOP_NODES_PATH))
+                && (sync_cfg.sync_secrets || !p.starts_with("secrets/"))
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
@@ -956,24 +974,26 @@ mod tests {
 
     #[test]
     fn skill_id_and_rel_path_validators_reject_traversal_and_managed_marker() {
-        assert!(is_valid_skill_id("my-skill"));
-        assert!(is_valid_skill_id("code_review_2"));
-        assert!(!is_valid_skill_id(""));
-        assert!(!is_valid_skill_id("."));
-        assert!(!is_valid_skill_id(".."));
-        assert!(!is_valid_skill_id(".hidden"));
-        assert!(!is_valid_skill_id("a/b"));
-        assert!(!is_valid_skill_id("a\\b"));
-
-        assert!(is_valid_skill_rel_path("SKILL.md"));
-        assert!(is_valid_skill_rel_path("assets/icon.png"));
-        assert!(!is_valid_skill_rel_path(""));
-        assert!(!is_valid_skill_rel_path("/SKILL.md"));
-        assert!(!is_valid_skill_rel_path("a/../b.md"));
-        assert!(!is_valid_skill_rel_path("a\\b.md"));
-        assert!(!is_valid_skill_rel_path(".zenpie-managed.json"));
-        assert!(!is_valid_skill_rel_path("sub/.zenpie-managed.json"));
-        assert!(!is_valid_skill_rel_path(".git/config"));
+        for ok in ["my-skill", "code_review_2"] {
+            assert!(is_valid_skill_id(ok));
+        }
+        for bad in ["", ".", "..", ".hidden", "a/b", "a\\b"] {
+            assert!(!is_valid_skill_id(bad));
+        }
+        for ok in ["SKILL.md", "assets/icon.png"] {
+            assert!(is_valid_skill_rel_path(ok));
+        }
+        for bad in [
+            "",
+            "/SKILL.md",
+            "a/../b.md",
+            "a\\b.md",
+            ".zenpie-managed.json",
+            "sub/.zenpie-managed.json",
+            ".git/config",
+        ] {
+            assert!(!is_valid_skill_rel_path(bad));
+        }
     }
 
     #[test]
@@ -1013,27 +1033,28 @@ mod tests {
     #[test]
     fn empty_default_local_files_cover_new_domains() {
         let check = |p, b| is_empty_default_local_file(p, b, None);
-        assert!(check(
-            "gateway/policy.json",
-            br#"{"model_policy":{},"provider_web_search_modes":{},"schema_version":1,"web_search_mode":"auto"}"#
-        ));
-        assert!(!check(
-            "gateway/policy.json",
-            br#"{"model_policy":{"global_max_context_tokens":65536},"web_search_mode":"auto"}"#
-        ));
-        assert!(check(
-            "local/agent-sync-policies.json",
-            br#"{"policies":{},"schema_version":1}"#
-        ));
-        assert!(check(
-            "local/skills-manifest.json",
-            br#"{"schema_version":1,"skills_lock":{"schema_version":1,"skills":{}}}"#
-        ));
-        assert!(check("local/desktop-prefs.json", br#"{}"#));
-        assert!(!check(
-            "local/desktop-prefs.json",
-            br#"{"theme_preset":"custom","text_scale":1.2}"#
-        ));
+        for (p, b, expect) in [
+            (
+                "gateway/policy.json",
+                br#"{"model_policy":{},"provider_web_search_modes":{},"schema_version":1,"web_search_mode":"auto"}"#.as_slice(),
+                true,
+            ),
+            (
+                "gateway/policy.json",
+                br#"{"model_policy":{"global_max_context_tokens":65536},"web_search_mode":"auto"}"#,
+                false,
+            ),
+            ("local/agent-sync-policies.json", br#"{"policies":{},"schema_version":1}"#, true),
+            (
+                "local/skills-manifest.json",
+                br#"{"schema_version":1,"skills_lock":{"schema_version":1,"skills":{}}}"#,
+                true,
+            ),
+            ("local/desktop-prefs.json", br#"{}"#, true),
+            ("local/desktop-prefs.json", br#"{"theme_preset":"custom","text_scale":1.2}"#, false),
+        ] {
+            assert_eq!(check(p, b), expect, "{p}");
+        }
         assert!(is_empty_default_local_file(
             "gateway/plugins-desired.json",
             br#"{"plugins":[{"id":"tools-git-sync","active":true}],"agent_active":[]}"#,
@@ -1042,45 +1063,37 @@ mod tests {
     }
 
     #[test]
-    fn unsynced_device_treats_its_copies_of_remote_files_as_the_base() {
-        let mut local = BTreeMap::new();
-        local.insert(
-            "gateway/router.json".to_string(),
-            br#"{"settings":{"request_timeout_secs":5}}"#.to_vec(),
-        );
-        local.insert(
-            "gateway/providers.json".to_string(),
-            br#"{"settings":{"tools-model-catalog":{"seeded":true}}}"#.to_vec(),
-        );
-        let mut remote = BTreeMap::new();
-        remote.insert(
-            "gateway/router.json".to_string(),
-            br#"{"settings":{"request_timeout_secs":600}}"#.to_vec(),
-        );
-
+    fn unsynced_device_only_fabricates_base_for_empty_default_overlapping_files() {
+        let local = BTreeMap::from([
+            ("gateway/router.json".into(), br#"{"settings":{"request_timeout_secs":5}}"#.to_vec()),
+            (
+                "gateway/policy.json".into(),
+                br#"{"model_policy":{},"provider_web_search_modes":{},"schema_version":1,"web_search_mode":"auto"}"#.to_vec(),
+            ),
+        ]);
+        let remote = BTreeMap::from([
+            (
+                "gateway/router.json".into(),
+                br#"{"settings":{"request_timeout_secs":600}}"#.to_vec(),
+            ),
+            (
+                "gateway/policy.json".into(),
+                br#"{"model_policy":{"global_max_context_tokens":65536},"web_search_mode":"auto"}"#
+                    .to_vec(),
+            ),
+        ]);
         let base = effective_base_hashes(&SyncState::default(), &local, &remote, None);
-
+        assert!(!base.contains_key("gateway/router.json"));
         assert_eq!(
-            base.get("gateway/router.json"),
-            Some(&sha256_hex(&local["gateway/router.json"]))
+            base.get("gateway/policy.json"),
+            Some(&sha256_hex(&local["gateway/policy.json"]))
         );
-        assert!(
-            !base.contains_key("gateway/providers.json"),
-            "a file only this device has is still published"
-        );
-
-        let empty_remote = BTreeMap::new();
+        let empty = BTreeMap::new();
         let synced = SyncState {
             last_synced_commit: Some("commit".into()),
             ..SyncState::default()
         };
-        assert!(
-            effective_base_hashes(&synced, &local, &empty_remote, None).is_empty(),
-            "a device that has synced keeps real three-way comparisons"
-        );
-        assert!(
-            effective_base_hashes(&SyncState::default(), &local, &empty_remote, None).is_empty(),
-            "an empty remote is filled from this device"
-        );
+        assert!(effective_base_hashes(&synced, &local, &empty, None).is_empty());
+        assert!(effective_base_hashes(&SyncState::default(), &local, &empty, None).is_empty());
     }
 }

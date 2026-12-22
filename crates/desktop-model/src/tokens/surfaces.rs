@@ -32,7 +32,7 @@ pub struct SurfaceSpec {
     pub shell_gradient: Option<GradientSpec>,
 }
 
-pub const SURFACE_GRAPHITE_LIGHT: SurfaceSpec = SurfaceSpec {
+const SURFACE_GRAPHITE_LIGHT: SurfaceSpec = SurfaceSpec {
     canvas: 0xFFFFFF,
     sidebar: 0xF4F4F6,
     elevated: 0xFFFFFF,
@@ -63,7 +63,7 @@ pub const SURFACE_GRAPHITE_LIGHT: SurfaceSpec = SurfaceSpec {
     shell_gradient: None,
 };
 
-pub const SURFACE_GRAPHITE_DARK: SurfaceSpec = SurfaceSpec {
+const SURFACE_GRAPHITE_DARK: SurfaceSpec = SurfaceSpec {
     canvas: 0x1E1E22,
     sidebar: 0x161618,
     elevated: 0x222227,
@@ -94,13 +94,13 @@ pub const SURFACE_GRAPHITE_DARK: SurfaceSpec = SurfaceSpec {
     shell_gradient: None,
 };
 
-const SURFACE_GOOGLE_LIGHT: SurfaceSpec = SurfaceSpec {
-    canvas: 0xFFFFFF,
+pub const SURFACE_GOOGLE_LIGHT: SurfaceSpec = SurfaceSpec {
+    canvas: 0xF8FAFD,
     sidebar: 0xF0F4F9,
     elevated: 0xFFFFFF,
-    surface_container_low: 0xFAFCFF,
-    surface_container: 0xF8FAFD,
-    surface_container_high: 0xEDF2FA,
+    surface_container_low: 0xF8FAFD,
+    surface_container: 0xEFF4FB,
+    surface_container_high: 0xE3ECF8,
     segment_track: 0xE3EAF5,
     segment_thumb: 0xFFFFFF,
     hover: 0xE5ECF6,
@@ -125,21 +125,21 @@ const SURFACE_GOOGLE_LIGHT: SurfaceSpec = SurfaceSpec {
     shell_gradient: None,
 };
 
-const SURFACE_GOOGLE_DARK: SurfaceSpec = SurfaceSpec {
-    canvas: 0x1B1F27,
+pub const SURFACE_GOOGLE_DARK: SurfaceSpec = SurfaceSpec {
+    canvas: 0x181C24,
     sidebar: 0x13161C,
-    elevated: 0x1F242E,
-    surface_container_low: 0x181C23,
-    surface_container: 0x232833,
-    surface_container_high: 0x2A303D,
-    segment_track: 0x242934,
-    segment_thumb: 0x323948,
-    hover: 0x282E3A,
-    hairline: 0x2E3543,
-    border_strong: 0x444C5C,
-    text_primary: 0xE3E3E3,
-    text_secondary: 0xB0B5C0,
-    text_tertiary: 0x8A919E,
+    elevated: 0x202530,
+    surface_container_low: 0x1C2029,
+    surface_container: 0x242A37,
+    surface_container_high: 0x2E3545,
+    segment_track: 0x242A37,
+    segment_thumb: 0x2F3645,
+    hover: 0x29303E,
+    hairline: 0x2F3645,
+    border_strong: 0x444C5E,
+    text_primary: 0xEAEEF5,
+    text_secondary: 0xB4BAC6,
+    text_tertiary: 0x8F97A6,
     ok: 0x81C995,
     ok_soft: 0x14291E,
     warn: 0xFDD663,

@@ -1,14 +1,31 @@
-use serde_json::Value;
-use zenpie_api::SourceInfo;
+use serde_json::{Value, json};
+use zenpie_agent::LocalHost;
+use zenpie_api::{RebindSourceResult, SourceInfo, paths};
 
 use super::{PluginCenter, PluginCenterError, PluginDetailSnapshot, PluginHost};
 
 impl PluginCenter {
-    pub fn switch_plugin_to_registry_source(&self, id: &str) -> Result<String, PluginCenterError> {
-        let agent = self.local_agent()?;
-        agent
-            .rebind_plugin_to_registry_source(id)
-            .map_err(|e| PluginCenterError::Local(e.to_string()))
+    pub async fn rebind_plugin_source(
+        &self,
+        id: &str,
+        host: PluginHost,
+    ) -> Result<String, PluginCenterError> {
+        let source_id = match host {
+            PluginHost::Gateway => self
+                .admin
+                .post::<_, RebindSourceResult>(&paths::plugin_rebind_source(id), &json!({}))
+                .await
+                .map(|r| r.source_id)
+                .map_err(|e| PluginCenterError::Gateway(e.to_string()))?,
+            PluginHost::Local => {
+                let agent = self.local_agent()?;
+                agent
+                    .rebind_plugin_to_registry_source(id)
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))?
+            }
+        };
+        LocalHost::clear_auto_update_suppression(&self.data_dir, id);
+        Ok(source_id)
     }
 
     pub async fn set_enabled(
@@ -70,15 +87,17 @@ impl PluginCenter {
                 .confirm(id, expected_sha256)
                 .await
                 .map(|_| ())
-                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
+                .map_err(|e| PluginCenterError::Gateway(e.to_string()))?,
             PluginHost::Local => {
                 let agent = self.local_agent()?;
                 agent
                     .confirm(id, expected_sha256)
                     .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))?
             }
         }
+        LocalHost::clear_auto_update_suppression(&self.data_dir, id);
+        Ok(())
     }
 
     pub async fn remove_plugin(&self, id: &str, host: PluginHost) -> Result<(), PluginCenterError> {
@@ -88,15 +107,17 @@ impl PluginCenter {
                 .remove_plugin(id)
                 .await
                 .map(|_| ())
-                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
+                .map_err(|e| PluginCenterError::Gateway(e.to_string()))?,
             PluginHost::Local => {
                 let agent = self.local_agent()?;
                 agent
                     .remove_plugin(id)
                     .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))?
             }
         }
+        LocalHost::clear_auto_update_suppression(&self.data_dir, id);
+        Ok(())
     }
 
     pub async fn sources(&self) -> Result<Vec<SourceInfo>, PluginCenterError> {
@@ -243,21 +264,23 @@ impl PluginCenter {
     }
 
     pub async fn rollback(&self, id: &str, host: PluginHost) -> Result<String, PluginCenterError> {
-        match host {
+        let ver = match host {
             PluginHost::Gateway => self
                 .admin
                 .rollback_plugin(id)
                 .await
                 .map(|r| r.version)
-                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
+                .map_err(|e| PluginCenterError::Gateway(e.to_string()))?,
             PluginHost::Local => {
                 let agent = self.local_agent()?;
                 agent
                     .rollback_plugin(id)
                     .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))?
             }
-        }
+        };
+        LocalHost::clear_auto_update_suppression(&self.data_dir, id);
+        Ok(ver)
     }
 }
 

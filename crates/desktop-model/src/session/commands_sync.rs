@@ -806,9 +806,6 @@ pub async fn dispatch_sync_and_io_command(
         }
         Command::CloseForTray => {
             rt.closing_for_tray = true;
-            if let Some(u) = &mut rt.updater {
-                u.cancel_armed_background();
-            }
             return CommandFlow::Break;
         }
         _ => {}
@@ -847,6 +844,9 @@ pub fn sync_local_agent_efforts_from_model_policy(
 
     let mut updated = Vec::new();
     for plugin_id in candidate_plugins {
+        if !crate::agent_labels::capabilities_for(&plugin_id).supports_effort() {
+            continue;
+        }
         let agent_id = agent_key_for_plugin(&plugin_id);
         if agent_id.is_empty() {
             continue;
@@ -895,6 +895,9 @@ fn sync_remote_agent_efforts_from_model_policy(
 ) -> bool {
     let mut changed = false;
     for (plugin_id, pol) in policies.iter_mut() {
+        if !crate::agent_labels::capabilities_for(plugin_id).supports_effort() {
+            continue;
+        }
         let agent_id = agent_key_for_plugin(plugin_id);
         if agent_id.is_empty() {
             continue;

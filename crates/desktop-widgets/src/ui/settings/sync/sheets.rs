@@ -3,11 +3,10 @@ use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    drawer_header_bar, floating_page_drawer_sized, hairline_h, label, scroll_column,
-    segmented_control,
+    hairline_h, label, modal_header_bar, modal_window_sized, scroll_column, segmented_control,
 };
-use crate::ui::motion::slide_over_progress;
-use cpui::{Key, Ui};
+use crate::ui::motion::modal_progress;
+use cpui::Ui;
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
@@ -158,7 +157,7 @@ pub fn render_sync_config_sheet(
     state: &mut SyncConfigFormState,
     ctx: &SyncDrawerCtx<'_>,
 ) {
-    let progress = slide_over_progress(
+    let progress = modal_progress(
         ui,
         "settings-sync-config-drawer",
         state.open,
@@ -229,8 +228,8 @@ pub fn render_sync_config_sheet(
     let mut test_clicked = false;
     let mut submit_cfg: Option<SyncConfigDto> = None;
 
-    let drawer = floating_page_drawer_sized(ui, p, 540.0, progress, |ui| {
-        if drawer_header_bar(ui, p, dialog_title, None).clicked() {
+    let modal = modal_window_sized(ui, p, 540.0, 620.0, progress, ctx.allow_escape, |ui| {
+        if modal_header_bar(ui, p, dialog_title, None).clicked() {
             close_now = true;
         }
         scroll_column(ui).px(20.0).py(16.0).gap(14.0).show(|ui| {
@@ -469,7 +468,7 @@ pub fn render_sync_config_sheet(
             });
     });
 
-    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
+    if modal.should_close() {
         close_now = true;
     }
 
@@ -601,7 +600,7 @@ pub fn render_sync_snapshot_sheet(
     state: &mut SyncSnapshotFormState,
     ctx: &SyncDrawerCtx<'_>,
 ) {
-    let progress = slide_over_progress(
+    let progress = modal_progress(
         ui,
         "settings-sync-snapshot-drawer",
         state.open,
@@ -660,8 +659,8 @@ pub fn render_sync_snapshot_sheet(
     let mut import_clicked = false;
     let mut copy_clicked = false;
 
-    let drawer = floating_page_drawer_sized(ui, p, 620.0, progress, |ui| {
-        if drawer_header_bar(ui, p, "离线配置导入 / 导出", None).clicked() {
+    let modal = modal_window_sized(ui, p, 620.0, 620.0, progress, ctx.allow_escape, |ui| {
+        if modal_header_bar(ui, p, "离线配置导入 / 导出", None).clicked() {
             close_now = true;
         }
         let has_payload = !state.payload.trim().is_empty();
@@ -747,7 +746,7 @@ pub fn render_sync_snapshot_sheet(
             });
     });
 
-    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
+    if modal.should_close() {
         close_now = true;
     }
 

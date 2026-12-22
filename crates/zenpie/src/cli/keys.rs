@@ -127,6 +127,7 @@ fn mint_offline_api_key(
             .unwrap_or_default(),
         allowed_envs: template.map(|t| t.allowed_envs.clone()).unwrap_or_default(),
         profile: template.and_then(|t| t.profile.clone()),
+        purpose: template.and_then(|t| t.purpose.clone()),
         created_at: zenpie_x::now_unix_secs(),
     });
     Ok(NewKeyResponse { id, secret })

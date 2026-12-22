@@ -20,12 +20,17 @@ pub struct UsageTelemetrySummary {
     pub reasoning_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
+    pub cache_write_1h_tokens: u64,
     pub cache_hit_rate_pct: Option<f64>,
     pub avg_ttft_ms: Option<u64>,
     pub avg_thinking_ms: Option<u64>,
     pub p50_ttft_ms: Option<u64>,
     pub avg_latency_ms: Option<u64>,
+    pub p95_latency_ms: Option<u64>,
     pub output_tokens_per_sec: Option<f64>,
+    pub billed_cost_usd: f64,
+    pub list_cost_usd: f64,
+    pub cache_saved_usd: f64,
 }
 
 impl UsageTelemetrySummary {
@@ -34,6 +39,16 @@ impl UsageTelemetrySummary {
     }
 
     pub fn from_plugin_summary(s: &zenpie_api::UsageSummaryDto) -> Self {
+        let billed = if s.billed_cost_usd > 0.0 || s.list_cost_usd > 0.0 {
+            s.billed_cost_usd
+        } else {
+            s.estimated_cost_usd
+        };
+        let list = if s.list_cost_usd > 0.0 {
+            s.list_cost_usd
+        } else {
+            billed
+        };
         Self {
             total_requests: s.requests as usize,
             today_requests: s.today_requests as usize,
@@ -48,12 +63,19 @@ impl UsageTelemetrySummary {
             reasoning_tokens: s.reasoning_tokens,
             cache_read_tokens: s.cache_read_tokens,
             cache_write_tokens: s.cache_write_tokens,
-            cache_hit_rate_pct: s.cache_hit_rate_pct,
+            cache_write_1h_tokens: s.cache_write_1h_tokens,
+            cache_hit_rate_pct: s
+                .cache_hit_rate_pct
+                .or_else(|| s.cache_hit_ratio.map(|r| (r * 100.0).clamp(0.0, 100.0))),
             avg_ttft_ms: s.avg_ttft_ms,
             avg_thinking_ms: None,
             p50_ttft_ms: s.p50_ttft_ms,
             avg_latency_ms: s.avg_latency_ms,
-            output_tokens_per_sec: s.output_tps,
+            p95_latency_ms: s.p95_latency_ms,
+            output_tokens_per_sec: s.avg_tokens_per_sec.or(s.output_tps),
+            billed_cost_usd: billed,
+            list_cost_usd: list,
+            cache_saved_usd: s.cache_saved_usd,
         }
     }
 
@@ -237,6 +259,77 @@ pub fn format_timestamp_full(ms: u64) -> Option<String> {
     Some(format!(
         "{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02} (UTC{sign}{off_h:02}:{off_m:02})"
     ))
+}
+
+pub fn format_usd(amount: f64) -> String {
+    if !amount.is_finite() || amount.abs() < 1e-9 {
+        return "$0.00".into();
+    }
+    let sign = if amount < 0.0 { "-" } else { "" };
+    let abs = amount.abs();
+    if abs < 0.01 {
+        format!("{sign}${abs:.4}")
+    } else if abs < 100.0 {
+        format!("{sign}${abs:.2}")
+    } else {
+        format!("{sign}${abs:.1}")
+    }
+}
+
+pub fn format_purpose_label(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "chat" | "main" => "主对话".into(),
+        "tool_use" | "tool" | "tools" => "工具调用".into(),
+        "subagent" | "sub_agent" => "子代理".into(),
+        "compaction" | "compact" => "上下文压缩".into(),
+        "web_search" | "search" => "联网搜索".into(),
+        "agent_summary" | "summary" => "进展摘要".into(),
+        "title_gen" | "title" => "标题生成".into(),
+        "suggestion" | "autocomplete" => "输入建议".into(),
+        "auto_check" | "auto_mode" => "自动检查".into(),
+        "mcp_tool" | "mcp" => "MCP 工具".into(),
+        "media_gen" | "media" => "媒体生成".into(),
+        "embedding" | "embeddings" => "向量嵌入".into(),
+        "rerank" | "reranking" => "结果重排".into(),
+        "other" | "" => "其他".into(),
+        other => other.to_string(),
+    }
+}
+
+pub fn format_billing_mode_label(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "payg" | "metered" | "api" => "按量 PAYG",
+        "subscription" | "coding_plan" | "token_plan" | "plan" => "订阅",
+        "free" | "free_tier" => "免费",
+        "local" | "ollama" => "本地",
+        _ => "按量 PAYG",
+    }
+}
+
+pub fn format_context_part_label(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "system" => "系统提示词".into(),
+        "tools" => "工具定义".into(),
+        "memory" => "记忆与规则".into(),
+        "chat" => "对话消息".into(),
+        "attachments" | "images" => "附件与图片".into(),
+        "tool_results" | "tool_result" => "工具返回".into(),
+        "thinking" | "reasoning" => "思考过程".into(),
+        other => other.to_string(),
+    }
+}
+
+pub fn format_time_bucket_label(bucket_start_ms: u64, bucket_secs: u64) -> String {
+    if bucket_start_ms == 0 {
+        return "—".into();
+    }
+    let (_, mo, d, h, _, _, _) =
+        zenpie_x::local_time::civil_local_from_unix_secs(bucket_start_ms / 1_000);
+    if bucket_secs >= 86_400 {
+        format!("{mo:02}-{d:02}")
+    } else {
+        format!("{h:02}:00")
+    }
 }
 
 pub fn format_unix_secs_short(secs: u64) -> String {

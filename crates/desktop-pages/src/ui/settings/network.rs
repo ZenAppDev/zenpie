@@ -16,7 +16,7 @@ use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c_alpha, hairline_h, label, mono_chip, mono_text, padded_page, page_header_bar, scroll_column,
-    section_heading, tonal_section, weight,
+    section_heading, surface_card, weight,
 };
 
 const NETWORK_LOCAL_STATE_KEY: &str = "settings-network-page-state";
@@ -34,7 +34,7 @@ impl ShellView {
                     |_| {},
                 );
                 scroll_column(ui).gap(16.0).show(|ui| {
-                    tonal_section(ui, &p).p(20.0).show(|ui| {
+                    surface_card(ui, &p).p(20.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
                     });
                 });
@@ -78,7 +78,7 @@ impl ShellView {
 
             scroll_column(ui).gap(16.0).show(|ui| {
 
-                tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
+                surface_card(ui, &p).p(20.0).gap(14.0).show(|ui| {
                     let mut next_default_picked: Option<ProxyTargetDto> = None;
                     section_heading(ui, &p, IconName::Globe, "全局默认策略", |ui| {
                         next_default_picked = render_proxy_target_pills(
@@ -383,7 +383,7 @@ fn render_proxy_gateways_card(
     let mut delete_idx: Option<usize> = None;
     let mut set_default_id: Option<String> = None;
 
-    tonal_section(ui, p).p(20.0).gap(14.0).show(|ui| {
+    surface_card(ui, p).p(20.0).gap(14.0).show(|ui| {
         section_heading(
             ui,
             p,

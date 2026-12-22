@@ -174,9 +174,9 @@ impl Default for DesktopPrefs {
     fn default() -> Self {
         Self {
             schema_version: CURRENT_PREFS_SCHEMA,
-            theme_preset: ThemePreset::GraphiteLight,
+            theme_preset: ThemePreset::GoogleLight,
             appearance_mode: AppearanceMode::Light,
-            accent: AccentPreset::Graphite,
+            accent: AccentPreset::GoogleBlue,
             ui_font: None,
             mono_font: None,
             text_scale: DEFAULT_TEXT_SCALE,
@@ -469,8 +469,8 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tmp");
         let mut prefs = DesktopPrefs::default();
         assert!(prefs.close_to_tray);
-        assert_eq!(prefs.theme_preset, ThemePreset::GraphiteLight);
-        assert_eq!(prefs.accent, AccentPreset::Graphite);
+        assert_eq!(prefs.theme_preset, ThemePreset::GoogleLight);
+        assert_eq!(prefs.accent, AccentPreset::GoogleBlue);
         assert_eq!(prefs.plugin_section, PluginSection::Installed);
         assert_eq!(prefs.installed_plugin_category, PluginCategory::All);
         assert_eq!(prefs.marketplace_plugin_category, PluginCategory::All);
@@ -517,8 +517,8 @@ mod tests {
         let (fallback, backup) = DesktopPrefs::load(tmp.path());
         assert!(backup.expect("backup").is_file());
         assert_eq!(fallback.theme_mode(), ThemeMode::Light);
-        assert_eq!(fallback.theme_preset, ThemePreset::GraphiteLight);
-        assert_eq!(fallback.accent, AccentPreset::Graphite);
+        assert_eq!(fallback.theme_preset, ThemePreset::GoogleLight);
+        assert_eq!(fallback.accent, AccentPreset::GoogleBlue);
         assert!(fallback.close_to_tray);
     }
 

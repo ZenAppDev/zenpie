@@ -1,29 +1,76 @@
 pub use desktop_widgets::ui::state::preview_fixture::*;
 
 use super::{LiveMatrix, ShellView};
-use crate::agent_sync::GlobalRulesSnapshot;
+use crate::agent_labels::{AgentAuthDelivery, AgentCapabilities, AgentModelSupport};
+use crate::agent_sync::{
+    AgentOwnershipMode, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
+};
 use crate::prefs::DesktopPrefs;
-use crate::session::{InstanceConnectionState, LiveOverview, OtaSnapshot, WorkspaceServerSummary};
+use crate::session::{
+    InstanceConnectionState, LiveAgentRow, LiveOverview, OtaSnapshot, WorkspaceServerSummary,
+};
 use crate::shell::PageId;
 use crate::updater::UpdatePreferences;
 use desktop_widgets::ui::state::preview_fixture::data::{
-    PREVIEW_NOW_SECS, preview_plugins, preview_providers, preview_router_and_protocol,
-    preview_telemetry, s, sv,
+    preview_plugins, preview_providers, preview_router_and_protocol, preview_telemetry, s, sv,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tokio::sync::mpsc::unbounded_channel;
 use zenpie_api::{
-    KeySummary, ModelPolicyDto, NetworkZone, PeerInfo, Status as GatewayStatus, StorageStats,
-    SyncConfigDto, SyncStatus, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
+    BillingMode, ContextBreakdownDto, ContextItemDto, ContextPartDto, KeySummary, ModelPolicyDto,
+    NetworkZone, PeerInfo, Status as GatewayStatus, StorageStats, SyncConfigDto, SyncStatus,
+    TraceDetailDto, UsagePurpose, UsageStatusDto, UsageTraceSummaryDto, WebSearchMode,
+    WebSearchPolicyDto, ZoneProfile,
 };
-use zenpie_x::ota::UpdateState;
+use zenpie_x::ota::{OtaStatus, ReleaseOffer, UpdateState};
 
 impl ShellView {
     pub fn with_preview_live(mut self) -> Self {
         let (tx, _rx) = unbounded_channel();
-        let (agents, agent_rows) = preview_agents();
+        let (mut agents, mut agent_rows) = preview_agents();
+        agents.insert(0, s("agy"));
+        agent_rows.insert(
+            0,
+            LiveAgentRow {
+                plugin_id: s("agent-agy"),
+                name: s("Antigravity CLI"),
+                version: s("0.0.6"),
+                active: true,
+                detected: true,
+                binary_path: Some(s("/usr/local/bin/agy")),
+                last_snapshot: Some(s("2026-12-11T08:12:00Z")),
+                rules_support: AgentRulesSupport {
+                    global_path: Some(s("~/.gemini/config/GEMINI.md")),
+                    workspace_path: None,
+                },
+                private_state: AgentPrivateState::default(),
+                policy: AgentSyncPolicy {
+                    mode: AgentOwnershipMode::Merge,
+                    sync_models: false,
+                    sync_mcp: true,
+                    sync_skills: true,
+                    sync_rules: true,
+                    ..AgentSyncPolicy::default()
+                },
+                launch_status: None,
+                capabilities: AgentCapabilities {
+                    model_support: AgentModelSupport::None,
+                    supports_mcp: true,
+                    supports_reasoning_effort: false,
+                    progressive_skills: true,
+                    rules_paths: sv(&["~/.gemini/config/GEMINI.md"]),
+                    skills_dir: Some(s("~/.gemini/skills")),
+                    launch: None,
+                    auth_delivery: Some(AgentAuthDelivery {
+                        kind: s("none"),
+                        agent_key_id: String::new(),
+                        notice: s("Antigravity CLI 由内置登录态管理模型，ZenPie 仅同步 MCPs、技能库与 GEMINI.md 规则。"),
+                    }),
+                },
+            },
+        );
         let (rows, mcp_servers, reflected_tools) = preview_matrix_rows();
         let prov = preview_providers();
         let (router_config, protocol, pipeline) = preview_router_and_protocol();
@@ -111,7 +158,113 @@ impl ShellView {
         }
 
         let preview_local_version = overview.status.version.clone();
+        let preview_now_secs = zenpie_x::now_unix_secs();
         let preview_local_conn = InstanceConnectionState::from_safe_mode(overview.status.safe_mode);
+        let preview_detail = selected_trace_id.as_ref().map(|req_id| TraceDetailDto {
+            available: true,
+            reason: None,
+            plugin_id: Some(s("observer-usage")),
+            found: true,
+            has_preview: true,
+            trace: Some(UsageTraceSummaryDto {
+                request_id: req_id.clone(),
+                kind: s("inference"),
+                purpose: UsagePurpose::ToolUse,
+                billing_mode: BillingMode::Payg,
+                agent: Some(s("claude")),
+                route_name: Some(s("coding")),
+                route_kind: Some(s("failover")),
+                model: Some(s("claude-sonnet-4")),
+                actual_model: Some(s("claude-sonnet-4")),
+                served_model: Some(s("claude-sonnet-4")),
+                provider: Some(s("anthropic")),
+                status: 200,
+                total_ms: 840,
+                ttft_ms: Some(210),
+                first_text_ms: Some(245),
+                generation_ms: Some(595),
+                input_tokens: Some(4_210),
+                output_tokens: Some(680),
+                cache_read_tokens: Some(3_020),
+                cache_write_tokens: Some(420),
+                cache_write_1h_tokens: Some(180),
+                asked_effort: Some(s("high")),
+                reasoning_effort: Some(s("medium")),
+                billed_cost_usd: 0.0184,
+                list_cost_usd: 0.0292,
+                cache_saved_usd: 0.0108,
+                estimated_cost_usd: 0.0184,
+                context_breakdown: Some(ContextBreakdownDto {
+                    tokens: 4_210,
+                    counted: true,
+                    held: false,
+                    turns: 4,
+                    parts: vec![
+                        ContextPartDto {
+                            kind: s("chat"),
+                            tokens: 2_120,
+                            items: Vec::new(),
+                        },
+                        ContextPartDto {
+                            kind: s("tools"),
+                            tokens: 1_140,
+                            items: vec![ContextItemDto {
+                                name: s("read_file"),
+                                tag: s("mcp"),
+                                n: 3,
+                                tokens: 1_140,
+                            }],
+                        },
+                        ContextPartDto {
+                            kind: s("system"),
+                            tokens: 680,
+                            items: Vec::new(),
+                        },
+                        ContextPartDto {
+                            kind: s("memory"),
+                            tokens: 270,
+                            items: Vec::new(),
+                        },
+                    ],
+                }),
+                has_preview: true,
+                ..UsageTraceSummaryDto::default()
+            }),
+        });
+        let usage_state = crate::ui::state::usage_state::LiveUsageState {
+            status: Some(UsageStatusDto {
+                available: true,
+                reason: None,
+                plugin_id: Some(s("observer-usage")),
+                label: Some(s("用量记录与上下文分析")),
+                source: Some(s("observer-usage")),
+                schema_version: 2,
+                capabilities: sv(&["summary_v2", "timeseries", "purpose_attribution"]),
+                capture_prompt_preview: true,
+            }),
+            summary: Some(tel.usage_summary),
+            budget: Some(tel.budget),
+            detail_request_id: selected_trace_id.clone(),
+            detail: preview_detail,
+            ..Default::default()
+        };
+        let ota_offer = ReleaseOffer {
+            version: s("0.3.0"),
+            tag: s("v0.3.0"),
+            asset_name: s("zenpie-v0.3.0-windows-x86_64.zip"),
+            download_url: s(
+                "https://github.com/ZenAppDev/zenpie/releases/download/v0.3.0/zenpie-v0.3.0-windows-x86_64.zip",
+            ),
+            checksum_url: s(
+                "https://github.com/ZenAppDev/zenpie/releases/download/v0.3.0/zenpie-v0.3.0-windows-x86_64.zip.sha256",
+            ),
+            notes_url: Some(s("https://github.com/ZenAppDev/zenpie/releases/tag/v0.3.0")),
+            release_notes: Some(s(
+                "### Added\n- Google 风格视觉改版与小窗口交互\n- 用量用途多维归因与趋势图表\n- 插件自动更新与后台校验状态",
+            )),
+            is_zip: true,
+            is_prerelease: false,
+        };
         let live = LiveMatrix {
             local_connection: preview_local_conn,
             local_version: Some(preview_local_version),
@@ -151,18 +304,20 @@ impl ShellView {
             log_tail_content: tel.log_tail,
             traces: tel.traces,
             selected_trace_id,
+            usage: usage_state,
             network_config_seq: 1,
             provider_quotas: Some(tel.quotas),
-            provider_quotas_fetched_at: Some(PREVIEW_NOW_SECS),
+            provider_quotas_fetched_at: Some(preview_now_secs),
             sse_connected: true,
-            usage_last_refreshed: Some(PREVIEW_NOW_SECS),
+            usage_last_refreshed: Some(preview_now_secs),
             pipeline,
             protocol,
             autostart: true,
             ota: Some(OtaSnapshot {
                 prefs: UpdatePreferences::default(),
-                state: UpdateState::UpToDate,
-                topbar_hint: None,
+                state: UpdateState::Available(ota_offer),
+                status: OtaStatus::default(),
+                topbar_hint: Some(s("更新可用 v0.3.0")),
                 auto_disabled: false,
             }),
             local_plugins: Some(local_plugins),
@@ -189,7 +344,7 @@ impl ShellView {
                     ..SyncConfigDto::default()
                 },
                 last_synced_commit: Some(s("a1b2c3d")),
-                last_synced_at: Some(PREVIEW_NOW_SECS - 420),
+                last_synced_at: Some(preview_now_secs - 420),
                 ..SyncStatus::default()
             }),
             prefs: DesktopPrefs {

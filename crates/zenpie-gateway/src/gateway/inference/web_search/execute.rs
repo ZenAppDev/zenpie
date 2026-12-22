@@ -12,6 +12,7 @@ use super::{
     parse_str_list, run_mcp_web_search,
 };
 use crate::gateway::Shared;
+use crate::gateway::inference::dispatch::{BillingUsageOverride, BillingUsageSlot};
 use crate::gateway::inference::telemetry::{ServedModelSlot, extract_served_model_from_bytes};
 use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
 use crate::gateway::protocol::{InboundProtocol, TelemetrySpec};
@@ -42,6 +43,7 @@ pub(in crate::gateway::inference) struct EmulateParams {
     pub(in crate::gateway::inference) round0_req_json: Value,
     pub(in crate::gateway::inference) target_telemetry_spec: Option<Arc<TelemetrySpec>>,
     pub(in crate::gateway::inference) upstream_served_model: ServedModelSlot,
+    pub(in crate::gateway::inference) billing_usage: BillingUsageSlot,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -50,38 +52,67 @@ struct RoundUsage {
     output_tokens: u64,
     cache_read_tokens: u64,
     cache_write_tokens: u64,
+    cache_write_1h_tokens: u64,
     reasoning_tokens: u64,
     web_search_requests: u32,
 }
 
 impl RoundUsage {
-    fn accumulate_from_json(&mut self, v: &Value) {
-        self.input_tokens = self
-            .input_tokens
-            .saturating_add(v.get("input_tokens").and_then(Value::as_u64).unwrap_or(0));
-        self.output_tokens = self
-            .output_tokens
-            .saturating_add(v.get("output_tokens").and_then(Value::as_u64).unwrap_or(0));
-        self.cache_read_tokens = self.cache_read_tokens.saturating_add(
-            v.get("cache_read_tokens")
+    fn from_json(v: &Value) -> Self {
+        let cw_1h = v
+            .get("cache_write_1h_tokens")
+            .or_else(|| v.pointer("/cache_creation/ephemeral_1h_input_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cw = v
+            .get("cache_write_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .max(cw_1h);
+        Self {
+            input_tokens: v.get("input_tokens").and_then(Value::as_u64).unwrap_or(0),
+            output_tokens: v.get("output_tokens").and_then(Value::as_u64).unwrap_or(0),
+            cache_read_tokens: v
+                .get("cache_read_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
-        );
-        self.cache_write_tokens = self.cache_write_tokens.saturating_add(
-            v.get("cache_write_tokens")
+            cache_write_tokens: cw,
+            cache_write_1h_tokens: cw_1h,
+            reasoning_tokens: v
+                .get("reasoning_tokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
-        );
-        self.reasoning_tokens = self.reasoning_tokens.saturating_add(
-            v.get("reasoning_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-        );
-        self.web_search_requests = self.web_search_requests.saturating_add(
-            v.get("web_search_requests")
+            web_search_requests: v
+                .get("web_search_requests")
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as u32,
-        );
+        }
+    }
+
+    fn is_nonzero(&self) -> bool {
+        self.input_tokens > 0
+            || self.output_tokens > 0
+            || self.cache_read_tokens > 0
+            || self.cache_write_tokens > 0
+            || self.reasoning_tokens > 0
+    }
+
+    fn accumulate(&mut self, other: &Self) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+        self.cache_read_tokens = self
+            .cache_read_tokens
+            .saturating_add(other.cache_read_tokens);
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(other.cache_write_tokens);
+        self.cache_write_1h_tokens = self
+            .cache_write_1h_tokens
+            .saturating_add(other.cache_write_1h_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
+        self.web_search_requests = self
+            .web_search_requests
+            .saturating_add(other.web_search_requests);
     }
 
     fn to_json(&self) -> Value {
@@ -90,9 +121,23 @@ impl RoundUsage {
             "output_tokens": self.output_tokens,
             "cache_read_tokens": self.cache_read_tokens,
             "cache_write_tokens": self.cache_write_tokens,
+            "cache_write_1h_tokens": self.cache_write_1h_tokens,
             "reasoning_tokens": self.reasoning_tokens,
             "web_search_requests": self.web_search_requests,
         })
+    }
+
+    fn to_billing_override(&self, rounds: u32) -> BillingUsageOverride {
+        BillingUsageOverride {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens,
+            cache_write_1h_tokens: self.cache_write_1h_tokens,
+            reasoning_tokens: self.reasoning_tokens,
+            web_search_requests: self.web_search_requests,
+            rounds,
+        }
     }
 }
 
@@ -377,7 +422,7 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
 ) -> Result<PipelineResponse, EmulateDispatchError> {
     let (status0, headers0, body0, hold0) =
         call_provider_round(&params, &params.round0_req_json).await?;
-    if (status0 == 429 || status0 == 401 || status0 == 403 || status0 >= 500) && params.has_next {
+    if (matches!(status0, 401 | 402 | 403 | 429) || status0 >= 500) && params.has_next {
         return Err(EmulateDispatchError::RetryStatus(status0));
     }
     if status0 >= 400 {
@@ -413,6 +458,8 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
             else {
                 return;
             };
+            outcome.publish_billing(&params.billing_usage);
+            let client_usage = outcome.client_reported_usage();
             if let Some(st) = outcome.emitter_state.as_ref()
                 && let Some(fin) = plugin_finish(
                     &params,
@@ -420,7 +467,7 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
                     true,
                     outcome.has_client_tools,
                     &outcome.last_finish,
-                    &outcome.total_usage,
+                    &client_usage,
                 )
                 .await
             {
@@ -442,6 +489,8 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
     let outcome = run_emulated_rounds(&params, body0, hold0, max_rounds, None)
         .await
         .unwrap_or_default();
+    outcome.publish_billing(&params.billing_usage);
+    let client_usage = outcome.client_reported_usage();
     let json_body = if let Some(st) = outcome.emitter_state.as_ref()
         && let Some(fin) = plugin_finish(
             &params,
@@ -449,7 +498,7 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
             false,
             outcome.has_client_tools,
             &outcome.last_finish,
-            &outcome.total_usage,
+            &client_usage,
         )
         .await
     {
@@ -475,6 +524,8 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
 struct EmulatedLoopOutcome {
     emitter_state: Option<Value>,
     total_usage: RoundUsage,
+    last_round_usage: RoundUsage,
+    rounds: u32,
     last_finish: String,
     has_client_tools: bool,
 }
@@ -484,8 +535,37 @@ impl Default for EmulatedLoopOutcome {
         Self {
             emitter_state: None,
             total_usage: RoundUsage::default(),
+            last_round_usage: RoundUsage::default(),
+            rounds: 0,
             last_finish: String::from("stop"),
             has_client_tools: false,
+        }
+    }
+}
+
+impl EmulatedLoopOutcome {
+    fn client_reported_usage(&self) -> RoundUsage {
+        if self.last_round_usage.is_nonzero() {
+            RoundUsage {
+                input_tokens: self.last_round_usage.input_tokens,
+                output_tokens: self.last_round_usage.output_tokens,
+                cache_read_tokens: self.last_round_usage.cache_read_tokens,
+                cache_write_tokens: self.last_round_usage.cache_write_tokens,
+                cache_write_1h_tokens: self.last_round_usage.cache_write_1h_tokens,
+                reasoning_tokens: self.last_round_usage.reasoning_tokens,
+                web_search_requests: self.total_usage.web_search_requests,
+            }
+        } else {
+            self.total_usage.clone()
+        }
+    }
+
+    fn publish_billing(&self, slot: &BillingUsageSlot) {
+        if self.total_usage.is_nonzero() || self.total_usage.web_search_requests > 0 {
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(self.total_usage.to_billing_override(self.rounds));
         }
     }
 }
@@ -519,8 +599,15 @@ async fn run_emulated_rounds(
             break;
         };
         outcome.emitter_state = Some(step.state);
+        outcome.rounds = outcome.rounds.saturating_add(1);
         if let Some(u) = step.parsed.get("usage") {
-            outcome.total_usage.accumulate_from_json(u);
+            let round_u = RoundUsage::from_json(u);
+            if round_u.is_nonzero() || round_u.web_search_requests > 0 {
+                outcome.total_usage.accumulate(&round_u);
+                if round_u.is_nonzero() {
+                    outcome.last_round_usage = round_u;
+                }
+            }
         }
         if let Some(fr) = step
             .parsed
@@ -572,24 +659,16 @@ async fn run_emulated_rounds(
             break;
         }
 
-        let limit_hit = round >= max_rounds || searches_done >= max_rounds;
-        let mut tool_results: Vec<(String, String, bool)> = Vec::new();
-        let mut remove_standin = limit_hit;
-        if limit_hit {
-            for tc in &standin_calls {
-                let cid = tc
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                tool_results.push((
-                    cid,
-                    "No more searches: answer with what was found.".into(),
-                    true,
-                ));
-            }
+        let remaining = if round >= max_rounds {
+            0
         } else {
-            let outcomes = run_standin_searches(params, &standin_calls).await;
+            max_rounds.saturating_sub(searches_done)
+        };
+        let (run_calls, denied_calls) = standin_calls.split_at(standin_calls.len().min(remaining));
+        let mut tool_results: Vec<(String, String, bool)> = Vec::new();
+        let mut remove_standin = !denied_calls.is_empty();
+        if !run_calls.is_empty() {
+            let outcomes = run_standin_searches(params, run_calls).await;
             let mut search_items = Vec::with_capacity(outcomes.len());
             let mut meta_list = Vec::with_capacity(outcomes.len());
             for (call_id, query, result) in outcomes {
@@ -639,6 +718,18 @@ async fn run_emulated_rounds(
             if searches_done >= max_rounds {
                 remove_standin = true;
             }
+        }
+        for tc in denied_calls {
+            let cid = tc
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            tool_results.push((
+                cid,
+                "No more searches: answer with what was found.".into(),
+                true,
+            ));
         }
 
         let Some(next_req) = plugin_append_round(

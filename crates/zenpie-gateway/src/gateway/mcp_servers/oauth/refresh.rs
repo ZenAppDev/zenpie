@@ -221,6 +221,7 @@ async fn refresh_server_single_flight(
                 );
                 return false;
             }
+            crate::gateway::mcp_servers::invalidate_mcp_catalog_cache();
             true
         }
         Some("retry_later") => {
@@ -268,10 +269,20 @@ async fn refresh_server_single_flight(
             false
         }
         Some("needs_host_grant") => {
+            let hosts = extract_string_array(&val, "hosts");
             tracing::warn!(
                 server_id = %server_id,
-                hosts = ?extract_string_array(&val, "hosts"),
+                hosts = ?hosts,
                 "MCP OAuth 刷新需要用户授权外部令牌域名"
+            );
+            s.emit(
+                "mcp.oauth_needs_host_grant",
+                json!({
+                    "plugin_id": plugin_id,
+                    "server_id": server_id,
+                    "hosts": hosts,
+                    "stage": val.get("stage").and_then(Value::as_str),
+                }),
             );
             false
         }

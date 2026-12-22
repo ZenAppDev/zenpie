@@ -178,11 +178,19 @@ async fn restart_to_apply_drains_daemon_and_writes_gui_relaunch_args() {
     dirs.ensure().expect("ensure dirs");
     let bin_dir = dir.path().join("bin");
     std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
-    let current_exe = bin_dir.join(format!("zenpie{}", std::env::consts::EXE_SUFFIX));
-    std::fs::write(&current_exe, b"zenpie-v1").expect("write zenpie");
+    let current_exe = if cfg!(windows) {
+        std::env::current_exe().expect("current_exe")
+    } else {
+        bin_dir.join(format!("zenpie{}", std::env::consts::EXE_SUFFIX))
+    };
+    if !cfg!(windows) {
+        std::fs::write(&current_exe, b"zenpie-v1").expect("write zenpie");
+    }
 
     let update_dir = dirs.data.join("update");
     std::fs::create_dir_all(&update_dir).expect("mkdir update");
+    let pending_bytes = b"zenpie-v2";
+    std::fs::write(update_dir.join("zenpie.pending"), pending_bytes).expect("write pending");
     let manifest_path = update_dir.join("manifest.json");
     let manifest = zenpie_x::ota::PendingManifest {
         version: "0.0.2".into(),
@@ -191,7 +199,7 @@ async fn restart_to_apply_drains_daemon_and_writes_gui_relaunch_args() {
             name: format!("zenpie{}", std::env::consts::EXE_SUFFIX),
             pending_file: "zenpie.pending".into(),
             target_path: current_exe.clone(),
-            sha256: "a".repeat(64),
+            sha256: zenpie_x::crypto::sha256_hex(pending_bytes),
         }],
         relaunch_target: Some(current_exe.clone()),
         relaunch_args: Vec::new(),
@@ -207,11 +215,7 @@ async fn restart_to_apply_drains_daemon_and_writes_gui_relaunch_args() {
     let mut updater = DesktopUpdater::new_with_dirs(
         OtaConfig::official(AssetFamily::Zenpie, "0.0.1"),
         dirs.clone(),
-        if cfg!(windows) {
-            std::env::current_exe().expect("current_exe")
-        } else {
-            current_exe.clone()
-        },
+        current_exe.clone(),
     )
     .expect("updater");
     updater.state = UpdateState::Ready(PreparedUpdate {
@@ -423,7 +427,7 @@ fn staged_manifest_on_disk_hydrates_ready_state() {
             name: "zenpie.exe".into(),
             pending_file: pending_file.into(),
             target_path: exe.clone(),
-            sha256: "0".repeat(64),
+            sha256: zenpie_x::crypto::sha256_hex(b"MZfake"),
         }],
         relaunch_target: Some(exe.clone()),
         relaunch_args: vec!["--gui".into()],
@@ -544,20 +548,20 @@ fn dropping_updater_cancels_armed_background_helper_instead_of_leaving_artifact(
         manifest_path,
         manifest,
     };
-    updater.arm_staged(prepared).expect("arm staged");
-    let artifact = updater
-        .armed_background
-        .as_ref()
-        .expect("armed background helper")
-        .artifact
-        .clone();
-    assert!(artifact.exists(), "armed helper artifact must exist");
-
-    drop(updater);
+    updater.mark_staged(prepared).expect("mark staged");
+    let has_helper = std::fs::read_dir(&update_dir)
+        .expect("read update dir")
+        .filter_map(Result::ok)
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("zenpie-update-helper-")
+        });
     assert!(
-        !artifact.exists(),
-        "dropping DesktopUpdater must cancel & remove armed background helper artifact"
+        !has_helper,
+        "mark_staged must not spawn eager background helper artifacts"
     );
+    drop(updater);
 }
 
 #[test]
@@ -580,7 +584,7 @@ fn hydrate_staged_from_disk_promotes_available_failed_and_up_to_date_states_to_r
             name: "zenpie.exe".into(),
             pending_file: pending_file.into(),
             target_path: exe.clone(),
-            sha256: "0".repeat(64),
+            sha256: zenpie_x::crypto::sha256_hex(b"MZfake"),
         }],
         relaunch_target: Some(exe.clone()),
         relaunch_args: vec!["--gui".into()],

@@ -12,7 +12,7 @@ use crate::session::{Command, LiveAgentRow};
 use crate::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection};
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
-use crate::ui::components::{empty_state_card, hairline_h, label, padded_page, tonal_section};
+use crate::ui::components::{empty_state_card, hairline_h, label, padded_page, surface_card};
 use crate::ui::state::{LiveMatrix, row_key};
 
 fn slot_for_plugin_in_live(
@@ -127,7 +127,7 @@ impl ShellView {
         let p = *self.palette();
         let Some(live) = self.live.as_ref() else {
             padded_page(ui).show(|ui| {
-                tonal_section(ui, &p).p(20.0).show(|ui| {
+                surface_card(ui, &p).p(20.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
                 });
             });

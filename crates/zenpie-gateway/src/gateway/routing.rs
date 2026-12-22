@@ -1,12 +1,24 @@
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use zenpie_api::RouteDecisionTrace;
-use zenpie_host::bus::ErrorCode;
+use zenpie_api::{
+    BillingMode, ModelPricing, NetworkZone, RouteDecisionTrace, UsagePurpose, federation_headers,
+};
+use zenpie_core::config::GatewayConfig;
+use zenpie_host::Slot;
+use zenpie_host::bus::{CallContext, ErrorCode};
 use zenpie_host::wasm::{HostKeyPools, KeyPoolRegistry};
 use zenpie_x::crypto::{Sha256Hasher, hex_lower};
 
-const GENERIC_SESSION_HEADERS: &[&str] = &["session_id", "session-id", "x-session-id"];
+use crate::gateway::Shared;
+use crate::gateway::admin::parse_provider_descriptors;
+
+const GENERIC_SESSION_HEADERS: &[&str] = &[
+    federation_headers::SESSION,
+    "session_id",
+    "session-id",
+    "x-session-id",
+];
 
 pub(crate) const MAX_DIGEST_CHARS: usize = 1500;
 const FIRST_USER_BASE_BUDGET: usize = 500;
@@ -83,7 +95,7 @@ pub(crate) fn parse_router_reply<C: serde::de::DeserializeOwned>(v: Value) -> Ro
 
 pub(crate) fn should_break_affinity(status: Option<u16>, code: Option<ErrorCode>) -> bool {
     if let Some(st) = status {
-        return st == 401 || st == 403 || st == 404 || st == 429 || st >= 500;
+        return st == 401 || st == 402 || st == 403 || st == 404 || st == 429 || st >= 500;
     }
     !matches!(code, Some(ErrorCode::InvalidInput))
 }
@@ -168,6 +180,266 @@ pub(crate) fn passthrough_route_features(
         has_images: false,
         is_compact: false,
     }
+}
+
+pub(crate) struct PurposeSignal<'a> {
+    pub(crate) purpose_hint: Option<&'a str>,
+    pub(crate) key_purpose: Option<&'a str>,
+    pub(crate) subagent_hint: Option<&'a str>,
+    pub(crate) protocol: &'a str,
+    pub(crate) is_compact: bool,
+    pub(crate) has_web_search: bool,
+    pub(crate) tools_offered: Option<u32>,
+    pub(crate) request: &'a Value,
+}
+
+fn parse_purpose_hint(raw: &str) -> (Option<UsagePurpose>, Option<String>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    if let Some((head, tail)) = trimmed.split_once(':') {
+        let tag = tail.trim();
+        if let Some(p) = UsagePurpose::parse(head) {
+            return (Some(p), (!tag.is_empty()).then(|| tag.to_string()));
+        }
+    }
+    if let Some(p) = UsagePurpose::parse(trimmed) {
+        return (Some(p), None);
+    }
+    (None, Some(trimmed.to_string()))
+}
+
+fn request_max_tokens(request: &Value) -> Option<u64> {
+    request
+        .get("max_tokens")
+        .or_else(|| request.get("max_output_tokens"))
+        .or_else(|| request.get("max_completion_tokens"))
+        .or_else(|| request.pointer("/generationConfig/maxOutputTokens"))
+        .and_then(Value::as_u64)
+}
+
+fn extract_prompt_snippet(request: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(sys) = request.get("system") {
+        if let Some(t) = extract_generic_text(Some(sys)) {
+            parts.push(t);
+        }
+    } else if let Some(inst) = request.get("instructions").and_then(Value::as_str)
+        && !inst.is_empty()
+    {
+        parts.push(inst.to_string());
+    }
+    if let Some(msgs) = request.get("messages").and_then(Value::as_array) {
+        for msg in msgs.iter().take(2) {
+            if let Some(t) = extract_generic_text(msg.get("content")) {
+                parts.push(t);
+            }
+        }
+    }
+    let joined = parts.join("\n");
+    let mut end = joined.len().min(512);
+    while end > 0 && !joined.is_char_boundary(end) {
+        end -= 1;
+    }
+    joined[..end].to_ascii_lowercase()
+}
+
+fn infer_auxiliary_purpose(request: &Value) -> Option<UsagePurpose> {
+    if !request.is_object() {
+        return None;
+    }
+    let max_tok = request_max_tokens(request);
+    let snippet = extract_prompt_snippet(request);
+    if snippet.is_empty() {
+        return None;
+    }
+    if snippet.contains("compact") && snippet.contains("conversation")
+        || snippet.contains("summarize the conversation")
+    {
+        return Some(UsagePurpose::Compaction);
+    }
+    if max_tok.is_some_and(|m| m <= 256) {
+        if snippet.contains("generate a title")
+            || snippet.contains("session title")
+            || snippet.contains("concise title")
+            || snippet.contains("conversation title")
+        {
+            return Some(UsagePurpose::TitleGen);
+        }
+        if snippet.contains("progress summary")
+            || snippet.contains("3-5 words")
+            || snippet.contains("brief summary of progress")
+        {
+            return Some(UsagePurpose::AgentSummary);
+        }
+        if snippet.contains("auto mode")
+            || snippet.contains("safety check")
+            || snippet.contains("security check")
+            || snippet.contains("approve or deny")
+        {
+            return Some(UsagePurpose::AutoCheck);
+        }
+        if snippet.contains("predict the next")
+            || snippet.contains("autocomplete")
+            || snippet.contains("suggest next input")
+        {
+            return Some(UsagePurpose::Suggestion);
+        }
+    }
+    None
+}
+
+fn request_has_tool_history(request: &Value) -> bool {
+    request
+        .get("messages")
+        .and_then(Value::as_array)
+        .is_some_and(|msgs| {
+            msgs.iter().any(|m| {
+                m.get("role").and_then(Value::as_str) == Some("tool")
+                    || m.get("tool_calls")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+                    || m.get("content")
+                        .and_then(Value::as_array)
+                        .is_some_and(|blocks| {
+                            blocks.iter().any(|b| {
+                                matches!(
+                                    b.get("type").and_then(Value::as_str),
+                                    Some("tool_use" | "tool_result")
+                                )
+                            })
+                        })
+            })
+        })
+}
+
+pub(crate) fn classify_inference_purpose(
+    signal: &PurposeSignal<'_>,
+) -> (UsagePurpose, Option<String>) {
+    let (hdr_purpose, hdr_tag) = signal
+        .purpose_hint
+        .map(parse_purpose_hint)
+        .unwrap_or((None, None));
+    let (key_purpose, key_tag) = signal
+        .key_purpose
+        .map(parse_purpose_hint)
+        .unwrap_or((None, None));
+    let tag = hdr_tag.or(key_tag);
+
+    if let Some(p) = hdr_purpose {
+        return (p, tag);
+    }
+
+    let proto_purpose = match signal.protocol {
+        "embeddings" => Some(UsagePurpose::Embedding),
+        "rerank" => Some(UsagePurpose::Rerank),
+        "images" | "videos" => Some(UsagePurpose::MediaGen),
+        _ => None,
+    };
+    if let Some(p) = proto_purpose {
+        return (p, tag);
+    }
+
+    if signal.is_compact {
+        return (UsagePurpose::Compaction, tag);
+    }
+    if signal.subagent_hint.is_some_and(|s| !s.trim().is_empty()) {
+        return (UsagePurpose::Subagent, tag);
+    }
+    if signal.has_web_search {
+        return (UsagePurpose::WebSearch, tag);
+    }
+    let has_tools =
+        signal.tools_offered.unwrap_or(0) > 0 || request_has_tool_history(signal.request);
+    if !has_tools && let Some(aux) = infer_auxiliary_purpose(signal.request) {
+        return (aux, tag);
+    }
+    if let Some(p) = key_purpose {
+        return (p, tag);
+    }
+    if has_tools {
+        return (UsagePurpose::ToolUse, tag);
+    }
+    (UsagePurpose::Chat, tag)
+}
+
+pub(crate) async fn resolve_provider_billing_mode(
+    s: &Shared,
+    plugin_id: &str,
+    provider_id: &str,
+) -> BillingMode {
+    if plugin_id.is_empty() || !s.loader.has_slot(plugin_id, Slot::Provider) {
+        return BillingMode::Payg;
+    }
+    let ctx = CallContext::host().with_budget(std::time::Duration::from_secs(3));
+    let Ok(raw) = s
+        .loader
+        .call_cached_metadata(plugin_id, &ctx, "provider", "list-providers", b"{}")
+        .await
+    else {
+        return BillingMode::Payg;
+    };
+    let Some(desc) = parse_provider_descriptors(&raw)
+        .into_iter()
+        .find(|d| d.id == provider_id)
+    else {
+        return BillingMode::Payg;
+    };
+    let is_local = desc
+        .kind
+        .as_deref()
+        .is_some_and(|k| k.eq_ignore_ascii_case("local"))
+        || desc
+            .default_base_url
+            .as_deref()
+            .is_some_and(|u| NetworkZone::infer_from_url(u) == NetworkZone::Local);
+    BillingMode::from_provider_plan(desc.plan.as_deref(), is_local)
+}
+
+pub(crate) fn resolve_effective_pricing_json(
+    cfg: &GatewayConfig,
+    provider_id: Option<&str>,
+    model_id: &str,
+    base_pricing: Option<ModelPricing>,
+) -> Option<Value> {
+    let resolved = match (
+        cfg.pricing_overrides.model_override(provider_id, model_id),
+        base_pricing,
+    ) {
+        (Some(ov), Some(base)) => {
+            let mut merged = ov.sanitized().with_source("override");
+            merged.merge_fallback(&base);
+            Some(merged)
+        }
+        (Some(ov), None) => Some(ov.sanitized().with_source("override")),
+        (None, Some(base)) => Some(base),
+        (None, None) => None,
+    };
+    resolved
+        .filter(|p| !p.is_empty())
+        .and_then(|p| zenpie_x::json::to_value(&p).ok())
+}
+
+pub(crate) fn lookup_fallback_model_pricing(
+    s: &Shared,
+    cfg: &GatewayConfig,
+    model_id: &str,
+) -> Option<ModelPricing> {
+    let active = crate::gateway::provider_models::active_provider_plugins(s);
+    let snap =
+        s.provider_models
+            .snapshot_for_active_plugins(zenpie_x::now_unix_secs(), cfg, &active);
+    for entry in snap.providers {
+        for item in entry.models {
+            if item.id.eq_ignore_ascii_case(model_id)
+                && let Some(p) = item.pricing()
+            {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 pub(crate) use super::pipeline::redact_static_secrets;

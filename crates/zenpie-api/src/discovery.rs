@@ -297,3 +297,8 @@ pub struct ApplyUpdateResult {
 pub struct RollbackResult {
     pub version: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RebindSourceResult {
+    pub source_id: String,
+}

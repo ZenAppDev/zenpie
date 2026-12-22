@@ -144,9 +144,10 @@ pub struct AutoResyncContext {
     pub tx: UnboundedSender<Update>,
 }
 
-fn policy_matches_scope(policy: &AgentSyncPolicy, scope: AutoResyncScope) -> bool {
-    (scope.models && policy.sync_models)
-        || (scope.mcp && policy.sync_mcp)
+fn policy_matches_scope(plugin_id: &str, policy: &AgentSyncPolicy, scope: AutoResyncScope) -> bool {
+    let caps = crate::agent_labels::capabilities_for(plugin_id);
+    (scope.models && policy.sync_models && caps.supports_model_sync())
+        || (scope.mcp && policy.sync_mcp && caps.supports_mcp)
         || (scope.skills && policy.sync_skills)
         || (scope.rules && policy.sync_rules)
 }
@@ -184,7 +185,7 @@ pub fn select_auto_resync_candidates(
                 .get(&p.id)
                 .filter(|policy| policy.mode != AgentOwnershipMode::Private)?;
             let first_takeover = !synced_plugin_ids.contains(&p.id);
-            if !first_takeover && !policy_matches_scope(policy, scope) {
+            if !first_takeover && !policy_matches_scope(&p.id, policy, scope) {
                 return None;
             }
             Some(AutoResyncCandidate {
@@ -209,9 +210,11 @@ async fn finish_first_takeover(ctx: &AutoResyncContext, candidate: &AutoResyncCa
             "auto-takeover failed to persist policy"
         );
     }
-    if let Some(key_id) =
-        crate::agent_sync::local_key_id_for(&candidate.plugin_id, candidate.policy.sync_models)
-    {
+    let caps = crate::agent_labels::capabilities_for(&candidate.plugin_id);
+    if let Some(key_id) = crate::agent_sync::local_key_id_for(
+        &candidate.plugin_id,
+        candidate.policy.sync_models && caps.supports_model_sync(),
+    ) {
         let store = crate::agent_sync::AgentKeyStore::in_data_dir(&ctx.data_dir);
         if let Err(e) = crate::agent_sync::ensure_agent_api_key(&ctx.admin, &store, &key_id).await {
             tracing::warn!(
@@ -250,8 +253,17 @@ pub async fn auto_resync_local_agents(
         return AutoResyncReport::default();
     }
 
-    let batch_policies: Vec<AgentSyncPolicy> =
-        candidates.iter().map(|c| c.policy.clone()).collect();
+    let batch_policies: Vec<AgentSyncPolicy> = candidates
+        .iter()
+        .map(|c| {
+            let caps = crate::agent_labels::capabilities_for(&c.plugin_id);
+            AgentSyncPolicy {
+                sync_models: c.policy.sync_models && caps.supports_model_sync(),
+                sync_mcp: c.policy.sync_mcp && caps.supports_mcp,
+                ..c.policy.clone()
+            }
+        })
+        .collect();
     let shared_ctx = match SharedAgentSyncContext::load_for_current_user(
         &ctx.admin,
         &ctx.host,

@@ -40,6 +40,7 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
                 sha256: zenpie_core::crypto::hash_secret(api_secret),
                 created_at: 1_000,
                 agent: Some("codex".into()),
+                purpose: None,
                 models: Vec::new(),
                 allowed_zones: Vec::new(),
                 allowed_envs: Vec::new(),

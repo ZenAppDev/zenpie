@@ -1,20 +1,20 @@
 use crate::ui::components::ContainerDynExt;
-use cpui::{Key, Ui};
+use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::PeerHealth;
 
 use super::ShellView;
 use super::components::{
-    c, c_alpha, dot, floating_page_drawer_sized, hairline_h, label, mask_account, metric_text,
+    ModalSize, c, c_alpha, dot, hairline_h, label, mask_account, metric_text, modal_window,
     mono_text, padded_page, page_header_bar, pointer_on_hover, scroll_column, state_layer_hover,
-    status_color, tonal_section, weight,
+    status_color, surface_card, weight,
 };
 use crate::federation::{TraceRow, zone_label};
 use crate::pages::Status;
 use crate::session::{Command, LiveAgentRow};
 use crate::shell::{PageId, SettingsSection};
 use crate::tokens::type_scale;
-use crate::ui::motion::entrance;
+use crate::ui::motion::modal_progress;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct TodaySummary {
@@ -114,16 +114,8 @@ impl ShellView {
                 l.active_connection()
             });
         let gw_online = active_conn.is_online();
-
-        let has_selected = self
-            .live
-            .as_ref()
-            .and_then(|l| l.selected_trace_id.as_ref())
-            .is_some();
-        if has_selected && !self.palette_open && !self.remote_sheet_open && ui.take_key(Key::Escape)
-        {
-            self.select_trace(None);
-        }
+        let allow_trace_escape =
+            !self.palette_open && !self.remote_sheet_open && !self.update_dialog_open;
 
         let (Some(live), flow_canvas) = (self.live.as_ref(), &mut self.flow_canvas_state) else {
             return;
@@ -302,8 +294,7 @@ impl ShellView {
             });
 
             scroll_column(ui).gap(16.0).show(|ui| {
-
-                tonal_section(ui, &p).show(|ui| {
+                surface_card(ui, &p).show(|ui| {
                     ui.grid_cols(4).w_fill().items_stretch().show(|ui| {
                         for (idx, (key, title, value, sub, target)) in
                             metric_cells.into_iter().enumerate()
@@ -383,7 +374,7 @@ impl ShellView {
                 }
 
 
-                tonal_section(ui, &p).show(|ui| {
+                surface_card(ui, &p).show(|ui| {
                     ui.row()
                         .w_fill()
                         .px(20.0)
@@ -756,7 +747,7 @@ impl ShellView {
                 });
 
                 if !live.peers.is_empty() {
-                    tonal_section(ui, &p).show(|ui| {
+                    surface_card(ui, &p).show(|ui| {
                         ui.row()
                             .w_fill()
                             .px(20.0)
@@ -871,30 +862,37 @@ impl ShellView {
 
 
             if let (Some(trace), Some(drawer_card_state)) = (selected_trace, card_state.as_mut()) {
-                let progress = entrance(ui, "overview-trace-drawer", reduce_motion, 0.18);
-                let drawer = floating_page_drawer_sized(ui, &p, 580.0, progress, |ui| {
-                    super::usage::trace_drawer::render_trace_drawer(
-                        ui,
-                        &p,
-                        trace,
-                        hide_accounts,
-                        Some(super::usage::trace_drawer::TraceDrawerContext {
-                            detail: detail_snapshot,
-                            detail_loading,
-                            context_window: selected_context_window,
-                            supports_reasoning: selected_supports_reasoning,
-                            card_state: drawer_card_state,
-                        }),
-                    )
-                });
+                let progress = modal_progress(ui, "overview-trace-modal", true, reduce_motion);
+                let modal = modal_window(
+                    ui,
+                    &p,
+                    ModalSize::Detail,
+                    progress,
+                    allow_trace_escape,
+                    |ui| {
+                        super::usage::trace_drawer::render_trace_drawer(
+                            ui,
+                            &p,
+                            trace,
+                            hide_accounts,
+                            Some(super::usage::trace_drawer::TraceDrawerContext {
+                                detail: detail_snapshot,
+                                detail_loading,
+                                context_window: selected_context_window,
+                                supports_reasoning: selected_supports_reasoning,
+                                card_state: drawer_card_state,
+                            }),
+                        )
+                    },
+                );
                 card_state_updated = true;
-                if drawer.inner.close_clicked || drawer.outside_clicked {
+                if modal.inner.close_clicked || modal.should_close() {
                     next_selected = Some(None);
                 }
-                if let Some(id) = drawer.inner.copy_request_id {
+                if let Some(id) = modal.inner.copy_request_id {
                     copy_req_id = Some(id);
                 }
-                if let Some(req) = drawer.inner.fetch_preview {
+                if let Some(req) = modal.inner.fetch_preview {
                     fetch_preview = Some(req);
                 }
             }
@@ -991,6 +989,7 @@ mod tests {
             private_state: AgentPrivateState::default(),
             policy: AgentSyncPolicy::default(),
             launch_status: None,
+            capabilities: Default::default(),
         };
 
         let rows = vec![

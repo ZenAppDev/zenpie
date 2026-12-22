@@ -411,7 +411,9 @@ impl LocalHost {
             zenpie_x::json::to_vec_pretty(&*active).map_err(io)?
         };
         zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
-        self.refresh().await
+        self.refresh().await?;
+        self.bump_local_plugins_rev();
+        Ok(())
     }
 
     pub async fn reload_plugin(&self, id: &str) -> Result<(), HostError> {
@@ -429,7 +431,9 @@ impl LocalHost {
                 .await
                 .map_err(|e| HostError::Plugin(e.to_string()))?;
         }
-        self.refresh().await
+        self.refresh().await?;
+        self.bump_local_plugins_rev();
+        Ok(())
     }
 
     pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), HostError> {
@@ -446,7 +450,9 @@ impl LocalHost {
             zenpie_x::json::to_vec_pretty(&*active).map_err(io)?
         };
         zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
-        self.refresh().await
+        self.refresh().await?;
+        self.bump_local_plugins_rev();
+        Ok(())
     }
 
     pub async fn confirm(&self, id: &str, expected_sha256: &str) -> Result<(), HostError> {
@@ -473,7 +479,10 @@ impl LocalHost {
         };
         zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), text.as_bytes())
             .map_err(io)?;
-        self.refresh().await
+        self.refresh().await?;
+        InstallState::clear_auto_update_suppression(&self.data_dir, id);
+        self.bump_local_plugins_rev();
+        Ok(())
     }
 
     fn ensure_active_agent(&self, id: &str) -> Result<(), HostError> {
@@ -607,10 +616,6 @@ impl LocalHost {
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
 
-        if !caps.shell_wrapper && !has_existing_launcher {
-            return Ok(());
-        }
-
         let meta = if caps.shell_wrapper {
             self.call_agent(plugin_id, "list-agents", json!({}))
                 .await
@@ -620,13 +625,12 @@ impl LocalHost {
             None
         };
 
-        if enable {
-            let Some(meta) = meta else {
-                return Ok(());
-            };
-            let Some(spec) = meta.launch else {
-                return Ok(());
-            };
+        let want_enable =
+            enable && caps.shell_wrapper && meta.as_ref().and_then(|m| m.launch.as_ref()).is_some();
+
+        if want_enable {
+            let meta = meta.expect("checked above");
+            let spec = meta.launch.expect("checked above");
             let binary = meta
                 .binary
                 .or_else(|| caps.probe_binaries.first().cloned())
@@ -661,8 +665,18 @@ impl LocalHost {
                 .find(|e| e.plugin_id == plugin_id)
                 .map(|e| e.agent_id.clone())
                 .unwrap_or_else(|| agent_id.to_string());
-            let has_spec = meta.as_ref().is_some_and(|m| m.launch.is_some());
-            if has_spec || has_existing_launcher || caps.shell_wrapper {
+            let has_installed_shell_block =
+                self.executor.probe_home_dir().ok().is_some_and(|home| {
+                    let status = crate::sync::shell_wrapper::inspect_shell_wrapper(
+                        &home,
+                        &self.dirs.agent_launchers_path(),
+                        &target_agent_id,
+                        caps.shell_wrapper,
+                        Vec::new(),
+                    );
+                    !status.installed_profiles.is_empty() || !status.drifted_profiles.is_empty()
+                });
+            if has_existing_launcher || has_installed_shell_block || caps.shell_wrapper {
                 self.executor.plan_shell_wrapper(
                     preview,
                     caps,

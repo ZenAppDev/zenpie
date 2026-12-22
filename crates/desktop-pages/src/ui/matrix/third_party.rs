@@ -11,7 +11,7 @@ use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, dot, empty_state_card, hairline_h, label, mask_account, mono_text, padded_page,
-    page_header_bar, scroll_column, section_divider, status_color, tonal_section, weight,
+    page_header_bar, scroll_column, section_divider, status_color, surface_card, weight,
 };
 
 impl ShellView {
@@ -55,11 +55,11 @@ impl ShellView {
 
             scroll_column(ui).gap(16.0).show(|ui| {
                 if loading {
-                    tonal_section(ui, &p).p(20.0).show(|ui| {
+                    surface_card(ui, &p).p(20.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "正在加载扩展界面…");
                     });
                 } else if let Some(err_msg) = &err {
-                    tonal_section(ui, &p).p(20.0).gap(8.0).show(|ui| {
+                    surface_card(ui, &p).p(20.0).gap(8.0).show(|ui| {
                         label(ui, type_scale::GROUP, p.error, "无法加载扩展信息");
                         label(ui, type_scale::SUB, p.text_secondary, err_msg).w_fill();
                     });
@@ -70,7 +70,7 @@ impl ShellView {
                         StatusTone::Error => Status::Error,
                         _ => Status::Idle,
                     };
-                    tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
+                    surface_card(ui, &p).p(20.0).gap(12.0).show(|ui| {
                         if let Some(summary) =
                             view.summary.as_deref().filter(|s| !s.trim().is_empty())
                         {
@@ -138,7 +138,7 @@ impl ShellView {
 
                 if !all_actions.is_empty() {
                     section_divider(ui, &p);
-                    tonal_section(ui, &p).p(18.0).gap(10.0).show(|ui| {
+                    surface_card(ui, &p).p(18.0).gap(10.0).show(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "可用操作");
                         ui.row().w_fill().flex_wrap().gap(8.0).show(|ui| {
                             for act in &all_actions {

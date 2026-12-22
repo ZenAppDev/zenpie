@@ -1,5 +1,5 @@
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use crate::gateway::Json;
@@ -18,8 +18,39 @@ use super::admin::AdminError;
 use super::mcp_servers::{
     MODULE, RegistryUpsertCommit, active_mcp_plugin_id, commit_registry_upsert,
     extract_registry_header_secrets_and_meta, invalid, invoke_mcp_ui_action, map_action_err,
-    map_plan_rejection, pool_snapshot_lists, safe_header_name as safe_header,
+    map_plan_rejection, pool_snapshot_lists, safe_header_name as safe_header, strip_bearer_prefix,
 };
+
+type PreviewAuthKey = (String, String, Option<String>);
+
+static PREVIEW_OAUTH_MODES: LazyLock<Mutex<BTreeMap<PreviewAuthKey, bool>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+fn record_preview_oauth_mode(preview: &api::Preview, oauth_first: bool) {
+    let mut map = super::lock(&PREVIEW_OAUTH_MODES);
+    if map.len() >= MAX_PREVIEW_CACHE * 2 {
+        map.clear();
+    }
+    map.insert(
+        (
+            preview.listing.name.clone(),
+            preview.listing.version.clone(),
+            preview.listing.source.clone(),
+        ),
+        oauth_first,
+    );
+}
+
+fn lookup_preview_oauth_mode(preview: &api::Preview) -> bool {
+    super::lock(&PREVIEW_OAUTH_MODES)
+        .get(&(
+            preview.listing.name.clone(),
+            preview.listing.version.clone(),
+            preview.listing.source.clone(),
+        ))
+        .copied()
+        .unwrap_or(false)
+}
 
 const MAX_PREVIEW_CACHE: usize = 64;
 const MAX_ENDPOINTS: usize = 16;
@@ -393,10 +424,19 @@ async fn preview(
                 registry_error(e.message)
             }
         })?;
+    let oauth_first = val
+        .get("auth_mode")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|m| m.eq_ignore_ascii_case("oauth"))
+        || val
+            .get("oauth_supported")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
     let raw: api::Preview =
         zenpie_x::json::from_value(val).map_err(|e| registry_error(e.to_string()))?;
     let sealed = validate_and_seal_preview(&req, raw)?;
     cache_preview(&s, &sealed);
+    record_preview_oauth_mode(&sealed, oauth_first);
     Ok(Json(sealed))
 }
 
@@ -465,12 +505,7 @@ async fn confirm(
             continue;
         };
         let value = if field.bearer {
-            raw_value
-                .trim()
-                .strip_prefix("Bearer ")
-                .or_else(|| raw_value.trim().strip_prefix("bearer "))
-                .map(str::trim)
-                .unwrap_or_else(|| raw_value.trim())
+            strip_bearer_prefix(raw_value)
         } else {
             raw_value.trim()
         };
@@ -483,6 +518,7 @@ async fn confirm(
         });
     }
     let (header_slots, header_meta) = extract_registry_header_secrets_and_meta(&header_inputs)?;
+    let enable_oauth = lookup_preview_oauth_mode(&reviewed) && header_inputs.is_empty();
 
     let cfg0 = s.config();
     let settings0 = cfg0.settings(&req.plugin_id, MODULE);
@@ -494,32 +530,31 @@ async fn confirm(
         .or(req.record.source.as_deref())
         .unwrap_or("official");
 
-    let plan = invoke_mcp_ui_action(
-        &s,
-        &req.plugin_id,
-        json!({
-            "action": "mcp-server-prepare-upsert",
-            "mode": "add",
-            "settings": settings0,
-            "existing_pools": existing_pools,
-            "pools_with_keys": pools_with_keys,
-            "allow_local": false,
-            "label": reviewed.listing.title,
-            "url": endpoint.url,
-            "auth_headers": header_meta,
-            "agents": req.agents,
-            "load_mode": "dynamic",
-            "source": {
-                "kind": "registry",
-                "registry": registry_source,
-                "registry_name": req.record.name,
-                "version": req.record.version,
-            },
-        }),
-        REGISTRY_CALL_BUDGET,
-    )
-    .await
-    .map_err(map_action_err)?;
+    let mut upsert_call = json!({
+        "action": "mcp-server-prepare-upsert",
+        "mode": "add",
+        "settings": settings0,
+        "existing_pools": existing_pools,
+        "pools_with_keys": pools_with_keys,
+        "allow_local": false,
+        "label": reviewed.listing.title,
+        "url": endpoint.url,
+        "auth_headers": header_meta,
+        "agents": req.agents,
+        "load_mode": "dynamic",
+        "source": {
+            "kind": "registry",
+            "registry": registry_source,
+            "registry_name": req.record.name,
+            "version": req.record.version,
+        },
+    });
+    if enable_oauth {
+        upsert_call["oauth"] = json!({"enabled": true});
+    }
+    let plan = invoke_mcp_ui_action(&s, &req.plugin_id, upsert_call, REGISTRY_CALL_BUDGET)
+        .await
+        .map_err(map_action_err)?;
     map_plan_rejection(&plan)?;
 
     let master_key = s.key.clone();
@@ -549,7 +584,8 @@ async fn confirm(
     if !header_slots.is_empty() {
         s.emit("keypool.changed", json!({"plugin": plugin_id}));
     }
-    let tool_count = if supports_registry {
+    crate::gateway::mcp_servers::invalidate_mcp_catalog_cache();
+    let tool_count = if supports_registry && !enable_oauth {
         invoke_mcp_ui_action(
             &s,
             &plugin_id,

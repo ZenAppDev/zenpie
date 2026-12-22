@@ -32,9 +32,10 @@ pub(crate) use self::reasoning::{
     EFFORT_ORDER, clamp_effort, is_canonical_effort, normalize_effort_list,
 };
 pub(crate) use self::routes_sync::{
-    active_provider_plugins, effective_entry_pool, has_configured_key, normalize_provider_models,
-    protected_provider_plugins, prune_inactive_plugin_routes, prune_unconfigured_pool_routes,
-    store_router_config, sync_cached_routes,
+    active_provider_plugins, allows_anonymous_auth, effective_entry_pool, has_configured_key,
+    is_provider_configured, normalize_provider_models, protected_provider_plugins,
+    prune_inactive_plugin_routes, prune_unconfigured_pool_routes, store_router_config,
+    sync_cached_routes,
 };
 use self::routes_sync::{
     apply_initial_catalog_policy, classify_models_error, sync_routes_for_entries,
@@ -74,7 +75,16 @@ pub(crate) async fn refresh_models(
     let plugin_versions: BTreeMap<String, String> = s
         .plugin_infos()
         .into_iter()
-        .map(|info| (info.id, info.version))
+        .map(|info| {
+            let stamp = info
+                .sha256
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(info.version.as_str())
+                .to_string();
+            (info.id, stamp)
+        })
         .collect();
 
     let explicit_target = filter.plugin_id.is_some() && filter.provider_id.is_some();
@@ -115,22 +125,33 @@ pub(crate) async fn refresh_models(
         provider_id: String,
         label: String,
         pool: String,
-        is_aggregator: bool,
+        is_aggregator: Option<bool>,
         protocols: Vec<String>,
         had_prior_models: bool,
         latency_ms: u64,
         outcome: Result<Vec<ProviderModelItem>, (ProviderModelFetchStatus, String)>,
     }
-    let mut aggregator_map: BTreeMap<(String, String), bool> = BTreeMap::new();
+    let mut aggregator_map: BTreeMap<(String, String), Option<bool>> = BTreeMap::new();
     let mut tasks = Vec::new();
     let mut has_configured_provider = false;
     for item in listed.into_iter().flatten() {
         let (plugin_id, descriptors) = item;
+        let anonymous_ids: BTreeSet<String> = descriptors
+            .iter()
+            .filter(|desc| allows_anonymous_auth(&desc.auth))
+            .map(|desc| desc.id.clone())
+            .collect();
+        store.set_plugin_anonymous_providers(&plugin_id, anonymous_ids);
         for desc in descriptors {
-            let is_aggregator = desc
-                .kind
-                .as_deref()
-                .is_some_and(|k| k.eq_ignore_ascii_case("aggregator"));
+            let is_aggregator = desc.kind.as_deref().and_then(|k| {
+                if k.eq_ignore_ascii_case("aggregator") {
+                    Some(true)
+                } else if k.eq_ignore_ascii_case("direct") || k.eq_ignore_ascii_case("official") {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
             aggregator_map.insert((plugin_id.clone(), desc.id.clone()), is_aggregator);
             if filter
                 .provider_id
@@ -139,7 +160,8 @@ pub(crate) async fn refresh_models(
             {
                 continue;
             }
-            let configured = has_configured_key(&cfg, &plugin_id, &desc.pool);
+            let allows_anonymous = allows_anonymous_auth(&desc.auth);
+            let configured = is_provider_configured(&cfg, &plugin_id, &desc.pool, allows_anonymous);
             if !configured && !explicit_target {
                 store.remove_entry(&plugin_id, &desc.id);
                 continue;
@@ -386,7 +408,7 @@ pub(crate) async fn refresh_models(
                     let is_agg = aggregator_map
                         .get(&(entry.plugin_id.clone(), entry.provider_id.clone()))
                         .copied()
-                        .unwrap_or(false);
+                        .flatten();
                     catalog_plugin::EnrichRequest {
                         plugin_id: &entry.plugin_id,
                         provider_id: &entry.provider_id,

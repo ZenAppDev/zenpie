@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use serde_json::{Value, json};
 use zenpie_api::{TraceHop, federation_headers};
-use zenpie_host::wasm::{Body, unwrap_result};
+use zenpie_host::wasm::{Body, KeyOutcome, unwrap_result};
 
 use super::auth::pipeline_error_for;
 use super::catalog::plugin_error_pipeline;
-use super::dispatch::{CandidateStep, DispatchMeta, DispatchState};
+use super::dispatch::{BillingUsageSlot, CandidateStep, DispatchMeta, DispatchState};
 use super::dispatch_provider_prep::{PreparedProviderCall, prepare_provider_candidate_with_guard};
 use super::reasoning::{effective_effort_pool, effort_clamp_put, parse_effort_refusal_accepted};
 use super::route_resolve::{
@@ -24,6 +24,7 @@ use crate::gateway::routing::should_break_affinity;
 use crate::gateway::trace::InFlightGuard;
 
 const MAX_TRANSIENT_RETRIES: usize = 2;
+const MAX_KEY_ROTATIONS: usize = 2;
 
 pub(super) fn is_confirmed_quota_exhaustion(body: &[u8], markers: &[String]) -> bool {
     let Ok(text) = std::str::from_utf8(body) else {
@@ -128,6 +129,8 @@ pub(super) async fn dispatch_provider_candidate(
         model_max_output,
         effective_context_cap,
         model_pricing,
+        billing_mode,
+        provider_multiplier,
         mut sent_effort,
         upstream_path,
         req_headers,
@@ -203,6 +206,7 @@ pub(super) async fn dispatch_provider_candidate(
         let t0 = Instant::now();
         let target_telemetry_spec = s.protocol.telemetry_spec(s, &target_protocol).await;
         let emulated_served_model: ServedModelSlot = Arc::new(Mutex::new(None));
+        let emulated_billing_usage: BillingUsageSlot = Arc::new(Mutex::new(None));
         match web_search::execute_emulated_web_search(web_search::EmulateParams {
             shared: Arc::clone(s),
             plugin: Arc::clone(&plugin),
@@ -224,6 +228,7 @@ pub(super) async fn dispatch_provider_candidate(
             round0_req_json,
             target_telemetry_spec,
             upstream_served_model: Arc::clone(&emulated_served_model),
+            billing_usage: Arc::clone(&emulated_billing_usage),
         })
         .await
         {
@@ -263,6 +268,10 @@ pub(super) async fn dispatch_provider_candidate(
                         target_type: "provider",
                         target_id: Some(format!("{eff_plugin_id}:{}", candidate.provider)),
                         provider_id: Some(candidate.provider.clone()),
+                        provider_plugin: Some(eff_plugin_id.to_string()),
+                        pool: Some(pool.clone()),
+                        billing_mode,
+                        provider_multiplier,
                         zone: local_zone.as_str().to_string(),
                         cross_zone_fallback: false,
                         upstream_protocol: Some(target_protocol),
@@ -271,6 +280,7 @@ pub(super) async fn dispatch_provider_candidate(
                         pricing: model_pricing.clone(),
                         context_window: effective_context_cap,
                         upstream_served_model: Some(emulated_served_model),
+                        billing_usage_override: Some(emulated_billing_usage),
                         ..DispatchMeta::default()
                     },
                 );
@@ -351,7 +361,7 @@ pub(super) async fn dispatch_provider_candidate(
     let t0 = Instant::now();
     let mut initial_body = Some(req_body);
     let mut transient_retries = 0usize;
-    let mut quota_rotations = 0usize;
+    let mut key_rotations = 0usize;
     let mut rate_limit_retries = 0usize;
     let (mut out, mut status, mut upstream, mut upstream_headers_wire) = loop {
         let attempt_body = match initial_body.take() {
@@ -471,6 +481,8 @@ pub(super) async fn dispatch_provider_candidate(
             .map(std::mem::take)
             .unwrap_or_default();
 
+        let leased_key_id = out.last_leased_key(&pool);
+
         if matches!(status, 502..=504)
             && transient_retries < MAX_TRANSIENT_RETRIES
             && wire_body_for_retry.is_some()
@@ -489,13 +501,17 @@ pub(super) async fn dispatch_provider_candidate(
                 .as_deref()
                 .map_or(&[][..], |t| t.quota_exhausted_markers.as_slice());
             if is_confirmed_quota_exhaustion(&err_bytes, quota_markers) {
-                s.keypools
-                    .report_last_quota_exhausted(eff_plugin_id, &pool, retry_after);
-                if quota_rotations == 0
+                s.keypools.report_key_outcome(
+                    eff_plugin_id,
+                    &pool,
+                    leased_key_id.as_deref(),
+                    KeyOutcome::QuotaExhausted(retry_after),
+                );
+                if key_rotations < MAX_KEY_ROTATIONS
                     && s.keypools.has_available_key(eff_plugin_id, &pool)
                     && wire_body_for_retry.is_some()
                 {
-                    quota_rotations += 1;
+                    key_rotations += 1;
                     continue;
                 }
             } else if !has_next && rate_limit_retries == 0 && wire_body_for_retry.is_some() {
@@ -514,11 +530,44 @@ pub(super) async fn dispatch_provider_candidate(
             );
         }
 
+        if status == 402 && leased_key_id.is_some() {
+            let retry_after = parse_retry_after_header(&upstream_headers_wire);
+            s.keypools.report_key_outcome(
+                eff_plugin_id,
+                &pool,
+                leased_key_id.as_deref(),
+                KeyOutcome::QuotaExhausted(retry_after),
+            );
+            if key_rotations < MAX_KEY_ROTATIONS
+                && s.keypools.has_available_key(eff_plugin_id, &pool)
+                && wire_body_for_retry.is_some()
+            {
+                key_rotations += 1;
+                continue;
+            }
+            break (out, status, upstream, upstream_headers_wire);
+        }
+
+        if matches!(status, 401 | 403) && leased_key_id.is_some() {
+            let outcome = if status == 401 {
+                KeyOutcome::Unauthorized
+            } else {
+                KeyOutcome::QuotaExhausted(Some(Duration::from_secs(60)))
+            };
+            s.keypools
+                .report_key_outcome(eff_plugin_id, &pool, leased_key_id.as_deref(), outcome);
+            if key_rotations < MAX_KEY_ROTATIONS
+                && s.keypools.has_available_key(eff_plugin_id, &pool)
+                && wire_body_for_retry.is_some()
+            {
+                key_rotations += 1;
+                continue;
+            }
+        }
+
         break (out, status, upstream, upstream_headers_wire);
     };
-    if (status == 429 || status == 401 || status == 403 || status == 404 || status >= 500)
-        && has_next
-    {
+    if (matches!(status, 401 | 402 | 403 | 404 | 429) || status >= 500) && has_next {
         *had_target_failure = true;
         *had_affinity_breaking_failure = true;
         if is_private_local {
@@ -755,6 +804,10 @@ pub(super) async fn dispatch_provider_candidate(
                         target_type: "provider",
                         target_id: Some(format!("{eff_plugin_id}:{}", candidate.provider)),
                         provider_id: Some(candidate.provider.clone()),
+                        provider_plugin: Some(eff_plugin_id.to_string()),
+                        pool: Some(pool.clone()),
+                        billing_mode,
+                        provider_multiplier,
                         zone: local_zone.as_str().to_string(),
                         cross_zone_fallback: false,
                         upstream_protocol: Some(target_protocol),
@@ -857,6 +910,10 @@ pub(super) async fn dispatch_provider_candidate(
             target_type: "provider",
             target_id: Some(format!("{eff_plugin_id}:{}", candidate.provider)),
             provider_id: Some(candidate.provider.clone()),
+            provider_plugin: Some(eff_plugin_id.to_string()),
+            pool: Some(pool),
+            billing_mode,
+            provider_multiplier,
             zone: local_zone.as_str().to_string(),
             cross_zone_fallback: false,
             upstream_protocol: Some(protocol_str.to_string()),

@@ -7,7 +7,7 @@ use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, hairline_h, label, mono_chip, mono_text, pointer_on_hover, segmented_control,
-    state_layer_hover, status_pill, tonal_section, weight,
+    state_layer_hover, status_pill, surface_card, weight,
 };
 use cpui::{CursorIcon, Rect, Sizing, Ui};
 use cpui_icons::IconName;
@@ -314,7 +314,7 @@ pub fn render_context_card(
     let mut waffle_cells: Vec<String> = Vec::new();
     let mut next_viz_mode = viz_mode;
 
-    tonal_section(ui, p).p(14.0).gap(12.0).show(|ui| {
+    surface_card(ui, p).p(14.0).gap(12.0).show(|ui| {
         ui.row()
             .w_fill()
             .items_center()

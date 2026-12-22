@@ -10,13 +10,13 @@ use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, drawer_header_bar, floating_page_drawer, label, scroll_column, segmented_control,
+    ModalSize, c, label, modal_header_bar, modal_window, scroll_column, segmented_control,
     status_pill, tonal_section,
 };
 use crate::ui::hub_drawer::HubStream;
-use crate::ui::motion::slide_over_progress;
+use crate::ui::motion::modal_progress;
 use crate::ui::plugins::decl_action_form::{DeclActionFormState, find_action};
-use cpui::{Key, Ui};
+use cpui::Ui;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -704,7 +704,7 @@ impl MatrixWorkbenchState {
         _effects: &mut Vec<MatrixSideEffect>,
     ) {
         let is_open = self.paste_sheet.is_some();
-        let progress = slide_over_progress(
+        let progress = modal_progress(
             ui,
             "matrix-paste-import-drawer",
             is_open,
@@ -740,81 +740,88 @@ impl MatrixWorkbenchState {
         let mut trigger_manual_submit = false;
         let mut pending_hub_req: Option<Request> = None;
 
-        let drawer = floating_page_drawer(ui, p, progress, |ui| {
-            if drawer_header_bar(ui, p, "手动添加 / 粘贴导入", None).clicked() {
-                close_now = true;
-            }
-            let Some(sheet) = self.paste_sheet.as_mut() else {
-                return;
-            };
-            scroll_column(ui).px(20.0).py(16.0).gap(10.0).show(|ui| {
-                if sheet.busy {
-                    label(ui, type_scale::SUB, p.text_secondary, "正在调用插件处理…");
+        let modal = modal_window(
+            ui,
+            p,
+            ModalSize::Standard,
+            progress,
+            !props.key_sheet_open,
+            |ui| {
+                if modal_header_bar(ui, p, "手动添加 / 粘贴导入", None).clicked() {
+                    close_now = true;
                 }
-                if let Some(err) = &sheet.error {
-                    ui.row()
-                        .w_fill()
-                        .p(10.0)
-                        .rounded(8.0)
-                        .bg(c(p.error_soft))
-                        .show(|ui| {
-                            label(ui, type_scale::SUB, p.error, err).w_fill();
-                        });
-                }
-
-                let step_kind = match &sheet.step {
-                    SheetStep::Compose => 0,
-                    SheetStep::SkillCandidates(_) => 1,
-                    SheetStep::SkillReview(_) => 2,
-                    SheetStep::Done(_) => 3,
+                let Some(sheet) = self.paste_sheet.as_mut() else {
+                    return;
                 };
-                match step_kind {
-                    0 => {
-                        sheet.render_compose(
-                            ui,
-                            props,
-                            &mut jump_existing,
-                            &mut trigger_parse,
-                            &mut trigger_import_parsed,
-                            &mut trigger_manual_submit,
-                        );
+                scroll_column(ui).px(20.0).py(16.0).gap(10.0).show(|ui| {
+                    if sheet.busy {
+                        label(ui, type_scale::SUB, p.text_secondary, "正在调用插件处理…");
                     }
-                    1 => {
-                        if let SheetStep::SkillCandidates(repo) = &sheet.step {
-                            let repo_arc = repo.clone();
-                            if let Some(req) = sheet.render_skill_candidates(ui, p, &repo_arc) {
-                                pending_hub_req = Some(req);
-                            }
-                        }
-                    }
-                    2 => {
-                        if let SheetStep::SkillReview(rev) = &sheet.step {
-                            let rev_arc = rev.clone();
-                            if let Some(req) = sheet.render_skill_review(ui, p, &rev_arc) {
-                                pending_hub_req = Some(req);
-                            }
-                        }
-                    }
-                    _ => {
-                        if let SheetStep::Done(msg) = &sheet.step {
-                            ui.column().w_fill().gap(12.0).show(|ui| {
-                                ui.row().show(|ui| {
-                                    status_pill(ui, p, Status::Ok, "导入完成");
-                                });
-                                label(ui, type_scale::BODY, p.text_primary, msg).w_fill();
-                                ui.row().w_fill().justify_end().show(|ui| {
-                                    if ui.button("完成").primary().clicked() {
-                                        close_now = true;
-                                    }
-                                });
+                    if let Some(err) = &sheet.error {
+                        ui.row()
+                            .w_fill()
+                            .p(10.0)
+                            .rounded(8.0)
+                            .bg(c(p.error_soft))
+                            .show(|ui| {
+                                label(ui, type_scale::SUB, p.error, err).w_fill();
                             });
+                    }
+
+                    let step_kind = match &sheet.step {
+                        SheetStep::Compose => 0,
+                        SheetStep::SkillCandidates(_) => 1,
+                        SheetStep::SkillReview(_) => 2,
+                        SheetStep::Done(_) => 3,
+                    };
+                    match step_kind {
+                        0 => {
+                            sheet.render_compose(
+                                ui,
+                                props,
+                                &mut jump_existing,
+                                &mut trigger_parse,
+                                &mut trigger_import_parsed,
+                                &mut trigger_manual_submit,
+                            );
+                        }
+                        1 => {
+                            if let SheetStep::SkillCandidates(repo) = &sheet.step {
+                                let repo_arc = repo.clone();
+                                if let Some(req) = sheet.render_skill_candidates(ui, p, &repo_arc) {
+                                    pending_hub_req = Some(req);
+                                }
+                            }
+                        }
+                        2 => {
+                            if let SheetStep::SkillReview(rev) = &sheet.step {
+                                let rev_arc = rev.clone();
+                                if let Some(req) = sheet.render_skill_review(ui, p, &rev_arc) {
+                                    pending_hub_req = Some(req);
+                                }
+                            }
+                        }
+                        _ => {
+                            if let SheetStep::Done(msg) = &sheet.step {
+                                ui.column().w_fill().gap(12.0).show(|ui| {
+                                    ui.row().show(|ui| {
+                                        status_pill(ui, p, Status::Ok, "导入完成");
+                                    });
+                                    label(ui, type_scale::BODY, p.text_primary, msg).w_fill();
+                                    ui.row().w_fill().justify_end().show(|ui| {
+                                        if ui.button("完成").primary().clicked() {
+                                            close_now = true;
+                                        }
+                                    });
+                                });
+                            }
                         }
                     }
-                }
-            });
-        });
+                });
+            },
+        );
 
-        if drawer.outside_clicked || (!props.key_sheet_open && ui.take_key(Key::Escape)) {
+        if modal.should_close() {
             close_now = true;
         }
         if let Some(existing_id) = jump_existing {

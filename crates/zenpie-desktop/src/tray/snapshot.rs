@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -14,6 +15,7 @@ use zenpie_api::{
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::Endpoint;
 
+use crate::agent_labels::AgentModelSupport;
 use crate::agent_sync::load_agent_sync_policies;
 use crate::daemonctl::{ADMIN_KEY_FILE, DaemonCtl};
 use crate::matrix::{MODULE as MATRIX_MODULE, PEER_PREFIX, active_mcp_capabilities};
@@ -70,6 +72,7 @@ pub(super) struct FileStamp {
     exists: bool,
     len: u64,
     modified: Option<SystemTime>,
+    content_hash: Option<u64>,
 }
 
 impl FileStamp {
@@ -79,24 +82,42 @@ impl FileStamp {
                 exists: true,
                 len: meta.len(),
                 modified: meta.modified().ok(),
+                content_hash: None,
             },
             Err(_) => Self::default(),
         }
     }
+
+    fn of_with_content(path: &Path) -> Self {
+        let mut stamp = Self::of(path);
+        if stamp.exists {
+            stamp.content_hash = read_rev_hash(path);
+        }
+        stamp
+    }
+}
+
+fn read_rev_hash(path: &Path) -> Option<u64> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some(hasher.finish())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct LocalAgentDiskStamp {
-    pub(super) state_files: [FileStamp; 3],
+    pub(super) state_files: [FileStamp; 4],
     pub(super) plugins_dir: FileStamp,
 }
 
 pub(super) fn capture_agent_disk_stamp(dirs: &Dirs) -> LocalAgentDiskStamp {
+    let local_rev_path = dirs.plugins().join(".local-rev");
     LocalAgentDiskStamp {
         state_files: [
             FileStamp::of(&dirs.data.join("agent-active.json")),
             FileStamp::of(&dirs.data.join("agent-trust-ledger.toml")),
             FileStamp::of(&dirs.agent_sync_state_path()),
+            FileStamp::of_with_content(&local_rev_path),
         ],
         plugins_dir: FileStamp::of(&dirs.plugins()),
     }
@@ -251,14 +272,29 @@ pub(super) fn build_agent_items_with_traffic(
                 continue;
             }
             let policy = policies.get(&p.id).cloned().unwrap_or_default();
+            let caps = crate::agent_labels::capabilities_for(&p.id);
             let traffic_model = traffic_agents.get(&agent_id).cloned().flatten();
-            let raw_active_model = policy
-                .default_model
-                .clone()
-                .filter(|m| !m.trim().is_empty())
-                .or(traffic_model)
-                .unwrap_or_else(|| default_route.clone());
-            let active_model = desktop_model::model_names::display_model_name(&raw_active_model);
+            let (active_model, context_cap, row_global_context_cap) = match caps.model_support {
+                AgentModelSupport::None => (String::new(), None, None),
+                AgentModelSupport::Manual => {
+                    let model = traffic_model
+                        .map(|m| desktop_model::model_names::display_model_name(&m))
+                        .unwrap_or_else(|| "手动配置".to_string());
+                    (model, None, None)
+                }
+                AgentModelSupport::Sync => {
+                    let raw_active_model = policy
+                        .default_model
+                        .clone()
+                        .filter(|m| !m.trim().is_empty())
+                        .or(traffic_model)
+                        .unwrap_or_else(|| default_route.clone());
+                    let model = desktop_model::model_names::display_model_name(&raw_active_model);
+                    let cap = model_policy
+                        .and_then(|mp| mp.per_agent_max_context_tokens.get(&agent_id).copied());
+                    (model, cap, global_context_cap)
+                }
+            };
             let icon_svg = read_agent_icon(dirs, &p.id);
             let synced = synced_record || seen_in_traffic;
             let mode_label = if synced_record {
@@ -270,8 +306,6 @@ pub(super) fn build_agent_items_with_traffic(
             };
             let display_name =
                 crate::agent_labels::resolve_agent_label_with_fallback(&p.id, &p.name);
-            let context_cap =
-                model_policy.and_then(|mp| mp.per_agent_max_context_tokens.get(&agent_id).copied());
             included_agent_ids.insert(agent_id.clone());
             rows.push(TrayAgentItem {
                 id: p.id,
@@ -282,7 +316,7 @@ pub(super) fn build_agent_items_with_traffic(
                 synced,
                 mode_label,
                 context_cap,
-                global_context_cap,
+                global_context_cap: row_global_context_cap,
             });
         }
     }
@@ -314,13 +348,28 @@ pub(super) fn build_agent_items_with_traffic(
         if !from_traffic && !synced_record {
             continue;
         }
-        let raw_active_model = policy
-            .default_model
-            .clone()
-            .filter(|m| !m.trim().is_empty())
-            .or(traffic_model)
-            .unwrap_or_else(|| default_route.clone());
-        let active_model = desktop_model::model_names::display_model_name(&raw_active_model);
+        let caps = crate::agent_labels::capabilities_for(&plugin_id);
+        let (active_model, context_cap, row_global_context_cap) = match caps.model_support {
+            AgentModelSupport::None => (String::new(), None, None),
+            AgentModelSupport::Manual => {
+                let model = traffic_model
+                    .map(|m| desktop_model::model_names::display_model_name(&m))
+                    .unwrap_or_else(|| "手动配置".to_string());
+                (model, None, None)
+            }
+            AgentModelSupport::Sync => {
+                let raw_active_model = policy
+                    .default_model
+                    .clone()
+                    .filter(|m| !m.trim().is_empty())
+                    .or(traffic_model)
+                    .unwrap_or_else(|| default_route.clone());
+                let model = desktop_model::model_names::display_model_name(&raw_active_model);
+                let cap = model_policy
+                    .and_then(|mp| mp.per_agent_max_context_tokens.get(&agent_id).copied());
+                (model, cap, global_context_cap)
+            }
+        };
         let icon_svg = read_agent_icon(dirs, &plugin_id);
         let display_name = crate::agent_labels::read_manifest_ui_label(&dirs.plugins(), &plugin_id)
             .map(|lbl| crate::agent_labels::resolve_agent_label_with_fallback(&plugin_id, &lbl))
@@ -330,8 +379,6 @@ pub(super) fn build_agent_items_with_traffic(
         } else {
             "已接入流量".into()
         };
-        let context_cap =
-            model_policy.and_then(|mp| mp.per_agent_max_context_tokens.get(&agent_id).copied());
         rows.push(TrayAgentItem {
             id: plugin_id,
             agent_id,
@@ -341,7 +388,7 @@ pub(super) fn build_agent_items_with_traffic(
             synced: true,
             mode_label,
             context_cap,
-            global_context_cap,
+            global_context_cap: row_global_context_cap,
         });
     }
 

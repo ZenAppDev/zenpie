@@ -20,11 +20,11 @@ use zenpie_x::sync::{
     SyncConflictPolicy as CoreSyncConflictPolicy, SyncError, SyncKey, SyncLock, SyncManifest,
     SyncState, canonical_json_bytes, is_hard_excluded, normalize_lf, sha256_hex,
 };
-use zenpie_x::{atomic_write_restricted, now_unix_secs, remove_if_exists};
+use zenpie_x::{atomic_write, atomic_write_restricted, now_unix_secs, remove_if_exists};
 
 pub(crate) use self::http::admin_routes;
 use self::local::{
-    effective_base_hashes, export_local_files, extract_pending_agent_active,
+    delete_local_files, effective_base_hashes, export_local_files, extract_pending_agent_active,
     filter_remote_for_scope, has_local_domain_data, import_local_files, parse_remote_manifest,
     refresh_local_timestamps, remote_has_enabled_local_domain,
 };
@@ -33,22 +33,62 @@ pub(crate) use self::snapshot::{
 };
 use super::Shared;
 
-fn api_conflict_policy(p: CoreSyncConflictPolicy) -> ApiSyncConflictPolicy {
-    match p {
-        CoreSyncConflictPolicy::LatestWins => ApiSyncConflictPolicy::LatestWins,
-        CoreSyncConflictPolicy::Manual => ApiSyncConflictPolicy::Manual,
+const TOMBSTONE_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
+const MAX_MANIFEST_TOMBSTONES: usize = 256;
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct ResolutionPin {
+    local_hash: Option<String>,
+    remote_hash: Option<String>,
+}
+
+fn load_resolution_pins(s: &Shared) -> BTreeMap<String, ResolutionPin> {
+    let path = s
+        .dirs
+        .sync_state_path()
+        .with_file_name("sync-resolution-pins.json");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| zenpie_x::json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_resolution_pins(s: &Shared, pins: &BTreeMap<String, ResolutionPin>) {
+    let path = s
+        .dirs
+        .sync_state_path()
+        .with_file_name("sync-resolution-pins.json");
+    if pins.is_empty() {
+        let _ = remove_if_exists(&path);
+    } else if let Ok(val) = zenpie_x::json::to_value(pins) {
+        let _ = atomic_write(&path, &canonical_json_bytes(&val));
     }
 }
 
-fn core_conflict_policy(p: ApiSyncConflictPolicy) -> CoreSyncConflictPolicy {
-    match p {
-        ApiSyncConflictPolicy::Manual => CoreSyncConflictPolicy::Manual,
-        ApiSyncConflictPolicy::LatestWins | _ => CoreSyncConflictPolicy::LatestWins,
-    }
+fn filter_pinned_resolutions(
+    resolutions: &BTreeMap<String, ConflictResolution>,
+    pins: &BTreeMap<String, ResolutionPin>,
+    local_files: &BTreeMap<String, Vec<u8>>,
+    remote_files: &BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<String, ConflictResolution> {
+    resolutions
+        .iter()
+        .filter(|(p, _)| {
+            pins.get(*p).is_some_and(|pin| {
+                pin.local_hash == local_files.get(*p).map(|b| sha256_hex(b))
+                    && pin.remote_hash == remote_files.get(*p).map(|b| sha256_hex(b))
+            })
+        })
+        .map(|(k, &v)| (k.clone(), v))
+        .collect()
 }
 
 fn config_to_dto(cfg: &SyncConfig, key: Option<&SyncKey>, has_git_token: bool) -> SyncConfigDto {
     let (github_owner, github_repo) = parse_repo_slug(&cfg.remote_url).unwrap_or_default();
+    let conflict_policy = match cfg.conflict_policy {
+        CoreSyncConflictPolicy::LatestWins => ApiSyncConflictPolicy::LatestWins,
+        CoreSyncConflictPolicy::Manual => ApiSyncConflictPolicy::Manual,
+    };
     SyncConfigDto {
         enabled: cfg.enabled,
         remote_url: cfg.remote_url.clone(),
@@ -62,7 +102,7 @@ fn config_to_dto(cfg: &SyncConfig, key: Option<&SyncKey>, has_git_token: bool) -
         sync_agents_md: cfg.sync_agents_md,
         auto_fetch_interval_mins: cfg.auto_fetch_interval_mins,
         auto_sync: cfg.auto_sync,
-        conflict_policy: api_conflict_policy(cfg.conflict_policy),
+        conflict_policy,
         proxy: cfg.proxy.clone(),
         sync_key_phrase: None,
         generate_sync_key: false,
@@ -85,18 +125,10 @@ fn conflict_to_api(c: &ConflictEntry) -> SyncConflictItem {
     }
 }
 
-fn load_sync_key(s: &Shared) -> Result<Option<SyncKey>, SyncError> {
-    SyncKey::load_from_env_or_file(&s.dirs.sync_key_path()).map_err(SyncError::from)
-}
-
 fn load_git_token(s: &Shared) -> Option<String> {
-    if let Ok(env_tok) = std::env::var("ZENPIE_SYNC_GIT_TOKEN")
-        && !env_tok.trim().is_empty()
-    {
-        return Some(env_tok.trim().to_string());
-    }
-    std::fs::read_to_string(s.dirs.sync_git_token_path())
+    std::env::var("ZENPIE_SYNC_GIT_TOKEN")
         .ok()
+        .or_else(|| std::fs::read_to_string(s.dirs.sync_git_token_path()).ok())
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
 }
@@ -126,7 +158,6 @@ fn build_local_tree(
     include_local_domain: bool,
     pending_agent_active: &[String],
 ) -> Result<BTreeMap<String, Vec<u8>>, SyncError> {
-    let path_ctx = PathContext::current(&s.dirs, None);
     let gw = export_gateway_snapshot_with_pending(
         s,
         sync_cfg,
@@ -138,39 +169,40 @@ fn build_local_tree(
         .into_iter()
         .map(|(k, v)| (k, normalize_lf(&v)))
         .collect();
-
     if include_local_domain {
-        let local = export_local_files(s, sync_cfg, &path_ctx)?;
-        tree.extend(local);
+        tree.extend(export_local_files(
+            s,
+            sync_cfg,
+            &PathContext::current(&s.dirs, None),
+        )?);
     }
-
     if sync_cfg.sync_secrets {
         let key = sync_key.ok_or_else(|| {
             SyncError::DecryptFailed(
                 "已开启凭据同步（sync_secrets = true），但本机未配置 SyncKey".into(),
             )
         })?;
-        let envelope = SecretsEnvelope::seal_map(key, &gw.secrets, existing_remote_secrets)?;
-        let val =
-            zenpie_x::json::to_value(&envelope).map_err(|e| SyncError::Invalid(e.to_string()))?;
+        let env = SecretsEnvelope::seal_map(key, &gw.secrets, existing_remote_secrets)?;
+        let val = zenpie_x::json::to_value(&env).map_err(|e| SyncError::Invalid(e.to_string()))?;
         tree.insert(
             "secrets/secrets.enc.json".into(),
             canonical_json_bytes(&val),
         );
     }
-
     Ok(tree)
 }
 
 fn parse_remote_secrets(
     remote: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Option<SecretsEnvelope>, SyncError> {
-    let Some(raw) = remote.get("secrets/secrets.enc.json") else {
-        return Ok(None);
-    };
-    let env: SecretsEnvelope = zenpie_x::json::from_slice(raw)
-        .map_err(|e| SyncError::DecryptFailed(format!("secrets/secrets.enc.json 格式损坏：{e}")))?;
-    Ok(Some(env))
+    remote
+        .get("secrets/secrets.enc.json")
+        .map(|raw| {
+            zenpie_x::json::from_slice(raw).map_err(|e| {
+                SyncError::DecryptFailed(format!("secrets/secrets.enc.json 格式损坏：{e}"))
+            })
+        })
+        .transpose()
 }
 
 fn verify_and_open_remote_secrets(
@@ -187,29 +219,230 @@ fn verify_and_open_remote_secrets(
     let key = sync_key.ok_or_else(|| {
         SyncError::DecryptFailed("远端包含加密凭据且本机已开启 sync_secrets，但缺少 SyncKey".into())
     })?;
-    if let Some(raw_manifest) = remote.get("manifest.json")
-        && let Ok(manifest) = zenpie_x::json::from_slice::<SyncManifest>(raw_manifest)
-        && let Some(expected_fp) = manifest.sync_key_fingerprint.as_deref()
-    {
-        key.verify_fingerprint(expected_fp)?;
+    if let Some(fp) = parse_remote_manifest(remote).and_then(|m| m.sync_key_fingerprint) {
+        key.verify_fingerprint(&fp)?;
     }
     env.open_map(key).map_err(SyncError::from)
 }
 
+struct SyncPlanCtx<'a> {
+    cfg: &'a SyncConfig,
+    key: Option<&'a SyncKey>,
+    policy: CoreSyncConflictPolicy,
+    ignore_errors: bool,
+}
+
+struct PlannedSync {
+    now: u64,
+    remote_commit: Option<String>,
+    remote_full: BTreeMap<String, Vec<u8>>,
+    remote_manifest: Option<SyncManifest>,
+    include_local: bool,
+    local_files: BTreeMap<String, Vec<u8>>,
+    remote_scoped: BTreeMap<String, Vec<u8>>,
+    plan: zenpie_x::sync::ThreeWayPlan,
+    auto_resolutions: BTreeMap<String, ConflictResolution>,
+}
+
+async fn evaluate_plan(
+    s: &Shared,
+    backend: Option<&plugin_transport::SyncBackendPlugin>,
+    ctx: &SyncPlanCtx<'_>,
+    state: &mut SyncState,
+    remote_full: BTreeMap<String, Vec<u8>>,
+    refresh_ts: bool,
+) -> Result<PlannedSync, SyncError> {
+    let now = now_unix_secs();
+    let include_local =
+        has_local_domain_data(s, ctx.cfg) || remote_has_enabled_local_domain(&remote_full, ctx.cfg);
+    let existing_secrets = if ctx.ignore_errors {
+        parse_remote_secrets(&remote_full).ok().flatten()
+    } else {
+        parse_remote_secrets(&remote_full)?
+    };
+    let built = build_local_tree(
+        s,
+        ctx.cfg,
+        ctx.key,
+        existing_secrets.as_ref(),
+        include_local,
+        &state.pending_agent_active,
+    );
+    let local_files = if ctx.ignore_errors {
+        built.unwrap_or_default()
+    } else {
+        built?
+    };
+    let remote_scoped = filter_remote_for_scope(&remote_full, include_local, ctx.cfg);
+    let remote_manifest = parse_remote_manifest(&remote_full);
+    let plugin_id = backend.map(|b| b.plugin_id.as_str());
+    if refresh_ts {
+        refresh_local_timestamps(state, &local_files, now, plugin_id);
+    }
+    let eff_base = effective_base_hashes(state, &local_files, &remote_scoped, plugin_id);
+    let pins = load_resolution_pins(s);
+    let active_res =
+        filter_pinned_resolutions(&state.resolutions, &pins, &local_files, &remote_scoped);
+    let (plan, auto_resolutions) = plugin_transport::plan_merge(
+        s,
+        backend,
+        plugin_transport::MergeInputs {
+            base_hashes: &eff_base,
+            local_files: &local_files,
+            remote_files: &remote_scoped,
+            resolutions: &active_res,
+            policy: ctx.policy,
+            local_updated_at: &state.local_file_updated_at,
+            remote_manifest: remote_manifest.as_ref(),
+        },
+    )
+    .await?;
+    Ok(PlannedSync {
+        now,
+        remote_commit: state.last_remote_commit.clone(),
+        remote_full,
+        remote_manifest,
+        include_local,
+        local_files,
+        remote_scoped,
+        plan,
+        auto_resolutions,
+    })
+}
+
+async fn load_active_backend(
+    s: &Shared,
+    cfg: &SyncConfig,
+) -> Result<(plugin_transport::SyncBackendPlugin, Option<String>), SyncError> {
+    if !cfg.enabled || cfg.remote_url.trim().is_empty() {
+        return Err(SyncError::NotConfigured);
+    }
+    Ok((
+        plugin_transport::require_sync_backend(s).await?,
+        load_git_token(s),
+    ))
+}
+
+async fn fetch_and_plan(
+    s: &Shared,
+    backend: &plugin_transport::SyncBackendPlugin,
+    ctx: &SyncPlanCtx<'_>,
+    token: Option<&str>,
+    state: &mut SyncState,
+) -> Result<PlannedSync, SyncError> {
+    let remote_commit = plugin_transport::fetch_head(s, backend, ctx.cfg, token).await?;
+    let remote_full = match &remote_commit {
+        Some(c) => plugin_transport::read_tree(s, backend, ctx.cfg, token, c, false).await?,
+        None => BTreeMap::new(),
+    };
+    state.last_remote_commit = remote_commit;
+    evaluate_plan(s, Some(backend), ctx, state, remote_full, true).await
+}
+
+fn record_remote_path_in_state(
+    state: &mut SyncState,
+    path: &str,
+    remote_scoped: &BTreeMap<String, Vec<u8>>,
+    remote_manifest: Option<&SyncManifest>,
+    now: u64,
+) {
+    if let Some(bytes) = remote_scoped.get(path) {
+        let h = sha256_hex(bytes);
+        state.base_hashes.insert(path.to_string(), h.clone());
+        state.local_file_hashes.insert(path.to_string(), h);
+        let rts = remote_manifest
+            .and_then(|m| m.file_updated_at.get(path).copied().or(Some(m.updated_at)))
+            .unwrap_or(now);
+        state.local_file_updated_at.insert(path.to_string(), rts);
+    } else {
+        state.base_hashes.remove(path);
+        state.local_file_hashes.remove(path);
+        state.local_file_updated_at.remove(path);
+    }
+}
+
+fn build_manifest_timestamps(
+    merged_files: &BTreeMap<String, Vec<u8>>,
+    local_ahead: &[String],
+    initial_commit: bool,
+    local_updated_at: &BTreeMap<String, u64>,
+    remote_manifest: Option<&SyncManifest>,
+    now: u64,
+) -> BTreeMap<String, u64> {
+    let prev_ts = remote_manifest.map(|m| &m.file_updated_at);
+    let prev_updated_at = remote_manifest.map_or(0, |m| m.updated_at);
+    let local_set: BTreeSet<&str> = local_ahead.iter().map(String::as_str).collect();
+    let local_ts = |p: &String| {
+        local_updated_at
+            .get(p)
+            .copied()
+            .filter(|&t| t > 0)
+            .unwrap_or(now)
+    };
+    let mut out: BTreeMap<String, u64> = merged_files
+        .keys()
+        .filter(|p| p.as_str() != "manifest.json")
+        .map(|p| {
+            let ts = if local_set.contains(p.as_str()) || initial_commit {
+                local_ts(p)
+            } else {
+                prev_ts
+                    .and_then(|m| m.get(p).copied())
+                    .unwrap_or(prev_updated_at)
+            };
+            (p.clone(), ts)
+        })
+        .collect();
+    let cutoff = now.saturating_sub(TOMBSTONE_RETENTION_SECS);
+    let mut tombstones: Vec<(String, u64)> = local_ahead
+        .iter()
+        .filter(|p| p.as_str() != "manifest.json" && !merged_files.contains_key(*p))
+        .map(|p| (p.clone(), local_ts(p)))
+        .chain(
+            prev_ts
+                .into_iter()
+                .flat_map(|m| m.iter())
+                .filter(|&(p, &ts)| {
+                    p != "manifest.json"
+                        && !merged_files.contains_key(p)
+                        && ts >= cutoff
+                        && !local_set.contains(p.as_str())
+                })
+                .map(|(p, &ts)| (p.clone(), ts)),
+        )
+        .collect();
+    tombstones.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    tombstones.truncate(MAX_MANIFEST_TOMBSTONES);
+    out.extend(tombstones);
+    out
+}
+
+fn finalize_synced_state(
+    s: &Shared,
+    state: &mut SyncState,
+    commit: Option<String>,
+    now: u64,
+    pins: Option<&BTreeMap<String, ResolutionPin>>,
+) -> Result<(), SyncError> {
+    state.pending_conflicts.clear();
+    if pins.is_none() {
+        state.resolutions.clear();
+    }
+    state.last_synced_commit = commit;
+    state.last_synced_at = Some(now);
+    state.save(&s.dirs.sync_state_path())?;
+    save_resolution_pins(s, pins.unwrap_or(&BTreeMap::new()));
+    Ok(())
+}
+
 pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
     let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
-    let state = SyncState::load(&s.dirs.sync_state_path());
-    let key = load_sync_key(s).ok().flatten();
+    let mut state = SyncState::load(&s.dirs.sync_state_path());
+    let key = SyncKey::load_from_env_or_file(&s.dirs.sync_key_path())
+        .ok()
+        .flatten();
     let has_token = load_git_token(s).is_some();
     let backend = plugin_transport::discover_sync_backend(s).await;
-    let git_available = backend.is_some();
-    let git_version = backend.as_ref().map(|b| b.label.clone());
-    let sync_plugin_id = backend.as_ref().map(|b| b.plugin_id.clone());
-    let sync_plugin_name = backend.as_ref().map(|b| b.label.clone());
-    let backend_ui = backend
-        .as_ref()
-        .and_then(|b| b.ui_hints.clone())
-        .map(Box::new);
 
     let (local_ahead, remote_ahead, converged, conflicts) =
         if cfg.enabled && backend.as_ref().is_some_and(|b| b.plan_merge) {
@@ -219,44 +452,19 @@ pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
                     .unwrap_or_default(),
                 _ => BTreeMap::new(),
             };
-            let include_local = has_local_domain_data(s, &cfg)
-                || remote_has_enabled_local_domain(&remote_full, &cfg);
-            let existing_secrets = parse_remote_secrets(&remote_full).ok().flatten();
-            let local_files = build_local_tree(
-                s,
-                &cfg,
-                key.as_ref(),
-                existing_secrets.as_ref(),
-                include_local,
-                &state.pending_agent_active,
-            )
-            .unwrap_or_default();
-            let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
-            let eff_base = effective_base_hashes(
-                &state,
-                &local_files,
-                &remote_scoped,
-                sync_plugin_id.as_deref(),
-            );
-            let (plan, _) = plugin_transport::plan_merge(
-                s,
-                backend.as_ref(),
-                plugin_transport::MergeInputs {
-                    base_hashes: &eff_base,
-                    local_files: &local_files,
-                    remote_files: &remote_scoped,
-                    resolutions: &state.resolutions,
-                    policy: CoreSyncConflictPolicy::Manual,
-                    local_updated_at: &state.local_file_updated_at,
-                    remote_manifest: None,
-                },
-            )
-            .await?;
-            let conflicts = plan.conflicts.iter().map(conflict_to_api).collect();
+            let ctx = SyncPlanCtx {
+                cfg: &cfg,
+                key: key.as_ref(),
+                policy: CoreSyncConflictPolicy::Manual,
+                ignore_errors: true,
+            };
+            let planned =
+                evaluate_plan(s, backend.as_ref(), &ctx, &mut state, remote_full, false).await?;
+            let conflicts = planned.plan.conflicts.iter().map(conflict_to_api).collect();
             (
-                plan.local_ahead,
-                plan.remote_ahead,
-                plan.converged,
+                planned.plan.local_ahead,
+                planned.plan.remote_ahead,
+                planned.plan.converged,
                 conflicts,
             )
         } else {
@@ -274,10 +482,10 @@ pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
 
     Ok(SyncStatus {
         enabled: cfg.enabled,
-        git_available,
-        git_version,
-        sync_plugin_id,
-        sync_plugin_name,
+        git_available: backend.is_some(),
+        git_version: backend.as_ref().map(|b| b.label.clone()),
+        sync_plugin_id: backend.as_ref().map(|b| b.plugin_id.clone()),
+        sync_plugin_name: backend.as_ref().map(|b| b.label.clone()),
         config: config_to_dto(&cfg, key.as_ref(), has_token),
         last_synced_commit: state.last_synced_commit,
         last_synced_at: state.last_synced_at,
@@ -288,7 +496,7 @@ pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
         conflicts,
         pending_install_plugins: state.pending_install_plugins,
         pending_sync_agents: state.pending_sync_agents,
-        backend_ui,
+        backend_ui: backend.and_then(|b| b.ui_hints).map(Box::new),
     })
 }
 
@@ -322,7 +530,10 @@ pub(crate) fn update_sync_config(
     cfg.sync_agents_md = req.sync_agents_md;
     cfg.auto_fetch_interval_mins = req.auto_fetch_interval_mins;
     cfg.auto_sync = req.auto_sync;
-    cfg.conflict_policy = core_conflict_policy(req.conflict_policy);
+    cfg.conflict_policy = match req.conflict_policy {
+        ApiSyncConflictPolicy::Manual => CoreSyncConflictPolicy::Manual,
+        ApiSyncConflictPolicy::LatestWins | _ => CoreSyncConflictPolicy::LatestWins,
+    };
     let proxy = req.proxy.trim();
     cfg.proxy = if proxy.is_empty() {
         "inherit".into()
@@ -339,40 +550,39 @@ pub(crate) fn update_sync_config(
     }
 
     let mut generated_sync_key = None;
-    let mut active_key = load_sync_key(s)?;
-    if let Some(phrase) = req
+    let mut active_key = SyncKey::load_from_env_or_file(&s.dirs.sync_key_path())?;
+    let next_key = if let Some(phrase) = req
         .sync_key_phrase
         .as_deref()
         .filter(|p| !p.trim().is_empty())
     {
-        let parsed = SyncKey::from_recovery_phrase(phrase)?;
-        parsed.save_to_file(&s.dirs.sync_key_path())?;
-        active_key = Some(parsed);
+        Some(SyncKey::from_recovery_phrase(phrase)?)
     } else if req.generate_sync_key {
         let fresh = SyncKey::generate()?;
-        fresh.save_to_file(&s.dirs.sync_key_path())?;
         generated_sync_key = Some(fresh.to_recovery_phrase());
-        active_key = Some(fresh);
+        Some(fresh)
+    } else {
+        None
+    };
+    if let Some(k) = next_key {
+        k.save_to_file(&s.dirs.sync_key_path())?;
+        active_key = Some(k);
     }
 
     cfg.save(&s.dirs.sync_config_path())?;
     if prev_remote != cfg.remote_url || prev_branch != cfg.branch {
-        let mut state = SyncState::load(&s.dirs.sync_state_path());
-        state.last_synced_commit = None;
-        state.last_synced_at = None;
-        state.last_remote_commit = None;
-        state.base_hashes.clear();
-        state.local_file_hashes.clear();
-        state.local_file_updated_at.clear();
-        state.pending_conflicts.clear();
-        state.resolutions.clear();
-        state.pending_agent_active.clear();
-        let _ = state.save(&s.dirs.sync_state_path());
+        let prev = SyncState::load(&s.dirs.sync_state_path());
+        let _ = SyncState {
+            pending_install_plugins: prev.pending_install_plugins,
+            pending_sync_agents: prev.pending_sync_agents,
+            ..SyncState::default()
+        }
+        .save(&s.dirs.sync_state_path());
+        save_resolution_pins(s, &BTreeMap::new());
     }
-    let has_token = load_git_token(s).is_some();
     s.emit("sync.status_changed", json!({"what": "config.updated"}));
     Ok(SyncConfigUpdateResponse {
-        config: config_to_dto(&cfg, active_key.as_ref(), has_token),
+        config: config_to_dto(&cfg, active_key.as_ref(), load_git_token(s).is_some()),
         generated_sync_key,
     })
 }
@@ -382,88 +592,43 @@ pub(crate) async fn sync_test(
     req: SyncTestRequest,
 ) -> Result<SyncTestResult, SyncError> {
     let backend = plugin_transport::require_sync_backend(s).await?;
-    let saved_cfg = SyncConfig::load(&s.dirs.sync_config_path()).unwrap_or_default();
-    let token_override = req
+    let saved = SyncConfig::load(&s.dirs.sync_config_path()).unwrap_or_default();
+    let token = req
         .git_token
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .map(str::to_string);
-    let token = token_override.or_else(|| load_git_token(s));
-    let target = if req.remote_url.trim().is_empty() {
-        saved_cfg.remote_url.clone()
+        .map(str::to_string)
+        .or_else(|| load_git_token(s));
+    let target = req.remote_url.trim();
+    let target = if target.is_empty() {
+        &saved.remote_url
     } else {
-        req.remote_url.trim().to_string()
+        target
     };
     let branch = if req.branch.trim().is_empty() {
-        saved_cfg.branch
+        &saved.branch
     } else {
-        req.branch
+        &req.branch
     };
-    plugin_transport::test_connection(s, &backend, &target, &branch, token.as_deref()).await
+    plugin_transport::test_connection(s, &backend, target, branch, token.as_deref()).await
 }
 
 pub(crate) async fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
     let _lock = SyncLock::try_acquire(&s.dirs.sync_lock_path())?;
     let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
-    if !cfg.enabled || cfg.remote_url.trim().is_empty() {
-        return Err(SyncError::NotConfigured);
-    }
-    let backend = plugin_transport::require_sync_backend(s).await?;
-    let token = load_git_token(s);
-    let remote_commit = plugin_transport::fetch_head(s, &backend, &cfg, token.as_deref()).await?;
-
+    let (backend, token) = load_active_backend(s, &cfg).await?;
     let mut state = SyncState::load(&s.dirs.sync_state_path());
-    state.last_remote_commit = remote_commit.clone();
-
-    let key = load_sync_key(s)?;
-    let remote_full = match &remote_commit {
-        Some(c) => {
-            plugin_transport::read_tree(s, &backend, &cfg, token.as_deref(), c, false).await?
-        }
-        None => BTreeMap::new(),
+    let key = SyncKey::load_from_env_or_file(&s.dirs.sync_key_path())?;
+    let ctx = SyncPlanCtx {
+        cfg: &cfg,
+        key: key.as_ref(),
+        policy: CoreSyncConflictPolicy::Manual,
+        ignore_errors: true,
     };
-    let include_local =
-        has_local_domain_data(s, &cfg) || remote_has_enabled_local_domain(&remote_full, &cfg);
-    let existing_secrets = parse_remote_secrets(&remote_full).ok().flatten();
-    let local_files = build_local_tree(
-        s,
-        &cfg,
-        key.as_ref(),
-        existing_secrets.as_ref(),
-        include_local,
-        &state.pending_agent_active,
-    )?;
-    let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
-    refresh_local_timestamps(
-        &mut state,
-        &local_files,
-        now_unix_secs(),
-        Some(&backend.plugin_id),
-    );
-    let eff_base = effective_base_hashes(
-        &state,
-        &local_files,
-        &remote_scoped,
-        Some(&backend.plugin_id),
-    );
-    let (plan, _) = plugin_transport::plan_merge(
-        s,
-        Some(&backend),
-        plugin_transport::MergeInputs {
-            base_hashes: &eff_base,
-            local_files: &local_files,
-            remote_files: &remote_scoped,
-            resolutions: &state.resolutions,
-            policy: CoreSyncConflictPolicy::Manual,
-            local_updated_at: &state.local_file_updated_at,
-            remote_manifest: None,
-        },
-    )
-    .await?;
-    state.pending_conflicts = plan.conflicts;
+    let planned = fetch_and_plan(s, &backend, &ctx, token.as_deref(), &mut state).await?;
+    state.pending_conflicts = planned.plan.conflicts;
     state.save(&s.dirs.sync_state_path())?;
-
     s.emit("sync.status_changed", json!({"what": "fetched"}));
     sync_status(s).await
 }
@@ -471,39 +636,26 @@ pub(crate) async fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
 pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullResult, SyncError> {
     let _lock = SyncLock::try_acquire(&s.dirs.sync_lock_path())?;
     let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
-    if !cfg.enabled || cfg.remote_url.trim().is_empty() {
-        return Err(SyncError::NotConfigured);
-    }
-    let backend = plugin_transport::require_sync_backend(s).await?;
-    let token = load_git_token(s);
-    let remote_commit = plugin_transport::fetch_head(s, &backend, &cfg, token.as_deref()).await?;
-    let remote_full = match &remote_commit {
-        Some(c) => {
-            plugin_transport::read_tree(s, &backend, &cfg, token.as_deref(), c, false).await?
-        }
-        None => BTreeMap::new(),
-    };
-
+    let (backend, token) = load_active_backend(s, &cfg).await?;
     let mut state = SyncState::load(&s.dirs.sync_state_path());
-    state.last_remote_commit = remote_commit.clone();
-
-    let key = load_sync_key(s)?;
-    let include_local =
-        has_local_domain_data(s, &cfg) || remote_has_enabled_local_domain(&remote_full, &cfg);
-    let existing_secrets = parse_remote_secrets(&remote_full)?;
-    let local_files = build_local_tree(
-        s,
-        &cfg,
-        key.as_ref(),
-        existing_secrets.as_ref(),
-        include_local,
-        &state.pending_agent_active,
-    )?;
-    let remote_scoped = filter_remote_for_scope(&remote_full, include_local, &cfg);
-
-    let now = now_unix_secs();
-    let remote_manifest = parse_remote_manifest(&remote_full);
-    refresh_local_timestamps(&mut state, &local_files, now, Some(&backend.plugin_id));
+    let key = SyncKey::load_from_env_or_file(&s.dirs.sync_key_path())?;
+    let ctx = SyncPlanCtx {
+        cfg: &cfg,
+        key: key.as_ref(),
+        policy: cfg.conflict_policy,
+        ignore_errors: false,
+    };
+    let PlannedSync {
+        now,
+        remote_commit,
+        remote_full,
+        remote_manifest,
+        local_files,
+        remote_scoped,
+        plan,
+        auto_resolutions,
+        ..
+    } = fetch_and_plan(s, &backend, &ctx, token.as_deref(), &mut state).await?;
 
     let decrypted_secrets = if apply {
         verify_and_open_remote_secrets(&remote_full, &cfg, key.as_ref())?
@@ -511,56 +663,31 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
         BTreeMap::new()
     };
 
-    let eff_base = effective_base_hashes(
-        &state,
-        &local_files,
-        &remote_scoped,
-        Some(&backend.plugin_id),
-    );
-    let (plan, auto_resolutions) = plugin_transport::plan_merge(
-        s,
-        Some(&backend),
-        plugin_transport::MergeInputs {
-            base_hashes: &eff_base,
-            local_files: &local_files,
-            remote_files: &remote_scoped,
-            resolutions: &state.resolutions,
-            policy: cfg.conflict_policy,
-            local_updated_at: &state.local_file_updated_at,
-            remote_manifest: remote_manifest.as_ref(),
-        },
-    )
-    .await?;
+    let mut pins = load_resolution_pins(s);
     if apply {
         for (path, choice) in auto_resolutions {
             if choice == ConflictResolution::KeepLocal {
-                state.resolutions.insert(path, choice);
+                state.resolutions.insert(path.clone(), choice);
+                pins.insert(
+                    path.clone(),
+                    ResolutionPin {
+                        local_hash: local_files.get(&path).map(|b| sha256_hex(b)),
+                        remote_hash: remote_scoped.get(&path).map(|b| sha256_hex(b)),
+                    },
+                );
             }
         }
     }
-    if !plan.conflicts.is_empty() {
-        state.pending_conflicts = plan.conflicts.clone();
+    if !apply || !plan.conflicts.is_empty() {
+        let conflicts = plan.conflicts.iter().map(conflict_to_api).collect();
+        state.pending_conflicts = plan.conflicts;
         state.save(&s.dirs.sync_state_path())?;
         return Ok(SyncPullResult {
             applied: false,
             commit: remote_commit,
             applied_files: Vec::new(),
             remote_ahead: plan.remote_ahead,
-            conflicts: plan.conflicts.iter().map(conflict_to_api).collect(),
-            pending_install_plugins: state.pending_install_plugins,
-            pending_sync_agents: state.pending_sync_agents,
-        });
-    }
-
-    if !apply {
-        state.pending_conflicts.clear();
-        state.save(&s.dirs.sync_state_path())?;
-        return Ok(SyncPullResult {
-            applied: false,
-            commit: remote_commit,
-            applied_files: Vec::new(),
-            remote_ahead: plan.remote_ahead,
-            conflicts: Vec::new(),
+            conflicts,
             pending_install_plugins: state.pending_install_plugins,
             pending_sync_agents: state.pending_sync_agents,
         });
@@ -570,8 +697,9 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
         .remote_ahead
         .iter()
         .any(|p| p == "secrets/secrets.enc.json");
-    let imported = apply_remote_ahead_files(
+    let mut applied_files = apply_remote_ahead_files(
         s,
+        &mut state,
         &plan.remote_ahead,
         &remote_scoped,
         if secrets_remote_ahead {
@@ -579,46 +707,24 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
         } else {
             BTreeMap::new()
         },
-        &state.pending_agent_active,
     )
     .await?;
-    let mut applied_files = imported.applied_files;
-    let pending_sync_agents = imported.pending_sync_agents;
-    let pending_install_plugins = imported.pending_install_plugins;
-    let next_pending_agent_active = imported.next_pending_agent_active;
     if remote_scoped.contains_key("secrets/secrets.enc.json") && secrets_remote_ahead {
         applied_files.push("secrets/secrets.enc.json".into());
     }
 
     for path in plan.remote_ahead.iter().chain(plan.converged.iter()) {
-        if let Some(bytes) = remote_scoped.get(path) {
-            let h = sha256_hex(bytes);
-            state.base_hashes.insert(path.clone(), h.clone());
-            state.local_file_hashes.insert(path.clone(), h);
-            let rts = remote_manifest
-                .as_ref()
-                .and_then(|m| m.file_updated_at.get(path).copied())
-                .or_else(|| remote_manifest.as_ref().map(|m| m.updated_at))
-                .unwrap_or(now);
-            state.local_file_updated_at.insert(path.clone(), rts);
-        } else {
-            state.base_hashes.remove(path);
-            state.local_file_hashes.remove(path);
-            state.local_file_updated_at.remove(path);
-        }
+        record_remote_path_in_state(
+            &mut state,
+            path,
+            &remote_scoped,
+            remote_manifest.as_ref(),
+            now,
+        );
         state.resolutions.remove(path);
+        pins.remove(path);
     }
-    state.pending_conflicts.clear();
-    state.last_synced_commit = remote_commit.clone();
-    state.last_synced_at = Some(now);
-    state.pending_install_plugins = pending_install_plugins.clone();
-    state.pending_agent_active = next_pending_agent_active;
-    if !pending_sync_agents.is_empty() {
-        let mut merged: BTreeSet<String> = state.pending_sync_agents.into_iter().collect();
-        merged.extend(pending_sync_agents.clone());
-        state.pending_sync_agents = merged.into_iter().collect();
-    }
-    state.save(&s.dirs.sync_state_path())?;
+    finalize_synced_state(s, &mut state, remote_commit.clone(), now, Some(&pins))?;
     s.emit("sync.status_changed", json!({"what": "pulled"}));
 
     Ok(SyncPullResult {
@@ -627,7 +733,7 @@ pub(crate) async fn sync_pull(s: &Arc<Shared>, apply: bool) -> Result<SyncPullRe
         applied_files,
         remote_ahead: plan.remote_ahead,
         conflicts: Vec::new(),
-        pending_install_plugins,
+        pending_install_plugins: state.pending_install_plugins,
         pending_sync_agents: state.pending_sync_agents,
     })
 }
@@ -638,22 +744,22 @@ pub(crate) async fn sync_push(
 ) -> Result<SyncPushResult, SyncError> {
     let _lock = SyncLock::try_acquire(&s.dirs.sync_lock_path())?;
     let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
-    let key = load_sync_key(s)?;
+    let key = SyncKey::load_from_env_or_file(&s.dirs.sync_key_path())?;
     sync_push_with_cfg(s, &cfg, key.as_ref(), message, false).await
 }
 
 pub(crate) async fn sync_auto_cycle(s: &Arc<Shared>) -> Result<SyncPushResult, SyncError> {
     let _lock = SyncLock::try_acquire(&s.dirs.sync_lock_path())?;
-    let cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
-    let key = load_sync_key(s).ok().flatten();
-    let mut effective_cfg = cfg;
-    let mut preserve_remote_fp = false;
-    if effective_cfg.sync_secrets && key.is_none() {
-        effective_cfg.sync_secrets = false;
-        preserve_remote_fp = true;
+    let mut cfg = SyncConfig::load(&s.dirs.sync_config_path())?;
+    let key = SyncKey::load_from_env_or_file(&s.dirs.sync_key_path())
+        .ok()
+        .flatten();
+    let preserve_remote_fp = cfg.sync_secrets && key.is_none();
+    if preserve_remote_fp {
+        cfg.sync_secrets = false;
         tracing::debug!("SyncKey 未解锁，后台自动同步本次跳过凭据变更，仅同步非敏感配置");
     }
-    sync_push_with_cfg(s, &effective_cfg, key.as_ref(), None, preserve_remote_fp).await
+    sync_push_with_cfg(s, &cfg, key.as_ref(), None, preserve_remote_fp).await
 }
 
 async fn sync_push_with_cfg(
@@ -663,59 +769,27 @@ async fn sync_push_with_cfg(
     message: Option<&str>,
     preserve_remote_fp: bool,
 ) -> Result<SyncPushResult, SyncError> {
-    if !cfg.enabled || cfg.remote_url.trim().is_empty() {
-        return Err(SyncError::NotConfigured);
-    }
-    let backend = plugin_transport::require_sync_backend(s).await?;
-    let token = load_git_token(s);
-
+    let (backend, token) = load_active_backend(s, cfg).await?;
+    let ctx = SyncPlanCtx {
+        cfg,
+        key,
+        policy: cfg.conflict_policy,
+        ignore_errors: false,
+    };
     let mut state = SyncState::load(&s.dirs.sync_state_path());
 
     for _attempt in 0..3 {
-        let now = now_unix_secs();
-        let remote_commit =
-            plugin_transport::fetch_head(s, &backend, cfg, token.as_deref()).await?;
-        state.last_remote_commit = remote_commit.clone();
-        let remote_full = match &remote_commit {
-            Some(c) => {
-                plugin_transport::read_tree(s, &backend, cfg, token.as_deref(), c, false).await?
-            }
-            None => BTreeMap::new(),
-        };
-        let remote_manifest = parse_remote_manifest(&remote_full);
-        let include_local =
-            has_local_domain_data(s, cfg) || remote_has_enabled_local_domain(&remote_full, cfg);
-        let existing_secrets = parse_remote_secrets(&remote_full)?;
-        let local_files = build_local_tree(
-            s,
-            cfg,
-            key,
-            existing_secrets.as_ref(),
+        let PlannedSync {
+            now,
+            remote_commit,
+            remote_full,
+            remote_manifest,
             include_local,
-            &state.pending_agent_active,
-        )?;
-        let remote_scoped = filter_remote_for_scope(&remote_full, include_local, cfg);
-        refresh_local_timestamps(&mut state, &local_files, now, Some(&backend.plugin_id));
-        let eff_base = effective_base_hashes(
-            &state,
-            &local_files,
-            &remote_scoped,
-            Some(&backend.plugin_id),
-        );
-        let (plan, _) = plugin_transport::plan_merge(
-            s,
-            Some(&backend),
-            plugin_transport::MergeInputs {
-                base_hashes: &eff_base,
-                local_files: &local_files,
-                remote_files: &remote_scoped,
-                resolutions: &state.resolutions,
-                policy: cfg.conflict_policy,
-                local_updated_at: &state.local_file_updated_at,
-                remote_manifest: remote_manifest.as_ref(),
-            },
-        )
-        .await?;
+            local_files,
+            remote_scoped,
+            plan,
+            ..
+        } = fetch_and_plan(s, &backend, &ctx, token.as_deref(), &mut state).await?;
 
         if !plan.conflicts.is_empty() {
             state.pending_conflicts = plan.conflicts.clone();
@@ -729,35 +803,45 @@ async fn sync_push_with_cfg(
             });
         }
 
-        let mut auto_merged = Vec::new();
-        if !plan.remote_ahead.is_empty() {
-            let decrypted = verify_and_open_remote_secrets(&remote_full, cfg, key)?;
-            let secrets_remote_ahead = plan
-                .remote_ahead
-                .iter()
-                .any(|p| p == "secrets/secrets.enc.json");
-            let imported = apply_remote_ahead_files(
+        let secrets_remote_ahead = plan
+            .remote_ahead
+            .iter()
+            .any(|p| p == "secrets/secrets.enc.json");
+        let decrypted_for_remote = if secrets_remote_ahead {
+            verify_and_open_remote_secrets(&remote_full, cfg, key)?
+        } else {
+            BTreeMap::new()
+        };
+
+        if plan.local_ahead.is_empty() && remote_commit.is_some() {
+            apply_remote_ahead_files(
                 s,
+                &mut state,
                 &plan.remote_ahead,
                 &remote_scoped,
-                if secrets_remote_ahead {
-                    decrypted
-                } else {
-                    BTreeMap::new()
-                },
-                &state.pending_agent_active,
+                decrypted_for_remote,
             )
             .await?;
-            if !imported.pending_sync_agents.is_empty() {
-                let mut merged: BTreeSet<String> = state.pending_sync_agents.into_iter().collect();
-                merged.extend(imported.pending_sync_agents);
-                state.pending_sync_agents = merged.into_iter().collect();
+            for path in remote_scoped.keys().chain(plan.remote_ahead.iter()) {
+                record_remote_path_in_state(
+                    &mut state,
+                    path,
+                    &remote_scoped,
+                    remote_manifest.as_ref(),
+                    now,
+                );
             }
-            if imported.imported_gateway {
-                state.pending_install_plugins = imported.pending_install_plugins;
-                state.pending_agent_active = imported.next_pending_agent_active;
+            finalize_synced_state(s, &mut state, remote_commit.clone(), now, None)?;
+            if !plan.remote_ahead.is_empty() {
+                s.emit("sync.status_changed", json!({"what": "pulled"}));
             }
-            auto_merged = plan.remote_ahead.clone();
+            return Ok(SyncPushResult {
+                pushed: false,
+                commit: remote_commit,
+                pushed_files: Vec::new(),
+                auto_merged_remote_files: plan.remote_ahead,
+                conflicts: Vec::new(),
+            });
         }
 
         let mut merged_files = remote_full;
@@ -769,70 +853,17 @@ async fn sync_push_with_cfg(
             }
         }
         if remote_commit.is_none() {
-            for (k, v) in &local_files {
-                merged_files.insert(k.clone(), v.clone());
-            }
+            merged_files.extend(local_files);
         }
 
-        if plan.local_ahead.is_empty() && remote_commit.is_some() {
-            for (k, v) in &remote_scoped {
-                let h = sha256_hex(v);
-                state.base_hashes.insert(k.clone(), h.clone());
-                state.local_file_hashes.insert(k.clone(), h);
-                let rts = remote_manifest
-                    .as_ref()
-                    .and_then(|m| m.file_updated_at.get(k).copied())
-                    .or_else(|| remote_manifest.as_ref().map(|m| m.updated_at))
-                    .unwrap_or(now);
-                state.local_file_updated_at.insert(k.clone(), rts);
-            }
-            for path in &plan.remote_ahead {
-                if !remote_scoped.contains_key(path) {
-                    state.base_hashes.remove(path);
-                    state.local_file_hashes.remove(path);
-                    state.local_file_updated_at.remove(path);
-                }
-            }
-            state.pending_conflicts.clear();
-            state.resolutions.clear();
-            state.last_synced_commit = remote_commit.clone();
-            state.last_synced_at = Some(now);
-            state.save(&s.dirs.sync_state_path())?;
-            if !auto_merged.is_empty() {
-                s.emit("sync.status_changed", json!({"what": "pulled"}));
-            }
-            return Ok(SyncPushResult {
-                pushed: false,
-                commit: remote_commit,
-                pushed_files: Vec::new(),
-                auto_merged_remote_files: auto_merged,
-                conflicts: Vec::new(),
-            });
-        }
-
-        let prev_ts_map = remote_manifest.as_ref().map(|m| &m.file_updated_at);
-        let prev_updated_at = remote_manifest.as_ref().map_or(0, |m| m.updated_at);
-        let local_ahead_set: BTreeSet<&str> = plan.local_ahead.iter().map(String::as_str).collect();
-        let mut next_file_updated_at = BTreeMap::new();
-        for path in merged_files.keys() {
-            if path == "manifest.json" {
-                continue;
-            }
-            let ts = if local_ahead_set.contains(path.as_str()) || remote_commit.is_none() {
-                state
-                    .local_file_updated_at
-                    .get(path)
-                    .copied()
-                    .filter(|&t| t > 0)
-                    .unwrap_or(now)
-            } else {
-                prev_ts_map
-                    .and_then(|m| m.get(path).copied())
-                    .unwrap_or(prev_updated_at)
-            };
-            next_file_updated_at.insert(path.clone(), ts);
-        }
-
+        let next_file_updated_at = build_manifest_timestamps(
+            &merged_files,
+            &plan.local_ahead,
+            remote_commit.is_none(),
+            &state.local_file_updated_at,
+            remote_manifest.as_ref(),
+            now,
+        );
         let sync_key_fingerprint = if cfg.sync_secrets {
             key.map(SyncKey::fingerprint)
         } else if preserve_remote_fp {
@@ -842,7 +873,6 @@ async fn sync_push_with_cfg(
         } else {
             None
         };
-
         let manifest = SyncManifest {
             schema_version: 1,
             format: "zenpie-sync".into(),
@@ -854,7 +884,6 @@ async fn sync_push_with_cfg(
         let manifest_val =
             zenpie_x::json::to_value(&manifest).map_err(|e| SyncError::Invalid(e.to_string()))?;
         merged_files.insert("manifest.json".into(), canonical_json_bytes(&manifest_val));
-
         let commit_msg = message
             .filter(|m| !m.trim().is_empty())
             .map(str::to_string)
@@ -872,6 +901,14 @@ async fn sync_push_with_cfg(
         .await
         {
             Ok(new_commit) => {
+                apply_remote_ahead_files(
+                    s,
+                    &mut state,
+                    &plan.remote_ahead,
+                    &remote_scoped,
+                    decrypted_for_remote,
+                )
+                .await?;
                 let final_scoped = filter_remote_for_scope(&merged_files, include_local, cfg);
                 state.base_hashes = final_scoped
                     .iter()
@@ -882,12 +919,8 @@ async fn sync_push_with_cfg(
                     .keys()
                     .filter_map(|k| next_file_updated_at.get(k).map(|&ts| (k.clone(), ts)))
                     .collect();
-                state.pending_conflicts.clear();
-                state.resolutions.clear();
-                state.last_synced_commit = Some(new_commit.clone());
                 state.last_remote_commit = Some(new_commit.clone());
-                state.last_synced_at = Some(now);
-                state.save(&s.dirs.sync_state_path())?;
+                finalize_synced_state(s, &mut state, Some(new_commit.clone()), now, None)?;
                 s.emit(
                     "sync.status_changed",
                     json!({"what": "pushed", "commit": new_commit}),
@@ -896,13 +929,11 @@ async fn sync_push_with_cfg(
                     pushed: true,
                     commit: Some(new_commit),
                     pushed_files: plan.local_ahead,
-                    auto_merged_remote_files: auto_merged,
+                    auto_merged_remote_files: plan.remote_ahead,
                     conflicts: Vec::new(),
                 });
             }
-            Err(SyncError::NonFastForward) => {
-                continue;
-            }
+            Err(SyncError::NonFastForward) => continue,
             Err(e) => return Err(e),
         }
     }
@@ -921,18 +952,32 @@ pub(crate) async fn sync_resolve(
         return Err(SyncError::ExcludedPath(trimmed.to_string()));
     }
     let mut state = SyncState::load(&s.dirs.sync_state_path());
-    if !state.pending_conflicts.iter().any(|c| c.path == trimmed) {
+    let Some(conflict) = state
+        .pending_conflicts
+        .iter()
+        .find(|c| c.path == trimmed)
+        .cloned()
+    else {
         return Err(SyncError::Invalid(format!(
             "路径 `{trimmed}` 不在当前待裁决冲突列表中"
         )));
-    }
+    };
     let res = match choice {
         SyncResolutionChoice::AcceptRemote => ConflictResolution::AcceptRemote,
         SyncResolutionChoice::KeepLocal | _ => ConflictResolution::KeepLocal,
     };
     state.resolutions.insert(trimmed.to_string(), res);
     state.pending_conflicts.retain(|c| c.path != trimmed);
+    let mut pins = load_resolution_pins(s);
+    pins.insert(
+        trimmed.to_string(),
+        ResolutionPin {
+            local_hash: conflict.local_hash,
+            remote_hash: conflict.remote_hash,
+        },
+    );
     state.save(&s.dirs.sync_state_path())?;
+    save_resolution_pins(s, &pins);
     s.emit(
         "sync.status_changed",
         json!({"what": "resolved", "path": trimmed}),
@@ -940,23 +985,20 @@ pub(crate) async fn sync_resolve(
     sync_status(s).await
 }
 
-struct AppliedRemoteAhead {
-    applied_files: Vec<String>,
-    pending_sync_agents: Vec<String>,
-    pending_install_plugins: Vec<String>,
-    next_pending_agent_active: Vec<String>,
-    imported_gateway: bool,
-}
-
 async fn apply_remote_ahead_files(
     s: &Arc<Shared>,
+    state: &mut SyncState,
     remote_ahead: &[String],
     remote_scoped: &BTreeMap<String, Vec<u8>>,
     secrets_to_apply: BTreeMap<String, String>,
-    current_pending_agent_active: &[String],
-) -> Result<AppliedRemoteAhead, SyncError> {
+) -> Result<Vec<String>, SyncError> {
+    if remote_ahead.is_empty() && secrets_to_apply.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut gw_files = BTreeMap::new();
     let mut local_updates = BTreeMap::new();
+    let mut local_deletions = Vec::new();
+    let mut delete_plugin_sources = false;
     for path in remote_ahead {
         if let Some(bytes) = remote_scoped.get(path) {
             if path.starts_with("gateway/") {
@@ -964,22 +1006,33 @@ async fn apply_remote_ahead_files(
             } else if path.starts_with("local/") {
                 local_updates.insert(path.clone(), bytes.clone());
             }
+        } else if path.starts_with("local/") {
+            local_deletions.push(path.clone());
+        } else if path == "gateway/plugin-sources.toml" {
+            delete_plugin_sources = true;
         }
     }
 
     let mut applied_files = Vec::new();
-    let pending_sync_agents = if local_updates.is_empty() {
-        Vec::new()
-    } else {
+    let mut pending_agents: BTreeSet<String> = state.pending_sync_agents.iter().cloned().collect();
+    if !local_updates.is_empty() {
         let path_ctx = PathContext::current(&s.dirs, None);
         let (local_applied, pending) = import_local_files(s, &local_updates, &path_ctx)?;
         applied_files.extend(local_applied);
-        pending
-    };
+        pending_agents.extend(pending);
+    }
+    if !local_deletions.is_empty() {
+        let (deleted_applied, pending) = delete_local_files(s, &local_deletions)?;
+        applied_files.extend(deleted_applied);
+        pending_agents.extend(pending);
+    }
+    if delete_plugin_sources {
+        remove_if_exists(&s.dirs.plugin_sources_path())
+            .map_err(|e| SyncError::Io(e.to_string()))?;
+        applied_files.push("gateway/plugin-sources.toml".into());
+    }
+    state.pending_sync_agents = pending_agents.into_iter().collect();
 
-    let mut pending_install_plugins = Vec::new();
-    let mut next_pending_agent_active = current_pending_agent_active.to_vec();
-    let mut imported_gateway = false;
     if !gw_files.is_empty() || !secrets_to_apply.is_empty() {
         let had_desired = gw_files.contains_key("gateway/plugins-desired.json");
         let imp = import_gateway_snapshot(
@@ -991,21 +1044,19 @@ async fn apply_remote_ahead_files(
         )
         .await?;
         applied_files.extend(imp.applied_files);
-        pending_install_plugins = imp.pending_install_plugins;
-        imported_gateway = true;
+        state.pending_install_plugins = imp.pending_install_plugins;
         if had_desired {
-            next_pending_agent_active =
-                extract_pending_agent_active(&gw_files, &pending_install_plugins);
+            state.pending_agent_active =
+                extract_pending_agent_active(&gw_files, &state.pending_install_plugins);
         }
     }
+    Ok(applied_files)
+}
 
-    Ok(AppliedRemoteAhead {
-        applied_files,
-        pending_sync_agents,
-        pending_install_plugins,
-        next_pending_agent_active,
-        imported_gateway,
-    })
+fn active_auto_fetch_cfg(s: &Shared) -> Option<SyncConfig> {
+    let cfg = SyncConfig::load(&s.dirs.sync_config_path()).ok()?;
+    (cfg.enabled && !cfg.remote_url.trim().is_empty() && cfg.auto_fetch_interval_mins > 0)
+        .then_some(cfg)
 }
 
 pub(crate) async fn background_fetch_loop(s: Arc<Shared>) {
@@ -1017,19 +1068,13 @@ pub(crate) async fn background_fetch_loop(s: Arc<Shared>) {
         tokio::pin!(notified);
         notified.as_mut().enable();
 
-        let cfg = SyncConfig::load(&s.dirs.sync_config_path()).ok();
-        let active_interval = cfg.as_ref().and_then(|c| {
-            (c.enabled && !c.remote_url.trim().is_empty() && c.auto_fetch_interval_mins > 0)
-                .then(|| std::time::Duration::from_secs(u64::from(c.auto_fetch_interval_mins) * 60))
-        });
-
-        let Some(wait_dur) = active_interval else {
+        let Some(cfg) = active_auto_fetch_cfg(&s) else {
             tokio::select! {
                 () = &mut stop => return,
                 () = &mut notified => continue,
             }
         };
-
+        let wait_dur = std::time::Duration::from_secs(u64::from(cfg.auto_fetch_interval_mins) * 60);
         let due = tokio::select! {
             () = &mut stop => return,
             () = tokio::time::sleep(wait_dur) => true,
@@ -1038,11 +1083,7 @@ pub(crate) async fn background_fetch_loop(s: Arc<Shared>) {
         if !due {
             continue;
         }
-        if let Ok(latest) = SyncConfig::load(&s.dirs.sync_config_path())
-            && latest.enabled
-            && !latest.remote_url.trim().is_empty()
-            && latest.auto_fetch_interval_mins > 0
-        {
+        if let Some(latest) = active_auto_fetch_cfg(&s) {
             if latest.auto_sync {
                 let _ = sync_auto_cycle(&s).await;
             } else {

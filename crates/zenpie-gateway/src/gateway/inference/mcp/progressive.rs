@@ -31,6 +31,9 @@ fn catalog_item_json(entry: &CatalogEntry) -> Value {
     if let Some((pid, tool)) = &entry.peer {
         obj["peer"] = json!({"id": pid, "tool": tool});
     }
+    if !entry.keywords.is_empty() {
+        obj["keywords"] = json!(entry.keywords);
+    }
     obj
 }
 
@@ -134,16 +137,30 @@ pub(super) fn fallback_meta_tools(dynamic_entries: &[&CatalogEntry]) -> Vec<Valu
     ]
 }
 
-fn fallback_matches_query(query: &str, name: &str, description: &str) -> bool {
+fn fallback_matches_query_with_keywords(
+    query: &str,
+    name: &str,
+    description: &str,
+    keywords: &[String],
+) -> bool {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {
         return true;
     }
-    let hay = format!(
-        "{} {}",
-        name.to_ascii_lowercase(),
-        description.to_ascii_lowercase()
-    );
+    let hay = if keywords.is_empty() {
+        format!(
+            "{} {}",
+            name.to_ascii_lowercase(),
+            description.to_ascii_lowercase()
+        )
+    } else {
+        format!(
+            "{} {} {}",
+            name.to_ascii_lowercase(),
+            description.to_ascii_lowercase(),
+            keywords.join(" ").to_ascii_lowercase()
+        )
+    };
     if hay.contains(&q) {
         return true;
     }
@@ -160,7 +177,7 @@ pub(in crate::gateway::inference) fn matches_find_tools_query(
     name: &str,
     description: &str,
 ) -> bool {
-    fallback_matches_query(query, name, description)
+    fallback_matches_query_with_keywords(query, name, description, &[])
 }
 
 fn authorized_index<'a>(
@@ -267,7 +284,9 @@ pub(super) fn fallback_find_tools<'a>(
     let matched: Vec<&CatalogEntry> = dynamic_entries
         .iter()
         .copied()
-        .filter(|e| fallback_matches_query(query, &e.name, &e.description))
+        .filter(|e| {
+            fallback_matches_query_with_keywords(query, &e.name, &e.description, &e.keywords)
+        })
         .collect();
     let mut hits = Vec::new();
     let mut more = Vec::new();

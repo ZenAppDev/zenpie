@@ -11,7 +11,9 @@ use zenpie_desktop::tray::QuitScope;
 
 use super::launcher::build_tray_base_options;
 use super::process_link::{open_main_window_async, quit_gui_async};
-use super::single_instance::{TrayCommand, acquire_tray_instance, probe_daemon_preexisting};
+use super::single_instance::{
+    TrayCommand, acquire_tray_instance, probe_daemon_preexisting, quiesce_gui_async,
+};
 use super::tray_coordinator::{
     POPOVER_WINDOW_NAME, QUICK_MENU_WINDOW_NAME, TrayAction, TrayCoordinator,
 };
@@ -77,10 +79,22 @@ impl App for TrayApp {
             return;
         }
 
-        if self.tray_cmd_rx.try_recv().is_ok() {
-            self.tray.shutdown_now(app);
-            app.quit();
-            return;
+        while let Ok(cmd) = self.tray_cmd_rx.try_recv() {
+            match cmd {
+                TrayCommand::Quit => {
+                    self.tray.shutdown_now(app);
+                    app.quit();
+                    return;
+                }
+                TrayCommand::QuiesceForUpdate => {
+                    self.tray
+                        .begin_quit(QuitScope::UiOnly, app, Arc::clone(&self.quit_ready));
+                    return;
+                }
+                TrayCommand::OtaChanged => {
+                    self.tray.notify_ota_changed();
+                }
+            }
         }
 
         if app.reopened() && super::native_tray::should_show_main_on_reopen() {
@@ -133,7 +147,7 @@ impl App for TrayApp {
                         .begin_quit(QuitScope::All, app, Arc::clone(&self.quit_ready));
                 }
                 TrayAction::QuitForUpdate => {
-                    quit_gui_async(self.dirs.runtime.clone());
+                    quiesce_gui_async(self.dirs.runtime.clone());
                     self.tray
                         .begin_quit(QuitScope::UiOnly, app, Arc::clone(&self.quit_ready));
                 }
@@ -199,6 +213,7 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let _ = zenpie_x::ota::PendingHealth::confirm_healthy(&dirs.data, env!("CARGO_PKG_VERSION"));
     if !zenpie_desktop::updater::DesktopUpdater::auto_disabled() {
         match zenpie_desktop::updater::DesktopUpdater::startup_reconcile(
             &dirs.data,

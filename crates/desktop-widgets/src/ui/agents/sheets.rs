@@ -6,11 +6,11 @@ use crate::agent_sync::AgentSyncPolicy;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    bounded_scroll_box, c, floating_page_drawer, hairline_h, label, pointer_on_hover,
-    scroll_column, state_layer_hover, weight,
+    bounded_scroll_box, c, filter_chip, hairline_h, label, modal_footer_bar, modal_header_bar,
+    modal_window_sized, pointer_on_hover, scroll_column, state_layer_hover, weight,
 };
-use crate::ui::motion::slide_over_progress;
-use cpui::{Key, Ui};
+use crate::ui::motion::modal_progress;
+use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::ModelPolicyDto;
 
@@ -127,37 +127,6 @@ pub fn open_agent_model_sheet_state(
     });
 }
 
-pub fn render_drawer_header(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle: &str) -> bool {
-    let mut close_clicked = false;
-    ui.row()
-        .w_fill()
-        .px(20.0)
-        .py(16.0)
-        .items_start()
-        .justify_between()
-        .gap(12.0)
-        .show(|ui| {
-            ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
-                label(ui, type_scale::GROUP, p.text_primary, title)
-                    .font_weight(weight(600))
-                    .w_fill();
-                label(ui, type_scale::SUB, p.text_secondary, subtitle).w_fill();
-            });
-            if ui
-                .button("关闭")
-                .icon(IconName::Close)
-                .ghost()
-                .icon_only()
-                .tooltip("关闭")
-                .clicked()
-            {
-                close_clicked = true;
-            }
-        });
-    hairline_h(ui, p);
-    close_clicked
-}
-
 pub fn model_option_meta_line(entry: &ModelPickerEntry) -> String {
     let mut parts = Vec::new();
     if !entry.id.is_empty() && entry.id != entry.display_model {
@@ -177,7 +146,7 @@ pub fn render_agent_model_sheet(
     actions: &mut Vec<AgentUiAction>,
 ) -> bool {
     let is_open = with_agents_ui(|s| s.model_sheet.is_some());
-    let progress = slide_over_progress(ui, "agent-model-sheet", is_open, reduce_motion);
+    let progress = modal_progress(ui, "agent-model-sheet", is_open, reduce_motion);
     if !is_open || progress <= 0.0 {
         return false;
     }
@@ -185,7 +154,7 @@ pub fn render_agent_model_sheet(
         return false;
     };
 
-    let mut close_sheet = allow_escape && ui.take_key(Key::Escape);
+    let mut close_sheet = false;
     let mut picked_choice: Option<AgentModelChoice> = None;
     let title = format!("选择 {} 默认模型", state.agent_name);
     let subtitle = format!(
@@ -193,28 +162,40 @@ pub fn render_agent_model_sheet(
         state.agent_name
     );
 
-    let drawer = floating_page_drawer(ui, p, progress, |ui| {
-        if render_drawer_header(ui, p, &title, &subtitle) {
+    let modal = modal_window_sized(ui, p, 520.0, 620.0, progress, allow_escape, |ui| {
+        if modal_header_bar(ui, p, &title, Some(&subtitle)).clicked() {
             close_sheet = true;
         }
 
         scroll_column(ui)
             .px(20.0)
             .pt(16.0)
-            .pb(20.0)
+            .pb(16.0)
             .gap(12.0)
             .show(|ui| {
-                let outcome = render_agent_model_picker_body(ui, p, &mut state);
-                if let Some(choice) = outcome.picked {
+                if let Some(choice) = render_agent_model_picker_body(ui, p, &mut state) {
                     picked_choice = Some(choice);
                     close_sheet = true;
                 }
-                if outcome.cancelled {
-                    close_sheet = true;
-                }
             });
+
+        let custom_trimmed = state.custom_model.trim().to_string();
+        modal_footer_bar(ui, p, |ui| {
+            if ui.button("取消").ghost().clicked() {
+                close_sheet = true;
+            }
+            if ui
+                .button("使用此模型")
+                .primary()
+                .disabled(custom_trimmed.is_empty())
+                .clicked()
+            {
+                picked_choice = Some(AgentModelChoice::Model(custom_trimmed));
+                close_sheet = true;
+            }
+        });
     });
-    if drawer.outside_clicked {
+    if modal.should_close() {
         close_sheet = true;
     }
 
@@ -242,20 +223,12 @@ pub fn render_agent_model_sheet(
     true
 }
 
-pub struct ModelPickerBodyOutcome {
-    pub picked: Option<AgentModelChoice>,
-    pub cancelled: bool,
-    pub first_option_height: f32,
-}
-
-pub fn render_agent_model_picker_body(
+fn render_agent_model_picker_body(
     ui: &mut Ui<'_>,
     p: &Palette,
     state: &mut AgentDefaultModelSheetState,
-) -> ModelPickerBodyOutcome {
+) -> Option<AgentModelChoice> {
     let mut picked: Option<AgentModelChoice> = None;
-    let mut cancelled = false;
-    let mut first_option_height = 0.0_f32;
 
     let sync_models = state.policy.sync_models;
     let current = state
@@ -298,7 +271,7 @@ pub fn render_agent_model_picker_body(
                 .show(|ui| {
                     for (tab, lbl) in ModelPickerFilter::ALL_TABS {
                         let active = state.source_filter == tab;
-                        if provider_filter_pill(ui, p, lbl, active) {
+                        if filter_chip(ui, p, lbl, active).clicked() {
                             next_filter = tab;
                         }
                     }
@@ -308,12 +281,12 @@ pub fn render_agent_model_picker_body(
 
         ui.column()
             .w_fill()
-            .max_h(330.0)
+            .max_h(300.0)
             .rounded(12.0)
             .bg(c(p.surface_container))
             .overflow_hidden()
             .show(|ui| {
-                bounded_scroll_box(ui, 330.0).show(|ui| {
+                bounded_scroll_box(ui, 300.0).show(|ui| {
                     let keep_hover = state_layer_hover(p, keep_existing_selected);
                     let (_, keep_resp) = ui
                         .row()
@@ -472,9 +445,6 @@ pub fn render_agent_model_picker_body(
                                         }
                                     })
                             });
-                            if idx == 0 {
-                                first_option_height = resp.rect().h;
-                            }
                             pointer_on_hover(ui, &resp);
                             if resp.clicked() {
                                 picked = Some(AgentModelChoice::Model(entry.id.clone()));
@@ -495,57 +465,8 @@ pub fn render_agent_model_picker_body(
             if submitted && !custom_trimmed.is_empty() {
                 picked = Some(AgentModelChoice::Model(custom_trimmed.to_string()));
             }
-            ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
-                if ui.button("取消").ghost().clicked() {
-                    cancelled = true;
-                }
-                if ui
-                    .button("使用此模型")
-                    .primary()
-                    .disabled(custom_trimmed.is_empty())
-                    .clicked()
-                {
-                    picked = Some(AgentModelChoice::Model(custom_trimmed.to_string()));
-                }
-            });
         });
     });
 
-    ModelPickerBodyOutcome {
-        picked,
-        cancelled,
-        first_option_height,
-    }
-}
-
-pub fn provider_filter_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, active: bool) -> bool {
-    let hover = state_layer_hover(p, active);
-    let (_, resp) = ui
-        .row()
-        .min_h(32.0)
-        .px(14.0)
-        .py(4.0)
-        .rounded_full()
-        .bg(c(if active {
-            p.primary_container()
-        } else {
-            p.surface_container_high()
-        }))
-        .hover(|s| s.bg(hover))
-        .items_center()
-        .show_with_response(|ui| {
-            label(
-                ui,
-                type_scale::SUB,
-                if active {
-                    p.on_primary_container()
-                } else {
-                    p.text_primary
-                },
-                text,
-            )
-            .font_weight(weight(if active { 600 } else { 500 }));
-        });
-    pointer_on_hover(ui, &resp);
-    resp.clicked()
+    picked
 }

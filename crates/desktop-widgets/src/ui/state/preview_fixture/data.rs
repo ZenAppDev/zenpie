@@ -5,13 +5,14 @@ use crate::plugins::{
 };
 use std::collections::BTreeMap;
 use zenpie_api::{
-    InferenceModelItem, LogEntry, LogFileInfo, MiddlewareRuntimeStatus, ModelProviderOrigin,
-    PipelineStatus, PoolKeyStatus, PoolStatus, ProtocolCapabilities, ProtocolConfig, ProtocolPair,
-    ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelItem,
-    ProviderModelLimit, ProviderModelsEntry, ProviderModelsResponse, ProviderQuotaEntry,
-    ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
-    RegistryEntryInfo, RegistrySlot, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
-    SourceSyncInfo, StatusItem, StatusView,
+    BudgetRuleStatusDto, BudgetStatusDto, InferenceModelItem, LogEntry, LogFileInfo,
+    MiddlewareRuntimeStatus, ModelProviderOrigin, PipelineStatus, PluginUpdateStatus,
+    PoolKeyStatus, PoolStatus, ProtocolCapabilities, ProtocolConfig, ProtocolPair, ProtocolStatus,
+    ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelItem, ProviderModelLimit,
+    ProviderModelsEntry, ProviderModelsResponse, ProviderQuotaEntry, ProviderQuotaResponse,
+    ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow, RegistryEntryInfo,
+    RegistrySlot, RouterCandidateDto, RouterConfigDto, RouterRouteDto, SourceSyncInfo, StatusItem,
+    StatusView, UsageBucketDto, UsageSummaryDto, UsageTimePointDto,
 };
 use zenpie_decl::StatusTone;
 
@@ -29,6 +30,8 @@ pub struct PreviewProviders {
 pub struct PreviewTelemetry {
     pub traces: Vec<TraceRow>,
     pub quotas: ProviderQuotaResponse,
+    pub usage_summary: UsageSummaryDto,
+    pub budget: BudgetStatusDto,
     pub logs: Vec<LogEntry>,
     pub log_files: Vec<LogFileInfo>,
     pub log_tail: String,
@@ -424,7 +427,7 @@ pub fn preview_telemetry() -> PreviewTelemetry {
         ),
     ];
     let quotas = ProviderQuotaResponse {
-        fetched_at: PREVIEW_NOW_SECS,
+        fetched_at: zenpie_x::now_unix_secs(),
         entries: quota_specs
             .into_iter()
             .map(
@@ -519,12 +522,330 @@ pub fn preview_telemetry() -> PreviewTelemetry {
 2026-12-11T08:15:42Z INFO zenpie_gateway::router 请求 req-preview-01 -> anthropic/claude-sonnet-4 200 OK (840ms)\n\
 2026-12-11T08:15:55Z WARN zenpie_plugin::redact 脱敏替换 1 处敏感凭证，响应流还原校验通过\n");
 
+    let usage_summary = preview_usage_summary(live_now_ms);
+    let budget = preview_budget_status(live_now_ms);
+
     PreviewTelemetry {
         traces,
         quotas,
+        usage_summary,
+        budget,
         logs,
         log_files,
         log_tail,
+    }
+}
+
+fn bucket(
+    label: Option<&str>,
+    requests: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    billed_cost_usd: f64,
+    list_cost_usd: f64,
+    avg_latency_ms: u64,
+) -> UsageBucketDto {
+    UsageBucketDto {
+        label: label.map(s),
+        requests,
+        input_tokens,
+        output_tokens,
+        latency_ms_sum: requests.saturating_mul(avg_latency_ms),
+        billed_cost_usd,
+        list_cost_usd,
+        estimated_cost_usd: billed_cost_usd,
+        ..UsageBucketDto::default()
+    }
+}
+
+pub fn preview_usage_summary(now_ms: u64) -> UsageSummaryDto {
+    let hour_ms = 3_600_000u64;
+    let base_ms = now_ms.saturating_sub(11 * hour_ms);
+    let series_specs: [(u64, u64, u64, u64, f64, f64); 12] = [
+        (6, 0, 74_000, 9_200, 0.14, 0.24),
+        (9, 0, 112_000, 14_500, 0.21, 0.36),
+        (14, 1, 186_000, 21_400, 0.34, 0.62),
+        (11, 0, 148_000, 16_800, 0.28, 0.49),
+        (18, 0, 242_000, 26_100, 0.46, 0.84),
+        (15, 1, 198_000, 20_400, 0.37, 0.68),
+        (12, 0, 154_000, 16_200, 0.29, 0.51),
+        (16, 0, 210_000, 22_000, 0.39, 0.72),
+        (10, 0, 128_000, 13_400, 0.24, 0.43),
+        (13, 1, 162_000, 15_800, 0.30, 0.55),
+        (11, 0, 118_000, 11_200, 0.21, 0.39),
+        (13, 0, 108_000, 9_000, 0.19, 0.35),
+    ];
+    let timeseries = series_specs
+        .into_iter()
+        .enumerate()
+        .map(
+            |(idx, (reqs, errs, inp, out, billed, list))| UsageTimePointDto {
+                bucket_start_ms: base_ms + (idx as u64) * hour_ms,
+                bucket_secs: 3600,
+                requests: reqs,
+                error_requests: errs,
+                input_tokens: inp,
+                output_tokens: out,
+                cache_read_tokens: (inp * 72) / 100,
+                cache_write_tokens: (inp * 10) / 100,
+                reasoning_tokens: (out * 34) / 100,
+                billed_cost_usd: billed,
+                list_cost_usd: list,
+            },
+        )
+        .collect();
+
+    let by_purpose = BTreeMap::from([
+        (
+            s("chat"),
+            bucket(None, 46, 620_000, 74_000, 1.18, 2.15, 1_120),
+        ),
+        (
+            s("tool_use"),
+            bucket(None, 42, 540_000, 58_000, 1.04, 1.88, 1_340),
+        ),
+        (
+            s("subagent"),
+            bucket(None, 18, 290_000, 31_000, 0.54, 0.96, 1_620),
+        ),
+        (
+            s("compaction"),
+            bucket(None, 8, 184_000, 12_000, 0.26, 0.48, 2_180),
+        ),
+        (
+            s("web_search"),
+            bucket(None, 10, 112_000, 11_000, 0.22, 0.38, 1_450),
+        ),
+        (
+            s("agent_summary"),
+            bucket(None, 6, 62_000, 6_400, 0.11, 0.20, 720),
+        ),
+        (s("mcp_tool"), bucket(None, 14, 0, 0, 0.0, 0.0, 185)),
+        (
+            s("title_gen"),
+            bucket(None, 4, 32_000, 3_600, 0.07, 0.13, 410),
+        ),
+    ]);
+
+    let by_billing_mode = BTreeMap::from([
+        (
+            s("payg"),
+            bucket(None, 82, 1_040_000, 114_000, 3.42, 3.42, 1_240),
+        ),
+        (
+            s("subscription"),
+            bucket(None, 52, 680_000, 70_000, 0.0, 2.76, 1_090),
+        ),
+        (s("local"), bucket(None, 14, 120_000, 12_000, 0.0, 0.0, 620)),
+    ]);
+
+    let by_agent = BTreeMap::from([
+        (
+            s("claude"),
+            bucket(Some("Claude Code"), 64, 880_000, 96_000, 1.72, 3.04, 1_210),
+        ),
+        (
+            s("codex"),
+            bucket(Some("Codex"), 44, 590_000, 64_000, 1.16, 2.02, 1_360),
+        ),
+        (
+            s("opencode"),
+            bucket(Some("OpenCode"), 26, 370_000, 36_000, 0.54, 1.12, 920),
+        ),
+        (
+            s("agy"),
+            bucket(Some("Antigravity CLI"), 14, 0, 0, 0.0, 0.0, 185),
+        ),
+    ]);
+
+    let by_provider = BTreeMap::from([
+        (
+            s("anthropic"),
+            bucket(Some("Anthropic"), 68, 920_000, 102_000, 1.94, 3.48, 1_190),
+        ),
+        (
+            s("openai"),
+            bucket(Some("OpenAI"), 42, 580_000, 62_000, 1.12, 1.92, 1_380),
+        ),
+        (
+            s("xiaomi-mimo"),
+            bucket(Some("小米 MiMo"), 24, 340_000, 32_000, 0.36, 0.78, 760),
+        ),
+        (
+            s("mcp-hub"),
+            bucket(Some("MCP Hub"), 14, 0, 0, 0.0, 0.0, 185),
+        ),
+    ]);
+
+    let by_model = BTreeMap::from([
+        (
+            s("claude-sonnet-4"),
+            bucket(
+                Some("Claude Sonnet 4"),
+                68,
+                920_000,
+                102_000,
+                1.94,
+                3.48,
+                1_190,
+            ),
+        ),
+        (
+            s("gpt-5.3-codex"),
+            bucket(
+                Some("GPT-5.3 Codex"),
+                42,
+                580_000,
+                62_000,
+                1.12,
+                1.92,
+                1_380,
+            ),
+        ),
+        (
+            s("mimo-v2-pro"),
+            bucket(Some("MiMo V2 Pro"), 24, 340_000, 32_000, 0.36, 0.78, 760),
+        ),
+    ]);
+
+    let by_route = BTreeMap::from([
+        (
+            s("coding"),
+            bucket(None, 86, 1_240_000, 134_000, 2.48, 4.46, 1_260),
+        ),
+        (
+            s("fast"),
+            bucket(None, 48, 600_000, 62_000, 0.94, 1.72, 810),
+        ),
+    ]);
+
+    let by_key = BTreeMap::from([
+        (
+            s("key_claude_local"),
+            bucket(
+                Some("Claude Code 本地调用"),
+                78,
+                1_060_000,
+                114_000,
+                2.04,
+                3.68,
+                1_180,
+            ),
+        ),
+        (
+            s("key_codex_local"),
+            bucket(
+                Some("Codex CLI 本地调用"),
+                56,
+                780_000,
+                82_000,
+                1.38,
+                2.50,
+                1_240,
+            ),
+        ),
+    ]);
+
+    let by_context_part = BTreeMap::from([
+        (s("chat"), bucket(None, 126, 860_000, 0, 0.0, 0.0, 0)),
+        (s("tools"), bucket(None, 126, 440_000, 0, 0.0, 0.0, 0)),
+        (s("system"), bucket(None, 126, 310_000, 0, 0.0, 0.0, 0)),
+        (s("memory"), bucket(None, 94, 142_000, 0, 0.0, 0.0, 0)),
+        (s("tool_results"), bucket(None, 64, 88_000, 0, 0.0, 0.0, 0)),
+    ]);
+
+    let by_tool = BTreeMap::from([
+        (s("read_file"), bucket(None, 38, 0, 0, 0.0, 0.0, 210)),
+        (
+            s("context7/query-docs"),
+            bucket(None, 14, 0, 0, 0.0, 0.0, 185),
+        ),
+        (s("web_search"), bucket(None, 10, 0, 0, 0.0, 0.0, 1_450)),
+    ]);
+
+    UsageSummaryDto {
+        available: true,
+        reason: None,
+        plugin_id: Some(s("observer-usage")),
+        schema_version: 2,
+        range: s("today"),
+        requests: 148,
+        today_requests: 148,
+        inference_requests: 134,
+        mcp_requests: 14,
+        tool_call_requests: 64,
+        error_requests: 3,
+        has_token_data: true,
+        has_cache_data: true,
+        input_tokens: 1_840_000,
+        output_tokens: 196_000,
+        reasoning_tokens: 68_400,
+        cache_read_tokens: 1_324_800,
+        cache_write_tokens: 184_000,
+        cache_write_1h_tokens: 42_000,
+        total_tokens: 2_036_000,
+        cache_hit_rate_pct: Some(72.0),
+        cache_hit_ratio: Some(0.72),
+        avg_ttft_ms: Some(240),
+        p50_ttft_ms: Some(195),
+        avg_latency_ms: Some(1_180),
+        p95_latency_ms: Some(3_420),
+        output_tps: Some(64.5),
+        avg_tokens_per_sec: Some(64.5),
+        billed_cost_usd: 3.42,
+        list_cost_usd: 6.18,
+        cache_saved_usd: 2.84,
+        estimated_cost_usd: 3.42,
+        lifetime_requests: 4_820,
+        lifetime_cost_usd: 48.60,
+        lifetime_billed_cost_usd: 48.60,
+        lifetime_list_cost_usd: 92.40,
+        timeseries,
+        by_purpose,
+        by_billing_mode,
+        by_agent,
+        by_provider,
+        by_model,
+        by_route,
+        by_key,
+        by_tool,
+        by_context_part,
+    }
+}
+
+pub fn preview_budget_status(now_ms: u64) -> BudgetStatusDto {
+    BudgetStatusDto {
+        available: true,
+        reason: None,
+        plugin_id: Some(s("observer-budget")),
+        capability: s("budget"),
+        include_subscription_list_cost: false,
+        today_spent_usd: 3.42,
+        month_spent_usd: 48.60,
+        daily_limit_usd: Some(10.0),
+        monthly_limit_usd: Some(150.0),
+        alert_level: s("ok"),
+        rules: vec![
+            BudgetRuleStatusDto {
+                scope: s("global"),
+                target: None,
+                period: s("daily"),
+                spent_usd: 3.42,
+                limit_usd: 10.0,
+                usage_percent: 34.2,
+                alert_level: s("ok"),
+            },
+            BudgetRuleStatusDto {
+                scope: s("global"),
+                target: None,
+                period: s("monthly"),
+                spent_usd: 48.60,
+                limit_usd: 150.0,
+                usage_percent: 32.4,
+                alert_level: s("ok"),
+            },
+        ],
+        updated_at_ms: now_ms,
     }
 }
 
@@ -599,7 +920,13 @@ pub fn preview_plugins() -> (LocalPluginsSnapshot, RemoteCatalogSnapshot) {
             active: true,
             state_label: s("运行中"),
             sha256: None,
-            update: None,
+            update: (id == "middleware-redact").then(|| PluginUpdateStatus::UpdateAvailable {
+                id: s(id),
+                installed: s(version),
+                latest: s("1.0.6"),
+                summary: Some(s("增强 JSON 工具参数脱敏精度与流式还原稳定性")),
+                changelog_url: None,
+            }),
             can_rollback,
             pinned: false,
             pending_reasons: Vec::new(),
@@ -641,7 +968,7 @@ pub fn preview_plugins() -> (LocalPluginsSnapshot, RemoteCatalogSnapshot) {
     let local = LocalPluginsSnapshot {
         installed,
         exclusive_slots,
-        update_count: 0,
+        update_count: 1,
         diagnostics: BTreeMap::new(),
         descriptions,
         icons: BTreeMap::new(),
@@ -667,12 +994,12 @@ pub fn preview_plugins() -> (LocalPluginsSnapshot, RemoteCatalogSnapshot) {
             incompatible: None,
         }],
         new_count: 1,
-        last_synced_at: Some(PREVIEW_NOW_SECS - 300),
+        last_synced_at: Some(zenpie_x::now_unix_secs().saturating_sub(300)),
         stale: false,
         sources: vec![SourceSyncInfo {
             source: s("official"),
             outcome: s("cached"),
-            fetched_at: Some(PREVIEW_NOW_SECS - 300),
+            fetched_at: Some(zenpie_x::now_unix_secs().saturating_sub(300)),
             revision: Some(42),
             stale: false,
             rate_limit_until: None,

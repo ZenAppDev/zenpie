@@ -72,6 +72,7 @@ fn snapshot(state: UpdateState, topbar_hint: Option<&str>) -> OtaSnapshot {
     OtaSnapshot {
         prefs: crate::updater::UpdatePreferences::default(),
         state,
+        status: zenpie_x::ota::OtaStatus::default(),
         topbar_hint: topbar_hint.map(str::to_string),
         auto_disabled: false,
     }

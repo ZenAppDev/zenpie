@@ -123,7 +123,7 @@ async fn catalog_plugin_discovery_and_enrichment_use_arbitrary_slot_tools_id() {
     let mut batch = vec![EnrichRequest {
         plugin_id: "provider-std",
         provider_id: "custom",
-        is_aggregator: false,
+        is_aggregator: Some(false),
         default_protocols: &default_protocols,
         models: &mut items,
     }];
@@ -131,7 +131,7 @@ async fn catalog_plugin_discovery_and_enrichment_use_arbitrary_slot_tools_id() {
     assert!(!missed_before);
     assert!(items[0].reasoning_efforts.is_empty());
     super::reasoning::sanitize_item_schema(&mut items[0], &["openai".into()]);
-    assert_eq!(items[0].reasoning_efforts, vec!["low", "medium", "high"]);
+    assert!(items[0].reasoning_efforts.is_empty());
 
     let refresh_calls = Arc::new(AtomicUsize::new(0));
     let enrich_calls = Arc::new(AtomicUsize::new(0));
@@ -160,7 +160,7 @@ async fn catalog_plugin_discovery_and_enrichment_use_arbitrary_slot_tools_id() {
     let mut batch = vec![EnrichRequest {
         plugin_id: "provider-std",
         provider_id: "custom",
-        is_aggregator: false,
+        is_aggregator: Some(false),
         default_protocols: &default_protocols,
         models: &mut items,
     }];
@@ -299,10 +299,7 @@ fn supported_apis_derives_passthrough_protocols_strips_default_openai_and_clears
         by_id["omni-chat-embed"].protocols,
         vec!["openai", "openai_responses", "embeddings"]
     );
-    assert_eq!(
-        by_id["omni-chat-embed"].reasoning_efforts,
-        vec!["low", "medium", "high"]
-    );
+    assert!(by_id["omni-chat-embed"].reasoning_efforts.is_empty());
 }
 
 #[test]

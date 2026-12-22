@@ -7,7 +7,7 @@ use crate::crypto::sha256_hex as sha256_bytes;
 
 use super::*;
 use archive::{extract_verified_binaries, parse_checksum_sidecar};
-use replace::{apply_manifest_atomic, lock_path_for, render_unix_script};
+use replace::{apply_manifest_atomic, lock_path_for};
 
 #[test]
 fn target_spec_supports_macos_windows_and_skips_linux_native() {
@@ -268,7 +268,7 @@ fn parse_apply_args_os_preserves_spaces_and_unicode_paths() {
     .expect("ok")
     .expect("some");
     assert_eq!(parsed.manifest, path);
-    assert_eq!(parsed.wait_pid, 4242);
+    assert_eq!(parsed.wait_pids, vec![4242]);
     assert!(parsed.relaunch);
 }
 
@@ -429,11 +429,6 @@ fn atomic_replace_is_idempotent_and_renders_unix_script() {
 
     fs::remove_file(update_dir.join("zenpie.pending")).expect("rm");
     apply_manifest_atomic(&mpath, false).expect("idempotent");
-
-    let script = render_unix_script(&mpath, &manifest, 999999, true).expect("script");
-    assert!(script.contains("mv -f"));
-    assert!(script.contains("rollback"));
-    assert!(script.contains("'/tmp/a b' 'serve'"));
 }
 
 #[test]

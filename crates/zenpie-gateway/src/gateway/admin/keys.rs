@@ -136,6 +136,7 @@ pub(crate) fn create_api_key(s: &Shared, spec: ApiKeySpec) -> Result<NewKeyRespo
         label,
         sha256: hash_secret(&secret),
         agent,
+        purpose: None,
         models,
         allowed_zones,
         allowed_envs,

@@ -55,6 +55,10 @@ pub mod federation_headers {
     pub const AGENT: &str = "x-zenpie-agent";
     pub const EXHAUSTED: &str = "x-zenpie-exhausted";
     pub const SEARCHING: &str = "x-zenpie-searching";
+    pub const PURPOSE: &str = "x-zenpie-purpose";
+    pub const SUBAGENT: &str = "x-zenpie-subagent";
+    pub const PARENT_AGENT: &str = "x-zenpie-parent-agent";
+    pub const SESSION: &str = "x-zenpie-session";
 }
 
 pub const DEFAULT_INFERENCE_PORT: u16 = 3625;
@@ -108,6 +112,7 @@ pub mod paths {
     pub const USAGE_SUMMARY: &str = "/api/v1/usage/summary";
     pub const USAGE_TRACES: &str = "/api/v1/usage/traces";
     pub const USAGE_FLOW_METRICS: &str = "/api/v1/usage/flow-metrics";
+    pub const USAGE_BUDGET: &str = "/api/v1/usage/budget";
     pub const USAGE_CLEAR: &str = "/api/v1/usage/clear";
     pub const PIPELINE: &str = "/api/v1/pipeline";
     pub const PROTOCOL: &str = "/api/v1/protocol";
@@ -161,6 +166,14 @@ pub mod paths {
 
     pub fn plugin(id: &str, action: &str) -> String {
         format!("/api/v1/plugins/{id}/{action}")
+    }
+
+    pub fn plugin_rebind_source(id: &str) -> String {
+        plugin(id, "rebind-source")
+    }
+
+    pub fn plugin_update_staged(id: &str) -> String {
+        plugin(id, "update/staged")
     }
 
     pub fn plugin_root(id: &str) -> String {

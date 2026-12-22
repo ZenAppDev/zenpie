@@ -159,6 +159,32 @@ pub enum SkillDirectoryCard {
     },
 }
 
+fn matches_topic_keyword(hay: &str, tokens: &[&str], kw: &str) -> bool {
+    let needle = kw.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    if !needle.is_ascii() {
+        return hay.contains(&needle);
+    }
+    if needle.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return tokens.iter().any(|t| *t == needle);
+    }
+    let needle_parts: Vec<&str> = needle
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if needle_parts.is_empty() {
+        return false;
+    }
+    if needle_parts.len() == 1 {
+        return tokens.iter().any(|t| *t == needle_parts[0]);
+    }
+    tokens
+        .windows(needle_parts.len())
+        .any(|win| win == needle_parts.as_slice())
+}
+
 fn infer_skill_topic(
     meta: &SkillsCuratedCatalogMeta,
     repo: &str,
@@ -171,11 +197,15 @@ fn infer_skill_topic(
         skill_id.to_lowercase(),
         name.to_lowercase()
     );
+    let tokens: Vec<&str> = hay
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
     for rule in &meta.topic_rules.rules {
         if rule
             .keywords
             .iter()
-            .any(|k| !k.is_empty() && hay.contains(&k.to_ascii_lowercase()))
+            .any(|k| matches_topic_keyword(&hay, &tokens, k))
         {
             return rule.topic.clone();
         }

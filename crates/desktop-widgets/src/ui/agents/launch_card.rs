@@ -7,7 +7,7 @@ use super::detail::DetailTabCtx;
 use crate::agent_sync::AgentOwnershipMode;
 use crate::pages::Status;
 use crate::tokens::type_scale;
-use crate::ui::components::{c, c_alpha, label, mono_chip, status_pill, weight};
+use crate::ui::components::{c, c_alpha, label, mono_chip, status_pill, surface_card, weight};
 
 pub fn render_launch_card(
     ui: &mut Ui<'_>,
@@ -15,7 +15,11 @@ pub fn render_launch_card(
     actions: &mut Vec<AgentUiAction>,
 ) {
     let row = ctx.row;
-    if row.policy.mode == AgentOwnershipMode::Private || !row.policy.sync_models {
+    if !row.capabilities.supports_launch()
+        || !row.capabilities.supports_model_sync()
+        || row.policy.mode == AgentOwnershipMode::Private
+        || !row.policy.sync_models
+    {
         return;
     }
     let Some(status) = row.launch_status.as_ref() else {
@@ -58,16 +62,11 @@ pub fn render_launch_card(
         )
     };
 
-    let (_, card_resp) = ui
-        .column()
-        .w_fill()
+    let (_, card_resp) = surface_card(ui, p)
         .min_w(0.0)
         .px(22.0)
         .py(16.0)
         .gap(10.0)
-        .rounded(12.0)
-        .bg(ctx.sub_card_bg)
-        .border(1.0, ctx.sub_card_border)
         .show_with_response(|ui| {
             ui.row()
                 .w_fill()

@@ -1,5 +1,5 @@
 use crate::ui::components::ContainerDynExt;
-use cpui::{Place, Ui};
+use cpui::Ui;
 use cpui_icons::IconName;
 
 use super::plugin_icon_tile;
@@ -7,13 +7,13 @@ use super::search::with_plugins_ui_mut;
 use crate::plugins::{PluginHost, RemoveConfirmModel, resolve_installed_description};
 use crate::session::Command;
 use crate::shell::PluginCategory;
-use crate::tokens::{size, type_scale};
+use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
-    bounded_scroll_box, c, c_alpha, hairline_h, label, mono_text, pointer_on_hover,
-    state_layer_hover, tonal_section,
+    c, hairline_h, label, modal_footer_bar, modal_header_bar, modal_window_sized, mono_text,
+    pointer_on_hover, scroll_column, state_layer_hover, tonal_card,
 };
-use crate::ui::motion::{entrance, modal_scrim, overlay_shadow};
+use crate::ui::motion::entrance;
 use crate::ui::state::{ApprovalLoadingContext, ApprovalModalState};
 
 pub(super) struct InstallPreviewSpec {
@@ -38,125 +38,101 @@ impl ShellView {
         } else {
             model.name.clone()
         };
-        let shown = entrance(ui, "plugin-remove-modal", self.reduce_motion, 0.18);
-        let scrim = modal_scrim(&p, shown);
-        let (blur, oy, shadow_col) = overlay_shadow(&p);
+        let shown = entrance(ui, "plugin-remove-modal", self.reduce_motion, 0.16);
         let mut cancel_clicked = false;
         let mut confirm_clicked = false;
 
-        ui.overlay(Place::Fill)
-            .center()
-            .p(24.0)
-            .bg(scrim)
-            .show(|ui| {
-                ui.column()
-                    .w(500.0)
-                    .max_w(540.0)
-                    .p(22.0)
-                    .gap(14.0)
-                    .rounded(size::SHEET_RADIUS)
-                    .bg(c(p.elevated))
-                    .border(1.0, c_alpha(p.error, 0.45))
-                    .shadow(blur, oy, shadow_col)
-                    .offset(0.0, 8.0 * (1.0 - shown))
-                    .opacity(shown)
-                    .show(|ui| {
-                        ui.row().w_fill().items_center().gap(8.0).show(|ui| {
-                            ui.icon(IconName::Warning)
-                                .size(18.0)
-                                .text_color(c(p.error));
-                            label(ui, type_scale::H1, p.text_primary, "确认卸载插件");
-                        });
+        let remove_icon_svg = self
+            .live
+            .as_ref()
+            .and_then(|l| l.plugin_icon_svg(&model.id))
+            .map(str::to_string);
 
-                        let remove_icon_svg = self
-                            .live
-                            .as_ref()
-                            .and_then(|l| l.plugin_icon_svg(&model.id))
-                            .map(str::to_string);
-                        bounded_scroll_box(ui, 360.0).gap(10.0).show(|ui| {
-                            tonal_section(ui, &p).p(12.0).show(|ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .min_w(0.0)
-                                    .items_center()
-                                    .gap(10.0)
-                                    .show(|ui| {
-                                    plugin_icon_tile(
-                                        ui,
-                                        &p,
-                                        &model.id,
-                                        remove_icon_svg.as_deref(),
-                                        &model.slots,
-                                        model.active,
-                                    );
-                                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::GROUP,
-                                            p.text_primary,
-                                            format!("{display_name}  v{}", model.version),
-                                        )
-                                        .w_fill();
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            format!(
-                                                "分类：{} · 运行环境：{} · ID：{}",
-                                                PluginCategory::slot_label(&model.slots),
-                                                model.host.label(),
-                                                model.id
-                                            ),
-                                        )
-                                        .w_fill();
-                                    });
-                                });
+        let modal = modal_window_sized(ui, &p, 500.0, 440.0, shown, true, |ui| {
+            if modal_header_bar(ui, &p, "确认卸载插件", Some(&display_name)).clicked() {
+                cancel_clicked = true;
+            }
+            scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
+                tonal_card(ui, &p).p(12.0).show(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .min_w(0.0)
+                        .items_center()
+                        .gap(10.0)
+                        .show(|ui| {
+                            plugin_icon_tile(
+                                ui,
+                                &p,
+                                &model.id,
+                                remove_icon_svg.as_deref(),
+                                &model.slots,
+                                model.active,
+                            );
+                            ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::GROUP,
+                                    p.text_primary,
+                                    format!("{display_name}  v{}", model.version),
+                                )
+                                .w_fill();
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    format!(
+                                        "分类：{} · 运行环境：{} · ID：{}",
+                                        PluginCategory::slot_label(&model.slots),
+                                        model.host.label(),
+                                        model.id
+                                    ),
+                                )
+                                .w_fill();
                             });
-
-                            let remove_impact = if model.slots.iter().any(|s| s == "router") {
-                                "卸载后将停用并清理该路由插件的独立运行数据；你在「路由与转发」中配置的默认模型、自定义路由与别名会安全保留，但多供应商自动故障转移与逻辑路线选路将暂停（直连 provider/model 仍可使用）。随时可在插件市场重新安装恢复。"
-                            } else if model.slots.iter().any(|s| s == "protocol") {
-                                "卸载后将停用跨协议格式转换，相同协议的请求直接转发不受影响；已保存的兼容设置会保留，重新安装后即可恢复。"
-                            } else if model.slots.iter().any(|s| s == "mcp") {
-                                "卸载后将暂停外部 MCP 服务与扩展工具的统一分发；已登记的远程 MCP 服务清单与加密密钥会安全保留，重新安装后可继续使用。"
-                            } else if model.slots.iter().any(|s| s == "skills") {
-                                "卸载后将暂停技能库分发与更新；本机已保存的技能文件、全局规则与 AI 工具配置备份会完整保留。"
-                            } else {
-                                "卸载后会立即停用该插件并清理其安装包与插件独立设置；你已保存的密钥、模型路线、技能库与 AI 工具配置备份会安全保留。"
-                            };
-                            label(ui, type_scale::BODY, p.text_secondary, remove_impact).w_fill();
-
-                            if model.active {
-                                let active_warn = if model.host == PluginHost::Local {
-                                    "该插件当前正在启用中，卸载后将从列表中移除，已写入的 AI 工具配置文件保持不变。"
-                                } else {
-                                    "该插件当前正在运行，卸载前会等待正在处理的请求完成后再移除。"
-                                };
-                                ui.column()
-                                    .w_fill()
-                                    .px(12.0)
-                                    .py(8.0)
-                                    .rounded(8.0)
-                                    .bg(c(p.warn_soft))
-                                    .show(|ui| {
-                                        label(ui, type_scale::SUB, p.warn, active_warn).w_fill();
-                                    });
-                            }
                         });
+                });
 
-                        hairline_h(ui, &p);
-                        ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
-                            if ui.button("取消").ghost().clicked() {
-                                cancel_clicked = true;
-                            }
-                            if ui.button("确认卸载").danger().clicked() {
-                                confirm_clicked = true;
-                            }
+                let remove_impact = if model.slots.iter().any(|s| s == "router") {
+                    "卸载后将停用并清理该路由插件的独立运行数据；你在「路由与转发」中配置的默认模型、自定义路由与别名会安全保留，但多供应商自动故障转移与逻辑路线选路将暂停（直连 provider/model 仍可使用）。随时可在插件市场重新安装恢复。"
+                } else if model.slots.iter().any(|s| s == "protocol") {
+                    "卸载后将停用跨协议格式转换，相同协议的请求直接转发不受影响；已保存的兼容设置会保留，重新安装后即可恢复。"
+                } else if model.slots.iter().any(|s| s == "mcp") {
+                    "卸载后将暂停外部 MCP 服务与扩展工具的统一分发；已登记的远程 MCP 服务清单与加密密钥会安全保留，重新安装后可继续使用。"
+                } else if model.slots.iter().any(|s| s == "skills") {
+                    "卸载后将暂停技能库分发与更新；本机已保存的技能文件、全局规则与 AI 工具配置备份会完整保留。"
+                } else {
+                    "卸载后会立即停用该插件并清理其安装包与插件独立设置；你已保存的密钥、模型路线、技能库与 AI 工具配置备份会安全保留。"
+                };
+                label(ui, type_scale::BODY, p.text_secondary, remove_impact).w_fill();
+
+                if model.active {
+                    let active_warn = if model.host == PluginHost::Local {
+                        "该插件当前正在启用中，卸载后将从列表中移除，已写入的 AI 工具配置文件保持不变。"
+                    } else {
+                        "该插件当前正在运行，卸载前会等待正在处理的请求完成后再移除。"
+                    };
+                    ui.column()
+                        .w_fill()
+                        .px(12.0)
+                        .py(8.0)
+                        .rounded(8.0)
+                        .bg(c(p.warn_soft))
+                        .show(|ui| {
+                            label(ui, type_scale::SUB, p.warn, active_warn).w_fill();
                         });
-                    });
+                }
             });
+            modal_footer_bar(ui, &p, |ui| {
+                if ui.button("取消").ghost().clicked() {
+                    cancel_clicked = true;
+                }
+                if ui.button("确认卸载").danger().clicked() {
+                    confirm_clicked = true;
+                }
+            });
+        });
 
-        if ui.take_key(cpui::Key::Escape) {
+        if modal.should_close() {
             cancel_clicked = true;
         }
 
@@ -248,9 +224,7 @@ impl ShellView {
 
     pub(super) fn render_approval_modal(&mut self, ui: &mut Ui<'_>, modal: &ApprovalModalState) {
         let p = *self.palette();
-        let shown = entrance(ui, "plugin-approval-modal", self.reduce_motion, 0.18);
-        let scrim = modal_scrim(&p, shown);
-        let (blur, oy, shadow_col) = overlay_shadow(&p);
+        let shown = entrance(ui, "plugin-approval-modal", self.reduce_motion, 0.16);
         let hover_bg = state_layer_hover(&p, false);
         let mut close_clicked = false;
         let mut toggle_checksums = false;
@@ -293,16 +267,6 @@ impl ShellView {
                 })
             }
             _ => None,
-        };
-
-        let border_color = match modal {
-            ApprovalModalState::Loading(_) => c(p.border_strong),
-            ApprovalModalState::Ready(dialog) => c(if dialog.high_risk_amber {
-                p.warn
-            } else {
-                p.border_strong
-            }),
-            ApprovalModalState::Failed { .. } => c_alpha(p.error, 0.45),
         };
 
         let title = match modal {
@@ -353,308 +317,279 @@ impl ShellView {
             })
             .unwrap_or_default();
 
-        ui.overlay(Place::Fill)
-            .center()
-            .p(24.0)
-            .bg(scrim)
-            .show(|ui| {
-                ui.column()
-                    .w(580.0)
-                    .max_w(620.0)
-                    .p(22.0)
-                    .gap(14.0)
-                    .rounded(size::SHEET_RADIUS)
-                    .bg(c(p.elevated))
-                    .border(1.0, border_color)
-                    .shadow(blur, oy, shadow_col)
-                    .offset(0.0, 8.0 * (1.0 - shown))
-                    .opacity(shown)
+        let modal_out =
+            modal_window_sized(ui, &p, 580.0, 620.0, shown, true, |ui| {
+                ui.row()
+                    .w_fill()
+                    .px(20.0)
+                    .py(15.0)
+                    .items_center()
+                    .justify_between()
+                    .gap(10.0)
                     .show(|ui| {
                         ui.row()
                             .w_fill()
+                            .min_w(0.0)
                             .items_center()
-                            .justify_between()
                             .gap(10.0)
                             .show(|ui| {
+                                plugin_icon_tile(
+                                    ui,
+                                    &p,
+                                    approval_plugin_id,
+                                    approval_icon_svg.as_deref(),
+                                    &approval_slots,
+                                    true,
+                                );
+                                label(ui, type_scale::GROUP, p.text_primary, &title).w_fill();
+                            });
+                        if ui
+                            .button("关闭")
+                            .icon(IconName::Close)
+                            .ghost()
+                            .icon_only()
+                            .tooltip("关闭")
+                            .clicked()
+                        {
+                            close_clicked = true;
+                        }
+                    });
+                hairline_h(ui, &p);
+
+                match modal {
+                    ApprovalModalState::Loading(ctx) => {
+                        scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
+                            if let Some(desc) = &ctx.description {
+                                ui.column().w_fill().show(|ui| {
+                                    label(ui, type_scale::BODY, p.text_secondary, desc).w_fill();
+                                });
+                            } else {
+                                ui.column().w_fill().gap(6.0).show(|ui| {
+                                    ui.skeleton().w_fill().h(13.0).rounded(4.0);
+                                    ui.skeleton().w(360.0).h(13.0).rounded(4.0);
+                                });
+                            }
+
+                            tonal_card(ui, &p).p(12.0).show(|ui| {
                                 ui.row()
                                     .w_fill()
-                                    .min_w(0.0)
                                     .items_center()
+                                    .justify_between()
                                     .gap(10.0)
                                     .show(|ui| {
-                                        plugin_icon_tile(
-                                            ui,
-                                            &p,
-                                            approval_plugin_id,
-                                            approval_icon_svg.as_deref(),
-                                            &approval_slots,
-                                            true,
-                                        );
-                                        label(ui, type_scale::H1, p.text_primary, &title).w_fill();
+                                        ui.skeleton().w(340.0).h(13.0).rounded(4.0);
+                                        ui.skeleton().w(14.0).h(14.0).rounded(4.0);
                                     });
-                                if ui
-                                    .button("关闭")
-                                    .icon(IconName::Close)
-                                    .ghost()
-                                    .icon_only()
-                                    .tooltip("关闭")
-                                    .clicked()
-                                {
-                                    close_clicked = true;
+                            });
+
+                            hairline_h(ui, &p);
+
+                            ui.row().w_fill().items_center().gap(8.0).show(|ui| {
+                                ui.spinner().size(14.0);
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    format!(
+                                        "正在拉取「{}」安装包信息并核验权限清单…",
+                                        ctx.display_name
+                                    ),
+                                )
+                                .w_fill();
+                            });
+
+                            for width in [300.0_f32, 220.0_f32] {
+                                ui.column()
+                                    .w_fill()
+                                    .px(10.0)
+                                    .py(8.0)
+                                    .rounded(8.0)
+                                    .bg(c(p.surface_container))
+                                    .show(|ui| {
+                                        ui.skeleton().w(width).h(13.0).rounded(4.0);
+                                    });
+                            }
+                        });
+
+                        modal_footer_bar(ui, &p, |ui| {
+                            let _ = ui.button("仅安装").outline().disabled(true);
+                            let _ = ui.button("加载中…").primary().disabled(true);
+                        });
+                    }
+                    ApprovalModalState::Ready(dialog) => {
+                        let is_first_install = dialog.from_version.is_none();
+                        scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
+                            if let Some(desc) = ready_description.as_deref() {
+                                ui.column().w_fill().show(|ui| {
+                                    label(ui, type_scale::BODY, p.text_secondary, desc).w_fill();
+                                });
+                            }
+
+                            tonal_card(ui, &p).p(12.0).gap(8.0).show(|ui| {
+                                let (_, toggle_resp) = ui
+                                    .row()
+                                    .w_fill()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(8.0)
+                                    .rounded(6.0)
+                                    .hover(|s| s.bg(hover_bg))
+                                    .show_with_response(|ui| {
+                                        mono_text(
+                                            ui,
+                                            p.text_secondary,
+                                            format!("来源仓库：{}", dialog.repository),
+                                        )
+                                        .w_fill()
+                                        .truncate();
+
+                                        ui.icon(if checksums_expanded {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronRight
+                                        })
+                                        .size(14.0)
+                                        .text_color(c(p.text_tertiary));
+                                    });
+                                pointer_on_hover(ui, &toggle_resp);
+                                if toggle_resp.clicked() {
+                                    toggle_checksums = true;
+                                }
+
+                                if checksums_expanded {
+                                    hairline_h(ui, &p);
+                                    ui.column().w_fill().gap(4.0).show(|ui| {
+                                        mono_text(
+                                            ui,
+                                            p.text_secondary,
+                                            format!("完整来源：{}", dialog.repository),
+                                        )
+                                        .w_fill()
+                                        .selectable();
+                                        mono_text(
+                                            ui,
+                                            p.text_secondary,
+                                            format!("安装包校验值：{}", dialog.package_sha256),
+                                        )
+                                        .w_fill()
+                                        .selectable();
+                                        mono_text(
+                                            ui,
+                                            p.text_secondary,
+                                            format!("完整校验值：{}", dialog.new_combined_sha256),
+                                        )
+                                        .w_fill()
+                                        .selectable();
+                                    });
                                 }
                             });
 
-                        match modal {
-                            ApprovalModalState::Loading(ctx) => {
-                                bounded_scroll_box(ui, 420.0).gap(10.0).show(|ui| {
-                                    if let Some(desc) = &ctx.description {
-                                        ui.column().w_fill().show(|ui| {
-                                            label(ui, type_scale::BODY, p.text_secondary, desc)
-                                                .w_fill();
-                                        });
+                            hairline_h(ui, &p);
+
+                            ui.row().w_fill().items_center().gap(8.0).show(|ui| {
+                                ui.icon(if dialog.high_risk_amber {
+                                    IconName::Warning
+                                } else {
+                                    IconName::Success
+                                })
+                                .size(16.0)
+                                .text_color(c(if dialog.high_risk_amber { p.warn } else { p.ok }));
+                                label(
+                                    ui,
+                                    type_scale::BODY,
+                                    if dialog.high_risk_amber {
+                                        p.warn
                                     } else {
-                                        ui.column().w_fill().gap(6.0).show(|ui| {
-                                            ui.skeleton().w_fill().h(13.0).rounded(4.0);
-                                            ui.skeleton().w(360.0).h(13.0).rounded(4.0);
-                                        });
-                                    }
+                                        p.text_primary
+                                    },
+                                    dialog.permission_summary(),
+                                )
+                                .w_fill();
+                            });
 
-                                    tonal_section(ui, &p).p(12.0).show(|ui| {
-                                        ui.row()
-                                            .w_fill()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(10.0)
-                                            .show(|ui| {
-                                                ui.skeleton().w(340.0).h(13.0).rounded(4.0);
-                                                ui.skeleton().w(14.0).h(14.0).rounded(4.0);
-                                            });
-                                    });
-
-                                    hairline_h(ui, &p);
-
-                                    ui.row().w_fill().items_center().gap(8.0).show(|ui| {
-                                        ui.spinner().size(14.0);
-                                        label(
+                            for line in &dialog.permission_diffs {
+                                ui.column()
+                                    .w_fill()
+                                    .px(10.0)
+                                    .py(6.0)
+                                    .rounded(8.0)
+                                    .bg(c(p.warn_soft))
+                                    .show(|ui| {
+                                        mono_text(
                                             ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            format!(
-                                                "正在拉取「{}」安装包信息并核验权限清单…",
-                                                ctx.display_name
-                                            ),
+                                            p.warn,
+                                            format!("+ [{}] {}", line.category, line.value),
                                         )
                                         .w_fill();
                                     });
-
-                                    for width in [300.0_f32, 220.0_f32] {
-                                        ui.column()
-                                            .w_fill()
-                                            .px(10.0)
-                                            .py(8.0)
-                                            .rounded(8.0)
-                                            .bg(c(p.surface_container))
-                                            .show(|ui| {
-                                                ui.skeleton().w(width).h(13.0).rounded(4.0);
-                                            });
-                                    }
-                                });
-
-                                hairline_h(ui, &p);
-                                ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
-                                    let _ = ui.button("仅安装").outline().disabled(true);
-                                    let _ = ui.button("加载中…").primary().disabled(true);
-                                });
                             }
-                            ApprovalModalState::Ready(dialog) => {
-                                let is_first_install = dialog.from_version.is_none();
-                                bounded_scroll_box(ui, 420.0).gap(10.0).show(|ui| {
-                                    if let Some(desc) = ready_description.as_deref() {
-                                        ui.column().w_fill().show(|ui| {
-                                            label(ui, type_scale::BODY, p.text_secondary, desc)
-                                                .w_fill();
-                                        });
-                                    }
+                        });
 
-                                    tonal_section(ui, &p).p(12.0).gap(8.0).show(|ui| {
-                                        let (_, toggle_resp) = ui
-                                            .row()
-                                            .w_fill()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(8.0)
-                                            .rounded(6.0)
-                                            .hover(|s| s.bg(hover_bg))
-                                            .show_with_response(|ui| {
-                                                mono_text(
-                                                    ui,
-                                                    p.text_secondary,
-                                                    format!("来源仓库：{}", dialog.repository),
-                                                )
-                                                .w_fill()
-                                                .truncate();
-
-                                                ui.icon(if checksums_expanded {
-                                                    IconName::ChevronDown
-                                                } else {
-                                                    IconName::ChevronRight
-                                                })
-                                                .size(14.0)
-                                                .text_color(c(p.text_tertiary));
-                                            });
-                                        pointer_on_hover(ui, &toggle_resp);
-                                        if toggle_resp.clicked() {
-                                            toggle_checksums = true;
-                                        }
-
-                                        if checksums_expanded {
-                                            hairline_h(ui, &p);
-                                            ui.column().w_fill().gap(4.0).show(|ui| {
-                                                mono_text(
-                                                    ui,
-                                                    p.text_secondary,
-                                                    format!("完整来源：{}", dialog.repository),
-                                                )
-                                                .w_fill()
-                                                .selectable();
-                                                mono_text(
-                                                    ui,
-                                                    p.text_secondary,
-                                                    format!(
-                                                        "安装包校验值：{}",
-                                                        dialog.package_sha256
-                                                    ),
-                                                )
-                                                .w_fill()
-                                                .selectable();
-                                                mono_text(
-                                                    ui,
-                                                    p.text_secondary,
-                                                    format!(
-                                                        "完整校验值：{}",
-                                                        dialog.new_combined_sha256
-                                                    ),
-                                                )
-                                                .w_fill()
-                                                .selectable();
-                                            });
-                                        }
-                                    });
-
-                                    hairline_h(ui, &p);
-
-                                    ui.row().w_fill().items_center().gap(8.0).show(|ui| {
-                                        ui.icon(if dialog.high_risk_amber {
-                                            IconName::Warning
-                                        } else {
-                                            IconName::Success
-                                        })
-                                        .size(16.0)
-                                        .text_color(c(
-                                            if dialog.high_risk_amber { p.warn } else { p.ok },
-                                        ));
-                                        label(
-                                            ui,
-                                            type_scale::BODY,
-                                            if dialog.high_risk_amber {
-                                                p.warn
-                                            } else {
-                                                p.text_primary
-                                            },
-                                            dialog.permission_summary(),
-                                        )
-                                        .w_fill();
-                                    });
-
-                                    for line in &dialog.permission_diffs {
-                                        ui.column()
-                                            .w_fill()
-                                            .px(10.0)
-                                            .py(6.0)
-                                            .rounded(8.0)
-                                            .bg(c(p.warn_soft))
-                                            .show(|ui| {
-                                                mono_text(
-                                                    ui,
-                                                    p.warn,
-                                                    format!("+ [{}] {}", line.category, line.value),
-                                                )
-                                                .w_fill();
-                                            });
-                                    }
-                                });
-
-                                hairline_h(ui, &p);
-                                ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
-                                    if is_first_install {
-                                        if ui.button("仅安装").outline().clicked() {
-                                            apply_enable_choice = Some(false);
-                                        }
-                                        if ui.button(dialog.primary_action).primary().clicked() {
-                                            apply_enable_choice = Some(true);
-                                        }
-                                    } else {
-                                        if ui.button("取消").ghost().clicked() {
-                                            close_clicked = true;
-                                        }
-                                        if ui.button(dialog.primary_action).primary().clicked() {
-                                            apply_enable_choice = Some(false);
-                                        }
-                                    }
-                                });
+                        modal_footer_bar(ui, &p, |ui| {
+                            if is_first_install {
+                                if ui.button("仅安装").outline().clicked() {
+                                    apply_enable_choice = Some(false);
+                                }
+                                if ui.button(dialog.primary_action).primary().clicked() {
+                                    apply_enable_choice = Some(true);
+                                }
+                            } else {
+                                if ui.button("取消").ghost().clicked() {
+                                    close_clicked = true;
+                                }
+                                if ui.button(dialog.primary_action).primary().clicked() {
+                                    apply_enable_choice = Some(false);
+                                }
                             }
-                            ApprovalModalState::Failed { context, error } => {
-                                bounded_scroll_box(ui, 420.0).gap(10.0).show(|ui| {
-                                    ui.column()
-                                        .w_fill()
-                                        .p(12.0)
-                                        .gap(6.0)
-                                        .rounded(8.0)
-                                        .bg(c(p.error_soft))
-                                        .show(|ui| {
-                                            ui.row()
-                                                .w_fill()
-                                                .min_w(0.0)
-                                                .items_center()
-                                                .gap(8.0)
-                                                .show(|ui| {
-                                                    ui.icon(IconName::Warning)
-                                                        .size(16.0)
-                                                        .text_color(c(p.error));
-                                                    label(
-                                                        ui,
-                                                        type_scale::BODY,
-                                                        p.error,
-                                                        format!(
-                                                            "无法获取「{}」安装包信息与权限说明",
-                                                            context.display_name
-                                                        ),
-                                                    )
-                                                    .w_fill();
-                                                });
-                                            label(ui, type_scale::SUB, p.error, error).w_fill();
-                                        });
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        "请检查网络连接或插件来源仓库可访问性后重试。",
-                                    )
-                                    .w_fill();
+                        });
+                    }
+                    ApprovalModalState::Failed { context, error } => {
+                        scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
+                            ui.column()
+                                .w_fill()
+                                .p(12.0)
+                                .gap(6.0)
+                                .rounded(8.0)
+                                .bg(c(p.error_soft))
+                                .show(|ui| {
+                                    ui.row().w_fill().min_w(0.0).items_center().gap(8.0).show(
+                                        |ui| {
+                                            ui.icon(IconName::Warning)
+                                                .size(16.0)
+                                                .text_color(c(p.error));
+                                            label(
+                                                ui,
+                                                type_scale::BODY,
+                                                p.error,
+                                                format!(
+                                                    "无法获取「{}」安装包信息与权限说明",
+                                                    context.display_name
+                                                ),
+                                            )
+                                            .w_fill();
+                                        },
+                                    );
+                                    label(ui, type_scale::SUB, p.error, error).w_fill();
                                 });
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "请检查网络连接或插件来源仓库可访问性后重试。",
+                            )
+                            .w_fill();
+                        });
 
-                                hairline_h(ui, &p);
-                                ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
-                                    if ui.button("关闭").ghost().clicked() {
-                                        close_clicked = true;
-                                    }
-                                    if ui.button("重试").primary().clicked() {
-                                        retry_ctx = Some(context.clone());
-                                    }
-                                });
+                        modal_footer_bar(ui, &p, |ui| {
+                            if ui.button("关闭").ghost().clicked() {
+                                close_clicked = true;
                             }
-                        }
-                    });
+                            if ui.button("重试").primary().clicked() {
+                                retry_ctx = Some(context.clone());
+                            }
+                        });
+                    }
+                }
             });
 
         if toggle_checksums {
@@ -663,7 +598,7 @@ impl ShellView {
             });
         }
 
-        if ui.take_key(cpui::Key::Escape) {
+        if modal_out.should_close() {
             close_clicked = true;
         }
 

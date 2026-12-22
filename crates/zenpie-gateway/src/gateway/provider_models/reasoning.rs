@@ -5,14 +5,6 @@ pub(crate) use zenpie_api::{
 use zenpie_api::{ProviderModelItem, ProviderModelLimit};
 pub(super) use zenpie_x::protocol::is_pure_passthrough_protocols;
 
-pub(crate) fn capabilities_has_reasoning(capabilities: &Option<Value>) -> bool {
-    capabilities
-        .as_ref()
-        .and_then(|c| c.get("reasoning"))
-        .and_then(Value::as_bool)
-        == Some(true)
-}
-
 pub(crate) fn capabilities_disables_reasoning(capabilities: &Option<Value>) -> bool {
     capabilities
         .as_ref()
@@ -68,17 +60,10 @@ pub(super) fn reconcile_model_protocols(
 }
 
 pub(crate) fn fallback_reasoning_efforts(
-    protocols: &[String],
-    capabilities: &Option<Value>,
+    _protocols: &[String],
+    _capabilities: &Option<Value>,
 ) -> Vec<String> {
-    if capabilities_disables_reasoning(capabilities) || is_pure_passthrough_protocols(protocols) {
-        return Vec::new();
-    }
-    if capabilities_has_reasoning(capabilities) {
-        vec!["low".into(), "medium".into(), "high".into()]
-    } else {
-        Vec::new()
-    }
+    Vec::new()
 }
 
 pub(super) fn sanitize_item_schema(item: &mut ProviderModelItem, fallback_protocols: &[String]) {

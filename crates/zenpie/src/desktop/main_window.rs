@@ -16,6 +16,7 @@ use super::launcher::build_main_window_options;
 use super::process_link;
 use super::single_instance::{
     GuiCommand, GuiIpcRequest, InstanceGuard, SingleInstanceRelease, acquire_gui_instance,
+    align_running_tray_version, signal_tray_quiesce,
 };
 #[cfg(windows)]
 use super::win_shell;
@@ -229,10 +230,11 @@ impl App for DesktopApp {
                 GuiCommand::Open { page, agent, trace } => {
                     self.focus_main_window(page, agent, trace, app)
                 }
-                GuiCommand::Quit => {
+                GuiCommand::Quit | GuiCommand::QuiesceForUpdate => {
                     self.quit_app(app);
                     return;
                 }
+                GuiCommand::OtaChanged => {}
             }
         }
 
@@ -245,7 +247,10 @@ impl App for DesktopApp {
             shell.poll_updates();
             if shell.take_quit_request() {
                 let ota_applying = zenpie_desktop::updater::is_ota_apply_in_progress();
-                if ota_applying && let Some(dirs) = self.dirs.as_ref() {
+                if ota_applying
+                    && let Some(dirs) = self.dirs.as_ref()
+                    && !signal_tray_quiesce(&dirs.runtime)
+                {
                     process_link::signal_tray_quit(&dirs.runtime);
                 }
                 self.quit_app(app);
@@ -348,6 +353,24 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
         && let Some(dirs) = resolved_dirs.as_ref()
     {
         let _ = dirs.ensure();
+        let _ =
+            zenpie_x::ota::PendingHealth::confirm_healthy(&dirs.data, env!("CARGO_PKG_VERSION"));
+        if !zenpie_desktop::updater::DesktopUpdater::auto_disabled()
+            && let Ok(exe) = std::env::current_exe()
+        {
+            match zenpie_desktop::updater::DesktopUpdater::startup_reconcile(
+                &dirs.data,
+                env!("CARGO_PKG_VERSION"),
+                &exe,
+            ) {
+                zenpie_x::ota::PendingUpdate::Armed(_) => return ExitCode::SUCCESS,
+                zenpie_x::ota::PendingUpdate::Applied(ver) => {
+                    tracing::info!(version = %ver, "桌面主界面已完成版本更新");
+                }
+                zenpie_x::ota::PendingUpdate::None => {}
+            }
+        }
+        align_running_tray_version(&dirs.runtime);
         process_link::ensure_tray_running(&dirs.runtime, home.as_deref());
         match acquire_gui_instance(
             &dirs.runtime,

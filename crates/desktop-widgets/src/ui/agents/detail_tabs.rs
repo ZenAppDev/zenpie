@@ -1,4 +1,5 @@
 use super::detail::DetailTabCtx;
+use super::model_picker::ModelPickerEntry;
 use super::{AgentUiAction, canonical_agent_id, with_agents_ui};
 use crate::agent_sync::AgentOwnershipMode;
 use crate::matrix::{
@@ -6,11 +7,159 @@ use crate::matrix::{
 };
 use crate::tokens::type_scale;
 use crate::ui::components::ContainerDynExt;
-use crate::ui::components::{c, hairline_h, label, mono_chip, mono_text, weight};
+use crate::ui::components::{
+    c, c_alpha, hairline_h, label, mono_chip, mono_text, subtle_pill, surface_card, weight,
+};
 use crate::ui::state::{LiveMatrix, row_key};
 use cpui::Ui;
 use cpui_icons::IconName;
 use std::collections::BTreeSet;
+
+fn active_gateway_base_url(live: &LiveMatrix) -> String {
+    let raw = match live.active_workspace.remote_id() {
+        Some(rid) => live
+            .workspace_servers
+            .iter()
+            .find(|s| s.id == rid && !s.inference_url.trim().is_empty())
+            .map(|s| s.inference_url.as_str())
+            .unwrap_or(live.local_inference_url.as_str()),
+        None => live.local_inference_url.as_str(),
+    };
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/v1")
+    }
+}
+
+pub fn render_manual_model_config_card(
+    ui: &mut Ui<'_>,
+    ctx: &DetailTabCtx<'_>,
+    entries: &[ModelPickerEntry],
+) {
+    let p = ctx.p;
+    let live = ctx.live;
+    let base_url = active_gateway_base_url(live);
+    let active_key_count = live.api_keys.len();
+
+    surface_card(ui, p)
+        .min_w(0.0)
+        .px(22.0)
+        .py(18.0)
+        .gap(14.0)
+        .show(|ui| {
+            ui.row()
+                .w_fill()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .show(|ui| {
+                    ui.row().min_w(0.0).items_center().gap(12.0).show(|ui| {
+                        ui.row()
+                            .size(36.0, 36.0)
+                            .rounded(10.0)
+                            .bg(c_alpha(
+                                p.primary_container(),
+                                if p.is_dark() { 0.52 } else { 0.72 },
+                            ))
+                            .center()
+                            .show(|ui| {
+                                ui.icon(IconName::Cpu)
+                                    .size(18.0)
+                                    .text_color(c(p.accent_text()));
+                            });
+                        ui.column().min_w(0.0).gap(2.0).show(|ui| {
+                            ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
+                                label(ui, type_scale::BODY, p.text_primary, "手动接入网关模型")
+                                    .font_weight(weight(600));
+                                subtle_pill(ui, p, "客户端手动配置");
+                            });
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_secondary,
+                                "该 AI 工具的模型设置由客户端内部管理，请在客户端设置中手动填入以下 ZenPie 网关地址与 API Key。",
+                            )
+                            .w_fill();
+                        });
+                    });
+                });
+
+            hairline_h(ui, p);
+
+            ui.row()
+                .w_fill()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .show(|ui| {
+                    ui.column().min_w(160.0).gap(2.0).show(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "OpenAI Base URL")
+                            .font_weight(weight(500));
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_secondary,
+                            "填写到客户端自定义 OpenAI 接口地址",
+                        );
+                    });
+                    ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
+                        mono_text(ui, p.text_primary, &base_url).selectable();
+                        if ui
+                            .button("复制地址")
+                            .icon(IconName::Copy)
+                            .outline()
+                            .clicked()
+                        {
+                            ui.copy_text(&base_url);
+                        }
+                    });
+                });
+
+            hairline_h(ui, p);
+
+            ui.row()
+                .w_fill()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .show(|ui| {
+                    ui.column().w_fill().min_w(180.0).gap(2.0).show(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "访问密钥 (API Key)")
+                            .font_weight(weight(500));
+                        let key_desc = if active_key_count > 0 {
+                            format!(
+                                "当前工作区已有 {active_key_count} 个可用密钥，请在「设置 → 访问密钥」复制并填入客户端。"
+                            )
+                        } else {
+                            "请在「设置 → 访问密钥」创建访问密钥后填入客户端。".to_string()
+                        };
+                        label(ui, type_scale::CAPTION, p.text_secondary, key_desc).w_fill();
+                    });
+                });
+
+            if !entries.is_empty() {
+                hairline_h(ui, p);
+                ui.column().w_fill().gap(8.0).show(|ui| {
+                    label(
+                        ui,
+                        type_scale::CAPTION,
+                        p.text_secondary,
+                        format!("可填入客户端的网关模型 ID（共 {} 个）", entries.len()),
+                    );
+                    ui.flow().w_fill().gap(6.0).show(|ui| {
+                        for entry in entries.iter().take(12) {
+                            mono_chip(ui, p, &entry.id);
+                        }
+                    });
+                });
+            }
+        });
+}
 
 #[derive(Debug, Clone)]
 pub struct AgentMatrixItem {
@@ -109,7 +258,7 @@ pub fn render_skills_tab(
     ctx: &DetailTabCtx<'_>,
     actions: &mut Vec<AgentUiAction>,
 ) {
-    if !crate::agent_labels::supports_progressive_skills(&ctx.row.plugin_id) {
+    if !ctx.row.capabilities.progressive_skills {
         label(
             ui,
             type_scale::CAPTION,
@@ -161,14 +310,10 @@ pub fn render_capability_matrix_tab(
         ),
     };
 
-    ui.column()
-        .w_fill()
+    surface_card(ui, p)
         .min_w(0.0)
         .p(16.0)
         .gap(12.0)
-        .rounded(10.0)
-        .bg(ctx.sub_card_bg)
-        .border(1.0, ctx.sub_card_border)
         .show(|ui| {
 
             ui.row()
@@ -409,84 +554,74 @@ pub fn render_rules_tab(ui: &mut Ui<'_>, ctx: &DetailTabCtx<'_>, actions: &mut V
     let has_global = row.rules_support.global_path.is_some();
     let mut sync_rules = has_global && policy.sync_rules;
 
-    ui.column()
-        .w_fill()
-        .min_w(0.0)
-        .p(16.0)
-        .gap(12.0)
-        .rounded(10.0)
-        .bg(ctx.sub_card_bg)
-        .border(1.0, ctx.sub_card_border)
-        .show(|ui| {
+    surface_card(ui, p).min_w(0.0).p(16.0).gap(12.0).show(|ui| {
+        ui.row()
+            .w_fill()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(12.0)
+            .show(|ui| {
+                let rules_lbl = if has_global {
+                    "跟随默认"
+                } else {
+                    "此 AI 工具仅支持项目级规则文件"
+                };
+                if ui
+                    .checkbox(&mut sync_rules, rules_lbl)
+                    .disabled(!has_global)
+                    .changed()
+                    && has_global
+                {
+                    let mut next = policy.clone();
+                    next.sync_rules = sync_rules;
+                    actions.push(AgentUiAction::ApplyPolicy {
+                        plugin_id: pid.to_owned(),
+                        policy: next,
+                    });
+                }
+            });
+
+        hairline_h(ui, p);
+
+        if let Some(gp) = &row.rules_support.global_path {
             ui.row()
                 .w_fill()
                 .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(12.0)
+                .items_start()
+                .gap(8.0)
                 .show(|ui| {
-                    let rules_lbl = if has_global {
-                        "跟随默认"
-                    } else {
-                        "此 AI 工具仅支持项目级规则文件"
-                    };
-                    if ui
-                        .checkbox(&mut sync_rules, rules_lbl)
-                        .disabled(!has_global)
-                        .changed()
-                        && has_global
-                    {
-                        let mut next = policy.clone();
-                        next.sync_rules = sync_rules;
-                        actions.push(AgentUiAction::ApplyPolicy {
-                            plugin_id: pid.to_owned(),
-                            policy: next,
-                        });
-                    }
+                    label(ui, type_scale::SUB, p.text_secondary, "全局规则目标路径");
+                    ui.column().w_fill().min_w(180.0).show(|ui| {
+                        mono_text(ui, p.text_primary, gp).w_fill().selectable();
+                    });
                 });
-
-            hairline_h(ui, p);
-
-            if let Some(gp) = &row.rules_support.global_path {
-                ui.row()
-                    .w_fill()
-                    .flex_wrap()
-                    .items_start()
-                    .gap(8.0)
-                    .show(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "全局规则目标路径");
-                        ui.column().w_fill().min_w(180.0).show(|ui| {
-                            mono_text(ui, p.text_primary, gp).w_fill().selectable();
-                        });
+        }
+        if let Some(wp) = &row.rules_support.workspace_path {
+            ui.row()
+                .w_fill()
+                .flex_wrap()
+                .items_start()
+                .gap(8.0)
+                .show(|ui| {
+                    label(ui, type_scale::SUB, p.text_secondary, "项目级规则路径");
+                    ui.column().w_fill().min_w(180.0).show(|ui| {
+                        mono_text(ui, p.text_primary, wp).w_fill().selectable();
                     });
-            }
-            if let Some(wp) = &row.rules_support.workspace_path {
-                ui.row()
-                    .w_fill()
-                    .flex_wrap()
-                    .items_start()
-                    .gap(8.0)
-                    .show(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "项目级规则路径");
-                        ui.column().w_fill().min_w(180.0).show(|ui| {
-                            mono_text(ui, p.text_primary, wp).w_fill().selectable();
-                        });
-                    });
-            }
+                });
+        }
 
-            let state_desc = match (
-                row.private_state.has_private_rules,
-                row.private_state.has_managed_rules,
-            ) {
-                (true, true) => {
-                    "当前规则文件包含本机手写内容与 ZenPie 同步区，合并模式下互不覆盖。"
-                }
-                (true, false) => "当前规则文件包含本机手写内容，尚未写入 ZenPie 同步区。",
-                (false, true) => "当前规则文件已包含 ZenPie 托管规则区。",
-                (false, false) => "本机暂未检测到该 AI 工具的规则文件，首次同步时自动创建。",
-            };
-            label(ui, type_scale::SUB, p.text_tertiary(), state_desc);
-        });
+        let state_desc = match (
+            row.private_state.has_private_rules,
+            row.private_state.has_managed_rules,
+        ) {
+            (true, true) => "当前规则文件包含本机手写内容与 ZenPie 同步区，合并模式下互不覆盖。",
+            (true, false) => "当前规则文件包含本机手写内容，尚未写入 ZenPie 同步区。",
+            (false, true) => "当前规则文件已包含 ZenPie 托管规则区。",
+            (false, false) => "本机暂未检测到该 AI 工具的规则文件，首次同步时自动创建。",
+        };
+        label(ui, type_scale::SUB, p.text_tertiary(), state_desc);
+    });
 }
 
 pub fn render_history_tab(
@@ -498,14 +633,10 @@ pub fn render_history_tab(
     let row = ctx.row;
     let pid = row.plugin_id.as_str();
 
-    ui.column()
-        .w_fill()
+    surface_card(ui, p)
         .min_w(0.0)
         .p(16.0)
         .gap(12.0)
-        .rounded(10.0)
-        .bg(ctx.sub_card_bg)
-        .border(1.0, ctx.sub_card_border)
         .show(|ui| {
             ui.row()
                 .w_fill()
@@ -601,17 +732,6 @@ pub fn render_history_tab(
                             },
                         );
                     });
-                if let Some(delivery) = crate::agent_labels::auth_delivery_for(&row.plugin_id)
-                    && !delivery.notice.trim().is_empty()
-                {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_tertiary(),
-                        delivery.notice.trim(),
-                    )
-                    .w_fill();
-                }
             });
         });
 }

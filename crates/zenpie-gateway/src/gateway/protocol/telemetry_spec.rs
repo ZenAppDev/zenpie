@@ -110,6 +110,8 @@ pub(crate) struct UsageSpec {
     #[serde(default)]
     pub(crate) cache_write_tokens: Vec<TokenExpr>,
     #[serde(default)]
+    pub(crate) cache_write_1h_tokens: Vec<TokenExpr>,
+    #[serde(default)]
     pub(crate) total_tokens: Vec<TokenExpr>,
     #[serde(default)]
     pub(crate) input_normalization: InputNormalization,
@@ -273,6 +275,7 @@ impl TelemetrySpec {
             .chain(self.usage.reasoning_tokens.iter())
             .chain(self.usage.cache_read_tokens.iter())
             .chain(self.usage.cache_write_tokens.iter())
+            .chain(self.usage.cache_write_1h_tokens.iter())
             .chain(self.usage.total_tokens.iter())
         {
             match expr {

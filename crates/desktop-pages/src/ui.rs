@@ -17,6 +17,7 @@ mod router;
 mod settings;
 mod state;
 mod theme_sync;
+mod update_dialog;
 mod usage;
 
 use std::collections::BTreeSet;
@@ -108,6 +109,10 @@ pub struct ShellView {
     external_skills_loading: bool,
     ota_hint: Option<String>,
     ota_restarting: bool,
+    ota_disk_status: Option<zenpie_x::ota::OtaStatus>,
+    ota_disk_status_at: Option<Instant>,
+    ota_banner_dismissed_key: Option<String>,
+    update_dialog_open: bool,
     #[cfg(test)]
     pub(crate) ota_pill_rect: Option<cpui::Rect>,
     pending_toasts: Vec<(String, bool)>,
@@ -154,7 +159,7 @@ impl ShellView {
         let brand_dark = brand_icon_dark();
         let theme_preset = mode.default_preset();
         let appearance_mode = mode.appearance_mode();
-        let accent = AccentPreset::Graphite;
+        let accent = AccentPreset::default();
         let palette = Palette::for_preset(theme_preset, accent);
 
         let mut expanded_groups = BTreeSet::new();
@@ -216,6 +221,10 @@ impl ShellView {
             external_skills_loading: false,
             ota_hint: None,
             ota_restarting: false,
+            ota_disk_status: None,
+            ota_disk_status_at: None,
+            ota_banner_dismissed_key: None,
+            update_dialog_open: false,
             #[cfg(test)]
             ota_pill_rect: None,
             pending_toasts: Vec::new(),
@@ -293,6 +302,7 @@ impl ShellView {
     fn handle_global_shortcuts(&mut self, ui: &mut Ui<'_>) {
         if ui.shortcut_pressed(Shortcut::command('k')) {
             self.remote_sheet_open = false;
+            self.update_dialog_open = false;
             self.palette_open = !self.palette_open;
             self.palette_query.clear();
             self.palette_selected = 0;
@@ -326,6 +336,7 @@ impl ShellView {
         if self.palette_open
             || self.remote_sheet_open
             || self.remote_sheet.is_some()
+            || self.update_dialog_open
             || self.quota_key_modal.is_some()
             || self.inspected_plugin_id.is_some()
             || !self.downloading_fonts.is_empty()
@@ -362,6 +373,7 @@ impl ShellView {
             self.load_cached_fonts_once(ui.waker());
         }
         self.poll_font_probe();
+        self.refresh_ota_disk_status_if_needed(ui);
         self.sync_window_theme(ui);
         self.record_window_bounds(ui);
         self.handle_global_shortcuts(ui);
@@ -397,6 +409,7 @@ impl ShellView {
                             .when(!p.is_dark(), |col| col.shadow_sm())
                             .show(|ui| {
                                 self.remote_workspace_banner(ui);
+                                self.ota_workspace_banner(ui);
                                 ui.column().fill().overflow_hidden().show(|ui| {
                                     let page_progress = crate::ui::motion::entrance(
                                         ui,
@@ -422,6 +435,7 @@ impl ShellView {
         self.command_palette_overlay(ui);
         self.remote_pairing_sheet_overlay(ui);
         self.oobe_overlay(ui);
+        self.update_dialog_overlay(ui);
         self.flush_toasts(ui);
         self.sync_ui_busy();
         self.schedule_pending_timers(ui);

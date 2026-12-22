@@ -209,23 +209,57 @@ pub(super) fn is_direct_child_of_any_root(path: &Path, roots: &[ExternalSkillRoo
     })
 }
 
-fn copy_dir_recursive_no_symlinks(src: &Path, dst: &Path) -> Result<(), HostError> {
+fn copy_dir_recursive_walk(
+    src: &Path,
+    dst: &Path,
+    visited: &mut BTreeSet<PathBuf>,
+    file_count: &mut usize,
+    total_bytes: &mut usize,
+) -> Result<(), HostError> {
     fs::create_dir_all(dst).map_err(io_err)?;
     for entry in fs::read_dir(src).map_err(io_err)? {
         let entry = entry.map_err(io_err)?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        let lmeta = fs::symlink_metadata(&from).map_err(io_err)?;
-        if lmeta.file_type().is_symlink() || fs::read_link(&from).is_ok() {
+        let raw_name = entry.file_name();
+        let name_str = raw_name.to_string_lossy();
+        if name_str == ".git" || name_str.eq_ignore_ascii_case(SKILL_MANIFEST) {
             continue;
         }
-        if lmeta.is_dir() {
-            copy_dir_recursive_no_symlinks(&from, &to)?;
-        } else if lmeta.is_file() {
-            fs::copy(&from, &to).map_err(io_err)?;
+        let from = entry.path();
+        let to = dst.join(&raw_name);
+        let Ok(meta) = fs::metadata(&from) else {
+            continue;
+        };
+        if meta.is_dir() {
+            let canon = canonical_or_self(&from);
+            if !visited.insert(canon.clone()) {
+                continue;
+            }
+            let res = copy_dir_recursive_walk(&from, &to, visited, file_count, total_bytes);
+            visited.remove(&canon);
+            res?;
+        } else if meta.is_file() {
+            if *file_count >= MAX_FILES {
+                return Err(err(format!("备份快照文件数量超过上限（{MAX_FILES} 个）")));
+            }
+            let remaining = MAX_BYTES.saturating_sub(*total_bytes);
+            let bytes = read_bounded_file(&from, remaining)
+                .map_err(|_| err("备份快照总大小超过 16 MiB 上限"))?;
+            *file_count = file_count.saturating_add(1);
+            *total_bytes = total_bytes.saturating_add(bytes.len());
+            fs::write(&to, &bytes).map_err(io_err)?;
         }
     }
     Ok(())
+}
+
+fn copy_dir_recursive_bounded(src: &Path, dst: &Path) -> Result<(), HostError> {
+    let mut visited = BTreeSet::new();
+    if let Ok(canon) = fs::canonicalize(src) {
+        visited.insert(canon);
+    }
+    let mut file_count = 0usize;
+    let mut total_bytes = 0usize;
+    copy_dir_recursive_walk(src, dst, &mut visited, &mut file_count, &mut total_bytes)
 }
 
 #[derive(Debug, Serialize)]
@@ -300,7 +334,7 @@ fn backup_and_remove_origins(
     for (idx, (orig_path, is_symlink, link_target)) in to_migrate.iter().enumerate() {
         let backup_subdir = if !*is_symlink {
             let rel = format!("backups/{idx}");
-            copy_dir_recursive_no_symlinks(orig_path, &snap_dir.join(&rel))?;
+            copy_dir_recursive_bounded(orig_path, &snap_dir.join(&rel))?;
             Some(rel)
         } else {
             None

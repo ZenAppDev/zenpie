@@ -2,7 +2,11 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use super::archive::sha256_file;
+use super::locks::{OtaLock, OtaLockKind};
 use super::replace::{is_pid_alive, lock_path_for, remove_file_brief_retry};
+use super::status::{
+    BlockedVersions, OTA_BLOCKED_FILE, OTA_STATUS_FILE, OtaPhase, OtaStatus, PendingHealth,
+};
 use super::{MAX_PENDING_ATTEMPTS, OtaError, PendingManifest, PendingUpdate, SemVer};
 
 pub fn reconcile_pending_update<F>(
@@ -13,32 +17,61 @@ pub fn reconcile_pending_update<F>(
 where
     F: FnOnce(&Path, &PendingManifest) -> Result<(), OtaError>,
 {
+    let confirmed_prev = PendingHealth::confirm_healthy(data_dir, current_version);
+
     let update_dir = data_dir.join("update");
     if !update_dir.is_dir() {
         return PendingUpdate::None;
     }
-    let manifest_path = update_dir.join("manifest.json");
-    let Ok(raw) = fs::read(&manifest_path) else {
-        clean_update_dir(&update_dir);
+    let Some(_stage_lock) = OtaLock::try_acquire(&update_dir, OtaLockKind::Stage) else {
         return PendingUpdate::None;
     };
+    let Some(_apply_lock) = OtaLock::try_acquire(&update_dir, OtaLockKind::Apply) else {
+        return PendingUpdate::None;
+    };
+
+    let manifest_path = update_dir.join("manifest.json");
+    let Ok(raw) = fs::read(&manifest_path) else {
+        clean_staging_files(&update_dir);
+        return confirmed_prev
+            .map(|_| PendingUpdate::Applied(current_version.to_string()))
+            .unwrap_or(PendingUpdate::None);
+    };
     let Ok(manifest) = crate::json::from_slice::<PendingManifest>(&raw) else {
-        clean_update_dir(&update_dir);
+        clean_staging_files(&update_dir);
         return PendingUpdate::None;
     };
     let (Some(cur), Some(target)) = (
         SemVer::parse(current_version),
         SemVer::parse(&manifest.version),
     ) else {
-        clean_update_dir(&update_dir);
+        clean_staging_files(&update_dir);
         return PendingUpdate::None;
     };
     if target == cur {
-        clean_update_dir(&update_dir);
+        let mut status = OtaStatus::load(data_dir);
+        if status.previous_version.is_none() {
+            status.previous_version = confirmed_prev;
+        }
+        status.phase = OtaPhase::UpToDate;
+        status.offer = None;
+        status.staged_sha256 = None;
+        status.staged_at = None;
+        status.downloaded_bytes = 0;
+        status.total_bytes = None;
+        status.last_error = None;
+        status.auto_failures = 0;
+        status.retry_after_unix = None;
+        let _ = status.save(data_dir);
+        clean_staging_files(&update_dir);
         return PendingUpdate::Applied(manifest.version);
     }
     if target < cur || manifest.entries.is_empty() {
-        clean_update_dir(&update_dir);
+        clean_staging_files(&update_dir);
+        return PendingUpdate::None;
+    }
+    if BlockedVersions::is_blocked(data_dir, &manifest.version) {
+        clean_staging_files(&update_dir);
         return PendingUpdate::None;
     }
 
@@ -48,7 +81,7 @@ where
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0);
     if attempts >= MAX_PENDING_ATTEMPTS {
-        clean_update_dir(&update_dir);
+        clean_staging_files(&update_dir);
         return PendingUpdate::None;
     }
 
@@ -57,7 +90,7 @@ where
         match sha256_file(&pending) {
             Ok(actual) if actual == entry.sha256 => {}
             _ => {
-                clean_update_dir(&update_dir);
+                clean_staging_files(&update_dir);
                 return PendingUpdate::None;
             }
         }
@@ -75,19 +108,28 @@ where
     }
 }
 
-fn clean_update_dir(update_dir: &Path) {
+fn is_preserved_update_file(name: &str) -> bool {
+    name == OTA_STATUS_FILE
+        || name == OTA_BLOCKED_FILE
+        || name == OtaLockKind::Stage.file_name()
+        || name == OtaLockKind::Apply.file_name()
+        || name == OtaLockKind::Owner.file_name()
+}
+
+pub fn clean_staging_files(update_dir: &Path) {
     let Ok(rd) = fs::read_dir(update_dir) else {
         return;
     };
     for entry in rd.flatten() {
         let path = entry.path();
+        let name_os = entry.file_name();
+        let name = name_os.to_string_lossy();
+        if is_preserved_update_file(&name) {
+            continue;
+        }
         if path.is_dir() {
             let _ = fs::remove_dir_all(&path);
-        } else if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|s| s.starts_with("zenpie-update-helper-"))
-        {
+        } else if name.starts_with("zenpie-update-helper-") {
             remove_file_brief_retry(&path);
         } else {
             let _ = fs::remove_file(&path);
@@ -136,6 +178,10 @@ pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
     if crate::suffixed(first, ".zenpie-update-lock.d").is_dir() {
         return;
     }
+    let update_dir = data_dir.join("update");
+    if OtaLock::is_locked(&update_dir, OtaLockKind::Apply) {
+        return;
+    }
     let lock_path = lock_path_for(first);
     let _guard = if lock_path.exists() {
         let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
@@ -174,7 +220,6 @@ pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
             }
         }
     }
-    let update_dir = data_dir.join("update");
     if let Ok(rd) = fs::read_dir(&update_dir) {
         for entry in rd.flatten() {
             let name = entry.file_name();

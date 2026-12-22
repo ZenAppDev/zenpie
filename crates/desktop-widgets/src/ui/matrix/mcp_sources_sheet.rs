@@ -5,12 +5,12 @@ use crate::pages::Status;
 use crate::tokens::type_scale;
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, floating_page_drawer, hairline_h, label, pointer_on_hover, scroll_column, state_layer_hover,
-    status_pill, subtle_pill, weight,
+    c, hairline_h, label, modal_header_bar, modal_window_sized, pointer_on_hover, scroll_column,
+    state_layer_hover, status_pill, subtle_pill, weight,
 };
 use crate::ui::hub_drawer::{format_synced_ago, open_external_url};
-use crate::ui::motion::slide_over_progress;
-use cpui::{Key, Ui};
+use crate::ui::motion::modal_progress;
+use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::mcp_registry as mcp;
 
@@ -45,8 +45,7 @@ impl MatrixWorkbenchState {
         }
 
         let is_open = self.mcp_sources_open;
-        let progress =
-            slide_over_progress(ui, "mcp-sources-slide-over", is_open, props.reduce_motion);
+        let progress = modal_progress(ui, "mcp-sources-slide-over", is_open, props.reduce_motion);
         if progress <= 0.0 {
             return;
         }
@@ -74,37 +73,22 @@ impl MatrixWorkbenchState {
         let mut switch_source: Option<String> = None;
         let mut trigger_refresh = false;
 
-        let drawer = floating_page_drawer(ui, &p, progress, |ui| {
-            ui.row()
-                .w_fill()
-                .px(20.0)
-                .py(16.0)
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .show(|ui| {
-                    ui.column().w_fill().gap(2.0).show(|ui| {
-                        label(ui, type_scale::GROUP, p.text_primary, "管理市场源")
-                            .font_weight(weight(600));
-                        label(
-                            ui,
-                            type_scale::CAPTION,
-                            p.text_secondary,
-                            "切换 MCP 市场检索来源，并按需配置第三方目录搜索密钥",
-                        );
-                    });
-                    let close_resp = ui
-                        .button("关闭")
-                        .icon(IconName::Close)
-                        .ghost()
-                        .icon_only()
-                        .tooltip("关闭")
-                        .response();
-                    if close_resp.clicked() {
-                        close_requested = true;
-                    }
-                });
-            hairline_h(ui, &p);
+        let allow_escape = is_open
+            && !props.key_sheet_open
+            && self.paste_sheet.is_none()
+            && self.mcp_directory.guided.is_none();
+
+        let modal = modal_window_sized(ui, &p, 520.0, 620.0, progress, allow_escape, |ui| {
+            if modal_header_bar(
+                ui,
+                &p,
+                "管理市场源",
+                Some("切换 MCP 市场检索来源，并按需配置第三方目录搜索密钥"),
+            )
+            .clicked()
+            {
+                close_requested = true;
+            }
 
             scroll_column(ui).px(20.0).py(16.0).gap(16.0).show(|ui| {
                 ui.row()
@@ -307,15 +291,7 @@ impl MatrixWorkbenchState {
             });
         });
 
-        if is_open && drawer.outside_clicked {
-            close_requested = true;
-        }
-        if is_open
-            && !props.key_sheet_open
-            && self.paste_sheet.is_none()
-            && self.mcp_directory.guided.is_none()
-            && ui.take_key(Key::Escape)
-        {
+        if is_open && modal.should_close() {
             close_requested = true;
         }
         if close_requested {

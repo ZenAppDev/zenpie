@@ -11,23 +11,23 @@ use crate::tokens::{
 use crate::ui::components::{
     c, c_alpha, gradient_from_spec, hairline_h, label, padded_page, page_header_bar,
     pointer_on_hover, scroll_column, segmented_control, state_layer_hover, status_pill,
-    tonal_section, weight,
+    surface_card, weight,
 };
 use crate::ui::{ShellView, font_store};
 
 fn polarity_solid_presets(dark: bool) -> &'static [ThemePreset] {
     if dark {
         &[
-            ThemePreset::GraphiteDark,
             ThemePreset::GoogleDark,
+            ThemePreset::GraphiteDark,
             ThemePreset::EspressoDark,
             ThemePreset::MidnightNord,
             ThemePreset::FrostedObsidian,
         ]
     } else {
         &[
-            ThemePreset::GraphiteLight,
             ThemePreset::GoogleLight,
+            ThemePreset::GraphiteLight,
             ThemePreset::WarmPaper,
             ThemePreset::NordicFrost,
             ThemePreset::FrostedLight,
@@ -251,7 +251,7 @@ impl ShellView {
             );
 
             scroll_column(ui).pb(16.0).gap(12.0).show(|ui| {
-                tonal_section(ui, &p).px(16.0).py(12.0).show(|ui| {
+                surface_card(ui, &p).px(16.0).py(12.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .flex_wrap()
@@ -277,7 +277,7 @@ impl ShellView {
                         });
                 });
 
-                tonal_section(ui, &p).p(13.0).gap(8.0).show(|ui| {
+                surface_card(ui, &p).p(13.0).gap(8.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .flex_wrap()
@@ -378,7 +378,7 @@ impl ShellView {
                     });
                 });
 
-                tonal_section(ui, &p).p(13.0).gap(9.0).show(|ui| {
+                surface_card(ui, &p).p(13.0).gap(9.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .flex_wrap()
@@ -443,7 +443,7 @@ impl ShellView {
                     );
                 });
 
-                tonal_section(ui, &p).px(16.0).py(12.0).show(|ui| {
+                surface_card(ui, &p).px(16.0).py(12.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .items_center()

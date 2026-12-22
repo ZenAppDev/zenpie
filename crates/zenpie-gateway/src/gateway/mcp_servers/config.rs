@@ -81,6 +81,14 @@ fn extract_server_header_refs(record: &Value) -> Vec<HeaderRef> {
     out
 }
 
+pub(crate) fn strip_bearer_prefix(raw: &str) -> &str {
+    let mut s = raw.trim();
+    while s.len() >= 7 && s[..7].eq_ignore_ascii_case("bearer ") {
+        s = s[7..].trim_start();
+    }
+    s
+}
+
 pub(crate) fn extract_header_secrets_and_meta(
     inputs: &[McpAuthHeaderInput],
 ) -> Result<(Vec<SecretSlot>, Vec<Value>), GatewayError> {
@@ -102,7 +110,13 @@ pub(crate) fn extract_header_secrets_and_meta(
         let secret = item
             .secret
             .as_deref()
-            .map(str::trim)
+            .map(|raw| {
+                if item.bearer {
+                    strip_bearer_prefix(raw)
+                } else {
+                    raw.trim()
+                }
+            })
             .filter(|s| !s.is_empty());
         if let Some(s) = secret
             && (s.len() > 4096 || HeaderValue::from_str(s).is_err())

@@ -1,11 +1,12 @@
-use super::sheets::render_drawer_header;
 use super::{AgentUiAction, with_agents_ui};
 use crate::agent_sync::AgentSyncPolicy;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
-use crate::ui::components::{floating_page_drawer, hairline_h, label, scroll_column};
-use crate::ui::motion::slide_over_progress;
-use cpui::{Key, Ui};
+use crate::ui::components::{
+    label, modal_footer_bar, modal_header_bar, modal_window_sized, scroll_column,
+};
+use crate::ui::motion::modal_progress;
+use cpui::Ui;
 
 #[derive(Clone)]
 pub struct AgentAttributionSheetState {
@@ -58,7 +59,7 @@ pub fn render_agent_attribution_sheet(
     actions: &mut Vec<AgentUiAction>,
 ) -> bool {
     let is_open = with_agents_ui(|s| s.attribution_sheet.is_some());
-    let progress = slide_over_progress(ui, "agent-attribution-sheet", is_open, reduce_motion);
+    let progress = modal_progress(ui, "agent-attribution-sheet", is_open, reduce_motion);
     if !is_open || progress <= 0.0 {
         return false;
     }
@@ -66,20 +67,20 @@ pub fn render_agent_attribution_sheet(
         return false;
     };
 
-    let mut close_sheet = allow_escape && ui.take_key(Key::Escape);
+    let mut close_sheet = false;
     let mut save_policy: Option<AgentSyncPolicy> = None;
     let title = format!("{} 的 Git 提交署名", state.agent_name);
     let subtitle = "控制 Claude Code 写入 Git 提交与 PR 的署名；关闭后不再附带 Co-Authored-By。";
 
-    let drawer = floating_page_drawer(ui, p, progress, |ui| {
-        if render_drawer_header(ui, p, &title, subtitle) {
+    let modal = modal_window_sized(ui, p, 480.0, 520.0, progress, allow_escape, |ui| {
+        if modal_header_bar(ui, p, &title, Some(subtitle)).clicked() {
             close_sheet = true;
         }
 
         scroll_column(ui)
             .px(20.0)
             .pt(16.0)
-            .pb(20.0)
+            .pb(16.0)
             .gap(12.0)
             .show(|ui| {
                 ui.column().w_fill().gap(8.0).show(|ui| {
@@ -102,27 +103,26 @@ pub fn render_agent_attribution_sheet(
                         );
                     }
                 });
-
-                hairline_h(ui, p);
-                ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
-                    if ui.button("取消").ghost().clicked() {
-                        close_sheet = true;
-                    }
-                    if ui.button("保存").primary().clicked() {
-                        let mut next = state.policy.clone();
-                        next.commit_attribution = if state.enabled {
-                            let trimmed = state.text.trim();
-                            (!trimmed.is_empty()).then(|| trimmed.to_string())
-                        } else {
-                            Some(String::new())
-                        };
-                        save_policy = Some(next);
-                        close_sheet = true;
-                    }
-                });
             });
+
+        modal_footer_bar(ui, p, |ui| {
+            if ui.button("取消").ghost().clicked() {
+                close_sheet = true;
+            }
+            if ui.button("保存").primary().clicked() {
+                let mut next = state.policy.clone();
+                next.commit_attribution = if state.enabled {
+                    let trimmed = state.text.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                } else {
+                    Some(String::new())
+                };
+                save_policy = Some(next);
+                close_sheet = true;
+            }
+        });
     });
-    if drawer.outside_clicked {
+    if modal.should_close() {
         close_sheet = true;
     }
 

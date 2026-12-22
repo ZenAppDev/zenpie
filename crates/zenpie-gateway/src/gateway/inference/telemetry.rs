@@ -18,8 +18,8 @@ use self::eval::{
 };
 pub(super) use self::eval::{count_offered_tools, summarize_error_text};
 pub(super) use self::stream::{
-    ServedModelSlot, StreamCompletionContext, build_inference_observer_event,
-    tap_upstream_served_model, wrap_telemetry_body,
+    BillingUsageOverride, BillingUsageSlot, DispatchMeta, ServedModelSlot, StreamCompletionContext,
+    build_inference_observer_event, tap_upstream_served_model, wrap_telemetry_body,
 };
 use super::InboundProtocol;
 use super::route_resolve::ms_since;
@@ -52,6 +52,7 @@ pub(super) struct StreamTelemetryTracker {
     req_t0: Instant,
     first_chunk_ms: Option<u64>,
     pub(super) ttft_ms: Option<u64>,
+    pub(super) first_text_ms: Option<u64>,
     line_buf: Vec<u8>,
     line_overflow: bool,
     pub(super) json_buf: Vec<u8>,
@@ -60,6 +61,7 @@ pub(super) struct StreamTelemetryTracker {
     output_tokens: Option<u64>,
     cache_read_tokens: Option<u64>,
     cache_write_tokens: Option<u64>,
+    cache_write_1h_tokens: Option<u64>,
     total_tokens: Option<u64>,
     served_model: Option<String>,
     reasoning_tokens: Option<u64>,
@@ -105,6 +107,7 @@ impl StreamTelemetryTracker {
             req_t0,
             first_chunk_ms: None,
             ttft_ms: None,
+            first_text_ms: None,
             line_buf: Vec::new(),
             line_overflow: false,
             json_buf: Vec::new(),
@@ -113,6 +116,7 @@ impl StreamTelemetryTracker {
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
+            cache_write_1h_tokens: None,
             total_tokens: None,
             served_model: None,
             reasoning_tokens: None,
@@ -419,6 +423,7 @@ impl StreamTelemetryTracker {
                 .iter()
                 .any(|r| eval_match_rule(val, r))
             {
+                self.first_text_ms.get_or_insert(now_ms);
                 self.current_phase = Some(RequestPhase::Answering);
                 self.active_tool = None;
                 self.approx_output_bytes = self.approx_output_bytes.saturating_add(16);
@@ -452,6 +457,23 @@ impl StreamTelemetryTracker {
             if let Some(v) = eval_token_candidates(u, &spec.usage.cache_write_tokens) {
                 merge_u64(&mut self.cache_write_tokens, v, merge);
             }
+            let cw_1h = eval_token_candidates(u, &spec.usage.cache_write_1h_tokens).or_else(|| {
+                pick_u64_prefer_nonzero(&[
+                    u.pointer("/cache_creation/ephemeral_1h_input_tokens")
+                        .and_then(Value::as_u64),
+                    u.pointer("/prompt_tokens_details/cache_write_1h_tokens")
+                        .and_then(Value::as_u64),
+                    u.pointer("/input_tokens_details/cache_write_1h_tokens")
+                        .and_then(Value::as_u64),
+                    u.get("cache_write_1h_tokens").and_then(Value::as_u64),
+                ])
+            });
+            if let Some(v) = cw_1h {
+                merge_u64(&mut self.cache_write_1h_tokens, v, merge);
+                if v > 0 && self.cache_write_tokens.unwrap_or(0) < v {
+                    merge_u64(&mut self.cache_write_tokens, v, merge);
+                }
+            }
             if let Some(v) = eval_token_candidates(u, &spec.usage.total_tokens) {
                 merge_u64(&mut self.total_tokens, v, merge);
             }
@@ -465,6 +487,9 @@ impl StreamTelemetryTracker {
             }
             if phase == RequestPhase::Thinking {
                 self.reasoning_observed = true;
+            }
+            if phase == RequestPhase::Answering {
+                self.first_text_ms.get_or_insert(now_ms);
             }
             self.current_phase = Some(phase);
             match phase {
@@ -563,6 +588,20 @@ impl StreamTelemetryTracker {
                 u.get("cache_write_tokens").and_then(Value::as_u64),
             ]) {
                 merge_max_u64(&mut self.cache_write_tokens, v);
+            }
+            if let Some(v) = pick_u64_prefer_nonzero(&[
+                u.pointer("/cache_creation/ephemeral_1h_input_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/prompt_tokens_details/cache_write_1h_tokens")
+                    .and_then(Value::as_u64),
+                u.pointer("/input_tokens_details/cache_write_1h_tokens")
+                    .and_then(Value::as_u64),
+                u.get("cache_write_1h_tokens").and_then(Value::as_u64),
+            ]) {
+                merge_max_u64(&mut self.cache_write_1h_tokens, v);
+                if v > 0 && self.cache_write_tokens.unwrap_or(0) < v {
+                    merge_max_u64(&mut self.cache_write_tokens, v);
+                }
             }
             if let Some(v) = u.get("total_tokens").and_then(Value::as_u64) {
                 merge_max_u64(&mut self.total_tokens, v);
@@ -796,13 +835,29 @@ impl StreamTelemetryTracker {
         } else {
             self.ttft_ms.or(self.first_chunk_ms)
         };
+        let first_text_ms = if !self.expect_stream && self.mode == TelemetryMode::Json {
+            None
+        } else {
+            self.first_text_ms
+        };
+        let generation_ms = if self.expect_stream || self.mode == TelemetryMode::Sse {
+            first_text_ms
+                .or(ttft_ms)
+                .filter(|&start| end_ms > start)
+                .map(|start| end_ms.saturating_sub(start))
+        } else {
+            None
+        };
         TraceTelemetry {
             total_ms: Some(end_ms),
             ttft_ms,
+            first_text_ms,
+            generation_ms,
             input_tokens: self.resolved_input_tokens(),
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,
             cache_write_tokens: self.cache_write_tokens,
+            cache_write_1h_tokens: self.cache_write_1h_tokens,
             served_model: self.served_model,
             reasoning_tokens: self.reasoning_tokens,
             reasoning_observed: self.reasoning_observed,

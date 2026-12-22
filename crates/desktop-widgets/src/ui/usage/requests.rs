@@ -96,6 +96,95 @@ pub fn format_trace_target_label(t: &TraceRow) -> String {
     }
 }
 
+pub fn format_translation_warning(raw: &str) -> String {
+    let code = raw.trim();
+    match code {
+        "dropped:thinking.unsigned_block" => {
+            "已忽略未签名的历史思考内容（目标协议要求有效签名）".into()
+        }
+        "disabled:thinking_missing_history_signature" => {
+            "因历史工具调用缺少思考签名，已自动关闭本轮思考以避免模型接口报错".into()
+        }
+        "disabled:thinking_with_forced_tool_choice" => {
+            "强制指定工具调用（tool_choice）与思考模式冲突，已自动关闭本轮思考".into()
+        }
+        "disabled:thinking_max_tokens_too_small" => {
+            "请求的最大输出长度（max_tokens）不足以分配思考预算，已自动关闭本轮思考".into()
+        }
+        "dropped:thinking.signature" => "目标协议不支持原样传递思考签名，已忽略原签名字段".into(),
+        "dropped:redacted_thinking" => {
+            "目标模型不支持加密思考块（redacted_thinking），已自动忽略".into()
+        }
+        "omitted:sampling_with_thinking" => {
+            "开启思考模式时模型接口不允许自定义温度或采样参数，已自动省略".into()
+        }
+        "omitted:sampling_deprecated_for_model" => "目标模型已弃用传统采样参数，已自动省略".into(),
+        "omitted:sampling_locked_for_model" => "目标模型采样参数固定不可调，已自动省略".into(),
+        "omitted:top_p_with_temperature" => {
+            "目标协议不允许同时传入 temperature 与 top_p，已自动省略 top_p".into()
+        }
+        "degraded:file_attachment" => "文件附件已自动转换为文本内容发送".into(),
+        "degraded:response_format_map_schema" => {
+            "动态字典结构化输出（Schema）已自动兼容为通用 JSON 对象约束".into()
+        }
+        "dropped:cache_control" => "目标协议不支持显式缓存标记（cache_control），已自动忽略".into(),
+        "dropped:hosted_tool:google_search_with_functions" => {
+            "目标协议不支持同时启用内置联网搜索与自定义函数工具，已忽略内置联网搜索".into()
+        }
+        "dropped:image_url" => "目标协议不支持外链图片地址（image_url），已自动忽略".into(),
+        "dropped:unsupported_image_mime" => "包含目标协议不支持的图片格式，已自动忽略".into(),
+        "dropped:response_format" => {
+            "目标协议不支持该结构化输出格式（response_format），已自动忽略".into()
+        }
+        "dropped:logprobs" => "目标协议不支持返回词元概率（logprobs），已自动忽略".into(),
+        "dropped:service_tier" => "目标协议不支持服务等级参数（service_tier），已自动忽略".into(),
+        "dropped:top_k" => "目标协议不支持 top_k 采样参数，已自动忽略".into(),
+        "dropped:stop" => "目标协议不支持自定义停止词（stop），已自动忽略".into(),
+        "dropped:n" => "目标协议不支持单次生成多条候选回复（n），已自动忽略".into(),
+        _ => {
+            if let Some(tool) = code.strip_prefix("dropped:hosted_tool:") {
+                return format!("目标协议不支持该内置工具（{}），已自动忽略", tool.trim());
+            }
+            if let Some(rest) = code.strip_prefix("disabled:") {
+                return format!("因协议兼容限制已自动关闭：{}", rest.replace('_', " "));
+            }
+            if let Some(rest) = code.strip_prefix("dropped:") {
+                return format!("目标协议不支持，已自动忽略：{}", rest.replace('_', " "));
+            }
+            if let Some(rest) = code.strip_prefix("degraded:") {
+                return format!("已自动兼容处理：{}", rest.replace('_', " "));
+            }
+            if let Some(rest) = code.strip_prefix("omitted:") {
+                return format!("按目标模型要求已自动省略：{}", rest.replace('_', " "));
+            }
+            code.to_string()
+        }
+    }
+}
+
+pub fn format_web_search_mode(mode: &str) -> String {
+    match mode.trim() {
+        "native" => "原生搜索".into(),
+        "emulated" => "MCP 模拟".into(),
+        "mcp" => "MCP 直调".into(),
+        "stripped" | "drop" => "已移除".into(),
+        other => other.to_string(),
+    }
+}
+
+pub fn format_stop_reason(reason: &str) -> String {
+    match reason.trim() {
+        "end_turn" | "stop" | "STOP" | "completed" => "正常完成".into(),
+        "pending" => "异步生成中".into(),
+        "error" | "failed" => "执行失败".into(),
+        "max_tokens" | "length" | "MAX_TOKENS" => "达到长度上限".into(),
+        "tool_use" | "tool_calls" => "调用外部工具".into(),
+        "content_filter" | "safety" | "SAFETY" => "触发安全过滤".into(),
+        "stop_sequence" => "命中停止词".into(),
+        other => other.to_string(),
+    }
+}
+
 pub fn format_web_search_badge(t: &TraceRow) -> Option<String> {
     let mode = t
         .web_search_mode
@@ -105,9 +194,9 @@ pub fn format_web_search_badge(t: &TraceRow) -> Option<String> {
     let count = t.web_search_requests.filter(|&n| n > 0);
     let label = match (mode, count) {
         (Some(m), Some(n)) if n > 1 => {
-            format!("{} ×{n}", super::trace_drawer::format_web_search_mode(m))
+            format!("{} ×{n}", format_web_search_mode(m))
         }
-        (Some(m), _) => super::trace_drawer::format_web_search_mode(m),
+        (Some(m), _) => format_web_search_mode(m),
         (None, Some(n)) if n > 1 => format!("联网搜索 ×{n}"),
         (None, Some(_)) => "联网搜索".into(),
         (None, None) => return None,

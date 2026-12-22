@@ -1,11 +1,13 @@
 use super::PendingHubCall;
 use crate::hub;
 use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
+use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
-use crate::ui::components::{c, hairline_h, label};
-use crate::ui::motion::{entrance, modal_scrim, overlay_shadow};
-use cpui::{Place, Ui};
+use crate::ui::components::{
+    c, label, modal_footer_bar, modal_header_bar, modal_window_sized, scroll_column,
+};
+use crate::ui::motion::entrance;
+use cpui::Ui;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{AddPoolKeyRequest, PoolKeyStatus, UpdatePoolKeyRequest};
 
@@ -104,86 +106,71 @@ impl PoolKeyModalState {
 
         let busy = self.inflight.is_some();
         let is_edit = self.edit_key_id.is_some();
-        let shown = entrance(ui, "pool-key-modal", reduce_motion, 0.18);
-        let scrim = modal_scrim(p, shown);
-        let (blur, oy, shadow_col) = overlay_shadow(p);
+        let shown = entrance(ui, "pool-key-modal", reduce_motion, 0.16);
         let mut close_clicked = false;
         let mut submit_clicked = false;
 
-        ui.overlay(Place::Fill)
-            .center()
-            .p(24.0)
-            .bg(scrim)
-            .show(|ui| {
-                ui.column()
-                    .w(440.0)
-                    .max_w(480.0)
-                    .p(22.0)
-                    .gap(12.0)
-                    .rounded(size::SHEET_RADIUS)
-                    .bg(c(p.elevated))
-                    .border(1.0, c(p.border_strong))
-                    .shadow(blur, oy, shadow_col)
-                    .offset(0.0, 8.0 * (1.0 - shown))
-                    .opacity(shown)
-                    .show(|ui| {
-                        label(ui, type_scale::H1, p.text_primary, &self.title).w_fill();
-                        if let Some(desc) = &self.description {
-                            label(ui, type_scale::SUB, p.text_secondary, desc).w_fill();
-                        }
-                        if let Some(err) = &self.error {
-                            ui.column()
-                                .w_fill()
-                                .p(10.0)
-                                .rounded(8.0)
-                                .bg(c(p.error_soft))
-                                .show(|ui| {
-                                    label(ui, type_scale::SUB, p.error, err).w_fill();
-                                });
-                        }
-                        label(ui, type_scale::SUB, p.text_secondary, "备注名称（选填）");
-                        ui.text_input(&mut self.label_input)
-                            .placeholder("例如：个人账号 / 团队密钥")
-                            .w_fill();
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            if is_edit {
-                                "新密钥值（留空则仅修改备注）"
-                            } else {
-                                "密钥值（本地加密保存）"
-                            },
-                        );
-                        let secret_resp = ui
-                            .text_input(&mut self.secret_input)
-                            .placeholder(&self.secret_placeholder)
-                            .password()
-                            .revealable()
-                            .w_fill()
-                            .response();
-                        if secret_resp.submitted() {
-                            submit_clicked = true;
-                        }
-
-                        hairline_h(ui, p);
-                        ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
-                            if ui.button("取消").ghost().disabled(busy).clicked() {
-                                close_clicked = true;
-                            }
-                            if ui
-                                .button(if busy { "保存中…" } else { "保存密钥" })
-                                .primary()
-                                .disabled(busy)
-                                .clicked()
-                            {
-                                submit_clicked = true;
-                            }
+        let modal = modal_window_sized(ui, p, 480.0, 420.0, shown, !busy, |ui| {
+            if modal_header_bar(ui, p, &self.title, self.description.as_deref()).clicked() && !busy
+            {
+                close_clicked = true;
+            }
+            scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
+                if let Some(err) = &self.error {
+                    ui.column()
+                        .w_fill()
+                        .p(10.0)
+                        .rounded(8.0)
+                        .bg(c(p.error_soft))
+                        .show(|ui| {
+                            label(ui, type_scale::SUB, p.error, err).w_fill();
                         });
-                    });
+                }
+                ui.column().w_fill().gap(4.0).show(|ui| {
+                    label(ui, type_scale::SUB, p.text_secondary, "备注名称（选填）");
+                    ui.text_input(&mut self.label_input)
+                        .placeholder("例如：个人账号 / 团队密钥")
+                        .w_fill();
+                });
+                ui.column().w_fill().gap(4.0).show(|ui| {
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        if is_edit {
+                            "新密钥值（留空则仅修改备注）"
+                        } else {
+                            "密钥值（本地加密保存）"
+                        },
+                    );
+                    let secret_resp = ui
+                        .text_input(&mut self.secret_input)
+                        .placeholder(&self.secret_placeholder)
+                        .password()
+                        .revealable()
+                        .w_fill()
+                        .response();
+                    if secret_resp.submitted() {
+                        submit_clicked = true;
+                    }
+                });
             });
+            modal_footer_bar(ui, p, |ui| {
+                if ui.button("取消").ghost().disabled(busy).clicked() {
+                    close_clicked = true;
+                }
+                if ui
+                    .button(if busy { "保存中…" } else { "保存密钥" })
+                    .primary()
+                    .disabled(busy)
+                    .clicked()
+                {
+                    submit_clicked = true;
+                }
+            });
+        });
 
-        if ui.take_key(cpui::Key::Escape) && !busy {
+        if modal.should_close() && !busy {
             close_clicked = true;
         }
 

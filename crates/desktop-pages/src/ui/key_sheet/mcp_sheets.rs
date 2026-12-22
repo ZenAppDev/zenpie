@@ -5,7 +5,7 @@ pub use desktop_widgets::ui::key_sheet::mcp_sheets::*;
 #[path = "mcp_sheets_tests.rs"]
 mod tests;
 
-use cpui::{Key, Ui};
+use cpui::Ui;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{AddPoolKeyRequest, McpServerInfo, PoolKeyStatus, UpdatePoolKeyRequest};
@@ -23,10 +23,10 @@ use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, drawer_header_bar, floating_page_drawer, floating_page_drawer_sized, hairline_h, label,
+    ModalSize, c, hairline_h, label, modal_footer_bar, modal_header_bar, modal_window,
     scroll_column, weight,
 };
-use crate::ui::motion::slide_over_progress;
+use crate::ui::motion::modal_progress;
 use crate::ui::plugins::decl_action_form::find_action;
 
 impl ShellView {
@@ -90,13 +90,13 @@ impl ShellView {
             .as_ref()
             .is_none_or(|live| live.active_workspace.is_local());
         let ks = &mut self.models_ui.key_sheets;
-        let single_progress = slide_over_progress(
+        let single_progress = modal_progress(
             ui,
             "zenpie-single-key-drawer",
             ks.single_key.is_some(),
             reduce_motion,
         );
-        let mcp_progress = slide_over_progress(
+        let mcp_progress = modal_progress(
             ui,
             "zenpie-mcp-edit-drawer",
             ks.mcp_edit.is_some(),
@@ -198,8 +198,8 @@ fn render_single_key_sheet(
         )
     };
 
-    let drawer = floating_page_drawer(ui, p, progress, |ui| {
-        if drawer_header_bar(ui, p, &title, None).clicked() {
+    let modal = modal_window(ui, p, ModalSize::Compact, progress, allow_escape, |ui| {
+        if modal_header_bar(ui, p, &title, None).clicked() {
             cancel_clicked = true;
         }
         scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
@@ -240,20 +240,14 @@ fn render_single_key_sheet(
             });
         });
 
-        hairline_h(ui, p);
-        ui.row()
-            .w_fill()
-            .px(20.0)
-            .py(12.0)
-            .justify_end()
-            .show(|ui| {
-                let (c, s) = sheet_cancel_save(ui, busy, save_lbl);
-                cancel_clicked |= c;
-                submit_clicked |= s;
-            });
+        modal_footer_bar(ui, p, |ui| {
+            let (c, s) = sheet_cancel_save(ui, busy, save_lbl);
+            cancel_clicked |= c;
+            submit_clicked |= s;
+        });
     });
 
-    if drawer.outside_clicked || (allow_escape && ui.take_key(Key::Escape)) {
+    if modal.should_close() {
         cancel_clicked = true;
     }
 
@@ -350,8 +344,8 @@ fn render_mcp_edit_sheet(
     let mut reload_ui = false;
     let (mut save_clicked, mut delete_confirmed, mut cancel_clicked) = (false, false, false);
 
-    let drawer = floating_page_drawer_sized(ui, p, 540.0, progress, |ui| {
-        if drawer_header_bar(ui, p, &title, None).clicked() {
+    let modal = modal_window(ui, p, ModalSize::Standard, progress, allow_escape, |ui| {
+        if modal_header_bar(ui, p, &title, None).clicked() {
             cancel_clicked = true;
         }
         scroll_column(ui)
@@ -560,7 +554,7 @@ fn render_mcp_edit_sheet(
             });
     });
 
-    if drawer.outside_clicked || (allow_escape && ui.take_key(Key::Escape)) {
+    if modal.should_close() {
         cancel_clicked = true;
     }
 

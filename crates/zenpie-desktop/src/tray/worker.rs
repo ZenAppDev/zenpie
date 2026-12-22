@@ -40,6 +40,7 @@ pub(super) enum SyncCommand {
     },
     ToggleGateway,
     UpdateNow,
+    OtaChanged,
     SetAgentContextCap {
         agent_id: String,
         cap: Option<u64>,
@@ -81,6 +82,10 @@ impl TraySyncHandle {
 
     pub fn update_now(&self) {
         let _ = self.tx.send(SyncCommand::UpdateNow);
+    }
+
+    pub fn notify_ota_changed(&self) {
+        let _ = self.tx.send(SyncCommand::OtaChanged);
     }
 
     pub fn set_agent_context_cap(&self, agent_id: String, cap: Option<u64>) {
@@ -160,6 +165,7 @@ pub(super) struct SyncWorker {
     pub(super) host: Option<Arc<LocalHost>>,
     pub(super) host_stamp: LocalAgentDiskStamp,
     pub(super) updater: Option<DesktopUpdater>,
+    pub(super) ota_owner_lock: Option<zenpie_x::ota::OtaLock>,
     pub(super) idle_ota_guard: IdleAutoUpdateGuard,
     pub(super) idle_ota_earliest_at: Option<tokio::time::Instant>,
     pub(super) cached_update_prefs: Option<UpdatePreferences>,
@@ -195,6 +201,7 @@ impl SyncWorker {
             host: None,
             host_stamp: LocalAgentDiskStamp::default(),
             updater: None,
+            ota_owner_lock: None,
             idle_ota_guard: IdleAutoUpdateGuard::default(),
             idle_ota_earliest_at: None,
             cached_update_prefs,
@@ -274,13 +281,14 @@ impl SyncWorker {
         self.host = open_local_host_refreshed(&self.dirs).await;
         self.host_stamp = capture_agent_disk_stamp(&self.dirs);
 
+        self.ensure_ota_owner_lock();
         if !DesktopUpdater::auto_disabled()
             && let Ok(mut u) = DesktopUpdater::for_current_process_dirs(self.dirs.clone())
         {
-            if u.hydrate_from_shared_or_staged() {
+            if u.sync_from_disk() {
                 let state = u.state().clone();
                 self.record_initial_update_state(u, state);
-            } else if u.prefs().auto_check {
+            } else if u.prefs().auto_check && u.external_manager().is_none() {
                 let state = u.check_cached(false).await.clone();
                 self.record_initial_update_state(u, state);
             }
@@ -618,6 +626,10 @@ impl SyncWorker {
                 self.handle_update_now().await;
                 false
             }
+            SyncCommand::OtaChanged => {
+                self.handle_ota_changed();
+                false
+            }
             SyncCommand::GracefulShutdown { scope, reply } => {
                 self.handle_graceful_shutdown(scope, reply).await;
                 true
@@ -900,13 +912,7 @@ impl SyncWorker {
     ) {
         self.stream = None;
         self.host = None;
-        if let Some(u) = self.updater.as_mut() {
-            if scope == QuitScope::UiOnly {
-                u.cancel_armed_background();
-            } else {
-                u.keep_armed_until_exit();
-            }
-        }
+        self.ota_owner_lock = None;
         self.updater = None;
         let active_admin = self.admin.take();
         if scope.should_stop_daemon(self.owned_daemon)

@@ -54,7 +54,7 @@ pub fn render_provider_left_rail(
         ui.column()
             .w(PROVIDER_RAIL_W)
             .h_fill()
-            .bg(c(p.surface_container))
+            .bg(c(p.surface_container_low))
             .show(|ui| {
                 ui.column().w_fill().p(10.0).gap(8.0).show(|ui| {
                     ui.text_input(search_query)
@@ -112,7 +112,7 @@ pub fn render_provider_left_rail(
                                     .py(8.0)
                                     .gap(10.0)
                                     .items_center()
-                                    .rounded(size::COMPACT_TRACK_RADIUS)
+                                    .rounded(size::CARD_RADIUS)
                                     .when(selected, |d| d.bg(c(p.primary_container)))
                                     .when(!selected, |d| d.hover(|h| h.bg(hover_bg)))
                                     .show_with_response(|ui| {
@@ -255,7 +255,7 @@ pub fn render_provider_left_rail(
                                     .px(10.0)
                                     .py(8.0)
                                     .gap(2.0)
-                                    .rounded(size::COMPACT_TRACK_RADIUS)
+                                    .rounded(size::CARD_RADIUS)
                                     .when(selected, |d| d.bg(c(p.primary_container)))
                                     .when(!selected, |d| d.hover(|h| h.bg(hover_bg)))
                                     .show_with_response(|ui| {

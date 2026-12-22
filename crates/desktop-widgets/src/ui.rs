@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod charts;
 pub mod components;
 pub mod flow_canvas;
 pub mod font_store;

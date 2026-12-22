@@ -16,7 +16,7 @@ use super::commands::{
 use super::views::{live_agent_rows, push_runtime_views, snapshot};
 use crate::matrix::Matrix;
 use crate::plugins::{
-    BatchUpdateOutcome, LocalPluginsSnapshot, PluginCenter, is_safe_batch_update_candidate,
+    BatchUpdateOutcome, LocalPluginsSnapshot, PluginCenter, is_safe_auto_update_candidate,
 };
 
 pub async fn push_plugins_local(
@@ -252,7 +252,11 @@ pub async fn run_safe_plugin_updates(ctx: &PluginSyncContext, manual: bool) {
         flag: Arc::clone(&ctx.batch_update_in_flight),
         tx: ctx.tx.clone(),
     };
-    match ctx.plugins.batch_update_unchanged_local().await {
+    match ctx
+        .plugins
+        .batch_update_unchanged_local_with_mode(manual)
+        .await
+    {
         Ok(outcome) => {
             if !outcome.applied.is_empty() {
                 if let Some(host) = ctx.local_host.as_deref() {
@@ -340,7 +344,11 @@ pub fn spawn_catalog_sync(ctx: PluginSyncContext, force: bool, mark_seen: bool) 
                     });
                 }
                 if let Ok(local) = ctx.plugins.local_snapshot().await {
-                    has_candidates = local.installed.iter().any(is_safe_batch_update_candidate);
+                    let now = zenpie_x::now_unix_secs();
+                    has_candidates = local
+                        .installed
+                        .iter()
+                        .any(|row| is_safe_auto_update_candidate(&ctx.data_dir, row, now));
                     let _ = ctx.tx.send(Update::LocalPlugins(local));
                 }
                 if force && !offline_sources.is_empty() {

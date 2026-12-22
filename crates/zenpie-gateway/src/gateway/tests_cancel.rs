@@ -60,6 +60,7 @@ async fn setup_gateway_with_peer(
                 label: "cancel-test".into(),
                 sha256: zenpie_core::crypto::hash_secret(&api_secret),
                 agent: Some("claude".into()),
+                purpose: None,
                 models: Vec::new(),
                 allowed_zones: Vec::new(),
                 allowed_envs: Vec::new(),

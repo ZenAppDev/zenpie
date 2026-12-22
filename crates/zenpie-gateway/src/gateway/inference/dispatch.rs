@@ -24,8 +24,11 @@ use super::route_resolve::{
     report_clear_affinity, resolve_direct_model_candidates, resolve_matched_route_efforts,
     resolve_route_candidates, retain_active_provider_candidates, router_needs_message_features,
 };
+pub(in crate::gateway::inference) use super::telemetry::{
+    BillingUsageOverride, BillingUsageSlot, DispatchMeta,
+};
 use super::telemetry::{
-    ServedModelSlot, StreamCompletionContext, build_inference_observer_event, summarize_error_text,
+    StreamCompletionContext, build_inference_observer_event, summarize_error_text,
     wrap_telemetry_body,
 };
 use super::{InboundProtocol, PathModelTarget, web_search};
@@ -36,7 +39,9 @@ use crate::gateway::pipeline::{
 };
 use crate::gateway::protocol::{normalize_protocol, same_protocol};
 use crate::gateway::provider_models::active_provider_plugins;
-use crate::gateway::routing::{extract_route_features, passthrough_route_features};
+use crate::gateway::routing::{
+    PurposeSignal, classify_inference_purpose, extract_route_features, passthrough_route_features,
+};
 use crate::gateway::trace::{InFlightGuard, TraceBuilder};
 
 pub(super) async fn proxy(
@@ -67,42 +72,6 @@ pub(super) async fn proxy(
 struct InboundEnvelope<'a> {
     #[serde(default, borrow)]
     model: Option<std::borrow::Cow<'a, str>>,
-}
-
-pub(super) struct DispatchMeta {
-    pub(super) target_type: &'static str,
-    pub(super) target_id: Option<String>,
-    pub(super) provider_id: Option<String>,
-    pub(super) zone: String,
-    pub(super) cross_zone_fallback: bool,
-    pub(super) upstream_protocol: Option<String>,
-    pub(super) translated: bool,
-    pub(super) stream: bool,
-    pub(super) pricing: Option<Value>,
-    pub(super) context_window: Option<u64>,
-    pub(super) context_breakdown: Option<Value>,
-    pub(super) preview_sections: Option<Value>,
-    pub(super) upstream_served_model: Option<ServedModelSlot>,
-}
-
-impl Default for DispatchMeta {
-    fn default() -> Self {
-        Self {
-            target_type: "provider",
-            target_id: None,
-            provider_id: None,
-            zone: String::new(),
-            cross_zone_fallback: false,
-            upstream_protocol: None,
-            translated: false,
-            stream: false,
-            pricing: None,
-            context_window: None,
-            context_breakdown: None,
-            preview_sections: None,
-            upstream_served_model: None,
-        }
-    }
 }
 
 struct ProxyTarget<'a> {
@@ -766,6 +735,17 @@ async fn proxy_dispatch_with_guard(
     };
     tracing::debug!(key = %caller.key_id, agent = ?effective_agent, %model, protocol = %protocol_str, req_id = %fed.request_id, "模型请求");
 
+    let key_record = cfg_snapshot.api_keys.iter().find(|k| k.id == caller.key_id);
+    let key_label = key_record
+        .map(|k| k.label.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let key_purpose = key_record.and_then(|k| k.purpose.clone());
+    let service_tier = request
+        .get("service_tier")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let route_now_ms = s.now_ms();
     let features = if is_passthrough {
         passthrough_route_features(headers, &caller.key_id, &model)
@@ -778,6 +758,36 @@ async fn proxy_dispatch_with_guard(
             &model,
         )
     };
+    let (initial_purpose, purpose_tag) = classify_inference_purpose(&PurposeSignal {
+        purpose_hint: fed.purpose_hint.as_deref(),
+        key_purpose: key_purpose.as_deref(),
+        subagent_hint: fed.subagent_hint.as_deref(),
+        protocol: protocol_str,
+        is_compact: features.is_compact,
+        has_web_search: inbound_web_search.is_some(),
+        tools_offered: tb.trace.tools_offered,
+        request: &request,
+    });
+    let auxiliary_request = initial_purpose.is_auxiliary();
+    let base_session_id = Some(features.session_key.clone());
+    let asked_effort_for_meta = inbound_effort.clone();
+    let apply_attribution =
+        |meta: &mut DispatchMeta, route_kind: Option<&'static str>, route_name: Option<String>| {
+            meta.purpose = initial_purpose;
+            meta.purpose_tag = purpose_tag.clone();
+            meta.parent_agent = fed.parent_agent_hint.clone();
+            meta.subagent = fed.subagent_hint.clone();
+            meta.key_label = key_label.clone();
+            meta.session_id = base_session_id.clone();
+            meta.route_kind = route_kind;
+            meta.route_name = route_name;
+            meta.has_images = features.has_images;
+            meta.is_compact = features.is_compact;
+            meta.asked_effort = asked_effort_for_meta.clone();
+            meta.service_tier = service_tier.clone();
+        };
+    let mut default_meta = default_meta;
+    apply_attribution(&mut default_meta, None, None);
     let (mut candidates, mut decision_trace) = if has_router_plugin {
         resolve_route_candidates(
             &s,
@@ -946,6 +956,35 @@ async fn proxy_dispatch_with_guard(
     } else {
         resolve_matched_route_efforts(&s, &model, matched_exact_route, matched_default_route)
     };
+    let (route_kind, route_name) = if matched_exact_route {
+        (Some("route"), Some(model.clone()))
+    } else if matched_default_route {
+        (
+            Some("default_route"),
+            cfg_snapshot
+                .router
+                .default_route
+                .clone()
+                .or_else(|| Some(model.clone())),
+        )
+    } else if cfg_snapshot.router.aliases.contains_key(&model) {
+        (Some("alias"), Some(direct_target.to_string()))
+    } else {
+        (Some("direct"), Some(model.clone()))
+    };
+    let outcome_session = if auxiliary_request {
+        OutcomeSession {
+            session_key: String::new(),
+            route_model: model.clone(),
+            first_user_hash: String::new(),
+        }
+    } else {
+        OutcomeSession {
+            session_key: features.session_key.clone(),
+            route_model: model.clone(),
+            first_user_hash: features.first_user_hash.clone(),
+        }
+    };
     let total = candidates.len();
     let mut state = DispatchState {
         s: Arc::clone(&s),
@@ -973,11 +1012,7 @@ async fn proxy_dispatch_with_guard(
         stream,
         forward,
         ctx: inspect_ctx,
-        outcome_session: OutcomeSession {
-            session_key: features.session_key.clone(),
-            route_model: model.clone(),
-            first_user_hash: features.first_user_hash.clone(),
-        },
+        outcome_session,
         last: None,
         attempted_private_zone: false,
         exhausted_peers: BTreeSet::new(),
@@ -1013,15 +1048,17 @@ async fn proxy_dispatch_with_guard(
                 let (resp, mut meta) = *boxed;
                 meta.context_breakdown = inbound_context_breakdown;
                 meta.preview_sections = inbound_preview_sections;
+                apply_attribution(&mut meta, route_kind, route_name);
                 return (resp, meta);
             }
         }
     }
-    let default_meta = DispatchMeta {
+    let mut default_meta = DispatchMeta {
         context_breakdown: inbound_context_breakdown,
         preview_sections: inbound_preview_sections,
         ..default_meta
     };
+    apply_attribution(&mut default_meta, route_kind, route_name);
     if state.had_affinity_breaking_failure && !state.cleared_affinity {
         report_clear_affinity(&s, &state.outcome_session, "all_candidates_failed").await;
     }

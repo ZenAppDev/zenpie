@@ -8,7 +8,7 @@ use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
     dot, hairline_h, label, mask_account, mono_chip, padded_page, page_header_bar, scroll_column,
-    section_heading, subtle_pill, tonal_section,
+    section_heading, subtle_pill, surface_card,
 };
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -116,7 +116,7 @@ impl ShellView {
         let mut cmd_to_send: Option<Command> = None;
         let mut started_probe_id: Option<String> = None;
 
-        tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
+        surface_card(ui, &p).p(20.0).gap(12.0).show(|ui| {
             section_heading(ui, &p, IconName::Globe, "远程服务器", |ui| {
                 if ui
                     .button("添加远程节点")

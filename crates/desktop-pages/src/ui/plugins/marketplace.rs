@@ -19,7 +19,7 @@ use crate::tokens::{grid_columns, sidebar_collapsed, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, empty_state_card, hairline_h, info_pill, label, mono_chip, pointer_on_hover,
-    state_layer_hover, status_pill, subtle_pill, tonal_section,
+    state_layer_hover, status_pill, subtle_pill, surface_card,
 };
 use crate::ui::motion::mount_gated_skeleton_cards;
 
@@ -362,11 +362,9 @@ impl ShellView {
         let mut action = None;
 
         ui.key(format!("market-card-{id}"), |ui| {
-            tonal_section(ui, &p)
-                .w_fill()
+            surface_card(ui, &p)
                 .p(16.0)
                 .gap(12.0)
-                .border(1.0, c(p.hairline))
                 .hover(|s| s.bg(hover_bg))
                 .when(dimmed, |c| c.opacity(0.68))
                 .justify_between()

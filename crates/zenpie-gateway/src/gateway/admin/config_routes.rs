@@ -11,7 +11,8 @@ use zenpie_api::{
     NetworkScopeRoutesDto, NetworkTestRequest, NetworkTestResultDto, NetworkZone,
     ObserverFlushResult, PipelineConfig, PipelineStatus, ProtocolConfig, ProtocolStatus,
     ProxyProfileDto, ProxyTargetDto, RequestTrace, RouterCandidateDto, RouterConfigDto,
-    RouterRouteDto, RouterStatus, WebSearchPolicyDto, ZoneProfile,
+    RouterRouteDto, RouterStatus, UsageSummaryQuery, UsageTracesQuery, WebSearchPolicyDto,
+    ZoneProfile,
 };
 use zenpie_core::config::{GatewayConfig, ZoneProfileRecord};
 use zenpie_core::router::{RouteCandidateConfig, RouteGroupConfig, RouterConfig};
@@ -382,22 +383,10 @@ pub(super) async fn requests_inflight(State(s): State<Arc<Shared>>) -> Json<Vec<
 }
 
 #[derive(Deserialize)]
-pub(super) struct UsageSummaryQuery {
-    #[serde(default)]
-    range: Option<String>,
-    #[serde(default)]
-    agent: Option<String>,
-    #[serde(default)]
-    provider: Option<String>,
-    #[serde(default)]
-    model: Option<String>,
-}
-
-#[derive(Deserialize)]
 pub(super) struct UsagePreviewQuery {
     #[serde(default)]
     kind: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "item")]
     item_name: Option<String>,
     #[serde(default)]
     tag: Option<String>,
@@ -409,6 +398,12 @@ pub(super) struct UsageFlowMetricsQuery {
     window_secs: Option<u64>,
 }
 
+#[derive(Deserialize)]
+pub(super) struct UsageBudgetQuery {
+    #[serde(default)]
+    tz_offset_mins: Option<i32>,
+}
+
 pub(super) async fn usage_status(State(s): State<Arc<Shared>>) -> Json<Value> {
     Json(pipeline::usage_plugin::usage_status(&s).await)
 }
@@ -417,21 +412,19 @@ pub(super) async fn usage_summary(
     State(s): State<Arc<Shared>>,
     Query(q): Query<UsageSummaryQuery>,
 ) -> Json<Value> {
-    Json(
-        pipeline::usage_plugin::usage_summary(
-            &s,
-            q.range.as_deref(),
-            q.agent.as_deref(),
-            q.provider.as_deref(),
-            q.model.as_deref(),
-        )
-        .await,
-    )
+    Json(pipeline::usage_plugin::usage_summary(&s, q).await)
+}
+
+pub(super) async fn usage_budget(
+    State(s): State<Arc<Shared>>,
+    Query(q): Query<UsageBudgetQuery>,
+) -> Json<Value> {
+    Json(pipeline::usage_plugin::usage_budget(&s, q.tz_offset_mins).await)
 }
 
 pub(super) async fn usage_list_traces(
     State(s): State<Arc<Shared>>,
-    Query(q): Query<pipeline::usage_plugin::UsageTracesQuery>,
+    Query(q): Query<UsageTracesQuery>,
 ) -> Json<Value> {
     Json(pipeline::usage_plugin::usage_list_traces(&s, q).await)
 }
@@ -742,6 +735,7 @@ pub(super) fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
                 max_context_tokens: r.max_context_tokens.filter(|&v| v > 0),
                 strategy: r.strategy,
                 allow_protocol_translation: r.allow_protocol_translation,
+                allow_cross_zone_fallback: false,
                 auto_discovered: r.auto_discovered,
                 decision: r.decision,
                 reasoning_efforts: provider_models::normalize_effort_list(&r.reasoning_efforts),
@@ -762,6 +756,7 @@ pub(super) fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
                         protocol: c.protocol,
                         protocols: c.protocols,
                         allow_protocol_translation: c.allow_protocol_translation,
+                        allow_cross_zone_fallback: None,
                     })
                     .collect(),
             })
@@ -808,9 +803,25 @@ pub(super) async fn put_router(
     Json(req): Json<RouterConfigDto>,
 ) -> AdminResult<Value> {
     validate_router_dto(&req)?;
-    let router_cfg = router_from_dto(req);
+    let mut router_cfg = router_from_dto(req);
     let active_router = s.bus.active(Slot::Router);
     s.mutate_config("router.updated", |cfg| {
+        for next_route in &mut router_cfg.routes {
+            if let Some(prev_route) = cfg.router.routes.iter().find(|r| r.name == next_route.name) {
+                next_route.allow_cross_zone_fallback = prev_route.allow_cross_zone_fallback;
+                for next_cand in &mut next_route.candidates {
+                    if let Some(prev_cand) = prev_route.candidates.iter().find(|c| {
+                        c.target == next_cand.target
+                            && c.plugin == next_cand.plugin
+                            && c.provider == next_cand.provider
+                            && c.peer_id == next_cand.peer_id
+                            && c.model == next_cand.model
+                    }) {
+                        next_cand.allow_cross_zone_fallback = prev_cand.allow_cross_zone_fallback;
+                    }
+                }
+            }
+        }
         provider_models::store_router_config(
             cfg,
             active_router.as_ref().map(|r| r.plugin_id.as_str()),

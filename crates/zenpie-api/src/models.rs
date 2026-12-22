@@ -339,6 +339,12 @@ impl ProviderModelItem {
         kinds
     }
 
+    pub fn pricing(&self) -> Option<crate::ModelPricing> {
+        let caps = self.capabilities.as_ref()?;
+        let raw = caps.get("pricing").or_else(|| caps.get("cost"))?;
+        crate::ModelPricing::from_json(raw)
+    }
+
     pub fn is_media_only_model(&self) -> bool {
         let mods = self.output_modalities();
         let has_media = mods.iter().any(|m| m == "image" || m == "video");
@@ -641,4 +647,412 @@ impl Default for RefreshProviderModelsRequest {
             sync_routes: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelPricingTier {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<f64>,
+    #[serde(
+        default,
+        alias = "cached_input",
+        alias = "input_cache_read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_read: Option<f64>,
+    #[serde(
+        default,
+        alias = "input_cache_write",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_write: Option<f64>,
+    #[serde(
+        default,
+        alias = "input_cache_write_1h",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_write_1h: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<f64>,
+}
+
+impl ModelPricingTier {
+    pub fn is_empty(&self) -> bool {
+        self.input.is_none()
+            && self.output.is_none()
+            && self.cache_read.is_none()
+            && self.cache_write.is_none()
+            && self.cache_write_1h.is_none()
+            && self.reasoning.is_none()
+    }
+
+    pub fn sanitized(&self) -> Self {
+        Self {
+            input: sanitize_rate(self.input),
+            output: sanitize_rate(self.output),
+            cache_read: sanitize_rate(self.cache_read),
+            cache_write: sanitize_rate(self.cache_write),
+            cache_write_1h: sanitize_rate(self.cache_write_1h),
+            reasoning: sanitize_rate(self.reasoning),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelPricing {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<f64>,
+    #[serde(
+        default,
+        alias = "cached_input",
+        alias = "input_cache_read",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_read: Option<f64>,
+    #[serde(
+        default,
+        alias = "input_cache_write",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_write: Option<f64>,
+    #[serde(
+        default,
+        alias = "input_cache_write_1h",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_write_1h: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<f64>,
+    #[serde(
+        default,
+        alias = "context_over_200k",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub over_200k: Option<Box<ModelPricingTier>>,
+    #[serde(
+        default,
+        alias = "context_over_272k",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub over_272k: Option<Box<ModelPricingTier>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+fn sanitize_rate(v: Option<f64>) -> Option<f64> {
+    v.filter(|x| x.is_finite() && *x >= 0.0)
+}
+
+fn parse_rate_value(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => sanitize_rate(n.as_f64()),
+        Value::String(s) => sanitize_rate(s.trim().parse::<f64>().ok()),
+        _ => None,
+    }
+}
+
+fn parse_tier_json(v: &Value) -> Option<ModelPricingTier> {
+    let obj = v.as_object()?;
+    let pick = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| obj.get(*k).and_then(parse_rate_value))
+    };
+    let tier = ModelPricingTier {
+        input: pick(&["input", "prompt", "input_per_1m"]),
+        output: pick(&["output", "completion", "output_per_1m"]),
+        cache_read: pick(&[
+            "cache_read",
+            "cached_input",
+            "input_cache_read",
+            "cache_read_per_1m",
+        ]),
+        cache_write: pick(&["cache_write", "input_cache_write", "cache_write_per_1m"]),
+        cache_write_1h: pick(&[
+            "cache_write_1h",
+            "input_cache_write_1h",
+            "cache_write_1h_per_1m",
+        ]),
+        reasoning: pick(&["reasoning", "reasoning_per_1m"]),
+    };
+    (!tier.is_empty()).then_some(tier)
+}
+
+impl ModelPricing {
+    pub fn is_empty(&self) -> bool {
+        self.input.is_none()
+            && self.output.is_none()
+            && self.cache_read.is_none()
+            && self.cache_write.is_none()
+            && self.cache_write_1h.is_none()
+            && self.reasoning.is_none()
+            && self
+                .over_200k
+                .as_deref()
+                .is_none_or(ModelPricingTier::is_empty)
+            && self
+                .over_272k
+                .as_deref()
+                .is_none_or(ModelPricingTier::is_empty)
+    }
+
+    pub fn from_json(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        let base = parse_tier_json(v).unwrap_or_default();
+        let over_200k = obj
+            .get("over_200k")
+            .or_else(|| obj.get("context_over_200k"))
+            .and_then(parse_tier_json)
+            .map(Box::new);
+        let over_272k = obj
+            .get("over_272k")
+            .or_else(|| obj.get("context_over_272k"))
+            .and_then(parse_tier_json)
+            .map(Box::new);
+        let currency = obj
+            .get("currency")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let source = obj
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let pricing = Self {
+            input: base.input,
+            output: base.output,
+            cache_read: base.cache_read,
+            cache_write: base.cache_write,
+            cache_write_1h: base.cache_write_1h,
+            reasoning: base.reasoning,
+            over_200k,
+            over_272k,
+            currency,
+            source,
+        };
+        (!pricing.is_empty()).then_some(pricing)
+    }
+
+    pub fn merge_fallback(&mut self, fallback: &Self) {
+        if self.input.is_none() {
+            self.input = fallback.input;
+        }
+        if self.output.is_none() {
+            self.output = fallback.output;
+        }
+        if self.cache_read.is_none() {
+            self.cache_read = fallback.cache_read;
+        }
+        if self.cache_write.is_none() {
+            self.cache_write = fallback.cache_write;
+        }
+        if self.cache_write_1h.is_none() {
+            self.cache_write_1h = fallback.cache_write_1h;
+        }
+        if self.reasoning.is_none() {
+            self.reasoning = fallback.reasoning;
+        }
+        if self.over_200k.is_none() {
+            self.over_200k = fallback.over_200k.clone();
+        }
+        if self.over_272k.is_none() {
+            self.over_272k = fallback.over_272k.clone();
+        }
+        if self.currency.is_none() {
+            self.currency = fallback.currency.clone();
+        }
+        if self.source.is_none() {
+            self.source = fallback.source.clone();
+        }
+    }
+
+    pub fn with_source(mut self, source: &str) -> Self {
+        self.source = Some(source.to_string());
+        self
+    }
+
+    pub fn sanitized(&self) -> Self {
+        Self {
+            input: sanitize_rate(self.input),
+            output: sanitize_rate(self.output),
+            cache_read: sanitize_rate(self.cache_read),
+            cache_write: sanitize_rate(self.cache_write),
+            cache_write_1h: sanitize_rate(self.cache_write_1h),
+            reasoning: sanitize_rate(self.reasoning),
+            over_200k: self
+                .over_200k
+                .as_deref()
+                .map(ModelPricingTier::sanitized)
+                .filter(|t| !t.is_empty())
+                .map(Box::new),
+            over_272k: self
+                .over_272k
+                .as_deref()
+                .map(ModelPricingTier::sanitized)
+                .filter(|t| !t.is_empty())
+                .map(Box::new),
+            currency: self.currency.clone(),
+            source: self.source.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct UsageCostInput<'a> {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cache_write_1h_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub billing_mode: crate::BillingMode,
+    pub provider_multiplier: f64,
+    pub service_tier: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageCostBreakdown {
+    #[serde(default)]
+    pub billed_usd: f64,
+    #[serde(default)]
+    pub list_usd: f64,
+    #[serde(default)]
+    pub input_usd: f64,
+    #[serde(default)]
+    pub output_usd: f64,
+    #[serde(default)]
+    pub cache_read_usd: f64,
+    #[serde(default)]
+    pub cache_write_usd: f64,
+    #[serde(default)]
+    pub cache_write_1h_usd: f64,
+    #[serde(default)]
+    pub reasoning_usd: f64,
+    #[serde(default)]
+    pub cache_saved_usd: f64,
+    #[serde(default)]
+    pub billing_mode: crate::BillingMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing_source: Option<String>,
+    #[serde(default)]
+    pub has_pricing: bool,
+}
+
+fn service_tier_multiplier(tier: Option<&str>) -> f64 {
+    match tier
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "priority" | "fast" => 2.0,
+        "ultrafast" => 3.0,
+        "flex" | "batch" => 0.5,
+        _ => 1.0,
+    }
+}
+
+pub fn calculate_usage_cost(
+    pricing: Option<&ModelPricing>,
+    input: UsageCostInput<'_>,
+) -> UsageCostBreakdown {
+    let mut out = UsageCostBreakdown {
+        billing_mode: input.billing_mode,
+        ..UsageCostBreakdown::default()
+    };
+    if input.billing_mode == crate::BillingMode::Local {
+        return out;
+    }
+    let Some(pricing) = pricing.filter(|p| !p.is_empty()) else {
+        return out;
+    };
+    out.has_pricing = true;
+    out.pricing_source = pricing.source.clone();
+
+    let tier = if input.input_tokens > 272_000 {
+        pricing
+            .over_272k
+            .as_deref()
+            .or(pricing.over_200k.as_deref())
+    } else if input.input_tokens > 200_000 {
+        pricing.over_200k.as_deref()
+    } else {
+        None
+    };
+
+    let r_in = tier
+        .and_then(|t| t.input)
+        .or(pricing.input)
+        .filter(|x| x.is_finite() && *x >= 0.0)
+        .unwrap_or(0.0);
+    let r_out = tier
+        .and_then(|t| t.output)
+        .or(pricing.output)
+        .filter(|x| x.is_finite() && *x >= 0.0)
+        .unwrap_or(0.0);
+    let r_cache_r = tier
+        .and_then(|t| t.cache_read)
+        .or(pricing.cache_read)
+        .filter(|x| x.is_finite() && *x >= 0.0)
+        .unwrap_or(r_in);
+    let r_cache_w = tier
+        .and_then(|t| t.cache_write)
+        .or(pricing.cache_write)
+        .filter(|x| x.is_finite() && *x >= 0.0)
+        .unwrap_or(r_in);
+    let r_cache_w_1h = tier
+        .and_then(|t| t.cache_write_1h)
+        .or(pricing.cache_write_1h)
+        .filter(|x| x.is_finite() && *x >= 0.0)
+        .unwrap_or_else(|| r_cache_w.max(r_in * 2.0));
+    let r_reason = tier
+        .and_then(|t| t.reasoning)
+        .or(pricing.reasoning)
+        .filter(|x| x.is_finite() && *x >= 0.0)
+        .unwrap_or(r_out);
+
+    let total_cache_write = input.cache_write_tokens.max(input.cache_write_1h_tokens);
+    let cache_write_1h = input.cache_write_1h_tokens.min(total_cache_write);
+    let cache_write_5m = total_cache_write.saturating_sub(cache_write_1h);
+    let cache_sum = input.cache_read_tokens.saturating_add(total_cache_write);
+    let uncached_input = input.input_tokens.saturating_sub(cache_sum);
+    let reasoning = input.reasoning_tokens.min(input.output_tokens);
+    let visible_output = input.output_tokens.saturating_sub(reasoning);
+
+    let prov_mult = if input.provider_multiplier.is_finite() && input.provider_multiplier > 0.0 {
+        input.provider_multiplier
+    } else {
+        1.0
+    };
+    let mult = prov_mult * service_tier_multiplier(input.service_tier);
+    let scale = mult / 1_000_000.0;
+
+    out.input_usd = (uncached_input as f64) * r_in * scale;
+    out.output_usd = (visible_output as f64) * r_out * scale;
+    out.cache_read_usd = (input.cache_read_tokens as f64) * r_cache_r * scale;
+    out.cache_write_usd = (cache_write_5m as f64) * r_cache_w * scale;
+    out.cache_write_1h_usd = (cache_write_1h as f64) * r_cache_w_1h * scale;
+    out.reasoning_usd = (reasoning as f64) * r_reason * scale;
+    out.cache_saved_usd = (input.cache_read_tokens as f64) * (r_in - r_cache_r).max(0.0) * scale;
+    out.list_usd = out.input_usd
+        + out.output_usd
+        + out.cache_read_usd
+        + out.cache_write_usd
+        + out.cache_write_1h_usd
+        + out.reasoning_usd;
+    out.billed_usd = match input.billing_mode {
+        crate::BillingMode::Payg => out.list_usd,
+        crate::BillingMode::Subscription | crate::BillingMode::Free | crate::BillingMode::Local => {
+            0.0
+        }
+    };
+    out
 }

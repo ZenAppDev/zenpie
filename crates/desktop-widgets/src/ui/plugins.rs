@@ -1,4 +1,4 @@
-use super::components::{c, label, pointer_on_hover, state_layer_hover, weight};
+use super::components::{c, filter_chip};
 use super::svg_icon::{plugin_icon_tint, render_plugin_icon};
 use crate::pages::Status;
 use crate::plugins::{
@@ -6,7 +6,7 @@ use crate::plugins::{
     resolve_installed_description,
 };
 use crate::shell::{PluginCategory, PluginSection};
-use crate::tokens::{Palette, type_scale};
+use crate::tokens::Palette;
 use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -130,45 +130,9 @@ pub fn pill_tab_bar<S: AsRef<str>>(
     selected: usize,
 ) -> Option<usize> {
     let mut picked = None;
-    let hover_bg = state_layer_hover(p, false);
     ui.flow().w_fill().gap(6.0).show(|ui| {
         for (idx, opt) in options.iter().enumerate() {
-            let active = idx == selected;
-            let (_, resp) = ui
-                .row()
-                .h(32.0)
-                .px(12.0)
-                .rounded_full()
-                .bg(c(if active {
-                    p.primary_container
-                } else {
-                    p.surface_container
-                }))
-                .border(
-                    1.0,
-                    c(if active {
-                        p.primary_container
-                    } else {
-                        p.hairline
-                    }),
-                )
-                .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
-                .items_center()
-                .show_with_response(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        if active {
-                            p.on_primary_container
-                        } else {
-                            p.text_secondary
-                        },
-                        opt.as_ref(),
-                    )
-                    .font_weight(weight(if active { 600 } else { 500 }));
-                });
-            pointer_on_hover(ui, &resp);
-            if resp.clicked() && idx != selected {
+            if filter_chip(ui, p, opt.as_ref(), idx == selected).clicked() && idx != selected {
                 picked = Some(idx);
             }
         }

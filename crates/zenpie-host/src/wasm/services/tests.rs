@@ -43,8 +43,15 @@ fn http_policy_enforces_allowlist_scheme_and_dangerous_ip_guards() {
             .check("https://API.Tavily.com/search", &c, &[])
             .is_ok()
     );
-    assert!(
+    assert_eq!(
         strict
+            .check("http://api.tavily.com/search", &c, &[])
+            .expect_err("public plain http denied by default")
+            .code,
+        ErrorCode::CapabilityDenied
+    );
+    assert!(
+        HttpPolicy::permissive_for_tests()
             .check("http://api.tavily.com/search", &c, &[])
             .is_ok()
     );
@@ -215,13 +222,25 @@ fn provider_http_keeps_allowlist_and_dangerous_ip_guards() {
     ]);
     let granted = vec!["granted.example.com".to_string()];
 
-    assert!(
+    assert_eq!(
         strict
+            .check("http://plain.example.com/v1/chat", &c, &[])
+            .expect_err("public plain http denied without allow_plain_http")
+            .code,
+        ErrorCode::CapabilityDenied
+    );
+    assert!(
+        HttpPolicy::permissive_for_tests()
             .check("http://plain.example.com/v1/chat", &c, &[])
             .is_ok()
     );
     assert!(
         strict
+            .check("https://granted.example.com/v1/chat", &c, &granted)
+            .is_ok()
+    );
+    assert!(
+        HttpPolicy::permissive_for_tests()
             .check("http://granted.example.com/v1/chat", &c, &granted)
             .is_ok()
     );

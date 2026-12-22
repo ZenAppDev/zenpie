@@ -13,7 +13,7 @@ use crate::session::LiveAgentRow;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
     c, c_alpha, dot, hairline_h, label, pointer_on_hover, state_layer_hover, subtle_pill,
-    tonal_section, weight,
+    surface_card, weight,
 };
 use crate::ui::key_sheet::sheet_error_box;
 use crate::ui::models::route_catalog::{
@@ -34,22 +34,48 @@ pub fn derive_global_policy_defaults(
     } else {
         AgentOwnershipMode::default()
     };
-    let sync_models = detected_rows.iter().any(|r| r.policy.sync_models);
-    let sync_mcp = detected_rows.iter().any(|r| r.policy.sync_mcp);
-    let sync_skills = detected_rows.iter().any(|r| r.policy.sync_skills);
-    let sync_rules = detected_rows
+    let model_rows: Vec<&LiveAgentRow> = detected_rows
         .iter()
+        .copied()
+        .filter(|r| r.capabilities.supports_model_sync())
+        .collect();
+    let mcp_rows: Vec<&LiveAgentRow> = detected_rows
+        .iter()
+        .copied()
+        .filter(|r| r.capabilities.supports_mcp)
+        .collect();
+    let rules_rows: Vec<&LiveAgentRow> = detected_rows
+        .iter()
+        .copied()
         .filter(|r| r.rules_support.global_path.is_some())
-        .any(|r| r.policy.sync_rules);
+        .collect();
+
+    let sync_models = model_rows.iter().any(|r| r.policy.sync_models);
+    let sync_mcp = mcp_rows.iter().any(|r| r.policy.sync_mcp);
+    let sync_skills = detected_rows.iter().any(|r| r.policy.sync_skills);
+    let sync_rules = rules_rows.iter().any(|r| r.policy.sync_rules);
+
+    let mode_diverged = detected_rows.iter().any(|r| r.policy.mode != first.mode);
+    let models_diverged = model_rows.first().is_some_and(|f| {
+        model_rows
+            .iter()
+            .any(|r| r.policy.sync_models != f.policy.sync_models)
+    });
+    let mcp_diverged = mcp_rows.first().is_some_and(|f| {
+        mcp_rows
+            .iter()
+            .any(|r| r.policy.sync_mcp != f.policy.sync_mcp)
+    });
+    let skills_diverged = detected_rows
+        .iter()
+        .any(|r| r.policy.sync_skills != first.sync_skills);
+    let rules_diverged = rules_rows.first().is_some_and(|f| {
+        rules_rows
+            .iter()
+            .any(|r| r.policy.sync_rules != f.policy.sync_rules)
+    });
     let has_divergence = detected_rows.len() > 1
-        && detected_rows.iter().any(|r| {
-            r.policy.mode != first.mode
-                || r.policy.sync_models != first.sync_models
-                || r.policy.sync_mcp != first.sync_mcp
-                || r.policy.sync_skills != first.sync_skills
-                || (r.rules_support.global_path.is_some()
-                    && first.sync_rules != r.policy.sync_rules)
-        });
+        && (mode_diverged || models_diverged || mcp_diverged || skills_diverged || rules_diverged);
     (
         mode,
         sync_models,
@@ -64,11 +90,17 @@ pub fn format_context_override_summary(
     live: &LiveMatrix,
     detected_rows: &[&LiveAgentRow],
 ) -> String {
-    if detected_rows.is_empty() {
-        return "安装并启用 AI 工具后，未单独覆盖的将自动继承该全局上限。".to_string();
+    let model_rows: Vec<&LiveAgentRow> = detected_rows
+        .iter()
+        .copied()
+        .filter(|r| r.capabilities.supports_model_sync())
+        .collect();
+    if model_rows.is_empty() {
+        return "安装并启用支持模型同步的 AI 工具后，未单独覆盖的将自动继承该全局上限。"
+            .to_string();
     }
     let mut overrides = Vec::new();
-    for row in detected_rows {
+    for row in &model_rows {
         let aid = canonical_agent_id(&row.plugin_id);
         if let Some(&cap) = live.model_policy.per_agent_max_context_tokens.get(&aid)
             && cap > 0
@@ -82,11 +114,11 @@ pub fn format_context_override_summary(
     }
     if overrides.is_empty() {
         format!(
-            "当前全部 {} 个已启用 AI 工具均跟随此全局上限。",
-            detected_rows.len()
+            "当前全部 {} 个支持模型同步的 AI 工具均跟随此全局上限。",
+            model_rows.len()
         )
     } else {
-        let following = detected_rows.len().saturating_sub(overrides.len());
+        let following = model_rows.len().saturating_sub(overrides.len());
         if following == 0 {
             format!(
                 "已单独覆盖：{}（可在「工具配置」切回跟随全局）。",
@@ -94,7 +126,7 @@ pub fn format_context_override_summary(
             )
         } else {
             format!(
-                "已单独覆盖：{}；其余 {} 个 AI 工具跟随全局。",
+                "已单独覆盖：{}；其余 {} 个支持模型同步的 AI 工具跟随全局。",
                 overrides.join("、"),
                 following
             )
@@ -212,7 +244,7 @@ pub fn render_web_search_mode_section(
         }
     };
 
-    let (_, card_resp) = tonal_section(ui, p)
+    let (_, card_resp) = surface_card(ui, p)
         .p(20.0)
         .gap(16.0)
         .show_with_response(|ui| {
@@ -281,13 +313,20 @@ pub fn render_global_strategy_strip(
         AgentOwnershipMode::Merge | AgentOwnershipMode::FullTakeover => mode,
         AgentOwnershipMode::Private => AgentOwnershipMode::DEFAULT_TAKEOVER,
     };
+    let any_model_sync = detected_rows
+        .iter()
+        .any(|r| r.capabilities.supports_model_sync());
+    let any_mcp_sync = detected_rows.iter().any(|r| r.capabilities.supports_mcp);
+    let any_rules_sync = detected_rows
+        .iter()
+        .any(|r| r.rules_support.global_path.is_some());
     let mode_idx = usize::from(next_mode == AgentOwnershipMode::FullTakeover);
     let mut changed = false;
     let hover_bg = state_layer_hover(p, false);
     let sub_card_bg = c_alpha(p.canvas, if p.is_dark() { 0.48 } else { 0.86 });
     let sub_card_border = c_alpha(p.hairline, if p.is_dark() { 0.85 } else { 0.9 });
 
-    let (_, card_resp) = tonal_section(ui, p)
+    let (_, card_resp) = surface_card(ui, p)
         .p(20.0)
         .gap(16.0)
         .show_with_response(|ui| {
@@ -359,10 +398,14 @@ pub fn render_global_strategy_strip(
                                     .gap(18.0)
                                     .show(|ui| {
                                         label(ui, type_scale::SUB, p.text_secondary, "接入范围");
-                                        if ui.checkbox(&mut sync_models, "模型配置").changed() {
+                                        if any_model_sync
+                                            && ui.checkbox(&mut sync_models, "模型配置").changed()
+                                        {
                                             changed = true;
                                         }
-                                        if mcp_enabled && ui.checkbox(&mut sync_mcp, "MCPs").changed()
+                                        if mcp_enabled
+                                            && any_mcp_sync
+                                            && ui.checkbox(&mut sync_mcp, "MCPs").changed()
                                         {
                                             changed = true;
                                         }
@@ -371,7 +414,9 @@ pub fn render_global_strategy_strip(
                                         {
                                             changed = true;
                                         }
-                                        if ui.checkbox(&mut sync_rules, "AGENTS.md").changed() {
+                                        if any_rules_sync
+                                            && ui.checkbox(&mut sync_rules, "全局规则").changed()
+                                        {
                                             changed = true;
                                         }
                                     });
@@ -574,7 +619,7 @@ pub fn render_global_context_limit_section(
     let mut apply_custom = false;
     let override_summary = format_context_override_summary(live, detected_rows);
 
-    let (_, card_resp) = tonal_section(ui, p)
+    let (_, card_resp) = surface_card(ui, p)
         .p(20.0)
         .gap(16.0)
         .show_with_response(|ui| {

@@ -2,7 +2,18 @@ mod config;
 pub(super) mod oauth;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+static MCP_CATALOG_CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn invalidate_mcp_catalog_cache() {
+    MCP_CATALOG_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
+
+pub(super) fn mcp_catalog_cache_epoch() -> u64 {
+    MCP_CATALOG_CACHE_EPOCH.load(Ordering::Acquire)
+}
 
 use crate::gateway::Json;
 use axum::Router;
@@ -29,6 +40,7 @@ use self::config::{
 pub(super) use self::config::{
     PreparedUpsertCommit as RegistryUpsertCommit, commit_prepared_upsert as commit_registry_upsert,
     extract_header_secrets_and_meta as extract_registry_header_secrets_and_meta,
+    strip_bearer_prefix,
 };
 pub(super) use self::oauth::PendingMcpOAuthFlows;
 use super::admin::{AdminError, AdminResult, redact_quota_message};
@@ -382,6 +394,7 @@ async fn add_server(
         json!({"id": plugin_id, "module": MODULE}),
     );
     s.emit("keypool.changed", json!({"plugin": plugin_id}));
+    invalidate_mcp_catalog_cache();
 
     let cfg = s.config();
     let settings = cfg.settings(&plugin_id, MODULE);
@@ -504,6 +517,7 @@ async fn update_server(
     if req.auth_headers.is_some() || req.env.is_some() || req.oauth.is_some() {
         s.emit("keypool.changed", json!({"plugin": plugin_id}));
     }
+    invalidate_mcp_catalog_cache();
 
     let cfg = s.config();
     let settings = cfg.settings(&plugin_id, MODULE);
@@ -582,6 +596,7 @@ async fn delete_server(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> 
         json!({"id": plugin_id, "module": MODULE}),
     );
     s.emit("keypool.changed", json!({"plugin": plugin_id}));
+    invalidate_mcp_catalog_cache();
     Ok(Json(json!({"ok": true, "id": id})))
 }
 
@@ -643,6 +658,8 @@ async fn fetch_server_tools_via_catalog(
         "ctx": {
             "agent": agent,
             "include_dynamic": true,
+            "server_ids": [server_id],
+            "skip_reflected_and_peers": true,
             "peers": [],
             "plugin_tools": [],
             "available_media_models": [],
@@ -662,7 +679,8 @@ async fn fetch_server_tools_via_catalog(
     else {
         return Vec::new();
     };
-    let items: Value = zenpie_x::json::from_slice(&raw).unwrap_or(Value::Null);
+    let parsed: Value = zenpie_x::json::from_slice(&raw).unwrap_or(Value::Null);
+    let items = parsed.get("items").unwrap_or(&parsed);
     let prefix = format!("{server_id}::");
     let label_prefix = server_label
         .map(str::trim)

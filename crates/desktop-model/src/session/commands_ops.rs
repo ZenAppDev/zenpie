@@ -10,10 +10,14 @@ use super::commands_sync::dispatch_sync_and_io_command;
 use crate::agent_sync::AgentOwnershipMode;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::plugin_sync::{mark_models_fresh_checked, push_plugins_local, run_safe_plugin_updates};
 use super::quota_cache::mark_quota_fetched;
+use super::runtime_views::{
+    federated_traces, fetch_filtered_traces, has_active_trace_filter,
+    set_active_usage_summary_query, set_active_usage_traces_query,
+};
 use super::views::{
     fetch_plugin_ui, live_agent_rows, manual_ota_check_feedback, ota_snapshot, policy_to_dto,
     push_runtime_views, remote_agent_rows, rules_snapshot_from_dto, snapshot,
@@ -880,9 +884,40 @@ pub async fn dispatch_ops_command(
                         Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
                             let _ = tx.send(Update::Ota(ota_snapshot(u)));
                             let bg_ota_tx = rt.ota_bg_tx.clone();
+                            let prog_tx = rt.ota_bg_tx.clone();
+                            let prog_ver = version.clone();
+                            let last_sent =
+                                std::sync::Mutex::new(Instant::now() - Duration::from_secs(1));
                             tokio::spawn(async move {
-                                let result = zenpie_x::ota::download_and_stage(
-                                    &dl_client, &dl_cfg, &offer, &dl_data, &dl_target,
+                                let result = zenpie_x::ota::download_and_stage_with_progress(
+                                    &dl_client,
+                                    &dl_cfg,
+                                    &offer,
+                                    &dl_data,
+                                    &dl_target,
+                                    move |downloaded_bytes, total_bytes| {
+                                        let should_emit = last_sent
+                                            .lock()
+                                            .map(|mut ts| {
+                                                if ts.elapsed() >= Duration::from_millis(250)
+                                                    || total_bytes
+                                                        .is_some_and(|t| downloaded_bytes >= t)
+                                                {
+                                                    *ts = Instant::now();
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            })
+                                            .unwrap_or(false);
+                                        if should_emit {
+                                            let _ = prog_tx.send(OtaBgEvent::Progress {
+                                                version: prog_ver.clone(),
+                                                downloaded_bytes,
+                                                total_bytes,
+                                            });
+                                        }
+                                    },
                                 )
                                 .await;
                                 let _ = bg_ota_tx.send(OtaBgEvent::Staged {
@@ -939,6 +974,50 @@ pub async fn dispatch_ops_command(
                 drop(apply_lock);
                 let _ = tx.send(Update::Error("更新器未初始化，无法重启更新".into()));
             }
+        }
+        Command::LoadUsageSummary(query) => {
+            set_active_usage_summary_query(query.clone());
+            let admin = rt.admin.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let (sum_res, budget_res) = tokio::join!(
+                    admin.usage_summary_query(&query),
+                    admin.usage_budget(query.tz_offset_mins),
+                );
+                if let Ok(sum) = sum_res {
+                    let _ = tx.send(Update::UsageSummary(sum));
+                }
+                if let Ok(budget) = budget_res {
+                    let _ = tx.send(Update::UsageBudget(Some(budget)));
+                }
+            });
+        }
+        Command::LoadUsageTraces(query) => {
+            let filtered = has_active_trace_filter(&query);
+            set_active_usage_traces_query(filtered.then(|| query.clone()));
+            let admin = rt.admin.clone();
+            let nodes = if rt.active_workspace.is_local() {
+                rt.managed_nodes.clone()
+            } else {
+                Vec::new()
+            };
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let rows = if filtered || query.limit.is_some() {
+                    fetch_filtered_traces(&admin, &query).await
+                } else {
+                    federated_traces(&admin, &nodes).await
+                };
+                let _ = tx.send(Update::Traces(rows));
+            });
+        }
+        Command::LoadUsageBudget { tz_offset_mins } => {
+            let admin = rt.admin.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let budget = admin.usage_budget(tz_offset_mins).await.ok();
+                let _ = tx.send(Update::UsageBudget(budget));
+            });
         }
         Command::LoadTraceDetail { request_id } => {
             let admin = rt.admin.clone();

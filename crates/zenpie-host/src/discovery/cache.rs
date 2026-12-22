@@ -451,6 +451,10 @@ impl UpdateSummaryCache {
         let bytes = zenpie_x::json::to_vec(self).map_err(io)?;
         zenpie_x::atomic_write(&update_summary_path(cache_dir), &bytes).map_err(io)
     }
+
+    pub fn invalidate(cache_dir: &Path) {
+        let _ = zenpie_x::remove_if_exists(&update_summary_path(cache_dir));
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

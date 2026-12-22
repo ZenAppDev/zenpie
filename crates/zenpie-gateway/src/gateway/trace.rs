@@ -427,10 +427,13 @@ pub(crate) fn build_phase_payload(
 pub(crate) struct TraceTelemetry {
     pub(crate) total_ms: Option<u64>,
     pub(crate) ttft_ms: Option<u64>,
+    pub(crate) first_text_ms: Option<u64>,
+    pub(crate) generation_ms: Option<u64>,
     pub(crate) input_tokens: Option<u64>,
     pub(crate) output_tokens: Option<u64>,
     pub(crate) cache_read_tokens: Option<u64>,
     pub(crate) cache_write_tokens: Option<u64>,
+    pub(crate) cache_write_1h_tokens: Option<u64>,
     pub(crate) served_model: Option<String>,
     pub(crate) reasoning_tokens: Option<u64>,
     pub(crate) reasoning_observed: bool,

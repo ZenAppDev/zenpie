@@ -17,7 +17,7 @@ use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, empty_state_card, hairline_h, label, mono_text, padded_page, page_header_bar,
     pointer_on_hover, scroll_column, section_divider, segmented_control, state_layer_hover,
-    status_pill, subtle_pill, tonal_section, weight,
+    status_pill, subtle_pill, surface_card, weight,
 };
 use crate::ui::state::format_bytes;
 
@@ -135,7 +135,7 @@ fn render_logs_storage_card(
     };
     let hover_bg = state_layer_hover(p, false);
 
-    tonal_section(ui, p).px(16.0).py(12.0).gap(10.0).show(|ui| {
+    surface_card(ui, p).px(16.0).py(12.0).gap(10.0).show(|ui| {
         ui.row()
             .w_fill()
             .flex_wrap()
@@ -510,7 +510,7 @@ fn render_live_stream(
     }
 
     scroll_column(ui).show(|ui| {
-        tonal_section(ui, p).show(|ui| {
+        surface_card(ui, p).show(|ui| {
             for (idx, entry) in filtered.into_iter().enumerate() {
                 let level_upper = entry.level.to_ascii_uppercase();
                 let st = match level_upper.as_str() {
@@ -600,7 +600,7 @@ fn render_file_browser(
 
     ui.row().fill().gap(12.0).show(|ui| {
 
-        tonal_section(ui, p)
+        surface_card(ui, p)
             .w(272.0)
             .h_fill()
             .overflow_hidden()
@@ -698,7 +698,7 @@ fn render_file_browser(
             });
 
 
-        tonal_section(ui, p)
+        surface_card(ui, p)
             .fill()
             .overflow_hidden()
             .show(|ui| {

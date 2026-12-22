@@ -152,7 +152,7 @@ fn expand_agent_skills_virtual_path(
     {
         return None;
     }
-    if segments.last().copied() != Some("skills") {
+    if !matches!(segments.last().copied(), Some("skills" | "prompts")) {
         return None;
     }
 

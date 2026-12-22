@@ -63,7 +63,7 @@ fn build_agent_sync_input_matches_official_agent_kit_contract() {
     assert_eq!(minimal["scope"], "global");
     assert!(minimal["gateway"].get("api_key").is_none());
     assert_eq!(minimal["gateway"]["models"], json!([]));
-    assert!(minimal.get("rules").is_none());
+    assert_eq!(minimal.get("rules"), Some(&serde_json::Value::Null));
     assert!(minimal.get("skills").is_none());
 
     let unsync = build_agent_unsync_input("global", &["codebase-maintenance".into()]);

@@ -152,7 +152,7 @@ pub(super) async fn refresh_catalog_if_stale(
 pub(super) struct EnrichRequest<'a> {
     pub(super) plugin_id: &'a str,
     pub(super) provider_id: &'a str,
-    pub(super) is_aggregator: bool,
+    pub(super) is_aggregator: Option<bool>,
     pub(super) default_protocols: &'a [String],
     pub(super) models: &'a mut [ProviderModelItem],
 }
@@ -220,11 +220,49 @@ fn apply_enriched_model(
         match &mut item.capabilities {
             Some(Value::Object(existing)) => {
                 for (k, v) in enriched_caps {
+                    if k == "pricing"
+                        && let Some(mut cur) = existing
+                            .get("pricing")
+                            .or_else(|| existing.get("cost"))
+                            .and_then(zenpie_api::ModelPricing::from_json)
+                        && let Some(mut fb) = zenpie_api::ModelPricing::from_json(v)
+                    {
+                        if fb.source.is_none() {
+                            fb = fb.with_source("catalog");
+                        }
+                        cur.merge_fallback(&fb);
+                        if let Ok(merged) = zenpie_x::json::to_value(&cur) {
+                            existing.insert(k.clone(), merged);
+                            continue;
+                        }
+                    }
+                    if k == "pricing"
+                        && let Some(mut cat) = zenpie_api::ModelPricing::from_json(v)
+                    {
+                        if cat.source.is_none() {
+                            cat = cat.with_source("catalog");
+                        }
+                        if let Ok(cat_val) = zenpie_x::json::to_value(&cat) {
+                            existing.insert(k.clone(), cat_val);
+                            continue;
+                        }
+                    }
                     existing.insert(k.clone(), v.clone());
                 }
             }
             _ => {
-                item.capabilities = Some(Value::Object(enriched_caps.clone()));
+                let mut cloned = enriched_caps.clone();
+                if let Some(raw_p) = cloned.get("pricing")
+                    && let Some(mut cat) = zenpie_api::ModelPricing::from_json(raw_p)
+                {
+                    if cat.source.is_none() {
+                        cat = cat.with_source("catalog");
+                    }
+                    if let Ok(cat_val) = zenpie_x::json::to_value(&cat) {
+                        cloned.insert("pricing".into(), cat_val);
+                    }
+                }
+                item.capabilities = Some(Value::Object(cloned));
             }
         }
     }
@@ -269,13 +307,18 @@ pub(super) async fn enrich_batch(s: &Shared, requests: &mut [EnrichRequest<'_>])
     let req_payload: Vec<Value> = requests
         .iter()
         .map(|r| {
-            json!({
-                "plugin_id": r.plugin_id,
-                "provider_id": r.provider_id,
-                "is_aggregator": r.is_aggregator,
-                "default_protocols": r.default_protocols,
-                "models": r.models.iter().map(serialize_model_for_enrich).collect::<Vec<_>>(),
-            })
+            let mut obj = Map::new();
+            obj.insert("plugin_id".into(), json!(r.plugin_id));
+            obj.insert("provider_id".into(), json!(r.provider_id));
+            if let Some(is_agg) = r.is_aggregator {
+                obj.insert("is_aggregator".into(), json!(is_agg));
+            }
+            obj.insert("default_protocols".into(), json!(r.default_protocols));
+            obj.insert(
+                "models".into(),
+                Value::Array(r.models.iter().map(serialize_model_for_enrich).collect()),
+            );
+            Value::Object(obj)
         })
         .collect();
 

@@ -4,8 +4,9 @@ use cpui_icons::IconName;
 
 use super::ShellView;
 use super::components::{
-    c, c_alpha, label, padded_page, page_header_bar, scroll_column, tonal_section,
+    banner_card, label, padded_page, page_header_bar, scroll_column, surface_card,
 };
+use crate::pages::Status;
 use crate::shell::{PageId, SettingsSection, title_for};
 use crate::tokens::{size, type_scale};
 
@@ -34,27 +35,17 @@ impl ShellView {
                         ui.column().fill().show(|ui| {
                             ui.row()
                                 .w_fill()
-                                .mx(size::CONTENT_PAD.1)
-                                .mt(12.0)
-                                .px(12.0)
-                                .py(8.0)
-                                .rounded(size::CARD_RADIUS)
-                                .bg(c(p.warn_soft))
-                                .border(1.0, c_alpha(p.warn, 0.28))
-                                .items_center()
-                                .gap(10.0)
+                                .px(size::CONTENT_PAD.1)
+                                .pt(12.0)
                                 .show(|ui| {
-                                    ui.row().w_fill().items_center().gap(7.0).show(|ui| {
-                                        ui.icon(IconName::Warning)
-                                            .size(14.0)
-                                            .text_color(c(p.warn));
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_primary,
-                                            "当前正在管理远程服务器的同步策略；为保护本机 AI 工具配置不被误改，本机一键写入已锁定，如需写入本机 AI 工具请先切回本机。",
-                                        );
-                                    });
+                                    banner_card(
+                                        ui,
+                                        &p,
+                                        Status::Warn,
+                                        IconName::Warning,
+                                        "当前正在管理远程服务器的同步策略；为保护本机 AI 工具配置不被误改，本机一键写入已锁定，如需写入本机 AI 工具请先切回本机。",
+                                        |_| {},
+                                    );
                                 });
                             ui.column().fill().show(|ui| {
                                 if is_defaults {
@@ -107,7 +98,7 @@ impl ShellView {
         padded_page(ui).gap(16.0).show(|ui| {
             page_header_bar(ui, &p, &title, None, |_| {});
             scroll_column(ui).gap(16.0).show(|ui| {
-                tonal_section(ui, &p).p(20.0).show(|ui| {
+                surface_card(ui, &p).p(20.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
                 });
             });

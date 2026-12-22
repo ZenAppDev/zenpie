@@ -80,6 +80,13 @@ pub(super) fn is_unconfigured_provider_candidate(
     if has_configured_key(cfg, plugin, effective_pool) {
         return false;
     }
+    if pm_snap.providers.iter().any(|e| {
+        e.plugin_id == plugin
+            && e.provider_id == provider
+            && e.status == ProviderModelFetchStatus::Ok
+    }) {
+        return false;
+    }
     if auto_discovered || route_name == up_model {
         return true;
     }
@@ -306,19 +313,21 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     {
                         continue;
                     }
-                    if is_unconfigured_provider_candidate(
-                        &cfg,
-                        &active_plugins,
-                        &pm_snap,
-                        CandidateOriginCheck {
-                            plugin: eff_plugin,
-                            provider,
-                            pool,
-                            auto_discovered: route_auto_discovered,
-                            route_name: id,
-                            up_model,
-                        },
-                    ) {
+                    if !s.provider_models.is_anonymous(eff_plugin, provider)
+                        && is_unconfigured_provider_candidate(
+                            &cfg,
+                            &active_plugins,
+                            &pm_snap,
+                            CandidateOriginCheck {
+                                plugin: eff_plugin,
+                                provider,
+                                pool,
+                                auto_discovered: route_auto_discovered,
+                                route_name: id,
+                                up_model,
+                            },
+                        )
+                    {
                         continue;
                     }
                     if let Some(meta) =

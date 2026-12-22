@@ -922,8 +922,8 @@ pub async fn dispatch_command(
             }
         },
         Command::SwitchPluginToRegistrySource { id, host: h } => {
-            tracing::debug!(plugin = %id, host = ?h, "switching local plugin to subscribed registry source");
-            match rt.plugins.switch_plugin_to_registry_source(&id) {
+            tracing::debug!(plugin = %id, host = ?h, "rebinding plugin to subscribed registry source");
+            match rt.plugins.rebind_plugin_source(&id, h).await {
                 Ok(source_id) => {
                     let _ = tx.send(Update::Notice(format!(
                         "已将 {id} 切换回 {source_id} 插件来源，可立即检测更新"

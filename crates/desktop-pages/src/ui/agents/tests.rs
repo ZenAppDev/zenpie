@@ -123,6 +123,7 @@ fn friendly_names_strip_adapter_suffix_and_only_installed_rows_partition() {
         private_state: AgentPrivateState::default(),
         policy: AgentSyncPolicy::default(),
         launch_status: None,
+        capabilities: Default::default(),
     };
 
     let only_two = vec![
@@ -796,6 +797,7 @@ fn agent_pending_changes_fingerprint_and_button_state_track_real_diffs() {
             ..AgentSyncPolicy::default()
         },
         launch_status: None,
+        capabilities: Default::default(),
     };
 
     let fp1 = agent_sync_fingerprint(live, &row);
@@ -839,6 +841,7 @@ fn apply_agent_policy_saves_policy_without_hidden_rollback() {
             ..AgentSyncPolicy::default()
         },
         launch_status: None,
+        capabilities: Default::default(),
     });
     let mut shell = ShellView::new(PageId::Agents, ThemeMode::Light, false);
     shell.live = Some(live);

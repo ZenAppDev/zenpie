@@ -29,24 +29,135 @@ pub struct AgentAuthDelivery {
     pub notice: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentModelSupport {
+    #[default]
+    Sync,
+    Manual,
+    None,
+}
+
+impl AgentModelSupport {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "sync" => Some(Self::Sync),
+            "manual" => Some(Self::Manual),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sync => "sync",
+            Self::Manual => "manual",
+            Self::None => "none",
+        }
+    }
+
+    pub const fn supports_model_sync(self) -> bool {
+        matches!(self, Self::Sync)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCapabilities {
+    pub model_support: AgentModelSupport,
+    pub supports_mcp: bool,
+    pub supports_reasoning_effort: bool,
+    pub progressive_skills: bool,
+    pub rules_paths: Vec<String>,
+    pub skills_dir: Option<String>,
+    pub launch: Option<AgentLaunchSpec>,
+    pub auth_delivery: Option<AgentAuthDelivery>,
+}
+
+impl Default for AgentCapabilities {
+    fn default() -> Self {
+        Self {
+            model_support: AgentModelSupport::Sync,
+            supports_mcp: true,
+            supports_reasoning_effort: true,
+            progressive_skills: true,
+            rules_paths: Vec::new(),
+            skills_dir: None,
+            launch: None,
+            auth_delivery: None,
+        }
+    }
+}
+
+impl AgentCapabilities {
+    pub const fn supports_model_sync(&self) -> bool {
+        self.model_support.supports_model_sync()
+    }
+
+    pub const fn supports_model_config(&self) -> bool {
+        !matches!(self.model_support, AgentModelSupport::None)
+    }
+
+    pub const fn supports_effort(&self) -> bool {
+        self.supports_model_sync() && self.supports_reasoning_effort
+    }
+
+    pub const fn supports_launch(&self) -> bool {
+        self.launch.is_some()
+    }
+
+    pub fn primary_rules_filename(&self) -> Option<&str> {
+        self.rules_paths
+            .iter()
+            .find(|p| !p.starts_with("$WORKSPACE/"))
+            .or_else(|| self.rules_paths.first())
+            .and_then(|p| p.rsplit('/').next())
+            .filter(|s| !s.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentLabelEntry {
     pub id: String,
-
     pub label: String,
-
     pub short_label: String,
-
     pub aliases: Vec<String>,
-
     pub skills_dir: Option<String>,
-
     pub auth_delivery: Option<AgentAuthDelivery>,
     pub launch: Option<AgentLaunchSpec>,
     pub binary: Option<String>,
     pub probe_paths: Vec<String>,
-
     pub progressive_skills: Option<bool>,
+    pub rules_paths: Vec<String>,
+    pub model_support: Option<AgentModelSupport>,
+    pub supports_mcp: Option<bool>,
+    pub supports_reasoning_effort: Option<bool>,
+}
+
+impl AgentLabelEntry {
+    pub fn capabilities(&self) -> AgentCapabilities {
+        let model_support = self.model_support.unwrap_or_else(|| {
+            if self
+                .auth_delivery
+                .as_ref()
+                .is_some_and(|a| a.kind == "manual_override")
+            {
+                AgentModelSupport::Manual
+            } else {
+                AgentModelSupport::Sync
+            }
+        });
+        AgentCapabilities {
+            model_support,
+            supports_mcp: self.supports_mcp.unwrap_or(true),
+            supports_reasoning_effort: self
+                .supports_reasoning_effort
+                .unwrap_or(model_support.supports_model_sync()),
+            progressive_skills: self.progressive_skills.unwrap_or(true),
+            rules_paths: self.rules_paths.clone(),
+            skills_dir: self.skills_dir.clone(),
+            launch: self.launch.clone(),
+            auth_delivery: self.auth_delivery.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,7 +412,9 @@ impl AgentLabelRegistry {
         }
 
         if should_replace {
-            if let Some(existing) = self.entries.get(&id) {
+            if source != AgentLabelSource::ListAgents
+                && let Some(existing) = self.entries.get(&id)
+            {
                 for a in &existing.entry.aliases {
                     if !entry.aliases.iter().any(|x| x.eq_ignore_ascii_case(a)) {
                         entry.aliases.push(a.clone());
@@ -325,6 +438,14 @@ impl AgentLabelRegistry {
                 entry.progressive_skills = entry
                     .progressive_skills
                     .or(existing.entry.progressive_skills);
+                if entry.rules_paths.is_empty() {
+                    entry.rules_paths = existing.entry.rules_paths.clone();
+                }
+                entry.model_support = entry.model_support.or(existing.entry.model_support);
+                entry.supports_mcp = entry.supports_mcp.or(existing.entry.supports_mcp);
+                entry.supports_reasoning_effort = entry
+                    .supports_reasoning_effort
+                    .or(existing.entry.supports_reasoning_effort);
             }
             self.entries.insert(id, StoredEntry { entry, source });
         } else if let Some(existing) = self.entries.get_mut(&id) {
@@ -356,6 +477,31 @@ impl AgentLabelRegistry {
             if existing.entry.progressive_skills.is_none() && entry.progressive_skills.is_some() {
                 existing.entry.progressive_skills = entry.progressive_skills;
             }
+            if existing.entry.rules_paths.is_empty() && !entry.rules_paths.is_empty() {
+                existing.entry.rules_paths = entry.rules_paths;
+            }
+            if existing.entry.model_support.is_none() && entry.model_support.is_some() {
+                existing.entry.model_support = entry.model_support;
+            }
+            if existing.entry.supports_mcp.is_none() && entry.supports_mcp.is_some() {
+                existing.entry.supports_mcp = entry.supports_mcp;
+            }
+            if existing.entry.supports_reasoning_effort.is_none()
+                && entry.supports_reasoning_effort.is_some()
+            {
+                existing.entry.supports_reasoning_effort = entry.supports_reasoning_effort;
+            }
+        }
+    }
+
+    pub fn remove_plugin(&mut self, plugin_id: &str) {
+        let key = self.canonical_key(plugin_id);
+        if key.is_empty() {
+            return;
+        }
+        if self.entries.remove(&key).is_some() {
+            self.exact_aliases.retain(|_, v| v != &key);
+            self.folded_aliases.retain(|_, v| v != &key);
         }
     }
 
@@ -396,6 +542,10 @@ impl AgentLabelRegistry {
                 binary: None,
                 probe_paths: Vec::new(),
                 progressive_skills: None,
+                rules_paths: Vec::new(),
+                model_support: None,
+                supports_mcp: None,
+                supports_reasoning_effort: None,
             },
             effective_source,
         );
@@ -500,6 +650,23 @@ impl AgentLabelRegistry {
                 })
                 .unwrap_or_default();
             let progressive_skills = obj.get("progressive_skills").and_then(Value::as_bool);
+            let rules_paths: Vec<String> = obj
+                .get("rules_paths")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let model_support = str_field(obj, "model_support").and_then(AgentModelSupport::parse);
+            let supports_mcp = obj.get("supports_mcp").and_then(Value::as_bool);
+            let supports_reasoning_effort = obj
+                .get("supports_reasoning_effort")
+                .and_then(Value::as_bool);
             self.register_entry(
                 AgentLabelEntry {
                     id: canonical_id,
@@ -512,6 +679,10 @@ impl AgentLabelRegistry {
                     binary,
                     probe_paths,
                     progressive_skills,
+                    rules_paths,
+                    model_support,
+                    supports_mcp,
+                    supports_reasoning_effort,
                 },
                 AgentLabelSource::ListAgents,
             );
@@ -714,6 +885,34 @@ pub fn supports_progressive_skills(raw: &str) -> bool {
     })
 }
 
+pub fn capabilities_for(raw: &str) -> AgentCapabilities {
+    read_global(|reg| {
+        reg.entry(raw)
+            .map(AgentLabelEntry::capabilities)
+            .unwrap_or_default()
+    })
+}
+
+pub fn rules_paths_for(raw: &str) -> Vec<String> {
+    read_global(|reg| {
+        reg.entry(raw)
+            .map(|e| e.rules_paths.clone())
+            .unwrap_or_default()
+    })
+}
+
+pub fn model_support_for(raw: &str) -> AgentModelSupport {
+    capabilities_for(raw).model_support
+}
+
+pub fn supports_mcp_for(raw: &str) -> bool {
+    capabilities_for(raw).supports_mcp
+}
+
+pub fn supports_reasoning_effort_for(raw: &str) -> bool {
+    capabilities_for(raw).supports_reasoning_effort
+}
+
 pub fn register_list_agents_json(value: &Value, fallback_plugin_id: Option<&str>) -> usize {
     write_global(|state| {
         state
@@ -757,17 +956,42 @@ pub fn sync_from_local_host(host: &LocalHost) {
 
 pub async fn refresh_from_local_host_async(host: &LocalHost) {
     sync_from_local_host(host);
+    let installed_agents: Vec<_> = host
+        .plugins()
+        .into_iter()
+        .filter(|p| p.slots.iter().any(|s| s == "agent"))
+        .collect();
+    let installed_ids: std::collections::BTreeSet<String> =
+        installed_agents.iter().map(|p| p.id.clone()).collect();
+    let active_wasm_ids: std::collections::BTreeSet<String> = installed_agents
+        .iter()
+        .filter(|p| p.state == LocalState::Active && p.kind == "wasm")
+        .map(|p| p.id.clone())
+        .collect();
+    write_global(|state| {
+        let removed: Vec<String> = state
+            .queried_wasm_plugins
+            .keys()
+            .filter(|id| !installed_ids.contains(*id))
+            .cloned()
+            .collect();
+        for pid in &removed {
+            state.registry.remove_plugin(pid);
+        }
+        state
+            .queried_wasm_plugins
+            .retain(|id, _| active_wasm_ids.contains(id));
+    });
+
     let candidates: Vec<(String, Option<String>)> = {
-        let plugins = host.plugins();
         let guard = GLOBAL_AGENT_LABELS
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        plugins
+        installed_agents
             .into_iter()
             .filter(|p| {
                 p.state == LocalState::Active
                     && p.kind == "wasm"
-                    && p.slots.iter().any(|s| s == "agent")
                     && guard.queried_wasm_plugins.get(&p.id) != Some(&p.sha256)
             })
             .map(|p| (p.id, p.sha256))

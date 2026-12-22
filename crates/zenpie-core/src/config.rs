@@ -60,6 +60,8 @@ pub struct ApiKeyRecord {
     pub sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -69,6 +71,126 @@ pub struct ApiKeyRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PricingOverridesConfig {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_multipliers: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_overrides: BTreeMap<String, zenpie_api::ModelPricing>,
+}
+
+fn opt_f64_bits(v: Option<f64>) -> Option<u64> {
+    v.map(f64::to_bits)
+}
+
+fn tier_eq_bits(
+    a: Option<&zenpie_api::ModelPricingTier>,
+    b: Option<&zenpie_api::ModelPricingTier>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            opt_f64_bits(x.input) == opt_f64_bits(y.input)
+                && opt_f64_bits(x.output) == opt_f64_bits(y.output)
+                && opt_f64_bits(x.cache_read) == opt_f64_bits(y.cache_read)
+                && opt_f64_bits(x.cache_write) == opt_f64_bits(y.cache_write)
+                && opt_f64_bits(x.cache_write_1h) == opt_f64_bits(y.cache_write_1h)
+                && opt_f64_bits(x.reasoning) == opt_f64_bits(y.reasoning)
+        }
+        _ => false,
+    }
+}
+
+fn pricing_eq_bits(a: &zenpie_api::ModelPricing, b: &zenpie_api::ModelPricing) -> bool {
+    opt_f64_bits(a.input) == opt_f64_bits(b.input)
+        && opt_f64_bits(a.output) == opt_f64_bits(b.output)
+        && opt_f64_bits(a.cache_read) == opt_f64_bits(b.cache_read)
+        && opt_f64_bits(a.cache_write) == opt_f64_bits(b.cache_write)
+        && opt_f64_bits(a.cache_write_1h) == opt_f64_bits(b.cache_write_1h)
+        && opt_f64_bits(a.reasoning) == opt_f64_bits(b.reasoning)
+        && tier_eq_bits(a.over_200k.as_deref(), b.over_200k.as_deref())
+        && tier_eq_bits(a.over_272k.as_deref(), b.over_272k.as_deref())
+        && a.currency == b.currency
+        && a.source == b.source
+}
+
+impl PartialEq for PricingOverridesConfig {
+    fn eq(&self, other: &Self) -> bool {
+        if self.provider_multipliers.len() != other.provider_multipliers.len()
+            || self.model_overrides.len() != other.model_overrides.len()
+        {
+            return false;
+        }
+        self.provider_multipliers.iter().all(|(k, v)| {
+            other
+                .provider_multipliers
+                .get(k)
+                .is_some_and(|ov| v.to_bits() == ov.to_bits())
+        }) && self.model_overrides.iter().all(|(k, v)| {
+            other
+                .model_overrides
+                .get(k)
+                .is_some_and(|ov| pricing_eq_bits(v, ov))
+        })
+    }
+}
+
+impl Eq for PricingOverridesConfig {}
+
+impl PricingOverridesConfig {
+    pub fn is_empty(&self) -> bool {
+        self.provider_multipliers.is_empty() && self.model_overrides.is_empty()
+    }
+
+    pub fn provider_multiplier(&self, provider_id: &str) -> f64 {
+        let key = provider_id.trim();
+        if key.is_empty() {
+            return 1.0;
+        }
+        self.provider_multipliers
+            .get(key)
+            .copied()
+            .or_else(|| {
+                self.provider_multipliers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .map(|(_, v)| *v)
+            })
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(1.0)
+    }
+
+    pub fn model_override(
+        &self,
+        provider_id: Option<&str>,
+        model_id: &str,
+    ) -> Option<&zenpie_api::ModelPricing> {
+        let model = model_id.trim();
+        if model.is_empty() {
+            return None;
+        }
+        if let Some(prov) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let qualified = format!("{prov}/{model}");
+            if let Some(p) = self.model_overrides.get(&qualified) {
+                return Some(p);
+            }
+            if let Some((_, p)) = self
+                .model_overrides
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&qualified))
+            {
+                return Some(p);
+            }
+        }
+        self.model_overrides.get(model).or_else(|| {
+            self.model_overrides
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(model))
+                .map(|(_, p)| p)
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +307,8 @@ pub struct GatewayConfig {
     pub model_visibility: BTreeMap<String, ProviderModelSelection>,
     #[serde(default, skip_serializing_if = "ModelPolicyConfig::is_empty")]
     pub model_policy: ModelPolicyConfig,
+    #[serde(default, skip_serializing_if = "PricingOverridesConfig::is_empty")]
+    pub pricing_overrides: PricingOverridesConfig,
     #[serde(default)]
     pub net: NetSettings,
 }
@@ -212,6 +336,7 @@ impl Default for GatewayConfig {
             provider_protocols: BTreeMap::new(),
             model_visibility: BTreeMap::new(),
             model_policy: ModelPolicyConfig::default(),
+            pricing_overrides: PricingOverridesConfig::default(),
             net: NetSettings::default(),
         }
     }

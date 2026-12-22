@@ -197,6 +197,7 @@ fn live_agent_rows_and_plugin_snapshots_hydrate_registry_dynamically() {
         private_state: AgentPrivateState::default(),
         policy: AgentSyncPolicy::default(),
         launch_status: None,
+        capabilities: AgentCapabilities::default(),
     }];
     reg.register_live_agent_rows(&rows);
     assert_eq!(reg.resolve_label("quasar"), "Quasar Code");

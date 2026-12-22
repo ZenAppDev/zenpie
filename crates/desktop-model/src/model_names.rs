@@ -51,14 +51,26 @@ fn id_like(name: &str) -> bool {
 }
 
 fn title<'a>(id: &'a str, name: &'a str, catalog: Option<&'a str>) -> Cow<'a, str> {
-    let name = Some(name.trim())
-        .filter(|name| !name.contains(": "))
-        .unwrap_or_default();
+    let raw_name = name.trim();
+    let (name, had_vendor_prefix) = match raw_name.split_once(": ") {
+        Some((vendor, rest))
+            if !vendor.is_empty()
+                && !rest.trim().is_empty()
+                && !vendor.contains('/')
+                && vendor.len() <= 32 =>
+        {
+            (rest.trim(), true)
+        }
+        _ => (raw_name, false),
+    };
     let placeholder = name.is_empty() || name.eq_ignore_ascii_case(id) || id_like(name);
     if let Some(canonical) = catalog
-        && (placeholder || same_spelling(name, canonical))
+        && (placeholder || had_vendor_prefix || same_spelling(name, canonical))
     {
         return Cow::Borrowed(canonical);
+    }
+    if had_vendor_prefix && let Some(guessed) = guess_title(id) {
+        return Cow::Owned(guessed);
     }
     if !placeholder {
         return Cow::Borrowed(name);
@@ -140,8 +152,19 @@ fn capitalized(word: &str) -> Option<String> {
         .then(|| first.to_ascii_uppercase() + rest)
 }
 
+fn strip_date_suffix(id: &str) -> &str {
+    if let Some((head, tail)) = id.rsplit_once('-')
+        && tail.len() == 8
+        && tail.starts_with("20")
+        && tail.bytes().all(|b| b.is_ascii_digit())
+    {
+        return head;
+    }
+    id
+}
+
 fn guess_title(id: &str) -> Option<String> {
-    let id = id.rsplit_once('/').map_or(id, |(_, bare)| bare);
+    let id = strip_date_suffix(id.rsplit_once('/').map_or(id, |(_, bare)| bare));
     if let Some(rest) = id.strip_prefix("claude-") {
         let (family, version) = rest.split_once('-')?;
         let family = capitalized(family)?;
@@ -264,7 +287,7 @@ mod tests {
         );
         assert_eq!(
             title("cloudflare/clef-2", "Cloudflare: Clef-2", None),
-            "cloudflare/clef-2"
+            "Clef-2"
         );
         assert_eq!(
             title("claude-opus-5.5", "Anthropic: Opus (Fast)", None),

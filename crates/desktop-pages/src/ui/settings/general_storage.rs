@@ -10,7 +10,7 @@ use crate::tokens::type_scale;
 use crate::ui::ShellView;
 #[cfg(target_os = "windows")]
 use crate::ui::components::dot;
-use crate::ui::components::{hairline_h, label, section_heading, status_pill, tonal_section};
+use crate::ui::components::{hairline_h, label, section_heading, status_pill, surface_card};
 
 impl ShellView {
     pub(super) fn settings_startup_tray_card(&mut self, ui: &mut Ui<'_>) {
@@ -22,7 +22,7 @@ impl ShellView {
         let mut autostart = live.autostart;
         let mut autostart_changed = false;
 
-        tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
+        surface_card(ui, &p).p(20.0).gap(14.0).show(|ui| {
             section_heading(ui, &p, IconName::Settings, "启动与托盘行为", |_| {});
 
             if safe_mode {
@@ -132,7 +132,7 @@ impl ShellView {
         let mut uninstall_clicked = false;
         let mut refresh_clicked = false;
 
-        tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
+        surface_card(ui, &p).p(20.0).gap(12.0).show(|ui| {
             section_heading(ui, &p, IconName::Terminal, "命令行工具", |ui| {
                 status_pill(ui, &p, status_kind, status_label);
             });
@@ -307,7 +307,7 @@ impl ShellView {
         let start_menu_ok = info.start_menu_shortcut_exists;
         let mut recreate_clicked = false;
 
-        tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
+        surface_card(ui, &p).p(20.0).gap(12.0).show(|ui| {
             section_heading(
                 ui,
                 &p,
@@ -420,7 +420,7 @@ impl ShellView {
         let mut restart_clicked = false;
         let mut shutdown_clicked = false;
 
-        tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
+        surface_card(ui, &p).p(20.0).gap(12.0).show(|ui| {
             section_heading(ui, &p, IconName::Gear, "本地服务控制", |ui| {
                 status_pill(ui, &p, status_kind, status_label);
             });

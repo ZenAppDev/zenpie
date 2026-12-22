@@ -13,7 +13,7 @@ use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, hairline_h, label, mask_account, mono_chip, mono_text, section_heading,
-    state_layer_hover, subtle_pill, weight,
+    state_layer_hover, subtle_pill, surface_card, weight,
 };
 
 const KEY_TOOL_COL_W: f32 = 128.0;
@@ -87,7 +87,7 @@ impl ShellView {
             KEY_ACTIONS_COL_W
         };
 
-        outlined_card(ui, &p).show(|ui| {
+        surface_card(ui, &p).show(|ui| {
             ui.row()
                 .w_fill()
                 .px(18.0)
@@ -224,7 +224,7 @@ impl ShellView {
         });
 
         let mut render_rules_card = |ui: &mut Ui<'_>| {
-            outlined_card(ui, &p)
+            surface_card(ui, &p)
                 .min_w(0.0)
                 .p(18.0)
                 .gap(12.0)
@@ -265,7 +265,7 @@ impl ShellView {
 
         let admin_count = admin_keys.len();
         let mut render_admin_card = |ui: &mut Ui<'_>, max_w: Option<f32>| {
-            outlined_card(ui, &p)
+            surface_card(ui, &p)
                 .min_w(0.0)
                 .when_some(max_w, |r, mw| r.max_w(mw))
                 .p(18.0)

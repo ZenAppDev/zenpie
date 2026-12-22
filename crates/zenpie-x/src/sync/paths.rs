@@ -126,17 +126,18 @@ pub fn resolve_path(logical: &str, ctx: &PathContext) -> Result<String, SyncErro
             "路径包含非法穿越段 `..`：{logical}"
         )));
     }
-    let expanded = if let Some(rest) = strip_prefix_dir(&clean, "$REPO_ROOT", false) {
+    let (expanded, was_expanded) = if let Some(rest) = strip_prefix_dir(&clean, "$REPO_ROOT", false)
+    {
         let base = ctx.repo_root.as_deref().unwrap_or(&ctx.home);
-        join_posix(base, rest)
+        (join_posix(base, rest), true)
     } else if let Some(rest) = strip_prefix_dir(&clean, "$ZENPIE_HOME", false) {
-        join_posix(&ctx.zenpie_home, rest)
+        (join_posix(&ctx.zenpie_home, rest), true)
     } else if let Some(rest) = strip_prefix_dir(&clean, "$HOME", false) {
-        join_posix(&ctx.home, rest)
+        (join_posix(&ctx.home, rest), true)
     } else {
-        clean
+        (clean, false)
     };
-    if ctx.is_windows {
+    if ctx.is_windows && was_expanded {
         Ok(expanded.replace('/', r"\"))
     } else {
         Ok(expanded)
@@ -231,17 +232,59 @@ fn transform_path_leaf(
     }
 }
 
+fn is_windows_reserved_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+pub fn is_safe_sync_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && !seg.eq_ignore_ascii_case(".git")
+        && !seg.contains(':')
+        && !seg.ends_with('.')
+        && !seg.ends_with(' ')
+        && !seg.chars().any(char::is_control)
+        && !is_windows_reserved_name(seg)
+}
+
 pub fn is_hard_excluded(rel_path: &str) -> bool {
-    let p = rel_path.trim().replace('\\', "/");
-    if p.is_empty()
-        || p.starts_with('/')
-        || p.starts_with(".git/")
-        || p == ".git"
-        || p.split('/').any(|s| s == ".." || s.is_empty())
+    if rel_path.is_empty()
+        || rel_path.contains('\\')
+        || rel_path.chars().any(char::is_control)
+        || rel_path.starts_with('/')
+        || rel_path.ends_with('/')
+        || !rel_path.split('/').all(is_safe_sync_segment)
     {
         return true;
     }
-    let lower = p.to_ascii_lowercase();
+    let lower = rel_path.to_ascii_lowercase();
     let forbidden_exact = [
         "data/instance.json",
         "instance.json",

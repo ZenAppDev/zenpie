@@ -3,7 +3,7 @@ use crate::pages::Status;
 use crate::shell::PageId;
 use crate::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 use crate::ui::components::ContainerDynExt;
-use crate::ui::components::{c, dot, hairline_h, label, tonal_section};
+use crate::ui::components::{c, dot, hairline_h, label, surface_card};
 use cpui::{Rect, Sizing, Ui};
 
 pub const KPI_METRIC_SCALE: (f32, u16, f32) = (18.0, 600, 24.0);
@@ -129,67 +129,58 @@ fn render_kpi_card_dyn(
     metric: &mut dyn FnMut(&mut Ui<'_>),
 ) {
     ui.key(("usage-kpi-card", idx), |ui| {
-        tonal_section(ui, p)
+        surface_card(ui, p)
             .w_fill()
             .min_w(0.0)
             .px(16.0)
-            .py(13.0)
-            .gap(6.0)
-            .border(1.0, c(p.hairline))
+            .py(14.0)
+            .gap(8.0)
             .justify_between()
             .show(|ui| {
-                ui.row()
-                    .w_fill()
-                    .h(3.0)
-                    .rounded_full()
-                    .bg(c(crate::ui::components::status_color(p, status)))
-                    .when(status == Status::Idle, |r| r.opacity(0.28));
-                ui.column().w_fill().min_w(0.0).gap(5.0).show(|ui| {
-                    ui.row().w_fill().min_h(18.0).items_center().show(|ui| {
-                        label(ui, type_scale::CAPTION, p.text_secondary, title);
-                    });
+                ui.column().w_fill().min_w(0.0).gap(6.0).show(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .min_h(18.0)
+                        .items_center()
+                        .justify_between()
+                        .gap(6.0)
+                        .show(|ui| {
+                            label(ui, type_scale::CAPTION, p.text_secondary, title);
+                            dot(ui, p, status);
+                        });
                     ui.flow()
                         .w_fill()
-                        .min_h(24.0)
+                        .min_h(26.0)
                         .items_center()
-                        .gap(5.0)
+                        .gap(6.0)
                         .show(|ui| metric(ui));
                 });
-                ui.row()
+                ui.flow()
                     .w_fill()
                     .min_w(0.0)
                     .min_h(18.0)
-                    .items_start()
-                    .gap(6.0)
+                    .items_center()
+                    .gap_x(10.0)
+                    .gap_y(2.0)
                     .show(|ui| {
-                        ui.row().h(type_scale::CAPTION.2).items_center().show(|ui| {
-                            dot(ui, p, status);
-                        });
-                        ui.flow()
-                            .w_fill()
-                            .min_w(0.0)
-                            .items_center()
-                            .gap_x(10.0)
-                            .gap_y(2.0)
-                            .show(|ui| {
-                                for part in note_parts {
-                                    ui.row().items_center().show(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::CAPTION,
-                                            part.color.unwrap_or(p.text_secondary),
-                                            &part.text,
-                                        )
-                                        .tabular_nums(true)
-                                        .truncate();
-                                    });
-                                }
+                        for part in note_parts {
+                            ui.row().items_center().show(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::CAPTION,
+                                    part.color.unwrap_or(p.text_secondary),
+                                    &part.text,
+                                )
+                                .tabular_nums(true)
+                                .truncate();
                             });
+                        }
                     });
             });
     });
 }
 
+pub mod analytics;
 pub mod quota_cards;
 
 pub struct TokenComposition {
@@ -240,138 +231,133 @@ pub fn render_usage_composition_card(
             (v as f64 / total as f64 * 100.0) as f32
         }
     };
-    tonal_section(ui, p)
-        .w_fill()
-        .p(16.0)
-        .gap(12.0)
-        .border(1.0, c(p.hairline))
-        .show(|ui| {
-            ui.row()
-                .w_fill()
-                .items_center()
-                .justify_between()
-                .gap(10.0)
-                .show(|ui| {
-                    label(ui, type_scale::GROUP, p.text_primary, "Token 组成与思考");
-                    label(
-                        ui,
-                        type_scale::CAPTION,
-                        p.text_secondary,
-                        format!("累计 {} Token", format_token_count(total)),
-                    )
-                    .tabular_nums(true);
-                });
-
-            if !tel.has_token_data || total == 0 {
+    surface_card(ui, p).w_fill().p(18.0).gap(12.0).show(|ui| {
+        ui.row()
+            .w_fill()
+            .items_center()
+            .justify_between()
+            .gap(10.0)
+            .show(|ui| {
+                label(ui, type_scale::GROUP, p.text_primary, "Token 组成与思考");
                 label(
                     ui,
-                    type_scale::SUB,
+                    type_scale::CAPTION,
                     p.text_secondary,
-                    "等待模型调用上报用量后，这里会按输入、缓存、思考与输出拆分 Token 组成。",
+                    format!("累计 {} Token", format_token_count(total)),
                 )
-                .w_fill();
-                return;
-            }
+                .tabular_nums(true);
+            });
 
-            let track = c(p.surface_container_high());
-            let bars: Vec<(u32, f32)> = segments
-                .iter()
-                .map(|(col, _, v)| (*col, share(*v) / 100.0))
-                .collect();
-            ui.canvas(Sizing::FILL, 10.0).paint(move |painter| {
-                let (w, h) = painter.size();
-                let radius = h * 0.5;
-                painter.rounded(Rect::new(0.0, 0.0, w, h), radius, track);
-                let mut x = 0.0_f32;
-                for (col, frac) in &bars {
-                    let seg_w = (w * frac).clamp(0.0, (w - x).max(0.0));
-                    if seg_w > 0.5 {
-                        painter.rounded(
-                            Rect::new(x, 0.0, seg_w.max(h.min(seg_w)), h),
-                            radius,
-                            c(*col),
-                        );
-                        x += seg_w;
-                    }
+        if !tel.has_token_data || total == 0 {
+            label(
+                ui,
+                type_scale::SUB,
+                p.text_secondary,
+                "等待模型调用上报用量后，这里会按输入、缓存、思考与输出拆分 Token 组成。",
+            )
+            .w_fill();
+            return;
+        }
+
+        let track = c(p.surface_container_high());
+        let bars: Vec<(u32, f32)> = segments
+            .iter()
+            .map(|(col, _, v)| (*col, share(*v) / 100.0))
+            .collect();
+        ui.canvas(Sizing::FILL, 10.0).paint(move |painter| {
+            let (w, h) = painter.size();
+            let radius = h * 0.5;
+            painter.rounded(Rect::new(0.0, 0.0, w, h), radius, track);
+            let mut x = 0.0_f32;
+            for (col, frac) in &bars {
+                let seg_w = (w * frac).clamp(0.0, (w - x).max(0.0));
+                if seg_w > 0.5 {
+                    painter.rounded(
+                        Rect::new(x, 0.0, seg_w.max(h.min(seg_w)), h),
+                        radius,
+                        c(*col),
+                    );
+                    x += seg_w;
+                }
+            }
+        });
+
+        ui.flow()
+            .w_fill()
+            .items_center()
+            .gap_x(20.0)
+            .gap_y(6.0)
+            .show(|ui| {
+                for (color, name, value) in segments {
+                    ui.row().items_center().gap(6.0).show(|ui| {
+                        ui.row().size(7.0, 7.0).rounded_full().bg(c(color));
+                        label(ui, type_scale::CAPTION, p.text_secondary, name);
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_primary,
+                            format_token_count(value),
+                        )
+                        .mono()
+                        .tabular_nums(true);
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_tertiary(),
+                            format!("{:.1}%", share(value)),
+                        )
+                        .mono()
+                        .tabular_nums(true);
+                    });
                 }
             });
 
-            ui.flow()
-                .w_fill()
-                .items_center()
-                .gap_x(20.0)
-                .gap_y(6.0)
-                .show(|ui| {
-                    for (color, name, value) in segments {
-                        ui.row().items_center().gap(6.0).show(|ui| {
-                            ui.row().size(7.0, 7.0).rounded_full().bg(c(color));
-                            label(ui, type_scale::CAPTION, p.text_secondary, name);
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_primary,
-                                format_token_count(value),
-                            )
+        hairline_h(ui, p);
+
+        let tiles: [(&str, String, u32); 4] = [
+            (
+                "平均思考耗时",
+                avg_thinking_ms
+                    .map(format_duration_ms)
+                    .unwrap_or_else(|| "—".into()),
+                p.accent_text(),
+            ),
+            (
+                "平均首字延迟",
+                tel.avg_ttft_ms
+                    .map(format_duration_ms)
+                    .unwrap_or_else(|| "—".into()),
+                p.text_primary,
+            ),
+            (
+                "平均总耗时",
+                tel.avg_latency_ms
+                    .map(format_duration_ms)
+                    .unwrap_or_else(|| "—".into()),
+                p.text_primary,
+            ),
+            (
+                "输出速度",
+                tel.output_tokens_per_sec
+                    .map(|v| format!("{v:.1} tok/s"))
+                    .unwrap_or_else(|| "—".into()),
+                p.text_primary,
+            ),
+        ];
+        ui.row()
+            .w_fill()
+            .flex_wrap()
+            .gap_x(28.0)
+            .gap_y(10.0)
+            .show(|ui| {
+                for (name, value, color) in tiles {
+                    ui.column().min_w(104.0).gap(2.0).show(|ui| {
+                        label(ui, type_scale::CAPTION, p.text_tertiary(), name);
+                        label(ui, type_scale::GROUP, color, value)
                             .mono()
                             .tabular_nums(true);
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_tertiary(),
-                                format!("{:.1}%", share(value)),
-                            )
-                            .mono()
-                            .tabular_nums(true);
-                        });
-                    }
-                });
-
-            hairline_h(ui, p);
-
-            let tiles: [(&str, String, u32); 4] = [
-                (
-                    "平均思考耗时",
-                    avg_thinking_ms
-                        .map(format_duration_ms)
-                        .unwrap_or_else(|| "—".into()),
-                    p.accent_text(),
-                ),
-                (
-                    "平均首字延迟",
-                    tel.avg_ttft_ms
-                        .map(format_duration_ms)
-                        .unwrap_or_else(|| "—".into()),
-                    p.text_primary,
-                ),
-                (
-                    "平均总耗时",
-                    tel.avg_latency_ms
-                        .map(format_duration_ms)
-                        .unwrap_or_else(|| "—".into()),
-                    p.text_primary,
-                ),
-                (
-                    "输出速度",
-                    tel.output_tokens_per_sec
-                        .map(|v| format!("{v:.1} tok/s"))
-                        .unwrap_or_else(|| "—".into()),
-                    p.text_primary,
-                ),
-            ];
-            ui.row()
-                .w_fill()
-                .flex_wrap()
-                .gap_x(28.0)
-                .gap_y(10.0)
-                .show(|ui| {
-                    for (name, value, color) in tiles {
-                        ui.column().min_w(104.0).gap(2.0).show(|ui| {
-                            label(ui, type_scale::CAPTION, p.text_tertiary(), name);
-                            label(ui, type_scale::GROUP, color, value)
-                                .mono()
-                                .tabular_nums(true);
-                        });
-                    }
-                });
-        });
+                    });
+                }
+            });
+    });
 }

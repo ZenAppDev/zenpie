@@ -536,46 +536,70 @@ pub fn is_legacy_router_only(router_config: &RouterConfigDto, router_settings: &
 }
 
 pub fn router_config_to_legacy_settings(base_settings: &Value, cfg: &RouterConfigDto) -> Value {
+    let existing = router_routes_from_settings(base_settings);
     let routes: Vec<RouterRouteDraft> = cfg
         .routes
         .iter()
-        .map(|r| RouterRouteDraft {
-            enabled: r.enabled,
-            name: r.name.clone(),
-            display_name: r.display_name.clone(),
-            max_context_tokens: r.max_context_tokens.filter(|&v| v > 0),
-            strategy: r.strategy.clone(),
-            auto_discovered: r.auto_discovered,
-            decision: r.decision.clone(),
-            reasoning_efforts: zenpie_api::normalize_effort_list(&r.reasoning_efforts),
-            candidates: r
-                .candidates
-                .iter()
-                .map(|c| {
-                    let is_peer = c.target.as_deref() == Some("peer")
-                        || c.peer_id.as_deref().is_some_and(|s| !s.is_empty());
-                    let protocols = if !c.protocols.is_empty() {
-                        c.protocols.clone()
-                    } else if let Some(p) = &c.protocol {
-                        vec![p.clone()]
-                    } else {
-                        Vec::new()
-                    };
-                    RouterCandidateDraft {
-                        enabled: c.enabled,
-                        id: c.id.clone(),
-                        description: c.description.clone(),
-                        supports_images: c.supports_images,
-                        is_peer,
-                        plugin: c.plugin.clone().unwrap_or_default(),
-                        provider: c.provider.clone().unwrap_or_default(),
-                        pool: c.pool.clone().unwrap_or_default(),
-                        peer_id: c.peer_id.clone().unwrap_or_default(),
-                        model: c.model.clone(),
-                        protocols,
-                    }
-                })
-                .collect(),
+        .map(|r| {
+            let prev_route = existing.iter().find(|old| old.name == r.name);
+            RouterRouteDraft {
+                enabled: r.enabled,
+                name: r.name.clone(),
+                display_name: r.display_name.clone(),
+                max_context_tokens: r.max_context_tokens.filter(|&v| v > 0),
+                strategy: r.strategy.clone(),
+                allow_protocol_translation: r.allow_protocol_translation,
+                allow_cross_zone_fallback: prev_route
+                    .is_some_and(|old| old.allow_cross_zone_fallback),
+                auto_discovered: r.auto_discovered,
+                decision: r.decision.clone(),
+                reasoning_efforts: zenpie_api::normalize_effort_list(&r.reasoning_efforts),
+                candidates: r
+                    .candidates
+                    .iter()
+                    .map(|c| {
+                        let is_peer = c.target.as_deref() == Some("peer")
+                            || c.peer_id.as_deref().is_some_and(|s| !s.is_empty());
+                        let protocols = if !c.protocols.is_empty() {
+                            c.protocols.clone()
+                        } else if let Some(p) = &c.protocol {
+                            vec![p.clone()]
+                        } else {
+                            Vec::new()
+                        };
+                        let plugin = c.plugin.clone().unwrap_or_default();
+                        let provider = c.provider.clone().unwrap_or_default();
+                        let peer_id = c.peer_id.clone().unwrap_or_default();
+                        let prev_cz = prev_route.and_then(|old| {
+                            old.candidates
+                                .iter()
+                                .find(|oc| {
+                                    oc.is_peer == is_peer
+                                        && oc.plugin == plugin
+                                        && oc.provider == provider
+                                        && oc.peer_id == peer_id
+                                        && oc.model == c.model
+                                })
+                                .and_then(|oc| oc.allow_cross_zone_fallback)
+                        });
+                        RouterCandidateDraft {
+                            enabled: c.enabled,
+                            id: c.id.clone(),
+                            description: c.description.clone(),
+                            supports_images: c.supports_images,
+                            is_peer,
+                            plugin,
+                            provider,
+                            pool: c.pool.clone().unwrap_or_default(),
+                            peer_id,
+                            model: c.model.clone(),
+                            protocols,
+                            allow_protocol_translation: c.allow_protocol_translation,
+                            allow_cross_zone_fallback: prev_cz,
+                        }
+                    })
+                    .collect(),
+            }
         })
         .collect();
     let mut val = apply_router_settings(
@@ -632,7 +656,7 @@ pub fn effective_router_config(
             display_name: r.display_name,
             max_context_tokens: r.max_context_tokens.filter(|&v| v > 0),
             strategy: r.strategy,
-            allow_protocol_translation: true,
+            allow_protocol_translation: r.allow_protocol_translation,
             auto_discovered: r.auto_discovered,
             decision: r.decision,
             reasoning_efforts: zenpie_api::normalize_effort_list(&r.reasoning_efforts),
@@ -656,7 +680,7 @@ pub fn effective_router_config(
                     } else {
                         Vec::new()
                     },
-                    allow_protocol_translation: None,
+                    allow_protocol_translation: c.allow_protocol_translation,
                 })
                 .collect(),
         })

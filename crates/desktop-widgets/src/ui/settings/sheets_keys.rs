@@ -3,10 +3,10 @@ use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, drawer_header_bar, floating_page_drawer, hairline_h, label, mono_text, scroll_column,
+    c, label, modal_footer_bar, modal_header_bar, modal_window_sized, mono_text, scroll_column,
 };
-use crate::ui::motion::slide_over_progress;
-use cpui::{Key, Ui};
+use crate::ui::motion::modal_progress;
+use cpui::Ui;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{NetworkZone, NewKeyRequest, ZoneProfile};
 
@@ -165,8 +165,7 @@ pub fn render_api_key_sheet(
     state: &mut ApiKeyFormState,
     ctx: &KeysZonesRenderCtx<'_>,
 ) {
-    let progress =
-        slide_over_progress(ui, "settings-api-key-drawer", state.open, ctx.reduce_motion);
+    let progress = modal_progress(ui, "settings-api-key-drawer", state.open, ctx.reduce_motion);
     if !state.open || progress <= 0.0 {
         return;
     }
@@ -176,8 +175,8 @@ pub fn render_api_key_sheet(
     let mut close_now = false;
     let mut submit_req: Option<NewKeyRequest> = None;
 
-    let drawer = floating_page_drawer(ui, p, progress, |ui| {
-        if drawer_header_bar(ui, p, "创建 AI 调用密钥", None).clicked() {
+    let modal = modal_window_sized(ui, p, 500.0, 620.0, progress, ctx.allow_escape, |ui| {
+        if modal_header_bar(ui, p, "创建 AI 调用密钥", None).clicked() {
             close_now = true;
         }
         scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
@@ -275,48 +274,41 @@ pub fn render_api_key_sheet(
             );
         });
 
-        hairline_h(ui, p);
-        ui.row()
-            .w_fill()
-            .px(20.0)
-            .py(12.0)
-            .justify_end()
-            .gap(8.0)
-            .show(|ui| {
-                if ui.button("取消").ghost().clicked() {
+        modal_footer_bar(ui, p, |ui| {
+            if ui.button("取消").ghost().clicked() {
+                close_now = true;
+            }
+            if ui.button("创建密钥").primary().clicked() {
+                let trimmed_label = state.label.trim().to_string();
+                if trimmed_label.is_empty() {
+                    state.error = Some("请填写密钥备注名称".into());
+                } else {
+                    let agent_raw = state.agent.trim().to_string();
+                    let mut allowed_zones = Vec::new();
+                    if state.allow_local {
+                        allowed_zones.push(NetworkZone::Local);
+                    }
+                    if state.allow_intranet {
+                        allowed_zones.push(NetworkZone::Intranet);
+                    }
+                    if state.allow_external {
+                        allowed_zones.push(NetworkZone::External);
+                    }
+                    submit_req = Some(NewKeyRequest {
+                        label: trimmed_label,
+                        agent: (!agent_raw.is_empty()).then_some(agent_raw),
+                        models: split_csv(&state.models),
+                        allowed_zones,
+                        allowed_envs: split_csv(&state.allowed_envs),
+                        profile: state.selected_profile.clone(),
+                    });
                     close_now = true;
                 }
-                if ui.button("创建密钥").primary().clicked() {
-                    let trimmed_label = state.label.trim().to_string();
-                    if trimmed_label.is_empty() {
-                        state.error = Some("请填写密钥备注名称".into());
-                    } else {
-                        let agent_raw = state.agent.trim().to_string();
-                        let mut allowed_zones = Vec::new();
-                        if state.allow_local {
-                            allowed_zones.push(NetworkZone::Local);
-                        }
-                        if state.allow_intranet {
-                            allowed_zones.push(NetworkZone::Intranet);
-                        }
-                        if state.allow_external {
-                            allowed_zones.push(NetworkZone::External);
-                        }
-                        submit_req = Some(NewKeyRequest {
-                            label: trimmed_label,
-                            agent: (!agent_raw.is_empty()).then_some(agent_raw),
-                            models: split_csv(&state.models),
-                            allowed_zones,
-                            allowed_envs: split_csv(&state.allowed_envs),
-                            profile: state.selected_profile.clone(),
-                        });
-                        close_now = true;
-                    }
-                }
-            });
+            }
+        });
     });
 
-    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
+    if modal.should_close() {
         close_now = true;
     }
     if let Some(req) = submit_req
@@ -336,7 +328,7 @@ pub fn render_admin_key_sheet(
     state: &mut AdminKeyFormState,
     ctx: &KeysZonesRenderCtx<'_>,
 ) {
-    let progress = slide_over_progress(
+    let progress = modal_progress(
         ui,
         "settings-admin-key-drawer",
         state.open,
@@ -349,8 +341,8 @@ pub fn render_admin_key_sheet(
     let mut close_now = false;
     let mut submit_label: Option<String> = None;
 
-    let drawer = floating_page_drawer(ui, p, progress, |ui| {
-        if drawer_header_bar(ui, p, "创建管理密钥", None).clicked() {
+    let modal = modal_window_sized(ui, p, 460.0, 340.0, progress, ctx.allow_escape, |ui| {
+        if modal_header_bar(ui, p, "创建管理密钥", None).clicked() {
             close_now = true;
         }
         scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
@@ -372,30 +364,23 @@ pub fn render_admin_key_sheet(
             });
         });
 
-        hairline_h(ui, p);
-        ui.row()
-            .w_fill()
-            .px(20.0)
-            .py(12.0)
-            .justify_end()
-            .gap(8.0)
-            .show(|ui| {
-                if ui.button("取消").ghost().clicked() {
+        modal_footer_bar(ui, p, |ui| {
+            if ui.button("取消").ghost().clicked() {
+                close_now = true;
+            }
+            if ui.button("创建管理密钥").primary().clicked() {
+                let trimmed = state.label.trim().to_string();
+                if trimmed.is_empty() {
+                    state.error = Some("请填写管理密钥备注名称".into());
+                } else {
+                    submit_label = Some(trimmed);
                     close_now = true;
                 }
-                if ui.button("创建管理密钥").primary().clicked() {
-                    let trimmed = state.label.trim().to_string();
-                    if trimmed.is_empty() {
-                        state.error = Some("请填写管理密钥备注名称".into());
-                    } else {
-                        submit_label = Some(trimmed);
-                        close_now = true;
-                    }
-                }
-            });
+            }
+        });
     });
 
-    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
+    if modal.should_close() {
         close_now = true;
     }
     if let Some(label_val) = submit_label
@@ -415,7 +400,7 @@ pub fn render_zone_profile_sheet(
     state: &mut ZoneProfileFormState,
     ctx: &KeysZonesRenderCtx<'_>,
 ) {
-    let progress = slide_over_progress(
+    let progress = modal_progress(
         ui,
         "settings-zone-profile-drawer",
         state.open,
@@ -434,8 +419,8 @@ pub fn render_zone_profile_sheet(
     let mut close_now = false;
     let mut submit_profile: Option<(bool, ZoneProfile)> = None;
 
-    let drawer = floating_page_drawer(ui, p, progress, |ui| {
-        if drawer_header_bar(ui, p, title, None).clicked() {
+    let modal = modal_window_sized(ui, p, 500.0, 560.0, progress, ctx.allow_escape, |ui| {
+        if modal_header_bar(ui, p, title, None).clicked() {
             close_now = true;
         }
         scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
@@ -489,61 +474,54 @@ pub fn render_zone_profile_sheet(
             );
         });
 
-        hairline_h(ui, p);
-        ui.row()
-            .w_fill()
-            .px(20.0)
-            .py(12.0)
-            .justify_end()
-            .gap(8.0)
-            .show(|ui| {
-                if ui.button("取消").ghost().clicked() {
+        modal_footer_bar(ui, p, |ui| {
+            if ui.button("取消").ghost().clicked() {
+                close_now = true;
+            }
+            if ui
+                .button(if is_edit {
+                    "保存规则"
+                } else {
+                    "创建规则"
+                })
+                .primary()
+                .clicked()
+            {
+                let id = state
+                    .editing_id
+                    .clone()
+                    .unwrap_or_else(|| state.id.trim().to_string());
+                let valid_id = !id.is_empty()
+                    && id.chars().all(|ch| {
+                        ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_'
+                    });
+                if !valid_id {
+                    state.error = Some("规则标识必填，且仅限小写字母、数字、- 与 _".into());
+                } else {
+                    let mut allowed_zones = Vec::new();
+                    if state.allow_local {
+                        allowed_zones.push(NetworkZone::Local);
+                    }
+                    if state.allow_intranet {
+                        allowed_zones.push(NetworkZone::Intranet);
+                    }
+                    if state.allow_external {
+                        allowed_zones.push(NetworkZone::External);
+                    }
+                    let profile = ZoneProfile {
+                        id,
+                        label: state.label.trim().to_string(),
+                        allowed_zones,
+                        allowed_envs: split_csv(&state.allowed_envs),
+                    };
+                    submit_profile = Some((is_edit, profile));
                     close_now = true;
                 }
-                if ui
-                    .button(if is_edit {
-                        "保存规则"
-                    } else {
-                        "创建规则"
-                    })
-                    .primary()
-                    .clicked()
-                {
-                    let id = state
-                        .editing_id
-                        .clone()
-                        .unwrap_or_else(|| state.id.trim().to_string());
-                    let valid_id = !id.is_empty()
-                        && id.chars().all(|ch| {
-                            ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_'
-                        });
-                    if !valid_id {
-                        state.error = Some("规则标识必填，且仅限小写字母、数字、- 与 _".into());
-                    } else {
-                        let mut allowed_zones = Vec::new();
-                        if state.allow_local {
-                            allowed_zones.push(NetworkZone::Local);
-                        }
-                        if state.allow_intranet {
-                            allowed_zones.push(NetworkZone::Intranet);
-                        }
-                        if state.allow_external {
-                            allowed_zones.push(NetworkZone::External);
-                        }
-                        let profile = ZoneProfile {
-                            id,
-                            label: state.label.trim().to_string(),
-                            allowed_zones,
-                            allowed_envs: split_csv(&state.allowed_envs),
-                        };
-                        submit_profile = Some((is_edit, profile));
-                        close_now = true;
-                    }
-                }
-            });
+            }
+        });
     });
 
-    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
+    if modal.should_close() {
         close_now = true;
     }
     if let Some((editing, profile)) = submit_profile

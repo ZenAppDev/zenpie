@@ -39,7 +39,7 @@ struct Cli {
     theme: String,
     #[arg(long)]
     all_themes: bool,
-    #[arg(long)]
+    #[arg(long, alias = "modal")]
     drawer: bool,
     #[arg(long)]
     size: Option<String>,

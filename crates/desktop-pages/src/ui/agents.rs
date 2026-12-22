@@ -13,6 +13,7 @@ use super::components::{
 };
 use super::models::resolve_router_engine_availability;
 use super::models::route_catalog::effective_router_settings_value;
+use crate::agent_labels::AgentModelSupport;
 use crate::agent_sync::{AgentOwnershipMode, available_agent_models_with_keypools};
 use crate::session::LiveAgentRow;
 use crate::tokens::{sidebar_collapsed, size, type_scale};
@@ -231,27 +232,56 @@ impl ShellView {
                                 if row.policy.mode == AgentOwnershipMode::Private {
                                     return "不接管".to_string();
                                 }
-                                if !row.policy.sync_models {
-                                    return "保持原有模型配置".to_string();
-                                }
-                                let pinned = row
-                                    .policy
-                                    .default_model
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty());
-                                let eff = pinned.or(gateway_default_model.as_deref());
-                                match eff {
-                                    Some(mid) => resolve_model_entry(mid, &catalog_entries)
-                                        .map(|e| {
-                                            desktop_model::model_names::display_model_name(
-                                                &e.display_model,
-                                            )
-                                        })
-                                        .unwrap_or_else(|| {
-                                            desktop_model::model_names::display_model_name(mid)
-                                        }),
-                                    None => "未选择模型".to_string(),
+                                match row.capabilities.model_support {
+                                    AgentModelSupport::None => {
+                                        let mut dims = Vec::new();
+                                        if mcp_enabled
+                                            && row.capabilities.supports_mcp
+                                            && row.policy.sync_mcp
+                                        {
+                                            dims.push("MCPs");
+                                        }
+                                        if skills_enabled && row.policy.sync_skills {
+                                            dims.push("技能");
+                                        }
+                                        if row.rules_support.global_path.is_some()
+                                            && row.policy.sync_rules
+                                        {
+                                            dims.push("规则");
+                                        }
+                                        if dims.is_empty() {
+                                            "不接入模型".to_string()
+                                        } else {
+                                            dims.join(" · ")
+                                        }
+                                    }
+                                    AgentModelSupport::Manual => "手动配置模型".to_string(),
+                                    AgentModelSupport::Sync => {
+                                        if !row.policy.sync_models {
+                                            return "保持原有模型配置".to_string();
+                                        }
+                                        let pinned = row
+                                            .policy
+                                            .default_model
+                                            .as_deref()
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty());
+                                        let eff = pinned.or(gateway_default_model.as_deref());
+                                        match eff {
+                                            Some(mid) => resolve_model_entry(mid, &catalog_entries)
+                                                .map(|e| {
+                                                    desktop_model::model_names::display_model_name(
+                                                        &e.display_model,
+                                                    )
+                                                })
+                                                .unwrap_or_else(|| {
+                                                    desktop_model::model_names::display_model_name(
+                                                        mid,
+                                                    )
+                                                }),
+                                            None => "未选择模型".to_string(),
+                                        }
+                                    }
                                 }
                             };
 

@@ -3,10 +3,10 @@ use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, drawer_header_bar, floating_page_drawer_sized, hairline_h, label, mono_text, scroll_column,
+    ModalSize, c, hairline_h, label, modal_header_bar, modal_window, mono_text, scroll_column,
 };
-use crate::ui::motion::slide_over_progress;
-use cpui::{Key, Ui};
+use crate::ui::motion::modal_progress;
+use cpui::Ui;
 use zenpie_api::SyncResolutionChoice;
 
 pub fn render_sync_conflict_sheet(
@@ -15,7 +15,7 @@ pub fn render_sync_conflict_sheet(
     state: &mut SyncConflictModalState,
     ctx: &SyncDrawerCtx<'_>,
 ) {
-    let progress = slide_over_progress(
+    let progress = modal_progress(
         ui,
         "settings-sync-conflict-drawer",
         state.item.is_some(),
@@ -31,8 +31,8 @@ pub fn render_sync_conflict_sheet(
     let mut resolve_choice: Option<SyncResolutionChoice> = None;
     let mut close_now = false;
 
-    let drawer = floating_page_drawer_sized(ui, p, 680.0, progress, |ui| {
-        if drawer_header_bar(ui, p, "配置冲突完整对比", None).clicked() {
+    let modal = modal_window(ui, p, ModalSize::Detail, progress, ctx.allow_escape, |ui| {
+        if modal_header_bar(ui, p, "配置冲突完整对比", None).clicked() {
             close_now = true;
         }
         ui.column()
@@ -135,7 +135,7 @@ pub fn render_sync_conflict_sheet(
             });
     });
 
-    if drawer.outside_clicked || (ctx.allow_escape && ui.take_key(Key::Escape)) {
+    if modal.should_close() {
         close_now = true;
     }
     if let Some(choice) = resolve_choice

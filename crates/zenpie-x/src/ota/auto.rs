@@ -122,7 +122,10 @@ impl IdleAutoUpdateGuard {
     }
 
     pub fn record_failure(&mut self, version: &str, err: &OtaError, now: Instant) {
-        if matches!(err, OtaError::TargetNotWritable(_)) {
+        if matches!(
+            err,
+            OtaError::TargetNotWritable(_) | OtaError::ManagedExternally { .. }
+        ) {
             self.paused_non_retryable = true;
             self.target_version = Some(version.to_string());
             self.retry_after = None;

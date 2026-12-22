@@ -1,11 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use zenpie_agent::{ChangeGroup, ChangeKind, FileChange, Preview, SKILL_MANIFEST};
 
 use super::inspect::strip_jsonc_comments;
+use super::is_rule_file_path;
 
 const BASELINES_SUBDIR: &str = "agent-takeover-baselines";
 const BASELINE_SCHEMA_VERSION: u32 = 1;
@@ -43,6 +44,9 @@ pub struct TakeoverBaseline {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_mcp_entries: Vec<BaselineMcpEntry>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_model_entries: Vec<BaselineMcpEntry>,
 }
 
 impl TakeoverBaseline {
@@ -53,11 +57,14 @@ impl TakeoverBaseline {
             captured_at: zenpie_x::now_unix_secs(),
             files: BTreeMap::new(),
             removed_mcp_entries: Vec::new(),
+            removed_model_entries: Vec::new(),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.removed_mcp_entries.is_empty()
+        self.files.is_empty()
+            && self.removed_mcp_entries.is_empty()
+            && self.removed_model_entries.is_empty()
     }
 }
 
@@ -130,12 +137,18 @@ fn strip_zenpie_managed_blocks(doc: &str) -> Option<String> {
     }
 }
 
-fn is_global_rules_path(virt: &str) -> bool {
-    !virt.starts_with("$WORKSPACE/") && (virt.ends_with(".md") || virt.ends_with(".rules"))
+fn is_active_global_rules_path(virt: &str, declared_rules: &[String]) -> bool {
+    if virt.starts_with("$WORKSPACE/") {
+        return false;
+    }
+    if !declared_rules.is_empty() {
+        return declared_rules.iter().any(|r| r == virt);
+    }
+    is_rule_file_path(virt)
 }
 
-fn is_private_pruned_file(ch: &FileChange) -> bool {
-    if ch.kind() != ChangeKind::Delete || !matches!(ch.group, ChangeGroup::Config) {
+fn is_private_pruned_file(ch: &FileChange, skills_dir: Option<&str>) -> bool {
+    if ch.kind() != ChangeKind::Delete || !matches!(ch.group, ChangeGroup::Config) || ch.is_binary {
         return false;
     }
     if ch.path.starts_with("$WORKSPACE/")
@@ -143,6 +156,16 @@ fn is_private_pruned_file(ch: &FileChange) -> bool {
         || ch.path.ends_with(".zenpie-bak")
         || ch.path.contains("/zenpie-skills/")
     {
+        return false;
+    }
+    let under_skills = match skills_dir {
+        Some(dir) if !dir.trim().is_empty() => {
+            let prefix = format!("{}/", dir.trim_end_matches('/'));
+            ch.path.starts_with(&prefix)
+        }
+        _ => ch.path.contains("/skills/") || ch.path.contains("/prompts/"),
+    };
+    if !under_skills {
         return false;
     }
 
@@ -157,30 +180,464 @@ fn is_private_pruned_file(ch: &FileChange) -> bool {
     true
 }
 
-fn extract_mcp_maps(raw: &str) -> Vec<(Vec<String>, serde_json::Map<String, Value>)> {
-    let clean = strip_jsonc_comments(raw);
-    let Ok(val) = zenpie_x::json::from_str::<Value>(&clean) else {
-        return Vec::new();
-    };
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContainerKind {
+    Mcp,
+    Model,
+}
+
+#[derive(Clone, Copy)]
+struct ContainerSpec {
+    kind: ContainerKind,
+    prefix: &'static [&'static str],
+    skip_keys: &'static [&'static str],
+    skip_prefix: Option<&'static str>,
+}
+
+const JSONC_CONTAINERS: &[ContainerSpec] = &[
+    ContainerSpec {
+        kind: ContainerKind::Mcp,
+        prefix: &["mcp", "servers"],
+        skip_keys: &["zenpie"],
+        skip_prefix: None,
+    },
+    ContainerSpec {
+        kind: ContainerKind::Mcp,
+        prefix: &["mcpServers"],
+        skip_keys: &["zenpie"],
+        skip_prefix: None,
+    },
+    ContainerSpec {
+        kind: ContainerKind::Mcp,
+        prefix: &["context_servers"],
+        skip_keys: &["zenpie"],
+        skip_prefix: None,
+    },
+    ContainerSpec {
+        kind: ContainerKind::Mcp,
+        prefix: &["mcp"],
+        skip_keys: &["zenpie", "servers", "$schema"],
+        skip_prefix: None,
+    },
+    ContainerSpec {
+        kind: ContainerKind::Model,
+        prefix: &["providers"],
+        skip_keys: &["zenpie"],
+        skip_prefix: None,
+    },
+    ContainerSpec {
+        kind: ContainerKind::Model,
+        prefix: &["provider"],
+        skip_keys: &["zenpie"],
+        skip_prefix: None,
+    },
+    ContainerSpec {
+        kind: ContainerKind::Model,
+        prefix: &["language_models", "openai_compatible"],
+        skip_keys: &["zenpie"],
+        skip_prefix: None,
+    },
+];
+
+const TOML_CONTAINERS: &[ContainerSpec] = &[
+    ContainerSpec {
+        kind: ContainerKind::Mcp,
+        prefix: &["mcp_servers"],
+        skip_keys: &["zenpie"],
+        skip_prefix: None,
+    },
+    ContainerSpec {
+        kind: ContainerKind::Mcp,
+        prefix: &["mcp", "servers"],
+        skip_keys: &["zenpie"],
+        skip_prefix: None,
+    },
+    ContainerSpec {
+        kind: ContainerKind::Model,
+        prefix: &["providers"],
+        skip_keys: &["zenpie"],
+        skip_prefix: None,
+    },
+    ContainerSpec {
+        kind: ContainerKind::Model,
+        prefix: &["models"],
+        skip_keys: &[],
+        skip_prefix: Some("zenpie/"),
+    },
+];
+
+const YAML_CONTAINERS: &[ContainerSpec] = &[
+    ContainerSpec {
+        kind: ContainerKind::Mcp,
+        prefix: &["extensions"],
+        skip_keys: &["zenpie"],
+        skip_prefix: None,
+    },
+    ContainerSpec {
+        kind: ContainerKind::Model,
+        prefix: &["providers"],
+        skip_keys: &["zenpie"],
+        skip_prefix: None,
+    },
+    ContainerSpec {
+        kind: ContainerKind::Model,
+        prefix: &["modelRoles"],
+        skip_keys: &[],
+        skip_prefix: None,
+    },
+];
+
+fn value_at_path<'a>(doc: &'a Value, prefix: &[&str]) -> Option<&'a Map<String, Value>> {
+    let mut cur = doc;
+    for seg in prefix {
+        cur = cur.as_object()?.get(*seg)?;
+    }
+    cur.as_object()
+}
+
+fn split_toml_path(header: &str) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(m) = val
-        .get("mcp")
-        .and_then(|v| v.get("servers"))
-        .and_then(Value::as_object)
-    {
-        out.push((vec!["mcp".into(), "servers".into()], m.clone()));
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut had_token = false;
+    for ch in header.chars() {
+        if let Some(q) = quote {
+            if q == '"' && escaped {
+                cur.push(ch);
+                escaped = false;
+            } else if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                quote = Some(ch);
+                had_token = true;
+            }
+            '.' => {
+                let seg = cur.trim().to_string();
+                if had_token || !seg.is_empty() {
+                    out.push(seg);
+                }
+                cur.clear();
+                had_token = false;
+            }
+            _ => cur.push(ch),
+        }
     }
-    if let Some(m) = val.get("mcpServers").and_then(Value::as_object) {
-        out.push((vec!["mcpServers".into()], m.clone()));
-    }
-    if let Some(m) = val.get("context_servers").and_then(Value::as_object) {
-        out.push((vec!["context_servers".into()], m.clone()));
+    let seg = cur.trim().to_string();
+    if had_token || !seg.is_empty() {
+        out.push(seg);
     }
     out
 }
 
+fn strip_toml_inline_comment(raw: &str) -> &str {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if let Some(q) = quote {
+            if q == '"' && escaped {
+                escaped = false;
+            } else if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '#' => return raw[..idx].trim(),
+            _ => {}
+        }
+    }
+    raw.trim()
+}
+
+fn split_top_level_csv(raw: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if let Some(q) = quote {
+            if q == '"' && escaped {
+                escaped = false;
+            } else if q == '"' && ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                let seg = raw[start..idx].trim();
+                if !seg.is_empty() {
+                    parts.push(seg);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = raw[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn parse_scalar_or_inline(raw: &str) -> Option<Value> {
+    let s = strip_toml_inline_comment(raw);
+    if s.is_empty() {
+        return None;
+    }
+    if s == "true" {
+        return Some(Value::Bool(true));
+    }
+    if s == "false" {
+        return Some(Value::Bool(false));
+    }
+    if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
+        return zenpie_x::json::from_str::<Value>(s).ok();
+    }
+    if s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2 {
+        return Some(Value::String(s[1..s.len() - 1].to_string()));
+    }
+    if s.starts_with('[') && s.ends_with(']') && s.len() >= 2 {
+        let inner = &s[1..s.len() - 1];
+        let mut items = Vec::new();
+        for part in split_top_level_csv(inner) {
+            items.push(parse_scalar_or_inline(part)?);
+        }
+        return Some(Value::Array(items));
+    }
+    if s.starts_with('{') && s.ends_with('}') && s.len() >= 2 {
+        let inner = &s[1..s.len() - 1];
+        let mut map = Map::new();
+        for part in split_top_level_csv(inner) {
+            let (k, v) = part.split_once('=').or_else(|| part.split_once(':'))?;
+            let key = k.trim().trim_matches('"').trim_matches('\'').to_string();
+            map.insert(key, parse_scalar_or_inline(v)?);
+        }
+        return Some(Value::Object(map));
+    }
+    if let Ok(n) = s.replace('_', "").parse::<i64>() {
+        return Some(Value::from(n));
+    }
+    if let Ok(f) = s.replace('_', "").parse::<f64>()
+        && f.is_finite()
+    {
+        return serde_json::Number::from_f64(f).map(Value::Number);
+    }
+    Some(Value::String(s.to_string()))
+}
+
+fn insert_nested_value(root: &mut Map<String, Value>, path: &[String], value: Value) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    let mut cur = root;
+    for seg in parents {
+        cur = cur
+            .entry(seg.clone())
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .expect("nested object");
+    }
+    cur.insert(last.clone(), value);
+}
+
+fn ensure_nested_table(root: &mut Map<String, Value>, path: &[String]) {
+    let mut cur = root;
+    for seg in path {
+        let entry = cur
+            .entry(seg.clone())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !entry.is_object() {
+            *entry = Value::Object(Map::new());
+        }
+        cur = entry.as_object_mut().expect("object");
+    }
+}
+
+fn parse_toml_object(raw: &str) -> Option<Value> {
+    let content = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let mut root = Map::new();
+    let mut cur_table: Vec<String> = Vec::new();
+    for line in content.lines() {
+        let trimmed = strip_toml_inline_comment(line.trim());
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('[') && !trimmed.starts_with("[[") && trimmed.ends_with(']') {
+            cur_table = split_toml_path(&trimmed[1..trimmed.len() - 1]);
+            ensure_nested_table(&mut root, &cur_table);
+            continue;
+        }
+        if let Some((lhs, rhs)) = trimmed.split_once('=') {
+            let mut full = cur_table.clone();
+            full.extend(split_toml_path(lhs));
+            if let Some(val) = parse_scalar_or_inline(rhs) {
+                insert_nested_value(&mut root, &full, val);
+            }
+        }
+    }
+    Some(Value::Object(root))
+}
+
+fn parse_yaml_mapping_block(lines: &[&str], idx: &mut usize, min_indent: usize) -> Value {
+    let mut map = Map::new();
+    while *idx < lines.len() {
+        let line = lines[*idx];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            *idx += 1;
+            continue;
+        }
+        let indent = line.bytes().take_while(|b| *b == b' ').count();
+        if indent < min_indent {
+            break;
+        }
+        if trimmed.starts_with("- ") || trimmed == "-" {
+            break;
+        }
+        let Some((lhs, rhs)) = trimmed.split_once(':') else {
+            *idx += 1;
+            continue;
+        };
+        let key = lhs.trim().trim_matches('"').trim_matches('\'').to_string();
+        let rhs_clean = strip_toml_inline_comment(rhs.trim());
+        *idx += 1;
+        if rhs_clean.is_empty() {
+            let next_indent = lines[*idx..]
+                .iter()
+                .find_map(|l| {
+                    let t = l.trim();
+                    (!t.is_empty() && !t.starts_with('#'))
+                        .then(|| l.bytes().take_while(|b| *b == b' ').count())
+                })
+                .unwrap_or(0);
+            if next_indent > indent {
+                let first_non_blank = lines[*idx..]
+                    .iter()
+                    .find(|l| {
+                        let t = l.trim();
+                        !t.is_empty() && !t.starts_with('#')
+                    })
+                    .copied()
+                    .unwrap_or("");
+                if first_non_blank.trim_start().starts_with("- ") {
+                    let list = parse_yaml_sequence_block(lines, idx, next_indent);
+                    map.insert(key, list);
+                } else {
+                    let child = parse_yaml_mapping_block(lines, idx, next_indent);
+                    map.insert(key, child);
+                }
+            } else {
+                map.insert(key, Value::Object(Map::new()));
+            }
+        } else if let Some(val) = parse_scalar_or_inline(rhs_clean) {
+            map.insert(key, val);
+        }
+    }
+    Value::Object(map)
+}
+
+fn parse_yaml_sequence_block(lines: &[&str], idx: &mut usize, min_indent: usize) -> Value {
+    let mut items = Vec::new();
+    while *idx < lines.len() {
+        let line = lines[*idx];
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            *idx += 1;
+            continue;
+        }
+        let indent = line.bytes().take_while(|b| *b == b' ').count();
+        if indent < min_indent {
+            break;
+        }
+        let Some(rest) = trimmed.strip_prefix("- ") else {
+            break;
+        };
+        let rest_clean = strip_toml_inline_comment(rest.trim());
+        *idx += 1;
+        if let Some((lhs, rhs)) = rest_clean.split_once(':') {
+            let mut obj = Map::new();
+            let k = lhs.trim().trim_matches('"').trim_matches('\'').to_string();
+            let rhs_clean = rhs.trim();
+            if !rhs_clean.is_empty()
+                && let Some(v) = parse_scalar_or_inline(rhs_clean)
+            {
+                obj.insert(k, v);
+            }
+            let child = parse_yaml_mapping_block(lines, idx, indent + 2);
+            if let Value::Object(extra) = child {
+                obj.extend(extra);
+            }
+            items.push(Value::Object(obj));
+        } else if let Some(v) = parse_scalar_or_inline(rest_clean) {
+            items.push(v);
+        }
+    }
+    Value::Array(items)
+}
+
+fn parse_yaml_object(raw: &str) -> Option<Value> {
+    let content = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    if content.trim().starts_with('{') {
+        return zenpie_x::json::from_str::<Value>(&strip_jsonc_comments(content)).ok();
+    }
+    let lines: Vec<&str> = content.lines().collect();
+    let mut idx = 0usize;
+    Some(parse_yaml_mapping_block(&lines, &mut idx, 0))
+}
+
+fn parse_structured_doc(path: &str, raw: &str) -> Option<(Value, &'static [ContainerSpec])> {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".json") || lower.ends_with(".jsonc") {
+        let clean = strip_jsonc_comments(raw);
+        let val = zenpie_x::json::from_str::<Value>(&clean).ok()?;
+        Some((val, JSONC_CONTAINERS))
+    } else if lower.ends_with(".toml") {
+        Some((parse_toml_object(raw)?, TOML_CONTAINERS))
+    } else if lower.ends_with(".yaml") || lower.ends_with(".yml") {
+        Some((parse_yaml_object(raw)?, YAML_CONTAINERS))
+    } else {
+        None
+    }
+}
+
+fn apply_structured_edit(
+    virt_path: &str,
+    text: &str,
+    keys: &[String],
+    value: &Value,
+) -> Option<String> {
+    let lower = virt_path.to_ascii_lowercase();
+    if lower.ends_with(".toml") {
+        zenpie_agent::edit::edit_toml(text, keys, Some(value)).ok()
+    } else if lower.ends_with(".yaml") || lower.ends_with(".yml") {
+        zenpie_agent::edit::edit_yaml(text, keys, Some(value)).ok()
+    } else {
+        zenpie_agent::edit::edit_jsonc(text, keys, Some(value)).ok()
+    }
+}
+
 fn read_change_before_text(ch: &FileChange) -> Option<String> {
-    if !ch.existed_before() {
+    if !ch.existed_before() || ch.is_binary {
         return None;
     }
     if let Some(text) = &ch.before {
@@ -194,6 +651,23 @@ pub fn capture_takeover_baseline_if_needed(
     plugin_id: &str,
     preview: &Preview,
 ) -> Result<(), String> {
+    let caps = crate::agent_labels::capabilities_for(plugin_id);
+    capture_takeover_baseline_with_caps(
+        data_dir,
+        plugin_id,
+        preview,
+        &caps.rules_paths,
+        caps.skills_dir.as_deref(),
+    )
+}
+
+pub fn capture_takeover_baseline_with_caps(
+    data_dir: &Path,
+    plugin_id: &str,
+    preview: &Preview,
+    declared_rules_paths: &[String],
+    skills_dir: Option<&str>,
+) -> Result<(), String> {
     if preview.changes.is_empty() {
         return Ok(());
     }
@@ -202,7 +676,9 @@ pub fn capture_takeover_baseline_if_needed(
     let mut dirty = false;
 
     for ch in &preview.changes {
-        if is_global_rules_path(&ch.path) && !baseline.files.contains_key(&ch.path) {
+        if is_active_global_rules_path(&ch.path, declared_rules_paths)
+            && !baseline.files.contains_key(&ch.path)
+        {
             let raw_before = read_change_before_text(ch);
             let clean_original = raw_before.as_deref().and_then(strip_zenpie_managed_blocks);
             baseline.files.insert(
@@ -217,7 +693,7 @@ pub fn capture_takeover_baseline_if_needed(
             continue;
         }
 
-        if is_private_pruned_file(ch) && !baseline.files.contains_key(&ch.path) {
+        if is_private_pruned_file(ch, skills_dir) && !baseline.files.contains_key(&ch.path) {
             if let Some(original_text) = read_change_before_text(ch) {
                 baseline.files.insert(
                     ch.path.clone(),
@@ -232,38 +708,56 @@ pub fn capture_takeover_baseline_if_needed(
             continue;
         }
 
-        if (ch.path.ends_with(".json") || ch.path.ends_with(".jsonc"))
-            && let (Some(before_text), Some(after_text)) =
-                (ch.before.as_deref(), ch.after.as_deref())
+        if let (Some(before_text), Some(after_text)) = (ch.before.as_deref(), ch.after.as_deref())
+            && let Some((before_doc, specs)) = parse_structured_doc(&ch.path, before_text)
+            && let Some((after_doc, _)) = parse_structured_doc(&ch.path, after_text)
         {
-            let before_maps = extract_mcp_maps(before_text);
-            let after_maps = extract_mcp_maps(after_text);
-            let after_keys_by_prefix: BTreeMap<Vec<String>, BTreeSet<String>> = after_maps
-                .into_iter()
-                .map(|(prefix, map)| (prefix, map.into_iter().map(|(k, _)| k).collect()))
-                .collect();
-            for (prefix, map) in before_maps {
-                let after_keys = after_keys_by_prefix.get(&prefix);
-                for (name, val) in map {
-                    if name.eq_ignore_ascii_case("zenpie") {
+            for spec in specs {
+                let Some(before_map) = value_at_path(&before_doc, spec.prefix) else {
+                    continue;
+                };
+                let after_map = value_at_path(&after_doc, spec.prefix);
+                for (name, val) in before_map {
+                    if spec
+                        .skip_keys
+                        .iter()
+                        .any(|skip| name.eq_ignore_ascii_case(skip))
+                    {
                         continue;
                     }
-                    let still_present = after_keys.is_some_and(|ks| ks.contains(&name));
+                    if let Some(prefix) = spec.skip_prefix
+                        && name.starts_with(prefix)
+                    {
+                        continue;
+                    }
+                    if spec.prefix == ["mcp"] && !val.is_object() {
+                        continue;
+                    }
+                    if spec.prefix == ["modelRoles"]
+                        && val.as_str().is_some_and(|s| s.starts_with("zenpie/"))
+                    {
+                        continue;
+                    }
+                    let still_present = after_map.is_some_and(|m| m.contains_key(name));
                     if still_present {
                         continue;
                     }
-                    let mut full_keys = prefix.clone();
-                    full_keys.push(name);
-                    let already_saved = baseline
-                        .removed_mcp_entries
+                    let mut full_keys: Vec<String> =
+                        spec.prefix.iter().map(|s| (*s).to_string()).collect();
+                    full_keys.push(name.clone());
+                    let target_vec = match spec.kind {
+                        ContainerKind::Mcp => &mut baseline.removed_mcp_entries,
+                        ContainerKind::Model => &mut baseline.removed_model_entries,
+                    };
+                    let already_saved = target_vec
                         .iter()
                         .any(|e| e.path == ch.path && e.keys == full_keys);
                     if !already_saved {
-                        baseline.removed_mcp_entries.push(BaselineMcpEntry {
+                        target_vec.push(BaselineMcpEntry {
                             path: ch.path.clone(),
                             real: ch.real.clone(),
                             keys: full_keys,
-                            value: val,
+                            value: val.clone(),
                         });
                         dirty = true;
                     }
@@ -278,15 +772,8 @@ pub fn capture_takeover_baseline_if_needed(
     Ok(())
 }
 
-pub fn merge_takeover_baseline_into_unsync_preview(
-    mut preview: Preview,
-    baseline: &TakeoverBaseline,
-) -> Preview {
-    if baseline.is_empty() {
-        return preview;
-    }
-
-    for entry in baseline.files.values() {
+fn merge_file_entries(preview: &mut Preview, entries: &[&BaselineFileEntry]) {
+    for entry in entries {
         let cur_before = std::fs::read_to_string(&entry.real).ok();
         let target_after = entry.original.clone();
 
@@ -310,17 +797,16 @@ pub fn merge_takeover_baseline_into_unsync_preview(
             ));
         }
     }
+}
 
-    let mut mcp_by_path: BTreeMap<String, Vec<&BaselineMcpEntry>> = BTreeMap::new();
-    for entry in &baseline.removed_mcp_entries {
-        mcp_by_path
-            .entry(entry.path.clone())
-            .or_default()
-            .push(entry);
+fn merge_structured_entries(preview: &mut Preview, entries: &[&BaselineMcpEntry]) {
+    let mut by_path: BTreeMap<String, Vec<&BaselineMcpEntry>> = BTreeMap::new();
+    for entry in entries {
+        by_path.entry(entry.path.clone()).or_default().push(entry);
     }
 
-    for (virt_path, entries) in mcp_by_path {
-        let Some(first) = entries.first() else {
+    for (virt_path, path_entries) in by_path {
+        let Some(first) = path_entries.first() else {
             continue;
         };
         let real = first.real.clone();
@@ -334,9 +820,9 @@ pub fn merge_takeover_baseline_into_unsync_preview(
         };
 
         let mut modified = false;
-        for entry in entries {
-            if let Ok(updated) =
-                zenpie_agent::edit::edit_jsonc(&text, &entry.keys, Some(&entry.value))
+        for entry in path_entries {
+            if let Some(updated) =
+                apply_structured_edit(&virt_path, &text, &entry.keys, &entry.value)
                 && updated != text
             {
                 text = updated;
@@ -360,6 +846,62 @@ pub fn merge_takeover_baseline_into_unsync_preview(
                 .push(FileChange::inline(virt_path, real, cur_disk, Some(text)));
         }
     }
+}
+
+pub fn merge_takeover_baseline_into_unsync_preview(
+    mut preview: Preview,
+    baseline: &TakeoverBaseline,
+) -> Preview {
+    if baseline.is_empty() {
+        return preview;
+    }
+    let file_entries: Vec<&BaselineFileEntry> = baseline.files.values().collect();
+    merge_file_entries(&mut preview, &file_entries);
+
+    let structured_entries: Vec<&BaselineMcpEntry> = baseline
+        .removed_mcp_entries
+        .iter()
+        .chain(baseline.removed_model_entries.iter())
+        .collect();
+    merge_structured_entries(&mut preview, &structured_entries);
+
+    preview.with_computed_digest()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Restores only baseline entries for dimensions disabled in full takeover or merge"
+)]
+pub fn merge_disabled_dimensions_from_baseline(
+    mut preview: Preview,
+    baseline: &TakeoverBaseline,
+    sync_models: bool,
+    sync_mcp: bool,
+    sync_rules: bool,
+    sync_skills: bool,
+    declared_rules_paths: &[String],
+    restore_all_containers: bool,
+) -> Preview {
+    if baseline.is_empty() {
+        return preview;
+    }
+    let mut file_entries: Vec<&BaselineFileEntry> = Vec::new();
+    for entry in baseline.files.values() {
+        let is_rules = is_active_global_rules_path(&entry.path, declared_rules_paths);
+        if (is_rules && !sync_rules) || (!is_rules && (!sync_skills || restore_all_containers)) {
+            file_entries.push(entry);
+        }
+    }
+    merge_file_entries(&mut preview, &file_entries);
+
+    let mut structured_entries: Vec<&BaselineMcpEntry> = Vec::new();
+    if !sync_mcp || restore_all_containers {
+        structured_entries.extend(baseline.removed_mcp_entries.iter());
+    }
+    if !sync_models || restore_all_containers {
+        structured_entries.extend(baseline.removed_model_entries.iter());
+    }
+    merge_structured_entries(&mut preview, &structured_entries);
 
     preview.with_computed_digest()
 }
