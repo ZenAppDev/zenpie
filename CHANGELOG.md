@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
 ### Changed
 
 - 桌面端拆分为三个独立进程模式：`zenpie serve` 保持纯无头后台网关；新增 `zenpie --tray` 常驻托盘进程，只挂系统托盘图标与按需浮窗、不创建主界面视图，macOS 下设为 Accessory 仅驻留菜单栏；开机自启默认开启并统一指向 `--tray`（首次运行自动注册，托盘启动时自动拉起本地网关；macOS 改用带 `--tray` 参数的 LaunchAgent，并兼容旧登录项 AppleEvent 自动路由到托盘，用户显式关闭后不再强开）。
@@ -532,7 +534,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ZenAppDev/zenpie/compare/v0.1.9...v0.2.0
 [0.1.9]: https://github.com/ZenAppDev/zenpie/compare/v0.1.8...v0.1.9
 [0.1.7]: https://github.com/ZenAppDev/zenpie/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/ZenAppDev/zenpie/compare/v0.1.5...v0.1.6
