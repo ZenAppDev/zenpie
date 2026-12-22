@@ -348,7 +348,7 @@ impl LocalHost {
                         .map(|m| m.capabilities.agent_paths.clone())
                         .unwrap_or_default(),
                     capabilities: m
-                        .map(|m| serde_json::to_value(&m.capabilities).unwrap_or(Value::Null))
+                        .map(|m| zenpie_x::json::to_value(&m.capabilities).unwrap_or(Value::Null))
                         .unwrap_or(Value::Null),
                     icon_svg: r.icon_svg.clone(),
                     state: r.state.clone(),
@@ -408,7 +408,7 @@ impl LocalHost {
                 active.remove(&old);
             }
             active.insert(activate_id.to_string());
-            serde_json::to_vec_pretty(&*active).map_err(io)?
+            zenpie_x::json::to_vec_pretty(&*active).map_err(io)?
         };
         zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
         self.refresh().await
@@ -443,7 +443,7 @@ impl LocalHost {
             } else {
                 active.remove(id);
             }
-            serde_json::to_vec_pretty(&*active).map_err(io)?
+            zenpie_x::json::to_vec_pretty(&*active).map_err(io)?
         };
         zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
         self.refresh().await
@@ -517,7 +517,7 @@ impl LocalHost {
             .plugin(id)
             .await
             .map_err(|e| HostError::Plugin(e.to_string()))?;
-        let bytes = serde_json::to_vec(&args).map_err(io)?;
+        let bytes = zenpie_x::json::to_vec(&args).map_err(io)?;
         plugin
             .call(&CallContext::host(), "agent", function, bytes)
             .await
@@ -543,7 +543,7 @@ impl LocalHost {
             .call_agent(id, function, json!({"agent-id": agent_id, "input": input}))
             .await?;
         let mut plan: SyncPlan =
-            serde_json::from_value(out).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+            zenpie_x::json::from_value(out).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
         if plan.agent != id {
             return Err(HostError::InvalidPlan(format!(
                 "计划声明的所有者 {} 与插件 {id} 不一致",
@@ -758,7 +758,7 @@ impl LocalHost {
                     .unwrap_or_default(),
             };
             state.agents.insert(preview.agent.clone(), rec);
-            serde_json::to_vec_pretty(&*state).map_err(io)?
+            zenpie_x::json::to_vec_pretty(&*state).map_err(io)?
         };
         let _ = zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes);
         Ok(snap_id)
@@ -787,7 +787,7 @@ impl LocalHost {
                     }
                 }
             }
-            serde_json::to_vec_pretty(&*state).map_err(io)?
+            zenpie_x::json::to_vec_pretty(&*state).map_err(io)?
         };
         zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes).map_err(io)?;
         Ok(())
@@ -803,7 +803,7 @@ impl LocalHost {
                 return Ok(());
             }
             rec.applied_fields.clear();
-            serde_json::to_vec_pretty(&*state).map_err(io)?
+            zenpie_x::json::to_vec_pretty(&*state).map_err(io)?
         };
         zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes).map_err(io)?;
         Ok(())
@@ -827,7 +827,7 @@ impl LocalHost {
             state
                 .agents
                 .retain(|_, rec| rec.last_snapshot_id != snapshot);
-            serde_json::to_vec_pretty(&*state).map_err(io)?
+            zenpie_x::json::to_vec_pretty(&*state).map_err(io)?
         };
         let _ = zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes);
         Ok(())
@@ -881,7 +881,7 @@ fn parse_list_agents_launch_meta(
     let launch = obj
         .get("launch")
         .filter(|v| !v.is_null())
-        .and_then(|v| serde_json::from_value::<AgentLaunchSpec>(v.clone()).ok());
+        .and_then(|v| zenpie_x::json::from_value::<AgentLaunchSpec>(v.clone()).ok());
     let binary = obj
         .get("binary")
         .and_then(Value::as_str)

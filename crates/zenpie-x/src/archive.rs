@@ -129,6 +129,25 @@ pub fn copy_limited_with_sha256(
     remaining_total_bytes: Option<u64>,
     sync: bool,
 ) -> Result<(String, u64), ArchiveError> {
+    copy_limited_with_sha256_dyn(
+        &mut reader,
+        dest,
+        entry_label,
+        max_file_bytes,
+        remaining_total_bytes,
+        sync,
+    )
+}
+
+#[inline(never)]
+fn copy_limited_with_sha256_dyn(
+    reader: &mut dyn Read,
+    dest: &Path,
+    entry_label: &str,
+    max_file_bytes: Option<u64>,
+    remaining_total_bytes: Option<u64>,
+    sync: bool,
+) -> Result<(String, u64), ArchiveError> {
     if let Some(parent) = dest.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -190,7 +209,7 @@ pub fn copy_limited_with_sha256(
 }
 
 pub fn extract_tar_gz_with<R, F>(
-    reader: R,
+    mut reader: R,
     options: &TarGzExtractOptions,
     mut select: F,
 ) -> Result<ExtractSummary, ArchiveError>
@@ -198,6 +217,15 @@ where
     R: Read,
     F: FnMut(&Path) -> Result<ExtractTarget, ArchiveError>,
 {
+    extract_tar_gz_with_dyn(&mut reader, options, &mut select)
+}
+
+#[inline(never)]
+fn extract_tar_gz_with_dyn(
+    reader: &mut dyn Read,
+    options: &TarGzExtractOptions,
+    select: &mut dyn FnMut(&Path) -> Result<ExtractTarget, ArchiveError>,
+) -> Result<ExtractSummary, ArchiveError> {
     let mut archive = tar::Archive::new(GzDecoder::new(reader));
     let entries = archive
         .entries()

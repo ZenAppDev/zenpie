@@ -4,6 +4,25 @@ const SECS_PER_MIN: i64 = 60;
 const SECS_PER_HOUR: i64 = 3_600;
 const SECS_PER_DAY: i64 = 86_400;
 
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
 #[must_use]
 pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
@@ -13,6 +32,95 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as u64 - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe as i64 - 719_468
+}
+
+#[must_use]
+pub fn days_from_civil_checked(year: i64, month: u32, day: u32) -> Option<i64> {
+    let max_day = days_in_month(year, month);
+    if max_day == 0 || day == 0 || day > max_day {
+        return None;
+    }
+    Some(days_from_civil(year, month, day))
+}
+
+pub fn split_iso8601_time_and_offset(time_part: &str) -> Option<(&str, i64)> {
+    let trimmed = time_part.trim();
+    if let Some(stripped) = trimmed
+        .strip_suffix('Z')
+        .or_else(|| trimmed.strip_suffix('z'))
+    {
+        return Some((stripped, 0));
+    }
+    if let Some(idx) = trimmed.rfind(['+', '-'])
+        && idx > 0
+    {
+        let off = parse_signed_hm_offset(&trimmed[idx..])?;
+        return Some((&trimmed[..idx], i64::from(off)));
+    }
+    Some((trimmed, 0))
+}
+
+pub fn parse_iso8601_unix_secs(input: &str, require_tz: bool) -> Option<u64> {
+    let trimmed = input.trim();
+    let sep = trimmed.find(['T', 't', ' '])?;
+    let (date_part, rest_with_sep) = trimmed.split_at(sep);
+    let time_part = &rest_with_sep[1..];
+    let mut d_it = date_part.split('-');
+    let year: i64 = d_it.next()?.parse().ok()?;
+    let month: u32 = d_it.next()?.parse().ok()?;
+    let day: u32 = d_it.next()?.parse().ok()?;
+    if d_it.next().is_some() {
+        return None;
+    }
+    let days = days_from_civil_checked(year, month, day)?;
+
+    let (time_no_tz, offset_secs) = if let Some(stripped) = time_part
+        .strip_suffix('Z')
+        .or_else(|| time_part.strip_suffix('z'))
+    {
+        (stripped, 0i64)
+    } else if let Some(idx) = time_part.rfind(['+', '-'])
+        && idx > 0
+    {
+        let off = parse_signed_hm_offset(&time_part[idx..])?;
+        (&time_part[..idx], i64::from(off))
+    } else if require_tz {
+        return None;
+    } else {
+        (time_part, 0i64)
+    };
+
+    let time_clean = match time_no_tz.split_once('.') {
+        Some((head, frac)) => {
+            if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            head
+        }
+        None => time_no_tz,
+    };
+
+    let mut t_it = time_clean.split(':');
+    let hour: u32 = t_it.next()?.parse().ok()?;
+    let minute: u32 = t_it.next()?.parse().ok()?;
+    let second: u32 = match t_it.next() {
+        Some(s) => s.parse().ok()?,
+        None if !require_tz => 0,
+        None => return None,
+    };
+    if t_it.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+
+    let local_secs = days.checked_mul(SECS_PER_DAY)?.checked_add(
+        i64::from(hour) * SECS_PER_HOUR + i64::from(minute) * SECS_PER_MIN + i64::from(second),
+    )?;
+    let utc_secs = local_secs.checked_sub(offset_secs)?;
+    u64::try_from(utc_secs).ok()
+}
+
+pub fn parse_rfc3339_unix_secs(input: &str) -> Option<u64> {
+    parse_iso8601_unix_secs(input, true)
 }
 
 #[must_use]
@@ -333,27 +441,6 @@ fn parse_windows_tz_reg_output(stdout: &str) -> Option<WindowsTzInfo> {
         standard_start,
         daylight_start,
     })
-}
-
-#[cfg(any(windows, test))]
-fn is_leap_year(year: i64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
-}
-
-#[cfg(any(windows, test))]
-fn days_in_month(year: i64, month: u32) -> u32 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap_year(year) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 30,
-    }
 }
 
 #[cfg(any(windows, test))]

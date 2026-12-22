@@ -1,4 +1,5 @@
-use cpui::{Rect, Ui};
+use crate::ui::components::ContainerDynExt;
+use cpui::Ui;
 use cpui_icons::IconName;
 
 use super::marketplace_model::{
@@ -6,7 +7,7 @@ use super::marketplace_model::{
     partition_and_sort_marketplace, resolve_marketplace_install_state,
 };
 use super::modals::InstallPreviewSpec;
-use super::search::{record_debug_bounds, with_plugins_ui_mut};
+use super::search::with_plugins_ui_mut;
 use super::{exclusive_slot_of, plugin_icon_tile};
 use crate::pages::Status;
 use crate::plugins::{
@@ -85,7 +86,7 @@ impl ShellView {
 
         let Some(remote) = remote_opt else {
             if catalog_syncing {
-                let (_, load_resp) = ui.column().w_fill().gap(14.0).children_with_response(|ui| {
+                ui.column().w_fill().gap(14.0).show(|ui| {
                     mount_gated_skeleton_cards(ui, &p, 6, 320.0, true, true);
                     empty_state_card(
                         ui,
@@ -96,7 +97,6 @@ impl ShellView {
                         |_| {},
                     );
                 });
-                record_debug_bounds(self, "plugins-marketplace-loading", load_resp.rect());
                 return;
             }
 
@@ -212,13 +212,13 @@ impl ShellView {
         let mut card_action: Option<MarketplaceCardAction> = None;
         let mut toggle_deprecated = false;
 
-        let (_, sec_resp) = ui.column().w_fill().gap(18.0).children_with_response(|ui| {
+        ui.column().w_fill().gap(18.0).show(|ui| {
             if !active_items.is_empty() {
                 ui.grid_cols(cols)
                     .w_fill()
                     .gap(size::GRID_GAP)
                     .items_stretch()
-                    .children(|ui| {
+                    .show(|ui| {
                         for item in &active_items {
                             if let Some(act) =
                                 self.render_marketplace_card(ui, local_opt, item, false)
@@ -232,7 +232,7 @@ impl ShellView {
             if !deprecated_items.is_empty() {
                 let dep_count = deprecated_items.len();
                 let hover_bg = state_layer_hover(&p, false);
-                ui.column().w_fill().gap(12.0).children(|ui| {
+                ui.column().w_fill().gap(12.0).show(|ui| {
                     let (_, dep_resp) = ui
                         .row()
                         .w_fill()
@@ -245,8 +245,8 @@ impl ShellView {
                         .items_center()
                         .justify_between()
                         .gap(10.0)
-                        .children_with_response(|ui| {
-                            ui.row().items_center().gap(8.0).children(|ui| {
+                        .show_with_response(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
                                 ui.icon(if show_deprecated {
                                     IconName::ChevronDown
                                 } else {
@@ -273,7 +273,6 @@ impl ShellView {
                             );
                         });
                     pointer_on_hover(ui, &dep_resp);
-                    record_debug_bounds(self, "marketplace-toggle-deprecated", dep_resp.rect());
                     if dep_resp.clicked() {
                         toggle_deprecated = true;
                     }
@@ -283,7 +282,7 @@ impl ShellView {
                             .w_fill()
                             .gap(size::GRID_GAP)
                             .items_stretch()
-                            .children(|ui| {
+                            .show(|ui| {
                                 for item in &deprecated_items {
                                     if let Some(act) =
                                         self.render_marketplace_card(ui, local_opt, item, true)
@@ -296,7 +295,6 @@ impl ShellView {
                 });
             }
         });
-        record_debug_bounds(self, "plugins-marketplace-section", sec_resp.rect());
 
         if toggle_deprecated {
             with_plugins_ui_mut(self, |st| {
@@ -362,10 +360,8 @@ impl ShellView {
         let is_updating = self.live.as_ref().is_some_and(|l| l.is_plugin_updating(id));
         let hover_bg = state_layer_hover(&p, false);
         let mut action = None;
-        let mut update_btn_rect: Option<Rect> = None;
-        let mut update_loading_rect: Option<Rect> = None;
 
-        let (_, card_resp) = ui.key(format!("market-card-{id}"), |ui| {
+        ui.key(format!("market-card-{id}"), |ui| {
             tonal_section(ui, &p)
                 .w_fill()
                 .p(16.0)
@@ -374,20 +370,20 @@ impl ShellView {
                 .hover(|s| s.bg(hover_bg))
                 .when(dimmed, |c| c.opacity(0.68))
                 .justify_between()
-                .children_with_response(|ui| {
-                    ui.column().w_fill().gap(10.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().gap(10.0).show(|ui| {
                         ui.row()
                             .w_fill()
                             .items_start()
                             .justify_between()
                             .gap(10.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.row()
                                     .w_fill()
                                     .min_w(0.0)
                                     .items_center()
                                     .gap(10.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         let remote_ref = self
                                             .live
                                             .as_ref()
@@ -402,7 +398,7 @@ impl ShellView {
                                             &slots,
                                             is_installed_active,
                                         );
-                                        ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                                        ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::GROUP,
@@ -422,7 +418,7 @@ impl ShellView {
                                     .justify_end()
                                     .items_center()
                                     .gap(5.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         if is_deprecated {
                                             status_pill(ui, &p, Status::Warn, "已弃用");
                                         } else if is_new {
@@ -436,14 +432,14 @@ impl ShellView {
                                     });
                             });
 
-                        ui.column().w_fill().min_h(38.0).children(|ui| {
+                        ui.column().w_fill().min_h(38.0).show(|ui| {
                             label(ui, type_scale::SUB, p.text_secondary, description)
                                 .w_fill()
                                 .line_clamp(2);
                         });
                     });
 
-                    ui.column().w_fill().gap(10.0).children(|ui| {
+                    ui.column().w_fill().gap(10.0).show(|ui| {
                         hairline_h(ui, &p);
                         ui.row()
                             .w_fill()
@@ -451,8 +447,8 @@ impl ShellView {
                             .items_center()
                             .justify_between()
                             .gap(8.0)
-                            .children(|ui| {
-                                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                            .show(|ui| {
+                                ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                                     subtle_pill(ui, &p, slot_label);
                                     if is_core {
                                         info_pill(ui, &p, "核心组件");
@@ -460,11 +456,10 @@ impl ShellView {
                                     mono_chip(ui, &p, format!("v{}", item.entry.version));
                                 });
 
-                                let (_, cta_resp) = ui
-                                    .row()
+                                ui.row()
                                     .items_center()
                                     .gap(6.0)
-                                    .children_with_response(|ui| match &install_state {
+                                    .show(|ui| match &install_state {
                                         MarketplaceInstallState::NotInstalled => {
                                             if ui.button("查看并安装").primary().clicked() {
                                                 let desc = item.entry.description.trim();
@@ -489,20 +484,12 @@ impl ShellView {
                                             } else {
                                                 format!("更新 v{latest_version}")
                                             };
-                                            let (clicked, upd_resp) = ui
-                                                .row()
-                                                .items_center()
-                                                .children_with_response(|ui| {
-                                                    ui.button(btn_label)
-                                                        .primary()
-                                                        .loading(is_updating)
-                                                        .clicked()
-                                                });
-                                            update_btn_rect = Some(upd_resp.rect());
-                                            if is_updating {
-                                                update_loading_rect = Some(upd_resp.rect());
-                                            }
-                                            if clicked {
+                                            if ui
+                                                .button(btn_label)
+                                                .primary()
+                                                .loading(is_updating)
+                                                .clicked()
+                                            {
                                                 action =
                                                     Some(MarketplaceCardAction::PreviewUpdate {
                                                         id: id.clone(),
@@ -534,30 +521,10 @@ impl ShellView {
                                             status_pill(ui, &p, Status::Warn, reason);
                                         }
                                     });
-                                record_debug_bounds(
-                                    self,
-                                    format!("marketplace-cta-{id}"),
-                                    cta_resp.rect(),
-                                );
-                                if let Some(rect) = update_btn_rect {
-                                    record_debug_bounds(
-                                        self,
-                                        format!("marketplace-update-{id}"),
-                                        rect,
-                                    );
-                                }
-                                if let Some(rect) = update_loading_rect {
-                                    record_debug_bounds(
-                                        self,
-                                        format!("marketplace-update-loading-{id}"),
-                                        rect,
-                                    );
-                                }
                             });
                     });
-                })
+                });
         });
-        record_debug_bounds(self, format!("marketplace-card-{id}"), card_resp.rect());
         action
     }
 

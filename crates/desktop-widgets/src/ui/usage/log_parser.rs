@@ -116,7 +116,7 @@ pub fn parse_jsonl_log_line(trimmed: &str) -> Option<ParsedLogLine> {
     if !trimmed.starts_with('{') {
         return None;
     }
-    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let val: serde_json::Value = zenpie_x::json::from_str(trimmed).ok()?;
     let obj = val.as_object()?;
 
     let ts_hms = obj

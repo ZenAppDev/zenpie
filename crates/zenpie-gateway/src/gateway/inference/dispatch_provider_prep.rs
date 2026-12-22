@@ -59,7 +59,7 @@ pub(super) async fn can_emulate_web_search(s: &Shared, is_recursive_search: bool
     if s.bus.active(Slot::Mcp).is_none() {
         return false;
     }
-    let payload = serde_json::to_vec(&json!({
+    let payload = zenpie_x::json::to_vec(&json!({
         "ctx": {
             "agent": Value::Null,
             "include_dynamic": false,
@@ -81,7 +81,7 @@ pub(super) async fn can_emulate_web_search(s: &Shared, is_recursive_search: bool
     else {
         return false;
     };
-    let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&raw) else {
+    let Ok(Value::Array(items)) = zenpie_x::json::from_slice::<Value>(&raw) else {
         return false;
     };
     items.iter().any(|item| {
@@ -148,7 +148,7 @@ pub(super) fn build_model_capabilities_json(
 ) -> Value {
     let mut obj = serde_json::Map::new();
     if let Some(lim) = &m.limit
-        && let Ok(v) = serde_json::to_value(lim)
+        && let Ok(v) = zenpie_x::json::to_value(lim)
     {
         obj.insert("limit".into(), v);
     }
@@ -178,7 +178,7 @@ pub(super) fn build_model_capabilities_json(
         obj.insert("capabilities".into(), caps.clone());
     }
     if let Some(ws) = &m.web_search
-        && let Ok(v) = serde_json::to_value(ws)
+        && let Ok(v) = zenpie_x::json::to_value(ws)
     {
         obj.insert("web_search".into(), v);
     }
@@ -558,7 +558,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                                 .as_ref()
                                 .and_then(|m| m.get("emulated_search_tool").and_then(Value::as_str))
                                 .filter(|s| !s.is_empty())
-                            && let Ok(parsed) = serde_json::from_slice::<Value>(&bytes)
+                            && let Ok(parsed) = zenpie_x::json::from_slice::<Value>(&bytes)
                         {
                             Some((parsed, standin.to_string()))
                         } else {
@@ -798,7 +798,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                         .get("emulated_search_tool")
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
-                        && let Ok(parsed) = serde_json::from_slice::<Value>(&out.body)
+                        && let Ok(parsed) = zenpie_x::json::from_slice::<Value>(&out.body)
                     {
                         emulated_info = Some((parsed, standin.to_string()));
                     }
@@ -942,7 +942,7 @@ mod tests {
         let fed = check_federation_headers_for(&shared, &headers, &protocol).expect("fed");
         let req_json =
             json!({"model": "alias-model", "messages": [{"role": "user", "content": "hi"}]});
-        let body = Bytes::from(serde_json::to_vec(&req_json).expect("json"));
+        let body = Bytes::from(zenpie_x::json::to_vec(&req_json).expect("json"));
         let mut tb = TraceBuilder::new_at(shared.instance_id(), "inference", shared.now_ms());
         let cfg_snapshot = shared.config();
 

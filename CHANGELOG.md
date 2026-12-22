@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 构建工具链切回 Rust `stable`（移除 `.cargo/config.toml` nightly 并行前端参数），CI 与 Docker 镜像同步切换以复用标准稳定版编译缓存；发布配置改为 `opt-level = "s"` + `lto = "thin"` + `codegen-units = 16` + `panic = "abort"`（仅对 WASM 与字体/压缩热路径保留 `opt-level = 3`），Windows MSVC 发布构建开启 `/OPT:REF` 与 `/OPT:ICF`。
+- 消除桌面端 `cpui::Container::children`（1,900+ 处调用）、高频泛型 UI 辅助函数、管理端 HTTP 客户端及 `wasmi` 宿主调用的泛型单态化膨胀；全仓 JSON 编解码统一收敛到 `zenpie_x::json` 单一 `SliceRead` + `Vec` 后端并移除 `axum` 的 `json` 特性，桌面端发布体积从约 52.7 MB 降至约 24.5 MB（压缩包约 10.1 MB），发布链接耗时大幅缩短。
+- 清理全仓死代码、冗余依赖及臃肿的 E2E 与离线视觉探测测试；合并脱控进程拉起、阻塞 IPC、ISO-8601/RFC-3339 时间解析、耗时格式化、弹窗窗口控制、JSONC 去注释、十六进制解码、本地守护进程辅助、网关请求头解码、声明式表单字段辅助、Windows 窗口枚举与 macOS Objective-C FFI 重复实现。
+
+### Fixed
+
+- 修复 macOS CI 与发布流程：GitHub Actions 切换至 `macos-15` 运行器并增加 `aarch64-apple-darwin` 交叉 `clippy` 检查；修复 `macos_activation` 两处 Objective-C ABI 返回值类型不匹配及 `x86_64` / `clippy` 编译问题；DMG 打包与 Apple `notarytool` 公证增加重试与强制卸载兜底。
+- 修复桌面端托盘与单实例 IPC 收到外部唤醒时未触发 `cpui` 界面唤醒的问题。
+
 ## [0.2.0] - 2026-12-22
 
 ### Changed

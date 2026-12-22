@@ -1,6 +1,7 @@
 use super::field_label;
 use crate::hub::PreparedMcpSecret;
 use crate::tokens::{Palette, size};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::c;
 use crate::ui::plugins::decl_action_form::DeclActionFormState;
 use cpui::Ui;
@@ -208,7 +209,7 @@ pub fn render_oauth_client_secret_section(
         .gap(8.0)
         .rounded(size::CARD_RADIUS)
         .bg(c(p.surface_container_high))
-        .children(|ui| {
+        .show(|ui| {
             field_label(
                 ui,
                 p,

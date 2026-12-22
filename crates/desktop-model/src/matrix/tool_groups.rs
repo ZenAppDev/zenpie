@@ -166,7 +166,7 @@ pub fn build_tool_groups_normalize_call(
         "reflected_tools": tools_json,
     });
     if let Some(up) = upsert
-        && let Ok(up_val) = serde_json::to_value(up)
+        && let Ok(up_val) = zenpie_x::json::to_value(up)
     {
         call["upsert"] = up_val;
     }
@@ -177,7 +177,7 @@ pub fn build_tool_groups_normalize_call(
 }
 
 pub fn parse_tool_groups_normalize_response(val: &Value) -> Option<NormalizedToolGroupsReply> {
-    let reply: NormalizedToolGroupsReply = serde_json::from_value(val.clone()).ok()?;
+    let reply: NormalizedToolGroupsReply = zenpie_x::json::from_value(val.clone()).ok()?;
     if reply.groups.is_empty() && reply.normalized_assignments.is_empty() {
         val.get("normalized_assignments")?;
     }

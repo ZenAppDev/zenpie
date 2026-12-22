@@ -79,14 +79,14 @@ fn synthesize_router_settings_inner(
                 r
             })
             .collect();
-        serde_json::to_value(&active_routes).unwrap_or_else(|_| json!([]))
+        zenpie_x::json::to_value(&active_routes).unwrap_or_else(|_| json!([]))
     } else {
-        serde_json::to_value(&cfg.router.routes).unwrap_or_else(|_| json!([]))
+        zenpie_x::json::to_value(&cfg.router.routes).unwrap_or_else(|_| json!([]))
     };
     out.insert("routes".into(), routes_val);
     out.insert(
         "aliases".into(),
-        serde_json::to_value(&cfg.router.aliases).unwrap_or_else(|_| json!({})),
+        zenpie_x::json::to_value(&cfg.router.aliases).unwrap_or_else(|_| json!({})),
     );
     let effective_default = cfg.router.default_route.as_deref().filter(|def| {
         if !filter_disabled_candidates {
@@ -111,7 +111,8 @@ fn synthesize_router_settings_inner(
     if !cfg.router.disabled_direct_models.is_empty() {
         out.insert(
             "disabled_direct_models".into(),
-            serde_json::to_value(&cfg.router.disabled_direct_models).unwrap_or_else(|_| json!([])),
+            zenpie_x::json::to_value(&cfg.router.disabled_direct_models)
+                .unwrap_or_else(|_| json!([])),
         );
     } else {
         out.remove("disabled_direct_models");

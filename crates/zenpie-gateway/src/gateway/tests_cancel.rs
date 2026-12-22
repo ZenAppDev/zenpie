@@ -95,7 +95,7 @@ fn catalog_router(model_id: &'static str) -> Router {
     Router::new().route(
         paths::FEDERATION_CATALOG,
         get(move || async move {
-            axum::Json(FederationCatalog {
+            crate::gateway::Json(FederationCatalog {
                 protocol_version: FEDERATION_PROTOCOL_VERSION,
                 instance_id: "inst_peer_slow".into(),
                 name: "slow-peer".into(),
@@ -124,7 +124,7 @@ async fn send_raw_chat_request(
     conn_header: &str,
 ) -> TcpStream {
     let mut stream = TcpStream::connect(addr).await.expect("connect gateway");
-    let body = serde_json::to_vec(&json!({
+    let body = zenpie_x::json::to_vec(&json!({
         "model": model,
         "stream": true,
         "messages": [{"role": "user", "content": "hello"}],

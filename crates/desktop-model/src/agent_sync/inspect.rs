@@ -76,48 +76,7 @@ pub fn parse_manifest_agent_paths(plugins_dir: &Path, plugin_id: &str) -> Vec<St
     paths
 }
 
-pub fn strip_jsonc_comments(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars().peekable();
-    let mut in_string = false;
-    let mut escaped = false;
-    while let Some(c) = chars.next() {
-        if in_string {
-            out.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        if c == '"' {
-            in_string = true;
-            out.push(c);
-        } else if c == '/' && chars.peek() == Some(&'/') {
-            chars.next();
-            for next in chars.by_ref() {
-                if next == '\n' {
-                    out.push('\n');
-                    break;
-                }
-            }
-        } else if c == '/' && chars.peek() == Some(&'*') {
-            chars.next();
-            while let Some(next) = chars.next() {
-                if next == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
+pub use zenpie_x::strip_jsonc as strip_jsonc_comments;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AgentPrivateInspectContext<'a> {
@@ -186,7 +145,7 @@ fn inspect_rules_text(
 
 fn inspect_private_mcp_from_jsonc(raw: &str, out: &mut BTreeSet<String>) {
     let clean = strip_jsonc_comments(raw);
-    let Ok(val) = serde_json::from_str::<Value>(&clean) else {
+    let Ok(val) = zenpie_x::json::from_str::<Value>(&clean) else {
         return;
     };
     let maps = [
@@ -342,7 +301,7 @@ pub fn inspect_agent_private_state_in_dirs_with_context(
                     let manifest = entry.path().join(SKILL_MANIFEST);
                     let owned_by_plugin = std::fs::read_to_string(&manifest)
                         .ok()
-                        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                        .and_then(|t| zenpie_x::json::from_str::<Value>(&t).ok())
                         .and_then(|v| {
                             v.get("owner")
                                 .and_then(Value::as_str)

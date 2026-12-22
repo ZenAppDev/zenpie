@@ -522,7 +522,7 @@ mod tests {
     use crate::plugins::PluginHost;
 
     fn sample_protocol_catalog() -> ProtocolCatalogMeta {
-        serde_json::from_value(json!({
+        zenpie_x::json::from_value(json!({
             "base_url": "http://127.0.0.1:3625",
             "supports_strict": true,
             "protocols": [

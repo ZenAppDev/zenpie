@@ -209,7 +209,6 @@ pub struct DesktopUpdater {
     state: UpdateState,
 
     last_offer_notes: Option<(String, Option<String>, Option<String>)>,
-    applied_notice: Option<String>,
     armed_background: Option<ArmedReplacer>,
 }
 
@@ -248,7 +247,6 @@ impl DesktopUpdater {
             prefs,
             state: UpdateState::Idle,
             last_offer_notes: None,
-            applied_notice: None,
             armed_background: None,
         })
     }
@@ -408,7 +406,7 @@ impl DesktopUpdater {
         let update_dir = self.dirs.data.join("update");
         let manifest_path = update_dir.join("manifest.json");
         let raw = std::fs::read(&manifest_path).ok()?;
-        let manifest: zenpie_x::ota::PendingManifest = serde_json::from_slice(&raw).ok()?;
+        let manifest: zenpie_x::ota::PendingManifest = zenpie_x::json::from_slice(&raw).ok()?;
         let cur = zenpie_x::ota::SemVer::parse(&self.config.current_version)?;
         let target = zenpie_x::ota::SemVer::parse(&manifest.version)?;
         if target <= cur || manifest.entries.is_empty() {
@@ -560,14 +558,7 @@ impl DesktopUpdater {
         }
     }
 
-    pub fn applied_notice(&self) -> Option<&str> {
-        self.applied_notice.as_deref()
-    }
-
     pub fn topbar_hint(&self) -> Option<String> {
-        if let Some(ver) = &self.applied_notice {
-            return Some(format!("已更新到 v{ver}"));
-        }
         match &self.state {
             UpdateState::Available(offer) => Some(if offer.is_prerelease {
                 format!("预发布可用 v{}", offer.version)
@@ -756,7 +747,7 @@ pub fn ensure_relaunch_args(
         return Ok(());
     }
     manifest.relaunch_args = expected;
-    let bytes = serde_json::to_vec_pretty(manifest)
+    let bytes = zenpie_x::json::to_vec_pretty(manifest)
         .map_err(|e| OtaError::InvalidManifest(format!("序列化更新清单失败：{e}")))?;
     zenpie_x::atomic_write(manifest_path, &bytes)
         .map_err(|e| OtaError::Io(format!("写回 manifest.json 重启参数失败：{e}")))
@@ -767,7 +758,7 @@ pub fn has_pending_update(data_dir: &Path, current_version: &str) -> bool {
     let Ok(raw) = std::fs::read(&manifest_path) else {
         return false;
     };
-    let Ok(manifest) = serde_json::from_slice::<zenpie_x::ota::PendingManifest>(&raw) else {
+    let Ok(manifest) = zenpie_x::json::from_slice::<zenpie_x::ota::PendingManifest>(&raw) else {
         return false;
     };
     let (Some(cur), Some(target)) = (

@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{SyncConflictPolicy, SyncStatus};
@@ -33,7 +34,7 @@ impl ShellView {
             })
             .unwrap_or_else(|| "尚未创建".to_string());
 
-        tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
             section_heading(ui, &p, IconName::Settings, "同步范围与自动化", |_| {});
 
             hairline_h(ui, &p);
@@ -43,8 +44,8 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "后台自动双向同步");
                         label(
                             ui,
@@ -69,8 +70,8 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(200.0).gap(2.0).show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "遇到冲突时如何处理");
                         label(
                             ui,
@@ -99,9 +100,9 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
-                        ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
+                        ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::BODY,
@@ -119,7 +120,7 @@ impl ShellView {
                         .w_fill();
                     });
                     let is_remote = self.is_remote_workspace();
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.row().items_center().gap(8.0).show(|ui| {
                         if ui.button("去编辑").ghost().disabled(is_remote).clicked() {
                             actions.goto_agents_md = true;
                         }
@@ -138,8 +139,8 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "同步外观与界面偏好");
                         label(
                             ui,
@@ -168,8 +169,8 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                         label(
                             ui,
                             type_scale::BODY,
@@ -213,7 +214,7 @@ impl ShellView {
             "默认关闭，不会向仓库上传任何 API 密钥；开启前请确保同步仓库为私有仓库。".into()
         };
 
-        tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
             section_heading(ui, &p, IconName::Key, "端到端加密同步密钥", |ui| {
                 if ui.button("填写恢复口令").ghost().clicked() {
                     actions.open_config_sheet = Some((sync.config.clone(), true));
@@ -248,8 +249,8 @@ impl ShellView {
                     .items_center()
                     .justify_between()
                     .gap(12.0)
-                    .children(|ui| {
-                        ui.column().w_fill().min_w(220.0).gap(4.0).children(|ui| {
+                    .show(|ui| {
+                        ui.column().w_fill().min_w(220.0).gap(4.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -261,7 +262,7 @@ impl ShellView {
                                 .w_fill()
                                 .selectable();
                         });
-                        ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                        ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                             if ui
                                 .button(if *reveal_key { "隐藏" } else { "显示" })
                                 .icon(if *reveal_key {
@@ -297,7 +298,7 @@ impl ShellView {
         actions: &mut SyncCardActions,
     ) {
         let p = self.palette;
-        tonal_section(ui, &p).p(20.0).gap(10.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(10.0).show(|ui| {
             section_heading(ui, &p, IconName::FileText, "离线备份与迁移", |ui| {
                 if ui
                     .button("离线导入 / 导出")

@@ -61,7 +61,7 @@ pub(super) fn export_local_files(
         let global_path = profiles_dir.join("global.json");
         if global_path.is_file() {
             let raw = fs::read_to_string(&global_path).map_err(|e| SyncError::Io(e.to_string()))?;
-            let val: Value = serde_json::from_str(&raw)
+            let val: Value = zenpie_x::json::from_str(&raw)
                 .map_err(|e| SyncError::Invalid(format!("global.json 格式错误：{e}")))?;
             let clean = sanitize_value_paths(&val, path_ctx)?;
             files.insert(
@@ -85,7 +85,7 @@ pub(super) fn export_local_files(
                     continue;
                 };
                 let raw = fs::read_to_string(&p).map_err(|e| SyncError::Io(e.to_string()))?;
-                let val: Value = serde_json::from_str(&raw)
+                let val: Value = zenpie_x::json::from_str(&raw)
                     .map_err(|e| SyncError::Invalid(format!("{fname} 格式错误：{e}")))?;
                 let clean = sanitize_value_paths(&val, path_ctx)?;
                 files.insert(
@@ -144,7 +144,7 @@ pub(super) fn export_local_files(
     let policies_path = agent_sync_policies_path(s);
     if policies_path.is_file() {
         let raw = fs::read_to_string(&policies_path).map_err(|e| SyncError::Io(e.to_string()))?;
-        let val: Value = serde_json::from_str(&raw)
+        let val: Value = zenpie_x::json::from_str(&raw)
             .map_err(|e| SyncError::Invalid(format!("agent-sync-policies.json 格式错误：{e}")))?;
         let clean = sanitize_value_paths(&val, path_ctx)?;
         files.insert(
@@ -157,7 +157,7 @@ pub(super) fn export_local_files(
         let nodes_path = desktop_nodes_disk_path(s);
         if nodes_path.is_file() {
             let raw = fs::read_to_string(&nodes_path).map_err(|e| SyncError::Io(e.to_string()))?;
-            let val: Value = serde_json::from_str(&raw)
+            let val: Value = zenpie_x::json::from_str(&raw)
                 .map_err(|e| SyncError::Invalid(format!("desktop-nodes.json 格式错误：{e}")))?;
             let sanitized_nodes = sanitize_desktop_nodes_value(&val)?;
             let clean = sanitize_value_paths(&sanitized_nodes, path_ctx)?;
@@ -168,7 +168,7 @@ pub(super) fn export_local_files(
     if sync_cfg.sync_desktop_prefs {
         let desktop_path = s.dirs.desktop_config_path();
         if let Ok(raw) = fs::read_to_string(&desktop_path)
-            && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw)
+            && let Ok(Value::Object(map)) = zenpie_x::json::from_str::<Value>(&raw)
         {
             let mut safe = serde_json::Map::new();
             for key in DESKTOP_PREFS_WHITELIST {
@@ -207,7 +207,7 @@ pub(super) fn import_local_files(
             continue;
         }
         if rel == "local/profiles/global.json" {
-            let val: Value = serde_json::from_slice(bytes)
+            let val: Value = zenpie_x::json::from_slice(bytes)
                 .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
             let resolved = resolve_value_paths(&val, path_ctx)?;
             let dest = s.dirs.profiles_dir().join("global.json");
@@ -219,7 +219,7 @@ pub(super) fn import_local_files(
             if !is_safe_single_filename(fname, ".json") {
                 return Err(SyncError::ExcludedPath(rel.clone()));
             }
-            let val: Value = serde_json::from_slice(bytes)
+            let val: Value = zenpie_x::json::from_slice(bytes)
                 .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
             let resolved = resolve_value_paths(&val, path_ctx)?;
             let dest = s.dirs.profiles_dir().join("projects").join(fname);
@@ -258,7 +258,7 @@ pub(super) fn import_local_files(
             )?;
             applied.push(rel.clone());
         } else if rel == AGENT_SYNC_POLICIES_PATH {
-            let val: Value = serde_json::from_slice(bytes)
+            let val: Value = zenpie_x::json::from_slice(bytes)
                 .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
             let resolved = resolve_value_paths(&val, path_ctx)?;
             atomic_write(
@@ -269,7 +269,7 @@ pub(super) fn import_local_files(
             collect_policy_agents(&resolved, &mut pending_agents);
             applied.push(rel.clone());
         } else if rel == DESKTOP_NODES_PATH {
-            let val: Value = serde_json::from_slice(bytes)
+            let val: Value = zenpie_x::json::from_slice(bytes)
                 .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
             let sanitized_nodes = sanitize_desktop_nodes_value(&val)?;
             let mut resolved = resolve_value_paths(&sanitized_nodes, path_ctx)?;
@@ -291,12 +291,12 @@ pub(super) fn import_local_files(
                 .map_err(|e| SyncError::Io(e.to_string()))?;
             applied.push(rel.clone());
         } else if rel == "local/desktop-prefs.json" {
-            let val: Value = serde_json::from_slice(bytes)
+            let val: Value = zenpie_x::json::from_slice(bytes)
                 .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
             let desktop_path = s.dirs.desktop_config_path();
             let mut current = fs::read_to_string(&desktop_path)
                 .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                .and_then(|t| zenpie_x::json::from_str::<Value>(&t).ok())
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
             if let Some(src) = val.as_object() {
@@ -341,7 +341,7 @@ fn collect_installed_agents(s: &Shared, out: &mut BTreeSet<String>) {
         }
     }
     if let Ok(raw) = fs::read_to_string(agent_sync_policies_path(s))
-        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+        && let Ok(val) = zenpie_x::json::from_str::<Value>(&raw)
     {
         collect_policy_agents(&val, out);
     }
@@ -427,7 +427,7 @@ fn has_skills_hub_settings(s: &Shared) -> bool {
     };
     fs::read_to_string(agent_settings_path(s))
         .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|raw| zenpie_x::json::from_str::<Value>(&raw).ok())
         .is_some_and(|v| {
             v.get(&pid)
                 .is_some_and(|v| v.as_object().is_some_and(|m| !m.is_empty()))
@@ -443,7 +443,7 @@ fn export_skills_files(
         let raw =
             fs::read_to_string(skills_lock_path(s)).map_err(|e| SyncError::Io(e.to_string()))?;
         Some(
-            serde_json::from_str::<Value>(&raw)
+            zenpie_x::json::from_str::<Value>(&raw)
                 .map_err(|e| SyncError::Invalid(format!("skills-lock.json 格式错误：{e}")))?,
         )
     } else {
@@ -456,7 +456,7 @@ fn export_skills_files(
     {
         let raw =
             fs::read_to_string(agent_settings_path(s)).map_err(|e| SyncError::Io(e.to_string()))?;
-        let parsed = serde_json::from_str::<Value>(&raw)
+        let parsed = zenpie_x::json::from_str::<Value>(&raw)
             .map_err(|e| SyncError::Invalid(format!("agent-settings.json 格式错误：{e}")))?;
         parsed
             .get(pid)
@@ -598,7 +598,7 @@ fn import_skills_manifest(
     path_ctx: &PathContext,
     pending_agents: &mut BTreeSet<String>,
 ) -> Result<(), SyncError> {
-    let val: Value = serde_json::from_slice(bytes)
+    let val: Value = zenpie_x::json::from_slice(bytes)
         .map_err(|e| SyncError::Invalid(format!("{SKILLS_MANIFEST_PATH} 不是合法 JSON：{e}")))?;
     let posix_ctx = PathContext {
         is_windows: false,
@@ -706,7 +706,7 @@ pub(super) fn is_empty_default_local_file(
     bytes: &[u8],
     sync_plugin_id: Option<&str>,
 ) -> bool {
-    let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
+    let Ok(v) = zenpie_x::json::from_slice::<Value>(bytes) else {
         return false;
     };
     let empty_obj = |k: &str| {
@@ -892,7 +892,7 @@ pub(super) fn extract_pending_agent_active(
     let Some(raw) = gw_files.get("gateway/plugins-desired.json") else {
         return Vec::new();
     };
-    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+    let Ok(v) = zenpie_x::json::from_str::<Value>(raw) else {
         return Vec::new();
     };
     let pending_set: BTreeSet<&str> = pending_install.iter().map(String::as_str).collect();
@@ -909,7 +909,7 @@ pub(super) fn extract_pending_agent_active(
 pub(super) fn parse_remote_manifest(remote: &BTreeMap<String, Vec<u8>>) -> Option<SyncManifest> {
     remote
         .get("manifest.json")
-        .and_then(|raw| serde_json::from_slice::<SyncManifest>(raw).ok())
+        .and_then(|raw| zenpie_x::json::from_slice::<SyncManifest>(raw).ok())
 }
 
 pub(super) fn refresh_local_timestamps(

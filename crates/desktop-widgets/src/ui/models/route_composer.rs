@@ -8,6 +8,7 @@ use super::route_reasoning::{
 use super::route_schema::build_validate_route_call;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, hairline_h, label, mono_text, subtle_pill, weight};
 use crate::ui::key_sheet::{format_context_tokens, sheet_error_box};
 use cpui::Ui;
@@ -294,8 +295,8 @@ impl RouteEditorState {
             .justify_between()
             .flex_wrap()
             .gap(10.0)
-            .children(|ui| {
-                ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.row().items_center().flex_wrap().gap(8.0).show(|ui| {
                     let mut is_enabled = self.composer_enabled;
                     if ui.switch(&mut is_enabled, "").changed() && !is_validating {
                         self.composer_enabled = is_enabled;
@@ -318,7 +319,7 @@ impl RouteEditorState {
                     }
                 });
 
-                ui.row().items_center().gap(6.0).children(|ui| {
+                ui.row().items_center().gap(6.0).show(|ui| {
                     if ui.button("取消").ghost().disabled(is_validating).clicked() {
                         cancel_clicked = true;
                     }
@@ -343,7 +344,7 @@ impl RouteEditorState {
             sheet_error_box(ui, p, err);
         }
 
-        ui.column().w_fill().gap(0.0).children(|ui| {
+        ui.column().w_fill().gap(0.0).show(|ui| {
             let dn_placeholder = {
                 let n = self.composer_name_input.trim();
                 if n.is_empty() {
@@ -358,8 +359,8 @@ impl RouteEditorState {
                 .items_center()
                 .flex_wrap()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.row().w(PROPERTY_LABEL_W).items_center().children(|ui| {
+                .show(|ui| {
+                    ui.row().w(PROPERTY_LABEL_W).items_center().show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "显示名称");
                     });
                     ui.text_input(&mut self.composer_display_name_input)
@@ -375,11 +376,11 @@ impl RouteEditorState {
                 .items_center()
                 .flex_wrap()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.row().w(PROPERTY_LABEL_W).items_center().children(|ui| {
+                .show(|ui| {
+                    ui.row().w(PROPERTY_LABEL_W).items_center().show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "别名");
                     });
-                    ui.flow().min_w(0.0).gap(6.0).children(|ui| {
+                    ui.flow().min_w(0.0).gap(6.0).show(|ui| {
                         for alias_k in &self.composer_aliases {
                             ui.key(alias_k, |ui| {
                                 ui.row()
@@ -389,7 +390,7 @@ impl RouteEditorState {
                                     .rounded(size::COMPACT_CONTROL_RADIUS)
                                     .bg(c(p.surface_container_high))
                                     .items_center()
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         mono_text(ui, p.text_primary, alias_k)
                                             .font_weight(weight(600));
                                         if !is_validating

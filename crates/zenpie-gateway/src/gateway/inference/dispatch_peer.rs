@@ -22,7 +22,9 @@ use super::route_resolve::{
 };
 use super::telemetry::tap_upstream_served_model;
 use super::{rewrite_model_only_body, validate_path_model};
-use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse, header_map_to_wire};
+use crate::gateway::pipeline::{
+    DROP_RESPONSE_HEADERS, PipelineResponse, header_map_to_wire, iter_wire_headers,
+};
 use crate::gateway::protocol::{
     TranslationError, attach_warning_header, normalize_protocol, normalize_protocol_list,
     same_protocol,
@@ -34,15 +36,9 @@ fn resolve_peer_content_type(
     inbound_headers: &HeaderMap,
     translated_headers: Option<&[Value]>,
 ) -> axum::http::HeaderValue {
-    use base64::Engine as _;
     if let Some(wire_list) = translated_headers {
-        for item in wire_list {
-            if item
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|n| n.eq_ignore_ascii_case("content-type"))
-                && let Some(val_b64) = item.get("value").and_then(Value::as_str)
-                && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(val_b64)
+        for (name, bytes) in iter_wire_headers(wire_list) {
+            if name.eq_ignore_ascii_case("content-type")
                 && let Ok(hv) = axum::http::HeaderValue::from_bytes(&bytes)
             {
                 return hv;

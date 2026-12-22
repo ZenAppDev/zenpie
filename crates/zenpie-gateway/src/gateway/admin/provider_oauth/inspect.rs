@@ -75,7 +75,7 @@ pub(crate) fn decode_jwt_times(token: &str) -> (Option<u64>, Option<u64>) {
     let Ok(bytes) = decoded else {
         return (None, None);
     };
-    let Ok(Value::Object(claims)) = serde_json::from_slice::<Value>(&bytes) else {
+    let Ok(Value::Object(claims)) = zenpie_x::json::from_slice::<Value>(&bytes) else {
         return (None, None);
     };
     let exp = claims.get("exp").and_then(parse_timestamp_value);
@@ -83,98 +83,14 @@ pub(crate) fn decode_jwt_times(token: &str) -> (Option<u64>, Option<u64>) {
     (exp, iat)
 }
 
-pub(crate) fn parse_rfc3339_unix_secs(input: &str) -> Option<u64> {
-    let s = input.trim();
-    if s.len() < 20 {
-        return None;
-    }
-    let bytes = s.as_bytes();
-    if bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || !matches!(bytes[10], b'T' | b't' | b' ')
-        || bytes[13] != b':'
-        || bytes[16] != b':'
-    {
-        return None;
-    }
-    let year: i64 = s.get(0..4)?.parse().ok()?;
-    let month: u32 = s.get(5..7)?.parse().ok()?;
-    let day: u32 = s.get(8..10)?.parse().ok()?;
-    let hour: u32 = s.get(11..13)?.parse().ok()?;
-    let minute: u32 = s.get(14..16)?.parse().ok()?;
-    let second: u32 = s.get(17..19)?.parse().ok()?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
-        return None;
-    }
-
-    let mut rest = s.get(19..)?;
-    if let Some(after_dot) = rest.strip_prefix('.') {
-        let frac_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
-        if frac_len == 0 {
-            return None;
-        }
-        rest = after_dot.get(frac_len..)?;
-    }
-
-    let offset_secs: i64 = if rest.eq_ignore_ascii_case("Z") {
-        0
-    } else if rest.len() == 6
-        && matches!(rest.as_bytes()[0], b'+' | b'-')
-        && rest.as_bytes()[3] == b':'
-    {
-        let sign: i64 = if rest.as_bytes()[0] == b'+' { 1 } else { -1 };
-        let oh: i64 = rest.get(1..3)?.parse().ok()?;
-        let om: i64 = rest.get(4..6)?.parse().ok()?;
-        if oh > 23 || om > 59 {
-            return None;
-        }
-        sign * (oh * 3600 + om * 60)
-    } else {
-        return None;
-    };
-
-    let days = days_from_civil(year, month, day)?;
-    let local_secs = days
-        .checked_mul(86_400)?
-        .checked_add(i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second))?;
-    let utc_secs = local_secs.checked_sub(offset_secs)?;
-    u64::try_from(utc_secs).ok()
-}
-
-fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
-    let max_day = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
-            if leap { 29 } else { 28 }
-        }
-        _ => return None,
-    };
-    if day == 0 || day > max_day {
-        return None;
-    }
-    let y = year - i64::from(month <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = (y - era * 400) as u64;
-    let m = u64::from(month);
-    let d = u64::from(day);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + (doe as i64) - 719_468)
-}
+pub(crate) use zenpie_x::local_time::parse_rfc3339_unix_secs;
 
 pub(crate) fn inspect_oauth_secret(raw: &str) -> Option<OAuthSecretInfo> {
     let trimmed = raw.trim_start();
     if !trimmed.starts_with('{') {
         return None;
     }
-    let Value::Object(map) = serde_json::from_str::<Value>(trimmed).ok()? else {
+    let Value::Object(map) = zenpie_x::json::from_str::<Value>(trimmed).ok()? else {
         return None;
     };
     let tokens_map = map.get("tokens").and_then(Value::as_object);

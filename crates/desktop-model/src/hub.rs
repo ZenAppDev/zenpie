@@ -496,14 +496,14 @@ fn external_idp_host(input: &str) -> Option<String> {
                     .next()
                     .is_some_and(|c| matches!(c, '{' | '[')) =>
             {
-                serde_json::from_str::<Value>(raw)
+                zenpie_x::json::from_str::<Value>(raw)
                     .ok()
                     .and_then(|value| visit(&value, depth + 1))
             }
             _ => None,
         }
     }
-    serde_json::from_str::<Value>(input)
+    zenpie_x::json::from_str::<Value>(input)
         .ok()
         .and_then(|value| visit(&value, 0))
 }

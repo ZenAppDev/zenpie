@@ -416,7 +416,6 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
- "serde_json",
  "serde_path_to_error",
  "serde_urlencoded",
  "sync_wrapper",
@@ -4489,35 +4488,6 @@ dependencies = [
  "zenpie-api",
  "zenpie-decl",
  "zenpie-x",
-]
-
-[[package]]
-name = "zenpie-e2e"
-version = "0.2.0"
-dependencies = [
- "axum",
- "bytes",
- "flate2",
- "futures-util",
- "reqwest",
- "rustls",
- "rustls-graviola",
- "serde",
- "serde_json",
- "tar",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "toml_edit",
- "zenpie-agent",
- "zenpie-api",
- "zenpie-core",
- "zenpie-decl",
- "zenpie-desktop",
- "zenpie-host",
- "zenpie-plugin",
- "zenpie-x",
- "zip",
 ]
 
 [[package]]

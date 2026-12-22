@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use std::collections::BTreeSet;
 
 use cpui::Ui;
@@ -125,8 +126,8 @@ impl ShellView {
     pub(in crate::ui) fn live_matrix(&mut self, ui: &mut Ui<'_>, plugin: &str) {
         let p = *self.palette();
         let Some(live) = self.live.as_ref() else {
-            padded_page(ui).children(|ui| {
-                tonal_section(ui, &p).p(20.0).children(|ui| {
+            padded_page(ui).show(|ui| {
+                tonal_section(ui, &p).p(20.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
                 });
             });
@@ -179,8 +180,8 @@ impl ShellView {
                 self.matrix_search.workbench.close_mcp_sources_drawer();
                 self.models_ui.key_sheets.close_mcp_edit(ui);
             }
-            padded_page(ui).gap(16.0).children(|ui| {
-                ui.row().w_fill().pb(6.0).children(|ui| {
+            padded_page(ui).gap(16.0).show(|ui| {
+                ui.row().w_fill().pb(6.0).show(|ui| {
                     label(ui, type_scale::H1, p.text_primary, cap.page_title());
                 });
                 hairline_h(ui, &p);

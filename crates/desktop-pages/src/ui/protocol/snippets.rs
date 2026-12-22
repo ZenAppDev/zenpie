@@ -6,6 +6,7 @@ mod tests {
     use crate::shell::PageId;
     use crate::tokens::{AccentPreset, AppearanceMode, MAX_TEXT_SCALE, ThemeMode, ThemePreset};
     use crate::ui::ShellView;
+    use crate::ui::components::ContainerDynExt;
     use crate::ui::protocol::matrix_view::{
         PROTOCOL_ENDPOINT_COPY_COL_W, PROTOCOL_ENDPOINT_LEFT_COL_W,
     };
@@ -32,7 +33,7 @@ mod tests {
                     MAX_TEXT_SCALE,
                     false,
                 );
-                let (_, resp) = ui.column().fill().children_with_response(|ui| {
+                let (_, resp) = ui.column().fill().show_with_response(|ui| {
                     self.shell.live_gateway_bridge(ui);
                 });
                 self.page_rect = Some(resp.rect());

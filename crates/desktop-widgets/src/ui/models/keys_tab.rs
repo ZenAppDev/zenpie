@@ -5,6 +5,7 @@ use crate::hub::{Request, Response};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, label, pointer_on_hover, scroll_column, state_layer_hover, tonal_section, weight,
 };
@@ -270,20 +271,20 @@ impl ProviderKeysTabState {
         let hover_bg = state_layer_hover(p, false);
         let mut action: Option<KeysTabAction> = None;
 
-        scroll_column(ui).px(24.0).py(18.0).gap(16.0).children(|ui| {
+        scroll_column(ui).px(24.0).py(18.0).gap(16.0).show(|ui| {
 
             let oauth_methods = login_methods(&snap.active_auth);
             let supports_key = auth_supports_api_key(&snap.active_auth);
             if !oauth_methods.is_empty() {
-                tonal_section(ui, p).p(16.0).children(|ui| {
+                tonal_section(ui, p).p(16.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .items_center()
                         .justify_between()
                         .flex_wrap()
                         .gap(12.0)
-                        .children(|ui| {
-                            ui.column().w_fill().gap(2.0).children(|ui| {
+                        .show(|ui| {
+                            ui.column().w_fill().gap(2.0).show(|ui| {
                                 label(ui, type_scale::BODY, p.text_primary, "账号授权登录")
                                     .font_weight(weight(600));
                                 label(
@@ -369,7 +370,7 @@ impl ProviderKeysTabState {
                     format!("已配置 {configured_extras}/{}", snap.extra_specs.len())
                 };
 
-                ui.column().w_fill().gap(10.0).children(|ui| {
+                ui.column().w_fill().gap(10.0).show(|ui| {
                     let (_, toggle_resp) = tonal_section(ui, p)
                         .px(16.0)
                         .py(12.0)
@@ -377,8 +378,8 @@ impl ProviderKeysTabState {
                         .hover(|h| h.bg(hover_bg))
                         .items_center()
                         .justify_between()
-                        .children_with_response(|ui| {
-                            ui.row().items_center().gap(8.0).children(|ui| {
+                        .show_with_response(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
                                 ui.icon(if self.extra_pools_expanded {
                                     IconName::ChevronDown
                                 } else {

@@ -118,7 +118,7 @@ impl ProviderRefreshExecutor for WasmRefreshExecutor {
                 .await
                 .map_err(|e| RefreshExecError::Call(CallError::Trap(e.to_string())))?;
             let reason = req.reason.as_str();
-            let args = serde_json::to_vec(&json!({
+            let args = zenpie_x::json::to_vec(&json!({
                 "provider-id": req.provider_id,
                 "cred": {
                     "secret": req.raw_secret,
@@ -233,7 +233,7 @@ impl ProviderOAuthCoordinator {
         let state_path = state_dir.join(KEEPALIVE_STATE_FILENAME);
         let mut persisted = BTreeMap::new();
         if let Ok(raw) = std::fs::read(&state_path)
-            && let Ok(file) = serde_json::from_slice::<KeepAliveStateFile>(&raw)
+            && let Ok(file) = zenpie_x::json::from_slice::<KeepAliveStateFile>(&raw)
             && file.schema_version == KEEPALIVE_STATE_SCHEMA_VERSION
         {
             persisted = file.entries;
@@ -271,7 +271,7 @@ impl ProviderOAuthCoordinator {
             schema_version: KEEPALIVE_STATE_SCHEMA_VERSION,
             entries: entries.clone(),
         };
-        if let Ok(bytes) = serde_json::to_vec_pretty(&file) {
+        if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&file) {
             let _ = zenpie_x::atomic_write(&self.state_path, &bytes);
         }
     }
@@ -520,7 +520,7 @@ impl ProviderOAuthCoordinator {
                     );
                     return RefreshOutcome::Refreshed;
                 }
-                let Ok(new_secret) = serde_json::to_string(&val) else {
+                let Ok(new_secret) = zenpie_x::json::to_string(&val) else {
                     return RefreshOutcome::TransientError("刷新凭据序列化失败".into());
                 };
                 self.persist_refreshed_secret(s, target, &started, new_secret, finished_now)

@@ -8,13 +8,10 @@ pub use uri::{
 
 use std::path::{Path, PathBuf};
 
-use crate::client::{
-    AdminClient, ClientError, InstanceConfig, InstanceManager, InstanceSnapshot, NodeAccessMode,
-    NodeTrace,
-};
+use crate::client::NodeTrace;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use zenpie_api::{AddPoolKeyRequest, NetworkZone, PoolStatus, RequestTrace, TraceHop};
+use zenpie_api::{NetworkZone, RequestTrace, TraceHop};
 
 #[derive(Debug, Error)]
 pub enum FederationError {
@@ -24,57 +21,11 @@ pub enum FederationError {
     #[error("远程服务器 {0} 未填写管理密钥（当前为只读调用模式），无法修改该服务器设置")]
     ReadOnlyNode(String),
 
-    #[error("服务器管理接口请求失败：{0}")]
-    Client(#[from] ClientError),
-
     #[error("远程服务器列表读写失败：{0}")]
     Io(#[from] std::io::Error),
 
     #[error("远程服务器列表解析失败：{0}")]
-    Json(#[from] serde_json::Error),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum InstanceScope {
-    #[default]
-    FederationAll,
-
-    Node(String),
-}
-
-#[derive(Debug, Clone)]
-pub struct ZoneGroup {
-    pub zone: NetworkZone,
-
-    pub label: &'static str,
-
-    pub nodes: Vec<InstanceSnapshot>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ScopedPoolView {
-    pub node_id: String,
-
-    pub node_name: String,
-
-    pub zone: NetworkZone,
-
-    pub access: NodeAccessMode,
-
-    pub pool: PoolStatus,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TargetNodeHeader {
-    pub node_id: String,
-
-    pub node_name: String,
-
-    pub zone_label: &'static str,
-
-    pub instance_id: Option<String>,
-
-    pub admin_url: Option<String>,
+    Json(#[from] zenpie_x::json::JsonError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,11 +71,11 @@ impl DesktopNodeStore {
             return Ok(Vec::new());
         }
         let raw = std::fs::read(&self.path)?;
-        Ok(serde_json::from_slice(&raw)?)
+        Ok(zenpie_x::json::from_slice(&raw)?)
     }
 
     pub fn save(&self, records: &[DesktopNodeRecord]) -> Result<(), FederationError> {
-        let bytes = serde_json::to_vec_pretty(records)?;
+        let bytes = zenpie_x::json::to_vec_pretty(records)?;
         zenpie_x::atomic_write_restricted(&self.path, &bytes)?;
         Ok(())
     }
@@ -411,232 +362,6 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
         hops: entry.hops.clone(),
         cross_zone_fallback: entry.cross_zone_fallback,
         linked: any_linked,
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct FederationWorkspace {
-    manager: InstanceManager,
-    scope: InstanceScope,
-}
-
-impl FederationWorkspace {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn register_local(
-        &mut self,
-        name: impl Into<String>,
-        inference_url: impl Into<String>,
-        admin_url: impl Into<String>,
-        client: AdminClient,
-    ) {
-        self.manager.register_managed(
-            InstanceConfig {
-                id: "local".into(),
-                name: name.into(),
-                zone: NetworkZone::Local,
-                env: Some("本机".into()),
-                inference_url: inference_url.into(),
-                admin_url: Some(admin_url.into()),
-                is_local: true,
-            },
-            client,
-        );
-    }
-
-    pub fn add_managed_node(&mut self, config: InstanceConfig, client: AdminClient) {
-        self.manager.register_managed(config, client);
-    }
-
-    pub fn add_inference_only_node(&mut self, config: InstanceConfig) {
-        self.manager.register_inference_only(config);
-    }
-
-    pub fn remove_node(&mut self, id: &str) -> bool {
-        let removed = self.manager.unregister(id);
-        if removed && matches!(&self.scope, InstanceScope::Node(cur) if cur == id) {
-            self.scope = InstanceScope::FederationAll;
-        }
-        removed
-    }
-
-    pub async fn refresh_all(&mut self) -> Vec<InstanceSnapshot> {
-        self.manager.refresh_all().await
-    }
-
-    pub async fn refresh_node(&mut self, id: &str) -> Result<InstanceSnapshot, FederationError> {
-        Ok(self.manager.refresh_node(id).await?)
-    }
-
-    pub fn scope(&self) -> &InstanceScope {
-        &self.scope
-    }
-
-    pub fn set_scope(&mut self, scope: InstanceScope) -> bool {
-        match &scope {
-            InstanceScope::FederationAll => {
-                self.scope = scope;
-                true
-            }
-            InstanceScope::Node(id) => {
-                if self.manager.snapshot(id).is_some() {
-                    self.scope = scope;
-                    true
-                } else {
-                    false
-                }
-            }
-        }
-    }
-
-    pub fn snapshot(&self, id: &str) -> Option<&InstanceSnapshot> {
-        self.manager.snapshot(id)
-    }
-
-    pub fn snapshots(&self) -> Vec<InstanceSnapshot> {
-        self.manager.snapshots()
-    }
-
-    pub fn online_summary(&self) -> (usize, usize) {
-        let snaps = self.manager.snapshots();
-        let online = snaps.iter().filter(|s| s.online).count();
-        (online, snaps.len().saturating_sub(online))
-    }
-
-    pub fn grouped_nodes(&self) -> Vec<ZoneGroup> {
-        let snaps = self.manager.snapshots();
-        let order = [
-            NetworkZone::Local,
-            NetworkZone::Intranet,
-            NetworkZone::External,
-        ];
-        order
-            .into_iter()
-            .filter_map(|zone| {
-                let nodes: Vec<InstanceSnapshot> = snaps
-                    .iter()
-                    .filter(|s| s.config.zone == zone)
-                    .cloned()
-                    .collect();
-                if nodes.is_empty() {
-                    None
-                } else {
-                    Some(ZoneGroup {
-                        zone,
-                        label: zone_label(zone),
-                        nodes,
-                    })
-                }
-            })
-            .collect()
-    }
-
-    pub fn active_node_banner(&self) -> Option<String> {
-        let InstanceScope::Node(id) = &self.scope else {
-            return None;
-        };
-        let snap = self.manager.snapshot(id)?;
-        if snap.config.is_local {
-            return None;
-        }
-        let access_hint = match snap.access {
-            NodeAccessMode::Managed => "可管理",
-            NodeAccessMode::InferenceOnly => "仅调用（只读）",
-        };
-        Some(format!(
-            "当前正在操作远程服务器：{}（{} · {}）—— 修改将直接在该服务器生效",
-            snap.config.name,
-            zone_label(snap.config.zone),
-            access_hint
-        ))
-    }
-
-    pub fn target_node_dialog_header(&self, node_id: &str) -> Option<TargetNodeHeader> {
-        let snap = self.manager.snapshot(node_id)?;
-        Some(TargetNodeHeader {
-            node_id: snap.config.id.clone(),
-            node_name: snap.config.name.clone(),
-            zone_label: zone_label(snap.config.zone),
-            instance_id: snap.status.as_ref().map(|s| s.instance_id.clone()),
-            admin_url: snap.config.admin_url.clone(),
-        })
-    }
-
-    pub fn agent_sync_allowed_in_scope(&self) -> bool {
-        match &self.scope {
-            InstanceScope::FederationAll => true,
-            InstanceScope::Node(id) => self.manager.snapshot(id).is_some_and(|s| s.config.is_local),
-        }
-    }
-
-    pub fn aggregated_keypools(&self, zone_filter: Option<NetworkZone>) -> Vec<ScopedPoolView> {
-        let snaps: Vec<InstanceSnapshot> = match &self.scope {
-            InstanceScope::FederationAll => self.manager.snapshots(),
-            InstanceScope::Node(id) => self.manager.snapshot(id).into_iter().cloned().collect(),
-        };
-        let mut out = Vec::new();
-        for snap in snaps {
-            if let Some(z) = zone_filter
-                && snap.config.zone != z
-            {
-                continue;
-            }
-            for pool in snap.keypools {
-                out.push(ScopedPoolView {
-                    node_id: snap.config.id.clone(),
-                    node_name: snap.config.name.clone(),
-                    zone: snap.config.zone,
-                    access: snap.access,
-                    pool,
-                });
-            }
-        }
-        out
-    }
-
-    pub async fn edit_node_pool_strategy(
-        &mut self,
-        node_id: &str,
-        plugin: &str,
-        pool: &str,
-        strategy: &str,
-    ) -> Result<serde_json::Value, FederationError> {
-        let client = self.writable_client(node_id)?;
-        let updated = client.set_pool_strategy(plugin, pool, strategy).await?;
-        let _ = self.manager.refresh_node(node_id).await;
-        Ok(updated)
-    }
-
-    pub async fn add_node_pool_key(
-        &mut self,
-        node_id: &str,
-        plugin: &str,
-        pool: &str,
-        req: &AddPoolKeyRequest,
-    ) -> Result<serde_json::Value, FederationError> {
-        let client = self.writable_client(node_id)?;
-        let updated = client.add_pool_key(plugin, pool, req).await?;
-        let _ = self.manager.refresh_node(node_id).await;
-        Ok(updated)
-    }
-
-    pub async fn trace_request(&self, request_id: &str) -> Vec<NodeTrace> {
-        self.manager.trace_request(request_id).await
-    }
-
-    fn writable_client(&self, node_id: &str) -> Result<AdminClient, FederationError> {
-        let Some(snap) = self.manager.snapshot(node_id) else {
-            return Err(FederationError::UnknownNode(node_id.to_string()));
-        };
-        if snap.access == NodeAccessMode::InferenceOnly {
-            return Err(FederationError::ReadOnlyNode(node_id.to_string()));
-        }
-        self.manager
-            .client(node_id)
-            .cloned()
-            .ok_or_else(|| FederationError::ReadOnlyNode(node_id.to_string()))
     }
 }
 

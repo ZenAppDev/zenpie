@@ -4,10 +4,11 @@ pub(super) mod oauth;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::gateway::Json;
+use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{HeaderName, StatusCode};
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
 use reqwest::Url;
 use serde_json::{Value, json};
 use zenpie_api::{
@@ -638,7 +639,7 @@ async fn fetch_server_tools_via_catalog(
     server_label: Option<&str>,
     agent: Option<&str>,
 ) -> Vec<McpServerToolInfo> {
-    let payload = serde_json::to_vec(&json!({
+    let payload = zenpie_x::json::to_vec(&json!({
         "ctx": {
             "agent": agent,
             "include_dynamic": true,
@@ -661,7 +662,7 @@ async fn fetch_server_tools_via_catalog(
     else {
         return Vec::new();
     };
-    let items: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+    let items: Value = zenpie_x::json::from_slice(&raw).unwrap_or(Value::Null);
     let prefix = format!("{server_id}::");
     let label_prefix = server_label
         .map(str::trim)

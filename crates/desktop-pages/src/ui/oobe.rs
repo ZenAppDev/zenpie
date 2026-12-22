@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use std::collections::BTreeSet;
 
 use cpui::{Place, Ui};
@@ -81,7 +82,7 @@ impl ShellView {
             .center()
             .p(24.0)
             .bg(scrim)
-            .children(|ui| {
+            .show(|ui| {
                 ui.column()
                     .w(620.0)
                     .max_w(660.0)
@@ -93,8 +94,8 @@ impl ShellView {
                     .shadow(blur, oy, shadow_col)
                     .offset(0.0, 8.0 * (1.0 - shown))
                     .opacity(shown)
-                    .children(|ui| {
-                        ui.row().items_center().gap(10.0).children(|ui| {
+                    .show(|ui| {
+                        ui.row().items_center().gap(10.0).show(|ui| {
                             ui.icon(IconName::Modules)
                                 .size(22.0)
                                 .text_color(c(p.accent));
@@ -108,7 +109,7 @@ impl ShellView {
                         )
                         .w_fill();
 
-                        ui.column().w_fill().gap(8.0).children(|ui| {
+                        ui.column().w_fill().gap(8.0).show(|ui| {
                             for (plugin, is_installed) in
                                 RECOMMENDED_PLUGINS.iter().zip(installed.iter())
                             {
@@ -121,9 +122,9 @@ impl ShellView {
                                     .rounded(size::CARD_RADIUS)
                                     .bg(c(p.surface_container))
                                     .border(1.0, c_alpha(p.hairline, 0.7))
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         if *is_installed {
-                                            ui.column().w_fill().min_w(0.0).gap(3.0).children(
+                                            ui.column().w_fill().min_w(0.0).gap(3.0).show(
                                                 |ui| {
                                                     label(
                                                         ui,
@@ -147,7 +148,7 @@ impl ShellView {
                                                 .w_fill()
                                                 .min_w(0.0)
                                                 .gap(3.0)
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     if ui.checkbox(&mut checked, plugin.name)
                                                         .changed()
                                                     {
@@ -170,7 +171,7 @@ impl ShellView {
                             }
                         });
 
-                        ui.column().w_fill().gap(8.0).children(|ui| {
+                        ui.column().w_fill().gap(8.0).show(|ui| {
                             for (title, summary, checked) in [
                                 (
                                     "自动更新（含测试版）",
@@ -191,12 +192,12 @@ impl ShellView {
                                     .rounded(size::CARD_RADIUS)
                                     .bg(c(p.surface_container))
                                     .border(1.0, c_alpha(p.hairline, 0.7))
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         ui.column()
                                             .w_fill()
                                             .min_w(0.0)
                                             .gap(3.0)
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 ui.checkbox(checked, title);
                                                 label(
                                                     ui,
@@ -210,7 +211,7 @@ impl ShellView {
                             }
                         });
 
-                        ui.row().w_fill().justify_between().items_center().children(|ui| {
+                        ui.row().w_fill().justify_between().items_center().show(|ui| {
                             if ui.button("跳过").ghost().clicked() {
                                 skip_clicked = true;
                             }

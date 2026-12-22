@@ -73,21 +73,6 @@ pub const LAYERS: &[Layer] = &[
         allows: &[],
     },
     Layer {
-        name: "zenpie-e2e",
-        role: "端到端测试承载 crate（仅本仓库，不发布）",
-        allows: &[
-            "zenpie-desktop",
-            "zenpie-abi",
-            "zenpie-agent",
-            "zenpie-api",
-            "zenpie-core",
-            "zenpie-decl",
-            "zenpie-host",
-            "zenpie-plugin",
-            "zenpie-x",
-        ],
-    },
-    Layer {
         name: "zenpie-preview",
         role: "插件声明式界面与桌面页面离线预览工具（不发布）",
         allows: &["zenpie-decl", "zenpie-host", "zenpie-desktop"],

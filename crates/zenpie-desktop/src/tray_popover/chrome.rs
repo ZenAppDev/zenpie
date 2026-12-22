@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::{Align, Container, Font, Response, Side, Ui};
 use cpui_icons::IconName;
 
@@ -19,7 +20,7 @@ fn render_refresh_icon_button(ui: &mut Ui<'_>, p: &Palette, hover_bg: cpui::Colo
         .rounded_full()
         .hover(|s| s.bg(hover_bg))
         .center()
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             ui.icon(IconName::Refresh)
                 .size(13.0)
                 .text_color(c(p.text_secondary));
@@ -79,7 +80,7 @@ impl TrayPopoverView {
             ))
             .items_center()
             .gap(2.0)
-            .children(|ui| {
+            .show(|ui| {
                 let (_, prev_resp) = ui
                     .row()
                     .size(18.0, 18.0)
@@ -87,7 +88,7 @@ impl TrayPopoverView {
                     .center()
                     .when(can_prev, |r| r.hover(|s| s.bg(hover_bg)))
                     .when(!can_prev, |r| r.opacity(0.35))
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         ui.icon(IconName::ChevronLeft)
                             .size(11.0)
                             .text_color(c(p.text_secondary));
@@ -99,7 +100,7 @@ impl TrayPopoverView {
                     }
                 }
 
-                ui.row().px(4.0).items_center().children(|ui| {
+                ui.row().px(4.0).items_center().show(|ui| {
                     ui.text(format_args!("{}/{}", page + 1, total_pages))
                         .text_size(11.0)
                         .font_weight(weight(500))
@@ -115,7 +116,7 @@ impl TrayPopoverView {
                     .center()
                     .when(can_next, |r| r.hover(|s| s.bg(hover_bg)))
                     .when(!can_next, |r| r.opacity(0.35))
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         ui.icon(IconName::ChevronRight)
                             .size(11.0)
                             .text_color(c(p.text_secondary));
@@ -166,7 +167,7 @@ impl TrayPopoverView {
             .hover(|s| s.bg(hover_bg))
             .items_center()
             .gap(5.0)
-            .children_with_response(|ui| {
+            .show_with_response(|ui| {
                 ui.text("打开主窗口")
                     .text_size(12.5)
                     .font_weight(weight(500))
@@ -200,7 +201,7 @@ impl TrayPopoverView {
             open_button_placement(self.anchor_edge) == OpenButtonPlacement::Header;
         let dot_col = status_dot_color(p, snap);
         let status_pill_bg = c_alpha(dot_col, if p.is_dark() { 0.18 } else { 0.12 });
-        let copied = self.copied_endpoint;
+        let copied = self.popup.copied_endpoint;
 
         let mut copy_clicked = false;
         let mut refresh_clicked = false;
@@ -213,8 +214,8 @@ impl TrayPopoverView {
             .items_center()
             .justify_between()
             .gap(10.0)
-            .children(|ui| {
-                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                     if let Some(bmp) = &brand_bmp {
                         ui.image(bmp).size(20.0, 20.0);
                     }
@@ -232,7 +233,7 @@ impl TrayPopoverView {
                         .bg(status_pill_bg)
                         .items_center()
                         .gap(5.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.row().size(6.0, 6.0).rounded_full().bg(c(dot_col));
                             ui.text(Self::status_pill_label(snap))
                                 .text_size(11.5)
@@ -249,7 +250,7 @@ impl TrayPopoverView {
                             .rounded_full()
                             .bg(c_alpha(p.surface_container_high, 0.75))
                             .items_center()
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.text("演示")
                                     .text_size(11.0)
                                     .text_color(c(p.text_tertiary))
@@ -258,7 +259,7 @@ impl TrayPopoverView {
                     }
                 });
 
-                ui.row().items_center().gap(6.0).children(|ui| {
+                ui.row().items_center().gap(6.0).show(|ui| {
                     if place_open_in_header {
                         let (_, copy_resp) =
                             ui.row()
@@ -266,7 +267,7 @@ impl TrayPopoverView {
                                 .rounded_full()
                                 .hover(|s| s.bg(hover_bg))
                                 .center()
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     ui.icon(if copied {
                                         IconName::Check
                                     } else {
@@ -302,7 +303,7 @@ impl TrayPopoverView {
                             .hover(|s| s.bg(primary_hover))
                             .items_center()
                             .gap(5.0)
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 ui.text("打开主窗口")
                                     .text_size(12.5)
                                     .font_weight(weight(500))
@@ -334,7 +335,7 @@ impl TrayPopoverView {
                                 .rounded_full()
                                 .hover(|s| s.bg(hover_bg))
                                 .items_center()
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     ui.icon(if copied {
                                         IconName::Check
                                     } else {
@@ -413,7 +414,7 @@ impl TrayPopoverView {
             .w_fill()
             .px(TRACK_OUTER_PAD_X)
             .pb(10.0)
-            .children(|ui| {
+            .show(|ui| {
                 ui.row()
                     .w_fill()
                     .h(36.0)
@@ -423,7 +424,7 @@ impl TrayPopoverView {
                     .border(TRACK_BORDER, track_border)
                     .items_center()
                     .gap(TRACK_GAP)
-                    .children(|ui| {
+                    .show(|ui| {
                         for (tab, natural) in tabs.into_iter().zip(widths) {
                             let is_active = tab == active_tab;
                             let fg = if is_active {
@@ -443,7 +444,7 @@ impl TrayPopoverView {
                                 .items_center()
                                 .justify_center()
                                 .gap(TAB_GAP)
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     if show_icons {
                                         ui.icon(tab.icon()).size(TAB_ICON_SIZE).text_color(c(fg));
                                     }
@@ -518,7 +519,7 @@ impl TrayPopoverView {
         let mut quit_all_clicked = false;
         let mut quit_trigger = None;
 
-        let (_, footer_resp) = ui.column().w_fill().children_with_response(|ui| {
+        let (_, footer_resp) = ui.column().w_fill().show_with_response(|ui| {
             ui.row().w_fill().h(1.0).bg(divider_col);
             ui.row()
                 .w_fill()
@@ -528,7 +529,7 @@ impl TrayPopoverView {
                 .items_center()
                 .justify_between()
                 .gap(10.0)
-                .children(|ui| {
+                .show(|ui| {
                     let (_, status_resp) = ui
                         .row()
                         .w_fill()
@@ -538,7 +539,7 @@ impl TrayPopoverView {
                         .hover(|s| s.bg(hover_bg))
                         .items_center()
                         .gap(6.0)
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             Self::render_status_dot(
                                 ui,
                                 if has_update {
@@ -565,7 +566,7 @@ impl TrayPopoverView {
                     }
 
                     if place_open_in_footer {
-                        ui.row().items_center().gap(6.0).children(|ui| {
+                        ui.row().items_center().gap(6.0).show(|ui| {
                             self.open_main_button(ui, p);
                             let (_, q_resp) = ui
                                 .row()
@@ -575,7 +576,7 @@ impl TrayPopoverView {
                                 .hover(|s| s.bg(hover_bg))
                                 .items_center()
                                 .gap(3.0)
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     ui.text("退出")
                                         .text_size(12.5)
                                         .font_weight(weight(500))
@@ -589,7 +590,7 @@ impl TrayPopoverView {
                             quit_trigger = Some(q_resp);
                         });
                     } else {
-                        ui.row().items_center().gap(4.0).children(|ui| {
+                        ui.row().items_center().gap(4.0).show(|ui| {
                             let (_, ui_resp) = ui
                                 .row()
                                 .h(28.0)
@@ -597,7 +598,7 @@ impl TrayPopoverView {
                                 .rounded_full()
                                 .hover(|s| s.bg(hover_bg))
                                 .center()
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     ui.text("仅退出界面")
                                         .text_size(12.0)
                                         .font_weight(weight(500))
@@ -616,7 +617,7 @@ impl TrayPopoverView {
                                 .rounded_full()
                                 .hover(|s| s.bg(danger_hover))
                                 .center()
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     ui.text("全部退出")
                                         .text_size(12.0)
                                         .font_weight(weight(500))
@@ -668,7 +669,7 @@ impl TrayPopoverView {
             .align(Align::End)
             .w(QUICK_MENU_WIDTH)
             .children(|ui| {
-                ui.column().w_fill().gap(2.0).children(|ui| {
+                ui.column().w_fill().gap(2.0).show(|ui| {
                     let (_, ui_resp) = ui
                         .column()
                         .w_fill()
@@ -677,7 +678,7 @@ impl TrayPopoverView {
                         .rounded(8.0)
                         .hover(|s| s.bg(hover_bg))
                         .gap(2.0)
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             ui.text("仅退出界面")
                                 .text_size(12.5)
                                 .font_weight(weight(500))
@@ -694,7 +695,7 @@ impl TrayPopoverView {
                         ui.close_popover();
                     }
 
-                    ui.row().w_fill().px(8.0).py(2.0).children(|ui| {
+                    ui.row().w_fill().px(8.0).py(2.0).show(|ui| {
                         ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.75));
                     });
 
@@ -706,7 +707,7 @@ impl TrayPopoverView {
                         .rounded(8.0)
                         .hover(|s| s.bg(danger_hover))
                         .gap(2.0)
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             ui.text("全部退出（含本地服务）")
                                 .text_size(12.5)
                                 .font_weight(weight(500))

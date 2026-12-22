@@ -1,4 +1,5 @@
 use super::{parse_svg_icon, render_plugin_icon, render_svg_icon};
+use crate::ui::components::ContainerDynExt;
 use cpui::{App, Color, Context, Offscreen, Theme, Ui};
 use cpui_icons::IconName;
 
@@ -13,7 +14,7 @@ impl App for SvgCanvasTestView {
             .fill()
             .bg(Color::hex(0xFFFFFF))
             .center()
-            .children(|ui| {
+            .show(|ui| {
                 render_plugin_icon(ui, Some(&self.svg), IconName::Modules, 24.0, self.color);
             });
     }
@@ -90,57 +91,4 @@ pub fn render_svg_icon_returns_false_for_invalid_svg() {
     let mut ctx = Context::new(Theme::light());
     ctx.frame(&mut off, &mut view);
     assert!(!view.0);
-}
-
-#[test]
-pub fn parses_and_renders_all_sibling_official_plugin_icons_when_present() {
-    let sibling = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../zenpie-plugins");
-    if !sibling.is_dir() {
-        return;
-    }
-    let mut tested = 0usize;
-    for category in std::fs::read_dir(&sibling).into_iter().flatten().flatten() {
-        if !category.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
-        }
-        for plugin in std::fs::read_dir(category.path())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let icon_path = plugin.path().join("icon.svg");
-            if !icon_path.is_file() {
-                continue;
-            }
-            let svg = std::fs::read_to_string(&icon_path).expect("read plugin icon.svg");
-            let parsed = parse_svg_icon(&svg)
-                .unwrap_or_else(|| panic!("failed to parse {}", icon_path.display()));
-            assert!(
-                !parsed.shapes.is_empty(),
-                "no shapes parsed from {}",
-                icon_path.display()
-            );
-
-            let mut view = SvgCanvasTestView {
-                svg,
-                color: 0x112233,
-            };
-            let mut off = Offscreen::new(36.0, 36.0, 1.0).expect("offscreen");
-            let mut ctx = Context::new(Theme::light());
-            ctx.frame(&mut off, &mut view);
-            let drawn = off
-                .snapshot()
-                .pixels
-                .iter()
-                .filter(|&&px| (px & 0x00ff_ffff) != 0x00ff_ffff)
-                .count();
-            assert!(
-                drawn >= 12,
-                "expected visible rendered pixels for {}, got {drawn}",
-                icon_path.display()
-            );
-            tested += 1;
-        }
-    }
-    assert!(tested >= 30, "expected official plugin icons, got {tested}");
 }

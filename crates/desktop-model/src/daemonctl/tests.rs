@@ -65,9 +65,10 @@ async fn spawn_mock_ipc_daemon(
                     let stop_tx = Arc::clone(&stop_tx);
                     let stopped_flag = Arc::clone(&stopped_flag);
                     async move {
-                        let v: serde_json::Value = serde_json::from_slice(&req).unwrap_or_default();
+                        let v: serde_json::Value =
+                            zenpie_x::json::from_slice(&req).unwrap_or_default();
                         match v.get("cmd").and_then(serde_json::Value::as_str) {
-                            Some("status") => serde_json::to_vec(&json!({
+                            Some("status") => zenpie_x::json::to_vec(&json!({
                                 "ok": {
                                     "version": ver,
                                     "inference_addr": addr_str,
@@ -115,7 +116,7 @@ async fn spawn_mock_status_http_server(
     let http_addr = http_listener.local_addr().expect("http addr");
     let instance_id = instance_id.to_string();
     let http_task = tokio::spawn(async move {
-        let body = serde_json::to_string(&json!({
+        let body = zenpie_x::json::to_string(&json!({
             "version": env!("CARGO_PKG_VERSION"),
             "instance_id": instance_id,
             "zone": "local",
@@ -419,7 +420,7 @@ async fn stop_running_daemon_waits_for_stopping_phase_ipc_to_release() {
         let _ = ipc_server
             .serve(
                 |_req| async move {
-                    serde_json::to_vec(&json!({ "err": "zenpied 正在排空停止" }))
+                    zenpie_x::json::to_vec(&json!({ "err": "zenpied 正在排空停止" }))
                         .unwrap_or_default()
                 },
                 async {
@@ -458,7 +459,7 @@ async fn concurrent_starts_wait_for_starting_daemon_and_attach_without_spawning(
     let secret = "zpa_test_attach_secret";
     std::fs::write(
         dirs.data.join(ADMIN_KEY_FILE),
-        serde_json::to_vec(&json!({ "id": "k1", "secret": secret })).expect("key json"),
+        zenpie_x::json::to_vec(&json!({ "id": "k1", "secret": secret })).expect("key json"),
     )
     .expect("write key file");
 
@@ -480,10 +481,10 @@ async fn concurrent_starts_wait_for_starting_daemon_and_attach_without_spawning(
                     let addr_str = addr_str.clone();
                     async move {
                         if !ready_flag.load(Ordering::SeqCst) {
-                            return serde_json::to_vec(&json!({ "err": "zenpied 正在启动中" }))
+                            return zenpie_x::json::to_vec(&json!({ "err": "zenpied 正在启动中" }))
                                 .unwrap_or_default();
                         }
-                        serde_json::to_vec(&json!({
+                        zenpie_x::json::to_vec(&json!({
                             "ok": {
                                 "version": env!("CARGO_PKG_VERSION"),
                                 "inference_addr": addr_str,
@@ -565,7 +566,7 @@ async fn start_recovers_when_probed_daemon_exits_mid_handshake() {
                             {
                                 let _ = tx.send(());
                             }
-                            serde_json::to_vec(&json!({
+                            zenpie_x::json::to_vec(&json!({
                                 "ok": {
                                     "version": env!("CARGO_PKG_VERSION"),
                                     "inference_addr": dead_str,
@@ -574,7 +575,7 @@ async fn start_recovers_when_probed_daemon_exits_mid_handshake() {
                             }))
                             .unwrap_or_default()
                         } else {
-                            serde_json::to_vec(&json!({ "err": "zenpied 正在排空停止" }))
+                            zenpie_x::json::to_vec(&json!({ "err": "zenpied 正在排空停止" }))
                                 .unwrap_or_default()
                         }
                     }
@@ -593,9 +594,10 @@ async fn start_recovers_when_probed_daemon_exits_mid_handshake() {
                 move |req| {
                     let healthy_str = healthy_str.clone();
                     async move {
-                        let v: serde_json::Value = serde_json::from_slice(&req).unwrap_or_default();
+                        let v: serde_json::Value =
+                            zenpie_x::json::from_slice(&req).unwrap_or_default();
                         match v.get("cmd").and_then(serde_json::Value::as_str) {
-                            Some("status") => serde_json::to_vec(&json!({
+                            Some("status") => zenpie_x::json::to_vec(&json!({
                                 "ok": {
                                     "version": env!("CARGO_PKG_VERSION"),
                                     "inference_addr": healthy_str,
@@ -603,7 +605,7 @@ async fn start_recovers_when_probed_daemon_exits_mid_handshake() {
                                 }
                             }))
                             .unwrap_or_default(),
-                            Some("admin-key.add") => serde_json::to_vec(&json!({
+                            Some("admin-key.add") => zenpie_x::json::to_vec(&json!({
                                 "ok": {
                                     "id": "desktop-1",
                                     "secret": "zpa_recovered_secret",
@@ -707,9 +709,10 @@ async fn stop_running_daemon_falls_back_to_http_admin_shutdown_when_ipc_stop_fai
                 move |req| {
                     let addr_str = addr_str.clone();
                     async move {
-                        let v: serde_json::Value = serde_json::from_slice(&req).unwrap_or_default();
+                        let v: serde_json::Value =
+                            zenpie_x::json::from_slice(&req).unwrap_or_default();
                         match v.get("cmd").and_then(serde_json::Value::as_str) {
-                            Some("status") => serde_json::to_vec(&json!({
+                            Some("status") => zenpie_x::json::to_vec(&json!({
                                 "ok": {
                                     "version": env!("CARGO_PKG_VERSION"),
                                     "inference_addr": addr_str,
@@ -767,9 +770,10 @@ async fn spawn_mock_legacy_ipc_daemon(
                     let stop_tx = Arc::clone(&stop_tx);
                     let stopped_flag = Arc::clone(&stopped_flag);
                     async move {
-                        let v: serde_json::Value = serde_json::from_slice(&req).unwrap_or_default();
+                        let v: serde_json::Value =
+                            zenpie_x::json::from_slice(&req).unwrap_or_default();
                         match v.get("cmd").and_then(serde_json::Value::as_str) {
-                            Some("status") => serde_json::to_vec(&json!({
+                            Some("status") => zenpie_x::json::to_vec(&json!({
                                 "ok": {
                                     "version": ver,
                                     "inference_addr": addr_str,

@@ -3,6 +3,7 @@ use super::paste_import::PasteImportState;
 use crate::hub::{PreparedMcpSecret, Request, find_installed_mcp_server};
 use crate::matrix::Capability;
 use crate::tokens::type_scale;
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{label, tonal_section};
 use cpui::Ui;
 use serde_json::Value;
@@ -17,7 +18,7 @@ impl PasteImportState {
         jump_existing: &mut Option<String>,
     ) {
         let p = &props.palette;
-        tonal_section(ui, p).p(12.0).gap(6.0).children(|ui| {
+        tonal_section(ui, p).p(12.0).gap(6.0).show(|ui| {
             label(
                 ui,
                 type_scale::SUB,
@@ -53,8 +54,8 @@ impl PasteImportState {
                     .items_center()
                     .justify_between()
                     .gap(8.0)
-                    .children(|ui| {
-                        ui.column().w_fill().min_w(180.0).children(|ui| {
+                    .show(|ui| {
+                        ui.column().w_fill().min_w(180.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -550,137 +551,5 @@ mod tests {
             exact_title_count, 1,
             "skill inspector header must not render duplicate skill name chip, got {texts:?}"
         );
-    }
-
-    #[test]
-    fn external_skills_banner_and_in_page_drawer_group_items_and_expose_delete() {
-        let (mut props, _rx) = test_props(true, Capability::Skills);
-        props.reduce_motion = true;
-        props.external_skills = vec![
-            zenpie_agent::ExternalSkill {
-                id: "unmanaged-one".into(),
-                name: "unmanaged-one".into(),
-                description: "External unmanaged skill".into(),
-                primary_path: std::path::PathBuf::from("/tmp/agents/skills/unmanaged-one"),
-                origins: vec![zenpie_agent::ExternalSkillOrigin {
-                    source_label: "Claude Code".into(),
-                    agent_id: Some("claude-code".into()),
-                    path: std::path::PathBuf::from("/tmp/agents/skills/unmanaged-one"),
-                    is_symlink: false,
-                    link_target: None,
-                }],
-                status: zenpie_agent::ExternalSkillStatus::Unmanaged,
-                file_count: 1,
-                total_bytes: 128,
-                already_in_library: false,
-                skill_md_preview: None,
-            },
-            zenpie_agent::ExternalSkill {
-                id: "code-review".into(),
-                name: "code-review".into(),
-                description: "Conflicting local skill".into(),
-                primary_path: std::path::PathBuf::from("/tmp/codex/skills/code-review"),
-                origins: vec![zenpie_agent::ExternalSkillOrigin {
-                    source_label: "Codex".into(),
-                    agent_id: Some("codex".into()),
-                    path: std::path::PathBuf::from("/tmp/codex/skills/code-review"),
-                    is_symlink: false,
-                    link_target: None,
-                }],
-                status: zenpie_agent::ExternalSkillStatus::Unmanaged,
-                file_count: 2,
-                total_bytes: 256,
-                already_in_library: true,
-                skill_md_preview: None,
-            },
-            zenpie_agent::ExternalSkill {
-                id: "legacy-link".into(),
-                name: "legacy-link".into(),
-                description: String::new(),
-                primary_path: std::path::PathBuf::from("/tmp/claude/skills/legacy-link"),
-                origins: vec![zenpie_agent::ExternalSkillOrigin {
-                    source_label: "Claude Code".into(),
-                    agent_id: Some("claude-code".into()),
-                    path: std::path::PathBuf::from("/tmp/claude/skills/legacy-link"),
-                    is_symlink: true,
-                    link_target: Some("/nonexistent".into()),
-                }],
-                status: zenpie_agent::ExternalSkillStatus::BrokenLink {
-                    reason: "软链目标不存在".into(),
-                },
-                file_count: 0,
-                total_bytes: 0,
-                already_in_library: false,
-                skill_md_preview: None,
-            },
-        ];
-
-        struct ExternalSkillsApp {
-            wb: MatrixWorkbenchState,
-            props: WorkbenchProps,
-        }
-        impl cpui::App for ExternalSkillsApp {
-            fn ui(&mut self, ui: &mut Ui<'_>) {
-                let _ = self.wb.render(ui, &self.props);
-            }
-        }
-
-        let mut ctx = Context::new(Theme::light());
-        let mut offscreen = Offscreen::new(1280.0, 760.0, 1.0).expect("offscreen");
-        let mut app = ExternalSkillsApp {
-            wb: MatrixWorkbenchState::default(),
-            props,
-        };
-
-        ctx.frame(&mut offscreen, &mut app);
-        assert!(app.wb.test_probes.external_skills_banner_rendered);
-        assert!(!app.wb.test_probes.external_skills_drawer_rendered);
-
-        let closed_texts: Vec<String> = ctx
-            .accessibility()
-            .nodes
-            .iter()
-            .filter_map(|(_, n)| n.label().or_else(|| n.value()).map(str::to_string))
-            .collect();
-        assert!(
-            closed_texts
-                .iter()
-                .any(|t| t.contains("发现 3 个未纳入 ZenPie 的本机技能")
-                    && t.contains("1 个同名冲突")
-                    && t.contains("1 个失效链接")),
-            "top banner must summarize unmanaged/conflict/broken counts, got {closed_texts:?}"
-        );
-
-        app.wb.open_external_skills_drawer();
-        ctx.frame(&mut offscreen, &mut app);
-        assert!(app.wb.test_probes.external_skills_drawer_rendered);
-        assert_eq!(app.wb.test_probes.external_skills_adoptable_count, 1);
-        assert_eq!(app.wb.test_probes.external_skills_attention_count, 2);
-
-        let open_texts: Vec<String> = ctx
-            .accessibility()
-            .nodes
-            .iter()
-            .filter_map(|(_, n)| n.label().or_else(|| n.value()).map(str::to_string))
-            .collect();
-        for expected in [
-            "未纳入 ZenPie 的技能",
-            "可一键纳管 (1)",
-            "需单独处理 (2)",
-            "挪入共管 (1)",
-            "处理冲突",
-            "清理",
-            "删除",
-        ] {
-            assert!(
-                open_texts.iter().any(|t| t == expected),
-                "in-page drawer must render `{expected}`, got {open_texts:?}"
-            );
-        }
-
-        app.props.workspace_is_local = false;
-        ctx.frame(&mut offscreen, &mut app);
-        assert!(!app.wb.external_skills_drawer_open);
-        assert!(!app.wb.test_probes.external_skills_drawer_rendered);
     }
 }

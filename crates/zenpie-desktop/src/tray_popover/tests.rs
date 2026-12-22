@@ -325,7 +325,7 @@ fn cpui_tray_popover_renders_all_tabs_edges_and_themes_without_overflow() {
 
             if tab == PopoverTab::Agents
                 && edge == PopoverAnchorEdge::Bottom
-                && !app.0.store.snapshot().agents.is_empty()
+                && !app.0.popup.store.snapshot().agents.is_empty()
             {
                 theme_pixels.push(rendered.pixels.clone());
             }
@@ -399,7 +399,8 @@ fn cpui_tray_popover_handles_number_keys_escape_and_blur_dismiss() {
             blur_cb.fetch_add(1, Ordering::SeqCst);
         }),
     );
-    blur_view.opened_at = Instant::now() - POPUP_OUTSIDE_CLICK_GRACE - Duration::from_millis(50);
+    blur_view.popup.opened_at =
+        Instant::now() - POPUP_OUTSIDE_CLICK_GRACE - Duration::from_millis(50);
     let mut blur_app = PopoverApp(blur_view);
     let mut blur_ctx = Context::new(cpui::Theme::light());
     blur_ctx.set_window_focused(true);

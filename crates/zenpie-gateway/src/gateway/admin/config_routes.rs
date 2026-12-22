@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Json;
+use crate::gateway::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -476,7 +476,7 @@ pub(crate) async fn router_status(State(s): State<Arc<Shared>>) -> Json<RouterSt
         return Json(RouterStatus::default());
     };
     let plugin_id = Some(active.plugin_id);
-    let payload = serde_json::to_vec(&json!({
+    let payload = zenpie_x::json::to_vec(&json!({
         "route-ctx": {
             "op": "status",
             "now_ms": s.now_ms(),
@@ -493,8 +493,8 @@ pub(crate) async fn router_status(State(s): State<Arc<Shared>>) -> Json<RouterSt
         )
         .await;
     if let Ok(bytes) = out
-        && let Ok(val @ Value::Object(_)) = serde_json::from_slice::<Value>(&bytes)
-        && let Ok(mut parsed) = serde_json::from_value::<RouterStatus>(val)
+        && let Ok(val @ Value::Object(_)) = zenpie_x::json::from_slice::<Value>(&bytes)
+        && let Ok(mut parsed) = zenpie_x::json::from_value::<RouterStatus>(val)
     {
         parsed.plugin_id = plugin_id;
         return Json(parsed);

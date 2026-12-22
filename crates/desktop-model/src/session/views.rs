@@ -222,26 +222,7 @@ pub fn list_local_only_log_files(logs_dir: &Path) -> Vec<LogFileInfo> {
 
 pub fn open_directory_in_explorer(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}：{e}", dir.display()))?;
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("explorer.exe");
-        c.arg(dir);
-        c
-    };
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("open");
-        c.arg(dir);
-        c
-    };
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(dir);
-        c
-    };
-    cmd.spawn()
-        .map(|_| ())
+    zenpie_x::process::open_path_in_file_manager(dir)
         .map_err(|e| format!("无法打开目录 {}：{e}", dir.display()))
 }
 
@@ -261,7 +242,7 @@ fn parse_status_view_owned(
         .as_object_mut()
         .filter(|m| m.get("status").is_some_and(serde_json::Value::is_object))
         .and_then(|m| m.remove("status"))
-        && let Ok(view) = serde_json::from_value::<StatusView>(nested)
+        && let Ok(view) = zenpie_x::json::from_value::<StatusView>(nested)
         && (view.summary.is_some() || !view.items.is_empty() || !view.notices.is_empty())
     {
         return Some(view);
@@ -271,7 +252,7 @@ fn parse_status_view_owned(
             || obj.contains_key("items")
             || obj.contains_key("notices")
             || obj.contains_key("tone");
-        if looks_like_status && let Ok(view) = serde_json::from_value::<StatusView>(raw) {
+        if looks_like_status && let Ok(view) = zenpie_x::json::from_value::<StatusView>(raw) {
             return Some(view);
         }
     }
@@ -334,7 +315,7 @@ pub async fn fetch_plugin_ui(
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|v| {
-                    serde_json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string())
+                    zenpie_x::json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string())
                 }) {
                 Ok(d) => Ok(d),
                 Err(local_err) => admin
@@ -358,7 +339,8 @@ pub async fn fetch_plugin_ui(
                         .await
                         .map_err(|_| gw_err.to_string())
                         .and_then(|v| {
-                            serde_json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string())
+                            zenpie_x::json::from_value::<PluginUiDescribe>(v)
+                                .map_err(|e| e.to_string())
                         })
                     } else {
                         Err(gw_err.to_string())

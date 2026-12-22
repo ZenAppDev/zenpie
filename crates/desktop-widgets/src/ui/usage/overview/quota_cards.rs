@@ -1,12 +1,10 @@
-use super::{
-    QuotaDisplayAction, QuotaSetupAction, UsageOverviewActions, compute_usage_grid_cols,
-    record_test_bound,
-};
+use super::{QuotaDisplayAction, QuotaSetupAction, UsageOverviewActions, compute_usage_grid_cols};
 use crate::pages::Status;
 use crate::plugins::resolve_plugin_icon_svg;
 use crate::prefs::quota_provider_key;
 use crate::shell::PageId;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, dot, empty_state_card, hairline_h, label, mask_account, mono_chip, section_heading,
     state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
@@ -120,9 +118,9 @@ pub fn render_provider_quota_section(
     } = sec;
     let Some(resp) = &live.provider_quotas else {
         if live.provider_quotas_loading {
-            ui.column().w_fill().gap(12.0).children(|ui| {
+            ui.column().w_fill().gap(12.0).show(|ui| {
                 section_heading(ui, p, IconName::Diagram, "供应商额度与余额", |ui| {
-                    ui.row().items_center().gap(6.0).children(|ui| {
+                    ui.row().items_center().gap(6.0).show(|ui| {
                         ui.spinner().size(13.0);
                         label(ui, type_scale::SUB, p.text_secondary, "正在查询额度信息…");
                     });
@@ -130,7 +128,7 @@ pub fn render_provider_quota_section(
                 tonal_section(ui, p)
                     .p(20.0)
                     .border(1.0, c(p.hairline))
-                    .children(|ui| {
+                    .show(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
@@ -225,14 +223,14 @@ pub fn render_provider_quota_section(
 
     let cols = compute_usage_grid_cols(ui.window_size().0, sidebar_pref_collapsed);
 
-    ui.column().w_fill().gap(12.0).children(|ui| {
+    ui.column().w_fill().gap(12.0).show(|ui| {
 
         section_heading(ui, p, IconName::Diagram, heading_title, |ui| {
             ui.row()
                 .items_center()
                 .flex_wrap()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, &sync_note);
                     if ui.button("去模型供应商管理").ghost().clicked() {
                         actions.nav_target = Some(PageId::Providers);
@@ -269,14 +267,14 @@ pub fn render_provider_quota_section(
                 .px(16.0)
                 .py(12.0)
                 .border(1.0, c(p.hairline))
-                .children(|ui| {
+                .show(|ui| {
                     ui.row()
                         .w_fill()
                         .items_center()
                         .justify_between()
                         .flex_wrap()
                         .gap(12.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -285,7 +283,7 @@ pub fn render_provider_quota_section(
                                     "已隐藏 {hidden_count} 个供应商额度卡片（主窗口与托盘小窗同步生效）"
                                 ),
                             );
-                            ui.row().items_center().gap(8.0).children(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
                                 if ui.button("管理显示").outline().clicked() {
                                     actions.set_manage_quota_mode = Some(true);
                                 }
@@ -303,7 +301,7 @@ pub fn render_provider_quota_section(
                 .w_fill()
                 .gap(size::GRID_GAP)
                 .items_stretch()
-                .children(|ui| {
+                .show(|ui| {
                     for (idx, entry) in visible.into_iter().enumerate() {
                         render_quota_card(
                             ui,
@@ -322,13 +320,12 @@ pub fn render_provider_quota_section(
                         );
                     }
 
-                    for (u_idx, entry) in unconfigured.into_iter().enumerate() {
+                    for entry in unconfigured {
                         render_unconfigured_quota_card(
                             ui,
                             p,
                             live,
                             entry,
-                            visible_len + u_idx,
                             hide_accounts,
                             actions,
                         );
@@ -395,7 +392,7 @@ pub fn render_quota_card(
     let hover_bg = state_layer_hover(p, false);
     let card_status = if is_hidden { Status::Idle } else { status_dot };
 
-    let (_, card_resp) = ui.key(("quota-card", &entry.plugin_id, &entry.provider_id), |ui| {
+    ui.key(("quota-card", &entry.plugin_id, &entry.provider_id), |ui| {
         tonal_section(ui, p)
             .w_fill()
             .min_w(0.0)
@@ -405,7 +402,7 @@ pub fn render_quota_card(
             .hover(|s| s.bg(hover_bg))
             .when(is_hidden, |card| card.opacity(0.62))
             .justify_between()
-            .children_with_response(|ui| {
+            .show(|ui| {
                 ui.row()
                     .w_fill()
                     .h(3.0)
@@ -414,20 +411,20 @@ pub fn render_quota_card(
                     .when(is_hidden || card_status == Status::Idle, |r| {
                         r.opacity(0.28)
                     });
-                ui.column().w_fill().min_w(0.0).gap(12.0).children(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(12.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .min_w(0.0)
                         .items_start()
                         .justify_between()
                         .gap(10.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .min_w(0.0)
                                 .items_center()
                                 .gap(10.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     plugin_icon_badge(
                                         ui,
                                         p,
@@ -437,7 +434,7 @@ pub fn render_quota_card(
                                         34.0,
                                         17.0,
                                     );
-                                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                                    ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                                         label(
                                             ui,
                                             type_scale::GROUP,
@@ -461,7 +458,7 @@ pub fn render_quota_card(
                                     });
                                 });
 
-                            ui.row().items_center().gap(6.0).children(|ui| {
+                            ui.row().items_center().gap(6.0).show(|ui| {
                                 if is_hidden {
                                     status_pill(ui, p, Status::Idle, "已隐藏");
                                 } else if let Some(bal) = &balance_display {
@@ -537,7 +534,7 @@ pub fn render_quota_card(
                     }
                 });
 
-                ui.column().w_fill().min_w(0.0).gap(10.0).children(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(10.0).show(|ui| {
                     hairline_h(ui, p);
                     ui.row()
                         .w_fill()
@@ -546,15 +543,15 @@ pub fn render_quota_card(
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             if ctx.manage_mode {
-                                ui.row().items_center().gap(6.0).children(|ui| {
+                                ui.row().items_center().gap(6.0).show(|ui| {
                                     mono_chip(ui, p, format!("#{}", ctx.idx + 1));
                                     if let Some(tier) = &tier_label {
                                         subtle_pill(ui, p, tier);
                                     }
                                 });
-                                ui.row().flex_wrap().items_center().gap(4.0).children(|ui| {
+                                ui.row().flex_wrap().items_center().gap(4.0).show(|ui| {
                                     if ui.button("上移").ghost().disabled(ctx.idx == 0).clicked()
                                     {
                                         actions.quota_display_action =
@@ -602,7 +599,7 @@ pub fn render_quota_card(
                                     }
                                 });
                             } else {
-                                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                                ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                                     dot(ui, p, card_status);
                                     if let Some(tier) = &tier_label {
                                         subtle_pill(ui, p, tier);
@@ -627,9 +624,8 @@ pub fn render_quota_card(
                             }
                         });
                 });
-            })
+            });
     });
-    record_test_bound(format!("quota-card-{}", ctx.idx), card_resp.rect());
 }
 
 pub fn render_quota_card_body(
@@ -719,14 +715,14 @@ pub fn render_quota_card_window(
         _ => p.text_primary,
     };
 
-    ui.column().w_fill().min_w(0.0).gap(6.0).children(|ui| {
+    ui.column().w_fill().min_w(0.0).gap(6.0).show(|ui| {
         ui.row()
             .w_fill()
             .min_w(0.0)
             .items_center()
             .justify_between()
             .gap(8.0)
-            .children(|ui| {
+            .show(|ui| {
                 label(ui, type_scale::SUB, p.text_secondary, &win.name)
                     .font_weight(weight(500))
                     .truncate();
@@ -763,7 +759,7 @@ pub fn render_quota_card_window(
                 .items_center()
                 .justify_between()
                 .gap(6.0)
-                .children(|ui| {
+                .show(|ui| {
                     if let Some(sub) = &sub_detail {
                         label(ui, type_scale::CAPTION, p.text_secondary, sub).tabular_nums(true);
                     }
@@ -773,7 +769,7 @@ pub fn render_quota_card_window(
                             .py(1.0)
                             .rounded(5.0)
                             .bg(c_alpha(p.surface_container_high(), 0.72))
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_tertiary(), r)
                                     .tabular_nums(true);
                             });
@@ -788,7 +784,6 @@ pub fn render_unconfigured_quota_card(
     p: &Palette,
     live: &LiveMatrix,
     entry: &ProviderQuotaEntry,
-    card_idx: usize,
     hide_accounts: bool,
     actions: &mut UsageOverviewActions,
 ) {
@@ -816,7 +811,7 @@ pub fn render_unconfigured_quota_card(
     );
     let hover_bg = state_layer_hover(p, false);
 
-    let (_, card_resp) = ui.key(
+    ui.key(
         ("quota-setup-card", &entry.plugin_id, &entry.provider_id),
         |ui| {
             tonal_section(ui, p)
@@ -827,21 +822,21 @@ pub fn render_unconfigured_quota_card(
                 .border(1.0, c(p.hairline))
                 .hover(|s| s.bg(hover_bg))
                 .justify_between()
-                .children_with_response(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(10.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(10.0).show(|ui| {
                         ui.row()
                             .w_fill()
                             .min_w(0.0)
                             .items_start()
                             .justify_between()
                             .gap(10.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.row()
                                     .w_fill()
                                     .min_w(0.0)
                                     .items_center()
                                     .gap(10.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         plugin_icon_badge(
                                             ui,
                                             p,
@@ -851,7 +846,7 @@ pub fn render_unconfigured_quota_card(
                                             34.0,
                                             17.0,
                                         );
-                                        ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                                        ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                                             label(ui, type_scale::GROUP, p.text_primary, &title)
                                                 .w_fill()
                                                 .truncate();
@@ -873,7 +868,7 @@ pub fn render_unconfigured_quota_card(
                             .line_clamp(2);
                     });
 
-                    ui.column().w_fill().min_w(0.0).gap(10.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(10.0).show(|ui| {
                         hairline_h(ui, p);
                         ui.row()
                             .w_fill()
@@ -882,7 +877,7 @@ pub fn render_unconfigured_quota_card(
                             .items_center()
                             .justify_between()
                             .gap(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 subtle_pill(ui, p, "管理密钥");
                                 if ui.button("去填写管理密钥").outline().clicked() {
                                     actions.quota_setup_action = match quota_pool {
@@ -898,8 +893,7 @@ pub fn render_unconfigured_quota_card(
                                 }
                             });
                     });
-                })
+                });
         },
     );
-    record_test_bound(format!("quota-card-{card_idx}"), card_resp.rect());
 }

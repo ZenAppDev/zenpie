@@ -1,5 +1,6 @@
 use crate::local_import::ProbedLocalImport;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, label, mono_text, pointer_on_hover, state_layer_hover, weight,
 };
@@ -24,7 +25,7 @@ pub fn render_local_import_section(
         label(ui, type_scale::SUB, p.text_secondary, inst);
     }
     let hover_bg = state_layer_hover(p, false);
-    ui.column().w_fill().gap(8.0).children(|ui| {
+    ui.column().w_fill().gap(8.0).show(|ui| {
         for (idx, src) in local.sources.iter().enumerate() {
             let detected = src.is_detected();
             let selected = idx == *state.selected_source && detected;
@@ -47,13 +48,13 @@ pub fn render_local_import_section(
                 .bg(bg_col)
                 .border(1.0, border_col)
                 .when(detected && !selected, |r| r.hover(|h| h.bg(hover_bg)))
-                .children_with_response(|ui| {
+                .show_with_response(|ui| {
                     ui.row()
                         .w_fill()
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,

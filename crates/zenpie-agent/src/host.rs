@@ -225,13 +225,13 @@ impl LocalHost {
         };
         let active: BTreeSet<String> = std::fs::read(data_dir.join(ACTIVE_FILE))
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| zenpie_x::json::from_slice(&b).ok())
             .unwrap_or_default();
         let settings = Arc::new(LocalSettings::new(data_dir.clone()));
         let saved: BTreeMap<String, BTreeMap<String, Value>> =
             std::fs::read(data_dir.join(SETTINGS_FILE))
                 .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
+                .and_then(|b| zenpie_x::json::from_slice(&b).ok())
                 .unwrap_or_default();
         for (plugin, modules) in &saved {
             for (module, value) in modules {
@@ -390,7 +390,7 @@ impl LocalHost {
             next.entry(plugin_id.to_string())
                 .or_default()
                 .insert(module_id.to_string(), value.clone());
-            let bytes = serde_json::to_vec_pretty(&next).map_err(io)?;
+            let bytes = zenpie_x::json::to_vec_pretty(&next).map_err(io)?;
             (next, bytes)
         };
         zenpie_x::atomic_write_restricted(&self.data_dir.join(SETTINGS_FILE), &bytes)
@@ -813,7 +813,7 @@ impl LocalHost {
             .plugin(&id)
             .await
             .map_err(|e| HostError::Plugin(e.to_string()))?;
-        let bytes = serde_json::to_vec(&args).map_err(io)?;
+        let bytes = zenpie_x::json::to_vec(&args).map_err(io)?;
         plugin
             .call(
                 &CallContext::host(),
@@ -841,7 +841,7 @@ impl LocalHost {
             .plugin(plugin_id)
             .await
             .map_err(|e| HostError::Plugin(e.to_string()))?;
-        let bytes = serde_json::to_vec(&args).map_err(io)?;
+        let bytes = zenpie_x::json::to_vec(&args).map_err(io)?;
         plugin
             .call(&CallContext::host(), "ui-decl", method, bytes)
             .await

@@ -3,6 +3,7 @@ use crate::federation::zone_label;
 use crate::pages::Status;
 use crate::plugins::{InstalledPluginRow, PluginHost};
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, dot, hairline_h, hairline_v, info_pill, label, pointer_on_hover, scroll_column,
     segmented_control, state_layer_hover, status_color, subtle_pill, weight,
@@ -49,13 +50,13 @@ pub fn render_provider_left_rail(
     let show_remote = *location_filter != 1;
     let mut action: Option<RailAction> = None;
 
-    ui.row().w(PROVIDER_RAIL_W + 1.0).h_fill().children(|ui| {
+    ui.row().w(PROVIDER_RAIL_W + 1.0).h_fill().show(|ui| {
         ui.column()
             .w(PROVIDER_RAIL_W)
             .h_fill()
             .bg(c(p.surface_container))
-            .children(|ui| {
-                ui.column().w_fill().p(10.0).gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.column().w_fill().p(10.0).gap(8.0).show(|ui| {
                     ui.text_input(search_query)
                         .placeholder("搜索供应商或模型…")
                         .icon(IconName::Search)
@@ -69,7 +70,7 @@ pub fn render_provider_left_rail(
                 });
                 hairline_h(ui, p);
 
-                scroll_column(ui).px(8.0).py(8.0).gap(4.0).children(|ui| {
+                scroll_column(ui).px(8.0).py(8.0).gap(4.0).show(|ui| {
                     if show_local {
                         for group in params.groups {
                             let selected = group.key == params.active_key;
@@ -114,7 +115,7 @@ pub fn render_provider_left_rail(
                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                     .when(selected, |d| d.bg(c(p.primary_container)))
                                     .when(!selected, |d| d.hover(|h| h.bg(hover_bg)))
-                                    .children_with_response(|ui| {
+                                    .show_with_response(|ui| {
                                         plugin_icon_badge(
                                             ui,
                                             p,
@@ -125,19 +126,19 @@ pub fn render_provider_left_rail(
                                             21.0,
                                         );
 
-                                        ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                                        ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                                             ui.row()
                                                 .w_fill()
                                                 .items_center()
                                                 .justify_between()
                                                 .gap(8.0)
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     ui.row()
                                                         .w_fill()
                                                         .min_w(0.0)
                                                         .items_center()
                                                         .gap(6.0)
-                                                        .children(|ui| {
+                                                        .show(|ui| {
                                                             label(
                                                                 ui,
                                                                 type_scale::BODY,
@@ -154,51 +155,43 @@ pub fn render_provider_left_rail(
                                                                 subtle_pill(ui, p, "自定义");
                                                             }
                                                         });
-                                                    ui.row().items_center().gap(4.0).children(
-                                                        |ui| {
-                                                            dot(ui, p, group.status);
-                                                            label(
-                                                                ui,
-                                                                type_scale::CAPTION,
-                                                                status_fg,
-                                                                status_text,
-                                                            );
-                                                        },
-                                                    );
+                                                    ui.row().items_center().gap(4.0).show(|ui| {
+                                                        dot(ui, p, group.status);
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            status_fg,
+                                                            status_text,
+                                                        );
+                                                    });
                                                 });
 
-                                            ui.row().w_fill().items_center().gap(12.0).children(
-                                                |ui| {
-                                                    ui.row().items_center().gap(4.0).children(
-                                                        |ui| {
-                                                            ui.icon(IconName::Key)
-                                                                .size(11.5)
-                                                                .text_color(c(sub_fg));
-                                                            label(
-                                                                ui,
-                                                                type_scale::CAPTION,
-                                                                sub_fg,
-                                                                group.total_keys,
-                                                            )
-                                                            .tabular_nums(true);
-                                                        },
-                                                    );
-                                                    ui.row().items_center().gap(4.0).children(
-                                                        |ui| {
-                                                            ui.icon(IconName::Cube)
-                                                                .size(11.5)
-                                                                .text_color(c(sub_fg));
-                                                            label(
-                                                                ui,
-                                                                type_scale::CAPTION,
-                                                                sub_fg,
-                                                                &models_text,
-                                                            )
-                                                            .tabular_nums(true);
-                                                        },
-                                                    );
-                                                },
-                                            );
+                                            ui.row().w_fill().items_center().gap(12.0).show(|ui| {
+                                                ui.row().items_center().gap(4.0).show(|ui| {
+                                                    ui.icon(IconName::Key)
+                                                        .size(11.5)
+                                                        .text_color(c(sub_fg));
+                                                    label(
+                                                        ui,
+                                                        type_scale::CAPTION,
+                                                        sub_fg,
+                                                        group.total_keys,
+                                                    )
+                                                    .tabular_nums(true);
+                                                });
+                                                ui.row().items_center().gap(4.0).show(|ui| {
+                                                    ui.icon(IconName::Cube)
+                                                        .size(11.5)
+                                                        .text_color(c(sub_fg));
+                                                    label(
+                                                        ui,
+                                                        type_scale::CAPTION,
+                                                        sub_fg,
+                                                        &models_text,
+                                                    )
+                                                    .tabular_nums(true);
+                                                });
+                                            });
 
                                             if let Some(note) = &search_note {
                                                 label(
@@ -225,12 +218,9 @@ pub fn render_provider_left_rail(
 
                     if show_remote && !params.peers.is_empty() {
                         if show_local && !params.groups.is_empty() {
-                            ui.column()
-                                .w_fill()
-                                .py(4.0)
-                                .children(|ui| hairline_h(ui, p));
+                            ui.column().w_fill().py(4.0).show(|ui| hairline_h(ui, p));
                         }
-                        ui.row().w_fill().px(8.0).py(4.0).children(|ui| {
+                        ui.row().w_fill().px(8.0).py(4.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::CAPTION,
@@ -268,14 +258,14 @@ pub fn render_provider_left_rail(
                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                     .when(selected, |d| d.bg(c(p.primary_container)))
                                     .when(!selected, |d| d.hover(|h| h.bg(hover_bg)))
-                                    .children_with_response(|ui| {
+                                    .show_with_response(|ui| {
                                         ui.row()
                                             .w_fill()
                                             .items_center()
                                             .justify_between()
                                             .gap(6.0)
-                                            .children(|ui| {
-                                                ui.row().w_fill().items_center().gap(7.0).children(
+                                            .show(|ui| {
+                                                ui.row().w_fill().items_center().gap(7.0).show(
                                                     |ui| {
                                                         dot(ui, p, st);
                                                         label(
@@ -298,7 +288,7 @@ pub fn render_provider_left_rail(
                                                     format!("{} 模型", pr.model_count),
                                                 );
                                             });
-                                        ui.row().w_fill().pl(14.0).children(|ui| {
+                                        ui.row().w_fill().pl(14.0).show(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::CAPTION,
@@ -318,10 +308,7 @@ pub fn render_provider_left_rail(
 
                     if show_local && !params.inactive_plugins.is_empty() {
                         let count = params.inactive_plugins.len();
-                        ui.column()
-                            .w_fill()
-                            .py(4.0)
-                            .children(|ui| hairline_h(ui, p));
+                        ui.column().w_fill().py(4.0).show(|ui| hairline_h(ui, p));
                         let (_, toggle_resp) = ui
                             .row()
                             .w_fill()
@@ -331,7 +318,7 @@ pub fn render_provider_left_rail(
                             .hover(|h| h.bg(hover_bg))
                             .items_center()
                             .gap(6.0)
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 ui.icon(if *inactive_open {
                                     IconName::ChevronDown
                                 } else {
@@ -380,13 +367,13 @@ pub fn render_provider_left_rail(
                                         .items_center()
                                         .justify_between()
                                         .gap(6.0)
-                                        .children_with_response(|ui| {
+                                        .show_with_response(|ui| {
                                             ui.row()
                                                 .w_fill()
                                                 .min_w(0.0)
                                                 .items_center()
                                                 .gap(8.0)
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     render_plugin_icon(
                                                         ui,
                                                         params.live.plugin_icon_svg(&pl.id),
@@ -401,38 +388,36 @@ pub fn render_provider_left_rail(
                                                             p.text_secondary
                                                         }),
                                                     );
-                                                    ui.column().w_fill().min_w(0.0).children(
-                                                        |ui| {
-                                                            label(
-                                                                ui,
-                                                                type_scale::SUB,
-                                                                title_fg,
-                                                                display,
-                                                            )
-                                                            .font_weight(weight(if selected {
-                                                                600
+                                                    ui.column().w_fill().min_w(0.0).show(|ui| {
+                                                        label(
+                                                            ui,
+                                                            type_scale::SUB,
+                                                            title_fg,
+                                                            display,
+                                                        )
+                                                        .font_weight(weight(if selected {
+                                                            600
+                                                        } else {
+                                                            500
+                                                        }))
+                                                        .truncate();
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            if needs_confirm {
+                                                                p.warn
+                                                            } else if selected {
+                                                                p.on_primary_container
                                                             } else {
-                                                                500
-                                                            }))
-                                                            .truncate();
-                                                            label(
-                                                                ui,
-                                                                type_scale::CAPTION,
-                                                                if needs_confirm {
-                                                                    p.warn
-                                                                } else if selected {
-                                                                    p.on_primary_container
-                                                                } else {
-                                                                    p.text_tertiary
-                                                                },
-                                                                if needs_confirm {
-                                                                    "待确认权限"
-                                                                } else {
-                                                                    "已停用"
-                                                                },
-                                                            );
-                                                        },
-                                                    );
+                                                                p.text_tertiary
+                                                            },
+                                                            if needs_confirm {
+                                                                "待确认权限"
+                                                            } else {
+                                                                "已停用"
+                                                            },
+                                                        );
+                                                    });
                                                 });
                                             if needs_confirm
                                                 && let Some(expected_sha256) = pl.sha256.clone()
@@ -464,7 +449,7 @@ pub fn render_provider_left_rail(
                     .justify_between()
                     .flex_wrap()
                     .gap(6.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         if ui.button("+ 自定义供应商").outline().clicked() {
                             action =
                                 Some(RailAction::OpenCustomStd(params.custom_plugin_id.clone()));

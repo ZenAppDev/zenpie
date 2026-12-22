@@ -151,7 +151,8 @@ fn build_local_tree(
             )
         })?;
         let envelope = SecretsEnvelope::seal_map(key, &gw.secrets, existing_remote_secrets)?;
-        let val = serde_json::to_value(&envelope).map_err(|e| SyncError::Invalid(e.to_string()))?;
+        let val =
+            zenpie_x::json::to_value(&envelope).map_err(|e| SyncError::Invalid(e.to_string()))?;
         tree.insert(
             "secrets/secrets.enc.json".into(),
             canonical_json_bytes(&val),
@@ -167,7 +168,7 @@ fn parse_remote_secrets(
     let Some(raw) = remote.get("secrets/secrets.enc.json") else {
         return Ok(None);
     };
-    let env: SecretsEnvelope = serde_json::from_slice(raw)
+    let env: SecretsEnvelope = zenpie_x::json::from_slice(raw)
         .map_err(|e| SyncError::DecryptFailed(format!("secrets/secrets.enc.json 格式损坏：{e}")))?;
     Ok(Some(env))
 }
@@ -187,7 +188,7 @@ fn verify_and_open_remote_secrets(
         SyncError::DecryptFailed("远端包含加密凭据且本机已开启 sync_secrets，但缺少 SyncKey".into())
     })?;
     if let Some(raw_manifest) = remote.get("manifest.json")
-        && let Ok(manifest) = serde_json::from_slice::<SyncManifest>(raw_manifest)
+        && let Ok(manifest) = zenpie_x::json::from_slice::<SyncManifest>(raw_manifest)
         && let Some(expected_fp) = manifest.sync_key_fingerprint.as_deref()
     {
         key.verify_fingerprint(expected_fp)?;
@@ -851,7 +852,7 @@ async fn sync_push_with_cfg(
             file_updated_at: next_file_updated_at.clone(),
         };
         let manifest_val =
-            serde_json::to_value(&manifest).map_err(|e| SyncError::Invalid(e.to_string()))?;
+            zenpie_x::json::to_value(&manifest).map_err(|e| SyncError::Invalid(e.to_string()))?;
         merged_files.insert("manifest.json".into(), canonical_json_bytes(&manifest_val));
 
         let commit_msg = message

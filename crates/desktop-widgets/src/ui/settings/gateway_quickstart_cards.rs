@@ -1,5 +1,6 @@
 use super::keys_zones::outlined_card;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     bounded_scroll_box, c, c_alpha, hairline_h, label, mono_text, pointer_on_hover,
     state_layer_hover, status_pill, weight,
@@ -36,9 +37,9 @@ pub fn render_bottom_matrix_and_policy(
             .w_fill()
             .items_stretch()
             .gap(16.0)
-            .children(&mut render_pair);
+            .show(&mut render_pair);
     } else {
-        ui.column().w_fill().gap(16.0).children(&mut render_pair);
+        ui.column().w_fill().gap(16.0).show(&mut render_pair);
     }
 }
 
@@ -50,12 +51,12 @@ pub fn render_compat_policy_card(
     matrix: &ProtocolMatrixModel,
     actions: &mut Vec<ProtocolAction>,
 ) {
-    let (_, policy_resp) = outlined_card(ui, p)
+    outlined_card(ui, p)
         .min_w(0.0)
         .p(18.0)
         .gap(10.0)
-        .children_with_response(|ui| {
-            ui.column().w_fill().gap(2.0).children(|ui| {
+        .show(|ui| {
+            ui.column().w_fill().gap(2.0).show(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, "协议兼容策略")
                     .font_weight(weight(600));
                 label(
@@ -68,12 +69,6 @@ pub fn render_compat_policy_card(
             hairline_h(ui, p);
             render_compat_policy_controls(ui, p, cfg, state, matrix, actions);
         });
-    #[cfg(any(test, feature = "test-probes"))]
-    super::gateway::LAST_GATEWAY_PROBE.with(|slot| {
-        slot.borrow_mut().policy_card_rect = Some(policy_resp.rect());
-    });
-    #[cfg(not(any(test, feature = "test-probes")))]
-    let _ = policy_resp;
 }
 
 pub fn render_model_picker(
@@ -89,7 +84,7 @@ pub fn render_model_picker(
         .to_string();
 
     let mut trigger = None;
-    ui.row().items_center().gap(6.0).children(|ui| {
+    ui.row().items_center().gap(6.0).show(|ui| {
         label(ui, type_scale::CAPTION, p.text_secondary, "示例模型：");
         let (_, resp) = ui
             .row()
@@ -103,7 +98,7 @@ pub fn render_model_picker(
             .border(1.0, c(p.hairline))
             .hover(|s| s.bg(hover_bg))
             .items_center()
-            .children_with_response(|ui| {
+            .show_with_response(|ui| {
                 mono_text(ui, p.text_primary, &current_text).truncate();
                 ui.icon(IconName::ChevronDown)
                     .size(12.0)
@@ -119,9 +114,9 @@ pub fn render_model_picker(
             .align(Align::Start)
             .w(240.0)
             .children(|ui| {
-                bounded_scroll_box(ui, 220.0).gap(3.0).children(|ui| {
+                bounded_scroll_box(ui, 220.0).gap(3.0).show(|ui| {
                     if models.is_empty() {
-                        ui.row().px(9.0).py(6.0).children(|ui| {
+                        ui.row().px(9.0).py(6.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::CAPTION,
@@ -143,7 +138,7 @@ pub fn render_model_picker(
                                 .when(!sel, |r| r.hover(|s| s.bg(hover_bg)))
                                 .items_center()
                                 .justify_between()
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     mono_text(
                                         ui,
                                         if sel {
@@ -187,11 +182,11 @@ pub fn render_numbered_code_box(ui: &mut Ui<'_>, p: &Palette, code: &str) {
         .bg(c(p.surface_container_low))
         .border(1.0, c(p.hairline))
         .items_start()
-        .children(|ui| {
-            ui.column().min_w(18.0).items_end().children(|ui| {
+        .show(|ui| {
+            ui.column().min_w(18.0).items_end().show(|ui| {
                 mono_text(ui, p.text_tertiary, &line_nums).tabular_nums(true);
             });
-            ui.column().w_fill().min_w(0.0).children(|ui| {
+            ui.column().w_fill().min_w(0.0).show(|ui| {
                 mono_text(ui, p.text_primary, code).w_fill().selectable();
             });
         });
@@ -205,17 +200,17 @@ pub fn render_compact_protocol_matrix_card(
     catalog: Option<&ProtocolCatalogMeta>,
     caps: Option<&ProtocolCapabilities>,
 ) {
-    let (_, matrix_resp) = outlined_card(ui, p)
+    outlined_card(ui, p)
         .min_w(0.0)
         .p(18.0)
         .gap(10.0)
-        .children_with_response(|ui| {
+        .show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(
                         ui,
                         type_scale::GROUP,
@@ -242,8 +237,8 @@ pub fn render_compact_protocol_matrix_card(
                 .w_fill()
                 .rounded(size::COMPACT_TRACK_RADIUS)
                 .border(1.0, c(p.hairline))
-                .children(|ui| {
-                    ui.row().w_fill().px(1.0).pt(1.0).children(|ui| {
+                .show(|ui| {
+                    ui.row().w_fill().px(1.0).pt(1.0).show(|ui| {
                         ui.row()
                             .w_fill()
                             .px(9.0)
@@ -251,8 +246,8 @@ pub fn render_compact_protocol_matrix_card(
                             .bg(c(p.surface_container_low))
                             .items_center()
                             .gap(6.0)
-                            .children(|ui| {
-                                ui.row().w(84.0).min_w(0.0).children(|ui| {
+                            .show(|ui| {
+                                ui.row().w(84.0).min_w(0.0).show(|ui| {
                                     label(
                                         ui,
                                         type_scale::CAPTION,
@@ -263,7 +258,7 @@ pub fn render_compact_protocol_matrix_card(
                                 for to in &matrix.protocols {
                                     let spec = protocol_spec(to, catalog, caps);
                                     let short = compact_matrix_col_label(&spec.short_label);
-                                    ui.row().w_fill().min_w(0.0).center().children(|ui| {
+                                    ui.row().w_fill().min_w(0.0).center().show(|ui| {
                                         label(ui, type_scale::CAPTION, p.text_primary, short)
                                             .font_weight(weight(600))
                                             .truncate();
@@ -282,15 +277,15 @@ pub fn render_compact_protocol_matrix_card(
                             .py(6.0)
                             .items_center()
                             .gap(6.0)
-                            .children(|ui| {
-                                ui.row().w(84.0).min_w(0.0).children(|ui| {
+                            .show(|ui| {
+                                ui.row().w(84.0).min_w(0.0).show(|ui| {
                                     label(ui, type_scale::CAPTION, p.text_primary, row_short)
                                         .font_weight(weight(500))
                                         .truncate();
                                 });
                                 for to in &matrix.protocols {
                                     let cell = matrix.cell(from, to);
-                                    ui.row().w_fill().min_w(0.0).center().children(|ui| {
+                                    ui.row().w_fill().min_w(0.0).center().show(|ui| {
                                         render_compact_matrix_badge(ui, p, cell);
                                     });
                                 }
@@ -304,12 +299,6 @@ pub fn render_compact_protocol_matrix_card(
                 .unwrap_or("协议相同时优先直接转发，协议不同时自动互转请求与流式响应。");
             label(ui, type_scale::CAPTION, p.text_tertiary, note).w_fill();
         });
-    #[cfg(any(test, feature = "test-probes"))]
-    super::gateway::LAST_GATEWAY_PROBE.with(|slot| {
-        slot.borrow_mut().matrix_card_rect = Some(matrix_resp.rect());
-    });
-    #[cfg(not(any(test, feature = "test-probes")))]
-    let _ = matrix_resp;
 }
 
 pub fn compact_matrix_col_label(raw: &str) -> &str {
@@ -331,7 +320,7 @@ pub fn render_compact_matrix_badge(ui: &mut Ui<'_>, p: &Palette, cell: MatrixCel
         .rounded(size::COMPACT_CONTROL_RADIUS)
         .bg(bg)
         .center()
-        .children(|ui| {
+        .show(|ui| {
             ui.text(cell.label())
                 .text_size(11.0)
                 .font_weight(weight(500))

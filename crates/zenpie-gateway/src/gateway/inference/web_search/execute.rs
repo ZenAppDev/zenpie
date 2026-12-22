@@ -107,7 +107,7 @@ async fn call_provider_round(
     params: &EmulateParams,
     req_json: &Value,
 ) -> Result<(u16, Vec<Value>, Body, CallOutput), EmulateDispatchError> {
-    let bytes = serde_json::to_vec(req_json).unwrap_or_default();
+    let bytes = zenpie_x::json::to_vec(req_json).unwrap_or_default();
     let provider = params.provider.clone();
     let pool = params.pool.clone();
     let path = params.upstream_path.clone();
@@ -120,7 +120,7 @@ async fn call_provider_round(
             "call",
             vec![Body::from_bytes(bytes)],
             move |h| {
-                serde_json::to_vec(&json!({
+                zenpie_x::json::to_vec(&json!({
                     "provider-id": provider,
                     "cred": {"pool": pool},
                     "req": {"method": "POST", "url": path, "headers": headers, "body": h[0], "timeout-ms": 600_000},
@@ -149,7 +149,7 @@ async fn call_provider_round(
 }
 
 fn pack_round_step_input(header_json: &Value, raw_upstream: &[u8]) -> Bytes {
-    let header_bytes = serde_json::to_vec(header_json).unwrap_or_default();
+    let header_bytes = zenpie_x::json::to_vec(header_json).unwrap_or_default();
     let len = header_bytes.len() as u32;
     let mut out = Vec::with_capacity(4 + header_bytes.len() + raw_upstream.len());
     out.extend_from_slice(&len.to_le_bytes());
@@ -201,7 +201,7 @@ async fn plugin_parse_emit_round(
         )
         .await
         .ok()??;
-    let val: Value = serde_json::from_slice(&out_bytes).ok()?;
+    let val: Value = zenpie_x::json::from_slice(&out_bytes).ok()?;
     Some(RoundStepOutput {
         parsed: val.get("parsed").cloned().unwrap_or(Value::Null),
         frames: json_string_array(val.get("frames")),
@@ -222,7 +222,7 @@ async fn plugin_emit_searches(
     if let Some(s) = searches {
         payload["searches"] = Value::Array(s.to_vec());
     }
-    let body = Bytes::from(serde_json::to_vec(&payload).unwrap_or_default());
+    let body = Bytes::from(zenpie_x::json::to_vec(&payload).unwrap_or_default());
     let out_bytes = params
         .shared
         .protocol
@@ -235,7 +235,7 @@ async fn plugin_emit_searches(
         )
         .await
         .ok()??;
-    let val: Value = serde_json::from_slice(&out_bytes).ok()?;
+    let val: Value = zenpie_x::json::from_slice(&out_bytes).ok()?;
     Some((
         json_string_array(val.get("frames")),
         json_string_array(val.get("formatted_results")),
@@ -278,12 +278,12 @@ async fn plugin_append_round(
                 req_ctx,
                 url: &params.upstream_path,
                 headers: Vec::new(),
-                body: Bytes::from(serde_json::to_vec(&payload).unwrap_or_default()),
+                body: Bytes::from(zenpie_x::json::to_vec(&payload).unwrap_or_default()),
             },
         )
         .await
         .ok()??;
-    serde_json::from_slice::<Value>(&out.body).ok()
+    zenpie_x::json::from_slice::<Value>(&out.body).ok()
 }
 
 async fn plugin_finish(
@@ -309,11 +309,11 @@ async fn plugin_finish(
             &params.ctx,
             "ws-finish",
             json!({"schema_version": 1}),
-            Bytes::from(serde_json::to_vec(&payload).unwrap_or_default()),
+            Bytes::from(zenpie_x::json::to_vec(&payload).unwrap_or_default()),
         )
         .await
         .ok()??;
-    serde_json::from_slice::<Value>(&out_bytes).ok()
+    zenpie_x::json::from_slice::<Value>(&out_bytes).ok()
 }
 
 async fn run_standin_searches(
@@ -332,7 +332,7 @@ async fn run_standin_searches(
                 .get("args_raw")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let args: Value = serde_json::from_str(args_raw).unwrap_or_else(|_| json!({}));
+            let args: Value = zenpie_x::json::from_str(args_raw).unwrap_or_else(|_| json!({}));
             let query = args
                 .get("query")
                 .and_then(Value::as_str)
@@ -457,7 +457,7 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
     } else {
         json!({})
     };
-    let bytes = serde_json::to_vec(&json_body).unwrap_or_default();
+    let bytes = zenpie_x::json::to_vec(&json_body).unwrap_or_default();
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(
         HeaderName::from_static("content-type"),

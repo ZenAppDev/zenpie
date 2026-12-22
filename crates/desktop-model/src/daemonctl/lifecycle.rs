@@ -1,27 +1,25 @@
 use std::future::Future;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-use crate::client::AdminClient;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_x::ipc::Endpoint;
 
-use super::{ADMIN_KEY_FILE, DaemonError, io};
+#[cfg(test)]
+pub use zenpie_x::daemon::derive_admin_key_paths;
+pub use zenpie_x::daemon::{
+    any_loopback_port_in_use, collect_loopback_addrs, extract_status_addrs,
+    extract_status_admin_addr, extract_status_pid, is_loopback_port_in_use,
+};
+
+use super::{DaemonError, io};
 
 const GRACEFUL_STOP_BUDGET: Duration = Duration::from_secs(4);
 
 const IPC_STOP_CONFIRM_WAIT: Duration = Duration::from_millis(350);
 
 const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
-
-const ALT_ADMIN_KEY_FILE: &str = "admin-key.json";
-
-#[derive(Debug, Deserialize)]
-struct StoredAdminSecret {
-    secret: String,
-}
 
 const WINDOWS_IMAGE_UNMAP_BUDGET: Duration = Duration::from_secs(3);
 
@@ -71,7 +69,7 @@ pub async fn probe_ipc_state(endpoint: &Endpoint) -> IpcProbe {
                 };
             }
         };
-    let Ok(mut v) = serde_json::from_slice::<Value>(&raw) else {
+    let Ok(mut v) = zenpie_x::json::from_slice::<Value>(&raw) else {
         return IpcProbe::Stopping;
     };
     match zenpie_x::ipc::take_envelope_response(&mut v) {
@@ -82,11 +80,12 @@ pub async fn probe_ipc_state(endpoint: &Endpoint) -> IpcProbe {
 }
 
 pub async fn ipc(endpoint: &Endpoint, req: Value) -> Result<Value, DaemonError> {
-    let bytes = serde_json::to_vec(&req).map_err(io)?;
+    let bytes = zenpie_x::json::to_vec(&req).map_err(io)?;
     let raw = zenpie_x::ipc::call_with_timeout(endpoint, &bytes, IPC_CALL_TIMEOUT)
         .await
         .map_err(|e| DaemonError::Ipc(format!("{}：{e}", endpoint.display())))?;
-    let mut v: Value = serde_json::from_slice(&raw).map_err(|e| DaemonError::Ipc(e.to_string()))?;
+    let mut v: Value =
+        zenpie_x::json::from_slice(&raw).map_err(|e| DaemonError::Ipc(e.to_string()))?;
     match zenpie_x::ipc::take_envelope_response(&mut v) {
         Some(Ok(ok)) => Ok(ok),
         Some(Err(msg)) => Err(DaemonError::Ipc(msg)),
@@ -105,92 +104,15 @@ where
         .block_on(fut)
 }
 
-pub fn collect_loopback_addrs<'a>(raw_addrs: impl IntoIterator<Item = &'a str>) -> Vec<SocketAddr> {
-    let mut addrs = Vec::with_capacity(2);
-    for raw in raw_addrs {
-        if let Ok(addr) = raw.trim().parse::<SocketAddr>()
-            && addr.ip().is_loopback()
-            && addr.port() != 0
-            && !addrs.contains(&addr)
-        {
-            addrs.push(addr);
-        }
-    }
-    addrs
-}
-
-pub fn extract_status_pid(status: &Value) -> Option<u32> {
-    status
-        .get("pid")
-        .and_then(Value::as_u64)
-        .and_then(|p| u32::try_from(p).ok())
-        .filter(|&p| p != 0 && p != std::process::id())
-}
-
-pub fn extract_status_addrs(status: &Value) -> Vec<SocketAddr> {
-    collect_loopback_addrs(
-        ["inference_addr", "admin_addr"]
-            .into_iter()
-            .filter_map(|k| status.get(k).and_then(Value::as_str)),
-    )
-}
-
-pub fn extract_status_admin_addr(status: &Value) -> Option<String> {
-    status
-        .get("admin_addr")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-pub fn derive_admin_key_paths(runtime_dir: &Path) -> Vec<PathBuf> {
-    let Some(root) = runtime_dir.parent() else {
-        return Vec::new();
-    };
-    let data_dir = root.join("data");
-    vec![
-        data_dir.join(ADMIN_KEY_FILE),
-        data_dir.join(ALT_ADMIN_KEY_FILE),
-    ]
-}
-
-fn read_admin_secret_for_runtime(runtime_dir: &Path) -> Option<String> {
-    for path in derive_admin_key_paths(runtime_dir) {
-        let Ok(raw) = std::fs::read(&path) else {
-            continue;
-        };
-        if let Ok(parsed) = serde_json::from_slice::<StoredAdminSecret>(&raw) {
-            let trimmed = parsed.secret.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
-}
-
 pub async fn try_http_admin_shutdown(runtime_dir: &Path, admin_addr: Option<&str>) -> bool {
-    let Some(secret) = read_admin_secret_for_runtime(runtime_dir) else {
-        return false;
-    };
-    let default_addr = format!("127.0.0.1:{}", zenpie_api::DEFAULT_ADMIN_PORT);
-    let addr = admin_addr
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(default_addr.as_str());
-    let base_url = if addr.starts_with("http://") || addr.starts_with("https://") {
-        addr.to_string()
-    } else {
-        format!("http://{addr}")
-    };
-    let Ok(client) = AdminClient::new(base_url, &secret) else {
-        return false;
-    };
-    matches!(
-        tokio::time::timeout(HTTP_SHUTDOWN_TIMEOUT, client.shutdown()).await,
-        Ok(Ok(_))
+    zenpie_x::daemon::try_http_admin_shutdown(
+        runtime_dir,
+        admin_addr,
+        zenpie_api::DEFAULT_ADMIN_PORT,
+        zenpie_api::paths::SHUTDOWN,
+        HTTP_SHUTDOWN_TIMEOUT,
     )
+    .await
 }
 
 pub fn force_terminate_daemon_pid(pid: u32) -> bool {
@@ -198,12 +120,7 @@ pub fn force_terminate_daemon_pid(pid: u32) -> bool {
 }
 
 async fn is_daemon_pid_still_alive(pid: Option<u32>) -> bool {
-    let Some(pid) = pid.filter(|&p| p != 0 && p != std::process::id()) else {
-        return false;
-    };
-    tokio::task::spawn_blocking(move || zenpie_x::ota::replace::is_pid_alive(pid))
-        .await
-        .unwrap_or(false)
+    zenpie_x::daemon::is_daemon_pid_alive(pid).await
 }
 
 pub async fn wait_graceful_or_force_terminate(
@@ -293,29 +210,6 @@ async fn wait_for_distinct_windows_image_unmapped(
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     Some(!is_windows_image_locked(bin))
-}
-
-pub async fn is_loopback_port_in_use(addr: SocketAddr) -> bool {
-    if !addr.ip().is_loopback() || addr.port() == 0 {
-        return false;
-    }
-    match tokio::net::TcpListener::bind(addr).await {
-        Ok(listener) => {
-            drop(listener);
-            false
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => true,
-        Err(_) => false,
-    }
-}
-
-pub async fn any_loopback_port_in_use(addrs: &[SocketAddr]) -> bool {
-    for addr in addrs {
-        if is_loopback_port_in_use(*addr).await {
-            return true;
-        }
-    }
-    false
 }
 
 pub async fn is_ipc_endpoint_still_bound(endpoint: &Endpoint) -> bool {

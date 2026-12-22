@@ -3,10 +3,15 @@
     reason = "macOS 托盘弹窗锚点定位需通过 libobjc 查询 NSScreen、NSEvent.mouseLocation 与 NSStatusBarWindow 坐标"
 )]
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::CStr;
 
 use zenpie_desktop::tray::{
     PopoverAnchorEdge, RectF, TrayAnchor, infer_anchor_edge, normalize_scale_factor,
+};
+
+use super::macos_objc::{
+    AutoreleasePool, NsPoint, NsRect, class, class_name, msg_bool, msg_f64, msg_id, msg_id_usize,
+    msg_point, msg_rect, msg_usize, object_class, sel, shared_application,
 };
 
 const MAX_STATUS_BAR_W: f64 = 160.0;
@@ -15,53 +20,6 @@ const MAX_STATUS_BAR_MATCH_DIST: f64 = 64.0;
 const FALLBACK_ICON_SIDE: f32 = 24.0;
 const MAX_AUTO_HIDE_BAR_INSET: f32 = 44.0;
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct NsPoint {
-    x: f64,
-    y: f64,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct NsSize {
-    width: f64,
-    height: f64,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct NsRect {
-    origin: NsPoint,
-    size: NsSize,
-}
-
-impl NsRect {
-    #[cfg(test)]
-    const fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
-        Self {
-            origin: NsPoint { x, y },
-            size: NsSize { width, height },
-        }
-    }
-
-    fn is_finite_positive(self) -> bool {
-        self.origin.x.is_finite()
-            && self.origin.y.is_finite()
-            && self.size.width.is_finite()
-            && self.size.height.is_finite()
-            && self.size.width > 0.0
-            && self.size.height > 0.0
-    }
-
-    fn center(self) -> NsPoint {
-        NsPoint {
-            x: self.origin.x + self.size.width * 0.5,
-            y: self.origin.y + self.size.height * 0.5,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct MacScreenInfo {
     frame: NsRect,
@@ -69,108 +27,8 @@ struct MacScreenInfo {
     scale_factor: f32,
 }
 
-#[link(name = "objc")]
-unsafe extern "C" {
-    fn objc_getClass(name: *const c_char) -> *mut c_void;
-    fn sel_registerName(name: *const c_char) -> *mut c_void;
-    fn object_getClass(obj: *mut c_void) -> *mut c_void;
-    fn class_getName(cls: *const c_void) -> *const c_char;
-    fn objc_msgSend();
-    #[cfg(target_arch = "x86_64")]
-    fn objc_msgSend_stret();
-    fn objc_autoreleasePoolPush() -> *mut c_void;
-    fn objc_autoreleasePoolPop(pool: *mut c_void);
-}
-
 unsafe extern "C" {
     fn pthread_main_np() -> std::ffi::c_int;
-}
-
-struct AutoreleasePool(*mut c_void);
-
-impl AutoreleasePool {
-    fn new() -> Self {
-        Self(unsafe { objc_autoreleasePoolPush() })
-    }
-}
-
-impl Drop for AutoreleasePool {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { objc_autoreleasePoolPop(self.0) };
-        }
-    }
-}
-
-#[inline]
-unsafe fn sel(name: &CStr) -> *mut c_void {
-    unsafe { sel_registerName(name.as_ptr()) }
-}
-
-#[inline]
-unsafe fn msg_id(receiver: *mut c_void, selector: *mut c_void) -> *mut c_void {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector) }
-}
-
-#[inline]
-unsafe fn msg_id_usize(receiver: *mut c_void, selector: *mut c_void, arg: usize) -> *mut c_void {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> *mut c_void =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector, arg) }
-}
-
-#[inline]
-unsafe fn msg_usize(receiver: *mut c_void, selector: *mut c_void) -> usize {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector) }
-}
-
-#[inline]
-unsafe fn msg_bool(receiver: *mut c_void, selector: *mut c_void) -> bool {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i8 =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector) != 0 }
-}
-
-#[inline]
-unsafe fn msg_f64(receiver: *mut c_void, selector: *mut c_void) -> f64 {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> f64 =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector) }
-}
-
-#[inline]
-unsafe fn msg_point(receiver: *mut c_void, selector: *mut c_void) -> NsPoint {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> NsPoint =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector) }
-}
-
-#[inline]
-unsafe fn msg_rect(receiver: *mut c_void, selector: *mut c_void) -> NsRect {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let mut out = NsRect {
-            origin: NsPoint { x: 0.0, y: 0.0 },
-            size: NsSize {
-                width: 0.0,
-                height: 0.0,
-            },
-        };
-        let f: unsafe extern "C" fn(*mut NsRect, *mut c_void, *mut c_void) =
-            unsafe { std::mem::transmute(objc_msgSend_stret as *const ()) };
-        unsafe { f(&raw mut out, receiver, selector) };
-        out
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> NsRect =
-            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-        unsafe { f(receiver, selector) }
-    }
 }
 
 fn appkit_rect_to_top_left(rect: NsRect, primary_height: f64) -> RectF {
@@ -295,7 +153,7 @@ fn resolve_macos_anchor(
 fn query_live_screens() -> Vec<MacScreenInfo> {
     let mut out = Vec::new();
     unsafe {
-        let cls = objc_getClass(c"NSScreen".as_ptr());
+        let cls = class(c"NSScreen");
         if cls.is_null() {
             return out;
         }
@@ -328,7 +186,7 @@ fn query_live_screens() -> Vec<MacScreenInfo> {
 
 fn query_mouse_location() -> NsPoint {
     unsafe {
-        let cls = objc_getClass(c"NSEvent".as_ptr());
+        let cls = class(c"NSEvent");
         if cls.is_null() {
             return NsPoint {
                 x: f64::NAN,
@@ -342,11 +200,7 @@ fn query_mouse_location() -> NsPoint {
 fn query_status_bar_window_frames() -> Vec<NsRect> {
     let mut out = Vec::new();
     unsafe {
-        let app_cls = objc_getClass(c"NSApplication".as_ptr());
-        if app_cls.is_null() {
-            return out;
-        }
-        let app = msg_id(app_cls, sel(c"sharedApplication"));
+        let app = shared_application();
         if app.is_null() {
             return out;
         }
@@ -363,11 +217,11 @@ fn query_status_bar_window_frames() -> Vec<NsRect> {
             if win.is_null() || !msg_bool(win, sel_visible) {
                 continue;
             }
-            let cls = object_getClass(win);
+            let cls = object_class(win);
             if cls.is_null() {
                 continue;
             }
-            let raw_name = class_getName(cls);
+            let raw_name = class_name(cls);
             if raw_name.is_null() {
                 continue;
             }

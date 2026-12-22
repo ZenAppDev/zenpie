@@ -1,55 +1,16 @@
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use super::single_instance::{IPC_PING, call_tray_blocking};
 
 fn spawn_detached(exe: &Path, args: &[OsString], strip_gui_env: bool) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        let no_window = zenpie_x::process::CREATE_NO_WINDOW;
-        let spawn_with = |flags: u32| -> std::io::Result<std::process::Child> {
-            let mut cmd = Command::new(exe);
-            cmd.args(args)
-                .creation_flags(flags)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if strip_gui_env {
-                cmd.env_remove("ZENPIE_GUI");
-            }
-            cmd.spawn()
-        };
-        match spawn_with(no_window | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
-            Ok(_) => Ok(()),
-            Err(e) if e.raw_os_error() == Some(5) => {
-                spawn_with(no_window | CREATE_NEW_PROCESS_GROUP).map(|_| ())
-            }
-            Err(e) => Err(e),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let mut cmd = Command::new(exe);
-        cmd.args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+    zenpie_x::process::spawn_detached_and_reap(exe, |cmd| {
+        cmd.args(args);
         if strip_gui_env {
             cmd.env_remove("ZENPIE_GUI");
         }
-        let mut child = cmd.spawn()?;
-        let _ = std::thread::Builder::new()
-            .name("zenpie-child-reap".into())
-            .spawn(move || {
-                let _ = child.wait();
-            });
-        Ok(())
-    }
+    })
 }
 
 pub(super) fn ensure_tray_running(runtime: &Path, home: Option<&Path>) {

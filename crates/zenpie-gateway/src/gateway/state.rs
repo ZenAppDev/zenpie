@@ -901,7 +901,7 @@ impl Shared {
             updated_at_ms: now_ms,
             entries: self.keypools.export_health(now_ms),
         };
-        if let Ok(bytes) = serde_json::to_vec_pretty(&payload) {
+        if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&payload) {
             let _ = zenpie_x::atomic_write(&self.dirs.keypool_health_path(), &bytes);
         }
     }

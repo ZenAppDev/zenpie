@@ -609,7 +609,7 @@ impl SyncExecutor {
         let dir = self.snapshots.join(id);
         let snap: SnapshotFile = std::fs::read(dir.join("snapshot.json"))
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| zenpie_x::json::from_slice(&b).ok())
             .ok_or_else(|| SyncError::Snapshot(id.to_string()))?;
         let entries = snap.normalized_entries();
 

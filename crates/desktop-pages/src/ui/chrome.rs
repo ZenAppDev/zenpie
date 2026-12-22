@@ -1,12 +1,13 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::{Align, CursorIcon, Rect, Side, Ui};
 use cpui_icons::IconName;
 
+use super::ShellView;
 use super::components::{
     c, c_alpha, dot, hairline_h, label, mono_text, pointer_on_hover, scroll_column,
     state_layer_hover, weight,
 };
 use super::motion::motion_for;
-use super::{ShellView, state};
 use crate::federation::zone_label;
 use crate::pages::Status;
 use crate::session::{Command, InstanceConnectionState};
@@ -124,7 +125,7 @@ impl ShellView {
             })
             .unwrap_or_default();
 
-        ui.column().w_fill().children(|ui| {
+        ui.column().w_fill().show(|ui| {
             ui.row()
                 .w_fill()
                 .min_h(size::REMOTE_BANNER_H)
@@ -133,13 +134,13 @@ impl ShellView {
                 .bg(c(p.info_soft))
                 .items_center()
                 .gap(10.0)
-                .children(|ui| {
+                .show(|ui| {
                     ui.row()
                         .w_fill()
                         .min_w(0.0)
                         .items_center()
                         .gap(7.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.icon(IconName::Globe).size(13.0).text_color(c(p.info));
                             ui.text(format_args!(
                                 "当前正在操作远程服务器：{remote_name}{zone_suffix}，修改将直接在该服务器生效"
@@ -212,20 +213,20 @@ impl ShellView {
             .justify_between()
             .gap(12.0)
             .drag_window()
-            .children(|ui| {
+            .show(|ui| {
                 ui.row()
                     .w_fill()
                     .min_w(0.0)
                     .items_center()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         let (_, rail_resp) = ui
                             .row()
                             .size(30.0, 30.0)
                             .rounded(size::COMPACT_TRACK_RADIUS)
                             .hover(|s| s.bg(hover_bg))
                             .center()
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 ui.icon(if effective_collapsed {
                                     IconName::SidebarCollapsed
                                 } else {
@@ -240,7 +241,7 @@ impl ShellView {
                             toggle_sidebar = true;
                         }
 
-                        ui.row().items_center().gap(8.0).children(|ui| {
+                        ui.row().items_center().gap(8.0).show(|ui| {
                             if let Some(bmp) = &brand_bmp {
                                 ui.image(bmp).size(22.0, 22.0);
                             }
@@ -277,7 +278,7 @@ impl ShellView {
                             .bg(pill_bg)
                             .when(is_remote, |r| r.border(1.0, c_alpha(p.info, 0.32)))
                             .hover(|s| s.bg(hover_bg))
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 if is_remote {
                                     if matches!(
                                         active_conn,
@@ -322,8 +323,8 @@ impl ShellView {
                     .rounded(size::COMPACT_TRACK_RADIUS)
                     .bg(search_bg)
                     .hover(|s| s.bg(hover_bg))
-                    .children_with_response(|ui| {
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                    .show_with_response(|ui| {
+                        ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                             ui.icon(IconName::Search)
                                 .size(13.5)
                                 .text_color(c(p.text_secondary));
@@ -353,7 +354,7 @@ impl ShellView {
                     .items_center()
                     .justify_end()
                     .gap(6.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         if let Some(hint) = &ota_hint {
                             let pill_hover = state_layer_hover(&p, true);
                             let pill_text = if ota_is_ready && ota_restarting {
@@ -379,7 +380,7 @@ impl ShellView {
                                     r.hover(|s| s.bg(pill_hover))
                                 })
                                 .items_center()
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     ui.text(pill_text)
                                         .text_size(12.0)
                                         .font_medium()
@@ -424,7 +425,7 @@ impl ShellView {
                             .when(self.hide_accounts, |r| r.bg(c(p.primary_container)))
                             .hover(|s| s.bg(hover_bg))
                             .center()
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 ui.icon(if self.hide_accounts {
                                     IconName::EyeOff
                                 } else {
@@ -447,7 +448,7 @@ impl ShellView {
                         }
 
                         if !cfg!(target_os = "macos") {
-                            ui.row().pl(4.0).items_center().gap(2.0).children(|ui| {
+                            ui.row().pl(4.0).items_center().gap(2.0).show(|ui| {
                                 if ui
                                     .button("最小化")
                                     .icon(IconName::Minus)
@@ -485,7 +486,7 @@ impl ShellView {
                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                     .hover(|s| s.bg(close_hover))
                                     .center()
-                                    .children_with_response(|ui| {
+                                    .show_with_response(|ui| {
                                         ui.icon(IconName::Close)
                                             .size(14.0)
                                             .text_color(c(p.text_secondary));
@@ -518,9 +519,6 @@ impl ShellView {
                     live.message = Some("正在重启并完成更新…".into());
                 }
             } else {
-                if state::dismiss_applied_ota_hint(&mut self.ota_hint) {
-                    self.ota_hint_deadline = None;
-                }
                 self.goto(PageId::Settings(SettingsSection::About));
             }
         }
@@ -618,8 +616,8 @@ impl ShellView {
             .when(disabled, |r| r.opacity(0.58))
             .when(active, |r| r.bg(c(p.primary_container)))
             .when(!active && !disabled, |r| r.hover(|s| s.bg(hover_bg)))
-            .children_with_response(|ui| {
-                ui.row().min_w(0.0).items_center().gap(10.0).children(|ui| {
+            .show_with_response(|ui| {
+                ui.row().min_w(0.0).items_center().gap(10.0).show(|ui| {
                     if let Some(fallback_icon) = icon {
                         crate::ui::svg_icon::render_parsed_plugin_icon(
                             ui,
@@ -715,7 +713,7 @@ impl ShellView {
                 .when(!has_active_child && !group_disabled, |r| {
                     r.hover(|s| s.bg(hover_bg))
                 })
-                .children_with_response(|ui| {
+                .show_with_response(|ui| {
                     render_nav_group_icon(ui, group_id, 16.0, fg);
                 });
             let tip = if group_disabled {
@@ -755,7 +753,7 @@ impl ShellView {
 
         let mut clicked_header = false;
         let mut child_action: Option<SidebarNavAction> = None;
-        ui.column().w_fill().gap(2.0).children(|ui| {
+        ui.column().w_fill().gap(2.0).show(|ui| {
             let (_, resp) = ui
                 .row()
                 .w_fill()
@@ -774,8 +772,8 @@ impl ShellView {
                 .when(!(has_active_child && !expanded) && !group_disabled, |r| {
                     r.hover(|s| s.bg(hover_bg))
                 })
-                .children_with_response(|ui| {
-                    ui.row().min_w(0.0).items_center().gap(10.0).children(|ui| {
+                .show_with_response(|ui| {
+                    ui.row().min_w(0.0).items_center().gap(10.0).show(|ui| {
                         render_nav_group_icon(ui, group_id, 16.0, parent_icon_fg);
                         label(ui, type_scale::BODY, parent_fg, &group.label)
                             .font_weight(weight(if has_active_child { 600 } else { 500 }))
@@ -825,15 +823,15 @@ impl ShellView {
                         .pr(10.0)
                         .py(2.0)
                         .gap(6.5)
-                        .children_with_response(|ui| {
-                            ui.column().h_fill().pt(2.0).pb(7.0).children(|ui| {
+                        .show_with_response(|ui| {
+                            ui.column().h_fill().pt(2.0).pb(7.0).show(|ui| {
                                 ui.column()
                                     .w(1.0)
                                     .h_fill()
                                     .bg(c(p.outline_variant()))
                                     .when(group_disabled, |r| r.opacity(0.58));
                             });
-                            ui.column().w_fill().gap(2.0).children(|ui| {
+                            ui.column().w_fill().gap(2.0).show(|ui| {
                                 for child in &group.children {
                                     let child_disabled =
                                         group_disabled || (is_remote && child.page.is_local_only());
@@ -858,7 +856,7 @@ impl ShellView {
                         .max_h((body_h * turn).max(0.0))
                         .overflow_hidden()
                         .opacity(turn)
-                        .children_with_response(body)
+                        .show_with_response_ret(body)
                         .0
                 } else {
                     body(ui)
@@ -918,8 +916,8 @@ impl ShellView {
             .h_fill()
             .justify_between()
             .overflow_hidden()
-            .children(|ui| {
-                scroll_column(ui).py(6.0).gap(2.0).children(|ui| {
+            .show(|ui| {
+                scroll_column(ui).py(6.0).gap(2.0).show(|ui| {
                     let mut prev_section: Option<NavSection> = None;
                     for node in self.nav.main_nodes() {
                         let sec = node.section();
@@ -930,7 +928,7 @@ impl ShellView {
                                         .w_fill()
                                         .px(if effective_collapsed { 12.0 } else { 14.0 })
                                         .py(6.0)
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             hairline_h(ui, &p);
                                         });
                                 } else {
@@ -938,7 +936,7 @@ impl ShellView {
                                 }
                             }
                             if !effective_collapsed && let Some(heading) = sec.heading() {
-                                ui.row().px(22.0).pt(2.0).pb(3.0).children(|ui| {
+                                ui.row().px(22.0).pt(2.0).pb(3.0).show(|ui| {
                                     ui.text(heading)
                                         .text_size(11.5)
                                         .font_medium()
@@ -970,85 +968,80 @@ impl ShellView {
                     }
                 });
 
-                ui.column()
-                    .w_fill()
-                    .pt(6.0)
-                    .pb(10.0)
-                    .gap(6.0)
-                    .children(|ui| {
-                        hairline_h(ui, &p);
-                        for node in self.nav.footer_nodes() {
-                            let act = match node {
-                                NavNode::Item(item) => self.render_nav_leaf_pill(
-                                    ui,
-                                    item,
-                                    effective_collapsed,
-                                    false,
-                                    is_remote && item.page.is_local_only(),
-                                ),
-                                NavNode::Group(group) => self.render_nav_group_block(
-                                    ui,
-                                    group,
-                                    effective_collapsed,
-                                    is_remote,
-                                ),
-                            };
-                            if act.is_some() {
-                                nav_action = act;
-                            }
+                ui.column().w_fill().pt(6.0).pb(10.0).gap(6.0).show(|ui| {
+                    hairline_h(ui, &p);
+                    for node in self.nav.footer_nodes() {
+                        let act = match node {
+                            NavNode::Item(item) => self.render_nav_leaf_pill(
+                                ui,
+                                item,
+                                effective_collapsed,
+                                false,
+                                is_remote && item.page.is_local_only(),
+                            ),
+                            NavNode::Group(group) => self.render_nav_group_block(
+                                ui,
+                                group,
+                                effective_collapsed,
+                                is_remote,
+                            ),
+                        };
+                        if act.is_some() {
+                            nav_action = act;
                         }
+                    }
 
-                        if active_conn != InstanceConnectionState::Running {
-                            let alert_text = match active_conn {
-                                InstanceConnectionState::SafeMode => "运行受限",
-                                InstanceConnectionState::Disconnected => {
-                                    if is_remote {
-                                        "当前服务器未连接"
-                                    } else {
-                                        "本地服务未连接"
-                                    }
+                    if active_conn != InstanceConnectionState::Running {
+                        let alert_text = match active_conn {
+                            InstanceConnectionState::SafeMode => "运行受限",
+                            InstanceConnectionState::Disconnected => {
+                                if is_remote {
+                                    "当前服务器未连接"
+                                } else {
+                                    "本地服务未连接"
                                 }
-                                InstanceConnectionState::Stopped => "本地服务已停止",
-                                InstanceConnectionState::Connecting => "正在连接…",
-                                InstanceConnectionState::Running => "",
-                            };
-                            let pill_bg = if p.is_translucent() {
-                                c_alpha(p.canvas, if p.is_dark() { 0.45 } else { 0.68 })
-                            } else {
-                                c(p.surface_container_high)
-                            };
-                            let (_, resp) = ui
-                                .row()
-                                .w_fill()
-                                .mx(10.0)
-                                .h(32.0)
-                                .px(if effective_collapsed { 0.0 } else { 12.0 })
-                                .gap(8.0)
-                                .rounded(size::COMPACT_TRACK_RADIUS)
-                                .bg(pill_bg)
-                                .hover(|s| s.bg(hover_bg))
-                                .items_center()
-                                .when(effective_collapsed, |r| r.justify_center())
-                                .children_with_response(|ui| {
-                                    dot(ui, &p, gw_status);
-                                    if !effective_collapsed {
-                                        ui.text(alert_text)
-                                            .text_size(12.0)
-                                            .font_medium()
-                                            .text_color(c(if gw_status == Status::Error {
-                                                p.error
-                                            } else {
-                                                p.text_secondary
-                                            }))
-                                            .truncate();
-                                    }
-                                });
-                            pointer_on_hover(ui, &resp);
-                            if resp.clicked() {
-                                goto_gateway = true;
                             }
+                            InstanceConnectionState::Stopped => "本地服务已停止",
+                            InstanceConnectionState::Connecting => "正在连接…",
+                            InstanceConnectionState::Running => "",
+                        };
+                        let pill_bg = if p.is_translucent() {
+                            c_alpha(p.canvas, if p.is_dark() { 0.45 } else { 0.68 })
+                        } else {
+                            c(p.surface_container_high)
+                        };
+                        let (_, resp) = ui
+                            .row()
+                            .w_fill()
+                            .mx(10.0)
+                            .h(32.0)
+                            .px(if effective_collapsed { 0.0 } else { 12.0 })
+                            .gap(8.0)
+                            .rounded(size::COMPACT_TRACK_RADIUS)
+                            .bg(pill_bg)
+                            .hover(|s| s.bg(hover_bg))
+                            .items_center()
+                            .when(effective_collapsed, |r| r.justify_center())
+                            .show_with_response(|ui| {
+                                dot(ui, &p, gw_status);
+                                if !effective_collapsed {
+                                    ui.text(alert_text)
+                                        .text_size(12.0)
+                                        .font_medium()
+                                        .text_color(c(if gw_status == Status::Error {
+                                            p.error
+                                        } else {
+                                            p.text_secondary
+                                        }))
+                                        .truncate();
+                                }
+                            });
+                        pointer_on_hover(ui, &resp);
+                        if resp.clicked() {
+                            goto_gateway = true;
                         }
-                    });
+                    }
+                });
             });
 
         if let Some(action) = nav_action {

@@ -660,7 +660,7 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
         };
 
         if let Some(l) = shell.live.as_mut() {
-            l.protocol_catalog = serde_json::from_value(json!({
+            l.protocol_catalog = zenpie_x::json::from_value(json!({
                 "base_url": "http://127.0.0.1:8787",
                 "supports_strict": true,
                 "protocols": [
@@ -707,7 +707,7 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
                 ]
             }))
             .ok();
-            l.protocol_snippets = serde_json::from_value(json!({
+            l.protocol_snippets = zenpie_x::json::from_value(json!({
                 "base_url": "http://127.0.0.1:8787",
                 "snippets": [
                     {

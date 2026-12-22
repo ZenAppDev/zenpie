@@ -4,6 +4,7 @@ use super::scene::{FlowSceneArgs, paint_scene};
 use super::snapshot::{FlowSnapshot, build_snapshot, format_duration_ms_hud};
 use super::{CANVAS_STAGE_HEIGHT_PX, FlowLayout, HoverTarget, METER_TICK_COUNT, Vec2};
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, hairline_h, label, pointer_on_hover, state_layer_hover, tonal_section, weight,
 };
@@ -151,7 +152,7 @@ impl FlowCanvasView {
 
         let stage_border = c(palette.outline_variant()).alpha(if dark { 0.42 } else { 0.65 });
 
-        tonal_section(ui, &palette).children(|ui| {
+        tonal_section(ui, &palette).show(|ui| {
             render_header_bar(
                 ui,
                 &palette,
@@ -165,7 +166,7 @@ impl FlowCanvasView {
 
             hairline_h(ui, &palette);
 
-            ui.column().w_fill().px(12.0).py(10.0).children(|ui| {
+            ui.column().w_fill().px(12.0).py(10.0).show(|ui| {
                 ui.column()
                     .w_fill()
                     .h(CANVAS_STAGE_HEIGHT_PX)
@@ -173,7 +174,7 @@ impl FlowCanvasView {
                     .bg(stage_bg)
                     .border(1.0, stage_border)
                     .overflow_hidden()
-                    .children(|ui| {
+                    .show(|ui| {
                         let resp = ui
                             .canvas(Sizing::FILL, Sizing::FILL)
                             .aria_label("实时请求流拓扑画布")
@@ -342,8 +343,8 @@ pub fn render_header_bar(
         .items_center()
         .justify_between()
         .gap(12.0)
-        .children(|ui| {
-            ui.row().items_center().gap(10.0).children(|ui| {
+        .show(|ui| {
+            ui.row().items_center().gap(10.0).show(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, "实时流转");
                 ui.row()
                     .max_w(280.0)
@@ -353,7 +354,7 @@ pub fn render_header_bar(
                     .bg(dot_color.alpha(if p.is_dark() { 0.14 } else { 0.10 }))
                     .items_center()
                     .gap(6.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.row().size(6.0, 6.0).rounded_full().bg(dot_color);
                         ui.text(badge_label)
                             .mono()
@@ -365,9 +366,9 @@ pub fn render_header_bar(
                     });
             });
 
-            ui.row().items_center().gap(16.0).children(|ui| {
-                ui.row().items_center().gap(8.0).children(|ui| {
-                    ui.row().items_baseline().gap(4.0).children(|ui| {
+            ui.row().items_center().gap(16.0).show(|ui| {
+                ui.row().items_center().gap(8.0).show(|ui| {
+                    ui.row().items_baseline().gap(4.0).show(|ui| {
                         ui.text(tps_display)
                             .mono()
                             .tabular_nums(true)
@@ -380,7 +381,7 @@ pub fn render_header_bar(
                             .text_color(c(p.text_tertiary()));
                     });
                     if !compact {
-                        ui.row().items_center().gap(2.0).children(|ui| {
+                        ui.row().items_center().gap(2.0).show(|ui| {
                             for idx in 0..METER_TICK_COUNT {
                                 let is_lit = idx < tel.lit_ticks;
                                 let is_tip = tel.lit_ticks > 0 && idx + 1 == tel.lit_ticks;
@@ -418,7 +419,7 @@ pub fn render_header_metric_sep(ui: &mut Ui<'_>, p: &Palette) {
 }
 
 pub fn render_header_kv(ui: &mut Ui<'_>, p: &Palette, k: &str, v: &str) {
-    ui.row().items_baseline().gap(6.0).children(|ui| {
+    ui.row().items_baseline().gap(6.0).show(|ui| {
         ui.text(k).text_size(11.0).text_color(c(p.text_tertiary()));
         ui.text(v)
             .mono()
@@ -440,7 +441,7 @@ pub fn render_bottom_flow_strip(
     let hover_bg = state_layer_hover(p, false);
     let mut clicked_id: Option<String> = None;
 
-    ui.column().w_fill().py(4.0).children(|ui| {
+    ui.column().w_fill().py(4.0).show(|ui| {
         for (idx, item) in snapshot.ticker.iter().take(3).enumerate() {
             let matching_flight = flights
                 .iter()
@@ -508,15 +509,15 @@ pub fn render_bottom_flow_strip(
                     .items_center()
                     .justify_between()
                     .gap(12.0)
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         ui.row()
                             .w_fill()
                             .min_w(0.0)
                             .items_center()
                             .gap(10.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.row().size(6.0, 6.0).rounded_full().bg(dot_col);
-                                ui.row().w(58.0).children(|ui| {
+                                ui.row().w(58.0).show(|ui| {
                                     ui.text(&item.time_hms)
                                         .mono()
                                         .tabular_nums(true)
@@ -524,7 +525,7 @@ pub fn render_bottom_flow_strip(
                                         .text_color(c(p.text_tertiary()))
                                         .truncate();
                                 });
-                                ui.row().w(96.0).children(|ui| {
+                                ui.row().w(96.0).show(|ui| {
                                     ui.text(&item.agent_label)
                                         .text_size(12.0)
                                         .font_weight(weight(500))
@@ -553,8 +554,8 @@ pub fn render_bottom_flow_strip(
                                     .truncate();
                             });
 
-                        ui.row().items_center().gap(10.0).children(|ui| {
-                            ui.row().w(52.0).justify_end().children(|ui| {
+                        ui.row().items_center().gap(10.0).show(|ui| {
+                            ui.row().w(52.0).justify_end().show(|ui| {
                                 ui.text(&item.latency_label)
                                     .mono()
                                     .tabular_nums(true)
@@ -563,7 +564,7 @@ pub fn render_bottom_flow_strip(
                                     .text_color(c(p.text_secondary))
                                     .truncate();
                             });
-                            ui.row().w(120.0).justify_end().children(|ui| {
+                            ui.row().w(120.0).justify_end().show(|ui| {
                                 ui.row()
                                     .min_w(64.0)
                                     .max_w(120.0)
@@ -572,7 +573,7 @@ pub fn render_bottom_flow_strip(
                                     .rounded_full()
                                     .center()
                                     .bg(tag_bg)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         ui.text(tag_label)
                                             .mono()
                                             .tabular_nums(true)

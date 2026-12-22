@@ -38,7 +38,7 @@ pub(super) fn serve(
             |manifest_path, manifest| {
                 let mut updated = manifest.clone();
                 updated.relaunch_args = std::env::args().skip(1).collect();
-                if let Ok(bytes) = serde_json::to_vec_pretty(&updated) {
+                if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&updated) {
                     let _ = zenpie_x::atomic_write(manifest_path, &bytes);
                 }
                 #[cfg(windows)]
@@ -357,7 +357,7 @@ async fn run_headless_idle_ota_loop(
                     continue;
                 }
                 prep.manifest.relaunch_args = relaunch_args.clone();
-                if let Ok(bytes) = serde_json::to_vec_pretty(&prep.manifest)
+                if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&prep.manifest)
                     && let Err(err) = zenpie_x::atomic_write(&prep.manifest_path, &bytes)
                 {
                     let ota_err = zenpie_x::ota::OtaError::Io(err.to_string());
@@ -536,7 +536,7 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
                     relaunch_args.push(addr);
                 }
                 prepared.manifest.relaunch_args = relaunch_args;
-                if let Ok(bytes) = serde_json::to_vec_pretty(&prepared.manifest)
+                if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&prepared.manifest)
                     && let Err(e) = zenpie_x::atomic_write(&prepared.manifest_path, &bytes)
                 {
                     return fail(format!("更新 manifest 重启参数失败：{e}"));
@@ -640,7 +640,7 @@ fn stop_daemon_at_runtime(
             (legacy_ep, raw)
         }
     };
-    let status_val: serde_json::Value = serde_json::from_slice(&status_raw).ok()?;
+    let status_val: serde_json::Value = zenpie_x::json::from_slice(&status_raw).ok()?;
     let status = status_val.get("ok")?;
     let addrs = RunningDaemonAddresses {
         inference_addr: status
@@ -654,18 +654,8 @@ fn stop_daemon_at_runtime(
             .filter(|s| !s.is_empty())
             .map(str::to_string),
     };
-    let prev_pid = status
-        .get("pid")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|p| u32::try_from(p).ok())
-        .filter(|&p| p != 0 && p != std::process::id());
-    let loopback_addrs: Vec<SocketAddr> = addrs
-        .inference_addr
-        .iter()
-        .chain(addrs.admin_addr.iter())
-        .filter_map(|raw| raw.trim().parse::<SocketAddr>().ok())
-        .filter(|addr| addr.ip().is_loopback() && addr.port() != 0)
-        .collect();
+    let prev_pid = zenpie_x::daemon::extract_status_pid(status);
+    let loopback_addrs = zenpie_x::daemon::extract_status_addrs(status);
     let ipc_stop_ok = rt
         .block_on(zenpie_x::ipc::call_with_timeout(
             &endpoint,
@@ -704,26 +694,9 @@ fn stop_daemon_at_runtime(
                     try_http_shutdown_at_runtime(&runtime_dir_buf, admin_addr_for_wait.as_deref())
                         .await;
             }
-            let mut ports_busy = false;
-            if !ipc_alive {
-                for addr in &loopback_addrs {
-                    match tokio::net::TcpListener::bind(*addr).await {
-                        Ok(l) => drop(l),
-                        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                            ports_busy = true;
-                            break;
-                        }
-                        Err(_) => {}
-                    }
-                }
-            }
-            let pid_alive = if let Some(pid) = prev_pid {
-                tokio::task::spawn_blocking(move || zenpie_x::ota::replace::is_pid_alive(pid))
-                    .await
-                    .unwrap_or(false)
-            } else {
-                false
-            };
+            let ports_busy =
+                !ipc_alive && zenpie_x::daemon::any_loopback_port_in_use(&loopback_addrs).await;
+            let pid_alive = zenpie_x::daemon::is_daemon_pid_alive(prev_pid).await;
             if !ipc_alive && !ports_busy && !pid_alive {
                 if prev_pid.is_none() {
                     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -748,54 +721,14 @@ fn stop_daemon_at_runtime(
 }
 
 async fn try_http_shutdown_at_runtime(runtime_dir: &Path, admin_addr: Option<&str>) -> bool {
-    let Some(root) = runtime_dir.parent() else {
-        return false;
-    };
-    let data_dir = root.join("data");
-    let secret = ["desktop-admin.key", "admin-key.json"]
-        .into_iter()
-        .find_map(|name| {
-            let raw = std::fs::read(data_dir.join(name)).ok()?;
-            let val: serde_json::Value = serde_json::from_slice(&raw).ok()?;
-            val.get("secret")
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        });
-    let Some(secret) = secret else {
-        return false;
-    };
-    let default_addr = format!("127.0.0.1:{}", zenpie_api::DEFAULT_ADMIN_PORT);
-    let addr = admin_addr
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(default_addr.as_str());
-    let base = if addr.starts_with("http://") || addr.starts_with("https://") {
-        addr.trim_end_matches('/').to_string()
-    } else {
-        format!("http://{}", addr.trim_end_matches('/'))
-    };
-    let url = format!("{base}{}", zenpie_api::paths::SHUTDOWN);
-    let Ok(tls) = zenpie_x::tls::client_config(true, &[], false) else {
-        return false;
-    };
-    let Ok(client) = reqwest::Client::builder()
-        .use_preconfigured_tls(tls)
-        .no_proxy()
-        .timeout(std::time::Duration::from_secs(3))
-        .build()
-    else {
-        return false;
-    };
-    client
-        .post(url)
-        .bearer_auth(secret)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body("{}")
-        .send()
-        .await
-        .is_ok_and(|r| r.status().is_success())
+    zenpie_x::daemon::try_http_admin_shutdown(
+        runtime_dir,
+        admin_addr,
+        zenpie_api::DEFAULT_ADMIN_PORT,
+        zenpie_api::paths::SHUTDOWN,
+        std::time::Duration::from_secs(3),
+    )
+    .await
 }
 
 pub(crate) fn drain_daemon_for_manifest(manifest_path: &Path) {

@@ -188,7 +188,7 @@ impl LocalSettings {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Library::default()),
             Err(e) => return Err(err(e)),
         };
-        let library: Library = serde_json::from_slice(&bytes).map_err(err)?;
+        let library: Library = zenpie_x::json::from_slice(&bytes).map_err(err)?;
         if library.schema_version != 1 {
             return Err(err("技能锁文件版本不受支持"));
         }
@@ -431,7 +431,7 @@ impl LocalSettings {
         {
             return Err(err(format!("技能 {id} 已存在，请保留现有版本")));
         }
-        let review_bytes = serde_json::to_vec(&review.files).map_err(err)?.len();
+        let review_bytes = zenpie_x::json::to_vec(&review.files).map_err(err)?.len();
         if review_bytes > MAX_BYTES - 32 * 1024 {
             return Err(err("单个技能内容超过 16 MiB 上限"));
         }
@@ -448,7 +448,7 @@ impl LocalSettings {
             },
         };
         library.skills.insert(id.clone(), installed);
-        let bytes = serde_json::to_vec_pretty(&library).map_err(err)?;
+        let bytes = zenpie_x::json::to_vec_pretty(&library).map_err(err)?;
         let dest = root.join(id);
         match fs::symlink_metadata(&dest) {
             Ok(_) if read_verified(&dest, &review.metadata).is_ok() => (),
@@ -516,7 +516,7 @@ impl LocalSettings {
             .skills
             .remove(&matched_key)
             .ok_or_else(|| err(format!("技能 {trimmed} 不存在")))?;
-        let bytes = serde_json::to_vec_pretty(&library).map_err(err)?;
+        let bytes = zenpie_x::json::to_vec_pretty(&library).map_err(err)?;
         zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
 
         if let Ok(rel_path) = removed.rel_path() {
@@ -560,7 +560,7 @@ impl LocalSettings {
             .cloned()
             && let Some(removed) = library.skills.remove(&matched_key)
         {
-            let bytes = serde_json::to_vec_pretty(&library).map_err(err)?;
+            let bytes = zenpie_x::json::to_vec_pretty(&library).map_err(err)?;
             zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
             if let Ok(rel_path) = removed.rel_path() {
                 let _ = remove_managed_skill_dir(&root, &rel_path)?;

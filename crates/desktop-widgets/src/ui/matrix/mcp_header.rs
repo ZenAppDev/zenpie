@@ -3,6 +3,7 @@ use super::{MatrixPageTab, MatrixWorkbenchState, WorkbenchProps};
 use crate::matrix::paste::looks_like_paste_shortcut;
 use crate::matrix::{Capability, MatrixFilter};
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, label, pointer_on_hover, segmented_control, state_layer_hover, weight,
 };
@@ -26,7 +27,7 @@ pub fn render_text_link(ui: &mut Ui<'_>, p: &Palette, text: &str) -> bool {
         .py(4.0)
         .rounded(size::COMPACT_CONTROL_RADIUS)
         .hover(|s| s.bg(hover_bg))
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             label(ui, type_scale::SUB, p.accent_text(), text);
         });
     pointer_on_hover(ui, &resp);
@@ -56,7 +57,7 @@ pub fn render_full_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, active: bool) 
         )
         .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
         .items_center()
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             label(
                 ui,
                 type_scale::SUB,
@@ -160,7 +161,7 @@ impl MatrixWorkbenchState {
             ),
         };
 
-        ui.column().w_fill().gap(12.0).children(|ui| {
+        ui.column().w_fill().gap(12.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .pb(6.0)
@@ -168,9 +169,9 @@ impl MatrixWorkbenchState {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(220.0).gap(3.0).children(|ui| {
-                        ui.row().items_center().gap(6.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(220.0).gap(3.0).show(|ui| {
+                        ui.row().items_center().gap(6.0).show(|ui| {
                             label(ui, type_scale::H1, p.text_primary, cap.page_title());
                             let refresh_resp = ui
                                 .button(refresh_tooltip)
@@ -186,7 +187,7 @@ impl MatrixWorkbenchState {
                         });
                         label(ui, type_scale::SUB, p.text_secondary, subtitle);
                     });
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.row().items_center().gap(8.0).show(|ui| {
                         if let Some(note) = &sync_status {
                             label(ui, type_scale::SUB, p.text_secondary, note);
                         }
@@ -199,41 +200,36 @@ impl MatrixWorkbenchState {
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(12.0)
-                        .children(|ui| {
-                            let tab_opts = [
-                                format!("已添加 ({entry_count})"),
-                                market_tab_label.to_string(),
-                            ];
-                            if let Some(idx) = segmented_control(
-                                ui,
-                                &p,
-                                &tab_opts,
-                                usize::from(active_tab == MatrixPageTab::Directory),
-                            ) {
-                                next_tab = Some(if idx == 1 {
-                                    MatrixPageTab::Directory
-                                } else {
-                                    MatrixPageTab::Assigned
-                                });
-                            }
+                .show(|ui| {
+                    ui.row().flex_wrap().items_center().gap(12.0).show(|ui| {
+                        let tab_opts = [
+                            format!("已添加 ({entry_count})"),
+                            market_tab_label.to_string(),
+                        ];
+                        if let Some(idx) = segmented_control(
+                            ui,
+                            &p,
+                            &tab_opts,
+                            usize::from(active_tab == MatrixPageTab::Directory),
+                        ) {
+                            next_tab = Some(if idx == 1 {
+                                MatrixPageTab::Directory
+                            } else {
+                                MatrixPageTab::Assigned
+                            });
+                        }
 
-                            if cap == Capability::Mcp && render_text_link(ui, &p, "管理市场源")
-                            {
-                                open_sources = true;
-                            }
-                        });
+                        if cap == Capability::Mcp && render_text_link(ui, &p, "管理市场源") {
+                            open_sources = true;
+                        }
+                    });
 
                     ui.row()
                         .flex_wrap()
                         .items_center()
                         .justify_end()
                         .gap(10.0)
-                        .children(|ui| match (cap, active_tab) {
+                        .show(|ui| match (cap, active_tab) {
                             (_, MatrixPageTab::Assigned) => {
                                 let query_snap = self.active_query_mut(cap).clone();
                                 let paste_detected = props.plugin_ui.is_some()
@@ -256,18 +252,15 @@ impl MatrixWorkbenchState {
                                     ),
                                 };
                                 ui.key(key_id, |ui| {
-                                    ui.row()
-                                        .w(296.0)
-                                        .min_w(180.0)
-                                        .items_center()
-                                        .gap(4.0)
-                                        .children(|ui| {
+                                    ui.row().w(296.0).min_w(180.0).items_center().gap(4.0).show(
+                                        |ui| {
                                             ui.text_input(self.active_query_mut(cap))
                                                 .placeholder(placeholder)
                                                 .icon(IconName::Search)
                                                 .clearable()
                                                 .w_fill();
-                                        });
+                                        },
+                                    );
                                 });
                             }
                             (Capability::Mcp, MatrixPageTab::Directory) => {
@@ -284,12 +277,8 @@ impl MatrixWorkbenchState {
                                     actions.open_paste = Some(Some(prefill));
                                 }
                                 ui.key("mcp-search-bar-directory", |ui| {
-                                    ui.row()
-                                        .w(296.0)
-                                        .min_w(180.0)
-                                        .items_center()
-                                        .gap(4.0)
-                                        .children(|ui| {
+                                    ui.row().w(296.0).min_w(180.0).items_center().gap(4.0).show(
+                                        |ui| {
                                             let resp = ui
                                                 .text_input(&mut self.mcp_directory.query)
                                                 .placeholder(
@@ -320,7 +309,8 @@ impl MatrixWorkbenchState {
                                                     actions.trigger_refresh = true;
                                                 }
                                             }
-                                        });
+                                        },
+                                    );
                                 });
                             }
                             (Capability::Skills, MatrixPageTab::Directory) => {
@@ -336,12 +326,8 @@ impl MatrixWorkbenchState {
                                     actions.open_paste = Some(Some(prefill));
                                 }
                                 ui.key("skills-search-bar-directory", |ui| {
-                                    ui.row()
-                                        .w(296.0)
-                                        .min_w(180.0)
-                                        .items_center()
-                                        .gap(4.0)
-                                        .children(|ui| {
+                                    ui.row().w(296.0).min_w(180.0).items_center().gap(4.0).show(
+                                        |ui| {
                                             let resp = ui
                                                 .text_input(&mut self.skills_directory.query)
                                                 .placeholder(
@@ -379,7 +365,8 @@ impl MatrixWorkbenchState {
                                                     actions.trigger_search_now = true;
                                                 }
                                             }
-                                        });
+                                        },
+                                    );
                                 });
                             }
                         });
@@ -391,7 +378,7 @@ impl MatrixWorkbenchState {
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
+                .show(|ui| {
                     match (cap, active_tab) {
                         (_, MatrixPageTab::Assigned) => {
                             if remote_mcp && self.active_filter(cap) == MatrixFilter::Unassigned {
@@ -402,7 +389,7 @@ impl MatrixWorkbenchState {
                                 assigned_rows.iter().filter(|r| r.is_unhealthy).count();
                             let unassigned_total =
                                 assigned_rows.iter().filter(|r| r.is_unassigned).count();
-                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                            ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                                 for f in MatrixFilter::ALL {
                                     if remote_mcp && f == MatrixFilter::Unassigned {
                                         continue;
@@ -421,13 +408,8 @@ impl MatrixWorkbenchState {
                         }
                         (Capability::Mcp, MatrixPageTab::Directory) => {
                             let meta = &props.mcp_curated_meta;
-                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                            ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                                 for cat in meta.categories_or_default() {
-                                    #[cfg(any(test, feature = "test-probes"))]
-                                    self.test_probes
-                                        .mcp_dir_categories_rendered
-                                        .push(cat.code.clone());
-
                                     let active = self
                                         .mcp_directory
                                         .category_code
@@ -440,7 +422,7 @@ impl MatrixWorkbenchState {
                         }
                         (Capability::Skills, MatrixPageTab::Directory) => {
                             let meta = &props.skills_curated_meta;
-                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                            ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                                 for topic in meta.topics_or_default() {
                                     let active = self
                                         .skills_directory
@@ -454,47 +436,43 @@ impl MatrixWorkbenchState {
                         }
                     }
 
-                    ui.row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(10.0)
-                        .children(|ui| {
-                            if active_tab == MatrixPageTab::Assigned {
-                                if let Some(hint) = &self.status_hint {
-                                    label(ui, type_scale::SUB, p.warn, hint);
-                                }
-                            } else if cap == Capability::Mcp {
-                                let active_source = props
-                                    .mcp_curated_meta
-                                    .find_source(&self.mcp_directory.source_id);
-                                if !active_source.id.eq_ignore_ascii_case("all") {
-                                    let hover_bg = state_layer_hover(&p, false);
-                                    let (_, src_resp) = ui
-                                        .row()
-                                        .items_center()
-                                        .px(8.0)
-                                        .py(4.0)
-                                        .rounded(size::COMPACT_CONTROL_RADIUS)
-                                        .hover(|s| s.bg(hover_bg))
-                                        .children_with_response(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::CAPTION,
-                                                p.text_secondary,
-                                                format!("当前源：{}", active_source.label),
-                                            );
-                                        });
-                                    pointer_on_hover(ui, &src_resp);
-                                    if src_resp.clicked() {
-                                        open_sources = true;
-                                    }
+                    ui.row().flex_wrap().items_center().gap(10.0).show(|ui| {
+                        if active_tab == MatrixPageTab::Assigned {
+                            if let Some(hint) = &self.status_hint {
+                                label(ui, type_scale::SUB, p.warn, hint);
+                            }
+                        } else if cap == Capability::Mcp {
+                            let active_source = props
+                                .mcp_curated_meta
+                                .find_source(&self.mcp_directory.source_id);
+                            if !active_source.id.eq_ignore_ascii_case("all") {
+                                let hover_bg = state_layer_hover(&p, false);
+                                let (_, src_resp) = ui
+                                    .row()
+                                    .items_center()
+                                    .px(8.0)
+                                    .py(4.0)
+                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                    .hover(|s| s.bg(hover_bg))
+                                    .show_with_response(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::CAPTION,
+                                            p.text_secondary,
+                                            format!("当前源：{}", active_source.label),
+                                        );
+                                    });
+                                pointer_on_hover(ui, &src_resp);
+                                if src_resp.clicked() {
+                                    open_sources = true;
                                 }
                             }
+                        }
 
-                            if render_text_link(ui, &p, "手动添加") {
-                                actions.open_paste = Some(None);
-                            }
-                        });
+                        if render_text_link(ui, &p, "手动添加") {
+                            actions.open_paste = Some(None);
+                        }
+                    });
                 });
         });
 

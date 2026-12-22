@@ -34,7 +34,7 @@ pub fn save_staged_meta(state_dir: &Path, staged: &Staged) -> Result<(), Discove
         diff: staged.diff.clone(),
         state: staged.state.clone(),
     };
-    let bytes = serde_json::to_vec_pretty(&meta).map_err(io)?;
+    let bytes = zenpie_x::json::to_vec_pretty(&meta).map_err(io)?;
     zenpie_x::atomic_write(
         &staged_meta_dir(state_dir, &staged.manifest.id).join("meta.json"),
         &bytes,
@@ -82,7 +82,7 @@ pub fn load_valid_staged(state_dir: &Path, policy: &HostPolicy) -> BTreeMap<Stri
         let meta_path = dir.join("meta.json");
         let parsed: Option<StagedMeta> = std::fs::read(&meta_path)
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
+            .and_then(|b| zenpie_x::json::from_slice(&b).ok());
         let Some(meta) = parsed else {
             let _ = std::fs::remove_dir_all(&dir);
             continue;
@@ -446,7 +446,7 @@ pub async fn resolve_standalone_release(
         .await
         .map_err(|e| DiscoveryError::Http(e.to_string()))?;
     let rel: StandaloneRelease =
-        serde_json::from_slice(&bytes).map_err(|e| DiscoveryError::Index(e.to_string()))?;
+        zenpie_x::json::from_slice(&bytes).map_err(|e| DiscoveryError::Index(e.to_string()))?;
     let pkg = rel
         .assets
         .iter()
@@ -650,7 +650,7 @@ pub fn apply(
         move_runtime_files(old_dir, &snap)?;
         snapshot = Some(snap);
         if let Some(prev) = &previous {
-            let write_res = serde_json::to_vec(prev).map_err(io).and_then(|bytes| {
+            let write_res = zenpie_x::json::to_vec(prev).map_err(io).and_then(|bytes| {
                 zenpie_x::atomic_write(&root.join("state.json"), &bytes).map_err(io)
             });
             if let Err(e) = write_res {
@@ -734,7 +734,7 @@ pub fn rollback(
     move_runtime_files(&snap.path(), &target)?;
     let prev: Option<InstallState> = std::fs::read(root.join("state.json"))
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
+        .and_then(|b| zenpie_x::json::from_slice(&b).ok());
     match &prev {
         Some(p) => p.save(data_dir, id)?,
         None => InstallState::remove(data_dir, id)?,

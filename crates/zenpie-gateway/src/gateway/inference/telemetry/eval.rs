@@ -279,7 +279,7 @@ pub(super) fn is_complete_json_bytes(raw: &[u8]) -> bool {
     if !looks_closed {
         return false;
     }
-    serde_json::from_slice::<serde::de::IgnoredAny>(trimmed).is_ok()
+    zenpie_x::json::from_slice::<serde::de::IgnoredAny>(trimmed).is_ok()
 }
 
 pub(in crate::gateway::inference) fn summarize_error_text(
@@ -323,7 +323,7 @@ pub(super) fn extract_served_model_from_sse_line(
     if !has_custom_path && !payload.contains("\"model") {
         return None;
     }
-    let val = serde_json::from_str::<Value>(payload).ok()?;
+    let val = zenpie_x::json::from_str::<Value>(payload).ok()?;
     extract_served_model_from_value(&val, spec)
 }
 
@@ -349,7 +349,7 @@ pub(in crate::gateway::inference) fn extract_served_model_from_bytes(
         }
         return None;
     }
-    if let Ok(val) = serde_json::from_slice::<Value>(tail) {
+    if let Ok(val) = zenpie_x::json::from_slice::<Value>(tail) {
         return match val {
             Value::Array(items) => items
                 .iter()
@@ -364,7 +364,7 @@ pub(in crate::gateway::inference) fn extract_served_model_from_bytes(
             let mut candidate = Vec::with_capacity(prefix.len() + 1);
             candidate.extend_from_slice(prefix);
             candidate.push(b']');
-            if let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&candidate) {
+            if let Ok(Value::Array(items)) = zenpie_x::json::from_slice::<Value>(&candidate) {
                 return items
                     .iter()
                     .find_map(|item| extract_served_model_from_value(item, spec));

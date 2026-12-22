@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::models::*;
 
 mod header;
@@ -6,14 +7,10 @@ mod models_tab;
 mod plugin_tab;
 mod remote_peer_detail;
 #[cfg(test)]
-mod route_rail_tests;
-#[cfg(test)]
 mod route_reasoning_tests;
 #[cfg(test)]
 mod route_tests;
 mod routing;
-#[cfg(test)]
-mod visual_tests;
 
 use self::header::{
     HeaderAction, InactiveDetailAction, ProviderHeaderParams, ProviderPluginToggle,
@@ -210,7 +207,7 @@ impl ShellView {
             .sync_and_poll(ui, selected_peer.as_ref().map(|p| p.id.as_str()));
 
         let detailed_models = live.detailed_models.clone();
-        ui.row().fill().bg(c(p.canvas)).overflow_hidden().children(|ui| {
+        ui.row().fill().bg(c(p.canvas)).overflow_hidden().show(|ui| {
 
             rail_action = render_provider_left_rail(
                 ui,
@@ -229,7 +226,7 @@ impl ShellView {
             );
 
 
-            ui.column().fill().children(|ui| {
+            ui.column().fill().show(|ui| {
                 if let Some(peer) = &selected_peer {
                     let is_probing = live.probing_servers.contains(&peer.id);
                     remote_peer_action = render_remote_peer_detail(
@@ -282,7 +279,7 @@ impl ShellView {
                     hairline_h(ui, &p);
 
 
-                    ui.column().fill().children(|ui| {
+                    ui.column().fill().show(|ui| {
                         if let Some((keys_snap, models_snap, plugin_snap)) = &tab_snapshots {
                             if let Some(snap) = keys_snap {
                                 keys_action = self.models_ui.keys_tab.render(ui, &p, &tx, snap);
@@ -296,7 +293,7 @@ impl ShellView {
                         }
                     });
                 } else {
-                    scroll_column(ui).p(28.0).children(|ui| {
+                    scroll_column(ui).p(28.0).show(|ui| {
                         let searching = !search_query.trim().is_empty();
                         empty_state_card(
                             ui,
@@ -313,7 +310,7 @@ impl ShellView {
                                 "可从插件市场安装常用模型供应商，或点击「+ 自定义供应商」直接接入任意兼容 OpenAI Chat / OpenAI Responses / Anthropic Messages / Google Gemini 协议的服务。"
                             },
                             |ui| {
-                                ui.row().gap(8.0).children(|ui| {
+                                ui.row().gap(8.0).show(|ui| {
                                     if let Some(pid) = &custom_plugin_id
                                         && ui.button("+ 自定义供应商").outline().clicked()
                                     {

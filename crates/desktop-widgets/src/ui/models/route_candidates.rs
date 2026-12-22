@@ -3,6 +3,7 @@ use super::route_catalog::{
 };
 use super::route_editor::{RouteEditorSnapshot, RouteEditorState};
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     bounded_scroll_box, c, c_alpha, hairline_h, info_pill, label, mono_chip, mono_text,
     pointer_on_hover, state_layer_hover, subtle_pill, weight,
@@ -199,7 +200,7 @@ pub fn render_inline_provider_picker(
     cand: &RouterCandidateDto,
 ) -> Option<RouterCandidateDto> {
     let mut picked: Option<RouterCandidateDto> = None;
-    ui.flow().w_fill().pt(2.0).gap(5.0).children(|ui| {
+    ui.flow().w_fill().pt(2.0).gap(5.0).show(|ui| {
         for opt in &snap.catalog.providers {
             let is_selected = candidate_matches_provider(cand, &opt.plugin_id, &opt.provider_id);
             let st = picker_chip_style(p, is_selected);
@@ -213,7 +214,7 @@ pub fn render_inline_provider_picker(
                 .bg(st.bg)
                 .border(1.0, st.border)
                 .hover(|s| s.bg(st.hover))
-                .children_with_response(|ui| {
+                .show_with_response(|ui| {
                     render_plugin_icon(
                         ui,
                         snap.plugin_icon_svg(&opt.plugin_id),
@@ -271,7 +272,7 @@ pub fn render_inline_provider_picker(
                 .bg(st.bg)
                 .border(1.0, st.border)
                 .hover(|s| s.bg(st.hover))
-                .children_with_response(|ui| {
+                .show_with_response(|ui| {
                     ui.icon(IconName::Server).size(14.0).text_color(c(st.fg));
                     label(ui, type_scale::SUB, st.fg, &peer_lbl)
                         .font_weight(weight(if is_selected { 600 } else { 400 }));
@@ -316,7 +317,7 @@ pub fn render_inline_model_picker(
     provider_models: &[RouteModelOption],
 ) -> Option<(String, Option<Vec<String>>)> {
     let mut picked: Option<(String, Option<Vec<String>>)> = None;
-    ui.column().w_fill().pt(2.0).gap(6.0).children(|ui| {
+    ui.column().w_fill().pt(2.0).gap(6.0).show(|ui| {
         let filter_resp = ui
             .text_input(filter)
             .placeholder("筛选或输入模型 ID，回车应用…")
@@ -335,8 +336,8 @@ pub fn render_inline_model_picker(
         }
         if !provider_models.is_empty() {
             let q = filter.trim().to_ascii_lowercase();
-            bounded_scroll_box(ui, 180.0).children(|ui| {
-                ui.flow().w_fill().gap(5.0).children(|ui| {
+            bounded_scroll_box(ui, 180.0).show(|ui| {
+                ui.flow().w_fill().gap(5.0).show(|ui| {
                     for m in provider_models
                         .iter()
                         .filter(|m| q.is_empty() || m.id.to_ascii_lowercase().contains(&q))
@@ -354,7 +355,7 @@ pub fn render_inline_model_picker(
                                 .bg(st.bg)
                                 .border(1.0, st.border)
                                 .hover(|s| s.bg(st.hover))
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     mono_text(ui, st.fg, &m.id)
                                         .font_weight(weight(if is_selected { 600 } else { 400 }));
                                     if let Some(ctx) = m.context_window {
@@ -421,14 +422,13 @@ pub fn render_unified_candidate_list_with_pickers(
     let mut picked_provider: Option<(usize, RouterCandidateDto)> = None;
     let mut picked_model: Option<(usize, String, Option<Vec<String>>)> = None;
 
-    ui.column().w_fill().pt(6.0).gap(8.0).children(|ui| {
-
+    ui.column().w_fill().pt(6.0).gap(8.0).show(|ui| {
         ui.row()
             .w_fill()
             .items_center()
             .justify_between()
             .gap(8.0)
-            .children(|ui| {
+            .show(|ui| {
                 label(ui, type_scale::SUB, p.text_primary, "节点顺序").font_weight(weight(600));
                 label(
                     ui,
@@ -438,14 +438,13 @@ pub fn render_unified_candidate_list_with_pickers(
                 );
             });
 
-
         ui.column()
             .w_fill()
             .p(1.0)
             .rounded(size::CARD_RADIUS)
             .bg(c(p.elevated))
             .border(1.0, c(p.hairline))
-            .children(|ui| {
+            .show(|ui| {
                 for (idx, cand) in candidates.iter().enumerate() {
                     if idx > 0 {
                         hairline_h(ui, p);
@@ -460,255 +459,231 @@ pub fn render_unified_candidate_list_with_pickers(
                     let model_open = !read_only && *open_model_picker == Some(idx);
 
                     ui.key(idx, |ui| {
-                        ui.column()
-                            .w_fill()
-                            .px(12.0)
-                            .py(9.0)
-                            .gap(8.0)
-                            .children(|ui| {
-
-                                ui.row()
-                                    .w_fill()
-                                    .items_center()
-                                    .justify_between()
-                                    .flex_wrap()
-                                    .gap(8.0)
-                                    .children(|ui| {
-
-                                        ui.row()
-                                            .min_w(0.0)
-                                            .items_center()
-                                            .flex_wrap()
-                                            .gap(8.0)
-                                            .children(|ui| {
-                                                if !read_only {
-                                                    let mut is_enabled = cand.enabled;
-                                                    if ui.switch(&mut is_enabled, "").changed() {
-                                                        toggled_enabled = Some((idx, is_enabled));
-                                                    }
+                        ui.column().w_fill().px(12.0).py(9.0).gap(8.0).show(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap(8.0)
+                                .show(|ui| {
+                                    ui.row()
+                                        .min_w(0.0)
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap(8.0)
+                                        .show(|ui| {
+                                            if !read_only {
+                                                let mut is_enabled = cand.enabled;
+                                                if ui.switch(&mut is_enabled, "").changed() {
+                                                    toggled_enabled = Some((idx, is_enabled));
                                                 }
-                                                if idx == 0 && cand.enabled {
-                                                    info_pill(ui, p, "#1");
-                                                } else {
-                                                    subtle_pill(ui, p, format!("#{}", idx + 1));
-                                                }
+                                            }
+                                            if idx == 0 && cand.enabled {
+                                                info_pill(ui, p, "#1");
+                                            } else {
+                                                subtle_pill(ui, p, format!("#{}", idx + 1));
+                                            }
 
-                                                if read_only {
-                                                    ui.row().items_center().gap(6.0).children(
-                                                        |ui| {
-                                                            render_candidate_origin_icon(
-                                                                ui,
-                                                                snap,
-                                                                cand,
-                                                                is_peer,
-                                                                15.0,
-                                                                p.text_primary,
-                                                            );
-                                                            label(
-                                                                ui,
-                                                                type_scale::BODY,
-                                                                p.text_primary,
-                                                                &provider_title,
-                                                            )
-                                                            .font_weight(weight(600));
-                                                        },
+                                            if read_only {
+                                                ui.row().items_center().gap(6.0).show(|ui| {
+                                                    render_candidate_origin_icon(
+                                                        ui,
+                                                        snap,
+                                                        cand,
+                                                        is_peer,
+                                                        15.0,
+                                                        p.text_primary,
                                                     );
-                                                    mono_chip(ui, p, &cand.model);
-                                                } else {
-                                                    let prov_st = picker_trigger_style(p, prov_open);
-                                                    let (_, prov_resp) = ui
-                                                        .row()
-                                                        .h(28.0)
-                                                        .px(8.0)
-                                                        .gap(4.0)
-                                                        .items_center()
-                                                        .rounded(size::COMPACT_CONTROL_RADIUS)
-                                                        .bg(prov_st.bg)
-                                                        .border(1.0, prov_st.border)
-                                                        .hover(|s| s.bg(prov_st.hover))
-                                                        .children_with_response(|ui| {
-                                                            render_candidate_origin_icon(
-                                                                ui, snap, cand, is_peer, 15.0,
-                                                                prov_st.fg,
-                                                            );
-                                                            ui.icon(if prov_open {
-                                                                IconName::ChevronUp
-                                                            } else {
-                                                                IconName::ChevronDown
-                                                            })
-                                                            .size(11.0)
-                                                            .text_color(c(prov_st.meta_fg));
-                                                        });
-                                                    pointer_on_hover(ui, &prov_resp);
-                                                    ui.tooltip(&prov_resp, &provider_title);
-                                                    if prov_resp.clicked() {
-                                                        if *open_provider_picker == Some(idx) {
-                                                            *open_provider_picker = None;
+                                                    label(
+                                                        ui,
+                                                        type_scale::BODY,
+                                                        p.text_primary,
+                                                        &provider_title,
+                                                    )
+                                                    .font_weight(weight(600));
+                                                });
+                                                mono_chip(ui, p, &cand.model);
+                                            } else {
+                                                let prov_st = picker_trigger_style(p, prov_open);
+                                                let (_, prov_resp) = ui
+                                                    .row()
+                                                    .h(28.0)
+                                                    .px(8.0)
+                                                    .gap(4.0)
+                                                    .items_center()
+                                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                                    .bg(prov_st.bg)
+                                                    .border(1.0, prov_st.border)
+                                                    .hover(|s| s.bg(prov_st.hover))
+                                                    .show_with_response(|ui| {
+                                                        render_candidate_origin_icon(
+                                                            ui, snap, cand, is_peer, 15.0,
+                                                            prov_st.fg,
+                                                        );
+                                                        ui.icon(if prov_open {
+                                                            IconName::ChevronUp
                                                         } else {
-                                                            *open_provider_picker = Some(idx);
-                                                            *open_model_picker = None;
-                                                        }
+                                                            IconName::ChevronDown
+                                                        })
+                                                        .size(11.0)
+                                                        .text_color(c(prov_st.meta_fg));
+                                                    });
+                                                pointer_on_hover(ui, &prov_resp);
+                                                ui.tooltip(&prov_resp, &provider_title);
+                                                if prov_resp.clicked() {
+                                                    if *open_provider_picker == Some(idx) {
+                                                        *open_provider_picker = None;
+                                                    } else {
+                                                        *open_provider_picker = Some(idx);
+                                                        *open_model_picker = None;
                                                     }
+                                                }
 
-                                                    let has_model = !cand.model.trim().is_empty();
-                                                    let model_text = if has_model {
-                                                        cand.model.as_str()
-                                                    } else {
-                                                        "选择模型"
-                                                    };
-                                                    let model_st =
-                                                        picker_trigger_style(p, model_open);
-                                                    let model_fg = if model_open || has_model {
-                                                        model_st.fg
-                                                    } else {
-                                                        p.text_tertiary
-                                                    };
-                                                    let (_, model_resp) = ui
-                                                        .row()
-                                                        .h(28.0)
-                                                        .max_w(CANDIDATE_MODEL_TRIGGER_MAX_W)
-                                                        .px(10.0)
-                                                        .gap(6.0)
-                                                        .items_center()
-                                                        .rounded(size::COMPACT_CONTROL_RADIUS)
-                                                        .bg(model_st.bg)
-                                                        .border(1.0, model_st.border)
-                                                        .hover(|s| s.bg(model_st.hover))
-                                                        .children_with_response(|ui| {
-                                                            ui.row()
-                                                                .min_w(0.0)
-                                                                .max_w(
-                                                                    CANDIDATE_MODEL_TRIGGER_MAX_W
-                                                                        - 38.0,
-                                                                )
-                                                                .overflow_hidden()
-                                                                .items_center()
-                                                                .children(|ui| {
-                                                                    if has_model {
-                                                                        mono_text(
-                                                                            ui, model_fg,
-                                                                            model_text,
-                                                                        )
-                                                                        .w_fill()
-                                                                        .truncate();
-                                                                    } else {
-                                                                        label(
-                                                                            ui,
-                                                                            type_scale::SUB,
-                                                                            model_fg,
-                                                                            model_text,
-                                                                        )
-                                                                        .w_fill()
-                                                                        .truncate();
-                                                                    }
-                                                                });
-                                                            ui.icon(if model_open {
-                                                                IconName::ChevronUp
-                                                            } else {
-                                                                IconName::ChevronDown
-                                                            })
-                                                            .size(11.0)
-                                                            .text_color(c(model_st.meta_fg));
-                                                        });
-                                                    pointer_on_hover(ui, &model_resp);
-                                                    if has_model {
-                                                        ui.tooltip(&model_resp, &cand.model);
-                                                    }
-                                                    if model_resp.clicked() {
-                                                        if *open_model_picker == Some(idx) {
-                                                            *open_model_picker = None;
+                                                let has_model = !cand.model.trim().is_empty();
+                                                let model_text = if has_model {
+                                                    cand.model.as_str()
+                                                } else {
+                                                    "选择模型"
+                                                };
+                                                let model_st = picker_trigger_style(p, model_open);
+                                                let model_fg = if model_open || has_model {
+                                                    model_st.fg
+                                                } else {
+                                                    p.text_tertiary
+                                                };
+                                                let (_, model_resp) = ui
+                                                    .row()
+                                                    .h(28.0)
+                                                    .max_w(CANDIDATE_MODEL_TRIGGER_MAX_W)
+                                                    .px(10.0)
+                                                    .gap(6.0)
+                                                    .items_center()
+                                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                                    .bg(model_st.bg)
+                                                    .border(1.0, model_st.border)
+                                                    .hover(|s| s.bg(model_st.hover))
+                                                    .show_with_response(|ui| {
+                                                        ui.row()
+                                                            .min_w(0.0)
+                                                            .max_w(
+                                                                CANDIDATE_MODEL_TRIGGER_MAX_W
+                                                                    - 38.0,
+                                                            )
+                                                            .overflow_hidden()
+                                                            .items_center()
+                                                            .show(|ui| {
+                                                                if has_model {
+                                                                    mono_text(
+                                                                        ui, model_fg, model_text,
+                                                                    )
+                                                                    .w_fill()
+                                                                    .truncate();
+                                                                } else {
+                                                                    label(
+                                                                        ui,
+                                                                        type_scale::SUB,
+                                                                        model_fg,
+                                                                        model_text,
+                                                                    )
+                                                                    .w_fill()
+                                                                    .truncate();
+                                                                }
+                                                            });
+                                                        ui.icon(if model_open {
+                                                            IconName::ChevronUp
                                                         } else {
-                                                            *open_model_picker = Some(idx);
-                                                            *open_provider_picker = None;
-                                                            model_filter.clear();
-                                                        }
+                                                            IconName::ChevronDown
+                                                        })
+                                                        .size(11.0)
+                                                        .text_color(c(model_st.meta_fg));
+                                                    });
+                                                pointer_on_hover(ui, &model_resp);
+                                                if has_model {
+                                                    ui.tooltip(&model_resp, &cand.model);
+                                                }
+                                                if model_resp.clicked() {
+                                                    if *open_model_picker == Some(idx) {
+                                                        *open_model_picker = None;
+                                                    } else {
+                                                        *open_model_picker = Some(idx);
+                                                        *open_provider_picker = None;
+                                                        model_filter.clear();
                                                     }
+                                                }
+                                            }
+                                        });
+
+                                    ui.row().items_center().flex_wrap().gap(6.0).show(|ui| {
+                                        if let Some(ctx) = ctx_window {
+                                            subtle_pill(ui, p, format_context_tokens(ctx));
+                                        }
+                                        if !cand_efforts.is_empty() {
+                                            subtle_pill(
+                                                ui,
+                                                p,
+                                                format_efforts_compact(&cand_efforts),
+                                            );
+                                        }
+                                        if !read_only {
+                                            ui.row().items_center().gap(2.0).show(|ui| {
+                                                if ui
+                                                    .button("↑")
+                                                    .ghost()
+                                                    .disabled(idx == 0)
+                                                    .clicked()
+                                                {
+                                                    swap_indices = Some((idx - 1, idx));
+                                                }
+                                                if ui
+                                                    .button("↓")
+                                                    .ghost()
+                                                    .disabled(idx + 1 >= total)
+                                                    .clicked()
+                                                {
+                                                    swap_indices = Some((idx, idx + 1));
+                                                }
+                                                if ui
+                                                    .button("移除节点")
+                                                    .icon(IconName::Close)
+                                                    .icon_only()
+                                                    .tooltip("移除此候选节点")
+                                                    .danger()
+                                                    .ghost()
+                                                    .disabled(total <= 1)
+                                                    .clicked()
+                                                {
+                                                    remove_idx = Some(idx);
                                                 }
                                             });
-
-
-                                        ui.row().items_center().flex_wrap().gap(6.0).children(
-                                            |ui| {
-                                                if let Some(ctx) = ctx_window {
-                                                    subtle_pill(
-                                                        ui,
-                                                        p,
-                                                        format_context_tokens(ctx),
-                                                    );
-                                                }
-                                                if !cand_efforts.is_empty() {
-                                                    subtle_pill(
-                                                        ui,
-                                                        p,
-                                                        format_efforts_compact(&cand_efforts),
-                                                    );
-                                                }
-                                                if !read_only {
-                                                    ui.row().items_center().gap(2.0).children(
-                                                        |ui| {
-                                                            if ui
-                                                                .button("↑")
-                                                                .ghost()
-                                                                .disabled(idx == 0)
-                                                                .clicked()
-                                                            {
-                                                                swap_indices =
-                                                                    Some((idx - 1, idx));
-                                                            }
-                                                            if ui
-                                                                .button("↓")
-                                                                .ghost()
-                                                                .disabled(idx + 1 >= total)
-                                                                .clicked()
-                                                            {
-                                                                swap_indices =
-                                                                    Some((idx, idx + 1));
-                                                            }
-                                                            if ui
-                                                                .button("移除节点")
-                                                                .icon(IconName::Close)
-                                                                .icon_only()
-                                                                .tooltip("移除此候选节点")
-                                                                .danger()
-                                                                .ghost()
-                                                                .disabled(total <= 1)
-                                                                .clicked()
-                                                            {
-                                                                remove_idx = Some(idx);
-                                                            }
-                                                        },
-                                                    );
-                                                }
-                                            },
-                                        );
+                                        }
                                     });
+                                });
 
-                                if prov_open
-                                    && let Some(next_c) =
-                                        render_inline_provider_picker(ui, p, snap, cand)
-                                {
-                                    picked_provider = Some((idx, next_c));
-                                    *open_provider_picker = None;
-                                }
+                            if prov_open
+                                && let Some(next_c) =
+                                    render_inline_provider_picker(ui, p, snap, cand)
+                            {
+                                picked_provider = Some((idx, next_c));
+                                *open_provider_picker = None;
+                            }
 
-                                if model_open
-                                    && let Some((model_id, protos_opt)) =
-                                        render_inline_model_picker(
-                                            ui,
-                                            p,
-                                            model_filter,
-                                            &cand.model,
-                                            provider_models,
-                                        )
-                                {
-                                    picked_model = Some((idx, model_id, protos_opt));
-                                    *open_model_picker = None;
-                                    model_filter.clear();
-                                }
-                            });
+                            if model_open
+                                && let Some((model_id, protos_opt)) = render_inline_model_picker(
+                                    ui,
+                                    p,
+                                    model_filter,
+                                    &cand.model,
+                                    provider_models,
+                                )
+                            {
+                                picked_model = Some((idx, model_id, protos_opt));
+                                *open_model_picker = None;
+                                model_filter.clear();
+                            }
+                        });
                     });
                 }
-
 
                 if !read_only {
                     hairline_h(ui, p);
@@ -719,7 +694,7 @@ pub fn render_unified_candidate_list_with_pickers(
                         .rounded(size::CARD_RADIUS - 2.0)
                         .bg(c(p.surface_container_low))
                         .items_center()
-                        .children(|ui| {
+                        .show(|ui| {
                             if ui.button("+ 添加候选节点").ghost().clicked() {
                                 add_clicked = true;
                             }

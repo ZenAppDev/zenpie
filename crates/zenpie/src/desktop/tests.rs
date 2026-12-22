@@ -83,7 +83,8 @@ fn gui_ipc_open_and_quit_dispatch_expected_commands() {
 fn single_instance_release_frees_ipc_endpoint_before_drop() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let first = acquire_gui_instance(tmp.path(), &tx, &GuiIpcRequest::focus())
+    let waker_slot = std::sync::Arc::new(std::sync::RwLock::new(None));
+    let first = acquire_gui_instance(tmp.path(), &tx, &GuiIpcRequest::focus(), &waker_slot)
         .expect("bind first single-instance server")
         .expect("first instance must acquire lock");
     let release = first.release_handle();
@@ -91,7 +92,9 @@ fn single_instance_release_frees_ipc_endpoint_before_drop() {
 
     let mut second = None;
     for _ in 0..40 {
-        if let Ok(Some(guard)) = acquire_gui_instance(tmp.path(), &tx, &GuiIpcRequest::focus()) {
+        if let Ok(Some(guard)) =
+            acquire_gui_instance(tmp.path(), &tx, &GuiIpcRequest::focus(), &waker_slot)
+        {
             second = Some(guard);
             break;
         }
@@ -118,8 +121,9 @@ fn single_instance_ping_detects_gui_and_tray_liveness() {
         .expect("rt");
     assert!(!rt.block_on(crate::cli::serve_ota::is_desktop_running(tmp.path())));
 
+    let waker_slot = std::sync::Arc::new(std::sync::RwLock::new(None));
     let (tray_tx, _tray_rx) = tokio::sync::mpsc::unbounded_channel();
-    let tray_guard = acquire_tray_instance(tmp.path(), &tray_tx)
+    let tray_guard = acquire_tray_instance(tmp.path(), &tray_tx, &waker_slot)
         .expect("bind tray instance")
         .expect("acquire tray");
     assert!(
@@ -130,7 +134,7 @@ fn single_instance_ping_detects_gui_and_tray_liveness() {
     assert!(!rt.block_on(crate::cli::serve_ota::is_desktop_running(tmp.path())));
 
     let (gui_tx, _gui_rx) = tokio::sync::mpsc::unbounded_channel();
-    let guard = acquire_gui_instance(tmp.path(), &gui_tx, &GuiIpcRequest::focus())
+    let guard = acquire_gui_instance(tmp.path(), &gui_tx, &GuiIpcRequest::focus(), &waker_slot)
         .expect("bind gui instance")
         .expect("acquire gui");
     let ep = zenpie_x::ipc::Endpoint::for_named(tmp.path(), "zenpie-gui");

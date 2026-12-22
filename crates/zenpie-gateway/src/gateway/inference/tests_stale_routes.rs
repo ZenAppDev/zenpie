@@ -27,7 +27,7 @@ impl SlotHandler for LegacyRouteRouter {
         _payload: &'a [u8],
     ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
         Box::pin(async move {
-            Ok(serde_json::to_vec(&json!([{
+            Ok(zenpie_x::json::to_vec(&json!([{
                 "target": "provider",
                 "plugin": "provider-std",
                 "provider": "kimi-code-cn",
@@ -136,7 +136,7 @@ async fn router_candidate_of_uninstalled_provider_plugin_falls_back_to_direct_re
 
     assert_eq!(resp.status, StatusCode::BAD_GATEWAY);
     let err: serde_json::Value =
-        serde_json::from_slice(&resp.body.collect().await.expect("body")).expect("json");
+        zenpie_x::json::from_slice(&resp.body.collect().await.expect("body")).expect("json");
     assert_eq!(err["error"]["code"], "provider_unavailable");
 
     let trace = tb.finish(resp.status.as_u16(), None);

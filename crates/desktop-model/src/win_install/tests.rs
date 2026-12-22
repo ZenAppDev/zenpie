@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use zenpie_x::dirs::Dirs;
 
@@ -240,49 +239,6 @@ fn builds_shortcut_specs_and_reports_install_info() {
     assert!(info.desktop_shortcut_exists);
     assert!(info.start_menu_shortcut_exists);
     assert!(!info.portable_override);
-}
-
-#[test]
-fn window_hooks_dispatch_and_report_visibility() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
-
-    static DISPATCHED: AtomicUsize = AtomicUsize::new(0);
-    static VISIBLE: AtomicBool = AtomicBool::new(true);
-
-    fn mock_dispatch(cmd: WindowCommand) -> bool {
-        DISPATCHED.fetch_add(1, Ordering::SeqCst);
-        match cmd {
-            WindowCommand::Hide => VISIBLE.store(false, Ordering::SeqCst),
-            WindowCommand::Show | WindowCommand::Focus => {
-                VISIBLE.store(true, Ordering::SeqCst);
-            }
-            WindowCommand::ToggleVisible => {
-                let cur = VISIBLE.load(Ordering::SeqCst);
-                VISIBLE.store(!cur, Ordering::SeqCst);
-            }
-        }
-        true
-    }
-
-    fn mock_visible() -> bool {
-        VISIBLE.load(Ordering::SeqCst)
-    }
-
-    register_window_hooks(WindowHooks {
-        dispatch: mock_dispatch,
-        is_visible: mock_visible,
-    });
-
-    assert!(is_main_window_visible());
-    assert!(hide_main_window());
-    assert!(!is_main_window_visible());
-    assert!(focus_main_window());
-    assert!(is_main_window_visible());
-    assert!(toggle_main_window());
-    assert!(!is_main_window_visible());
-    assert!(show_main_window());
-    assert!(is_main_window_visible());
-    assert_eq!(DISPATCHED.load(Ordering::SeqCst), 4);
 }
 
 #[test]

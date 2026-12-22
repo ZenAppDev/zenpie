@@ -129,7 +129,7 @@ impl AgentKeyStore {
 
     fn read_file(&self) -> Result<AgentKeyStoreFile, String> {
         match std::fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
+            Ok(bytes) => zenpie_x::json::from_slice(&bytes)
                 .map_err(|e| format!("解析 {AGENT_KEYS_FILE} 失败：{e}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AgentKeyStoreFile::default()),
             Err(e) => Err(format!("读取 {AGENT_KEYS_FILE} 失败：{e}")),
@@ -172,7 +172,7 @@ impl AgentKeyStore {
                 secret: secret.to_string(),
             },
         );
-        let bytes = serde_json::to_vec_pretty(&file)
+        let bytes = zenpie_x::json::to_vec_pretty(&file)
             .map_err(|e| format!("序列化 {AGENT_KEYS_FILE} 失败：{e}"))?;
         zenpie_x::atomic_write_restricted(&self.path, &bytes)
             .map_err(|e| format!("写入 {AGENT_KEYS_FILE} 失败：{e}"))?;
@@ -380,7 +380,7 @@ mod tests {
         });
         std::fs::write(
             dir.path().join(AGENT_KEYS_FILE),
-            serde_json::to_vec_pretty(&legacy).expect("json"),
+            zenpie_x::json::to_vec_pretty(&legacy).expect("json"),
         )
         .expect("write legacy");
 
@@ -495,11 +495,11 @@ mod tests {
                     let resp_json = match (method, path) {
                         ("GET", p) if p == zenpie_api::paths::API_KEYS => {
                             let list = st.keys.lock().expect("lock").clone();
-                            serde_json::to_string(&list).expect("json")
+                            zenpie_x::json::to_string(&list).expect("json")
                         }
                         ("POST", p) if p == zenpie_api::paths::API_KEYS => {
                             let payload: NewKeyRequest =
-                                serde_json::from_str(body_str).expect("parse NewKeyRequest");
+                                zenpie_x::json::from_str(body_str).expect("parse NewKeyRequest");
                             let mut seq = st.seq.lock().expect("seq");
                             *seq += 1;
                             let id = format!("key_new_{}", *seq);
@@ -513,7 +513,7 @@ mod tests {
                                 profile: payload.profile,
                                 created_at: *seq,
                             });
-                            serde_json::to_string(&zenpie_api::NewKeyResponse { id, secret })
+                            zenpie_x::json::to_string(&zenpie_api::NewKeyResponse { id, secret })
                                 .expect("json")
                         }
                         ("DELETE", p)
@@ -697,7 +697,7 @@ mod tests {
                         r#"{"ok":true}"#.to_string()
                     } else {
                         let list = ks.lock().expect("keys").clone();
-                        serde_json::to_string(&list).expect("json")
+                        zenpie_x::json::to_string(&list).expect("json")
                     };
                     let reply = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

@@ -2,7 +2,6 @@ use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
-use base64::Engine as _;
 use serde_json::{Value, json};
 use zenpie_api::{RouteDecisionTrace, TraceHop};
 use zenpie_host::Slot;
@@ -11,7 +10,7 @@ use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use super::dispatch_provider_prep::{effective_provider_plugin, is_provider_plugin_active};
 use super::{CONTROL_BUDGET, InboundProtocol};
 use crate::gateway::Shared;
-use crate::gateway::pipeline::b64;
+use crate::gateway::pipeline::{b64, iter_wire_headers};
 use crate::gateway::protocol::{normalize_protocol, same_protocol};
 use crate::gateway::provider_models::{active_provider_plugins, normalize_effort_list};
 use crate::gateway::routing::{
@@ -142,7 +141,7 @@ pub(super) async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginEr
             "router_plugin_inactive",
         ));
     }
-    let payload = serde_json::to_vec(&json!({"route-ctx": ctx})).unwrap_or_default();
+    let payload = zenpie_x::json::to_vec(&json!({"route-ctx": ctx})).unwrap_or_default();
     let out = s
         .bus
         .invoke(
@@ -153,7 +152,7 @@ pub(super) async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginEr
         )
         .await
         .map_err(|e| e.into_plugin_error())?;
-    serde_json::from_slice(&out)
+    zenpie_x::json::from_slice(&out)
         .map_err(|e| PluginError::internal(format!("router 返回值不是 JSON：{e}")))
 }
 
@@ -422,7 +421,7 @@ pub(super) async fn resolve_route_candidates(
             } else {
                 build_prompt_digest(request, &s.keypools)
             };
-            route_ctx["prompt_digest"] = serde_json::to_value(&digest).unwrap_or(Value::Null);
+            route_ctx["prompt_digest"] = zenpie_x::json::to_value(&digest).unwrap_or(Value::Null);
             let Ok(step2) = ask_router(s, route_ctx).await else {
                 return (Vec::new(), None);
             };
@@ -494,21 +493,12 @@ pub(super) fn resolve_peer_forward_headers(
     let mut out = Vec::new();
     match translated_headers {
         Some(wire_list) => {
-            for item in wire_list {
-                let (Some(name), Some(val_b64)) = (
-                    item.get("name").and_then(Value::as_str),
-                    item.get("value").and_then(Value::as_str),
-                ) else {
-                    continue;
-                };
+            for (name, bytes) in iter_wire_headers(wire_list) {
                 if name.eq_ignore_ascii_case("content-type")
                     || !should_forward_client_header(name, extra_auth_headers)
                 {
                     continue;
                 }
-                let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(val_b64) else {
-                    continue;
-                };
                 if let (Ok(hn), Ok(hv)) = (
                     HeaderName::from_bytes(name.as_bytes()),
                     HeaderValue::from_bytes(&bytes),
@@ -616,7 +606,7 @@ pub(super) async fn report_outcome(
             &CallContext::host().with_budget(Duration::from_secs(5)),
             Slot::Router,
             "on-outcome",
-            &serde_json::to_vec(&payload).unwrap_or_default(),
+            &zenpie_x::json::to_vec(&payload).unwrap_or_default(),
         )
         .await;
 }
@@ -643,7 +633,7 @@ pub(super) async fn report_clear_affinity(s: &Shared, session: &OutcomeSession, 
             &CallContext::host().with_budget(Duration::from_secs(5)),
             Slot::Router,
             "on-outcome",
-            &serde_json::to_vec(&payload).unwrap_or_default(),
+            &zenpie_x::json::to_vec(&payload).unwrap_or_default(),
         )
         .await;
 }

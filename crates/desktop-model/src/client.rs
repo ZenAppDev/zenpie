@@ -3,7 +3,7 @@ pub mod manager;
 mod sse;
 mod usage;
 
-pub use manager::{InstanceConfig, InstanceManager, InstanceSnapshot, NodeAccessMode, NodeTrace};
+pub use manager::{InstanceConfig, InstanceManager, NodeTrace};
 pub use sse::EventStream;
 
 use std::time::Duration;
@@ -43,14 +43,6 @@ pub enum ClientError {
 
     #[error("响应格式错误：{0}")]
     Decode(String),
-}
-
-fn json_body<B: Serialize + ?Sized>(
-    req: reqwest::RequestBuilder,
-    body: &B,
-) -> Result<reqwest::RequestBuilder, ClientError> {
-    let bytes = serde_json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()))?;
-    Ok(req.header("content-type", "application/json").body(bytes))
 }
 
 pub fn encode_query(raw: &str) -> String {
@@ -108,10 +100,7 @@ impl AdminClient {
         &self.base
     }
 
-    async fn send<T: DeserializeOwned>(
-        &self,
-        req: reqwest::RequestBuilder,
-    ) -> Result<T, ClientError> {
+    async fn send_bytes(&self, req: reqwest::RequestBuilder) -> Result<Vec<u8>, ClientError> {
         let resp = req
             .header(ADMIN_HEADER, &self.admin_key)
             .timeout(Duration::from_secs(60))
@@ -121,7 +110,7 @@ impl AdminClient {
         let status = resp.status().as_u16();
         let bytes = resp.bytes().await.map_err(|e| http_err(&e))?;
         if status >= 400 {
-            let e: ApiError = serde_json::from_slice(&bytes).unwrap_or(ApiError {
+            let e: ApiError = zenpie_x::json::from_slice(&bytes).unwrap_or(ApiError {
                 code: "http_error".into(),
                 message: String::from_utf8_lossy(&bytes).into_owned(),
             });
@@ -131,12 +120,42 @@ impl AdminClient {
                 message: e.message,
             });
         }
-        serde_json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
+        Ok(bytes.to_vec())
+    }
+
+    async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ClientError> {
+        self.send_bytes(self.http.get(format!("{}{path}", self.base)))
+            .await
+    }
+
+    async fn post_bytes(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>, ClientError> {
+        self.send_bytes(
+            self.http
+                .post(format!("{}{path}", self.base))
+                .header("content-type", "application/json")
+                .body(body),
+        )
+        .await
+    }
+
+    async fn put_bytes(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>, ClientError> {
+        self.send_bytes(
+            self.http
+                .put(format!("{}{path}", self.base))
+                .header("content-type", "application/json")
+                .body(body),
+        )
+        .await
+    }
+
+    async fn delete_bytes(&self, path: &str) -> Result<Vec<u8>, ClientError> {
+        self.send_bytes(self.http.delete(format!("{}{path}", self.base)))
+            .await
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
-        self.send(self.http.get(format!("{}{path}", self.base)))
-            .await
+        let bytes = self.get_bytes(path).await?;
+        zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
     pub async fn post<B: Serialize + ?Sized, T: DeserializeOwned>(
@@ -144,11 +163,9 @@ impl AdminClient {
         path: &str,
         body: &B,
     ) -> Result<T, ClientError> {
-        self.send(json_body(
-            self.http.post(format!("{}{path}", self.base)),
-            body,
-        )?)
-        .await
+        let raw = zenpie_x::json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()))?;
+        let bytes = self.post_bytes(path, raw).await?;
+        zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
     pub async fn put<B: Serialize + ?Sized, T: DeserializeOwned>(
@@ -156,16 +173,14 @@ impl AdminClient {
         path: &str,
         body: &B,
     ) -> Result<T, ClientError> {
-        self.send(json_body(
-            self.http.put(format!("{}{path}", self.base)),
-            body,
-        )?)
-        .await
+        let raw = zenpie_x::json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()))?;
+        let bytes = self.put_bytes(path, raw).await?;
+        zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
     pub async fn delete<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
-        self.send(self.http.delete(format!("{}{path}", self.base)))
-            .await
+        let bytes = self.delete_bytes(path).await?;
+        zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
     pub async fn mcp_registry_search(
@@ -236,7 +251,7 @@ impl AdminClient {
         let raw = self
             .plugin_ui_call(id, "describe", &json!({ "module": module }))
             .await?;
-        serde_json::from_value(raw).map_err(|e| ClientError::Decode(e.to_string()))
+        zenpie_x::json::from_value(raw).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
     pub async fn plugin_ui_render_view(
@@ -325,7 +340,7 @@ impl AdminClient {
         let status = resp.status().as_u16();
         let bytes = resp.bytes().await.map_err(|e| http_err(&e))?;
         if status >= 400 {
-            let e: ApiError = serde_json::from_slice(&bytes).unwrap_or(ApiError {
+            let e: ApiError = zenpie_x::json::from_slice(&bytes).unwrap_or(ApiError {
                 code: "http_error".into(),
                 message: String::from_utf8_lossy(&bytes).into_owned(),
             });
@@ -336,7 +351,7 @@ impl AdminClient {
             });
         }
         let mut payload: Value =
-            serde_json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))?;
+            zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))?;
         let items = match payload.as_object_mut().and_then(|m| m.remove("data")) {
             Some(Value::Array(arr)) => arr,
             _ => Vec::new(),
@@ -344,7 +359,7 @@ impl AdminClient {
         let mut seen = std::collections::BTreeSet::new();
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            let Ok(mut parsed) = serde_json::from_value::<InferenceModelItem>(item) else {
+            let Ok(mut parsed) = zenpie_x::json::from_value::<InferenceModelItem>(item) else {
                 continue;
             };
             let trimmed = parsed.id.trim();

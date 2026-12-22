@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 pub const PROTOCOL_ENDPOINT_COPY_COL_W: f32 = 118.0;
 pub const PROTOCOL_ENDPOINT_LEFT_COL_W: f32 = 204.0;
 use super::{ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel, normalize_protocol_id};
@@ -104,10 +105,10 @@ pub fn render_slot_block(
     ext_plugins: &[InstalledPluginRow],
     actions: &mut Vec<ProtocolAction>,
 ) {
-    ui.column().w_fill().gap(8.0).children(|ui| {
+    ui.column().w_fill().gap(8.0).show(|ui| {
         section_heading(ui, p, IconName::Cpu, "核心协议转换引擎", |_| {});
 
-        tonal_section(ui, p).p(14.0).gap(10.0).children(|ui| {
+        tonal_section(ui, p).p(14.0).gap(10.0).show(|ui| {
             label(
                 ui,
                 type_scale::SUB,
@@ -123,7 +124,7 @@ pub fn render_slot_block(
                     .justify_between()
                     .flex_wrap()
                     .gap(10.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
@@ -159,13 +160,13 @@ pub fn render_slot_block(
                             .items_center()
                             .justify_between()
                             .gap(10.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.row()
                                     .min_w(0.0)
                                     .flex_wrap()
                                     .items_center()
                                     .gap(8.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         render_plugin_icon(
                                             ui,
                                             live.plugin_icon_svg(&plugin.id),
@@ -203,7 +204,7 @@ pub fn render_slot_block(
                     });
                 }
 
-                ui.row().w_fill().justify_end().children(|ui| {
+                ui.row().w_fill().justify_end().show(|ui| {
                     if ui
                         .button("在插件管理中查看核心组件")
                         .ghost()

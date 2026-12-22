@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 pub use desktop_model::{
-    agent_labels, agent_sync, autostart, cli_install, client, daemonctl, federation, matrix, pages,
-    plugins, prefs, shell, tokens, tray_memory, updater, win_install,
+    agent_labels, agent_sync, client, daemonctl, federation, matrix, plugins, prefs, shell, tokens,
+    tray_memory, updater, win_install,
 };
 pub use desktop_pages::ui;
 

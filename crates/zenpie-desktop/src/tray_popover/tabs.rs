@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::{Rect, Sizing, Ui};
 use cpui_icons::IconName;
 
@@ -24,7 +25,7 @@ fn render_manage_link(ui: &mut Ui<'_>, p: &Palette, hover_bg: cpui::Color) -> (b
         .rounded_full()
         .hover(|s| s.bg(hover_bg))
         .items_center()
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             ui.text("管理 →")
                 .text_size(12.0)
                 .font_weight(weight(500))
@@ -38,7 +39,7 @@ fn render_manage_link(ui: &mut Ui<'_>, p: &Palette, hover_bg: cpui::Color) -> (b
 impl TrayPopoverView {
     pub(super) fn render_usage_tab(&mut self, ui: &mut Ui<'_>, p: &Palette, snap: &TraySnapshot) {
         let hover_bg = state_layer_hover(p, false);
-        let hide_accounts = self.prefs.hide_accounts;
+        let hide_accounts = self.popup.prefs.hide_accounts;
         let latency_text = snap
             .summary
             .avg_latency_ms
@@ -52,7 +53,8 @@ impl TrayPopoverView {
             QUOTAS_PER_PAGE
         };
         let ordered_quotas =
-            self.prefs
+            self.popup
+                .prefs
                 .order_and_filter_quota_items(snap.quotas.clone(), false, |q| {
                     (&q.plugin_id, &q.provider_id)
                 });
@@ -69,9 +71,9 @@ impl TrayPopoverView {
         ui.column()
             .w_fill()
             .gap(if show_install_banner { 6.0 } else { 8.0 })
-            .children(|ui| {
-                Self::tonal_panel(ui, p).children(|ui| {
-                    ui.row().w_fill().items_stretch().children(|ui| {
+            .show(|ui| {
+                Self::tonal_panel(ui, p).show(|ui| {
+                    ui.row().w_fill().items_stretch().show(|ui| {
                         Self::render_kpi_cell(
                             ui,
                             p,
@@ -91,7 +93,7 @@ impl TrayPopoverView {
                 });
 
                 if show_install_banner {
-                    let (_, banner_resp) = Self::tonal_panel(ui, p).children_with_response(|ui| {
+                    let (_, banner_resp) = Self::tonal_panel(ui, p).show_with_response(|ui| {
                         ui.row()
                             .w_fill()
                             .px(12.0)
@@ -99,7 +101,7 @@ impl TrayPopoverView {
                             .items_center()
                             .justify_between()
                             .gap(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.text("安装用量统计插件后可持久化记录今日用量与明细")
                                     .w_fill()
                                     .text_size(11.5)
@@ -113,7 +115,7 @@ impl TrayPopoverView {
                                     .rounded_full()
                                     .hover(|s| s.bg(hover_bg))
                                     .items_center()
-                                    .children_with_response(|ui| {
+                                    .show_with_response(|ui| {
                                         ui.text("去安装 →")
                                             .text_size(11.5)
                                             .font_weight(weight(500))
@@ -141,7 +143,7 @@ impl TrayPopoverView {
                     .px(2.0)
                     .items_center()
                     .justify_between()
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.text("模型供应商额度")
                             .text_size(12.5)
                             .font_weight(weight(600))
@@ -149,7 +151,7 @@ impl TrayPopoverView {
                             .text_color(c(p.text_primary))
                             .truncate();
 
-                        ui.row().items_center().gap(6.0).children(|ui| {
+                        ui.row().items_center().gap(6.0).show(|ui| {
                             pager_action = Self::render_pager(ui, p, quota_page, quota_total_pages);
                             let (manage_clicked, manage_rect) = render_manage_link(ui, p, hover_bg);
                             #[cfg(test)]
@@ -169,7 +171,7 @@ impl TrayPopoverView {
                                 .hover(|s| s.bg(hover_bg))
                                 .items_center()
                                 .gap(4.0)
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     ui.icon(IconName::Refresh)
                                         .size(12.0)
                                         .text_color(c(p.accent_text));
@@ -193,7 +195,7 @@ impl TrayPopoverView {
 
                 #[cfg(test)]
                 let mut captured_quota_rows: Vec<(String, Rect)> = Vec::new();
-                Self::tonal_panel(ui, p).children(|ui| {
+                Self::tonal_panel(ui, p).show(|ui| {
                     if ordered_quotas.is_empty() {
                         ui.column()
                             .w_fill()
@@ -201,7 +203,7 @@ impl TrayPopoverView {
                             .py(16.0)
                             .items_center()
                             .gap(4.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.text(if snap.quotas_loading {
                                     "正在查询供应商额度…"
                                 } else if all_hidden_by_prefs {
@@ -275,7 +277,7 @@ impl TrayPopoverView {
             .py(8.0)
             .justify_center()
             .gap(2.0)
-            .children(|ui| {
+            .show(|ui| {
                 ui.text(title)
                     .text_size(11.5)
                     .line_height(15.0)
@@ -318,19 +320,19 @@ impl TrayPopoverView {
             .py(7.0)
             .justify_center()
             .gap(5.0)
-            .children_with_response(|ui| {
+            .show_with_response(|ui| {
                 ui.row()
                     .w_fill()
                     .items_center()
                     .justify_between()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.row()
                             .w_fill()
                             .min_w(0.0)
                             .items_center()
                             .gap(6.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.text(&masked_label)
                                     .text_size(13.0)
                                     .font_weight(weight(500))
@@ -379,20 +381,20 @@ impl TrayPopoverView {
         let visible_reqs = &snap.recent_requests[..visible_count];
         let total_visible = live_items.len() + visible_reqs.len();
         let fill_full_panel = live_items.is_empty() && visible_reqs.len() == REQUESTS_VISIBLE_COUNT;
-        let row_h = recent_request_row_height(self.prefs.text_scale);
+        let row_h = recent_request_row_height(self.popup.prefs.text_scale);
         let mut open_requests = false;
         let mut open_trace_id: Option<String> = None;
         let mut open_plugins = false;
 
-        ui.column().w_fill().h_fill().gap(6.0).children(|ui| {
+        ui.column().w_fill().h_fill().gap(6.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .h(22.0)
                 .px(2.0)
                 .items_center()
                 .justify_between()
-                .children(|ui| {
-                    ui.row().items_center().gap(6.0).children(|ui| {
+                .show(|ui| {
+                    ui.row().items_center().gap(6.0).show(|ui| {
                         ui.text("最近请求")
                             .text_size(12.5)
                             .font_weight(weight(600))
@@ -409,7 +411,7 @@ impl TrayPopoverView {
                                     if p.is_dark() { 0.78 } else { 0.90 },
                                 ))
                                 .items_center()
-                                .children(|ui| {
+                                .show(|ui| {
                                     ui.text(format_args!("进行中 {}", snap.in_flight.len()))
                                         .text_size(10.5)
                                         .font_weight(weight(600))
@@ -428,7 +430,7 @@ impl TrayPopoverView {
                         .hover(|s| s.bg(hover_bg))
                         .items_center()
                         .gap(3.0)
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             ui.text("查看全部")
                                 .text_size(12.0)
                                 .font_weight(weight(500))
@@ -447,91 +449,89 @@ impl TrayPopoverView {
 
             #[cfg(test)]
             let mut captured_rows: Vec<(String, Rect)> = Vec::new();
-            let (_, panel_resp) = Self::tonal_panel(ui, p)
-                .h_fill()
-                .children_with_response(|ui| {
-                    if total_visible == 0 {
-                        ui.column()
-                            .w_fill()
-                            .h_fill()
-                            .px(14.0)
-                            .items_center()
-                            .justify_center()
-                            .gap(6.0)
-                            .children(|ui| {
-                                if !snap.usage_available && !snap.demo_mode {
-                                    ui.text("未安装用量与记录插件")
-                                        .text_size(13.0)
-                                        .font_weight(weight(500))
-                                        .line_height(18.0)
-                                        .text_color(c(p.text_primary));
-                                    ui.text("安装后即可记录历史请求与完整上下文组成")
-                                        .text_size(12.0)
-                                        .line_height(16.0)
-                                        .text_color(c(p.text_secondary));
-                                    let (_, go_resp) = ui
-                                        .row()
-                                        .mt(2.0)
-                                        .px(10.0)
-                                        .py(4.0)
-                                        .rounded_full()
-                                        .bg(c_alpha(p.primary_container, 0.85))
-                                        .hover(|s| s.bg(hover_bg))
-                                        .items_center()
-                                        .children_with_response(|ui| {
-                                            ui.text("前往插件市场 →")
-                                                .text_size(12.0)
-                                                .font_weight(weight(500))
-                                                .text_color(c(p.on_primary_container));
-                                        });
-                                    pointer_on_hover(ui, &go_resp);
-                                    if go_resp.clicked() {
-                                        open_plugins = true;
-                                    }
-                                } else {
-                                    ui.text("暂无请求记录")
-                                        .text_size(13.0)
-                                        .font_weight(weight(500))
-                                        .line_height(18.0)
-                                        .text_color(c(p.text_primary));
-                                    ui.text("AI 工具经本地网关发起请求后会实时显示在这里")
-                                        .text_size(12.0)
-                                        .line_height(16.0)
-                                        .text_color(c(p.text_secondary));
+            let (_, panel_resp) = Self::tonal_panel(ui, p).h_fill().show_with_response(|ui| {
+                if total_visible == 0 {
+                    ui.column()
+                        .w_fill()
+                        .h_fill()
+                        .px(14.0)
+                        .items_center()
+                        .justify_center()
+                        .gap(6.0)
+                        .show(|ui| {
+                            if !snap.usage_available && !snap.demo_mode {
+                                ui.text("未安装用量与记录插件")
+                                    .text_size(13.0)
+                                    .font_weight(weight(500))
+                                    .line_height(18.0)
+                                    .text_color(c(p.text_primary));
+                                ui.text("安装后即可记录历史请求与完整上下文组成")
+                                    .text_size(12.0)
+                                    .line_height(16.0)
+                                    .text_color(c(p.text_secondary));
+                                let (_, go_resp) = ui
+                                    .row()
+                                    .mt(2.0)
+                                    .px(10.0)
+                                    .py(4.0)
+                                    .rounded_full()
+                                    .bg(c_alpha(p.primary_container, 0.85))
+                                    .hover(|s| s.bg(hover_bg))
+                                    .items_center()
+                                    .show_with_response(|ui| {
+                                        ui.text("前往插件市场 →")
+                                            .text_size(12.0)
+                                            .font_weight(weight(500))
+                                            .text_color(c(p.on_primary_container));
+                                    });
+                                pointer_on_hover(ui, &go_resp);
+                                if go_resp.clicked() {
+                                    open_plugins = true;
                                 }
-                            });
-                    } else {
-                        let mut rendered_any = false;
-                        for live in live_items {
-                            if rendered_any {
-                                ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.55));
+                            } else {
+                                ui.text("暂无请求记录")
+                                    .text_size(13.0)
+                                    .font_weight(weight(500))
+                                    .line_height(18.0)
+                                    .text_color(c(p.text_primary));
+                                ui.text("AI 工具经本地网关发起请求后会实时显示在这里")
+                                    .text_size(12.0)
+                                    .line_height(16.0)
+                                    .text_color(c(p.text_secondary));
                             }
-                            rendered_any = true;
-                            if Self::render_inflight_row(ui, p, live, row_h) {
+                        });
+                } else {
+                    let mut rendered_any = false;
+                    for live in live_items {
+                        if rendered_any {
+                            ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.55));
+                        }
+                        rendered_any = true;
+                        if Self::render_inflight_row(ui, p, live, row_h) {
+                            open_requests = true;
+                        }
+                    }
+                    for req in visible_reqs {
+                        if rendered_any {
+                            ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.55));
+                        }
+                        rendered_any = true;
+                        let (clicked, row_rect) =
+                            Self::render_request_row(ui, p, req, row_h, fill_full_panel);
+                        #[cfg(test)]
+                        captured_rows.push((req.time_label.clone(), row_rect));
+                        #[cfg(not(test))]
+                        let _ = row_rect;
+                        if clicked {
+                            if !req.request_id.trim().is_empty() {
+                                open_trace_id = Some(req.request_id.clone());
+                            } else {
                                 open_requests = true;
                             }
                         }
-                        for req in visible_reqs {
-                            if rendered_any {
-                                ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.55));
-                            }
-                            rendered_any = true;
-                            let (clicked, row_rect) =
-                                Self::render_request_row(ui, p, req, row_h, fill_full_panel);
-                            #[cfg(test)]
-                            captured_rows.push((req.time_label.clone(), row_rect));
-                            #[cfg(not(test))]
-                            let _ = row_rect;
-                            if clicked {
-                                if !req.request_id.trim().is_empty() {
-                                    open_trace_id = Some(req.request_id.clone());
-                                } else {
-                                    open_requests = true;
-                                }
-                            }
-                        }
                     }
-                });
+                }
+            });
             #[cfg(test)]
             {
                 self.test_probes.requests_panel_rect = Some(panel_resp.rect());
@@ -591,10 +591,10 @@ impl TrayPopoverView {
             .items_center()
             .justify_between()
             .gap(8.0)
-            .children_with_response(|ui| {
-                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+            .show_with_response(|ui| {
+                ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                     Self::render_status_dot(ui, dot_hex);
-                    ui.column().w_fill().gap(1.0).children(|ui| {
+                    ui.column().w_fill().gap(1.0).show(|ui| {
                         ui.text(&live.target)
                             .w_fill()
                             .text_size(12.5)
@@ -616,7 +616,7 @@ impl TrayPopoverView {
                     .rounded_full()
                     .bg(pill_bg)
                     .items_center()
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.text(&live.phase_label)
                             .text_size(11.0)
                             .font_weight(weight(600))
@@ -661,11 +661,11 @@ impl TrayPopoverView {
             .items_center()
             .justify_between()
             .gap(8.0)
-            .children_with_response(|ui| {
-                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+            .show_with_response(|ui| {
+                ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                     Self::render_status_dot(ui, dot_color);
-                    ui.column().w_fill().gap(1.0).children(|ui| {
-                        ui.row().w_fill().items_center().gap(5.0).children(|ui| {
+                    ui.column().w_fill().gap(1.0).show(|ui| {
+                        ui.row().w_fill().items_center().gap(5.0).show(|ui| {
                             ui.text(&req.target)
                                 .text_size(12.5)
                                 .font_weight(weight(500))
@@ -685,7 +685,7 @@ impl TrayPopoverView {
                                     .rounded_full()
                                     .bg(tool_badge_bg)
                                     .items_center()
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         ui.text(format_args!("工具 ×{}", req.tool_call_count))
                                             .text_size(10.5)
                                             .font_weight(weight(500))
@@ -703,7 +703,7 @@ impl TrayPopoverView {
                     });
                 });
 
-                ui.column().items_end().gap(1.0).children(|ui| {
+                ui.column().items_end().gap(1.0).show(|ui| {
                     let right_label = if is_cancelled {
                         "已取消"
                     } else {
@@ -743,7 +743,7 @@ impl TrayPopoverView {
         let mut pager_action = PagerAction::None;
         let mut open_page: Option<PageId> = None;
 
-        Self::tonal_panel(ui, p).children(|ui| {
+        Self::tonal_panel(ui, p).show(|ui| {
             let mut has_section = false;
 
             if snap.summary.mcp_enabled {
@@ -758,77 +758,68 @@ impl TrayPopoverView {
                         .map(|srv| (srv.label.clone(), srv.display_tag().to_string()))
                         .collect();
                 }
-                ui.column()
-                    .w_fill()
-                    .px(14.0)
-                    .py(11.0)
-                    .gap(7.0)
-                    .children(|ui| {
-                        ui.row()
-                            .w_fill()
-                            .items_center()
-                            .justify_between()
-                            .children(|ui| {
-                                ui.row().items_center().gap(7.0).children(|ui| {
-                                    ui.icon(IconName::Globe)
-                                        .size(14.0)
-                                        .text_color(c(p.accent_text));
-                                    ui.text("MCPs")
-                                        .text_size(13.0)
-                                        .font_weight(weight(600))
-                                        .text_color(c(p.text_primary))
-                                        .truncate();
-                                    ui.text(&mcp_header)
-                                        .text_size(12.0)
-                                        .tabular_nums(true)
-                                        .text_color(c(p.text_secondary))
-                                        .truncate();
-                                });
-
-                                ui.row().items_center().gap(6.0).children(|ui| {
-                                    pager_action =
-                                        Self::render_pager(ui, p, mcp_page, mcp_total_pages);
-                                    if render_manage_link(ui, p, hover_bg).0 {
-                                        open_page = Some(PageId::Mcp);
-                                    }
-                                });
+                ui.column().w_fill().px(14.0).py(11.0).gap(7.0).show(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .items_center()
+                        .justify_between()
+                        .show(|ui| {
+                            ui.row().items_center().gap(7.0).show(|ui| {
+                                ui.icon(IconName::Globe)
+                                    .size(14.0)
+                                    .text_color(c(p.accent_text));
+                                ui.text("MCPs")
+                                    .text_size(13.0)
+                                    .font_weight(weight(600))
+                                    .text_color(c(p.text_primary))
+                                    .truncate();
+                                ui.text(&mcp_header)
+                                    .text_size(12.0)
+                                    .tabular_nums(true)
+                                    .text_color(c(p.text_secondary))
+                                    .truncate();
                             });
 
-                        if snap.mcp_servers.is_empty() {
-                            ui.text("暂未启用任何 MCPs 或工具插件")
-                                .text_size(12.0)
-                                .text_color(c(p.text_tertiary));
-                        } else {
-                            for srv in page_servers {
-                                ui.row()
-                                    .w_fill()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(8.0)
-                                    .children(|ui| {
-                                        ui.row()
-                                            .w_fill()
-                                            .min_w(0.0)
-                                            .items_center()
-                                            .gap(6.0)
-                                            .children(|ui| {
-                                                Self::render_status_dot(ui, p.ok);
-                                                ui.text(&srv.label)
-                                                    .w_fill()
-                                                    .text_size(12.5)
-                                                    .text_color(c(p.text_primary))
-                                                    .truncate();
-                                            });
-                                        ui.row().max_w(160.0).children(|ui| {
-                                            ui.text(srv.display_tag())
-                                                .text_size(11.5)
-                                                .text_color(c(p.text_tertiary))
+                            ui.row().items_center().gap(6.0).show(|ui| {
+                                pager_action = Self::render_pager(ui, p, mcp_page, mcp_total_pages);
+                                if render_manage_link(ui, p, hover_bg).0 {
+                                    open_page = Some(PageId::Mcp);
+                                }
+                            });
+                        });
+
+                    if snap.mcp_servers.is_empty() {
+                        ui.text("暂未启用任何 MCPs 或工具插件")
+                            .text_size(12.0)
+                            .text_color(c(p.text_tertiary));
+                    } else {
+                        for srv in page_servers {
+                            ui.row()
+                                .w_fill()
+                                .items_center()
+                                .justify_between()
+                                .gap(8.0)
+                                .show(|ui| {
+                                    ui.row().w_fill().min_w(0.0).items_center().gap(6.0).show(
+                                        |ui| {
+                                            Self::render_status_dot(ui, p.ok);
+                                            ui.text(&srv.label)
+                                                .w_fill()
+                                                .text_size(12.5)
+                                                .text_color(c(p.text_primary))
                                                 .truncate();
-                                        });
+                                        },
+                                    );
+                                    ui.row().max_w(160.0).show(|ui| {
+                                        ui.text(srv.display_tag())
+                                            .text_size(11.5)
+                                            .text_color(c(p.text_tertiary))
+                                            .truncate();
                                     });
-                            }
+                                });
                         }
-                    });
+                    }
+                });
             }
 
             if snap.summary.skills_enabled {
@@ -843,12 +834,12 @@ impl TrayPopoverView {
                     .items_center()
                     .justify_between()
                     .gap(8.0)
-                    .children(|ui| {
-                        ui.row().items_center().gap(7.0).children(|ui| {
+                    .show(|ui| {
+                        ui.row().items_center().gap(7.0).show(|ui| {
                             ui.icon(IconName::FileMarkdown)
                                 .size(14.0)
                                 .text_color(c(p.accent_text));
-                            ui.column().gap(1.0).children(|ui| {
+                            ui.column().gap(1.0).show(|ui| {
                                 ui.text("技能库")
                                     .text_size(13.0)
                                     .font_weight(weight(600))

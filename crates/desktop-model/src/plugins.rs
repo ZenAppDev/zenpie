@@ -11,7 +11,6 @@ use std::sync::Arc;
 use crate::client::AdminClient;
 use serde_json::Value;
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot};
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
     PluginState, PluginSyncRequest, PluginUpdateStatus, RegistryEntryInfo, SourceInfo,
@@ -174,79 +173,6 @@ pub enum PluginDrawerResponse {
     PreviewReady,
 
     Detail(PluginDetailSnapshot),
-}
-
-#[derive(Debug)]
-pub enum PluginDispatchedEvent {
-    DrawerAction {
-        request: PluginDrawerRequest,
-
-        reply: oneshot::Sender<Result<PluginDrawerResponse, String>>,
-    },
-
-    InvokeAction {
-        plugin_id: String,
-
-        action_id: String,
-
-        payload: Value,
-    },
-
-    LoadUi(String),
-
-    SyncCatalog {
-        force: bool,
-
-        mark_seen: bool,
-    },
-
-    PreviewInstall {
-        id: String,
-
-        source: Option<String>,
-
-        host: PluginHost,
-    },
-
-    PreviewUpdate {
-        id: String,
-
-        host: PluginHost,
-    },
-
-    ApplySafeUpdates,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginInspectorDebugSnapshot {
-    pub loaded_plugin_id: String,
-
-    pub busy: bool,
-
-    pub detail_loaded: bool,
-
-    pub error: Option<String>,
-
-    pub notice: Option<String>,
-
-    pub raw_json_text: String,
-
-    pub show_raw_json: bool,
-}
-
-#[derive(Debug)]
-pub struct PluginSessionTap {
-    rx: mpsc::UnboundedReceiver<PluginDispatchedEvent>,
-}
-
-impl PluginSessionTap {
-    pub fn new(rx: mpsc::UnboundedReceiver<PluginDispatchedEvent>) -> Self {
-        Self { rx }
-    }
-
-    pub fn try_recv(&mut self) -> Option<PluginDispatchedEvent> {
-        self.rx.try_recv().ok()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -464,7 +390,7 @@ impl PluginCenter {
             let raw = agent
                 .check_updates_from_cache_json(&self.cache_dir)
                 .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-            let local_updates: Vec<PluginUpdateStatus> = serde_json::from_value(raw)
+            let local_updates: Vec<PluginUpdateStatus> = zenpie_x::json::from_value(raw)
                 .map_err(|e| PluginCenterError::Decode(e.to_string()))?;
             for st in local_updates {
                 updates.insert(st.id().to_string(), st);
@@ -609,7 +535,7 @@ impl PluginCenter {
         {
             let ids: Vec<String> = installed.iter().map(|p| p.id.clone()).collect();
             let raw = agent.plugin_update_diagnostics_json(&self.cache_dir, &ids);
-            serde_json::from_value(raw).unwrap_or_default()
+            zenpie_x::json::from_value(raw).unwrap_or_default()
         } else {
             BTreeMap::new()
         };

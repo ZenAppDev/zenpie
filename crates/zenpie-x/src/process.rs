@@ -3,6 +3,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
 pub fn read_unix_paths_files(paths_file: Option<&Path>, paths_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -268,6 +270,106 @@ pub fn configure_tokio_no_window(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+pub fn spawn_detached_with(
+    exe: &Path,
+    configure: impl Fn(&mut std::process::Command),
+) -> std::io::Result<std::process::Child> {
+    use std::process::{Command, Stdio};
+
+    let build = || {
+        let mut cmd = Command::new(exe);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        configure(&mut cmd);
+        cmd
+    };
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let spawn_with = |flags: u32| -> std::io::Result<std::process::Child> {
+            let mut cmd = build();
+            cmd.creation_flags(flags);
+            cmd.spawn()
+        };
+        match spawn_with(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
+            Ok(child) => Ok(child),
+            Err(e) if e.raw_os_error() == Some(5) => {
+                spawn_with(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+            }
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        build().spawn()
+    }
+}
+
+pub fn spawn_detached_and_reap(
+    exe: &Path,
+    configure: impl Fn(&mut std::process::Command),
+) -> std::io::Result<()> {
+    let child = spawn_detached_with(exe, configure)?;
+    #[cfg(not(windows))]
+    {
+        let mut child = child;
+        let _ = std::thread::Builder::new()
+            .name("zenpie-child-reap".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+    }
+    #[cfg(windows)]
+    drop(child);
+    Ok(())
+}
+
+pub fn open_external_url(url: &str) {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("rundll32.exe");
+        cmd.args(["url.dll,FileProtocolHandler", trimmed]);
+        configure_no_window(&mut cmd);
+        let _ = cmd.spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(trimmed).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(trimmed).spawn();
+    }
+}
+
+pub fn open_path_in_file_manager(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("explorer.exe");
+        c.arg(path);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(path);
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(path);
+        c
+    };
+    cmd.spawn().map(|_| ())
 }
 
 pub fn force_terminate_pid(pid: u32) -> bool {

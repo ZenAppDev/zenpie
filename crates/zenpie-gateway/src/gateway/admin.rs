@@ -11,13 +11,14 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use crate::gateway::Json;
+use axum::Router;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use axum::{Json, Router};
 use serde_json::{Value, json};
 use zenpie_api::{ADMIN_HEADER, ApiError, ConfirmRequest, Status, paths};
 use zenpie_core::crypto::{hash_secret, verify_secret_hash};
@@ -296,7 +297,7 @@ async fn events(
                     },
                 },
             };
-            let data = serde_json::to_string(&ev).unwrap_or_default();
+            let data = zenpie_x::json::to_string(&ev).unwrap_or_default();
             Some((
                 Ok(SseEvent::default().event(ev.event).data(data)),
                 (None, rx, stop, client_guard),
@@ -365,7 +366,7 @@ async fn ui_call(
             &s.call_ctx_for_scope(Duration::from_secs(15), scope),
             "ui-decl",
             &method,
-            serde_json::to_vec(&args).unwrap_or_default(),
+            zenpie_x::json::to_vec(&args).unwrap_or_default(),
         )
         .await
         .map_err(|e: CallError| {

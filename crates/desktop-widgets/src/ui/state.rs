@@ -1,9 +1,9 @@
 pub mod helpers;
 pub use helpers::{
-    APPLIED_NOTICE_AUTO_DISMISS, ApprovalLoadingContext, ApprovalModalState, OTA_CHECKING_MESSAGE,
-    OTA_DOWNLOADING_MESSAGE, PaletteAction, PaletteItem, RowKey, TOAST_AUTO_DISMISS,
-    compact_host_port, filter_palette_items, format_bytes, format_synced_ago,
-    initial_cli_install_info, initial_install_info, pipeline_status_to_config, row_key,
+    ApprovalLoadingContext, ApprovalModalState, OTA_CHECKING_MESSAGE, OTA_DOWNLOADING_MESSAGE,
+    PaletteAction, PaletteItem, RowKey, TOAST_AUTO_DISMISS, compact_host_port,
+    filter_palette_items, format_bytes, format_synced_ago, initial_cli_install_info,
+    initial_install_info, pipeline_status_to_config, row_key,
 };
 
 use super::protocol::{ProtocolCatalogMeta, ProtocolSnippetsMeta};

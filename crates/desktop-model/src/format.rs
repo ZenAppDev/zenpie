@@ -49,3 +49,35 @@ pub fn format_token_count(n: u64) -> String {
         n.to_string()
     }
 }
+
+fn format_duration_ms_with(
+    ms: u64,
+    min_sep: &str,
+    sec_precision: usize,
+    sec_sep: &str,
+    ms_sep: &str,
+) -> String {
+    if ms >= 60_000 {
+        format!("{}m{min_sep}{}s", ms / 60_000, (ms % 60_000) / 1_000)
+    } else if ms >= 1_000 {
+        let s = format!("{:.prec$}", ms as f64 / 1_000.0, prec = sec_precision);
+        format!(
+            "{}{sec_sep}s",
+            s.trim_end_matches('0').trim_end_matches('.')
+        )
+    } else {
+        format!("{ms}{ms_sep}ms")
+    }
+}
+
+pub fn format_duration_ms(ms: u64) -> String {
+    format_duration_ms_with(ms, "", 2, " ", " ")
+}
+
+pub fn format_duration_ms_compact(ms: u64) -> String {
+    format_duration_ms_with(ms, "", 1, "", "")
+}
+
+pub fn format_duration_ms_hud(ms: u64) -> String {
+    format_duration_ms_with(ms, " ", 2, " ", " ")
+}

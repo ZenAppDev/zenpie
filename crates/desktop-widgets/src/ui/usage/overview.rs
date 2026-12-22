@@ -2,27 +2,11 @@ use super::{UsageTelemetrySummary, format_duration_ms, format_token_count};
 use crate::pages::Status;
 use crate::shell::PageId;
 use crate::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, dot, hairline_h, label, tonal_section};
 use cpui::{Rect, Sizing, Ui};
 
 pub const KPI_METRIC_SCALE: (f32, u16, f32) = (18.0, 600, 24.0);
-
-std::thread_local! {
-    pub static TEST_USAGE_SECTIONS: std::cell::RefCell<Vec<&'static str>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-    pub static TEST_USAGE_BOUNDS: std::cell::RefCell<std::collections::BTreeMap<String, cpui::Rect>> =
-        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
-}
-
-#[cfg(any(test, feature = "test-probes"))]
-pub fn record_test_bound(key: impl Into<String>, rect: cpui::Rect) {
-    TEST_USAGE_BOUNDS.with(|slot| {
-        slot.borrow_mut().insert(key.into(), rect);
-    });
-}
-
-#[cfg(not(any(test, feature = "test-probes")))]
-pub fn record_test_bound(_key: impl Into<String>, _rect: cpui::Rect) {}
 
 pub fn usage_content_avail_w(viewport_w: f32, sidebar_pref_collapsed: bool) -> f32 {
     let sidebar_w = if sidebar_pref_collapsed || sidebar_collapsed(viewport_w) {
@@ -116,6 +100,7 @@ impl KpiNotePart {
     }
 }
 
+#[inline(always)]
 pub fn render_kpi_card(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -125,7 +110,25 @@ pub fn render_kpi_card(
     status: Status,
     metric: impl FnOnce(&mut Ui<'_>),
 ) {
-    let (_, card_resp) = ui.key(("usage-kpi-card", idx), |ui| {
+    let mut metric = Some(metric);
+    render_kpi_card_dyn(ui, p, idx, title, note_parts, status, &mut |ui| {
+        if let Some(f) = metric.take() {
+            f(ui);
+        }
+    });
+}
+
+#[inline(never)]
+fn render_kpi_card_dyn(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    idx: usize,
+    title: &str,
+    note_parts: &[KpiNotePart],
+    status: Status,
+    metric: &mut dyn FnMut(&mut Ui<'_>),
+) {
+    ui.key(("usage-kpi-card", idx), |ui| {
         tonal_section(ui, p)
             .w_fill()
             .min_w(0.0)
@@ -134,15 +137,15 @@ pub fn render_kpi_card(
             .gap(6.0)
             .border(1.0, c(p.hairline))
             .justify_between()
-            .children_with_response(|ui| {
+            .show(|ui| {
                 ui.row()
                     .w_fill()
                     .h(3.0)
                     .rounded_full()
                     .bg(c(crate::ui::components::status_color(p, status)))
                     .when(status == Status::Idle, |r| r.opacity(0.28));
-                ui.column().w_fill().min_w(0.0).gap(5.0).children(|ui| {
-                    ui.row().w_fill().min_h(18.0).items_center().children(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(5.0).show(|ui| {
+                    ui.row().w_fill().min_h(18.0).items_center().show(|ui| {
                         label(ui, type_scale::CAPTION, p.text_secondary, title);
                     });
                     ui.flow()
@@ -150,7 +153,7 @@ pub fn render_kpi_card(
                         .min_h(24.0)
                         .items_center()
                         .gap(5.0)
-                        .children(metric);
+                        .show(|ui| metric(ui));
                 });
                 ui.row()
                     .w_fill()
@@ -158,42 +161,33 @@ pub fn render_kpi_card(
                     .min_h(18.0)
                     .items_start()
                     .gap(6.0)
-                    .children(|ui| {
-                        ui.row()
-                            .h(type_scale::CAPTION.2)
-                            .items_center()
-                            .children(|ui| {
-                                dot(ui, p, status);
-                            });
+                    .show(|ui| {
+                        ui.row().h(type_scale::CAPTION.2).items_center().show(|ui| {
+                            dot(ui, p, status);
+                        });
                         ui.flow()
                             .w_fill()
                             .min_w(0.0)
                             .items_center()
                             .gap_x(10.0)
                             .gap_y(2.0)
-                            .children(|ui| {
-                                for (part_idx, part) in note_parts.iter().enumerate() {
-                                    let (_, part_resp) =
-                                        ui.row().items_center().children_with_response(|ui| {
-                                            label(
-                                                ui,
-                                                type_scale::CAPTION,
-                                                part.color.unwrap_or(p.text_secondary),
-                                                &part.text,
-                                            )
-                                            .tabular_nums(true)
-                                            .truncate();
-                                        });
-                                    record_test_bound(
-                                        format!("kpi-note-{idx}-{part_idx}"),
-                                        part_resp.rect(),
-                                    );
+                            .show(|ui| {
+                                for part in note_parts {
+                                    ui.row().items_center().show(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::CAPTION,
+                                            part.color.unwrap_or(p.text_secondary),
+                                            &part.text,
+                                        )
+                                        .tabular_nums(true)
+                                        .truncate();
+                                    });
                                 }
                             });
                     });
-            })
+            });
     });
-    record_test_bound(format!("kpi-card-{idx}"), card_resp.rect());
 }
 
 pub mod quota_cards;
@@ -251,13 +245,13 @@ pub fn render_usage_composition_card(
         .p(16.0)
         .gap(12.0)
         .border(1.0, c(p.hairline))
-        .children(|ui| {
+        .show(|ui| {
             ui.row()
                 .w_fill()
                 .items_center()
                 .justify_between()
                 .gap(10.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::GROUP, p.text_primary, "Token 组成与思考");
                     label(
                         ui,
@@ -307,9 +301,9 @@ pub fn render_usage_composition_card(
                 .items_center()
                 .gap_x(20.0)
                 .gap_y(6.0)
-                .children(|ui| {
+                .show(|ui| {
                     for (color, name, value) in segments {
-                        ui.row().items_center().gap(6.0).children(|ui| {
+                        ui.row().items_center().gap(6.0).show(|ui| {
                             ui.row().size(7.0, 7.0).rounded_full().bg(c(color));
                             label(ui, type_scale::CAPTION, p.text_secondary, name);
                             label(
@@ -369,9 +363,9 @@ pub fn render_usage_composition_card(
                 .flex_wrap()
                 .gap_x(28.0)
                 .gap_y(10.0)
-                .children(|ui| {
+                .show(|ui| {
                     for (name, value, color) in tiles {
-                        ui.column().min_w(104.0).gap(2.0).children(|ui| {
+                        ui.column().min_w(104.0).gap(2.0).show(|ui| {
                             label(ui, type_scale::CAPTION, p.text_tertiary(), name);
                             label(ui, type_scale::GROUP, color, value)
                                 .mono()

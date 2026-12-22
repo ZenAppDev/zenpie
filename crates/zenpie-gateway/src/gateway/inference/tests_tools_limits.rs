@@ -355,7 +355,7 @@ async fn slot_tools_reflects_to_mcp_without_mcp_hub_scopes_media_models_and_rewr
             method: &'a str,
             payload: &'a [u8],
         ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-            let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+            let v: Value = zenpie_x::json::from_slice(payload).unwrap_or(Value::Null);
             let out = match method {
                 "discover-tools" => json!([{
                     "name": "generate_image",
@@ -400,7 +400,7 @@ async fn slot_tools_reflects_to_mcp_without_mcp_hub_scopes_media_models_and_rewr
                 }
                 _ => Value::Null,
             };
-            let bytes = serde_json::to_vec(&out).unwrap_or_default();
+            let bytes = zenpie_x::json::to_vec(&out).unwrap_or_default();
             Box::pin(async move { Ok(bytes) })
         }
     }
@@ -432,7 +432,7 @@ async fn slot_tools_reflects_to_mcp_without_mcp_hub_scopes_media_models_and_rewr
         .expect("resp");
     assert_eq!(list_full.status(), reqwest::StatusCode::OK);
     let body_full: Value =
-        serde_json::from_slice(&list_full.bytes().await.expect("bytes")).expect("json");
+        zenpie_x::json::from_slice(&list_full.bytes().await.expect("bytes")).expect("json");
     let tools_full = body_full["result"]["tools"].as_array().expect("tools");
     assert_eq!(tools_full.len(), 1);
     assert_eq!(tools_full[0]["name"], "generate_image");
@@ -451,7 +451,7 @@ async fn slot_tools_reflects_to_mcp_without_mcp_hub_scopes_media_models_and_rewr
         .await
         .expect("resp");
     let body_scoped: Value =
-        serde_json::from_slice(&list_scoped.bytes().await.expect("bytes")).expect("json");
+        zenpie_x::json::from_slice(&list_scoped.bytes().await.expect("bytes")).expect("json");
     assert_eq!(
         body_scoped["result"]["tools"][0]["inputSchema"]["properties"]["model"]["enum"],
         json!(["openai/gpt-image-1"])
@@ -475,7 +475,7 @@ async fn slot_tools_reflects_to_mcp_without_mcp_hub_scopes_media_models_and_rewr
         .expect("resp");
     assert_eq!(call_resp.status(), reqwest::StatusCode::OK);
     let call_json: Value =
-        serde_json::from_slice(&call_resp.bytes().await.expect("bytes")).expect("json");
+        zenpie_x::json::from_slice(&call_resp.bytes().await.expect("bytes")).expect("json");
     let res = &call_json["result"];
     assert!(res["_meta"].get("zenpie/media_blobs").is_none());
     let signed_url = res["_meta"]["zenpie/files"][0]["url"]
@@ -557,7 +557,7 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
             method: &'a str,
             payload: &'a [u8],
         ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-            let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+            let v: Value = zenpie_x::json::from_slice(payload).unwrap_or(Value::Null);
             let now = v
                 .pointer("/ctx/now_unix_secs")
                 .and_then(Value::as_u64)
@@ -586,13 +586,13 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
                             "text": "1. [MCP Doc](https://mcp.example.test/doc) - Delegated result\n[2] MCP Ref\nURL: https://mcp.example.test/ref\nReference guide"
                         }]
                     });
-                    return Ok(serde_json::to_vec(&out).unwrap_or_default());
+                    return Ok(zenpie_x::json::to_vec(&out).unwrap_or_default());
                 }
                 let mut cache = self.cache.lock().expect("cache lock");
                 if let Some((ts, cached)) = cache.get(&query)
                     && now.saturating_sub(*ts) < 600
                 {
-                    return Ok(serde_json::to_vec(cached).unwrap_or_default());
+                    return Ok(zenpie_x::json::to_vec(cached).unwrap_or_default());
                 }
                 self.upstream_hits.fetch_add(1, Ordering::SeqCst);
                 let fresh = json!({
@@ -605,7 +605,7 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
                     }]
                 });
                 cache.insert(query, (now, fresh.clone()));
-                Ok(serde_json::to_vec(&fresh).unwrap_or_default())
+                Ok(zenpie_x::json::to_vec(&fresh).unwrap_or_default())
             })
         }
     }
@@ -641,9 +641,11 @@ async fn web_search_three_modes_native_quirks_mcp_hub_cache_and_third_party_mcp_
         .expect("second cached search");
     assert_eq!(hub_builtin.upstream_hits.load(Ordering::SeqCst), 1);
     let h1_inner: Value =
-        serde_json::from_str(h1["content"][0]["text"].as_str().expect("h1 text")).expect("h1 json");
+        zenpie_x::json::from_str(h1["content"][0]["text"].as_str().expect("h1 text"))
+            .expect("h1 json");
     let h2_inner: Value =
-        serde_json::from_str(h2["content"][0]["text"].as_str().expect("h2 text")).expect("h2 json");
+        zenpie_x::json::from_str(h2["content"][0]["text"].as_str().expect("h2 text"))
+            .expect("h2 json");
     assert_eq!(h1_inner["results"][0]["url"], "https://searx.test/1");
     assert_eq!(h2_inner["results"][0]["title"], "Cached Hit");
 

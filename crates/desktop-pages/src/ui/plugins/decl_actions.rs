@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -8,10 +9,8 @@ use zenpie_decl::{ActionSpec, ActionStyle, DeclNode, PluginUiDescribe};
 
 use super::decl_nodes::render_decl_key_value_row;
 use super::inspector::PluginInspectorState;
-use super::search::record_debug_bounds;
 use crate::pages::Status;
 use crate::tokens::{size, type_scale};
-use crate::ui::ShellView;
 use crate::ui::components::{
     c, dot, hairline_h, label, mask_account, mono_text, status_pill, tonal_section, weight,
 };
@@ -26,10 +25,10 @@ fn parse_action_decl_nodes(value: &Value) -> Vec<DeclNode> {
     if decl.is_null() {
         return Vec::new();
     }
-    if let Ok(single) = serde_json::from_value::<DeclNode>(decl.clone()) {
+    if let Ok(single) = zenpie_x::json::from_value::<DeclNode>(decl.clone()) {
         return vec![single];
     }
-    serde_json::from_value::<Vec<DeclNode>>(decl.clone()).unwrap_or_default()
+    zenpie_x::json::from_value::<Vec<DeclNode>>(decl.clone()).unwrap_or_default()
 }
 
 fn action_result_is_ok(value: &Value) -> bool {
@@ -120,10 +119,10 @@ fn format_array_item_summary(item: &Value) -> String {
             (Some(t), Some(d)) if t != d => format!("{t} — {d}"),
             (Some(t), _) => t.to_string(),
             (None, Some(d)) => d.to_string(),
-            (None, None) => serde_json::to_string(item).unwrap_or_default(),
+            (None, None) => zenpie_x::json::to_string(item).unwrap_or_default(),
         };
     }
-    serde_json::to_string(item).unwrap_or_default()
+    zenpie_x::json::to_string(item).unwrap_or_default()
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -154,7 +153,6 @@ pub(in crate::ui) fn merged_actions(desc: Option<&PluginUiDescribe>) -> Vec<Acti
 impl PluginInspectorState {
     pub(super) fn render_actions_section(
         &mut self,
-        shell: &ShellView,
         ui: &mut Ui<'_>,
         all_actions: &[ActionSpec],
         clock_offset: Duration,
@@ -169,10 +167,10 @@ impl PluginInspectorState {
         let mut cancel_pending = false;
         let mut confirm_pending = false;
 
-        tonal_section(ui, &p).p(14.0).gap(10.0).children(|ui| {
+        tonal_section(ui, &p).p(14.0).gap(10.0).show(|ui| {
             label(ui, type_scale::GROUP, p.text_primary, "快捷操作");
 
-            ui.flow().w_fill().gap(8.0).children(|ui| {
+            ui.flow().w_fill().gap(8.0).show(|ui| {
                 for act in all_actions {
                     let act_label = if act.label.trim().is_empty() {
                         act.id.as_str()
@@ -186,7 +184,7 @@ impl PluginInspectorState {
                     } else {
                         act_label.to_string()
                     };
-                    let btn_resp = ui.key(format!("decl-act-{}", act.id), |ui| {
+                    let clicked = ui.key(format!("decl-act-{}", act.id), |ui| {
                         let btn = ui
                             .button(&btn_text)
                             .disabled(self.busy_saving || any_running);
@@ -195,22 +193,16 @@ impl PluginInspectorState {
                             ActionStyle::Danger => btn.danger(),
                             ActionStyle::Default | ActionStyle::Unknown | _ => btn.outline(),
                         };
-                        styled.response()
+                        styled.clicked()
                     });
-                    record_debug_bounds(
-                        shell,
-                        format!("decl-action-btn-{}", act.id),
-                        btn_resp.rect(),
-                    );
-                    if btn_resp.clicked() && !self.busy_saving && !any_running {
+                    if clicked && !self.busy_saving && !any_running {
                         clicked_action = Some(act.clone());
                     }
                 }
             });
 
             if let Some((_, running_msg)) = &running_info {
-                let (_, run_resp) = ui
-                    .row()
+                ui.row()
                     .w_fill()
                     .px(10.0)
                     .py(8.0)
@@ -218,11 +210,10 @@ impl PluginInspectorState {
                     .bg(c(p.info_soft))
                     .items_center()
                     .gap(8.0)
-                    .children_with_response(|ui| {
+                    .show(|ui| {
                         ui.icon(IconName::Refresh).size(13.0).text_color(c(p.info));
                         label(ui, type_scale::SUB, p.text_primary, running_msg).w_fill();
                     });
-                record_debug_bounds(shell, "inspector-action-running", run_resp.rect());
             }
 
             if let Some(pending) = self.pending_action.as_mut() {
@@ -232,14 +223,13 @@ impl PluginInspectorState {
                     .clone()
                     .unwrap_or_else(|| format!("确认执行「{}」？", pending.action.label));
 
-                let (_, panel_resp) = ui
-                    .column()
+                ui.column()
                     .w_fill()
                     .p(12.0)
                     .rounded(size::CARD_RADIUS)
                     .bg(c(p.surface_container_high))
                     .gap(8.0)
-                    .children_with_response(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, &confirm_msg).w_fill();
 
                         pending.form.render(
@@ -250,22 +240,22 @@ impl PluginInspectorState {
                             self.busy_saving || any_running,
                         );
 
-                        ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                        ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
                             if ui.button("取消").ghost().clicked() {
                                 cancel_pending = true;
                             }
-                            let conf_resp = ui
+                            if ui
                                 .button("确认执行")
                                 .primary()
                                 .disabled(self.busy_saving || any_running)
-                                .response();
-                            record_debug_bounds(shell, "decl-act-confirm", conf_resp.rect());
-                            if conf_resp.clicked() && !self.busy_saving && !any_running {
+                                .clicked()
+                                && !self.busy_saving
+                                && !any_running
+                            {
                                 confirm_pending = true;
                             }
                         });
                     });
-                record_debug_bounds(shell, "inspector-pending-action-panel", panel_resp.rect());
             }
         });
 
@@ -299,7 +289,6 @@ impl PluginInspectorState {
 
     pub(super) fn render_generic_action_result_section(
         &mut self,
-        shell: &ShellView,
         ui: &mut Ui<'_>,
         all_actions: &[ActionSpec],
     ) {
@@ -328,165 +317,161 @@ impl PluginInspectorState {
             .unwrap_or(action_id.as_str());
 
         let mut dismiss_clicked = false;
-        let (_, panel_resp) = tonal_section(ui, &p)
-            .p(14.0)
-            .gap(10.0)
-            .children_with_response(|ui| {
-                ui.row()
-                    .w_fill()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .children(|ui| {
-                        ui.row()
-                            .w_fill()
-                            .min_w(0.0)
-                            .flex_wrap()
-                            .items_center()
-                            .gap(8.0)
-                            .children(|ui| {
-                                dot(ui, &p, if is_ok { Status::Ok } else { Status::Error });
-                                label(
-                                    ui,
-                                    type_scale::GROUP,
-                                    p.text_primary,
-                                    format!("「{action_label}」执行结果"),
-                                );
-                                status_pill(
-                                    ui,
-                                    &p,
-                                    if is_ok { Status::Ok } else { Status::Error },
-                                    if is_ok {
-                                        "执行成功"
-                                    } else {
-                                        "执行失败"
-                                    },
-                                );
-                            });
-                        if ui.button("收起").ghost().clicked() {
-                            dismiss_clicked = true;
-                        }
-                    });
+        tonal_section(ui, &p).p(14.0).gap(10.0).show(|ui| {
+            ui.row()
+                .w_fill()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .show(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .items_center()
+                        .gap(8.0)
+                        .show(|ui| {
+                            dot(ui, &p, if is_ok { Status::Ok } else { Status::Error });
+                            label(
+                                ui,
+                                type_scale::GROUP,
+                                p.text_primary,
+                                format!("「{action_label}」执行结果"),
+                            );
+                            status_pill(
+                                ui,
+                                &p,
+                                if is_ok { Status::Ok } else { Status::Error },
+                                if is_ok {
+                                    "执行成功"
+                                } else {
+                                    "执行失败"
+                                },
+                            );
+                        });
+                    if ui.button("收起").ghost().clicked() {
+                        dismiss_clicked = true;
+                    }
+                });
 
-                if let Some(msg) = &headline {
+            if let Some(msg) = &headline {
+                ui.column()
+                    .w_fill()
+                    .p(10.0)
+                    .rounded(8.0)
+                    .bg(c(if is_ok { p.ok_soft } else { p.error_soft }))
+                    .show(|ui| {
+                        label(ui, type_scale::SUB, if is_ok { p.ok } else { p.error }, msg)
+                            .w_fill();
+                    });
+            }
+
+            if !decl_nodes.is_empty() {
+                self.render_decl_nodes_inline(ui, &decl_nodes, "act-decl-node");
+            } else if let Some(obj) = value.as_object() {
+                let mut scalar_rows: Vec<(&str, String)> = Vec::new();
+                let mut array_sections: Vec<(&str, &Vec<Value>)> = Vec::new();
+                let mut nested_objects: Vec<(&str, &Value)> = Vec::new();
+
+                for (k, v) in obj {
+                    if matches!(
+                        k.as_str(),
+                        "ok" | "success" | "message" | "summary" | "error" | "status"
+                    ) {
+                        continue;
+                    }
+                    if let Some(s) = format_scalar_value(v) {
+                        scalar_rows.push((k.as_str(), s));
+                    } else if let Some(arr) = v.as_array()
+                        && !arr.is_empty()
+                    {
+                        array_sections.push((k.as_str(), arr));
+                    } else if v.is_object() {
+                        nested_objects.push((k.as_str(), v));
+                    }
+                }
+
+                for (k, v) in &scalar_rows {
+                    let masked = mask_account(v, self.hide_accounts);
+                    render_decl_key_value_row(ui, &p, k, &masked);
+                }
+
+                for (k, arr) in &array_sections {
                     ui.column()
                         .w_fill()
                         .p(10.0)
                         .rounded(8.0)
-                        .bg(c(if is_ok { p.ok_soft } else { p.error_soft }))
-                        .children(|ui| {
-                            label(ui, type_scale::SUB, if is_ok { p.ok } else { p.error }, msg)
+                        .bg(c(p.surface_container_high))
+                        .gap(6.0)
+                        .show(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                format!("{k}（共 {} 项）", arr.len()),
+                            )
+                            .font_weight(weight(600));
+                            for (idx, item) in
+                                arr.iter().take(ACTION_RESULT_ARRAY_LIMIT).enumerate()
+                            {
+                                if idx > 0 {
+                                    hairline_h(ui, &p);
+                                }
+                                let text = mask_account(
+                                    &format_array_item_summary(item),
+                                    self.hide_accounts,
+                                );
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_primary,
+                                    format!("{}. {text}", idx + 1),
+                                )
                                 .w_fill();
+                            }
+                            let hidden = arr.len().saturating_sub(ACTION_RESULT_ARRAY_LIMIT);
+                            if hidden > 0 {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    format!("其余 {hidden} 项已省略"),
+                                );
+                            }
                         });
                 }
 
-                if !decl_nodes.is_empty() {
-                    self.render_decl_nodes_inline(shell, ui, &decl_nodes, "act-decl-node");
-                } else if let Some(obj) = value.as_object() {
-                    let mut scalar_rows: Vec<(&str, String)> = Vec::new();
-                    let mut array_sections: Vec<(&str, &Vec<Value>)> = Vec::new();
-                    let mut nested_objects: Vec<(&str, &Value)> = Vec::new();
-
-                    for (k, v) in obj {
-                        if matches!(
-                            k.as_str(),
-                            "ok" | "success" | "message" | "summary" | "error" | "status"
-                        ) {
-                            continue;
-                        }
-                        if let Some(s) = format_scalar_value(v) {
-                            scalar_rows.push((k.as_str(), s));
-                        } else if let Some(arr) = v.as_array()
-                            && !arr.is_empty()
-                        {
-                            array_sections.push((k.as_str(), arr));
-                        } else if v.is_object() {
-                            nested_objects.push((k.as_str(), v));
-                        }
-                    }
-
-                    for (k, v) in &scalar_rows {
-                        let masked = mask_account(v, self.hide_accounts);
-                        render_decl_key_value_row(shell, ui, &p, k, &masked);
-                    }
-
-                    for (k, arr) in &array_sections {
+                for (k, v) in &nested_objects {
+                    if let Ok(pretty) = zenpie_x::json::to_string_pretty(v) {
+                        let clipped = truncate_chars(
+                            &mask_account(&pretty, self.hide_accounts),
+                            ACTION_RESULT_JSON_MAX_CHARS,
+                        );
                         ui.column()
                             .w_fill()
                             .p(10.0)
                             .rounded(8.0)
                             .bg(c(p.surface_container_high))
-                            .gap(6.0)
-                            .children(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    format!("{k}（共 {} 项）", arr.len()),
-                                )
-                                .font_weight(weight(600));
-                                for (idx, item) in
-                                    arr.iter().take(ACTION_RESULT_ARRAY_LIMIT).enumerate()
-                                {
-                                    if idx > 0 {
-                                        hairline_h(ui, &p);
-                                    }
-                                    let text = mask_account(
-                                        &format_array_item_summary(item),
-                                        self.hide_accounts,
-                                    );
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        p.text_primary,
-                                        format!("{}. {text}", idx + 1),
-                                    )
-                                    .w_fill();
-                                }
-                                let hidden = arr.len().saturating_sub(ACTION_RESULT_ARRAY_LIMIT);
-                                if hidden > 0 {
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        format!("其余 {hidden} 项已省略"),
-                                    );
-                                }
+                            .gap(4.0)
+                            .show(|ui| {
+                                label(ui, type_scale::SUB, p.text_secondary, *k)
+                                    .font_weight(weight(600));
+                                mono_text(ui, p.text_primary, &clipped).w_fill();
                             });
                     }
-
-                    for (k, v) in &nested_objects {
-                        if let Ok(pretty) = serde_json::to_string_pretty(v) {
-                            let clipped = truncate_chars(
-                                &mask_account(&pretty, self.hide_accounts),
-                                ACTION_RESULT_JSON_MAX_CHARS,
-                            );
-                            ui.column()
-                                .w_fill()
-                                .p(10.0)
-                                .rounded(8.0)
-                                .bg(c(p.surface_container_high))
-                                .gap(4.0)
-                                .children(|ui| {
-                                    label(ui, type_scale::SUB, p.text_secondary, *k)
-                                        .font_weight(weight(600));
-                                    mono_text(ui, p.text_primary, &clipped).w_fill();
-                                });
-                        }
-                    }
-                } else if headline.is_none()
-                    && !value.is_null()
-                    && let Ok(pretty) = serde_json::to_string_pretty(&value)
-                {
-                    let clipped = truncate_chars(
-                        &mask_account(&pretty, self.hide_accounts),
-                        ACTION_RESULT_JSON_MAX_CHARS,
-                    );
-                    mono_text(ui, p.text_primary, &clipped).w_fill();
                 }
-            });
-        record_debug_bounds(shell, "inspector-action-result-panel", panel_resp.rect());
+            } else if headline.is_none()
+                && !value.is_null()
+                && let Ok(pretty) = zenpie_x::json::to_string_pretty(&value)
+            {
+                let clipped = truncate_chars(
+                    &mask_account(&pretty, self.hide_accounts),
+                    ACTION_RESULT_JSON_MAX_CHARS,
+                );
+                mono_text(ui, p.text_primary, &clipped).w_fill();
+            }
+        });
 
         if dismiss_clicked {
             self.dismissed_action_result = Some((action_id.clone(), value.clone()));

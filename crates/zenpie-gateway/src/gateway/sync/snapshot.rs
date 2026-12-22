@@ -76,7 +76,7 @@ pub(crate) fn export_gateway_snapshot_with_pending(
     });
     let agent_active_path = s.dirs.data.join("agent-active.json");
     let mut agent_active_set: BTreeSet<String> = match fs::read_to_string(&agent_active_path) {
-        Ok(raw) => serde_json::from_str::<BTreeSet<String>>(&raw)
+        Ok(raw) => zenpie_x::json::from_str::<BTreeSet<String>>(&raw)
             .map_err(|e| SyncError::Invalid(format!("agent-active.json 格式错误：{e}")))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
         Err(e) => return Err(SyncError::Io(e.to_string())),
@@ -331,7 +331,7 @@ pub(super) fn read_desktop_node_admin_keys(
         return Ok(out);
     }
     let raw = fs::read_to_string(path).map_err(|e| SyncError::Io(e.to_string()))?;
-    let items = serde_json::from_str::<Value>(&raw)
+    let items = zenpie_x::json::from_str::<Value>(&raw)
         .map_err(|e| SyncError::Invalid(format!("desktop-nodes.json 格式错误：{e}")))?;
     if let Some(arr) = items.as_array() {
         for item in arr {
@@ -366,7 +366,7 @@ pub(crate) async fn import_gateway_snapshot(
         let Some(raw) = snapshot.files.get(rel) else {
             return Ok(None);
         };
-        let v: Value = serde_json::from_str(raw)
+        let v: Value = zenpie_x::json::from_str(raw)
             .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
         Ok(Some(resolve_value_paths(&v, &path_ctx)?))
     };
@@ -376,7 +376,7 @@ pub(crate) async fn import_gateway_snapshot(
     let parsed_router: Option<RouterConfig> =
         match router_val.as_ref().and_then(|v| v.get("router")) {
             Some(rv) if !rv.is_null() => {
-                let rec: RouterConfig = serde_json::from_value(rv.clone()).map_err(|e| {
+                let rec: RouterConfig = zenpie_x::json::from_value(rv.clone()).map_err(|e| {
                     SyncError::Invalid(format!("gateway/router.json 中 router 字段非法：{e}"))
                 })?;
                 Some(rec)
@@ -384,20 +384,22 @@ pub(crate) async fn import_gateway_snapshot(
             _ => None,
         };
     let policy_val = parse_resolved("gateway/policy.json")?;
-    let parsed_model_policy: Option<ModelPolicyConfig> =
-        match policy_val.as_ref().and_then(|v| v.get("model_policy")) {
-            Some(mv) if !mv.is_null() => {
-                let rec: ModelPolicyConfig = serde_json::from_value(mv.clone()).map_err(|e| {
-                    SyncError::Invalid(format!("gateway/policy.json 中 model_policy 字段非法：{e}"))
-                })?;
-                Some(rec.normalized())
-            }
-            _ => None,
-        };
+    let parsed_model_policy: Option<ModelPolicyConfig> = match policy_val
+        .as_ref()
+        .and_then(|v| v.get("model_policy"))
+    {
+        Some(mv) if !mv.is_null() => {
+            let rec: ModelPolicyConfig = zenpie_x::json::from_value(mv.clone()).map_err(|e| {
+                SyncError::Invalid(format!("gateway/policy.json 中 model_policy 字段非法：{e}"))
+            })?;
+            Some(rec.normalized())
+        }
+        _ => None,
+    };
     let parsed_web_search_mode: Option<WebSearchMode> =
         match policy_val.as_ref().and_then(|v| v.get("web_search_mode")) {
             Some(wv) if !wv.is_null() => {
-                let mode: WebSearchMode = serde_json::from_value(wv.clone()).map_err(|e| {
+                let mode: WebSearchMode = zenpie_x::json::from_value(wv.clone()).map_err(|e| {
                     SyncError::Invalid(format!(
                         "gateway/policy.json 中 web_search_mode 字段非法：{e}"
                     ))
@@ -411,7 +413,7 @@ pub(crate) async fn import_gateway_snapshot(
         .and_then(|v| v.get("provider_web_search_modes"))
     {
         Some(pv) if !pv.is_null() => {
-            let modes: BTreeMap<String, WebSearchMode> = serde_json::from_value(pv.clone())
+            let modes: BTreeMap<String, WebSearchMode> = zenpie_x::json::from_value(pv.clone())
                 .map_err(|e| {
                     SyncError::Invalid(format!(
                         "gateway/policy.json 中 provider_web_search_modes 字段非法：{e}"
@@ -429,7 +431,7 @@ pub(crate) async fn import_gateway_snapshot(
         {
             Some(vv) if !vv.is_null() => {
                 let raw_map: BTreeMap<String, ProviderModelSelection> =
-                    serde_json::from_value(vv.clone()).map_err(|e| {
+                    zenpie_x::json::from_value(vv.clone()).map_err(|e| {
                         SyncError::Invalid(format!(
                             "gateway/providers.json 中 model_visibility 字段非法：{e}"
                         ))
@@ -448,7 +450,7 @@ pub(crate) async fn import_gateway_snapshot(
     let parsed_agent_active: Option<Vec<String>> =
         match desired_val.as_ref().and_then(|v| v.get("agent_active")) {
             Some(av) if !av.is_null() => {
-                let ids: Vec<String> = serde_json::from_value(av.clone()).map_err(|e| {
+                let ids: Vec<String> = zenpie_x::json::from_value(av.clone()).map_err(|e| {
                     SyncError::Invalid(format!(
                         "gateway/plugins-desired.json 中 agent_active 字段非法：{e}"
                     ))
@@ -464,9 +466,10 @@ pub(crate) async fn import_gateway_snapshot(
         .and_then(|v| v.get("pipeline"))
     {
         Some(pv) => {
-            let rec: PipelineConfigRecord = serde_json::from_value(pv.clone()).map_err(|e| {
-                SyncError::Invalid(format!("gateway/pipeline.json 中 pipeline 字段非法：{e}"))
-            })?;
+            let rec: PipelineConfigRecord =
+                zenpie_x::json::from_value(pv.clone()).map_err(|e| {
+                    SyncError::Invalid(format!("gateway/pipeline.json 中 pipeline 字段非法：{e}"))
+                })?;
             rec.validate()
                 .map_err(|e| SyncError::Invalid(format!("gateway/pipeline.json 校验失败：{e}")))?;
             Some(rec)
@@ -479,9 +482,10 @@ pub(crate) async fn import_gateway_snapshot(
         .and_then(|v| v.get("protocol"))
     {
         Some(pv) => {
-            let rec: ProtocolConfigRecord = serde_json::from_value(pv.clone()).map_err(|e| {
-                SyncError::Invalid(format!("gateway/protocol.json 中 protocol 字段非法：{e}"))
-            })?;
+            let rec: ProtocolConfigRecord =
+                zenpie_x::json::from_value(pv.clone()).map_err(|e| {
+                    SyncError::Invalid(format!("gateway/protocol.json 中 protocol 字段非法：{e}"))
+                })?;
             rec.validate()
                 .map_err(|e| SyncError::Invalid(format!("gateway/protocol.json 校验失败：{e}")))?;
             Some(rec)
@@ -505,7 +509,8 @@ pub(crate) async fn import_gateway_snapshot(
                 cfg.router = rec.clone();
             }
             if let Some(zps) = v.get("zone_profiles")
-                && let Ok(parsed) = serde_json::from_value::<Vec<ZoneProfileRecord>>(zps.clone())
+                && let Ok(parsed) =
+                    zenpie_x::json::from_value::<Vec<ZoneProfileRecord>>(zps.clone())
             {
                 cfg.zone_profiles = parsed;
             }
@@ -572,7 +577,7 @@ pub(crate) async fn import_gateway_snapshot(
                         let strategy: Strategy = spec_val
                             .get("strategy")
                             .cloned()
-                            .and_then(|sv| serde_json::from_value(sv).ok())
+                            .and_then(|sv| zenpie_x::json::from_value(sv).ok())
                             .unwrap_or_default();
                         let entry = cfg
                             .keypools
@@ -785,7 +790,7 @@ pub(crate) async fn import_gateway_snapshot(
         }
         let agent_active_path = s.dirs.data.join("agent-active.json");
         if !next_active.is_empty() || agent_active_path.is_file() {
-            let bytes = serde_json::to_vec_pretty(&next_active)
+            let bytes = zenpie_x::json::to_vec_pretty(&next_active)
                 .map_err(|e| SyncError::Invalid(e.to_string()))?;
             atomic_write_restricted(&agent_active_path, &bytes)
                 .map_err(|e| SyncError::Io(e.to_string()))?;
@@ -806,7 +811,7 @@ pub(crate) async fn import_gateway_snapshot(
         let nodes_path = s.dirs.data.join("desktop-nodes.json");
         if nodes_path.is_file() {
             let raw = fs::read_to_string(&nodes_path).map_err(|e| SyncError::Io(e.to_string()))?;
-            let mut val: Value = serde_json::from_str(&raw)
+            let mut val: Value = zenpie_x::json::from_str(&raw)
                 .map_err(|e| SyncError::Invalid(format!("desktop-nodes.json 格式错误：{e}")))?;
             if let Some(arr) = val.as_array_mut() {
                 let mut changed = false;
@@ -821,7 +826,7 @@ pub(crate) async fn import_gateway_snapshot(
                     }
                 }
                 if changed {
-                    let bytes = serde_json::to_vec_pretty(&val)
+                    let bytes = zenpie_x::json::to_vec_pretty(&val)
                         .map_err(|e| SyncError::Invalid(e.to_string()))?;
                     atomic_write_restricted(&nodes_path, &bytes)
                         .map_err(|e| SyncError::Io(e.to_string()))?;

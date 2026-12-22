@@ -3,6 +3,7 @@ use super::sheets::{model_option_meta_line, render_drawer_header};
 use super::{AgentUiAction, with_agents_ui};
 use crate::agent_sync::AgentSyncPolicy;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     bounded_scroll_box, c, floating_page_drawer, hairline_h, label, pointer_on_hover,
     scroll_column, segmented_control, state_layer_hover, weight,
@@ -126,7 +127,7 @@ pub fn render_agent_tier_sheet(
             .pt(16.0)
             .pb(20.0)
             .gap(12.0)
-            .children(|ui| {
+            .show(|ui| {
                 let labels: Vec<&str> = TIER_MODELS.iter().map(|(_, t)| *t).collect();
                 if let Some(picked) = segmented_control(ui, p, &labels, state.active_tier) {
                     state.active_tier = picked;
@@ -147,8 +148,8 @@ pub fn render_agent_tier_sheet(
                     .rounded(12.0)
                     .bg(c(p.surface_container))
                     .overflow_hidden()
-                    .children(|ui| {
-                        bounded_scroll_box(ui, 360.0).children(|ui| {
+                    .show(|ui| {
+                        bounded_scroll_box(ui, 360.0).show(|ui| {
                             let auto_selected = current.is_none();
                             let auto_hover = state_layer_hover(p, auto_selected);
                             let (_, auto_resp) = ui
@@ -161,8 +162,8 @@ pub fn render_agent_tier_sheet(
                                 .items_center()
                                 .justify_between()
                                 .gap(10.0)
-                                .children_with_response(|ui| {
-                                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                                .show_with_response(|ui| {
+                                    ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                                         label(
                                             ui,
                                             type_scale::SUB,
@@ -206,39 +207,37 @@ pub fn render_agent_tier_sheet(
                                         .items_center()
                                         .justify_between()
                                         .gap(10.0)
-                                        .children_with_response(|ui| {
-                                            ui.column().w_fill().min_w(0.0).gap(2.0).children(
-                                                |ui| {
-                                                    label(
-                                                        ui,
-                                                        type_scale::SUB,
-                                                        if selected {
-                                                            p.on_primary_container()
-                                                        } else {
-                                                            p.text_primary
-                                                        },
-                                                        entry.display_model.as_str(),
-                                                    )
-                                                    .w_fill()
-                                                    .font_weight(weight(if selected {
-                                                        600
+                                        .show_with_response(|ui| {
+                                            ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
+                                                label(
+                                                    ui,
+                                                    type_scale::SUB,
+                                                    if selected {
+                                                        p.on_primary_container()
                                                     } else {
-                                                        500
-                                                    }));
-                                                    let meta = model_option_meta_line(entry);
-                                                    label(
-                                                        ui,
-                                                        type_scale::CAPTION,
-                                                        if selected {
-                                                            p.on_primary_container()
-                                                        } else {
-                                                            p.text_secondary
-                                                        },
-                                                        meta,
-                                                    )
-                                                    .w_fill();
-                                                },
-                                            );
+                                                        p.text_primary
+                                                    },
+                                                    entry.display_model.as_str(),
+                                                )
+                                                .w_fill()
+                                                .font_weight(weight(if selected {
+                                                    600
+                                                } else {
+                                                    500
+                                                }));
+                                                let meta = model_option_meta_line(entry);
+                                                label(
+                                                    ui,
+                                                    type_scale::CAPTION,
+                                                    if selected {
+                                                        p.on_primary_container()
+                                                    } else {
+                                                        p.text_secondary
+                                                    },
+                                                    meta,
+                                                )
+                                                .w_fill();
+                                            });
                                             if selected {
                                                 ui.icon(IconName::Check)
                                                     .size(14.0)
@@ -258,7 +257,7 @@ pub fn render_agent_tier_sheet(
                     });
 
                 hairline_h(ui, p);
-                ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
                     if ui.button("取消").ghost().clicked() {
                         close_sheet = true;
                     }

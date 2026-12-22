@@ -276,7 +276,7 @@ async fn set_settings_externalizes_local_skills_and_separates_remote_vs_local() 
     });
     std::fs::write(
         dirs.data.join("skills-lock.json"),
-        serde_json::to_vec_pretty(&remote_lock).expect("lock json"),
+        zenpie_x::json::to_vec_pretty(&remote_lock).expect("lock json"),
     )
     .expect("write lock");
 

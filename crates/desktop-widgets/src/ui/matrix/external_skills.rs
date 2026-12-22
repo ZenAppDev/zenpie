@@ -4,6 +4,7 @@ use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::agents::model_list::render_checkbox;
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, dot, floating_page_drawer_sized, hairline_h, label, pointer_on_hover, scroll_column,
     state_layer_hover, status_color, status_pill, weight,
@@ -117,7 +118,7 @@ fn render_origin_chips(ui: &mut Ui<'_>, p: &Palette, skill: &ExternalSkill) {
             .py(1.0)
             .rounded(4.0)
             .bg(c(p.surface_container))
-            .children(|ui| {
+            .show(|ui| {
                 label(ui, type_scale::CAPTION, p.text_secondary, &chip_label);
             });
     }
@@ -131,7 +132,7 @@ fn render_selection_checkbox(ui: &mut Ui<'_>, p: &Palette, checked: bool) -> boo
         .rounded(6.0)
         .hover(|s| s.bg(hover_bg))
         .center()
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             render_checkbox(ui, p, checked);
         });
     pointer_on_hover(ui, &resp);
@@ -145,11 +146,6 @@ impl MatrixWorkbenchState {
         p: &Palette,
         props: &WorkbenchProps,
     ) {
-        #[cfg(any(test, feature = "test-probes"))]
-        {
-            self.test_probes.external_skills_banner_rendered = true;
-        }
-
         let (dot_status, summary) =
             summarize_external_skills_banner(&props.external_skills, props.external_skills_loading);
         let hover_bg = state_layer_hover(p, false);
@@ -172,19 +168,19 @@ impl MatrixWorkbenchState {
             .items_center()
             .justify_between()
             .gap(12.0)
-            .children_with_response(|ui| {
+            .show_with_response(|ui| {
                 ui.row()
                     .w_fill()
                     .min_w(220.0)
                     .items_center()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         dot(ui, p, dot_status);
                         label(ui, type_scale::SUB, p.text_primary, &summary)
                             .font_weight(weight(500))
                             .w_fill();
                     });
-                ui.row().items_center().gap(4.0).children(|ui| {
+                ui.row().items_center().gap(4.0).show(|ui| {
                     label(ui, type_scale::SUB, p.accent_text, cta_text).font_weight(weight(600));
                     ui.icon(IconName::ArrowRight)
                         .size(13.0)
@@ -244,13 +240,6 @@ impl MatrixWorkbenchState {
             .count();
         let all_selected = !adoptable.is_empty() && selected_count == adoptable.len();
 
-        #[cfg(any(test, feature = "test-probes"))]
-        if is_open {
-            self.test_probes.external_skills_drawer_rendered = true;
-            self.test_probes.external_skills_adoptable_count = adoptable.len();
-            self.test_probes.external_skills_attention_count = attention.len();
-        }
-
         let mut close_requested = false;
         let mut trigger_batch_adopt = false;
         let mut toggle_select_all = false;
@@ -267,9 +256,9 @@ impl MatrixWorkbenchState {
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
-                        ui.row().items_center().gap(8.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(3.0).show(|ui| {
+                        ui.row().items_center().gap(8.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::GROUP,
@@ -283,7 +272,7 @@ impl MatrixWorkbenchState {
                                 .py(1.0)
                                 .rounded(6.0)
                                 .bg(c(p.surface_container_high))
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(ui, type_scale::CAPTION, p.text_secondary, total_count)
                                         .font_weight(weight(600));
                                 });
@@ -295,7 +284,7 @@ impl MatrixWorkbenchState {
                             "已自动扫描本机 AI 工具目录，勾选即可统一纳管",
                         );
                     });
-                    ui.row().items_center().gap(4.0).children(|ui| {
+                    ui.row().items_center().gap(4.0).show(|ui| {
                         let refresh_resp = ui
                             .button(if loading {
                                 "扫描中…"
@@ -333,14 +322,14 @@ impl MatrixWorkbenchState {
                     .px(20.0)
                     .py(16.0)
                     .gap(18.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         if props.external_skills.is_empty() {
                             ui.column()
                                 .w_fill()
                                 .py(32.0)
                                 .items_center()
                                 .gap(10.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(
                                         ui,
                                         type_scale::SUB,
@@ -359,13 +348,13 @@ impl MatrixWorkbenchState {
                         }
 
                         if !adoptable.is_empty() {
-                            ui.column().w_fill().gap(8.0).children(|ui| {
+                            ui.column().w_fill().gap(8.0).show(|ui| {
                                 ui.row()
                                     .w_fill()
                                     .items_center()
                                     .justify_between()
                                     .gap(8.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         label(
                                             ui,
                                             type_scale::SUB,
@@ -381,7 +370,7 @@ impl MatrixWorkbenchState {
                                             .py(2.0)
                                             .rounded(size::COMPACT_CONTROL_RADIUS)
                                             .hover(|s| s.bg(hover_bg))
-                                            .children_with_response(|ui| {
+                                            .show_with_response(|ui| {
                                                 label(
                                                     ui,
                                                     type_scale::CAPTION,
@@ -416,7 +405,7 @@ impl MatrixWorkbenchState {
                                             .items_center()
                                             .justify_between()
                                             .gap(10.0)
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 if render_selection_checkbox(ui, &p, is_selected) {
                                                     if is_selected {
                                                         self.deselected_external_skills
@@ -431,7 +420,7 @@ impl MatrixWorkbenchState {
                                                     .w_fill()
                                                     .min_w(0.0)
                                                     .gap(4.0)
-                                                    .children(|ui| {
+                                                    .show(|ui| {
                                                         label(
                                                             ui,
                                                             type_scale::BODY,
@@ -455,12 +444,12 @@ impl MatrixWorkbenchState {
                                                             .flex_wrap()
                                                             .items_center()
                                                             .gap(5.0)
-                                                            .children(|ui| {
+                                                            .show(|ui| {
                                                                 render_origin_chips(ui, &p, skill);
                                                             });
                                                     });
 
-                                                ui.row().items_center().gap(4.0).children(|ui| {
+                                                ui.row().items_center().gap(4.0).show(|ui| {
                                                     if confirming_delete {
                                                         if ui.button("取消").ghost().clicked() {
                                                             self.pending_delete_external_skill =
@@ -508,7 +497,7 @@ impl MatrixWorkbenchState {
                         }
 
                         if !attention.is_empty() {
-                            ui.column().w_fill().gap(8.0).children(|ui| {
+                            ui.column().w_fill().gap(8.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::SUB,
@@ -541,7 +530,7 @@ impl MatrixWorkbenchState {
                                             .bg(c(p.canvas))
                                             .border(1.0, c(p.hairline))
                                             .overflow_hidden()
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 ui.column()
                                                     .w(3.0)
                                                     .h_fill()
@@ -553,19 +542,19 @@ impl MatrixWorkbenchState {
                                                     .px(12.0)
                                                     .py(10.0)
                                                     .gap(6.0)
-                                                    .children(|ui| {
+                                                    .show(|ui| {
                                                         ui.row()
                                                             .w_fill()
                                                             .items_center()
                                                             .justify_between()
                                                             .gap(8.0)
-                                                            .children(|ui| {
+                                                            .show(|ui| {
                                                                 ui.row()
                                                                     .w_fill()
                                                                     .min_w(0.0)
                                                                     .items_center()
                                                                     .gap(6.0)
-                                                                    .children(|ui| {
+                                                                    .show(|ui| {
                                                                         dot(ui, &p, accent_status);
                                                                         label(
                                                                             ui,
@@ -580,7 +569,7 @@ impl MatrixWorkbenchState {
                                                                 ui.row()
                                                                     .items_center()
                                                                     .gap(4.0)
-                                                                    .children(|ui| match &skill.status {
+                                                                    .show(|ui| match &skill.status {
                                                                         ExternalSkillStatus::Unmanaged => {
                                                                             if confirming_delete {
                                                                                 if ui.button("取消").ghost().clicked() {
@@ -677,7 +666,7 @@ impl MatrixWorkbenchState {
                                                             .flex_wrap()
                                                             .items_center()
                                                             .gap(5.0)
-                                                            .children(|ui| {
+                                                            .show(|ui| {
                                                                 match &skill.status {
                                                                     ExternalSkillStatus::Unmanaged => {
                                                                         status_pill(
@@ -734,7 +723,7 @@ impl MatrixWorkbenchState {
                                                                     .flex_wrap()
                                                                     .items_center()
                                                                     .gap(6.0)
-                                                                    .children(|ui| {
+                                                                    .show(|ui| {
                                                                         if ui
                                                                             .button("改名挪入")
                                                                             .primary()
@@ -800,24 +789,20 @@ impl MatrixWorkbenchState {
                     .items_center()
                     .justify_between()
                     .gap(10.0)
-                    .children(|ui| {
-                        ui.row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(10.0)
-                            .children(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    format!("已选 {selected_count} 项"),
-                                )
-                                .font_weight(weight(500));
-                                ui.checkbox(
-                                    &mut self.external_skills_copy_only,
-                                    "仅复制（保留原目录）",
-                                );
-                            });
+                    .show(|ui| {
+                        ui.row().flex_wrap().items_center().gap(10.0).show(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                format!("已选 {selected_count} 项"),
+                            )
+                            .font_weight(weight(500));
+                            ui.checkbox(
+                                &mut self.external_skills_copy_only,
+                                "仅复制（保留原目录）",
+                            );
+                        });
                         let action_label = if self.external_skills_copy_only {
                             format!("仅复制 ({selected_count})")
                         } else {

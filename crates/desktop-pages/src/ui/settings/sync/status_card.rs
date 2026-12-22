@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{SyncConflictPolicy, SyncStatus};
@@ -65,7 +66,7 @@ impl ShellView {
             (Status::Idle, "已暂停")
         };
 
-        tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
             section_heading(ui, &p, IconName::GitBranch, backend_name, |ui| {
                 status_pill(ui, &p, pill_status, pill_text);
                 if has_remote {
@@ -96,7 +97,7 @@ impl ShellView {
                     .items_center()
                     .justify_between()
                     .gap(10.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
@@ -121,8 +122,8 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
-                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                .show(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                         if ui
                             .button("检查更新")
                             .outline()
@@ -140,7 +141,7 @@ impl ShellView {
                             actions.sync_cmd = Some(Command::SyncPull { apply: false });
                         }
                     });
-                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                         if ui
                             .button("拉取到本机")
                             .outline()
@@ -198,14 +199,14 @@ impl ShellView {
         };
 
         hairline_h(ui, &p);
-        ui.column().w_fill().gap(10.0).children(|ui| {
+        ui.column().w_fill().gap(10.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "同步目标与分支");
                     truncating_mono_chip(ui, &p, &remote_desc);
                 });
@@ -215,7 +216,7 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
@@ -237,7 +238,7 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "最近同步与待处理项");
                     label(
                         ui,
@@ -263,9 +264,9 @@ impl ShellView {
             .gap(6.0)
             .rounded(size::CARD_RADIUS)
             .bg(c(p.surface_container_high))
-            .children(|ui| {
+            .show(|ui| {
                 if !sync.remote_ahead.is_empty() {
-                    ui.flow().w_fill().gap(6.0).children(|ui| {
+                    ui.flow().w_fill().gap(6.0).show(|ui| {
                         subtle_pill(ui, &p, format!("待拉取（{}）", sync.remote_ahead.len()));
                         for path in sync.remote_ahead.iter().take(12) {
                             mono_chip(ui, &p, path);
@@ -281,7 +282,7 @@ impl ShellView {
                     });
                 }
                 if !sync.local_ahead.is_empty() {
-                    ui.flow().w_fill().gap(6.0).children(|ui| {
+                    ui.flow().w_fill().gap(6.0).show(|ui| {
                         subtle_pill(ui, &p, format!("待推送（{}）", sync.local_ahead.len()));
                         for path in sync.local_ahead.iter().take(12) {
                             mono_chip(ui, &p, path);

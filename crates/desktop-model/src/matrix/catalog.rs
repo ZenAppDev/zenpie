@@ -480,7 +480,7 @@ mod tests {
     use super::*;
 
     fn sample_mcp_meta() -> McpCuratedCatalogMeta {
-        serde_json::from_value(json!({
+        zenpie_x::json::from_value(json!({
             "schema_version": 1,
             "sources": [
                 {"id": "all", "label": "全部", "badge_label": null, "preview_hint": null},

@@ -5,6 +5,7 @@ use super::network::{
 use crate::hub::provider_std_instances;
 use crate::pages::Status;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, hairline_h, label, pointer_on_hover, section_heading, segmented_control,
     state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
@@ -96,7 +97,7 @@ pub fn render_proxy_target_pills(
             r.flex_wrap()
                 .when(allow_inherit, |inner| inner.max_w(480.0))
         })
-        .children(|ui| {
+        .show(|ui| {
             for (lbl, target) in options {
                 let active = *current == target;
                 let fg = if active {
@@ -116,7 +117,7 @@ pub fn render_proxy_target_pills(
                     })
                     .when(!active, |r| r.hover(|h| h.bg(hover_bg)))
                     .items_center()
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         label(ui, type_scale::CAPTION, fg, &lbl).font_weight(fw);
                     });
                 pointer_on_hover(ui, &resp);
@@ -175,7 +176,7 @@ pub fn render_scope_and_entity_routing_card(
         fmt_tab("AI 工具", agent_overrides),
     ];
 
-    tonal_section(ui, p).p(20.0).gap(14.0).children(|ui| {
+    tonal_section(ui, p).p(20.0).gap(14.0).show(|ui| {
         section_heading(
             ui,
             p,
@@ -197,7 +198,7 @@ pub fn render_scope_and_entity_routing_card(
             .items_center()
             .justify_between()
             .gap(12.0)
-            .children(|ui| {
+            .show(|ui| {
                 let opts = [
                     tab_labels[0].as_str(),
                     tab_labels[1].as_str(),
@@ -286,9 +287,9 @@ pub fn render_system_scopes_tab(
             .items_center()
             .justify_between()
             .gap(16.0)
-            .children(|ui| {
-                ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
-                    ui.row().items_center().gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(3.0).show(|ui| {
+                    ui.row().items_center().gap(8.0).show(|ui| {
                         let fw = weight(if customized { 600 } else { 500 });
                         label(ui, type_scale::BODY, p.text_primary, title).font_weight(fw);
                         if customized {
@@ -333,15 +334,15 @@ pub fn render_providers_routing_tab(
         .items_center()
         .justify_between()
         .gap(10.0)
-        .children(|ui| {
-            ui.row().w_fill().max_w(320.0).children(|ui| {
+        .show(|ui| {
+            ui.row().w_fill().max_w(320.0).show(|ui| {
                 ui.text_input(provider_search)
                     .placeholder("搜索模型供应商…")
                     .icon(IconName::Search)
                     .clearable()
                     .w_fill();
             });
-            ui.row().items_center().gap(8.0).children(|ui| {
+            ui.row().items_center().gap(8.0).show(|ui| {
                 if prov_overrides > 0 {
                     if render_filter_toggle_pill(ui, p, "仅看已自定义", *provider_only_custom)
                     {
@@ -385,7 +386,7 @@ pub fn render_providers_routing_tab(
             .items_center()
             .justify_between()
             .gap(12.0)
-            .children(|ui| {
+            .show(|ui| {
                 label(
                     ui,
                     type_scale::SUB,
@@ -457,7 +458,7 @@ pub fn render_agents_routing_tab(
         .items_center()
         .justify_between()
         .gap(10.0)
-        .children(|ui| {
+        .show(|ui| {
             label(
                 ui,
                 type_scale::SUB,
@@ -540,14 +541,14 @@ pub fn render_entity_route_row(
             .items_center()
             .justify_between()
             .gap(16.0)
-            .children(|ui| {
+            .show(|ui| {
                 ui.row()
                     .w_fill()
                     .min_w(0.0)
                     .flex_wrap()
                     .items_center()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, title)
                             .font_weight(fw)
                             .truncate();
@@ -588,7 +589,7 @@ pub fn render_filter_toggle_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, activ
         .when(!active, |r| r.hover(|h| h.bg(hover_bg)))
         .items_center()
         .gap(5.0)
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             if active {
                 ui.icon(IconName::Check)
                     .size(12.0)

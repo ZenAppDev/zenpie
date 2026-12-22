@@ -2,6 +2,7 @@ use super::route_catalog::format_efforts_summary;
 use crate::federation::zone_label;
 use crate::pages::Status;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     dot, hairline_h, label, mono_chip, mono_text, scroll_column, state_layer_hover, status_color,
     status_pill, subtle_pill, tonal_section, weight,
@@ -209,14 +210,14 @@ pub fn render_remote_peer_detail(
         .collect();
     let mut action: Option<RemotePeerDetailAction> = None;
 
-    scroll_column(ui).p(24.0).gap(16.0).children(|ui| {
+    scroll_column(ui).p(24.0).gap(16.0).show(|ui| {
         ui.row()
             .w_fill()
             .items_center()
             .justify_between()
             .gap(12.0)
-            .children(|ui| {
-                ui.row().items_center().gap(10.0).children(|ui| {
+            .show(|ui| {
+                ui.row().items_center().gap(10.0).show(|ui| {
                     dot(ui, p, st);
                     label(ui, type_scale::H1, p.text_primary, &peer.name);
                     status_pill(ui, p, st, health_label);
@@ -233,17 +234,17 @@ pub fn render_remote_peer_detail(
                 }
             });
 
-        tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
-            ui.row().w_fill().justify_between().children(|ui| {
+        tonal_section(ui, p).p(16.0).gap(10.0).show(|ui| {
+            ui.row().w_fill().justify_between().show(|ui| {
                 label(ui, type_scale::SUB, p.text_secondary, "远程服务器地址");
                 mono_text(ui, p.text_primary, &peer.inference_url);
             });
-            ui.row().w_fill().justify_between().children(|ui| {
+            ui.row().w_fill().justify_between().show(|ui| {
                 label(ui, type_scale::SUB, p.text_secondary, "网络位置");
                 label(ui, type_scale::BODY, p.text_primary, zone_label(peer.zone))
                     .font_weight(weight(500));
             });
-            ui.row().w_fill().justify_between().children(|ui| {
+            ui.row().w_fill().justify_between().show(|ui| {
                 label(ui, type_scale::SUB, p.text_secondary, "远程可用模型数");
                 label(
                     ui,
@@ -254,7 +255,7 @@ pub fn render_remote_peer_detail(
                 .font_weight(weight(500));
             });
             if let Some(ms) = peer.latency_ms {
-                ui.row().w_fill().justify_between().children(|ui| {
+                ui.row().w_fill().justify_between().show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "最近探测延迟");
                     mono_text(ui, p.text_primary, format!("{ms} ms"));
                 });
@@ -271,14 +272,14 @@ pub fn render_remote_peer_detail(
         }
 
 
-        ui.column().w_fill().gap(10.0).children(|ui| {
+        ui.column().w_fill().gap(10.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .items_center()
                 .justify_between()
                 .flex_wrap()
                 .gap(10.0)
-                .children(|ui| {
+                .show(|ui| {
                     let heading = if !q_lower.is_empty() && !models.is_empty() {
                         format!("可用模型 ({}/{})", filtered.len(), models.len())
                     } else {
@@ -287,7 +288,7 @@ pub fn render_remote_peer_detail(
                     label(ui, type_scale::GROUP, p.text_primary, heading);
 
                     if !models.is_empty() {
-                        ui.row().w_fill().max_w(280.0).children(|ui| {
+                        ui.row().w_fill().max_w(280.0).show(|ui| {
                             ui.text_input(search_query)
                                 .placeholder("搜索模型 ID 或协议…")
                                 .icon(IconName::Search)
@@ -311,11 +312,11 @@ pub fn render_remote_peer_detail(
                     "该远程服务器暂未提供可用模型，请确认对端已配置并启用模型供应商后点击「测试连接」刷新。"
                         .to_string()
                 };
-                tonal_section(ui, p).p(20.0).children(|ui| {
+                tonal_section(ui, p).p(20.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, empty_msg).w_fill();
                 });
             } else if filtered.is_empty() {
-                tonal_section(ui, p).p(20.0).children(|ui| {
+                tonal_section(ui, p).p(20.0).show(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
@@ -325,7 +326,7 @@ pub fn render_remote_peer_detail(
                     .w_fill();
                 });
             } else {
-                tonal_section(ui, p).children(|ui| {
+                tonal_section(ui, p).show(|ui| {
                     for (idx, row) in filtered.iter().enumerate() {
                         if idx > 0 {
                             hairline_h(ui, p);
@@ -342,8 +343,8 @@ pub fn render_remote_peer_detail(
                                 .items_center()
                                 .justify_between()
                                 .gap(12.0)
-                                .children(|ui| {
-                                    ui.column().w_fill().min_w(140.0).gap(2.0).children(|ui| {
+                                .show(|ui| {
+                                    ui.column().w_fill().min_w(140.0).gap(2.0).show(|ui| {
                                         label(
                                             ui,
                                             type_scale::BODY,
@@ -352,7 +353,7 @@ pub fn render_remote_peer_detail(
                                         )
                                         .font_weight(weight(600))
                                         .truncate();
-                                        ui.row().items_center().gap(6.0).children(|ui| {
+                                        ui.row().items_center().gap(6.0).show(|ui| {
                                             let sub_text = match &row.upstream_summary {
                                                 Some(summary) => {
                                                     format!("{} · {summary}", row.qualified_id)
@@ -388,7 +389,7 @@ pub fn render_remote_peer_detail(
                                         .flex_wrap()
                                         .justify_end()
                                         .gap(6.0)
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             if !row.reasoning_efforts.is_empty() {
                                                 subtle_pill(ui, p, "深度思考");
                                                 mono_chip(

@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -21,7 +22,7 @@ impl ShellView {
         let mut autostart = live.autostart;
         let mut autostart_changed = false;
 
-        tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
             section_heading(ui, &p, IconName::Settings, "启动与托盘行为", |_| {});
 
             if safe_mode {
@@ -34,8 +35,8 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "开机自动启动");
                         label(
                             ui,
@@ -51,8 +52,8 @@ impl ShellView {
                 });
 
             hairline_h(ui, &p);
-            ui.row().w_fill().items_center().gap(16.0).children(|ui| {
-                ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+            ui.row().w_fill().items_center().gap(16.0).show(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                     label(
                         ui,
                         type_scale::BODY,
@@ -131,7 +132,7 @@ impl ShellView {
         let mut uninstall_clicked = false;
         let mut refresh_clicked = false;
 
-        tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
             section_heading(ui, &p, IconName::Terminal, "命令行工具", |ui| {
                 status_pill(ui, &p, status_kind, status_label);
             });
@@ -143,7 +144,7 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, path_label);
                     truncating_mono_chip(ui, &p, &path_display);
                 });
@@ -157,7 +158,7 @@ impl ShellView {
                     .items_center()
                     .justify_between()
                     .gap(16.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "当前指向");
                         truncating_mono_chip(ui, &p, existing.display());
                     });
@@ -180,8 +181,8 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(200.0).gap(2.0).show(|ui| {
                         label(
                             ui,
                             type_scale::BODY,
@@ -194,7 +195,7 @@ impl ShellView {
                         .flex_wrap()
                         .items_center()
                         .gap(8.0)
-                        .children(|ui| match info.status {
+                        .show(|ui| match info.status {
                             CliInstallStatus::NotInstalled => {
                                 let btn_text = if busy {
                                     "正在安装…"
@@ -306,7 +307,7 @@ impl ShellView {
         let start_menu_ok = info.start_menu_shortcut_exists;
         let mut recreate_clicked = false;
 
-        tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
             section_heading(
                 ui,
                 &p,
@@ -324,7 +325,7 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "程序安装目录");
                     truncating_mono_chip(ui, &p, &install_dir);
                 });
@@ -336,48 +337,44 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "快捷方式状态");
-                    ui.row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(16.0)
-                        .children(|ui| {
-                            ui.row().items_center().gap(6.0).children(|ui| {
-                                dot(ui, &p, if desktop_ok { Status::Ok } else { Status::Idle });
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_primary,
-                                    if desktop_ok {
-                                        "桌面快捷方式：已创建"
-                                    } else {
-                                        "桌面快捷方式：未找到"
-                                    },
-                                );
-                            });
-                            ui.row().items_center().gap(6.0).children(|ui| {
-                                dot(
-                                    ui,
-                                    &p,
-                                    if start_menu_ok {
-                                        Status::Ok
-                                    } else {
-                                        Status::Idle
-                                    },
-                                );
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_primary,
-                                    if start_menu_ok {
-                                        "开始菜单：已创建"
-                                    } else {
-                                        "开始菜单：未找到"
-                                    },
-                                );
-                            });
+                    ui.row().flex_wrap().items_center().gap(16.0).show(|ui| {
+                        ui.row().items_center().gap(6.0).show(|ui| {
+                            dot(ui, &p, if desktop_ok { Status::Ok } else { Status::Idle });
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_primary,
+                                if desktop_ok {
+                                    "桌面快捷方式：已创建"
+                                } else {
+                                    "桌面快捷方式：未找到"
+                                },
+                            );
                         });
+                        ui.row().items_center().gap(6.0).show(|ui| {
+                            dot(
+                                ui,
+                                &p,
+                                if start_menu_ok {
+                                    Status::Ok
+                                } else {
+                                    Status::Idle
+                                },
+                            );
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_primary,
+                                if start_menu_ok {
+                                    "开始菜单：已创建"
+                                } else {
+                                    "开始菜单：未找到"
+                                },
+                            );
+                        });
+                    });
                 });
 
             hairline_h(ui, &p);
@@ -387,8 +384,8 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(200.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(200.0).show(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
@@ -423,7 +420,7 @@ impl ShellView {
         let mut restart_clicked = false;
         let mut shutdown_clicked = false;
 
-        tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
             section_heading(ui, &p, IconName::Gear, "本地服务控制", |ui| {
                 status_pill(ui, &p, status_kind, status_label);
             });
@@ -435,8 +432,8 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(200.0).gap(2.0).show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "本地服务管理");
                         label(
                             ui,
@@ -446,7 +443,7 @@ impl ShellView {
                         )
                         .w_fill();
                     });
-                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                         if ui
                             .button("重启本地服务")
                             .icon(IconName::Refresh)

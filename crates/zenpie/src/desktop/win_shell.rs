@@ -3,12 +3,13 @@
     reason = "Windows 任务栏/窗口图标（CreateIconFromResourceEx + WM_SETICON）与快捷方式/已知目录（IShellLinkW/IPersistFile/SHGetKnownFolderPath）调用系统 Win32/COM API，零 powershell 弹窗且零 C 依赖"
 )]
 
-use std::ffi::{OsString, c_void};
+use std::ffi::OsString;
+use std::ops::ControlFlow;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::Foundation::{LPARAM, RPC_E_CHANGED_MODE, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize, IPersistFile,
@@ -17,38 +18,14 @@ use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
     ShellLink,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateIconFromResourceEx, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, SendMessageW, WM_SETICON,
+};
 use windows::core::{GUID, HSTRING, Interface};
 use zenpie_desktop::win_install::{InstallBackends, ShortcutSpec};
 
-const WM_SETICON: u32 = 0x0080;
-const ICON_SMALL: usize = 0;
-const ICON_BIG: usize = 1;
 const ICON_VERSION: u32 = 0x0003_0000;
 const APP_ICO: &[u8] = include_bytes!("../../../../assets/brand/icons/zenpie-graphite-light.ico");
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetCurrentProcessId() -> u32;
-}
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    fn CreateIconFromResourceEx(
-        presbits: *const u8,
-        dw_res_size: u32,
-        f_icon: i32,
-        dw_ver: u32,
-        cx_desired: i32,
-        cy_desired: i32,
-        flags: u32,
-    ) -> *mut c_void;
-    fn EnumWindows(
-        lp_enum_func: unsafe extern "system" fn(*mut c_void, isize) -> i32,
-        lparam: isize,
-    ) -> i32;
-    fn GetWindowThreadProcessId(hwnd: *mut c_void, lpdw_process_id: *mut u32) -> u32;
-    fn SendMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
-}
 
 fn pick_ico_frame(ico: &[u8], target: u32) -> Option<(&[u8], i32)> {
     if ico.len() < 6 {
@@ -83,27 +60,6 @@ fn pick_ico_frame(ico: &[u8], target: u32) -> Option<(&[u8], i32)> {
     best.map(|(_, slice, dim)| (slice, dim))
 }
 
-struct IconHandles {
-    pid: u32,
-    big: isize,
-    small: isize,
-}
-
-unsafe extern "system" fn enum_cb(hwnd: *mut c_void, lparam: isize) -> i32 {
-    let state = unsafe { &*(lparam as *const IconHandles) };
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-    if pid == state.pid {
-        if state.big != 0 {
-            unsafe { SendMessageW(hwnd, WM_SETICON, ICON_BIG, state.big) };
-        }
-        if state.small != 0 {
-            unsafe { SendMessageW(hwnd, WM_SETICON, ICON_SMALL, state.small) };
-        }
-    }
-    1
-}
-
 static CACHED_ICONS: OnceLock<(isize, isize)> = OnceLock::new();
 
 pub(super) fn apply_process_window_icons() {
@@ -112,24 +68,40 @@ pub(super) fn apply_process_window_icons() {
             let Some((slice, dim)) = pick_ico_frame(APP_ICO, target) else {
                 return 0;
             };
-            let Ok(len) = u32::try_from(slice.len()) else {
-                return 0;
-            };
-            let h = unsafe {
-                CreateIconFromResourceEx(slice.as_ptr(), len, 1, ICON_VERSION, dim, dim, 0)
-            };
-            h as isize
+            unsafe {
+                CreateIconFromResourceEx(slice, true, ICON_VERSION, dim, dim, LR_DEFAULTCOLOR)
+            }
+            .map(|h| h.0 as isize)
+            .unwrap_or(0)
         };
         (create(256), create(32))
     });
-    let state = IconHandles {
-        pid: unsafe { GetCurrentProcessId() },
-        big,
-        small,
-    };
-    if state.big != 0 || state.small != 0 {
-        unsafe { EnumWindows(enum_cb, (&raw const state) as isize) };
+    if big == 0 && small == 0 {
+        return;
     }
+    super::win_ffi::for_each_process_window(|hwnd| {
+        if big != 0 {
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(big)),
+                )
+            };
+        }
+        if small != 0 {
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(small)),
+                )
+            };
+        }
+        ControlFlow::Continue(())
+    });
 }
 
 struct ComGuard {

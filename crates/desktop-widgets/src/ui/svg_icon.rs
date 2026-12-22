@@ -1,5 +1,6 @@
 use self::path::{PathData, PathSeg, parse_path_d, parse_points_list};
 use super::components::c;
+use crate::ui::components::ContainerDynExt;
 use cpui::{Color, FillRule, LineCap, LineJoin, Path, StrokeStyle, Ui};
 use cpui_icons::IconName;
 use std::collections::HashMap;
@@ -425,7 +426,7 @@ pub fn plugin_icon_badge(
         .bg(c(p.surface_container_high))
         .border(1.0, c(p.hairline))
         .center()
-        .children(|ui| {
+        .show(|ui| {
             render_plugin_icon(ui, svg, fallback, icon_size, tint);
         });
 }
@@ -992,14 +993,7 @@ pub fn parse_hex_color(hex: &str) -> Option<Color> {
     }
 }
 
-pub fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
+pub use zenpie_x::crypto::hex_nibble;
 
 pub fn parse_transform_list(input: &str) -> Affine2D {
     let mut result = Affine2D::IDENTITY;

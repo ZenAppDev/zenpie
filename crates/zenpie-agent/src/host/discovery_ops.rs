@@ -48,7 +48,7 @@ impl LocalHost {
                 &self.host_policy,
             ));
         }
-        serde_json::to_value(out).map_err(io)
+        zenpie_x::json::to_value(out).map_err(io)
     }
 
     pub fn plugin_update_diagnostics_json(&self, cache_dir: &Path, ids: &[String]) -> Value {
@@ -194,7 +194,7 @@ impl LocalHost {
         )
         .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
         let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
-        let diff_json = serde_json::to_value(&staged.diff).map_err(io)?;
+        let diff_json = zenpie_x::json::to_value(&staged.diff).map_err(io)?;
         lock(&self.staged).insert(id.to_string(), staged);
         Ok(diff_json)
     }
@@ -249,7 +249,7 @@ impl LocalHost {
         }
         let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
         let id = staged.manifest.id.clone();
-        let diff_json = serde_json::to_value(&staged.diff).map_err(io)?;
+        let diff_json = zenpie_x::json::to_value(&staged.diff).map_err(io)?;
         lock(&self.staged).insert(id, staged);
         Ok(diff_json)
     }
@@ -281,7 +281,7 @@ impl LocalHost {
         if let Some(t) = &old_trust
             && was_installed
         {
-            let bytes = serde_json::to_vec(t).map_err(io)?;
+            let bytes = zenpie_x::json::to_vec(t).map_err(io)?;
             zenpie_x::atomic_write(&rollback_root.join("trust.json"), &bytes).map_err(io)?;
         }
 
@@ -326,7 +326,7 @@ impl LocalHost {
         let root = self.plugins_dir().join(".rollback").join(id);
         let trust: Option<TrustRecord> = std::fs::read(root.join("trust.json"))
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
+            .and_then(|b| zenpie_x::json::from_slice(&b).ok());
         let (version, _) =
             discovery::rollback(&self.plugins_dir(), &self.data_dir, id).map_err(io)?;
         let ledger_text = {
@@ -386,7 +386,7 @@ impl LocalHost {
         let active_bytes = {
             let mut active = lock(&self.active);
             if active.remove(id) {
-                Some(serde_json::to_vec_pretty(&*active).map_err(io)?)
+                Some(zenpie_x::json::to_vec_pretty(&*active).map_err(io)?)
             } else {
                 None
             }

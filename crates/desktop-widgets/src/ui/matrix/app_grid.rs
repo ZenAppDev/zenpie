@@ -7,6 +7,7 @@ use crate::matrix::{
     reflected_tool_summary, strip_removed_peer_suffix, tool_plugin_id, unified_tool_assignment_id,
 };
 use crate::pages::Status;
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{empty_state_card, scroll_column};
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -478,7 +479,7 @@ impl MatrixWorkbenchState {
             if show_external_skills {
                 let ext_count = props.external_skills.len();
                 let mut open_external_drawer = false;
-                scroll_column(ui).pt(4.0).gap(12.0).children(|ui| {
+                scroll_column(ui).pt(4.0).gap(12.0).show(|ui| {
                     self.render_external_skills_banner(ui, p, props);
                     empty_state_card(
                         ui,
@@ -487,7 +488,7 @@ impl MatrixWorkbenchState {
                         "还没有纳入 ZenPie 共管的技能",
                         "点击上方「审阅并纳管」在右侧抽屉中批量接管本机已有技能，或前往「技能市场」/ 点击「手动添加」导入 GitHub 仓库。",
                         |ui| {
-                            ui.row().flex_wrap().items_center().gap(10.0).children(|ui| {
+                            ui.row().flex_wrap().items_center().gap(10.0).show(|ui| {
                                 let review_label = if ext_count > 0 {
                                     format!("审阅并纳管 ({ext_count})")
                                 } else {
@@ -510,7 +511,7 @@ impl MatrixWorkbenchState {
                     self.open_external_skills_drawer();
                 }
             } else {
-                ui.column().w_fill().pt(4.0).children(|ui| {
+                ui.column().w_fill().pt(4.0).show(|ui| {
                     empty_state_card(
                         ui,
                         p,
@@ -536,7 +537,7 @@ impl MatrixWorkbenchState {
                             "当前远程服务器尚未添加任何 MCPs。可在「MCP市场」添加 HTTP / SSE 远程 MCPs，或点击「手动添加」粘贴远程服务配置。"
                         },
                         |ui| {
-                            ui.row().items_center().gap(10.0).children(|ui| {
+                            ui.row().items_center().gap(10.0).show(|ui| {
                                 if ui.button("浏览市场").primary().clicked() {
                                     switch_to_directory = true;
                                 }

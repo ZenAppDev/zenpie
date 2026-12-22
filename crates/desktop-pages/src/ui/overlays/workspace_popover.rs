@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::{Align, CursorIcon, Response, Side, Ui};
 use cpui_icons::IconName;
 
@@ -93,8 +94,8 @@ impl ShellView {
             .align(Align::Start)
             .w(size::WORKSPACE_POPOVER_W)
             .children(|ui| {
-                ui.column().w_fill().gap(6.0).children(|ui| {
-                    ui.row().px(6.0).pt(2.0).children(|ui| {
+                ui.column().w_fill().gap(6.0).show(|ui| {
+                    ui.row().px(6.0).pt(2.0).show(|ui| {
                         label(ui, type_scale::CAPTION, p.text_tertiary, "切换管理工作区");
                     });
 
@@ -109,11 +110,11 @@ impl ShellView {
                         .justify_between()
                         .when(is_local_active, |r| r.bg(c(p.primary_container)))
                         .when(!is_local_active, |r| r.hover(|s| s.bg(hover_bg)))
-                        .children_with_response(|ui| {
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                        .show_with_response(|ui| {
+                            ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                                 dot(ui, &p, local_conn.status());
-                                ui.column().w_fill().gap(2.0).children(|ui| {
-                                    ui.row().items_center().gap(6.0).children(|ui| {
+                                ui.column().w_fill().gap(2.0).show(|ui| {
+                                    ui.row().items_center().gap(6.0).show(|ui| {
                                         label(
                                             ui,
                                             type_scale::BODY,
@@ -139,7 +140,7 @@ impl ShellView {
                                                     c(p.surface_container_high)
                                                 })
                                                 .items_center()
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     mono_text(
                                                         ui,
                                                         if is_local_active {
@@ -178,13 +179,13 @@ impl ShellView {
 
                     hairline_h(ui, &p);
 
-                    ui.row().px(6.0).pt(2.0).children(|ui| {
+                    ui.row().px(6.0).pt(2.0).show(|ui| {
                         label(ui, type_scale::CAPTION, p.text_tertiary, "远程服务器");
                     });
 
-                    bounded_scroll_box(ui, 220.0).gap(3.0).children(|ui| {
+                    bounded_scroll_box(ui, 220.0).gap(3.0).show(|ui| {
                         if servers.is_empty() {
-                            ui.row().px(8.0).py(6.0).children(|ui| {
+                            ui.row().px(8.0).py(6.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::CAPTION,
@@ -224,10 +225,10 @@ impl ShellView {
                                     .justify_between()
                                     .when(is_sel, |r| r.bg(c(p.primary_container)))
                                     .when(!is_sel, |r| r.hover(|s| s.bg(row_hover)))
-                                    .children_with_response(|ui| {
-                                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                                    .show_with_response(|ui| {
+                                        ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                                             dot(ui, &p, st);
-                                            ui.column().w_fill().gap(1.0).children(|ui| {
+                                            ui.column().w_fill().gap(1.0).show(|ui| {
                                                 label(
                                                     ui,
                                                     type_scale::BODY,
@@ -254,7 +255,7 @@ impl ShellView {
                                             });
                                         });
 
-                                        ui.row().items_center().gap(4.0).children(|ui| {
+                                        ui.row().items_center().gap(4.0).show(|ui| {
                                             if srv.manageable {
                                                 info_pill(ui, &p, "可管理");
                                             } else {
@@ -295,8 +296,8 @@ impl ShellView {
                         .when(!local_only_disabled, |r| r.hover(|s| s.bg(hover_bg)))
                         .items_center()
                         .justify_between()
-                        .children_with_response(|ui| {
-                            ui.row().items_center().gap(8.0).children(|ui| {
+                        .show_with_response(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
                                 let fg = if local_only_disabled {
                                     p.text_tertiary
                                 } else {
@@ -336,8 +337,8 @@ impl ShellView {
                         .when(!manage_disabled, |r| r.hover(|s| s.bg(hover_bg)))
                         .items_center()
                         .justify_between()
-                        .children_with_response(|ui| {
-                            ui.row().items_center().gap(8.0).children(|ui| {
+                        .show_with_response(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
                                 ui.icon(IconName::Gear).size(13.5).text_color(c(
                                     if manage_disabled {
                                         p.text_tertiary

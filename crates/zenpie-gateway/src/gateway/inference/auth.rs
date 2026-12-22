@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use axum::Json;
+use crate::gateway::Json;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -216,7 +216,7 @@ pub(super) fn pipeline_error_for(
     code: &str,
     message: impl Into<String>,
 ) -> PipelineResponse {
-    let body = serde_json::to_vec(&error_payload(protocol, status, code, message.into()))
+    let body = zenpie_x::json::to_vec(&error_payload(protocol, status, code, message.into()))
         .unwrap_or_default();
     let mut headers = HeaderMap::new();
     headers.insert("content-type", HeaderValue::from_static("application/json"));

@@ -58,7 +58,7 @@ pub(super) async fn discover_catalog_plugin(s: &Shared) -> Option<CatalogPlugin>
     if candidates.is_empty() {
         return None;
     }
-    let probe_payload = serde_json::to_vec(&json!({
+    let probe_payload = zenpie_x::json::to_vec(&json!({
         "module": "default",
         "call": { "action": "model-catalog-info" },
     }))
@@ -191,7 +191,7 @@ fn serialize_model_for_enrich(item: &ProviderModelItem) -> Value {
         obj.insert("default_reasoning_effort".into(), json!(def));
     }
     if let Some(ws) = &item.web_search
-        && let Ok(v) = serde_json::to_value(ws)
+        && let Ok(v) = zenpie_x::json::to_value(ws)
     {
         obj.insert("web_search".into(), v);
     }

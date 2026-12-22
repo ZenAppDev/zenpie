@@ -590,7 +590,7 @@ pub fn router_config_to_legacy_settings(base_settings: &Value, cfg: &RouterConfi
         } else {
             obj.insert(
                 "disabled_direct_models".into(),
-                serde_json::to_value(&cfg.disabled_direct_models)
+                zenpie_x::json::to_value(&cfg.disabled_direct_models)
                     .unwrap_or_else(|_| serde_json::json!([])),
             );
         }

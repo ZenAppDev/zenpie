@@ -143,8 +143,8 @@ pub fn validate_module(
         [one] => *one,
         many => return Err(LoadError::AbiSectionDuplicate(many.len())),
     };
-    let section: AbiSection =
-        serde_json::from_slice(data).map_err(|e| LoadError::AbiSectionInvalid(e.to_string()))?;
+    let section: AbiSection = zenpie_x::json::from_slice(data)
+        .map_err(|e| LoadError::AbiSectionInvalid(e.to_string()))?;
     let generation = match core::generation(&section.abi, &section.wit) {
         Some(g) if section.abi == manifest.abi_version => g,
         _ => {

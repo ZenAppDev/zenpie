@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 use serde_json::Value;
@@ -90,7 +91,7 @@ pub(super) fn render_pipeline_observer_section(
     let cols = compute_usage_grid_cols(ui.window_size().0, sidebar_pref_collapsed);
     let hover_bg = state_layer_hover(p, false);
 
-    ui.column().w_fill().gap(12.0).children(|ui| {
+    ui.column().w_fill().gap(12.0).show(|ui| {
         section_heading(
             ui,
             p,
@@ -103,7 +104,7 @@ pub(super) fn render_pipeline_observer_section(
             .w_fill()
             .gap(size::GRID_GAP)
             .items_stretch()
-            .children(|ui| {
+            .show(|ui| {
                 for (idx, obs) in live.pipeline.observers.iter().enumerate() {
                     let (st, status_desc) = match obs.circuit_state {
                         ObserverCircuitState::Open => (Status::Error, "已暂停"),
@@ -156,21 +157,21 @@ pub(super) fn render_pipeline_observer_section(
                             .border(1.0, c(p.hairline))
                             .hover(|s| s.bg(hover_bg))
                             .justify_between()
-                            .children(|ui| {
-                                ui.column().w_fill().min_w(0.0).gap(10.0).children(|ui| {
+                            .show(|ui| {
+                                ui.column().w_fill().min_w(0.0).gap(10.0).show(|ui| {
                                     ui.row()
                                         .w_fill()
                                         .min_w(0.0)
                                         .items_start()
                                         .justify_between()
                                         .gap(10.0)
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             ui.row()
                                                 .w_fill()
                                                 .min_w(0.0)
                                                 .items_center()
                                                 .gap(10.0)
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     plugin_icon_badge(
                                                         ui,
                                                         p,
@@ -180,11 +181,8 @@ pub(super) fn render_pipeline_observer_section(
                                                         34.0,
                                                         17.0,
                                                     );
-                                                    ui.column()
-                                                        .w_fill()
-                                                        .min_w(0.0)
-                                                        .gap(2.0)
-                                                        .children(|ui| {
+                                                    ui.column().w_fill().min_w(0.0).gap(2.0).show(
+                                                        |ui| {
                                                             label(
                                                                 ui,
                                                                 type_scale::GROUP,
@@ -201,7 +199,8 @@ pub(super) fn render_pipeline_observer_section(
                                                             )
                                                             .w_fill()
                                                             .truncate();
-                                                        });
+                                                        },
+                                                    );
                                                 });
                                             status_pill(ui, p, st, status_desc);
                                         });
@@ -211,7 +210,7 @@ pub(super) fn render_pipeline_observer_section(
                                         .w_fill();
                                 });
 
-                                ui.column().w_fill().min_w(0.0).gap(10.0).children(|ui| {
+                                ui.column().w_fill().min_w(0.0).gap(10.0).show(|ui| {
                                     hairline_h(ui, p);
                                     ui.row()
                                         .w_fill()
@@ -220,7 +219,7 @@ pub(super) fn render_pipeline_observer_section(
                                         .items_center()
                                         .justify_between()
                                         .gap(8.0)
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             subtle_pill(
                                                 ui,
                                                 p,
@@ -230,7 +229,7 @@ pub(super) fn render_pipeline_observer_section(
                                                     "本地存储"
                                                 },
                                             );
-                                            ui.row().flex_wrap().items_center().gap(6.0).children(
+                                            ui.row().flex_wrap().items_center().gap(6.0).show(
                                                 |ui| {
                                                     if ui.button("插件详情").ghost().clicked() {
                                                         actions.inspect_observer_id =

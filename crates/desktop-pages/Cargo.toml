@@ -23,8 +23,5 @@ zenpie-api = { workspace = true }
 zenpie-decl = { workspace = true }
 zenpie-x = { workspace = true }
 
-[dev-dependencies]
-desktop-widgets = { workspace = true, features = ["test-probes"] }
-
 [lints]
 workspace = true

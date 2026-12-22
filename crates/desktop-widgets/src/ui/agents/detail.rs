@@ -1,8 +1,7 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 
-#[cfg(any(test, feature = "test-probes"))]
-use super::LAST_AGENTS_PROBE;
 use super::attribution::commit_attribution_summary;
 pub use super::detail_tabs::{
     all_matrix_items_for_agent, assigned_matrix_items_for_agent, is_following_default_matrix,
@@ -197,14 +196,14 @@ pub fn render_agent_detail_card(
         .min_w(0.0)
         .bg(c(p.canvas))
         .when(flags.fill_height, |c| c.h_fill().overflow_hidden());
-    let (_, card_resp) = card.children_with_response(|ui| {
+    let (_, card_resp) = card.show_with_response(|ui| {
 
         ui.column()
             .w_fill()
             .px(24.0)
             .pt(18.0)
             .gap(12.0)
-            .children(|ui| {
+            .show(|ui| {
 
             ui.row()
                 .w_fill()
@@ -212,8 +211,8 @@ pub fn render_agent_detail_card(
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.row().min_w(0.0).items_center().gap(14.0).children(|ui| {
+                .show(|ui| {
+                    ui.row().min_w(0.0).items_center().gap(14.0).show(|ui| {
                         plugin_icon_badge(
                             ui,
                             p,
@@ -224,12 +223,12 @@ pub fn render_agent_detail_card(
                             18.0,
                         );
 
-                        ui.column().min_w(0.0).gap(3.0).children(|ui| {
+                        ui.column().min_w(0.0).gap(3.0).show(|ui| {
                             ui.row()
                                 .flex_wrap()
                                 .items_center()
                                 .gap(8.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     ui.text(&display_name)
                                         .text_size(18.0)
                                         .font_weight(weight(600))
@@ -239,7 +238,7 @@ pub fn render_agent_detail_card(
                                 });
 
                             if is_detected_active {
-                                ui.row().min_w(0.0).items_center().gap(4.0).children(|ui| {
+                                ui.row().min_w(0.0).items_center().gap(4.0).show(|ui| {
                                     for (candidate, candidate_label) in TAKEOVER_MODES {
                                         let selected = takeover_mode == candidate;
                                         if inline_choice_pill(ui, p, candidate_label, selected, false)
@@ -277,15 +276,15 @@ pub fn render_agent_detail_card(
                     });
 
                     if !row.active {
-                        ui.row().items_center().gap(8.0).children(|ui| {
+                        ui.row().items_center().gap(8.0).show(|ui| {
                             if ui.button("启用插件").primary().clicked() {
                                 actions.push(AgentUiAction::EnablePlugin(pid.to_owned()));
                             }
                         });
                     } else if is_detected_active {
-                        ui.row().items_center().gap(10.0).children(|ui| {
+                        ui.row().items_center().gap(10.0).show(|ui| {
                             if taken_over && is_local && flags.has_pending_changes {
-                                ui.row().items_center().gap(5.0).children(|ui| {
+                                ui.row().items_center().gap(5.0).show(|ui| {
                                     dot(ui, p, Status::Warn);
                                     label(
                                         ui,
@@ -331,13 +330,13 @@ pub fn render_agent_detail_card(
                 });
 
 
-        ui.column().w_fill().children(|ui| {
+        ui.column().w_fill().show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_end()
                 .gap(24.0)
-                .children(|ui| {
+                .show(|ui| {
                 for (tab, tab_label) in &tabs {
                     let selected = *tab == active_tab;
                     let fg = if selected {
@@ -349,12 +348,12 @@ pub fn render_agent_detail_card(
                         .column()
                         .gap(9.0)
                         .items_center()
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             ui.row()
                                 .px(4.0)
                                 .items_center()
                                 .gap(6.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     render_plugin_icon(ui, tab.icon_svg(), tab.icon(), 15.0, fg);
                                     label(ui, type_scale::BODY, fg, *tab_label)
                                         .font_weight(weight(if selected { 600 } else { 500 }));
@@ -401,7 +400,7 @@ pub fn render_agent_detail_card(
                     .items_center()
                     .justify_between()
                     .gap(12.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
@@ -439,7 +438,7 @@ pub fn render_agent_detail_card(
                 .px(24.0)
                 .py(16.0)
                 .gap(12.0)
-                .children(|ui| {
+                .show(|ui| {
                     render_body(ui, actions);
                 });
         } else {
@@ -449,16 +448,11 @@ pub fn render_agent_detail_card(
                 .px(24.0)
                 .py(16.0)
                 .gap(12.0)
-                .children(|ui| {
+                .show(|ui| {
                     render_body(ui, actions);
                 });
         }
     });
-    #[cfg(any(test, feature = "test-probes"))]
-    LAST_AGENTS_PROBE.with(|slot| {
-        slot.borrow_mut().detail_card_rect = Some(card_resp.rect());
-    });
-    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = card_resp;
 }
 
@@ -474,7 +468,7 @@ pub fn render_setting_label_col(
         .min_w(196.0)
         .items_center()
         .gap(12.0)
-        .children(|ui| {
+        .show(|ui| {
             ui.row()
                 .size(36.0, 36.0)
                 .rounded(10.0)
@@ -483,10 +477,10 @@ pub fn render_setting_label_col(
                     if p.is_dark() { 0.52 } else { 0.72 },
                 ))
                 .center()
-                .children(|ui| {
+                .show(|ui| {
                     ui.icon(icon).size(18.0).text_color(c(p.accent_text()));
                 });
-            ui.column().min_w(0.0).gap(2.0).children(|ui| {
+            ui.column().min_w(0.0).gap(2.0).show(|ui| {
                 label(ui, type_scale::BODY, p.text_primary, title).font_weight(weight(600));
                 label(ui, type_scale::CAPTION, p.text_secondary, description);
             });
@@ -569,9 +563,6 @@ pub fn render_config_tab(
         .copied();
     let global_context_cap = live.model_policy.global_max_context_tokens;
 
-    #[cfg(any(test, feature = "test-probes"))]
-    let mut last_row_rect: Option<cpui::Rect> = None;
-
     let (_, subcard_resp) = ui
         .column()
         .w_fill()
@@ -581,7 +572,7 @@ pub fn render_config_tab(
         .rounded(12.0)
         .bg(sub_card_bg)
         .border(1.0, sub_card_border)
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             ui.row()
                 .w_fill()
                 .py(18.0)
@@ -589,7 +580,7 @@ pub fn render_config_tab(
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
+                .show(|ui| {
                     render_setting_label_col(
                         ui,
                         p,
@@ -612,8 +603,8 @@ pub fn render_config_tab(
                         .items_center()
                         .justify_between()
                         .gap(10.0)
-                        .children_with_response(|ui| {
-                            ui.column().w_fill().min_w(0.0).children(|ui| {
+                        .show_with_response(|ui| {
+                            ui.column().w_fill().min_w(0.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::BODY,
@@ -651,7 +642,7 @@ pub fn render_config_tab(
                     .justify_between()
                     .gap(16.0)
                     .when(model_controls_disabled, |r| r.opacity(0.48))
-                    .children(|ui| {
+                    .show(|ui| {
                         render_setting_label_col(
                             ui,
                             p,
@@ -673,7 +664,7 @@ pub fn render_config_tab(
                             .items_center()
                             .justify_between()
                             .gap(10.0)
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 label(ui, type_scale::BODY, p.text_primary, tier_summary.as_str())
                                     .w_fill()
                                     .font_weight(weight(500));
@@ -704,7 +695,7 @@ pub fn render_config_tab(
                     .justify_between()
                     .gap(16.0)
                     .when(model_controls_disabled, |r| r.opacity(0.48))
-                    .children(|ui| {
+                    .show(|ui| {
                         render_setting_label_col(
                             ui,
                             p,
@@ -726,7 +717,7 @@ pub fn render_config_tab(
                             .items_center()
                             .justify_between()
                             .gap(10.0)
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 label(
                                     ui,
                                     type_scale::BODY,
@@ -763,7 +754,7 @@ pub fn render_config_tab(
                 .justify_between()
                 .gap(16.0)
                 .when(model_controls_disabled, |r| r.opacity(0.48))
-                .children(|ui| {
+                .show(|ui| {
                     render_setting_label_col(
                         ui,
                         p,
@@ -786,7 +777,7 @@ pub fn render_config_tab(
                         .items_center()
                         .justify_between()
                         .gap(10.0)
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             label(
                                 ui,
                                 type_scale::BODY,
@@ -825,7 +816,7 @@ pub fn render_config_tab(
                 .justify_between()
                 .gap(16.0)
                 .when(model_controls_disabled, |r| r.opacity(0.48))
-                .children(|ui| {
+                .show(|ui| {
                     render_setting_label_col(
                         ui,
                         p,
@@ -840,7 +831,7 @@ pub fn render_config_tab(
                         .items_center()
                         .gap(16.0)
                         .disabled(model_controls_disabled)
-                        .children(|ui| {
+                        .show(|ui| {
                             if model_controls_disabled {
                                 label(
                                     ui,
@@ -874,7 +865,7 @@ pub fn render_config_tab(
                                 let mut slider_idx = current_idx;
                                 let mut picked_idx: Option<usize> = None;
 
-                                ui.column().w_fill().min_w(140.0).gap(6.0).children(|ui| {
+                                ui.column().w_fill().min_w(140.0).gap(6.0).show(|ui| {
                                     ui.key(("agent-effort-slider", pid), |ui| {
                                         if ui
                                             .slider(&mut slider_idx, 0..=max_idx)
@@ -885,15 +876,18 @@ pub fn render_config_tab(
                                             picked_idx = Some(slider_idx as usize);
                                         }
                                     });
-                                    ui.row().w_fill().items_center().justify_between().children(
-                                        |ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .items_center()
+                                        .justify_between()
+                                        .show(|ui| {
                                             for (idx, level) in reasoning_efforts.iter().enumerate()
                                             {
                                                 let is_cur = idx as u32 == current_idx;
                                                 let tick_text =
                                                     effort_display_label(level, has_both_off_none);
                                                 let (_, tick_resp) =
-                                                    ui.row().px(2.0).children_with_response(|ui| {
+                                                    ui.row().px(2.0).show_with_response(|ui| {
                                                         label(
                                                             ui,
                                                             type_scale::CAPTION,
@@ -915,8 +909,7 @@ pub fn render_config_tab(
                                                     picked_idx = Some(idx);
                                                 }
                                             }
-                                        },
-                                    );
+                                        });
                                 });
 
                                 ui.column().w(1.0).h(24.0).bg(c(p.hairline));
@@ -968,7 +961,7 @@ pub fn render_config_tab(
                 .justify_between()
                 .gap(16.0)
                 .when(model_controls_disabled, |r| r.opacity(0.48))
-                .children_with_response(|ui| {
+                .show_with_response(|ui| {
                     render_setting_label_col(
                         ui,
                         p,
@@ -983,7 +976,7 @@ pub fn render_config_tab(
                         .items_center()
                         .gap(6.0)
                         .disabled(model_controls_disabled)
-                        .children(|ui| {
+                        .show(|ui| {
                             let is_follow_global = explicit_context_cap.is_none();
                             let follow_label = match global_context_cap {
                                 Some(g) => format!("跟随全局 ({})", format_context_tokens(g)),
@@ -1022,7 +1015,7 @@ pub fn render_config_tab(
                                 .hover(|s| s.bg(hover_bg))
                                 .items_center()
                                 .gap(4.0)
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     label(ui, type_scale::CAPTION, p.accent_text(), "调整全局")
                                         .font_weight(weight(500));
                                     ui.icon(IconName::ArrowRight)
@@ -1041,24 +1034,9 @@ pub fn render_config_tab(
                             }
                         });
                 });
-            #[cfg(any(test, feature = "test-probes"))]
-            {
-                LAST_AGENTS_PROBE.with(|slot| {
-                    slot.borrow_mut().context_row_rect = Some(row3_resp.rect());
-                });
-                last_row_rect = Some(row3_resp.rect());
-            }
-            #[cfg(not(any(test, feature = "test-probes")))]
             let _ = row3_resp;
         });
 
-    #[cfg(any(test, feature = "test-probes"))]
-    LAST_AGENTS_PROBE.with(|slot| {
-        let mut probe = slot.borrow_mut();
-        probe.config_subcard_rect = Some(subcard_resp.rect());
-        probe.last_config_row_rect = last_row_rect;
-    });
-    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = subcard_resp;
 
     super::launch_card::render_launch_card(ui, ctx, actions);

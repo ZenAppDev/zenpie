@@ -6,6 +6,7 @@ use super::route_reasoning::{
     render_strategy_property_row,
 };
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, empty_state_card, hairline_h, info_pill, label, mono_text, pointer_on_hover,
     state_layer_hover, subtle_pill, weight,
@@ -75,8 +76,8 @@ impl RouteEditorState {
             })
             .collect();
 
-        ui.column().w_fill().gap(3.0).children(|ui| {
-            ui.row().items_center().gap(8.0).children(|ui| {
+        ui.column().w_fill().gap(3.0).show(|ui| {
+            ui.row().items_center().gap(8.0).show(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, "直连模型").font_weight(weight(600));
                 subtle_pill(ui, p, snap.direct_models.len());
             });
@@ -97,8 +98,8 @@ impl RouteEditorState {
             .justify_between()
             .flex_wrap()
             .gap(10.0)
-            .children(|ui| {
-                ui.row().w(260.0).children(|ui| {
+            .show(|ui| {
+                ui.row().w(260.0).show(|ui| {
                     ui.text_input(&mut self.direct_search_query)
                         .placeholder("搜索供应商、服务器或模型 ID…")
                         .icon(IconName::Search)
@@ -107,7 +108,7 @@ impl RouteEditorState {
                 });
 
                 if !read_only {
-                    ui.row().items_center().gap(6.0).children(|ui| {
+                    ui.row().items_center().gap(6.0).show(|ui| {
                         if self.direct_select_mode {
                             if selected_count > 0 {
                                 subtle_pill(ui, p, format!("已选 {selected_count}"));
@@ -199,14 +200,14 @@ impl RouteEditorState {
                 DirectModelSource::Server => format!("server::{group_id}"),
             };
             ui.key(&group_key, |ui| {
-                ui.column().w_fill().gap(8.0).children(|ui| {
+                ui.column().w_fill().gap(8.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .children(|ui| {
-                            ui.row().items_center().gap(6.0).children(|ui| {
+                        .show(|ui| {
+                            ui.row().items_center().gap(6.0).show(|ui| {
                                 label(ui, type_scale::SUB, p.text_primary, group_label)
                                     .font_weight(weight(600));
                                 if group_label != group_id {
@@ -222,7 +223,7 @@ impl RouteEditorState {
                         .rounded(size::CARD_RADIUS)
                         .bg(c(p.elevated))
                         .border(1.0, c(p.hairline))
-                        .children(|ui| {
+                        .show(|ui| {
                             for (idx, item) in items.iter().enumerate() {
                                 if idx > 0 {
                                     hairline_h(ui, p);
@@ -248,13 +249,13 @@ impl RouteEditorState {
                                         .flex_wrap()
                                         .gap(8.0)
                                         .hover(|h| h.bg(hover_bg))
-                                        .children_with_response(|ui| {
+                                        .show_with_response(|ui| {
                                             ui.row()
                                                 .min_w(0.0)
                                                 .items_center()
                                                 .flex_wrap()
                                                 .gap(8.0)
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     if !read_only {
                                                         if select_mode {
                                                             let mut next_checked = is_checked;
@@ -317,7 +318,7 @@ impl RouteEditorState {
                                                     }
                                                 });
 
-                                            ui.row().items_center().flex_wrap().gap(6.0).children(
+                                            ui.row().items_center().flex_wrap().gap(6.0).show(
                                                 |ui| {
                                                     if let Some(ctx) = item.context_window {
                                                         subtle_pill(
@@ -389,7 +390,7 @@ impl RouteEditorState {
             .as_ref()
             .is_some_and(|(n, until)| n == &direct.id && Instant::now() < *until);
 
-        ui.row().w_fill().items_center().children(|ui| {
+        ui.row().w_fill().items_center().show(|ui| {
             if ui.button("← 返回").ghost().clicked() {
                 go_back = true;
             }
@@ -401,8 +402,8 @@ impl RouteEditorState {
             .justify_between()
             .flex_wrap()
             .gap(10.0)
-            .children(|ui| {
-                ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.row().items_center().flex_wrap().gap(8.0).show(|ui| {
                     if !read_only {
                         let mut next_enabled = is_enabled;
                         if ui.switch(&mut next_enabled, "").changed() {
@@ -438,7 +439,7 @@ impl RouteEditorState {
                 });
 
                 if !read_only {
-                    ui.row().items_center().gap(6.0).children(|ui| {
+                    ui.row().items_center().gap(6.0).show(|ui| {
                         let def_label = if is_def { "★ 默认" } else { "设为默认" };
                         let def_btn = if is_def {
                             ui.button(def_label).outline()
@@ -471,15 +472,15 @@ impl RouteEditorState {
             .context_window
             .or_else(|| snap.catalog.derive_route_context_window(&single_cand));
 
-        ui.column().w_fill().gap(0.0).children(|ui| {
+        ui.column().w_fill().gap(0.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .py(10.0)
                 .items_center()
                 .flex_wrap()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.row().w(PROPERTY_LABEL_W).items_center().children(|ui| {
+                .show(|ui| {
+                    ui.row().w(PROPERTY_LABEL_W).items_center().show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "显示名称");
                     });
                     let shown = direct
@@ -505,11 +506,11 @@ impl RouteEditorState {
                 .items_center()
                 .flex_wrap()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.row().w(PROPERTY_LABEL_W).items_center().children(|ui| {
+                .show(|ui| {
+                    ui.row().w(PROPERTY_LABEL_W).items_center().show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "别名");
                     });
-                    ui.flow().min_w(0.0).gap(6.0).children(|ui| {
+                    ui.flow().min_w(0.0).gap(6.0).show(|ui| {
                         if scoped_aliases.is_empty() {
                             label(ui, type_scale::CAPTION, p.text_tertiary, "—");
                         } else {
@@ -520,7 +521,7 @@ impl RouteEditorState {
                                     .rounded(size::COMPACT_CONTROL_RADIUS)
                                     .bg(c(p.surface_container_high))
                                     .items_center()
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         mono_text(ui, p.text_primary, *alias_k)
                                             .font_weight(weight(600));
                                     });

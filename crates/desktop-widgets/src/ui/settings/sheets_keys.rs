@@ -1,6 +1,7 @@
 use super::split_csv;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, drawer_header_bar, floating_page_drawer, hairline_h, label, mono_text, scroll_column,
 };
@@ -66,25 +67,21 @@ pub struct KeyScopeFields<'a> {
 }
 
 pub fn render_key_scope_fields(ui: &mut Ui<'_>, p: &Palette, fields: KeyScopeFields<'_>) {
-    ui.column().w_fill().gap(6.0).children(|ui| {
+    ui.column().w_fill().gap(6.0).show(|ui| {
         label(
             ui,
             type_scale::SUB,
             p.text_primary,
             "允许访问的网络范围（均不勾选表示不限）",
         );
-        ui.row()
-            .flex_wrap()
-            .gap(14.0)
-            .items_center()
-            .children(|ui| {
-                ui.checkbox(fields.allow_local, "本机");
-                ui.checkbox(fields.allow_intranet, "局域网");
-                ui.checkbox(fields.allow_external, "公网");
-            });
+        ui.row().flex_wrap().gap(14.0).items_center().show(|ui| {
+            ui.checkbox(fields.allow_local, "本机");
+            ui.checkbox(fields.allow_intranet, "局域网");
+            ui.checkbox(fields.allow_external, "公网");
+        });
     });
 
-    ui.column().w_fill().gap(4.0).children(|ui| {
+    ui.column().w_fill().gap(4.0).show(|ui| {
         label(
             ui,
             type_scale::SUB,
@@ -183,105 +180,100 @@ pub fn render_api_key_sheet(
         if drawer_header_bar(ui, p, "创建 AI 调用密钥", None).clicked() {
             close_now = true;
         }
-        scroll_column(ui)
-            .px(20.0)
-            .py(16.0)
-            .gap(12.0)
-            .children(|ui| {
-                if let Some(err) = &state.error {
-                    label(ui, type_scale::SUB, p.error, err).w_fill();
-                }
+        scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
+            if let Some(err) = &state.error {
+                label(ui, type_scale::SUB, p.error, err).w_fill();
+            }
 
-                ui.column().w_fill().gap(4.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "密钥备注（必填）");
-                    ui.text_input(&mut state.label)
-                        .placeholder("备注名称，如 cursor-work 或 my-script")
-                        .autofocus()
-                        .w_fill();
-                });
+            ui.column().w_fill().gap(4.0).show(|ui| {
+                label(ui, type_scale::SUB, p.text_primary, "密钥备注（必填）");
+                ui.text_input(&mut state.label)
+                    .placeholder("备注名称，如 cursor-work 或 my-script")
+                    .autofocus()
+                    .w_fill();
+            });
 
-                ui.column().w_fill().gap(6.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "绑定 AI 工具（选填）");
-                    ui.text_input(&mut state.agent)
-                        .placeholder("选填：绑定 AI 工具名称（如 claude / opencode）")
-                        .w_fill();
-                    if !agents.is_empty() {
-                        ui.flow().w_fill().gap(6.0).children(|ui| {
-                            for ag in agents {
-                                if ui.button(ag).ghost().clicked() {
-                                    state.agent = ag.clone();
-                                }
+            ui.column().w_fill().gap(6.0).show(|ui| {
+                label(ui, type_scale::SUB, p.text_primary, "绑定 AI 工具（选填）");
+                ui.text_input(&mut state.agent)
+                    .placeholder("选填：绑定 AI 工具名称（如 claude / opencode）")
+                    .w_fill();
+                if !agents.is_empty() {
+                    ui.flow().w_fill().gap(6.0).show(|ui| {
+                        for ag in agents {
+                            if ui.button(ag).ghost().clicked() {
+                                state.agent = ag.clone();
                             }
-                        });
-                    }
-                });
+                        }
+                    });
+                }
+            });
 
-                ui.column().w_fill().gap(4.0).children(|ui| {
+            ui.column().w_fill().gap(4.0).show(|ui| {
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_primary,
+                    "允许调用的模型（选填）",
+                );
+                ui.text_input(&mut state.models)
+                    .placeholder("选填：限制可用模型，逗号分隔（留空为不限）")
+                    .w_fill();
+            });
+
+            if !zone_profiles.is_empty() {
+                ui.column().w_fill().gap(6.0).show(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
                         p.text_primary,
-                        "允许调用的模型（选填）",
+                        "绑定访问范围规则（选填）",
                     );
-                    ui.text_input(&mut state.models)
-                        .placeholder("选填：限制可用模型，逗号分隔（留空为不限）")
-                        .w_fill();
-                });
-
-                if !zone_profiles.is_empty() {
-                    ui.column().w_fill().gap(6.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_primary,
-                            "绑定访问范围规则（选填）",
-                        );
-                        ui.flow().w_fill().gap(6.0).children(|ui| {
-                            let none_active = state.selected_profile.is_none();
-                            let btn = ui.button("不限制");
-                            let clicked = if none_active {
+                    ui.flow().w_fill().gap(6.0).show(|ui| {
+                        let none_active = state.selected_profile.is_none();
+                        let btn = ui.button("不限制");
+                        let clicked = if none_active {
+                            btn.primary().clicked()
+                        } else {
+                            btn.outline().clicked()
+                        };
+                        if clicked {
+                            state.selected_profile = None;
+                        }
+                        for zp in zone_profiles {
+                            let active = state.selected_profile.as_deref() == Some(zp.id.as_str());
+                            let title = if zp.label.trim().is_empty() {
+                                zp.id.as_str()
+                            } else {
+                                zp.label.as_str()
+                            };
+                            let btn = ui.button(title);
+                            let clicked = if active {
                                 btn.primary().clicked()
                             } else {
                                 btn.outline().clicked()
                             };
                             if clicked {
-                                state.selected_profile = None;
+                                state.selected_profile = Some(zp.id.clone());
                             }
-                            for zp in zone_profiles {
-                                let active =
-                                    state.selected_profile.as_deref() == Some(zp.id.as_str());
-                                let title = if zp.label.trim().is_empty() {
-                                    zp.id.as_str()
-                                } else {
-                                    zp.label.as_str()
-                                };
-                                let btn = ui.button(title);
-                                let clicked = if active {
-                                    btn.primary().clicked()
-                                } else {
-                                    btn.outline().clicked()
-                                };
-                                if clicked {
-                                    state.selected_profile = Some(zp.id.clone());
-                                }
-                            }
-                        });
+                        }
                     });
-                }
+                });
+            }
 
-                render_key_scope_fields(
-                    ui,
-                    p,
-                    KeyScopeFields {
-                        allow_local: &mut state.allow_local,
-                        allow_intranet: &mut state.allow_intranet,
-                        allow_external: &mut state.allow_external,
-                        allowed_envs: &mut state.allowed_envs,
-                        env_placeholder: "选填：限制允许的环境备注，逗号分隔（如 公司, 家里）",
-                        env_hint: "创建后完整密钥仅展示一次，请及时复制保存。",
-                    },
-                );
-            });
+            render_key_scope_fields(
+                ui,
+                p,
+                KeyScopeFields {
+                    allow_local: &mut state.allow_local,
+                    allow_intranet: &mut state.allow_intranet,
+                    allow_external: &mut state.allow_external,
+                    allowed_envs: &mut state.allowed_envs,
+                    env_placeholder: "选填：限制允许的环境备注，逗号分隔（如 公司, 家里）",
+                    env_hint: "创建后完整密钥仅展示一次，请及时复制保存。",
+                },
+            );
+        });
 
         hairline_h(ui, p);
         ui.row()
@@ -290,7 +282,7 @@ pub fn render_api_key_sheet(
             .py(12.0)
             .justify_end()
             .gap(8.0)
-            .children(|ui| {
+            .show(|ui| {
                 if ui.button("取消").ghost().clicked() {
                     close_now = true;
                 }
@@ -361,28 +353,24 @@ pub fn render_admin_key_sheet(
         if drawer_header_bar(ui, p, "创建管理密钥", None).clicked() {
             close_now = true;
         }
-        scroll_column(ui)
-            .px(20.0)
-            .py(16.0)
-            .gap(12.0)
-            .children(|ui| {
-                label(
-                    ui,
-                    type_scale::SUB,
-                    p.text_secondary,
-                    "管理密钥拥有完整配置权限，请仅用于受信任的桌面端或自动化脚本。",
-                );
-                if let Some(err) = &state.error {
-                    label(ui, type_scale::SUB, p.error, err).w_fill();
-                }
-                ui.column().w_fill().gap(4.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "备注名称（必填）");
-                    ui.text_input(&mut state.label)
-                        .placeholder("管理密钥备注，如 remote-desktop 或 automation")
-                        .autofocus()
-                        .w_fill();
-                });
+        scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
+            label(
+                ui,
+                type_scale::SUB,
+                p.text_secondary,
+                "管理密钥拥有完整配置权限，请仅用于受信任的桌面端或自动化脚本。",
+            );
+            if let Some(err) = &state.error {
+                label(ui, type_scale::SUB, p.error, err).w_fill();
+            }
+            ui.column().w_fill().gap(4.0).show(|ui| {
+                label(ui, type_scale::SUB, p.text_primary, "备注名称（必填）");
+                ui.text_input(&mut state.label)
+                    .placeholder("管理密钥备注，如 remote-desktop 或 automation")
+                    .autofocus()
+                    .w_fill();
             });
+        });
 
         hairline_h(ui, p);
         ui.row()
@@ -391,7 +379,7 @@ pub fn render_admin_key_sheet(
             .py(12.0)
             .justify_end()
             .gap(8.0)
-            .children(|ui| {
+            .show(|ui| {
                 if ui.button("取消").ghost().clicked() {
                     close_now = true;
                 }
@@ -450,60 +438,56 @@ pub fn render_zone_profile_sheet(
         if drawer_header_bar(ui, p, title, None).clicked() {
             close_now = true;
         }
-        scroll_column(ui)
-            .px(20.0)
-            .py(16.0)
-            .gap(12.0)
-            .children(|ui| {
-                if let Some(err) = &state.error {
-                    label(ui, type_scale::SUB, p.error, err).w_fill();
-                }
+        scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
+            if let Some(err) = &state.error {
+                label(ui, type_scale::SUB, p.error, err).w_fill();
+            }
 
-                ui.column().w_fill().gap(4.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "规则标识");
-                    if let Some(eid) = &state.editing_id {
-                        ui.row()
-                            .w_fill()
-                            .px(10.0)
-                            .py(7.0)
-                            .rounded(6.0)
-                            .bg(c(p.surface_container_high))
-                            .children(|ui| {
-                                mono_text(ui, p.text_secondary, eid);
-                            });
-                    } else {
-                        ui.text_input(&mut state.id)
-                            .placeholder("规则标识，如 corp-lan-only")
-                            .autofocus()
-                            .w_fill();
-                    }
-                });
-
-                ui.column().w_fill().gap(4.0).children(|ui| {
-                    label(ui, type_scale::SUB, p.text_primary, "显示名称");
-                    let mut input = ui
-                        .text_input(&mut state.label)
-                        .placeholder("显示名称，如 公司项目 · 仅局域网")
+            ui.column().w_fill().gap(4.0).show(|ui| {
+                label(ui, type_scale::SUB, p.text_primary, "规则标识");
+                if let Some(eid) = &state.editing_id {
+                    ui.row()
+                        .w_fill()
+                        .px(10.0)
+                        .py(7.0)
+                        .rounded(6.0)
+                        .bg(c(p.surface_container_high))
+                        .show(|ui| {
+                            mono_text(ui, p.text_secondary, eid);
+                        });
+                } else {
+                    ui.text_input(&mut state.id)
+                        .placeholder("规则标识，如 corp-lan-only")
+                        .autofocus()
                         .w_fill();
-                    if is_edit {
-                        input = input.autofocus();
-                    }
-                    drop(input);
-                });
-
-                render_key_scope_fields(
-                    ui,
-                    p,
-                    KeyScopeFields {
-                        allow_local: &mut state.allow_local,
-                        allow_intranet: &mut state.allow_intranet,
-                        allow_external: &mut state.allow_external,
-                        allowed_envs: &mut state.allowed_envs,
-                        env_placeholder: "选填：逗号分隔的环境备注，如 公司",
-                        env_hint: "保存后，所有绑定该规则的 AI 调用密钥将立即按新范围生效。",
-                    },
-                );
+                }
             });
+
+            ui.column().w_fill().gap(4.0).show(|ui| {
+                label(ui, type_scale::SUB, p.text_primary, "显示名称");
+                let mut input = ui
+                    .text_input(&mut state.label)
+                    .placeholder("显示名称，如 公司项目 · 仅局域网")
+                    .w_fill();
+                if is_edit {
+                    input = input.autofocus();
+                }
+                drop(input);
+            });
+
+            render_key_scope_fields(
+                ui,
+                p,
+                KeyScopeFields {
+                    allow_local: &mut state.allow_local,
+                    allow_intranet: &mut state.allow_intranet,
+                    allow_external: &mut state.allow_external,
+                    allowed_envs: &mut state.allowed_envs,
+                    env_placeholder: "选填：逗号分隔的环境备注，如 公司",
+                    env_hint: "保存后，所有绑定该规则的 AI 调用密钥将立即按新范围生效。",
+                },
+            );
+        });
 
         hairline_h(ui, p);
         ui.row()
@@ -512,7 +496,7 @@ pub fn render_zone_profile_sheet(
             .py(12.0)
             .justify_end()
             .gap(8.0)
-            .children(|ui| {
+            .show(|ui| {
                 if ui.button("取消").ghost().clicked() {
                     close_now = true;
                 }

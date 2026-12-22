@@ -3,6 +3,7 @@ use crate::matrix::{MatrixRow, tool_plugin_id};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     bounded_scroll_box, c, dot, hairline_h, info_pill, label, mask_account, mono_text,
     pointer_on_hover, state_layer_hover, status_color, subtle_pill, tonal_section, weight,
@@ -95,33 +96,28 @@ pub fn render_mcp_tool_rows(ui: &mut Ui<'_>, p: &Palette, tools: &[McpServerTool
         if idx > 0 {
             hairline_h(ui, p);
         }
-        ui.column()
-            .w_fill()
-            .px(12.0)
-            .py(9.0)
-            .gap(3.0)
-            .children(|ui| {
-                ui.row()
-                    .w_fill()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(6.0)
-                    .children(|ui| {
-                        mono_text(ui, p.text_primary, &tool.name).font_weight(weight(600));
-                        if let Some(title) = tool
-                            .title
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|t| !t.is_empty() && *t != tool.name)
-                        {
-                            subtle_pill(ui, p, title);
-                        }
-                    });
-                let desc = tool.description.trim();
-                if !desc.is_empty() {
-                    label(ui, type_scale::CAPTION, p.text_secondary, desc).w_fill();
-                }
-            });
+        ui.column().w_fill().px(12.0).py(9.0).gap(3.0).show(|ui| {
+            ui.row()
+                .w_fill()
+                .flex_wrap()
+                .items_center()
+                .gap(6.0)
+                .show(|ui| {
+                    mono_text(ui, p.text_primary, &tool.name).font_weight(weight(600));
+                    if let Some(title) = tool
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty() && *t != tool.name)
+                    {
+                        subtle_pill(ui, p, title);
+                    }
+                });
+            let desc = tool.description.trim();
+            if !desc.is_empty() {
+                label(ui, type_scale::CAPTION, p.text_secondary, desc).w_fill();
+            }
+        });
     }
 }
 
@@ -132,28 +128,23 @@ pub fn render_reflected_tool_rows(ui: &mut Ui<'_>, p: &Palette, tools: &[&Reflec
         }
         let (cap_title, cap_desc) = friendly_capability_item(tool);
         let raw_name = tool.name.trim();
-        ui.column()
-            .w_fill()
-            .px(12.0)
-            .py(9.0)
-            .gap(3.0)
-            .children(|ui| {
-                ui.row()
-                    .w_fill()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(6.0)
-                    .children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, cap_title.as_ref())
-                            .font_weight(weight(600));
-                        if !raw_name.is_empty() && raw_name != cap_title.as_ref() {
-                            subtle_pill(ui, p, raw_name);
-                        }
-                    });
-                if !cap_desc.is_empty() {
-                    label(ui, type_scale::CAPTION, p.text_secondary, cap_desc.as_ref()).w_fill();
-                }
-            });
+        ui.column().w_fill().px(12.0).py(9.0).gap(3.0).show(|ui| {
+            ui.row()
+                .w_fill()
+                .flex_wrap()
+                .items_center()
+                .gap(6.0)
+                .show(|ui| {
+                    label(ui, type_scale::SUB, p.text_primary, cap_title.as_ref())
+                        .font_weight(weight(600));
+                    if !raw_name.is_empty() && raw_name != cap_title.as_ref() {
+                        subtle_pill(ui, p, raw_name);
+                    }
+                });
+            if !cap_desc.is_empty() {
+                label(ui, type_scale::CAPTION, p.text_secondary, cap_desc.as_ref()).w_fill();
+            }
+        });
     }
 }
 
@@ -162,6 +153,7 @@ impl MatrixWorkbenchState {
         clippy::too_many_arguments,
         reason = "Disclosure helper encapsulates key, count, preview, motion, and lazy body renderer"
     )]
+    #[inline(always)]
     pub fn render_tools_disclosure(
         &mut self,
         ui: &mut Ui<'_>,
@@ -172,16 +164,43 @@ impl MatrixWorkbenchState {
         reduce_motion: bool,
         render_items: impl FnOnce(&mut Ui<'_>),
     ) {
+        let mut render_items = Some(render_items);
+        self.render_tools_disclosure_dyn(
+            ui,
+            p,
+            entry_key,
+            count,
+            collapsed_preview,
+            reduce_motion,
+            &mut |ui| {
+                if let Some(f) = render_items.take() {
+                    f(ui);
+                }
+            },
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Non-generic inner helper for render_tools_disclosure"
+    )]
+    #[inline(never)]
+    fn render_tools_disclosure_dyn(
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Palette,
+        entry_key: &str,
+        count: usize,
+        collapsed_preview: &str,
+        reduce_motion: bool,
+        render_items: &mut dyn FnMut(&mut Ui<'_>),
+    ) {
         let expanded = self.mcp_tools_expanded(entry_key);
         let hover_bg = state_layer_hover(p, false);
         let arrow_col = c(p.text_secondary);
         let arrow_active_col = c(p.text_primary);
 
         let mut next_expanded = expanded;
-        #[cfg(any(test, feature = "test-probes"))]
-        let mut probe_header_rect = None;
-        #[cfg(any(test, feature = "test-probes"))]
-        let mut probe_chevron_rect = None;
 
         ui.key(("mcp-tools-disclosure", entry_key), |ui| {
             let turn = ui.animate_with(
@@ -196,7 +215,7 @@ impl MatrixWorkbenchState {
                 .rounded(8.0)
                 .bg(c(p.canvas))
                 .border(1.0, c(p.hairline))
-                .children(|ui| {
+                .show(|ui| {
                     let (chevron_resp, header_resp) = ui
                         .row()
                         .w_fill()
@@ -210,14 +229,14 @@ impl MatrixWorkbenchState {
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .children_with_response(|ui| -> Response {
+                        .show_with_response_ret(|ui| -> Response {
                             let c_resp = ui
                                 .row()
                                 .w_fill()
                                 .min_w(0.0)
                                 .items_center()
                                 .gap(6.0)
-                                .children(|ui| -> Response {
+                                .show_ret(|ui| -> Response {
                                     let resp = ui
                                         .canvas(16.0, 16.0)
                                         .rounded(4.0)
@@ -248,7 +267,7 @@ impl MatrixWorkbenchState {
                                         .font_weight(weight(600));
                                     subtle_pill(ui, p, format_args!("{count} 个"));
                                     if !expanded && !collapsed_preview.is_empty() {
-                                        ui.row().w_fill().min_w(0.0).children(|ui| {
+                                        ui.row().w_fill().min_w(0.0).show(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::CAPTION,
@@ -271,12 +290,6 @@ impl MatrixWorkbenchState {
                         });
                     pointer_on_hover(ui, &header_resp);
 
-                    #[cfg(any(test, feature = "test-probes"))]
-                    {
-                        probe_header_rect = Some(header_resp.rect());
-                        probe_chevron_rect = Some(chevron_resp.rect());
-                    }
-
                     let click_toggle = header_resp.clicked();
                     let key_toggle = ui.key_pressed_on(&chevron_resp, Key::Space)
                         || ui.key_pressed_on(&chevron_resp, Key::Enter);
@@ -296,7 +309,7 @@ impl MatrixWorkbenchState {
                     if next_expanded {
                         hairline_h(ui, p);
                         if count > 6 {
-                            bounded_scroll_box(ui, 240.0).children(render_items);
+                            bounded_scroll_box(ui, 240.0).show(|ui| render_items(ui));
                         } else {
                             render_items(ui);
                         }
@@ -306,14 +319,6 @@ impl MatrixWorkbenchState {
 
         if next_expanded != expanded {
             self.set_mcp_tools_expanded(entry_key, next_expanded);
-        }
-
-        #[cfg(any(test, feature = "test-probes"))]
-        {
-            self.test_probes.mcp_tools_disclosure_header_rect = probe_header_rect;
-            self.test_probes.mcp_tools_disclosure_chevron_rect = probe_chevron_rect;
-            self.test_probes.mcp_tools_disclosure_expanded = Some(next_expanded);
-            self.test_probes.mcp_tools_items_rendered = if next_expanded { count } else { 0 };
         }
     }
 
@@ -359,14 +364,14 @@ impl MatrixWorkbenchState {
             .unwrap_or_default();
         let mut removed_close = false;
 
-        tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+        tonal_section(ui, p).p(16.0).gap(10.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::GROUP, p.text_primary, "包含能力与插件设置");
                     if !plugin_id.is_empty()
                         && ui
@@ -402,7 +407,7 @@ impl MatrixWorkbenchState {
                     .flex_wrap()
                     .items_center()
                     .gap(6.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         if !first.plugin_name.trim().is_empty() {
                             subtle_pill(ui, p, first.plugin_name.trim());
                         }
@@ -471,7 +476,7 @@ impl MatrixWorkbenchState {
                     "对应工具插件当前未启用或已卸载。可点击上方「配置插件与密钥…」安装或启用该插件，或点击下方按钮移除此失效条目。",
                 )
                 .w_fill();
-                ui.row().w_fill().justify_end().children(|ui| {
+                ui.row().w_fill().justify_end().show(|ui| {
                     if ui.button("移除旧条目").danger().clicked() {
                         self.expanded_mcp_tools.remove(row.assignment.id.as_str());
                         let _ = props.tx.send(Command::RemoveMatrixEntry {
@@ -534,14 +539,14 @@ impl MatrixWorkbenchState {
         let mut trigger_oauth_logout = false;
         let logout_busy = self.oauth_logout_call.is_some();
 
-        tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+        tonal_section(ui, p).p(16.0).gap(10.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(
                         ui,
                         type_scale::GROUP,
@@ -552,7 +557,7 @@ impl MatrixWorkbenchState {
                             "接口连接与访问密钥"
                         },
                     );
-                    ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                         if ui
                             .button("测试连接")
                             .icon(IconName::Refresh)
@@ -604,7 +609,7 @@ impl MatrixWorkbenchState {
                         res.message.as_deref().unwrap_or("请检查网络或访问密钥")
                     )
                 };
-                ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                ui.row().w_fill().items_center().gap(6.0).show(|ui| {
                     dot(ui, p, st);
                     label(ui, type_scale::SUB, status_color(p, st), &msg).w_fill();
                 });
@@ -612,7 +617,7 @@ impl MatrixWorkbenchState {
                     && !is_stdio
                     && super::mcp_oauth_sheet::looks_like_oauth_401(res.message.as_deref())
                 {
-                    ui.row().w_fill().pt(2.0).children(|ui| {
+                    ui.row().w_fill().pt(2.0).show(|ui| {
                         if ui.button("使用 OAuth 授权登录").primary().clicked() {
                             open_oauth_login = true;
                         }
@@ -672,7 +677,7 @@ impl MatrixWorkbenchState {
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -689,14 +694,14 @@ impl MatrixWorkbenchState {
                     for env_item in &server.env {
                         hairline_h(ui, p);
                         ui.key(("insp-env", env_item.pool.as_str()), |ui| {
-                            ui.column().w_fill().gap(6.0).children(|ui| {
+                            ui.column().w_fill().gap(6.0).show(|ui| {
                                 ui.row()
                                     .w_fill()
                                     .flex_wrap()
                                     .items_center()
                                     .justify_between()
                                     .gap(8.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         label(ui, type_scale::BODY, p.text_primary, &env_item.name);
                                         let btn = ui.button(if env_item.keys.is_empty() {
                                             "填写值"
@@ -745,7 +750,7 @@ impl MatrixWorkbenchState {
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(ui, type_scale::SUB, p.text_secondary, "当前为免密钥连接");
                             if ui.button("配置密钥").outline().clicked() {
                                 effects.push(MatrixSideEffect::OpenEditMcpServer(Box::new(
@@ -763,14 +768,14 @@ impl MatrixWorkbenchState {
                         Cow::Borrowed(hdr.name.as_str())
                     };
                     ui.key(("insp-hdr", hdr.pool.as_str()), |ui| {
-                        ui.column().w_fill().gap(6.0).children(|ui| {
+                        ui.column().w_fill().gap(6.0).show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(ui, type_scale::BODY, p.text_primary, hdr_title.as_ref());
                                     let btn = ui.button(if hdr.keys.is_empty() {
                                         "填写密钥"
@@ -863,14 +868,14 @@ pub fn render_saved_key_row(
             .items_center()
             .justify_between()
             .gap(8.0)
-            .children(|ui| {
+            .show(|ui| {
                 ui.row()
                     .w_fill()
                     .min_w(0.0)
                     .flex_wrap()
                     .items_center()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         dot(ui, p, st);
                         label(
                             ui,
@@ -881,7 +886,7 @@ pub fn render_saved_key_row(
                         mono_text(ui, p.text_secondary, &k.masked);
                         label(ui, type_scale::CAPTION, status_color(p, st), health_text);
                     });
-                ui.row().items_center().gap(4.0).children(|ui| {
+                ui.row().items_center().gap(4.0).show(|ui| {
                     if ui.button("修改").outline().clicked() {
                         effects.push(MatrixSideEffect::OpenEditKey {
                             plugin: plugin_id.to_string(),

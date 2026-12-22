@@ -1,6 +1,7 @@
 pub use super::components::state_layer_hover;
 use super::components::{c, label, tonal_section};
 use crate::tokens::{Palette, grid_columns, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use cpui::{Color, Motion, Ui};
 use std::hash::Hash;
 
@@ -73,7 +74,7 @@ pub fn mount_gated_shimmer(
     if !(is_loading && is_empty) {
         return;
     }
-    ui.row().items_center().gap(8.0).children(|ui| {
+    ui.row().items_center().gap(8.0).show(|ui| {
         ui.spinner().size(14.0);
         label(ui, type_scale::SUB, p.text_secondary, text);
     });
@@ -103,14 +104,14 @@ pub fn mount_gated_skeleton_cards(
         .w_fill()
         .gap(size::GRID_GAP)
         .items_stretch()
-        .children(|ui| {
+        .show(|ui| {
             for _ in 0..n {
                 tonal_section(ui, p)
                     .w_fill()
                     .p(16.0)
                     .gap(10.0)
                     .border(1.0, c(p.hairline))
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.skeleton().w(120.0).h(16.0).rounded(5.0);
                         ui.skeleton().w_fill().h(12.0).rounded(4.0);
                         ui.skeleton().w(180.0).h(12.0).rounded(4.0);

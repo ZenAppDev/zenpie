@@ -664,9 +664,9 @@ impl super::SyncExecutor {
         let manifest_real = self.resolve(caps, &manifest_v)?;
         let old_manifest_text = read_text(&manifest_real, &manifest_v)?;
         let old: Option<SkillManifest> = match &old_manifest_text {
-            Some(t) => {
-                Some(serde_json::from_str(t).map_err(|_| SyncError::Drift(manifest_v.clone()))?)
-            }
+            Some(t) => Some(
+                zenpie_x::json::from_str(t).map_err(|_| SyncError::Drift(manifest_v.clone()))?,
+            ),
             None => None,
         };
 
@@ -819,7 +819,10 @@ impl super::SyncExecutor {
                 owner: agent.to_string(),
                 files: hashes,
             };
-            Some(serde_json::to_string_pretty(&m).map_err(|e| SyncError::Io(e.to_string()))? + "\n")
+            Some(
+                zenpie_x::json::to_string_pretty(&m).map_err(|e| SyncError::Io(e.to_string()))?
+                    + "\n",
+            )
         };
 
         if old_manifest_text != next_manifest_text {

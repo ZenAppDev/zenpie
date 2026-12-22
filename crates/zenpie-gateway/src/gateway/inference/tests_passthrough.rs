@@ -3,10 +3,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use crate::gateway::Json;
+use axum::Router;
 use axum::body::Bytes;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde_json::{Value, json};
 use zenpie_api::{
     FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationModel, NetworkZone,
@@ -19,12 +20,12 @@ use super::{InboundProtocol, router, web_search};
 
 fn post_json_body(req: reqwest::RequestBuilder, payload: &Value) -> reqwest::RequestBuilder {
     req.header("content-type", "application/json")
-        .body(serde_json::to_vec(payload).expect("serialize json"))
+        .body(zenpie_x::json::to_vec(payload).expect("serialize json"))
 }
 
 async fn read_resp_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
     let bytes = resp.bytes().await.expect("resp bytes");
-    serde_json::from_slice(&bytes).expect("parse resp json")
+    zenpie_x::json::from_slice(&bytes).expect("parse resp json")
 }
 
 #[tokio::test]
@@ -114,7 +115,7 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
             _method: &'a str,
             payload: &'a [u8],
         ) -> zenpie_host::bus::BoxFuture<'a, Result<Vec<u8>, zenpie_host::bus::BusError>> {
-            let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+            let v: Value = zenpie_x::json::from_slice(payload).unwrap_or(Value::Null);
             let ctx = v.get("route-ctx").unwrap_or(&Value::Null);
             let op = ctx.get("op").and_then(Value::as_str).unwrap_or("route");
             let cfg = self.0.config();
@@ -157,7 +158,7 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
                     } else if let Some(def) = cfg.router.default_route.as_deref()
                         && let Some(r) = cfg.router.resolve_route_exact(def)
                     {
-                        serde_json::to_value(&r.candidates).unwrap_or_else(|_| json!([]))
+                        zenpie_x::json::to_value(&r.candidates).unwrap_or_else(|_| json!([]))
                     } else {
                         json!([])
                     }
@@ -181,7 +182,7 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
                         })
                         .cloned()
                         .collect();
-                    serde_json::to_value(&matched).unwrap_or_else(|_| json!([]))
+                    zenpie_x::json::to_value(&matched).unwrap_or_else(|_| json!([]))
                 } else if let Some(target) = cfg.router.aliases.get(model)
                     && let Some((peer_id, remote)) = target.split_once('/')
                 {
@@ -190,7 +191,7 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
                     json!([])
                 }
             };
-            let bytes = serde_json::to_vec(&out).unwrap_or_default();
+            let bytes = zenpie_x::json::to_vec(&out).unwrap_or_default();
             Box::pin(async move { Ok(bytes) })
         }
     }
@@ -226,7 +227,7 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
             } else {
                 json!({"err":{"code":"unsupported","message":"unsupported"}})
             };
-            let bytes = serde_json::to_vec(&out).unwrap_or_default();
+            let bytes = zenpie_x::json::to_vec(&out).unwrap_or_default();
             Box::pin(async move { Ok(bytes) })
         }
     }
@@ -313,7 +314,7 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
                 let captured_embed_route = Arc::clone(&captured_embed_route);
                 let peer_chat_hits_route = Arc::clone(&peer_chat_hits_route);
                 async move {
-                    if let Ok(v) = serde_json::from_slice::<Value>(&raw)
+                    if let Ok(v) = zenpie_x::json::from_slice::<Value>(&raw)
                         && v.get("model").and_then(Value::as_str) == Some("peer-chat")
                     {
                         peer_chat_hits_route.fetch_add(1, Ordering::SeqCst);
@@ -544,7 +545,7 @@ async fn passthrough_http_surface_validation_catalog_isolation_and_zero_copy_pee
                 .and_then(|v| v.to_str().ok()),
             Some("0")
         );
-        let rewritten: Value = serde_json::from_slice(&captured[1].1).expect("json");
+        let rewritten: Value = zenpie_x::json::from_slice(&captured[1].1).expect("json");
         assert_eq!(rewritten["model"], "peer-embed");
         assert_eq!(rewritten["dimensions"], 512);
         assert_eq!(rewritten["encoding_format"], "float");
@@ -784,7 +785,7 @@ async fn web_search_prescan_and_telemetry_track_server_tool_use() {
         "google_search".to_string(),
         "googleSearch".to_string(),
     ];
-    let raw = serde_json::to_vec(&anth).expect("json");
+    let raw = zenpie_x::json::to_vec(&anth).expect("json");
     assert!(web_search::body_mentions_web_search(&raw, &ws_markers));
     assert!(web_search::body_mentions_synthetic_search(&raw));
     assert!(!web_search::body_mentions_web_search(
@@ -831,7 +832,7 @@ async fn web_search_text_hit_extraction_and_can_emulate_gates() {
             _method: &'a str,
             _payload: &'a [u8],
         ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-            let bytes = serde_json::to_vec(&self.0).unwrap_or_default();
+            let bytes = zenpie_x::json::to_vec(&self.0).unwrap_or_default();
             Box::pin(async move { Ok(bytes) })
         }
     }

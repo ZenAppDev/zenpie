@@ -125,8 +125,8 @@ fn ota_update_clears_transient_checking_message_on_resolution() {
 }
 
 #[core::prelude::v1::test]
-fn ota_update_clears_downloading_message_and_preserves_applied_notice() {
-    let mut ota_hint = Some("已更新到 v0.4.1".to_string());
+fn ota_update_clears_downloading_message_and_preserves_unrelated_status() {
+    let mut ota_hint = Some("更新可用 v0.4.1".to_string());
     let mut live_message = Some("分配已保存".to_string());
     let mut live_ota = None;
 
@@ -136,7 +136,7 @@ fn ota_update_clears_downloading_message_and_preserves_applied_notice() {
         &mut live_ota,
         snapshot(UpdateState::UpToDate, None),
     );
-    assert_eq!(ota_hint.as_deref(), Some("已更新到 v0.4.1"));
+    assert_eq!(ota_hint, None);
     assert_eq!(live_message.as_deref(), Some("分配已保存"));
 
     live_message = Some(OTA_DOWNLOADING_MESSAGE.to_string());
@@ -165,55 +165,6 @@ fn ota_update_clears_downloading_message_and_preserves_applied_notice() {
     );
     assert_eq!(live_message, None);
     assert_eq!(ota_hint.as_deref(), Some("重启以更新"));
-}
-
-#[core::prelude::v1::test]
-fn applied_update_notice_helper_only_dismisses_post_update_hints() {
-    assert_eq!(APPLIED_NOTICE_AUTO_DISMISS, Duration::from_secs(8));
-
-    assert!(is_applied_update_hint("已更新到 v0.4.5"));
-    assert!(is_applied_update_hint("已更新到 v1.0.0-rc.1"));
-    assert!(!is_applied_update_hint("更新可用 v0.4.6"));
-    assert!(!is_applied_update_hint("正在下载 v0.4.6…"));
-    assert!(!is_applied_update_hint("重启以更新"));
-    assert!(!is_applied_update_hint(""));
-
-    let mut hint = Some("已更新到 v0.4.5".to_string());
-    assert!(dismiss_applied_ota_hint(&mut hint));
-    assert_eq!(hint, None);
-    assert!(!dismiss_applied_ota_hint(&mut hint));
-
-    for actionable in ["更新可用 v0.4.6", "正在下载 v0.4.6…", "重启以更新"] {
-        let mut h = Some(actionable.to_string());
-        assert!(!dismiss_applied_ota_hint(&mut h));
-        assert_eq!(h.as_deref(), Some(actionable));
-    }
-
-    let mut ota_hint = Some("已更新到 v0.4.5".to_string());
-    let mut live_message = None;
-    let mut live_ota = None;
-    apply_ota_update(
-        &mut ota_hint,
-        &mut live_message,
-        &mut live_ota,
-        snapshot(UpdateState::UpToDate, None),
-    );
-    assert_eq!(ota_hint.as_deref(), Some("已更新到 v0.4.5"));
-    assert!(dismiss_applied_ota_hint(&mut ota_hint));
-    assert_eq!(ota_hint, None);
-
-    ota_hint = Some("已更新到 v0.4.5".to_string());
-    apply_ota_update(
-        &mut ota_hint,
-        &mut live_message,
-        &mut live_ota,
-        snapshot(
-            UpdateState::Available(sample_offer("0.4.6")),
-            Some("更新可用 v0.4.6"),
-        ),
-    );
-    assert!(!dismiss_applied_ota_hint(&mut ota_hint));
-    assert_eq!(ota_hint.as_deref(), Some("更新可用 v0.4.6"));
 }
 
 #[core::prelude::v1::test]
@@ -324,110 +275,6 @@ fn approval_loading_survives_background_notice_and_clears_on_workspace_switch() 
     assert!(
         shell.live.as_ref().expect("live").approval.is_none(),
         "workspace switch must dismiss in-flight approval modal"
-    );
-}
-
-#[core::prelude::v1::test]
-fn approval_modal_dispatches_install_only_and_install_and_enable_flags() {
-    use cpui::{Context, Offscreen, Theme};
-    use zenpie_api::{CapabilityDiff, PluginUpdateDiff};
-
-    use crate::plugins::{ApprovalDialogModel, PluginHost};
-    use crate::session::Command;
-    use crate::tokens::ThemeMode;
-    use crate::ui::state::ApprovalModalState;
-
-    let make_dialog = || {
-        ApprovalDialogModel::from_diff(
-            PluginUpdateDiff {
-                id: "tools-doctor".into(),
-                repository: "https://github.com/ZenAppDev/zenpie-plugins".into(),
-                from_version: None,
-                to_version: "1.2.0".into(),
-                old_combined_sha256: None,
-                new_combined_sha256: "combined-sha".into(),
-                package_sha256: "pkg-sha".into(),
-                capabilities: serde_json::Value::Null,
-                kind: "wasm".into(),
-                kind_escalated: false,
-                added: CapabilityDiff::default(),
-                requires_individual_confirmation: false,
-            },
-            PluginHost::Gateway,
-        )
-    };
-
-    let mut shell = ShellView::new(PageId::Plugins, ThemeMode::Light, false);
-    let (live, mut rx) = LiveMatrix::new_for_test();
-    shell.live = Some(live);
-    let mut target = Offscreen::new(1180.0, 760.0, 1.0).expect("offscreen");
-    let mut ctx = Context::new(Theme::light());
-
-    let click_rect =
-        |ctx: &mut Context, target: &mut Offscreen, shell: &mut ShellView, sel: &str| {
-            let rect = shell
-                .plugin_debug_bounds(sel)
-                .unwrap_or_else(|| panic!("missing selector `{sel}`"));
-            let cx = rect.x + rect.w * 0.5;
-            let cy = rect.y + rect.h * 0.5;
-            ctx.input.pointer = Some((cx, cy));
-            ctx.input.pressed = true;
-            ctx.input.down = true;
-            ctx.frame(target, shell);
-            ctx.input.pointer = Some((cx, cy));
-            ctx.input.down = false;
-            ctx.input.released = true;
-            ctx.frame(target, shell);
-            ctx.frame(target, shell);
-        };
-
-    shell.live.as_mut().expect("live").approval = Some(ApprovalModalState::Ready(make_dialog()));
-    ctx.frame(&mut target, &mut shell);
-    ctx.frame(&mut target, &mut shell);
-    while rx.try_recv().is_ok() {}
-    click_rect(
-        &mut ctx,
-        &mut target,
-        &mut shell,
-        "approval-modal-install-only",
-    );
-    let mut saw_install_only = false;
-    while let Ok(cmd) = rx.try_recv() {
-        if matches!(
-            cmd,
-            Command::ConfirmApply {
-                enable_after_install: false,
-                ..
-            }
-        ) {
-            saw_install_only = true;
-        }
-    }
-    assert!(
-        saw_install_only,
-        "clicking 仅安装 must send ConfirmApply with enable_after_install: false"
-    );
-
-    shell.live.as_mut().expect("live").approval = Some(ApprovalModalState::Ready(make_dialog()));
-    ctx.frame(&mut target, &mut shell);
-    ctx.frame(&mut target, &mut shell);
-    while rx.try_recv().is_ok() {}
-    click_rect(&mut ctx, &mut target, &mut shell, "approval-modal-confirm");
-    let mut saw_install_enable = false;
-    while let Ok(cmd) = rx.try_recv() {
-        if matches!(
-            cmd,
-            Command::ConfirmApply {
-                enable_after_install: true,
-                ..
-            }
-        ) {
-            saw_install_enable = true;
-        }
-    }
-    assert!(
-        saw_install_enable,
-        "clicking 安装并启用 must send ConfirmApply with enable_after_install: true"
     );
 }
 

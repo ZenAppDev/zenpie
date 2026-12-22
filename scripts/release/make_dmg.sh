@@ -8,11 +8,38 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zenpie-dmg.XXXXXXXX")
 work=$(cd "$work" && pwd -P)
 mountpoint="$work/volume"
 mkdir "$mountpoint"
-cleanup() {
-  if mount | grep -Fq " on $mountpoint ("; then
-    hdiutil detach "$mountpoint" || return 1
+detach_volume() {
+  local mp="$1"
+  sync
+  for attempt in 1 2 3 4 5; do
+    if ! mount | grep -Fq " on $mp ("; then
+      return 0
+    fi
+    if hdiutil detach -quiet "$mp" 2>/dev/null; then
+      return 0
+    fi
+    sleep $((attempt * 2))
+  done
+  if mount | grep -Fq " on $mp ("; then
+    hdiutil detach -force -quiet "$mp"
   fi
-  rmdir "$mountpoint" && rm -rf "$work"
+}
+
+retry_hdiutil() {
+  local attempt
+  for attempt in 1 2 3 4 5; do
+    if hdiutil "$@"; then
+      return 0
+    fi
+    sleep $((attempt * 2))
+  done
+  return 1
+}
+
+cleanup() {
+  detach_volume "$mountpoint" || true
+  rmdir "$mountpoint" 2>/dev/null || true
+  rm -rf "$work"
 }
 trap cleanup EXIT
 
@@ -70,14 +97,16 @@ else
   codesign --verify --strict --deep "$app"
 fi
 kb=$(du -sk "$app" | awk '{print $1}')
-hdiutil create -quiet -fs HFS+ -volname ZenPie -size "$((2 * kb / 1024 + 129))m" "$work/rw.dmg"
-hdiutil attach -quiet -nobrowse -mountpoint "$mountpoint" "$work/rw.dmg"
+retry_hdiutil create -quiet -fs HFS+ -volname ZenPie -size "$((2 * kb / 1024 + 129))m" "$work/rw.dmg"
+retry_hdiutil attach -quiet -nobrowse -mountpoint "$mountpoint" "$work/rw.dmg"
+touch "$mountpoint/.metadata_never_index" || true
+mdutil -i off "$mountpoint" >/dev/null 2>&1 || true
 ditto "$app" "$mountpoint/ZenPie.app"
 ln -s /Applications "$mountpoint/Applications"
 python3 "$scripts/configure_dmg.py" "$mountpoint"
-hdiutil detach -quiet "$mountpoint"
+detach_volume "$mountpoint"
 mkdir -p "$mountpoint"
-hdiutil convert -quiet "$work/rw.dmg" -format UDZO -imagekey zlib-level=9 -o "$out/$name"
+retry_hdiutil convert -quiet "$work/rw.dmg" -format UDZO -imagekey zlib-level=9 -o "$out/$name"
 if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]] && ! $self_test; then
   codesign "${dmg_sign_args[@]}" "$out/$name"
   codesign --verify --verbose=2 "$out/$name"
@@ -88,7 +117,7 @@ fi
 (cd "$out" && shasum -a 256 "$name" > "$name.sha256")
 if $self_test; then
   (cd "$out" && shasum -a 256 -c "$name.sha256")
-  hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mountpoint" "$out/$name"
+  retry_hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mountpoint" "$out/$name"
   codesign --verify --strict --deep "$mountpoint/ZenPie.app"
   [[ $(readlink "$mountpoint/Applications") == /Applications ]]
   python3 "$scripts/configure_dmg.py" "$mountpoint" --verify
@@ -105,6 +134,6 @@ assert info['CFBundleVersion'] == expected_bundle_ver, info
 assert info['LSEnvironment'] == {'ZENPIE_GUI': '1'}, info
 PY
   "$mountpoint/ZenPie.app/Contents/MacOS/zenpie"
-  hdiutil detach -quiet "$mountpoint"
+  detach_volume "$mountpoint"
   mkdir -p "$mountpoint"
 fi

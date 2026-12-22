@@ -3,6 +3,7 @@ use super::mcp_directory::{McpDirectoryState, McpHubOp};
 use crate::hub::Request;
 use crate::matrix::catalog::resolve_header_console_url;
 use crate::tokens::type_scale;
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, drawer_header_bar, floating_page_drawer, hairline_h, label, mono_text, scroll_column,
     segmented_control, tonal_section, weight,
@@ -68,7 +69,7 @@ impl McpDirectoryState {
                 .px(20.0)
                 .py(16.0)
                 .gap(12.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
@@ -77,7 +78,7 @@ impl McpDirectoryState {
                     );
 
                     if preview.endpoints.len() > 1 {
-                        ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
+                        ui.row().w_fill().flex_wrap().gap(6.0).show(|ui| {
                             for (idx, ep) in preview.endpoints.iter().enumerate() {
                                 let active = idx == guided.endpoint_idx;
                                 let btn = ui.button(&ep.host);
@@ -94,7 +95,7 @@ impl McpDirectoryState {
                     }
 
                     if let Some(ep) = preview.endpoints.get(guided.endpoint_idx) {
-                        tonal_section(ui, p).p(10.0).gap(4.0).children(|ui| {
+                        tonal_section(ui, p).p(10.0).gap(4.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::CAPTION,
@@ -127,7 +128,7 @@ impl McpDirectoryState {
                         }
 
                         if guided.use_oauth {
-                            tonal_section(ui, p).p(10.0).gap(4.0).children(|ui| {
+                            tonal_section(ui, p).p(10.0).gap(4.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::SUB,
@@ -145,14 +146,14 @@ impl McpDirectoryState {
                                     &ep.host,
                                     field,
                                 );
-                                ui.column().w_fill().gap(6.0).children(|ui| {
+                                ui.column().w_fill().gap(6.0).show(|ui| {
                                     ui.row()
                                         .w_fill()
                                         .flex_wrap()
                                         .items_center()
                                         .justify_between()
                                         .gap(8.0)
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::BODY,
@@ -209,7 +210,7 @@ impl McpDirectoryState {
                             p.text_primary,
                             "启用到哪些 AI 工具（不选则默认全部可用）",
                         );
-                        ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
+                        ui.row().w_fill().flex_wrap().gap(6.0).show(|ui| {
                             for col in active_cols {
                                 let is_on = guided.selected_agents.contains(&col.id);
                                 if super::inspector::render_agent_toggle_chip(ui, p, &col.id, is_on)
@@ -227,7 +228,7 @@ impl McpDirectoryState {
                             .p(10.0)
                             .rounded(8.0)
                             .bg(c(p.error_soft))
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(ui, type_scale::SUB, p.error, err).w_fill();
                             });
                     }
@@ -240,7 +241,7 @@ impl McpDirectoryState {
                 .py(12.0)
                 .justify_end()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     if ui.button("取消").ghost().clicked() {
                         close_now = true;
                     }

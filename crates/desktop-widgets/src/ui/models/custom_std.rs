@@ -3,6 +3,7 @@ use crate::hub::{CustomProviderPresetsMeta, ProviderStdInstance, Request};
 use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, hairline_h, label, pointer_on_hover, state_layer_hover, weight};
 use crate::ui::key_sheet::{PendingHubCall, sheet_error_box};
 use cpui::{Color, Ui};
@@ -41,7 +42,7 @@ pub fn render_protocol_segment(
         .rounded(size::TRACK_RADIUS)
         .bg(c(p.segment_track))
         .items_center()
-        .children(|ui| {
+        .show(|ui| {
             for (i, opt) in options.iter().enumerate() {
                 let active = i == selected;
                 let fg = if active {
@@ -64,7 +65,7 @@ pub fn render_protocol_segment(
                             )
                         })
                         .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             label(ui, type_scale::CAPTION, fg, opt)
                                 .font_weight(weight(if active { 600 } else { 500 }));
                         });
@@ -89,8 +90,8 @@ pub fn render_optional_field_label(
         .items_center()
         .justify_between()
         .gap(8.0)
-        .children(|ui| {
-            ui.row().items_center().gap(4.0).children(|ui| {
+        .show(|ui| {
+            ui.row().items_center().gap(4.0).show(|ui| {
                 label(ui, type_scale::SUB, p.text_primary, title).font_weight(weight(500));
                 label(ui, type_scale::CAPTION, p.text_tertiary, "（选填）");
             });
@@ -517,7 +518,7 @@ impl ProviderStdOverlayState {
         ui.dialog(CUSTOM_STD_DIALOG_KEY)
             .title(dialog_title)
             .children(|ui| {
-                ui.column().w_fill().gap(16.0).children(|ui| {
+                ui.column().w_fill().gap(16.0).show(|ui| {
                     hairline_h(ui, p);
 
                     if let Some(err) = &self.error {
@@ -526,7 +527,7 @@ impl ProviderStdOverlayState {
 
                     if self.is_new && !templates.is_empty() {
                         let cur_id = self.id_text.trim().to_ascii_lowercase();
-                        ui.column().w_fill().gap(6.0).children(|ui| {
+                        ui.column().w_fill().gap(6.0).show(|ui| {
                             label(ui, type_scale::SUB, p.text_primary, "常用供应商模版")
                                 .font_weight(weight(600));
                             if let Some(idx) = ui
@@ -556,7 +557,7 @@ impl ProviderStdOverlayState {
                         });
                     }
 
-                    ui.column().w_fill().gap(8.0).children(|ui| {
+                    ui.column().w_fill().gap(8.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, "默认接口协议")
                             .font_weight(weight(600));
                         if let Some(idx) =
@@ -580,7 +581,7 @@ impl ProviderStdOverlayState {
                             .items_center()
                             .flex_wrap()
                             .gap(6.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(
                                     ui,
                                     type_scale::CAPTION,
@@ -611,7 +612,7 @@ impl ProviderStdOverlayState {
                                         .when(!is_primary, |r| r.hover(|h| h.bg(hover_bg)))
                                         .items_center()
                                         .gap(4.0)
-                                        .children_with_response(|ui| {
+                                        .show_with_response(|ui| {
                                             if active {
                                                 ui.icon(IconName::Check)
                                                     .size(11.0)
@@ -645,10 +646,10 @@ impl ProviderStdOverlayState {
                             });
                     });
 
-                    ui.column().w_fill().gap(14.0).children(|ui| {
+                    ui.column().w_fill().gap(14.0).show(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "基本信息");
 
-                        ui.column().w_fill().gap(6.0).children(|ui| {
+                        ui.column().w_fill().gap(6.0).show(|ui| {
                             label(ui, type_scale::SUB, p.text_primary, "供应商名称")
                                 .font_weight(weight(500));
                             ui.text_input(&mut self.label_text)
@@ -657,7 +658,7 @@ impl ProviderStdOverlayState {
                                 .w_fill();
                         });
 
-                        ui.column().w_fill().gap(6.0).children(|ui| {
+                        ui.column().w_fill().gap(6.0).show(|ui| {
                             render_optional_field_label(ui, p, "供应商标识", None);
                             ui.text_input(&mut self.id_text)
                                 .placeholder("留空自动根据名称或域名生成")
@@ -665,13 +666,13 @@ impl ProviderStdOverlayState {
                             label(ui, type_scale::CAPTION, p.text_tertiary, &id_helper);
                         });
 
-                        ui.column().w_fill().gap(6.0).children(|ui| {
+                        ui.column().w_fill().gap(6.0).show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(
                                         ui,
                                         type_scale::SUB,
@@ -679,7 +680,7 @@ impl ProviderStdOverlayState {
                                         "接口地址 (Base URL)",
                                     )
                                     .font_weight(weight(500));
-                                    ui.row().items_center().gap(4.0).children(|ui| {
+                                    ui.row().items_center().gap(4.0).show(|ui| {
                                         ui.icon(IconName::Info)
                                             .size(13.0)
                                             .text_color(c(p.text_secondary));
@@ -699,7 +700,7 @@ impl ProviderStdOverlayState {
                         });
 
                         if self.is_new {
-                            ui.column().w_fill().gap(6.0).children(|ui| {
+                            ui.column().w_fill().gap(6.0).show(|ui| {
                                 render_optional_field_label(ui, p, "API密钥", Some("本地加密保存"));
                                 ui.text_input(&mut self.secret_text)
                                     .password()
@@ -710,9 +711,9 @@ impl ProviderStdOverlayState {
                         }
                     });
 
-                    ui.column().w_fill().gap(14.0).children(|ui| {
+                    ui.column().w_fill().gap(14.0).show(|ui| {
                         hairline_h(ui, p);
-                        ui.row().w_fill().justify_end().gap(10.0).children(|ui| {
+                        ui.row().w_fill().justify_end().gap(10.0).show(|ui| {
                             if ui.button("取消").outline().disabled(busy).clicked() {
                                 close_clicked = true;
                             }

@@ -1,6 +1,7 @@
 use super::route_catalog::DirectModelEntry;
 use super::route_editor::{RouteEditorSnapshot, RouteEditorState};
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, hairline_h, label, mono_text, pointer_on_hover, section_heading, state_layer_hover,
     tonal_section, weight,
@@ -43,7 +44,7 @@ impl RouteEditorState {
         let mut edit_row: Option<(String, String)> = None;
         let mut delete_key: Option<String> = None;
 
-        ui.column().w_fill().gap(8.0).children(|ui| {
+        ui.column().w_fill().gap(8.0).show(|ui| {
             section_heading(
                 ui,
                 p,
@@ -56,20 +57,20 @@ impl RouteEditorState {
                 |_| {},
             );
 
-            tonal_section(ui, p).children(|ui| {
+            tonal_section(ui, p).show(|ui| {
                 if !read_only {
                     ui.column()
                         .w_fill()
                         .p(14.0)
                         .gap(8.0)
                         .bg(c(p.surface_container_low))
-                        .children(|ui| {
+                        .show(|ui| {
                             if let Some(err) = &self.alias_error {
                                 sheet_error_box(ui, p, err);
                             }
 
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                ui.row().w(ALIAS_KEY_COL_W).children(|ui| {
+                            ui.row().w_fill().items_center().gap(8.0).show(|ui| {
+                                ui.row().w(ALIAS_KEY_COL_W).show(|ui| {
                                     label(
                                         ui,
                                         type_scale::CAPTION,
@@ -78,7 +79,7 @@ impl RouteEditorState {
                                     );
                                 });
                                 label(ui, type_scale::CAPTION, p.text_tertiary, " ");
-                                ui.row().w_fill().min_w(180.0).children(|ui| {
+                                ui.row().w_fill().min_w(180.0).show(|ui| {
                                     label(
                                         ui,
                                         type_scale::CAPTION,
@@ -89,8 +90,8 @@ impl RouteEditorState {
                                 ui.row().w(ALIAS_ROW_ACTIONS_W);
                             });
 
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                ui.row().w(ALIAS_KEY_COL_W).children(|ui| {
+                            ui.row().w_fill().items_center().gap(8.0).show(|ui| {
+                                ui.row().w(ALIAS_KEY_COL_W).show(|ui| {
                                     let k_resp = ui
                                         .text_input(&mut self.alias_key_text)
                                         .placeholder(&snap.router_schema.alias_key_placeholder)
@@ -100,7 +101,7 @@ impl RouteEditorState {
                                     }
                                 });
                                 label(ui, type_scale::BODY, p.text_tertiary, "→");
-                                ui.row().w_fill().min_w(180.0).children(|ui| {
+                                ui.row().w_fill().min_w(180.0).show(|ui| {
                                     let t_resp = ui
                                         .text_input(&mut self.alias_target_text)
                                         .placeholder(&snap.router_schema.alias_target_placeholder)
@@ -114,7 +115,7 @@ impl RouteEditorState {
                                     .items_center()
                                     .justify_end()
                                     .gap(4.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         if is_editing_alias
                                             && ui
                                                 .button("取消")
@@ -147,7 +148,7 @@ impl RouteEditorState {
                                     .items_center()
                                     .flex_wrap()
                                     .gap(5.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         label(
                                             ui,
                                             type_scale::CAPTION,
@@ -162,7 +163,7 @@ impl RouteEditorState {
                                                 .rounded(size::COMPACT_CONTROL_RADIUS)
                                                 .bg(c(p.surface_container_high))
                                                 .hover(|h| h.bg(hover_bg))
-                                                .children_with_response(|ui| {
+                                                .show_with_response(|ui| {
                                                     mono_text(ui, p.text_secondary, qt);
                                                 });
                                             pointer_on_hover(ui, &resp);
@@ -174,7 +175,7 @@ impl RouteEditorState {
                             }
                         });
                 } else if snap.router_cfg.aliases.is_empty() {
-                    ui.row().w_fill().p(14.0).children(|ui| {
+                    ui.row().w_fill().p(14.0).show(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
@@ -196,17 +197,14 @@ impl RouteEditorState {
                             .hover(|h| h.bg(hover_bg))
                             .items_center()
                             .gap(8.0)
-                            .children(|ui| {
-                                ui.row()
-                                    .w(ALIAS_KEY_COL_W)
-                                    .overflow_hidden()
-                                    .children(|ui| {
-                                        mono_text(ui, p.text_primary, alias_k)
-                                            .font_weight(weight(600))
-                                            .truncate();
-                                    });
+                            .show(|ui| {
+                                ui.row().w(ALIAS_KEY_COL_W).overflow_hidden().show(|ui| {
+                                    mono_text(ui, p.text_primary, alias_k)
+                                        .font_weight(weight(600))
+                                        .truncate();
+                                });
                                 label(ui, type_scale::SUB, p.text_tertiary, "→");
-                                ui.row().w_fill().overflow_hidden().children(|ui| {
+                                ui.row().w_fill().overflow_hidden().show(|ui| {
                                     mono_text(ui, p.accent_text(), alias_v).truncate();
                                 });
                                 if !read_only {
@@ -215,7 +213,7 @@ impl RouteEditorState {
                                         .items_center()
                                         .justify_end()
                                         .gap(4.0)
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             if ui.button("修改").ghost().clicked() {
                                                 edit_row = Some((alias_k.clone(), alias_v.clone()));
                                             }

@@ -347,7 +347,7 @@ pub(super) fn agent_sync_fingerprint(live: &LiveMatrix, row: &LiveAgentRow) -> u
         m.reasoning_efforts.hash(&mut h);
     }
     live.provider_models.updated_at.hash(&mut h);
-    if let Ok(router_json) = serde_json::to_string(&live.router_settings) {
+    if let Ok(router_json) = zenpie_x::json::to_string(&live.router_settings) {
         router_json.hash(&mut h);
     }
 

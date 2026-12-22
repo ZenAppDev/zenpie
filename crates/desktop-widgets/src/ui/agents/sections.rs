@@ -1,9 +1,8 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::WebSearchMode;
 
-#[cfg(any(test, feature = "test-probes"))]
-use super::LAST_AGENTS_PROBE;
 use super::{
     AGENT_WEB_SEARCH_MODES, AgentUiAction, GLOBAL_CONTEXT_LIMIT_PRESETS, canonical_agent_id,
     format_context_tokens, friendly_tool_name, with_agents_ui,
@@ -104,7 +103,7 @@ pub fn format_context_override_summary(
 }
 
 pub fn render_policy_section_header(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle: &str) {
-    ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
+    ui.column().w_fill().min_w(0.0).gap(3.0).show(|ui| {
         label(ui, type_scale::GROUP, p.text_primary, title).font_weight(weight(600));
         label(ui, type_scale::SUB, p.text_secondary, subtitle).w_fill();
     });
@@ -169,19 +168,19 @@ pub fn render_web_search_mode_section(
             .items_center()
             .justify_between()
             .gap(10.0)
-            .children_with_response(|ui| {
+            .show_with_response(|ui| {
                 ui.row()
                     .w_fill()
                     .min_w(0.0)
                     .items_center()
                     .gap(10.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.icon(icon).size(18.0).text_color(c(if selected {
                             p.accent_text()
                         } else {
                             p.text_secondary
                         }));
-                        ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                        ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                             label(ui, type_scale::BODY, p.text_primary, title)
                                 .font_weight(weight(600))
                                 .w_fill();
@@ -195,7 +194,7 @@ pub fn render_web_search_mode_section(
                         .rounded_full()
                         .bg(c(p.accent))
                         .center()
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.icon(IconName::Check)
                                 .size(12.0)
                                 .text_color(c(p.on_primary));
@@ -216,7 +215,7 @@ pub fn render_web_search_mode_section(
     let (_, card_resp) = tonal_section(ui, p)
         .p(20.0)
         .gap(16.0)
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             render_policy_section_header(
                 ui,
                 p,
@@ -225,9 +224,9 @@ pub fn render_web_search_mode_section(
             );
 
 
-            ui.column().w_fill().gap(12.0).children(|ui| {
+            ui.column().w_fill().gap(12.0).show(|ui| {
                 for chunk in AGENT_WEB_SEARCH_MODES.chunks(cols) {
-                    ui.row().w_fill().items_stretch().gap(12.0).children(|ui| {
+                    ui.row().w_fill().items_stretch().gap(12.0).show(|ui| {
                         for &(mode, title, desc) in chunk {
                             render_mode_card(ui, mode, title, desc, actions);
                         }
@@ -243,13 +242,13 @@ pub fn render_web_search_mode_section(
                     .items_center()
                     .justify_between()
                     .gap(12.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.row()
                             .w_fill()
                             .min_w(200.0)
                             .items_center()
                             .gap(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 dot(ui, p, Status::Idle);
                                 label(
                                     ui,
@@ -265,11 +264,6 @@ pub fn render_web_search_mode_section(
                     });
             }
         });
-    #[cfg(any(test, feature = "test-probes"))]
-    LAST_AGENTS_PROBE.with(|slot| {
-        slot.borrow_mut().defaults_web_card_rect = Some(card_resp.rect());
-    });
-    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = card_resp;
 }
 
@@ -296,15 +290,15 @@ pub fn render_global_strategy_strip(
     let (_, card_resp) = tonal_section(ui, p)
         .p(20.0)
         .gap(16.0)
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(220.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(220.0).show(|ui| {
                         render_policy_section_header(
                             ui,
                             p,
@@ -333,7 +327,7 @@ pub fn render_global_strategy_strip(
                     .rounded(10.0)
                     .bg(sub_card_bg)
                     .border(1.0, sub_card_border)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
@@ -351,19 +345,19 @@ pub fn render_global_strategy_strip(
                     .rounded(10.0)
                     .bg(sub_card_bg)
                     .border(1.0, sub_card_border)
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.row()
                             .w_fill()
                             .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(16.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.row()
                                     .flex_wrap()
                                     .items_center()
                                     .gap(18.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         label(ui, type_scale::SUB, p.text_secondary, "接入范围");
                                         if ui.checkbox(&mut sync_models, "模型配置").changed() {
                                             changed = true;
@@ -386,7 +380,7 @@ pub fn render_global_strategy_strip(
                                     .flex_wrap()
                                     .items_center()
                                     .gap(14.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         ui.column().w(1.0).h(22.0).bg(c(p.hairline));
                                         label(ui, type_scale::SUB, p.text_secondary, "怎么接管");
                                         ui.row()
@@ -395,7 +389,7 @@ pub fn render_global_strategy_strip(
                                             .rounded(10.0)
                                             .bg(c(p.surface_container_high))
                                             .items_center()
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 for (idx, opt_label) in
                                                     ["合并本地", "覆盖本地"].iter().enumerate()
                                                 {
@@ -414,7 +408,7 @@ pub fn render_global_strategy_strip(
                                                         .when(!active, |d| {
                                                             d.hover(|h| h.bg(hover_bg))
                                                         })
-                                                        .children_with_response(|ui| {
+                                                        .show_with_response(|ui| {
                                                             label(
                                                                 ui,
                                                                 type_scale::SUB,
@@ -457,11 +451,6 @@ pub fn render_global_strategy_strip(
                     });
             }
         });
-    #[cfg(any(test, feature = "test-probes"))]
-    LAST_AGENTS_PROBE.with(|slot| {
-        slot.borrow_mut().defaults_policy_card_rect = Some(card_resp.rect());
-    });
-    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = card_resp;
 
     if changed {
@@ -511,7 +500,7 @@ pub fn render_agent_rail_item(
             .overflow_hidden()
             .when(selected, |r| r.bg(c(p.primary_container())))
             .hover(|s| s.bg(hover_bg))
-            .children_with_response(|ui| {
+            .show_with_response(|ui| {
                 let item_fg = if selected {
                     p.on_primary_container()
                 } else {
@@ -531,13 +520,13 @@ pub fn render_agent_rail_item(
                     38.0,
                     21.0,
                 );
-                ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(3.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(ui, type_scale::BODY, item_fg, &display)
                                 .w_fill()
                                 .font_weight(weight(if selected { 600 } else { 500 }))
@@ -588,7 +577,7 @@ pub fn render_global_context_limit_section(
     let (_, card_resp) = tonal_section(ui, p)
         .p(20.0)
         .gap(16.0)
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             render_policy_section_header(
                 ui,
                 p,
@@ -604,7 +593,7 @@ pub fn render_global_context_limit_section(
                 .rounded(10.0)
                 .bg(sub_card_bg)
                 .border(1.0, sub_card_border)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::SUB, p.text_primary, "上下文上限 (tokens)")
                         .font_weight(weight(500));
 
@@ -613,7 +602,7 @@ pub fn render_global_context_limit_section(
                         .items_center()
                         .flex_wrap()
                         .gap(14.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.row()
                                 .p(4.0)
                                 .gap(2.0)
@@ -621,7 +610,7 @@ pub fn render_global_context_limit_section(
                                 .bg(c(p.surface_container_high))
                                 .items_center()
                                 .flex_wrap()
-                                .children(|ui| {
+                                .show(|ui| {
                                     for &(lbl, val) in GLOBAL_CONTEXT_LIMIT_PRESETS {
                                         let active = matches_context_preset(server_cap, val);
                                         let (_, resp) = ui
@@ -633,7 +622,7 @@ pub fn render_global_context_limit_section(
                                             .items_center()
                                             .when(active, |d| d.bg(c(p.primary_container)))
                                             .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
-                                            .children_with_response(|ui| {
+                                            .show_with_response(|ui| {
                                                 label(
                                                     ui,
                                                     type_scale::SUB,
@@ -692,11 +681,6 @@ pub fn render_global_context_limit_section(
                     }
                 });
         });
-    #[cfg(any(test, feature = "test-probes"))]
-    LAST_AGENTS_PROBE.with(|slot| {
-        slot.borrow_mut().defaults_ctx_card_rect = Some(card_resp.rect());
-    });
-    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = card_resp;
 
     if apply_custom {

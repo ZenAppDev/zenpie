@@ -2,6 +2,7 @@ use crate::hub::{Request, Response};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, hairline_h, info_pill, label, mono_chip, mono_text, status_pill, subtle_pill, tonal_section,
     weight,
@@ -393,7 +394,7 @@ impl McpOAuthSheetState {
         let title = format!("OAuth 授权登录 · {}", self.server.label);
 
         ui.dialog(MCP_OAUTH_DIALOG_KEY).title(title).children(|ui| {
-            ui.column().w(480.0).gap(12.0).children(|ui| {
+            ui.column().w(480.0).gap(12.0).show(|ui| {
                 hairline_h(ui, p);
                 mono_text(ui, p.text_secondary, &self.server.url)
                     .w_fill()
@@ -423,8 +424,8 @@ impl McpOAuthSheetState {
                         .gap(8.0)
                         .bg(c(p.surface_container_high))
                         .border(1.0, c(p.hairline))
-                        .children(|ui| {
-                            ui.row().items_center().gap(6.0).children(|ui| {
+                        .show(|ui| {
+                            ui.row().items_center().gap(6.0).show(|ui| {
                                 status_pill(ui, p, Status::Warn, "需要域名访问授权");
                                 if let Some(stg) = stage {
                                     subtle_pill(ui, p, stage_label(stg));
@@ -437,12 +438,12 @@ impl McpOAuthSheetState {
                                 msg.unwrap_or("该 MCP 服务将 OAuth 认证托管在外部域名，需要你的明确许可后才会发起网络请求："),
                             )
                             .w_fill();
-                            ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
+                            ui.row().w_fill().flex_wrap().gap(6.0).show(|ui| {
                                 for h in hosts {
                                     mono_chip(ui, p, h);
                                 }
                             });
-                            ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                            ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
                                 if ui.button("取消").ghost().disabled(busy).clicked() {
                                     close_now = true;
                                 }
@@ -469,7 +470,7 @@ impl McpOAuthSheetState {
                                 "该服务端未开放动态客户端注册（或仅允许白名单客户端）。请在「编辑连接」中填写你自己的 OAuth App（Client ID / Client Secret / 固定回调端口）后再登录。",
                             )
                             .w_fill();
-                            ui.row().w_fill().flex_wrap().gap(8.0).children(|ui| {
+                            ui.row().w_fill().flex_wrap().gap(8.0).show(|ui| {
                                 if ui.button("配置自定义 OAuth App").primary().clicked() {
                                     open_edit = true;
                                 }
@@ -503,7 +504,7 @@ impl McpOAuthSheetState {
                             }
                         }
                         Some("port_bind_failed") => {
-                            ui.row().w_fill().flex_wrap().gap(8.0).children(|ui| {
+                            ui.row().w_fill().flex_wrap().gap(8.0).show(|ui| {
                                 if ui.button("改用自动临时端口重试").primary().clicked() {
                                     retry_ephemeral = true;
                                 }
@@ -521,14 +522,14 @@ impl McpOAuthSheetState {
                 }
 
                 if let Some(uri) = &self.verification_uri {
-                    tonal_section(ui, p).p(12.0).gap(8.0).children(|ui| {
+                    tonal_section(ui, p).p(12.0).gap(8.0).show(|ui| {
                         if let Some(iss) = &self.issuer {
-                            ui.row().w_fill().flex_wrap().items_center().gap(6.0).children(|ui| {
+                            ui.row().w_fill().flex_wrap().items_center().gap(6.0).show(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_secondary, "认证服务");
                                 mono_chip(ui, p, iss);
                             });
                         }
-                        ui.row().w_fill().flex_wrap().gap(8.0).children(|ui| {
+                        ui.row().w_fill().flex_wrap().gap(8.0).show(|ui| {
                             if ui
                                 .button("在浏览器中打开")
                                 .icon(IconName::ExternalLink)
@@ -550,7 +551,7 @@ impl McpOAuthSheetState {
                         });
                     });
 
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         field_label(
                             ui,
                             p,
@@ -572,7 +573,7 @@ impl McpOAuthSheetState {
                     .w_fill()
                     .justify_end()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         if ui.button("关闭").ghost().clicked() {
                             close_now = true;
                         }
@@ -664,15 +665,15 @@ pub fn render_inspector_oauth_section(
     match server.oauth.as_ref().filter(|o| o.enabled || o.signed_in) {
         Some(oauth) => {
             let (st, badge_label) = oauth_status_badge(oauth, now_secs);
-            ui.column().w_fill().gap(8.0).children(|ui| {
+            ui.column().w_fill().gap(8.0).show(|ui| {
                 ui.row()
                     .w_fill()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(8.0)
-                    .children(|ui| {
-                        ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                    .show(|ui| {
+                        ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                             label(ui, type_scale::BODY, p.text_primary, "OAuth 2.1 授权")
                                 .font_weight(weight(600));
                             status_pill(ui, p, st, badge_label);
@@ -683,7 +684,7 @@ pub fn render_inspector_oauth_section(
                                 subtle_pill(ui, p, "自定义 App");
                             }
                         });
-                        ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                        ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                             if !oauth.signed_in {
                                 if ui.button("OAuth 授权登录").primary().clicked() {
                                     action = InspectorOAuthAction::StartLogin;
@@ -757,7 +758,7 @@ pub fn render_inspector_oauth_section(
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
@@ -779,7 +780,7 @@ pub fn render_manual_oauth_secret_input(
     secret: &mut String,
     busy: bool,
 ) {
-    tonal_section(ui, p).p(10.0).gap(6.0).children(|ui| {
+    tonal_section(ui, p).p(10.0).gap(6.0).show(|ui| {
         label(
             ui,
             type_scale::SUB,

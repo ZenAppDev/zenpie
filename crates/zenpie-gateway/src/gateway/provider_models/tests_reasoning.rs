@@ -32,7 +32,7 @@ impl SlotHandler for MockCatalogPlugin {
         _method: &'a str,
         payload: &'a [u8],
     ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-        let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+        let v: Value = zenpie_x::json::from_slice(payload).unwrap_or(Value::Null);
         let call = v.get("call").unwrap_or(&v);
         let action = call.get("action").and_then(Value::as_str).unwrap_or("");
         let out = match action {
@@ -84,7 +84,7 @@ impl SlotHandler for MockCatalogPlugin {
             }
             _ => json!({"err": {"code": "unsupported", "message": "unsupported"}}),
         };
-        let bytes = serde_json::to_vec(&out).unwrap_or_default();
+        let bytes = zenpie_x::json::to_vec(&out).unwrap_or_default();
         Box::pin(async move { Ok(bytes) })
     }
 }
@@ -967,13 +967,13 @@ async fn selection_update_without_router_plugin_does_not_pollute_router_config()
             paths::PROVIDERS_MODELS_SELECTION
         ))
         .header("content-type", "application/json")
-        .body(serde_json::to_vec(&req).expect("serialize"))
+        .body(zenpie_x::json::to_vec(&req).expect("serialize"))
         .send()
         .await
         .expect("send selection");
     assert_eq!(resp.status(), 200);
     let body: ProviderModelsResponse =
-        serde_json::from_slice(&resp.bytes().await.expect("bytes")).expect("json");
+        zenpie_x::json::from_slice(&resp.bytes().await.expect("bytes")).expect("json");
     assert!(
         body.routes_added.is_empty(),
         "without Slot::Router active, routes_added must be empty: {:?}",

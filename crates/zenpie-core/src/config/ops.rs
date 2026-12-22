@@ -22,7 +22,7 @@ impl GatewayConfig {
                 });
             }
         };
-        let cfg: Self = serde_json::from_str(&text).map_err(|e| ConfigError::Parse {
+        let cfg: Self = zenpie_x::json::from_str(&text).map_err(|e| ConfigError::Parse {
             path: path.display().to_string(),
             reason: e.to_string(),
         })?;
@@ -38,7 +38,7 @@ impl GatewayConfig {
             path: path.display().to_string(),
             reason: e.to_string(),
         };
-        let text = serde_json::to_vec_pretty(self).map_err(|e| ConfigError::Parse {
+        let text = zenpie_x::json::to_vec_pretty(self).map_err(|e| ConfigError::Parse {
             path: path.display().to_string(),
             reason: e.to_string(),
         })?;

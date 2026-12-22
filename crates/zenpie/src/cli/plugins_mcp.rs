@@ -324,7 +324,7 @@ pub(super) fn mcp_stdio(
         if trimmed.is_empty() {
             continue;
         }
-        let parsed: serde_json::Value = match serde_json::from_str(trimmed) {
+        let parsed: serde_json::Value = match zenpie_x::json::from_str(trimmed) {
             Ok(v) => v,
             Err(e) => {
                 let err_line = serde_json::json!({
@@ -355,8 +355,8 @@ pub(super) fn mcp_stdio(
                 if bytes.is_empty() {
                     continue;
                 }
-                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    if let Ok(compact) = serde_json::to_string(&v) {
+                if let Ok(v) = zenpie_x::json::from_slice::<serde_json::Value>(&bytes) {
+                    if let Ok(compact) = zenpie_x::json::to_string(&v) {
                         let _ = writeln!(out, "{compact}");
                         let _ = out.flush();
                     }

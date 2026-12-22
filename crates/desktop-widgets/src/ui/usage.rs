@@ -209,80 +209,11 @@ pub fn effective_gen_ms(ttft_ms: Option<u64>, total_ms: u64, output_tokens: u64)
     }
 }
 
-pub use desktop_model::format::format_token_count;
-
-pub fn format_duration_ms(ms: u64) -> String {
-    if ms >= 60_000 {
-        format!("{}m{}s", ms / 60_000, (ms % 60_000) / 1_000)
-    } else if ms >= 1_000 {
-        let s = format!("{:.2}", ms as f64 / 1_000.0);
-        format!("{} s", s.trim_end_matches('0').trim_end_matches('.'))
-    } else {
-        format!("{ms} ms")
-    }
-}
-
-pub fn split_iso8601_time_and_offset(time_part: &str) -> Option<(&str, i64)> {
-    let trimmed = time_part.trim();
-    if let Some(stripped) = trimmed
-        .strip_suffix('Z')
-        .or_else(|| trimmed.strip_suffix('z'))
-    {
-        return Some((stripped, 0));
-    }
-    if let Some(idx) = trimmed.rfind(['+', '-'])
-        && idx > 0
-    {
-        let off_str = &trimmed[idx..];
-        let sign = if off_str.starts_with('+') {
-            1i64
-        } else {
-            -1i64
-        };
-        let body = &off_str[1..];
-        let (h_str, m_str) = match body.split_once(':') {
-            Some((h, m)) => (h, m),
-            None if body.len() == 4 && body.bytes().all(|b| b.is_ascii_digit()) => {
-                (&body[..2], &body[2..])
-            }
-            None => (body, "0"),
-        };
-        if let (Ok(hours), Ok(mins)) = (h_str.parse::<i64>(), m_str.parse::<i64>())
-            && (0..=23).contains(&hours)
-            && (0..=59).contains(&mins)
-        {
-            return Some((&trimmed[..idx], sign * (hours * 3_600 + mins * 60)));
-        }
-        return None;
-    }
-    Some((trimmed, 0))
-}
+pub use desktop_model::format::{format_duration_ms, format_token_count};
+pub use zenpie_x::local_time::split_iso8601_time_and_offset;
 
 pub fn parse_iso8601_unix_secs(raw: &str) -> Option<u64> {
-    let trimmed = raw.trim();
-    let (date_part, time_part) = trimmed
-        .split_once('T')
-        .or_else(|| trimmed.split_once(' '))?;
-    let mut d_it = date_part.split('-');
-    let year: i64 = d_it.next()?.parse().ok()?;
-    let month: u32 = d_it.next()?.parse().ok()?;
-    let day: u32 = d_it.next()?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || d_it.next().is_some() {
-        return None;
-    }
-    let (time_no_tz, offset_secs) = split_iso8601_time_and_offset(time_part)?;
-    let time_clean = time_no_tz.split('.').next().unwrap_or(time_no_tz);
-    let mut t_it = time_clean.split(':');
-    let hour: i64 = t_it.next()?.parse().ok()?;
-    let minute: i64 = t_it.next()?.parse().ok()?;
-    let second: i64 = t_it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=59).contains(&second) {
-        return None;
-    }
-    let days = zenpie_x::local_time::days_from_civil(year, month, day);
-    let naive_secs = days * 86_400 + hour * 3_600 + minute * 60 + second;
-    let utc_secs = naive_secs - offset_secs;
-    u64::try_from(utc_secs).ok()
+    zenpie_x::local_time::parse_iso8601_unix_secs(raw, false)
 }
 
 pub fn format_timestamp_hms(ms: u64) -> Option<String> {

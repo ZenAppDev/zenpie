@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::Json;
+use crate::gateway::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -409,7 +409,7 @@ async fn call_provider(
             ),
             "provider",
             function,
-            serde_json::to_vec(&args).unwrap_or_default(),
+            zenpie_x::json::to_vec(&args).unwrap_or_default(),
         )
         .await
         .map_err(|e| AdminError::new(StatusCode::BAD_GATEWAY, "plugin_error", e.to_string()))?;
@@ -536,7 +536,7 @@ pub(super) async fn finish(
         }),
     )
     .await?;
-    let secret = serde_json::to_string(&cred).unwrap_or_default();
+    let secret = zenpie_x::json::to_string(&cred).unwrap_or_default();
     let key = s.key.clone();
     let req_label = req.label.trim();
     let auto_label = cred

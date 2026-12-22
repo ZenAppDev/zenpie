@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderName, HeaderValue, StatusCode};
-use base64::Engine as _;
 use serde_json::{Value, json};
 use zenpie_api::{TraceHop, federation_headers};
 use zenpie_host::wasm::{Body, unwrap_result};
@@ -18,7 +17,7 @@ use super::route_resolve::{
 use super::telemetry::{ServedModelSlot, tap_upstream_served_model};
 use super::web_search;
 use crate::gateway::Shared;
-use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse};
+use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse, iter_wire_headers};
 use crate::gateway::protocol::attach_warning_header;
 use crate::gateway::provider_models::clamp_effort;
 use crate::gateway::routing::should_break_affinity;
@@ -40,23 +39,13 @@ pub(super) fn is_confirmed_quota_exhaustion(body: &[u8], markers: &[String]) -> 
 }
 
 fn parse_retry_after_header(headers: &[Value]) -> Option<Duration> {
-    for h in headers {
-        let Some(name) = h.get("name").and_then(Value::as_str) else {
-            continue;
-        };
+    for (name, raw) in iter_wire_headers(headers) {
         if !name.eq_ignore_ascii_case("retry-after") {
             continue;
         }
-        let Some(val_b64) = h.get("value").and_then(Value::as_str) else {
-            continue;
-        };
-        let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(val_b64) else {
-            continue;
-        };
-        let Ok(s) = std::str::from_utf8(&raw) else {
-            continue;
-        };
-        if let Ok(secs) = s.trim().parse::<u64>() {
+        if let Ok(s) = std::str::from_utf8(&raw)
+            && let Ok(secs) = s.trim().parse::<u64>()
+        {
             return Some(Duration::from_secs(secs.clamp(1, 300)));
         }
     }
@@ -375,7 +364,7 @@ pub(super) async fn dispatch_provider_candidate(
         };
         let call = plugin
             .call_with_bodies(&provider_ctx, "provider", "call", vec![attempt_body], |h| {
-                serde_json::to_vec(&json!({
+                zenpie_x::json::to_vec(&json!({
                     "provider-id": &provider,
                     "cred": {"pool": &pool},
                     "req": {"method": "POST", "url": &upstream_path, "headers": &headers_json, "body": h[0], "timeout-ms": 600_000},
@@ -623,7 +612,7 @@ pub(super) async fn dispatch_provider_candidate(
                                 "call",
                                 vec![Body::from_bytes(rewritten.body)],
                                 |h| {
-                                    serde_json::to_vec(&json!({
+                                    zenpie_x::json::to_vec(&json!({
                                         "provider-id": &provider,
                                         "cred": {"pool": &pool},
                                         "req": {"method": "POST", "url": &upstream_path, "headers": &headers_json, "body": h[0], "timeout-ms": 600_000},

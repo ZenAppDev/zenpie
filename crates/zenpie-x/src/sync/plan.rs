@@ -336,7 +336,7 @@ impl SyncState {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), SyncError> {
-        let val = serde_json::to_value(self).map_err(|e| SyncError::Invalid(e.to_string()))?;
+        let val = crate::json::to_value(self).map_err(|e| SyncError::Invalid(e.to_string()))?;
         let bytes = canonical_json_bytes(&val);
         atomic_write(path, &bytes).map_err(|e| SyncError::Io(e.to_string()))
     }

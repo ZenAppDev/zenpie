@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -31,7 +32,7 @@ impl TrayPopoverView {
                 .items_center()
                 .justify_center()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     ui.row()
                         .size(36.0, 36.0)
                         .rounded_full()
@@ -40,7 +41,7 @@ impl TrayPopoverView {
                             if p.is_dark() { 0.72 } else { 0.90 },
                         ))
                         .center()
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.icon(IconName::Terminal)
                                 .size(18.0)
                                 .text_color(c(p.text_secondary));
@@ -63,7 +64,7 @@ impl TrayPopoverView {
                         .bg(c(p.primary_container))
                         .hover(|s| s.bg(primary_hover))
                         .center()
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             ui.text("前往配置 AI 工具")
                                 .text_size(12.5)
                                 .font_weight(weight(500))
@@ -89,8 +90,8 @@ impl TrayPopoverView {
         let mut action: Option<AgentAction> = None;
         let mut pager_action = PagerAction::None;
 
-        ui.column().w_fill().gap(8.0).children(|ui| {
-            Self::tonal_panel(ui, p).children(|ui| {
+        ui.column().w_fill().gap(8.0).show(|ui| {
+            Self::tonal_panel(ui, p).show(|ui| {
                 for (offset, agent) in page_agents.iter().enumerate() {
                     if offset > 0 {
                         ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.65));
@@ -112,7 +113,7 @@ impl TrayPopoverView {
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     ui.text(format_args!("已发现 {} 个 AI 工具", snap.agents.len()))
                         .text_size(12.0)
                         .line_height(16.0)
@@ -120,9 +121,9 @@ impl TrayPopoverView {
                         .text_color(c(p.text_tertiary))
                         .truncate();
 
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.row().items_center().gap(8.0).show(|ui| {
                         pager_action = Self::render_pager(ui, p, page, total_pages);
-                        let (_, link_resp) = ui.row().items_center().children_with_response(|ui| {
+                        let (_, link_resp) = ui.row().items_center().show_with_response(|ui| {
                             ui.text("在主窗口管理 →")
                                 .text_size(12.0)
                                 .font_weight(weight(500))
@@ -202,7 +203,7 @@ impl TrayPopoverView {
             .items_center()
             .justify_between()
             .gap(8.0)
-            .children(|ui| {
+            .show(|ui| {
                 let (_, open_resp) = ui
                     .row()
                     .w_fill()
@@ -210,8 +211,8 @@ impl TrayPopoverView {
                     .items_center()
                     .justify_between()
                     .gap(8.0)
-                    .children_with_response(|ui| {
-                        ui.row().w_fill().items_center().gap(10.0).children(|ui| {
+                    .show_with_response(|ui| {
+                        ui.row().w_fill().items_center().gap(10.0).show(|ui| {
                             plugin_icon_badge(
                                 ui,
                                 p,
@@ -221,7 +222,7 @@ impl TrayPopoverView {
                                 26.0,
                                 14.0,
                             );
-                            ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                                 ui.text(&agent.name)
                                     .w_fill()
                                     .text_size(13.0)
@@ -242,18 +243,14 @@ impl TrayPopoverView {
                             });
                         });
 
-                        ui.row()
-                            .max_w(164.0)
-                            .min_w(0.0)
-                            .items_center()
-                            .children(|ui| {
-                                ui.text(&agent.active_model)
-                                    .text_size(12.0)
-                                    .font_weight(weight(500))
-                                    .line_height(16.0)
-                                    .text_color(c(p.text_secondary))
-                                    .truncate();
-                            });
+                        ui.row().max_w(164.0).min_w(0.0).items_center().show(|ui| {
+                            ui.text(&agent.active_model)
+                                .text_size(12.0)
+                                .font_weight(weight(500))
+                                .line_height(16.0)
+                                .text_color(c(p.text_secondary))
+                                .truncate();
+                        });
                     });
                 pointer_on_hover(ui, &open_resp);
                 if open_resp.clicked() {
@@ -273,7 +270,7 @@ impl TrayPopoverView {
                     .hover(|s| s.bg(ctx_hover))
                     .items_center()
                     .gap(3.0)
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         ui.text(&ctx_label)
                             .text_size(11.0)
                             .font_weight(weight(if ctx_active { 600 } else { 500 }))
@@ -318,7 +315,7 @@ impl TrayPopoverView {
         let is_default = agent.context_cap.is_none();
         let mut picked = None;
 
-        ui.column().w_fill().children(|ui| {
+        ui.column().w_fill().show(|ui| {
             ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.65));
             ui.row()
                 .w_fill()
@@ -328,13 +325,13 @@ impl TrayPopoverView {
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     ui.text("上下文")
                         .text_size(11.0)
                         .text_color(c(p.text_tertiary))
                         .truncate();
 
-                    ui.row().w_fill().items_center().gap(4.0).children(|ui| {
+                    ui.row().w_fill().items_center().gap(4.0).show(|ui| {
                         let def_hover = state_layer_hover(p, is_default);
                         let (_, def_resp) = ui
                             .row()
@@ -348,7 +345,7 @@ impl TrayPopoverView {
                             })
                             .hover(|s| s.bg(def_hover))
                             .items_center()
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 ui.text("默认")
                                     .text_size(11.0)
                                     .font_weight(weight(if is_default { 600 } else { 500 }))
@@ -385,7 +382,7 @@ impl TrayPopoverView {
                                 })
                                 .hover(|s| s.bg(chip_hover))
                                 .items_center()
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     ui.text(chip_label)
                                         .text_size(11.0)
                                         .font_weight(weight(if selected { 600 } else { 500 }))
@@ -413,7 +410,7 @@ impl TrayPopoverView {
     }
 
     fn apply_agent_context_cap(&mut self, agent_id: String, cap: Option<u64>) {
-        self.store.update(|s| {
+        self.popup.store.update(|s| {
             for agent in &mut s.agents {
                 if agent.agent_id == agent_id {
                     agent.context_cap = cap;

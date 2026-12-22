@@ -55,7 +55,7 @@ pub(crate) enum RouterStepReply<C> {
 pub(crate) fn parse_router_reply<C: serde::de::DeserializeOwned>(v: Value) -> RouterStepReply<C> {
     match v {
         Value::Array(_) => RouterStepReply::Resolved {
-            candidates: serde_json::from_value(v).unwrap_or_default(),
+            candidates: zenpie_x::json::from_value(v).unwrap_or_default(),
             decision: None,
         },
         Value::Object(mut map) => {
@@ -64,11 +64,11 @@ pub(crate) fn parse_router_reply<C: serde::de::DeserializeOwned>(v: Value) -> Ro
             }
             let candidates = map
                 .remove("candidates")
-                .and_then(|c| serde_json::from_value(c).ok())
+                .and_then(|c| zenpie_x::json::from_value(c).ok())
                 .unwrap_or_default();
             let decision = map
                 .remove("decision")
-                .and_then(|d| serde_json::from_value(d).ok());
+                .and_then(|d| zenpie_x::json::from_value(d).ok());
             RouterStepReply::Resolved {
                 candidates,
                 decision,

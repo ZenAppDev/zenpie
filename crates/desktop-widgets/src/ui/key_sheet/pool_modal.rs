@@ -2,6 +2,7 @@ use super::PendingHubCall;
 use crate::hub;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, hairline_h, label};
 use crate::ui::motion::{entrance, modal_scrim, overlay_shadow};
 use cpui::{Place, Ui};
@@ -113,7 +114,7 @@ impl PoolKeyModalState {
             .center()
             .p(24.0)
             .bg(scrim)
-            .children(|ui| {
+            .show(|ui| {
                 ui.column()
                     .w(440.0)
                     .max_w(480.0)
@@ -125,7 +126,7 @@ impl PoolKeyModalState {
                     .shadow(blur, oy, shadow_col)
                     .offset(0.0, 8.0 * (1.0 - shown))
                     .opacity(shown)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::H1, p.text_primary, &self.title).w_fill();
                         if let Some(desc) = &self.description {
                             label(ui, type_scale::SUB, p.text_secondary, desc).w_fill();
@@ -136,7 +137,7 @@ impl PoolKeyModalState {
                                 .p(10.0)
                                 .rounded(8.0)
                                 .bg(c(p.error_soft))
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(ui, type_scale::SUB, p.error, err).w_fill();
                                 });
                         }
@@ -166,7 +167,7 @@ impl PoolKeyModalState {
                         }
 
                         hairline_h(ui, p);
-                        ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                        ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
                             if ui.button("取消").ghost().disabled(busy).clicked() {
                                 close_clicked = true;
                             }

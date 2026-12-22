@@ -124,7 +124,6 @@ pub struct BodyTable {
     bodies: BTreeMap<u32, Body>,
     writers: BTreeMap<u32, mpsc::Sender<Result<Bytes, PluginError>>>,
     next: u32,
-    created: u64,
 }
 
 impl BodyTable {
@@ -136,7 +135,6 @@ impl BodyTable {
             ));
         }
         self.next = self.next.wrapping_add(1).max(1);
-        self.created += 1;
         Ok(self.next)
     }
 
@@ -195,12 +193,9 @@ impl BodyTable {
         }
     }
 
+    #[cfg(test)]
     pub fn live(&self) -> usize {
         self.bodies.len() + self.writers.len()
-    }
-
-    pub fn created(&self) -> u64 {
-        self.created
     }
 
     pub(crate) fn active_writers(&self) -> Vec<mpsc::Sender<Result<Bytes, PluginError>>> {

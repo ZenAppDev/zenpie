@@ -82,7 +82,7 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
         Value::Array(spec.models.iter().cloned().map(Value::String).collect()),
     );
     if !spec.model_details.is_empty()
-        && let Ok(details_val) = serde_json::to_value(spec.model_details)
+        && let Ok(details_val) = zenpie_x::json::to_value(spec.model_details)
     {
         gateway.insert("model_details".into(), details_val);
     }
@@ -123,7 +123,7 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
     if !spec.policy.tier_models.is_empty() {
         gateway.insert(
             "tier_models".into(),
-            serde_json::to_value(&spec.policy.tier_models).unwrap_or(Value::Null),
+            zenpie_x::json::to_value(&spec.policy.tier_models).unwrap_or(Value::Null),
         );
     }
     let mut root = Map::new();
@@ -352,7 +352,7 @@ async fn load_router_settings(
         .router_config()
         .await
         .ok()
-        .and_then(|cfg| serde_json::to_value(cfg).ok())
+        .and_then(|cfg| zenpie_x::json::to_value(cfg).ok())
 }
 
 fn format_host_plan_error(err: zenpie_agent::HostError) -> String {

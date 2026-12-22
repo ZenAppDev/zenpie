@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::matrix::third_party::*;
 
 use cpui::Ui;
@@ -45,20 +46,20 @@ impl ShellView {
         let mut cancel_pending = false;
         let mut confirm_pending = false;
 
-        padded_page(ui).gap(16.0).children(|ui| {
+        padded_page(ui).gap(16.0).show(|ui| {
             page_header_bar(ui, &p, &title, None, |ui| {
                 if ui.button("刷新").outline().clicked() {
                     refresh_clicked = true;
                 }
             });
 
-            scroll_column(ui).gap(16.0).children(|ui| {
+            scroll_column(ui).gap(16.0).show(|ui| {
                 if loading {
-                    tonal_section(ui, &p).p(20.0).children(|ui| {
+                    tonal_section(ui, &p).p(20.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "正在加载扩展界面…");
                     });
                 } else if let Some(err_msg) = &err {
-                    tonal_section(ui, &p).p(20.0).gap(8.0).children(|ui| {
+                    tonal_section(ui, &p).p(20.0).gap(8.0).show(|ui| {
                         label(ui, type_scale::GROUP, p.error, "无法加载扩展信息");
                         label(ui, type_scale::SUB, p.text_secondary, err_msg).w_fill();
                     });
@@ -69,11 +70,11 @@ impl ShellView {
                         StatusTone::Error => Status::Error,
                         _ => Status::Idle,
                     };
-                    tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
+                    tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
                         if let Some(summary) =
                             view.summary.as_deref().filter(|s| !s.trim().is_empty())
                         {
-                            ui.row().items_center().gap(8.0).children(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
                                 dot(ui, &p, overall);
                                 label(ui, type_scale::BODY, p.text_primary, summary)
                                     .font_weight(weight(600));
@@ -103,9 +104,9 @@ impl ShellView {
                                 .items_center()
                                 .justify_between()
                                 .gap(12.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(ui, type_scale::SUB, p.text_secondary, &item.label);
-                                    ui.row().min_w(0.0).items_center().gap(6.0).children(|ui| {
+                                    ui.row().min_w(0.0).items_center().gap(6.0).show(|ui| {
                                         if show_dot {
                                             dot(ui, &p, st);
                                         }
@@ -137,9 +138,9 @@ impl ShellView {
 
                 if !all_actions.is_empty() {
                     section_divider(ui, &p);
-                    tonal_section(ui, &p).p(18.0).gap(10.0).children(|ui| {
+                    tonal_section(ui, &p).p(18.0).gap(10.0).show(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "可用操作");
-                        ui.row().w_fill().flex_wrap().gap(8.0).children(|ui| {
+                        ui.row().w_fill().flex_wrap().gap(8.0).show(|ui| {
                             for act in &all_actions {
                                 let act_label = if act.label.trim().is_empty() {
                                     act.id.as_str()
@@ -242,7 +243,7 @@ fn render_third_party_confirm_panel(
         .rounded(10.0)
         .bg(c(p.surface_container_high))
         .gap(8.0)
-        .children(|ui| {
+        .show(|ui| {
             label(ui, type_scale::BODY, p.text_primary, &confirm_msg).w_fill();
             if let Some(err) = &pending.error {
                 label(ui, type_scale::SUB, p.error, err).w_fill();
@@ -252,7 +253,7 @@ fn render_third_party_confirm_panel(
                 .form
                 .render(ui, p, "tp-act", &pending.action.inputs, false);
 
-            ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+            ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
                 if ui.button("取消").ghost().clicked() {
                     cancelled = true;
                 }

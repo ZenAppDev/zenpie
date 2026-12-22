@@ -268,7 +268,8 @@ impl PluginCenter {
                     .preview_update_json(&self.cache_dir, id, source)
                     .await
                     .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-                serde_json::from_value(raw).map_err(|e| PluginCenterError::Decode(e.to_string()))?
+                zenpie_x::json::from_value(raw)
+                    .map_err(|e| PluginCenterError::Decode(e.to_string()))?
             }
         };
         Ok(ApprovalDialogModel::from_diff(diff, host))
@@ -291,7 +292,8 @@ impl PluginCenter {
                     .preview_update_json(&self.cache_dir, id, None)
                     .await
                     .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-                serde_json::from_value(raw).map_err(|e| PluginCenterError::Decode(e.to_string()))?
+                zenpie_x::json::from_value(raw)
+                    .map_err(|e| PluginCenterError::Decode(e.to_string()))?
             }
         };
         Ok(ApprovalDialogModel::from_diff(diff, host))
@@ -323,7 +325,7 @@ impl PluginCenter {
                         .preview_repo_json(&self.cache_dir, repository, release_api_url)
                         .await
                         .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-                    let diff: PluginUpdateDiff = serde_json::from_value(raw)
+                    let diff: PluginUpdateDiff = zenpie_x::json::from_value(raw)
                         .map_err(|e| PluginCenterError::Decode(e.to_string()))?;
                     return Ok(ApprovalDialogModel::from_diff(diff, PluginHost::Local));
                 }

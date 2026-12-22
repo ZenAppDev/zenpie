@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::Json;
+use crate::gateway::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -163,7 +163,7 @@ pub(crate) fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor>
     };
     arr.iter()
         .filter_map(|item| {
-            let d: RawProviderDescriptor = serde_json::from_value(item.clone()).ok()?;
+            let d: RawProviderDescriptor = zenpie_x::json::from_value(item.clone()).ok()?;
             let id = non_empty_trimmed(Some(d.id))?;
             let name = non_empty_trimmed(Some(d.name)).unwrap_or_else(|| id.clone());
             let pool = non_empty_trimmed(Some(d.pool)).unwrap_or_else(|| id.clone());
@@ -331,7 +331,7 @@ pub(super) fn interpret_quota_value(
                 };
             }
             Some("ok") | None => {
-                return match serde_json::from_value::<ProviderQuotaSnapshot>(ok_val.clone()) {
+                return match zenpie_x::json::from_value::<ProviderQuotaSnapshot>(ok_val.clone()) {
                     Ok(mut snap) => {
                         if snap.windows.is_empty()
                             && let Some(win) = synthesize_summary_window(&ok_val, &snap)
@@ -800,7 +800,7 @@ pub(super) async fn fetch_providers_quota(
                         s.provider_oauth
                             .ensure_pool_fresh_before_call(&s, &plugin_id, &desc.id, &pool)
                             .await;
-                        let args = serde_json::to_vec(&json!({
+                        let args = zenpie_x::json::to_vec(&json!({
                             "provider-id": desc.id,
                             "cred": {"pool": pool},
                         }))

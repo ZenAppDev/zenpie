@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::{Color, Key, Place, Ui};
 use cpui_icons::IconName;
 
@@ -476,7 +477,7 @@ impl ShellView {
             .pt(80.0 + (1.0 - shown) * 8.0)
             .bg(Color::hex(0x000000).alpha(scrim_alpha))
             .items_center()
-            .children_with_response(|ui| {
+            .show_with_response(|ui| {
                 ui.column()
                     .w(560.0)
                     .p(14.0)
@@ -486,7 +487,7 @@ impl ShellView {
                     .border(1.0, c(p.border_strong))
                     .shadow(sh_blur, sh_off, sh_col)
                     .opacity(shown)
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.row()
                             .w_fill()
                             .px(12.0)
@@ -496,7 +497,7 @@ impl ShellView {
                             .bg(c(p.surface_container_high))
                             .items_center()
                             .justify_between()
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.icon(if is_pairing_query {
                                     IconName::Globe
                                 } else {
@@ -534,7 +535,7 @@ impl ShellView {
                                     }
                                 }
 
-                                let (_, esc_resp) = ui.row().children_with_response(|ui| {
+                                let (_, esc_resp) = ui.row().show_with_response(|ui| {
                                     mono_chip(ui, &p, "Esc");
                                 });
                                 pointer_on_hover(ui, &esc_resp);
@@ -543,9 +544,9 @@ impl ShellView {
                                 }
                             });
 
-                        bounded_scroll_box(ui, 340.0).gap(2.0).children(|ui| {
+                        bounded_scroll_box(ui, 340.0).gap(2.0).show(|ui| {
                             if filtered.is_empty() {
-                                ui.row().p(16.0).children(|ui| {
+                                ui.row().p(16.0).show(|ui| {
                                     label(ui, type_scale::SUB, p.text_secondary, "未找到匹配条目");
                                 });
                             } else {
@@ -561,7 +562,7 @@ impl ShellView {
                                         .rounded(size::COMPACT_TRACK_RADIUS)
                                         .when(is_sel, |r| r.bg(c(p.primary_container)))
                                         .hover(|s| s.bg(hover_bg))
-                                        .children_with_response(|ui| {
+                                        .show_with_response(|ui| {
                                             {
                                                 let title_el = label(
                                                     ui,

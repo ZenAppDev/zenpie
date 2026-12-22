@@ -14,10 +14,11 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::gateway::Json;
+use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::post;
-use axum::{Json, Router};
 use reqwest::Url;
 use serde_json::{Value, json};
 use zenpie_api::{
@@ -460,7 +461,7 @@ pub(super) fn commit_oauth_credential_and_meta(
         ));
     }
     let secret_json =
-        serde_json::to_string(credential).map_err(|e| GatewayError::Config(e.to_string()))?;
+        zenpie_x::json::to_string(credential).map_err(|e| GatewayError::Config(e.to_string()))?;
     let master_key = s.key.clone();
     let rotated = s.mutate_config(audit_what, |cfg| {
         patch_server_oauth_in_config(cfg, plugin_id, server_id, next_oauth, guard)?;

@@ -226,8 +226,8 @@ fn large_multi_skill_sync_uses_tiny_ref_json_and_reuses_catalog_across_agents() 
         policy: &policy,
     });
 
-    let serialized_a = serde_json::to_vec(&input_a).expect("serialize input_a");
-    let serialized_b = serde_json::to_vec(&input_b).expect("serialize input_b");
+    let serialized_a = zenpie_x::json::to_vec(&input_a).expect("serialize input_a");
+    let serialized_b = zenpie_x::json::to_vec(&input_b).expect("serialize input_b");
     assert!(
         serialized_a.len() < 16 * 1024,
         "plan-sync JSON should carry tiny ref tokens, got {} bytes",

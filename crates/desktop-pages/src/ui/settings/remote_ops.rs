@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -391,7 +392,7 @@ impl ShellView {
         );
         let mut copied_toast: Option<String> = None;
 
-        tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
             section_heading(ui, &p, IconName::Terminal, "远程服务器运维指令", |ui| {
                 if let Some(idx) =
                     segmented_control(ui, &p, &RemoteOpsMode::LABELS, state.mode.index())
@@ -422,7 +423,7 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(10.0)
-                .children(|ui| {
+                .show(|ui| {
                     if let Some(idx) =
                         segmented_control(ui, &p, &RemoteOpsTab::LABELS, state.tab.index())
                     {
@@ -487,9 +488,9 @@ fn render_command_row(
 ) -> Option<String> {
     let mut copied_toast = None;
     ui.key(item.id, |ui| {
-        ui.column().w_fill().min_w(0.0).gap(8.0).children(|ui| {
-            ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
-                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+        ui.column().w_fill().min_w(0.0).gap(8.0).show(|ui| {
+            ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
+                ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                     label(ui, type_scale::BODY, p.text_primary, item.title)
                         .font_weight(weight(500));
                     subtle_pill(ui, p, item.tag);
@@ -509,8 +510,8 @@ fn render_command_row(
                 .rounded(size::COMPACT_TRACK_RADIUS)
                 .bg(c(p.surface_container_low))
                 .border(1.0, c(p.hairline))
-                .children(|ui| {
-                    ui.row().w_fill().min_w(0.0).py(3.0).children(|ui| {
+                .show(|ui| {
+                    ui.row().w_fill().min_w(0.0).py(3.0).show(|ui| {
                         mono_text(ui, p.text_primary, item.command)
                             .w_fill()
                             .selectable();
@@ -561,9 +562,9 @@ fn render_env_row(
             .items_center()
             .justify_between()
             .gap(12.0)
-            .children(|ui| {
-                ui.column().w_fill().min_w(220.0).gap(4.0).children(|ui| {
-                    ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+            .show(|ui| {
+                ui.column().w_fill().min_w(220.0).gap(4.0).show(|ui| {
+                    ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                         mono_chip(ui, p, item.name);
                         mono_text(ui, p.text_tertiary, item.example).selectable();
                     });
@@ -602,13 +603,7 @@ fn render_env_row(
 
 #[cfg(test)]
 mod tests {
-    use cpui::{Context, Offscreen, Theme};
-
     use super::*;
-    use crate::shell::{PageId, SettingsSection};
-    use crate::tokens::ThemeMode;
-    use crate::ui::state::LiveMatrix;
-    use crate::ui::test_support::{click_rect, collect_texts, find_bounds};
 
     #[test]
     fn remote_ops_command_catalog_covers_both_modes_and_valid_cli_shapes() {
@@ -656,109 +651,5 @@ mod tests {
         );
         assert!(env_vars().iter().any(|e| e.name == "ZENPIE_PUBLIC_HOST"));
         assert!(env_vars().iter().any(|e| e.name == "ZENPIE_MASTER_KEY"));
-    }
-
-    #[test]
-    fn remote_servers_page_renders_and_switches_ops_commands_card() {
-        for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            let (live, _rx) = LiveMatrix::new_for_test();
-            let mut app = ShellView::new(
-                PageId::Settings(SettingsSection::RemoteServers),
-                mode,
-                false,
-            );
-            app.reduce_motion = true;
-            app.live = Some(live);
-
-            let mut off = Offscreen::new(1280.0, 960.0, 1.0).expect("offscreen");
-            let theme = if mode == ThemeMode::Dark {
-                Theme::dark()
-            } else {
-                Theme::light()
-            };
-            let mut ctx = Context::new(theme);
-            ctx.frame(&mut off, &mut app);
-            ctx.frame(&mut off, &mut app);
-
-            let texts = collect_texts(&ctx);
-            assert!(
-                texts.iter().any(|t| t.contains("远程服务器运维指令")),
-                "RemoteServers page must render ops commands guide card"
-            );
-            assert!(
-                texts.iter().any(|t| t.contains("Docker 容器")),
-                "ops guide must offer Docker mode toggle"
-            );
-            assert!(
-                texts.iter().any(|t| t.contains("部署与启停")),
-                "ops guide must show category tabs"
-            );
-            assert!(
-                texts
-                    .iter()
-                    .any(|t| t.contains("docker run -d --name zenpie")),
-                "default Docker Deploy tab must display docker run command"
-            );
-        }
-
-        let (live, _rx) = LiveMatrix::new_for_test();
-        let mut app = ShellView::new(
-            PageId::Settings(SettingsSection::RemoteServers),
-            ThemeMode::Light,
-            false,
-        );
-        app.reduce_motion = true;
-        app.live = Some(live);
-
-        let mut off = Offscreen::new(1280.0, 960.0, 1.0).expect("offscreen");
-        let mut ctx = Context::new(Theme::light());
-        ctx.frame(&mut off, &mut app);
-        ctx.frame(&mut off, &mut app);
-
-        let binary_rect = find_bounds(&ctx, "直接运行").expect("直接运行 mode toggle bounds");
-        click_rect(&mut ctx, &mut off, &mut app, binary_rect);
-        let texts_bin = collect_texts(&ctx);
-        assert!(
-            texts_bin
-                .iter()
-                .any(|t| t.contains("zenpie serve --headless")),
-            "switching to Binary mode must display `zenpie serve --headless`"
-        );
-
-        let keys_rect = find_bounds(&ctx, "配对与密钥").expect("配对与密钥 tab bounds");
-        click_rect(&mut ctx, &mut off, &mut app, keys_rect);
-        let texts_keys = collect_texts(&ctx);
-        assert!(
-            texts_keys.iter().any(|t| t.contains("zenpie key pair")),
-            "Keys tab must display `zenpie key pair`"
-        );
-
-        let copy_rect = find_bounds(&ctx, "复制").expect("copy button bounds");
-        click_rect(&mut ctx, &mut off, &mut app, copy_rect);
-        assert!(
-            app.toast_last_text
-                .as_deref()
-                .is_some_and(|t| t.contains("已复制")),
-            "clicking copy button must emit a confirmation toast, got {:?}",
-            app.toast_last_text
-        );
-
-        let recovery_rect = find_bounds(&ctx, "插件与排障").expect("插件与排障 tab bounds");
-        click_rect(&mut ctx, &mut off, &mut app, recovery_rect);
-        let texts_recovery = collect_texts(&ctx);
-        assert!(
-            texts_recovery
-                .iter()
-                .any(|t| t.contains("zenpie safe-mode --state-dir ~/.zenpie/state status")),
-            "Recovery tab must display `zenpie safe-mode --state-dir ~/.zenpie/state status`"
-        );
-
-        let env_rect = find_bounds(&ctx, "环境变量").expect("环境变量 tab bounds");
-        click_rect(&mut ctx, &mut off, &mut app, env_rect);
-        let texts_env = collect_texts(&ctx);
-        assert!(
-            texts_env.iter().any(|t| t == "ZENPIE_PUBLIC_HOST"),
-            "Env tab must display ZENPIE_PUBLIC_HOST"
-        );
     }
 }

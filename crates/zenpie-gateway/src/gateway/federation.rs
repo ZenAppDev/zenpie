@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::gateway::Json;
+use axum::Router;
 use axum::extract::{Path as UrlPath, State};
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use zenpie_api::{
@@ -29,7 +30,7 @@ pub(crate) fn load_or_create_instance_id(
 ) -> Result<String, GatewayError> {
     let path = data_dir.join("instance.json");
     if let Ok(raw) = std::fs::read(&path)
-        && let Ok(parsed) = serde_json::from_slice::<InstanceIdentity>(&raw)
+        && let Ok(parsed) = zenpie_x::json::from_slice::<InstanceIdentity>(&raw)
         && !parsed.instance_id.trim().is_empty()
     {
         if cfg.instance_id != parsed.instance_id {
@@ -44,7 +45,7 @@ pub(crate) fn load_or_create_instance_id(
         raw.chars().take(25).collect()
     };
     cfg.instance_id = id.clone();
-    let bytes = serde_json::to_vec_pretty(&InstanceIdentity {
+    let bytes = zenpie_x::json::to_vec_pretty(&InstanceIdentity {
         instance_id: id.clone(),
     })
     .map_err(|e| GatewayError::Config(e.to_string()))?;
@@ -310,7 +311,7 @@ async fn fetch_peer_catalog(
         let msg = String::from_utf8_lossy(&bytes);
         return Err((health, format!("HTTP {}: {}", status.as_u16(), msg.trim())));
     }
-    let catalog: FederationCatalog = serde_json::from_slice(&bytes).map_err(|e| {
+    let catalog: FederationCatalog = zenpie_x::json::from_slice(&bytes).map_err(|e| {
         (
             PeerHealth::Degraded,
             format!("远程服务器返回的模型与工具列表格式错误：{e}"),

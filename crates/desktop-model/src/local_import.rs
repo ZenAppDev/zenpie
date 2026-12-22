@@ -473,11 +473,11 @@ fn read_local_import_source_with_env(
                 return Err("凭据文件超过 256 KiB 安全上限".into());
             }
             let content = fs::read_to_string(path).map_err(|e| format!("读取凭据文件失败：{e}"))?;
-            if !serde_json::from_str::<Value>(&content).is_ok_and(|v| v.is_object()) {
+            if !zenpie_x::json::from_str::<Value>(&content).is_ok_and(|v| v.is_object()) {
                 return Err("本机凭据文件必须是 JSON 对象".into());
             }
             let companion = if let Some(spec) = companion_from_field
-                && let Ok(parsed) = serde_json::from_str::<Value>(&content)
+                && let Ok(parsed) = zenpie_x::json::from_str::<Value>(&content)
                 && let Some(raw_token) = parsed
                     .get(&spec.field)
                     .and_then(Value::as_str)
@@ -530,7 +530,7 @@ fn read_local_import_source_with_env(
         }
     };
 
-    serde_json::to_string(&payload).map_err(|e| format!("序列化本机导入载荷失败：{e}"))
+    zenpie_x::json::to_string(&payload).map_err(|e| format!("序列化本机导入载荷失败：{e}"))
 }
 
 fn read_same_dir_companion(
@@ -558,7 +558,7 @@ fn read_same_dir_companion(
     env.check_allowed_path(&comp_canon, &spec.manifest_path, allowed_paths)?;
     let content =
         fs::read_to_string(&comp_canon).map_err(|e| format!("读取伴随注册文件失败：{e}"))?;
-    if !serde_json::from_str::<Value>(&content).is_ok_and(|v| v.is_object()) {
+    if !zenpie_x::json::from_str::<Value>(&content).is_ok_and(|v| v.is_object()) {
         return Err("伴随凭据文件必须是 JSON 对象".into());
     }
     Ok(Some(content))
@@ -633,7 +633,7 @@ mod tests {
         assert!(probed.sources[0].is_detected());
 
         let raw = read_local_import_source_with_env(&probed.sources[0], &env).expect("read");
-        let parsed: Value = serde_json::from_str(&raw).expect("json");
+        let parsed: Value = zenpie_x::json::from_str(&raw).expect("json");
         assert_eq!(parsed["local_import"]["source_id"], "ide");
         assert!(
             parsed["local_import"]["content"]
@@ -680,7 +680,7 @@ mod tests {
         });
         let probed = probe_local_import_with_env(&spec, &env).expect("probe");
         let raw = read_local_import_source_with_env(&probed.sources[0], &env).expect("read");
-        let parsed: Value = serde_json::from_str(&raw).expect("json");
+        let parsed: Value = zenpie_x::json::from_str(&raw).expect("json");
         assert!(parsed["local_import"]["companion"].is_null());
     }
 
@@ -765,7 +765,7 @@ mod tests {
         let probed = probe_local_import_with_env(&spec, &env).expect("probe");
         assert!(probed.sources[0].is_detected());
         let raw = read_local_import_source_with_env(&probed.sources[0], &env).expect("read");
-        let parsed: Value = serde_json::from_str(&raw).expect("json");
+        let parsed: Value = zenpie_x::json::from_str(&raw).expect("json");
         assert_eq!(parsed["local_import"]["kind"], "sqlite_kv");
         assert!(
             parsed["local_import"]["kv"]["demo:token"]

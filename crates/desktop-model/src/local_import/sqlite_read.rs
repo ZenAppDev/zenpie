@@ -145,20 +145,21 @@ impl SqliteImage {
         &self,
         root_page: u32,
         max_payload_bytes: usize,
-        on_row: &mut impl FnMut(Option<i64>, Vec<CellValue>) -> Result<ControlFlow<()>, String>,
+        on_row: &mut dyn FnMut(Option<i64>, Vec<CellValue>) -> Result<ControlFlow<()>, String>,
     ) -> Result<(), String> {
         let mut visited = BTreeSet::new();
         let _ = self.visit_page(root_page, 0, max_payload_bytes, &mut visited, on_row)?;
         Ok(())
     }
 
+    #[inline(never)]
     fn visit_page(
         &self,
         page_no: u32,
         depth: usize,
         max_payload_bytes: usize,
         visited: &mut BTreeSet<u32>,
-        on_row: &mut impl FnMut(Option<i64>, Vec<CellValue>) -> Result<ControlFlow<()>, String>,
+        on_row: &mut dyn FnMut(Option<i64>, Vec<CellValue>) -> Result<ControlFlow<()>, String>,
     ) -> Result<ControlFlow<()>, String> {
         if depth > MAX_BTREE_DEPTH {
             return Err("SQLite B-Tree 深度超过安全上限".into());

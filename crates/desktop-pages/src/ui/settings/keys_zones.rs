@@ -1,11 +1,10 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::settings::keys_zones::*;
 
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{KeySummary, NetworkZone, ZoneProfile};
 
-#[cfg(test)]
-use super::gateway::LAST_GATEWAY_PROBE;
 use super::gateway::compact_copy_icon_button;
 use super::network_zone_text;
 use super::sheets_keys::KeysZonesSheetsState;
@@ -88,7 +87,7 @@ impl ShellView {
             KEY_ACTIONS_COL_W
         };
 
-        outlined_card(ui, &p).children(|ui| {
+        outlined_card(ui, &p).show(|ui| {
             ui.row()
                 .w_fill()
                 .px(18.0)
@@ -96,8 +95,8 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                         label(
                             ui,
                             type_scale::GROUP,
@@ -125,7 +124,7 @@ impl ShellView {
 
 
             if let Some(banner) = &issued {
-                ui.row().w_fill().px(16.0).pb(12.0).children(|ui| {
+                ui.row().w_fill().px(16.0).pb(12.0).show(|ui| {
                     let (copied, dismissed) =
                         self.settings_inline_issued_key_banner(ui, banner, hide);
                     if copied {
@@ -145,7 +144,7 @@ impl ShellView {
                     .px(18.0)
                     .py(22.0)
                     .gap(4.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "尚未创建 AI 调用密钥")
                             .font_weight(weight(500));
                         label(
@@ -158,7 +157,7 @@ impl ShellView {
                     });
             } else {
 
-                ui.row().w_fill().px(1.0).children(|ui| {
+                ui.row().w_fill().px(1.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .px(17.0)
@@ -166,23 +165,23 @@ impl ShellView {
                         .bg(c(p.surface_container_low))
                         .items_center()
                         .gap(12.0)
-                        .children(|ui| {
-                            ui.row().w_fill().min_w(0.0).children(|ui| {
+                        .show(|ui| {
+                            ui.row().w_fill().min_w(0.0).show(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_secondary, "密钥名称与编号")
                                     .font_weight(weight(500))
                                     .truncate();
                             });
-                            ui.row().w(tool_col_w).min_w(0.0).children(|ui| {
+                            ui.row().w(tool_col_w).min_w(0.0).show(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_secondary, "绑定工具")
                                     .font_weight(weight(500))
                                     .truncate();
                             });
-                            ui.row().w_fill().min_w(0.0).children(|ui| {
+                            ui.row().w_fill().min_w(0.0).show(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_secondary, "允许网络与环境")
                                     .font_weight(weight(500))
                                     .truncate();
                             });
-                            ui.row().w(act_col_w).justify_end().children(|ui| {
+                            ui.row().w(act_col_w).justify_end().show(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_secondary, "操作")
                                     .font_weight(weight(500));
                             });
@@ -224,12 +223,12 @@ impl ShellView {
             }
         });
 
-        let mut render_rules_card = |ui: &mut Ui<'_>| -> cpui::Rect {
-            let (_, resp) = outlined_card(ui, &p)
+        let mut render_rules_card = |ui: &mut Ui<'_>| {
+            outlined_card(ui, &p)
                 .min_w(0.0)
                 .p(18.0)
                 .gap(12.0)
-                .children_with_response(|ui| {
+                .show(|ui| {
                     section_heading(ui, &p, IconName::Shield, "访问范围规则", |ui| {
                         if ui
                             .button("新增规则")
@@ -262,17 +261,16 @@ impl ShellView {
                         }
                     }
                 });
-            resp.rect()
         };
 
         let admin_count = admin_keys.len();
-        let mut render_admin_card = |ui: &mut Ui<'_>, max_w: Option<f32>| -> cpui::Rect {
-            let (_, resp) = outlined_card(ui, &p)
+        let mut render_admin_card = |ui: &mut Ui<'_>, max_w: Option<f32>| {
+            outlined_card(ui, &p)
                 .min_w(0.0)
                 .when_some(max_w, |r, mw| r.max_w(mw))
                 .p(18.0)
                 .gap(12.0)
-                .children_with_response(|ui| {
+                .show(|ui| {
                     section_heading(ui, &p, IconName::Key, "管理密钥", |ui| {
                         if ui
                             .button("创建管理密钥")
@@ -319,35 +317,19 @@ impl ShellView {
                     )
                     .w_fill();
                 });
-            resp.rect()
         };
 
-        let (rules_rect, admin_rect) = if two_col_cards {
-            let mut r_rect = cpui::Rect::default();
-            let mut a_rect = cpui::Rect::default();
-            ui.row().w_fill().items_stretch().gap(16.0).children(|ui| {
-                r_rect = render_rules_card(ui);
-                a_rect = render_admin_card(ui, Some(456.0 * scale));
+        if two_col_cards {
+            ui.row().w_fill().items_stretch().gap(16.0).show(|ui| {
+                render_rules_card(ui);
+                render_admin_card(ui, Some(456.0 * scale));
             });
-            (r_rect, a_rect)
         } else {
-            let mut r_rect = cpui::Rect::default();
-            let mut a_rect = cpui::Rect::default();
-            ui.column().w_fill().gap(16.0).children(|ui| {
-                r_rect = render_rules_card(ui);
-                a_rect = render_admin_card(ui, None);
+            ui.column().w_fill().gap(16.0).show(|ui| {
+                render_rules_card(ui);
+                render_admin_card(ui, None);
             });
-            (r_rect, a_rect)
-        };
-
-        #[cfg(test)]
-        LAST_GATEWAY_PROBE.with(|slot| {
-            let mut probe = slot.borrow_mut();
-            probe.zone_rules_card_rect = Some(rules_rect);
-            probe.admin_keys_card_rect = Some(admin_rect);
-        });
-        #[cfg(not(test))]
-        let _ = (rules_rect, admin_rect);
+        }
 
         if let Some(next) = next_pending_delete {
             *pending_delete_key = next;
@@ -425,13 +407,13 @@ impl ShellView {
             .items_center()
             .justify_between()
             .gap(10.0)
-            .children(|ui| {
+            .show(|ui| {
                 let display_name = if issued.label.trim().is_empty() {
                     issued.id.as_str()
                 } else {
                     issued.label.as_str()
                 };
-                ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                     ui.icon(IconName::Warning).size(14.0).text_color(c(p.warn));
                     label(
                         ui,
@@ -445,7 +427,7 @@ impl ShellView {
                     .font_weight(weight(500));
                 });
 
-                ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                     ui.row()
                         .min_w(0.0)
                         .max_w(320.0)
@@ -455,7 +437,7 @@ impl ShellView {
                         .bg(c(p.canvas))
                         .border(1.0, c(p.hairline))
                         .items_center()
-                        .children(|ui| {
+                        .show(|ui| {
                             mono_text(ui, p.text_primary, &display_secret)
                                 .selectable()
                                 .truncate();
@@ -507,15 +489,15 @@ impl ShellView {
             .hover(|s| s.bg(hover_bg))
             .items_center()
             .gap(12.0)
-            .children(|ui| {
-                ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
+            .show(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(3.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .min_w(0.0)
                         .flex_wrap()
                         .items_center()
                         .gap(6.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(ui, type_scale::BODY, p.text_primary, &shown_label)
                                 .font_weight(weight(600))
                                 .truncate();
@@ -528,7 +510,7 @@ impl ShellView {
                         .min_w(0.0)
                         .items_center()
                         .gap(4.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             mono_text(ui, p.text_secondary, &masked_id).truncate();
                             if compact_copy_icon_button(
                                 ui,
@@ -540,29 +522,24 @@ impl ShellView {
                         });
                 });
 
-                ui.row()
-                    .w(tool_col_w)
-                    .min_w(0.0)
-                    .items_center()
-                    .children(|ui| {
-                        if let Some(agent) = key
-                            .agent
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            let resolved = crate::agent_labels::resolve_agent_label(agent);
-                            let shown_agent = if resolved.is_empty() {
-                                agent.to_string()
-                            } else {
-                                resolved
-                            };
-                            subtle_pill(ui, &p, shown_agent);
+                ui.row().w(tool_col_w).min_w(0.0).items_center().show(|ui| {
+                    if let Some(agent) = key
+                        .agent
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let resolved = crate::agent_labels::resolve_agent_label(agent);
+                        let shown_agent = if resolved.is_empty() {
+                            agent.to_string()
                         } else {
-                            label(ui, type_scale::CAPTION, p.text_tertiary, "全部 AI 工具")
-                                .truncate();
-                        }
-                    });
+                            resolved
+                        };
+                        subtle_pill(ui, &p, shown_agent);
+                    } else {
+                        label(ui, type_scale::CAPTION, p.text_tertiary, "全部 AI 工具").truncate();
+                    }
+                });
 
                 ui.row()
                     .w_fill()
@@ -570,7 +547,7 @@ impl ShellView {
                     .flex_wrap()
                     .items_center()
                     .gap(6.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         if key.allowed_zones.is_empty() {
                             subtle_pill(ui, &p, "不限网络");
                         } else if key.allowed_zones.len() == 1 {
@@ -603,7 +580,7 @@ impl ShellView {
                     .justify_end()
                     .items_center()
                     .gap(6.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         if confirming {
                             if ui.button("确认删除").danger().clicked() {
                                 delete_action = KeyDeleteRowAction::ConfirmDelete;
@@ -636,60 +613,42 @@ impl ShellView {
         };
         let mut delete_action = KeyDeleteRowAction::None;
 
-        ui.column().w_fill().gap(10.0).children(|ui| {
+        ui.column().w_fill().gap(10.0).show(|ui| {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
-                    let (_, left_resp) = ui
-                        .column()
-                        .w_fill()
-                        .min_w(0.0)
-                        .gap(4.0)
-                        .children_with_response(|ui| {
-                            label(
-                                ui,
-                                type_scale::BODY,
-                                p.text_primary,
-                                mask_account(raw_label, hide),
-                            )
-                            .font_weight(weight(600))
-                            .truncate();
-                            ui.row().w_fill().min_w(0.0).children(|ui| {
-                                mono_chip(ui, &p, mask_account(&key.id, hide));
-                            });
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                        label(
+                            ui,
+                            type_scale::BODY,
+                            p.text_primary,
+                            mask_account(raw_label, hide),
+                        )
+                        .font_weight(weight(600))
+                        .truncate();
+                        ui.row().w_fill().min_w(0.0).show(|ui| {
+                            mono_chip(ui, &p, mask_account(&key.id, hide));
                         });
-
-                    let (_, right_resp) =
-                        ui.row()
-                            .items_center()
-                            .gap(6.0)
-                            .children_with_response(|ui| {
-                                if is_last {
-                                    subtle_pill(ui, &p, "保留最后一把");
-                                } else if confirming {
-                                    if ui.button("确认删除").danger().clicked() {
-                                        delete_action = KeyDeleteRowAction::ConfirmDelete;
-                                    }
-                                    if ui.button("取消").ghost().clicked() {
-                                        delete_action = KeyDeleteRowAction::CancelDelete;
-                                    }
-                                } else if ui.button("删除").danger().ghost().clicked() {
-                                    delete_action = KeyDeleteRowAction::RequestDelete;
-                                }
-                            });
-
-                    #[cfg(test)]
-                    LAST_GATEWAY_PROBE.with(|slot| {
-                        let mut probe = slot.borrow_mut();
-                        probe.admin_row_left_rect = Some(left_resp.rect());
-                        probe.admin_row_right_rect = Some(right_resp.rect());
                     });
-                    #[cfg(not(test))]
-                    let _ = (left_resp, right_resp);
+
+                    ui.row().items_center().gap(6.0).show(|ui| {
+                        if is_last {
+                            subtle_pill(ui, &p, "保留最后一把");
+                        } else if confirming {
+                            if ui.button("确认删除").danger().clicked() {
+                                delete_action = KeyDeleteRowAction::ConfirmDelete;
+                            }
+                            if ui.button("取消").ghost().clicked() {
+                                delete_action = KeyDeleteRowAction::CancelDelete;
+                            }
+                        } else if ui.button("删除").danger().ghost().clicked() {
+                            delete_action = KeyDeleteRowAction::RequestDelete;
+                        }
+                    });
                 });
         });
 
@@ -716,15 +675,15 @@ impl ShellView {
         let mut edit_clicked = false;
         let mut remove_clicked = false;
 
-        ui.column().w_fill().gap(10.0).children(|ui| {
+        ui.column().w_fill().gap(10.0).show(|ui| {
             hairline_h(ui, &p);
             ui.row()
                 .w_fill()
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(5.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(5.0).show(|ui| {
                         label(
                             ui,
                             type_scale::BODY,
@@ -737,14 +696,14 @@ impl ShellView {
                         )
                         .font_weight(weight(600))
                         .truncate();
-                        ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                        ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                             mono_chip(ui, &p, &zp.id);
                             subtle_pill(ui, &p, format!("允许网络: {zones_desc}"));
                             subtle_pill(ui, &p, format!("环境: {envs_desc}"));
                         });
                     });
 
-                    ui.row().items_center().gap(6.0).children(|ui| {
+                    ui.row().items_center().gap(6.0).show(|ui| {
                         if ui.button("编辑").outline().clicked() {
                             edit_clicked = true;
                         }
@@ -777,7 +736,7 @@ fn network_zone_pill(
         .rounded(size::COMPACT_TRACK_RADIUS)
         .bg(c(bg))
         .items_center()
-        .children(|ui| {
+        .show(|ui| {
             ui.text(text)
                 .text_size(12.0)
                 .font_medium()

@@ -3,6 +3,7 @@ use crate::hub::Request;
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, dot, hairline_h, label, mask_account, mono_text, pointer_on_hover, state_layer_hover,
     status_color, status_pill, subtle_pill, tonal_section, weight,
@@ -119,7 +120,7 @@ impl ProviderKeysTabState {
         ui.dialog(KEY_EDITOR_DIALOG_KEY)
             .title(dialog_title)
             .children(|ui| {
-                ui.column().w_fill().gap(16.0).children(|ui| {
+                ui.column().w_fill().gap(16.0).show(|ui| {
                     hairline_h(ui, p);
 
                     if let Some(err) = &self.form_error {
@@ -137,8 +138,8 @@ impl ProviderKeysTabState {
                             .items_center()
                             .justify_between()
                             .gap(10.0)
-                            .children(|ui| {
-                                ui.row().items_center().gap(8.0).children(|ui| {
+                            .show(|ui| {
+                                ui.row().items_center().gap(8.0).show(|ui| {
                                     dot(ui, p, *st);
                                     label(ui, type_scale::SUB, status_color(p, *st), health_text)
                                         .font_weight(weight(600));
@@ -159,7 +160,7 @@ impl ProviderKeysTabState {
                             .items_center()
                             .justify_between()
                             .gap(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_secondary, "归属位置");
                                 label(ui, type_scale::CAPTION, p.text_primary, &context_label)
                                     .font_weight(weight(500))
@@ -167,8 +168,8 @@ impl ProviderKeysTabState {
                             });
                     }
 
-                    ui.column().w_fill().gap(14.0).children(|ui| {
-                        ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(14.0).show(|ui| {
+                        ui.column().w_fill().gap(6.0).show(|ui| {
                             label(ui, type_scale::SUB, p.text_primary, "备注名称")
                                 .font_weight(weight(500));
                             let mut label_input = ui
@@ -187,14 +188,14 @@ impl ProviderKeysTabState {
                             }
                         });
 
-                        ui.column().w_fill().gap(6.0).children(|ui| {
+                        ui.column().w_fill().gap(6.0).show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
-                                .children(|ui| {
-                                    ui.row().items_center().gap(4.0).children(|ui| {
+                                .show(|ui| {
+                                    ui.row().items_center().gap(4.0).show(|ui| {
                                         label(
                                             ui,
                                             type_scale::SUB,
@@ -215,7 +216,7 @@ impl ProviderKeysTabState {
                                             );
                                         }
                                     });
-                                    ui.row().items_center().gap(4.0).children(|ui| {
+                                    ui.row().items_center().gap(4.0).show(|ui| {
                                         ui.icon(IconName::Info)
                                             .size(13.0)
                                             .text_color(c(p.text_secondary));
@@ -243,7 +244,7 @@ impl ProviderKeysTabState {
                         });
                     });
 
-                    ui.column().w_fill().gap(10.0).children(|ui| {
+                    ui.column().w_fill().gap(10.0).show(|ui| {
                         hairline_h(ui, p);
 
                         let (_, toggle_resp) = ui
@@ -252,7 +253,7 @@ impl ProviderKeysTabState {
                             .py(2.0)
                             .items_center()
                             .gap(6.0)
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 ui.icon(if self.show_advanced {
                                     IconName::ChevronDown
                                 } else {
@@ -270,8 +271,8 @@ impl ProviderKeysTabState {
                         }
 
                         if self.show_advanced {
-                            ui.row().w_fill().gap(12.0).children(|ui| {
-                                ui.column().w_fill().gap(5.0).children(|ui| {
+                            ui.row().w_fill().gap(12.0).show(|ui| {
+                                ui.column().w_fill().gap(5.0).show(|ui| {
                                     label(ui, type_scale::SUB, p.text_primary, "轮询权重")
                                         .font_weight(weight(500));
                                     let w_resp = ui
@@ -288,7 +289,7 @@ impl ProviderKeysTabState {
                                         "轮询模式下的流量比例（默认 1）",
                                     );
                                 });
-                                ui.column().w_fill().gap(5.0).children(|ui| {
+                                ui.column().w_fill().gap(5.0).show(|ui| {
                                     label(ui, type_scale::SUB, p.text_primary, "优先顺位")
                                         .font_weight(weight(500));
                                     let p_resp = ui
@@ -309,15 +310,15 @@ impl ProviderKeysTabState {
                         }
                     });
 
-                    ui.column().w_fill().gap(14.0).children(|ui| {
+                    ui.column().w_fill().gap(14.0).show(|ui| {
                         hairline_h(ui, p);
                         ui.row()
                             .w_fill()
                             .items_center()
                             .justify_between()
                             .gap(10.0)
-                            .children(|ui| {
-                                ui.row().items_center().gap(6.0).children(|ui| {
+                            .show(|ui| {
+                                ui.row().items_center().gap(6.0).show(|ui| {
                                     if let Some((key_id, _, _, _)) = &edit_summary {
                                         if self.confirm_delete_in_modal {
                                             if ui
@@ -345,7 +346,7 @@ impl ProviderKeysTabState {
                                     }
                                 });
 
-                                ui.row().items_center().gap(10.0).children(|ui| {
+                                ui.row().items_center().gap(10.0).show(|ui| {
                                     if ui.button("取消").outline().disabled(busy).clicked() {
                                         close_clicked = true;
                                     }
@@ -409,7 +410,7 @@ impl ProviderKeysTabState {
             || spec.console_url.is_some_and(|u| !u.trim().is_empty());
 
         ui.key(spec.section_idx, |ui| {
-            tonal_section(ui, p).children(|ui| {
+            tonal_section(ui, p).show(|ui| {
 
                 ui.row()
                     .w_fill()
@@ -419,9 +420,9 @@ impl ProviderKeysTabState {
                     .justify_between()
                     .flex_wrap()
                     .gap(10.0)
-                    .children(|ui| {
-                        ui.column().w_fill().gap(2.0).children(|ui| {
-                            ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+                    .show(|ui| {
+                        ui.column().w_fill().gap(2.0).show(|ui| {
+                            ui.row().items_center().flex_wrap().gap(8.0).show(|ui| {
                                 label(ui, type_scale::GROUP, p.text_primary, &spec.title);
                                 if let Some(tag) = &spec.subtitle_tag {
                                     subtle_pill(ui, p, tag);
@@ -432,7 +433,7 @@ impl ProviderKeysTabState {
                             }
                         });
 
-                        ui.row().items_center().gap(8.0).children(|ui| {
+                        ui.row().items_center().gap(8.0).show(|ui| {
                             if keys.len() >= 2 {
                                 let cur_strat = spec
                                     .pool_status
@@ -517,7 +518,7 @@ impl ProviderKeysTabState {
 
                 if is_primary && keys.len() >= 3 && self.batch_mode {
                     hairline_h(ui, p);
-                    ui.column().w_fill().px(14.0).py(10.0).children(|ui| {
+                    ui.column().w_fill().px(14.0).py(10.0).show(|ui| {
                         self.render_batch_toolbar(ui, p, tx, snap, pool_name, keys);
                     });
                 }
@@ -525,7 +526,7 @@ impl ProviderKeysTabState {
 
                 if keys.is_empty() {
                     hairline_h(ui, p);
-                    ui.row().w_fill().px(16.0).py(14.0).children(|ui| {
+                    ui.row().w_fill().px(16.0).py(14.0).show(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
@@ -555,13 +556,13 @@ impl ProviderKeysTabState {
                                 .justify_between()
                                 .gap(12.0)
                                 .hover(|h| h.bg(hover_bg))
-                                .children(|ui| {
+                                .show(|ui| {
 
                                     ui.row()
                                         .w_fill()
                                         .items_center()
                                         .gap(10.0)
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             if is_primary && self.batch_mode {
                                                 let mut checked =
                                                     self.batch_selected.contains(&k.id);
@@ -588,13 +589,13 @@ impl ProviderKeysTabState {
                                         });
 
 
-                                    ui.row().items_center().gap(12.0).children(|ui| {
+                                    ui.row().items_center().gap(12.0).show(|ui| {
                                         mono_text(ui, p.text_secondary, &display_masked);
                                         subtle_pill(ui, p, &meta_tag);
                                     });
 
 
-                                    ui.row().items_center().gap(2.0).children(|ui| {
+                                    ui.row().items_center().gap(2.0).show(|ui| {
                                         if ui
                                             .button("编辑")
                                             .icon(IconName::Edit)
@@ -670,8 +671,8 @@ impl ProviderKeysTabState {
             .justify_between()
             .flex_wrap()
             .gap(8.0)
-            .children(|ui| {
-                ui.row().items_center().gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.row().items_center().gap(8.0).show(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
@@ -689,7 +690,7 @@ impl ProviderKeysTabState {
                     }
                 });
 
-                ui.row().items_center().gap(6.0).children(|ui| {
+                ui.row().items_center().gap(6.0).show(|ui| {
                     if ui
                         .button("批量测试")
                         .outline()

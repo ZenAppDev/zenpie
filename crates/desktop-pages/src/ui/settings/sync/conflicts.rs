@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use zenpie_api::{SyncConflictItem, SyncResolutionChoice};
 
@@ -23,7 +24,7 @@ impl ShellView {
             .gap(10.0)
             .rounded(size::CARD_RADIUS)
             .bg(c_alpha(p.error, if p.is_dark() { 0.12 } else { 0.06 }))
-            .children(|ui| {
+            .show(|ui| {
                 label(
                     ui,
                     type_scale::BODY,
@@ -40,15 +41,15 @@ impl ShellView {
                     let remote_snip = truncate_preview(&citem.remote_preview, 6, 320);
 
                     hairline_h(ui, &p);
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         ui.row()
                             .w_fill()
                             .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(12.0)
-                            .children(|ui| {
-                                ui.column().w_fill().min_w(180.0).gap(2.0).children(|ui| {
+                            .show(|ui| {
+                                ui.column().w_fill().min_w(180.0).gap(2.0).show(|ui| {
                                     mono_text(ui, p.text_primary, &citem.path).w_fill();
                                     label(
                                         ui,
@@ -67,7 +68,7 @@ impl ShellView {
                                         ),
                                     );
                                 });
-                                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                                ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                                     if ui.button("完整对比").ghost().clicked() {
                                         inspect_item = Some(citem.clone());
                                     }
@@ -87,7 +88,7 @@ impl ShellView {
                             });
 
                         if !local_snip.is_empty() || !remote_snip.is_empty() {
-                            ui.row().w_fill().gap(8.0).children(|ui| {
+                            ui.row().w_fill().gap(8.0).show(|ui| {
                                 ui.column()
                                     .w_fill()
                                     .min_w(0.0)
@@ -95,7 +96,7 @@ impl ShellView {
                                     .gap(3.0)
                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                     .bg(c(p.surface_container_high))
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         label(
                                             ui,
                                             type_scale::SUB,
@@ -120,7 +121,7 @@ impl ShellView {
                                     .gap(3.0)
                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                     .bg(c(p.surface_container_high))
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         label(
                                             ui,
                                             type_scale::SUB,

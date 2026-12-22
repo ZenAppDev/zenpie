@@ -1,10 +1,11 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::{Key, Ui};
 
 use super::inspector::{InspectorSyncInput, PluginInspectorState};
 use super::inspector_render::InspectorHostAction;
 use super::installed::should_report_source_unavailable;
 use super::modals::InstallPreviewSpec;
-use super::search::{record_debug_bounds, with_plugins_ui_mut};
+use super::search::with_plugins_ui_mut;
 use crate::plugins::{InstalledPluginRow, resolve_installed_description};
 use crate::shell::{PageId, SettingsSection};
 use crate::tokens::type_scale;
@@ -125,7 +126,7 @@ impl ShellView {
             return;
         }
 
-        let clock_offset = with_plugins_ui_mut(self, |st| st.virtual_clock_offset);
+        let clock_offset = std::time::Duration::ZERO;
 
         let mut close_requested = false;
         let mut host_action: Option<InspectorHostAction> = None;
@@ -134,13 +135,12 @@ impl ShellView {
             if let Some(insp) = inspector_slot.as_mut() {
                 host_action = insp.render_panel(self, ui, clock_offset);
             } else if let Some(title) = &closing_title {
-                ui.column().w_fill().px(20.0).py(16.0).children(|ui| {
+                ui.column().w_fill().px(20.0).py(16.0).show(|ui| {
                     label(ui, type_scale::GROUP, p.text_primary, title);
                 });
                 hairline_h(ui, &p);
             }
         });
-        record_debug_bounds(self, "inspector-panel", drawer.panel.rect());
         if is_open && drawer.outside_clicked {
             close_requested = true;
         }

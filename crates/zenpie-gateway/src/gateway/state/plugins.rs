@@ -270,7 +270,7 @@ impl Shared {
         }
         let changed: Vec<Value> = records
             .iter()
-            .map(|(id, r)| json!({"id": id, "state": serde_json::to_value(&r.state).unwrap_or(Value::Null)}))
+            .map(|(id, r)| json!({"id": id, "state": zenpie_x::json::to_value(&r.state).unwrap_or(Value::Null)}))
             .collect();
         *lock(&self.plugins) = records;
 
@@ -456,7 +456,7 @@ impl Shared {
                         label: ui.label.clone(),
                     }),
                     capabilities: m
-                        .map(|m| serde_json::to_value(&m.capabilities).unwrap_or(Value::Null))
+                        .map(|m| zenpie_x::json::to_value(&m.capabilities).unwrap_or(Value::Null))
                         .unwrap_or(Value::Null),
                     icon_svg: rec.icon_svg.clone(),
                     pinned: rec.pinned,

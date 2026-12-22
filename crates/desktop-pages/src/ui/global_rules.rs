@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -97,7 +98,7 @@ impl ShellView {
         let p = *self.palette();
 
         let Some(live) = self.live.as_ref() else {
-            padded_page(ui).gap(16.0).children(|ui| {
+            padded_page(ui).gap(16.0).show(|ui| {
                 page_header_bar(
                     ui,
                     &p,
@@ -105,7 +106,7 @@ impl ShellView {
                     Some("集中编写所有 AI 工具共享的全局规则（AGENTS.md），按需同步到各 AI 工具"),
                     |_| {},
                 );
-                tonal_section(ui, &p).p(20.0).children(|ui| {
+                tonal_section(ui, &p).p(20.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
                 });
             });
@@ -178,7 +179,7 @@ impl ShellView {
         padded_page(ui)
             .pb(size::CONTENT_PAD.0)
             .gap(14.0)
-            .children(|ui| {
+            .show(|ui| {
                 page_header_bar(ui, &p, "全局规则", Some(subtitle), |_| {});
 
 
@@ -197,7 +198,7 @@ impl ShellView {
                         c_alpha(p.hairline, if p.is_dark() { 0.85 } else { 0.9 }),
                     )
                     .overflow_hidden()
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
 
                         ui.row()
                             .w_fill()
@@ -207,13 +208,13 @@ impl ShellView {
                             .items_center()
                             .justify_between()
                             .gap(12.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.row()
                                     .min_w(0.0)
                                     .flex_wrap()
                                     .items_center()
                                     .gap(8.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         mono_chip(ui, &p, &path_display);
                                         status_pill(ui, &p, file_status, file_status_text);
                                         if synced_agents_count > 0 {
@@ -225,7 +226,7 @@ impl ShellView {
                                         }
                                     });
 
-                                ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                                ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                                     if is_dirty && ui.button("放弃修改").ghost().clicked() {
                                         reset_draft = true;
                                     }
@@ -256,7 +257,7 @@ impl ShellView {
                                 p.elevated,
                                 if p.is_translucent() { 0.72 } else { 1.0 },
                             ))
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.textarea(&mut state.draft)
                                     .w_fill()
                                     .h_fill()
@@ -278,13 +279,13 @@ impl ShellView {
                             .items_center()
                             .justify_between()
                             .gap(12.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.row()
                                     .w_fill()
                                     .min_w(220.0)
                                     .items_center()
                                     .gap(6.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         ui.icon(IconName::Info)
                                             .size(13.0)
                                             .text_color(c(p.text_tertiary));
@@ -297,7 +298,7 @@ impl ShellView {
                                         .w_fill();
                                     });
 
-                                ui.row().items_center().gap(12.0).children(|ui| {
+                                ui.row().items_center().gap(12.0).show(|ui| {
                                     label(
                                         ui,
                                         type_scale::CAPTION,
@@ -308,7 +309,7 @@ impl ShellView {
                                         ),
                                     )
                                     .tabular_nums(true);
-                                    ui.row().items_center().gap(6.0).children(|ui| {
+                                    ui.row().items_center().gap(6.0).show(|ui| {
                                         dot(ui, &p, sync_status);
                                         label(
                                             ui,

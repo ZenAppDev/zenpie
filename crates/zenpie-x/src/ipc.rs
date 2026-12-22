@@ -324,6 +324,21 @@ pub async fn call_with_timeout(
     }
 }
 
+pub fn call_blocking(
+    endpoint: &Endpoint,
+    request: &[u8],
+    timeout: Duration,
+) -> io::Result<Vec<u8>> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(call_with_timeout(endpoint, request, timeout))
+}
+
+pub fn call_blocking_ok(endpoint: &Endpoint, request: &[u8], timeout: Duration) -> bool {
+    call_blocking(endpoint, request, timeout).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,7 +1,5 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::settings::remote_peers::*;
-
-#[cfg(test)]
-mod tests;
 
 use super::network_zone_text;
 use crate::pages::Status;
@@ -58,10 +56,10 @@ impl ShellView {
         );
         let mut started_probe_id: Option<String> = None;
 
-        ui.column().fill().overflow_hidden().children(|ui| {
-            padded_page(ui).gap(16.0).children(|ui| {
+        ui.column().fill().overflow_hidden().show(|ui| {
+            padded_page(ui).gap(16.0).show(|ui| {
                 page_header_bar(ui, &p, title, Some(subtitle), |_| {});
-                scroll_column(ui).gap(16.0).children(|ui| {
+                scroll_column(ui).gap(16.0).show(|ui| {
                     self.settings_federation_card(ui, &mut peer_sheet);
                     self.settings_remote_ops_card(ui);
                 });
@@ -118,7 +116,7 @@ impl ShellView {
         let mut cmd_to_send: Option<Command> = None;
         let mut started_probe_id: Option<String> = None;
 
-        tonal_section(ui, &p).p(20.0).gap(12.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
             section_heading(ui, &p, IconName::Globe, "远程服务器", |ui| {
                 if ui
                     .button("添加远程节点")
@@ -256,9 +254,9 @@ impl ShellView {
             .items_center()
             .justify_between()
             .gap(16.0)
-            .children(|ui| {
-                ui.column().w_fill().min_w(220.0).gap(3.0).children(|ui| {
-                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.column().w_fill().min_w(220.0).gap(3.0).show(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                         dot(ui, &p, st);
                         label(
                             ui,
@@ -289,7 +287,7 @@ impl ShellView {
                     .w_fill();
                 });
 
-                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                     if is_active && ui.button("切回本机").outline().clicked() {
                         cmd = Some(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
                     }
@@ -363,9 +361,9 @@ impl ShellView {
             .items_center()
             .justify_between()
             .gap(16.0)
-            .children(|ui| {
-                ui.column().w_fill().min_w(220.0).gap(3.0).children(|ui| {
-                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.column().w_fill().min_w(220.0).gap(3.0).show(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                         dot(ui, &p, st);
                         label(
                             ui,
@@ -384,7 +382,7 @@ impl ShellView {
                     .w_fill();
                 });
 
-                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                     if ui
                         .button(if is_probing {
                             "测试中…"

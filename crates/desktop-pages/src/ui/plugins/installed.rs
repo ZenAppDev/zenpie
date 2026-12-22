@@ -1,9 +1,10 @@
-use cpui::{Rect, Ui};
+use crate::ui::components::ContainerDynExt;
+use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::PluginUpdateStatus;
 
 use super::modals::InstallPreviewSpec;
-use super::search::{record_debug_bounds, with_plugins_ui_mut};
+use super::search::with_plugins_ui_mut;
 use super::{
     friendly_plugin_status, installed_matches_search, is_plugin_quarantined_or_rejected,
     plugin_icon_tile,
@@ -153,8 +154,7 @@ impl ShellView {
         let p = *self.palette();
         let mut apply_safe = false;
 
-        let (_, resp) = ui
-            .row()
+        ui.row()
             .w_fill()
             .px(14.0)
             .py(10.0)
@@ -164,8 +164,8 @@ impl ShellView {
             .items_center()
             .justify_between()
             .gap(12.0)
-            .children_with_response(|ui| {
-                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                     ui.icon(IconName::Info).size(15.0).text_color(c(p.info));
                     label(
                         ui,
@@ -178,28 +178,17 @@ impl ShellView {
                     .w_fill();
                 });
                 if batch_updating {
-                    let (_, loading_resp) = ui
-                        .row()
+                    ui.row()
                         .items_center()
                         .gap(6.0)
                         .px(8.0)
                         .py(4.0)
                         .rounded(size::COMPACT_CONTROL_RADIUS)
-                        .children_with_response(|ui| {
+                        .show(|ui| {
                             ui.spinner().size(13.0);
                             label(ui, type_scale::SUB, p.text_secondary, "正在更新…")
                                 .font_weight(weight(500));
                         });
-                    record_debug_bounds(
-                        self,
-                        "plugins-installed-update-banner-action",
-                        loading_resp.rect(),
-                    );
-                    record_debug_bounds(
-                        self,
-                        "plugins-installed-update-banner-loading",
-                        loading_resp.rect(),
-                    );
                 } else {
                     let hover_bg = state_layer_hover(&p, false);
                     let (_, update_link_resp) = ui
@@ -209,22 +198,16 @@ impl ShellView {
                         .py(4.0)
                         .rounded(size::COMPACT_CONTROL_RADIUS)
                         .hover(|s| s.bg(hover_bg))
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             label(ui, type_scale::SUB, p.accent_text(), "一键更新插件")
                                 .font_weight(weight(500));
                         });
                     pointer_on_hover(ui, &update_link_resp);
-                    record_debug_bounds(
-                        self,
-                        "plugins-installed-update-banner-action",
-                        update_link_resp.rect(),
-                    );
                     if update_link_resp.clicked() {
                         apply_safe = true;
                     }
                 }
             });
-        record_debug_bounds(self, "plugins-installed-update-banner", resp.rect());
 
         if apply_safe && let Some(live) = &mut self.live {
             if live.tx.send(Command::ApplySafePluginUpdates).is_ok() {
@@ -247,7 +230,7 @@ impl ShellView {
         let catalog_syncing = self.live.as_ref().is_some_and(|l| l.catalog_syncing);
 
         let Some(local) = local_opt else {
-            ui.column().w_fill().gap(14.0).children(|ui| {
+            ui.column().w_fill().gap(14.0).show(|ui| {
                 mount_gated_skeleton_cards(ui, &p, 4, 340.0, true, true);
                 empty_state_card(
                     ui,
@@ -265,7 +248,7 @@ impl ShellView {
         let mut clear_query = false;
         let mut jump_marketplace_cat: Option<PluginCategory> = None;
 
-        let (_, sec_resp) = ui.column().w_fill().gap(16.0).children_with_response(|ui| {
+        ui.column().w_fill().gap(16.0).show(|ui| {
             let rows: Vec<&InstalledPluginRow> = local
                 .installed
                 .iter()
@@ -337,35 +320,32 @@ impl ShellView {
                 } else {
                     format!("{}（{}）", category.label(), rows.len())
                 };
-                ui.column().w_fill().gap(8.0).children(|ui| {
+                ui.column().w_fill().gap(8.0).show(|ui| {
                     section_heading(ui, &p, IconName::Modules, heading, |_| {});
-                    tonal_section(ui, &p)
-                        .border(1.0, c(p.hairline))
-                        .children(|ui| {
-                            for (idx, row) in rows.iter().enumerate() {
-                                if idx > 0 {
-                                    hairline_h(ui, &p);
-                                }
-                                let selected = inspected_id == Some(row.id.as_str());
-                                if let Some(act) = self.render_installed_row(
-                                    ui,
-                                    InstalledRowRenderCtx {
-                                        idx,
-                                        local,
-                                        remote_catalog: remote_opt,
-                                        catalog_syncing,
-                                        row,
-                                        selected,
-                                    },
-                                ) {
-                                    row_action = Some(act);
-                                }
+                    tonal_section(ui, &p).border(1.0, c(p.hairline)).show(|ui| {
+                        for (idx, row) in rows.iter().enumerate() {
+                            if idx > 0 {
+                                hairline_h(ui, &p);
                             }
-                        });
+                            let selected = inspected_id == Some(row.id.as_str());
+                            if let Some(act) = self.render_installed_row(
+                                ui,
+                                InstalledRowRenderCtx {
+                                    idx,
+                                    local,
+                                    remote_catalog: remote_opt,
+                                    catalog_syncing,
+                                    row,
+                                    selected,
+                                },
+                            ) {
+                                row_action = Some(act);
+                            }
+                        }
+                    });
                 });
             }
         });
-        record_debug_bounds(self, "plugins-installed-section", sec_resp.rect());
 
         if clear_query {
             with_plugins_ui_mut(self, |st| st.installed_query.clear());
@@ -442,10 +422,6 @@ impl ShellView {
         let selected_bg = c_alpha(p.primary_container, if p.is_dark() { 0.55 } else { 0.62 });
         let mut action = None;
         let mut control_interacted = false;
-        let mut update_btn_rect: Option<Rect> = None;
-        let mut update_loading_rect: Option<Rect> = None;
-        let mut status_rect: Option<Rect> = None;
-        let mut switch_rect: Option<Rect> = None;
 
         let (_, row_resp) = ui.key(format!("plugin-row-{idx}-{}", row.id), |ui| {
             ui.row()
@@ -457,8 +433,8 @@ impl ShellView {
                 .justify_between()
                 .when(selected, |r| r.bg(selected_bg))
                 .hover(|s| s.bg(hover_bg))
-                .children_with_response(|ui| {
-                    ui.row().w_fill().items_start().gap(12.0).children(|ui| {
+                .show_with_response(|ui| {
+                    ui.row().w_fill().items_start().gap(12.0).show(|ui| {
                         let icon_svg = local.resolve_icon_svg(&row.id, remote_catalog);
                         let catalog_icon_slot = [String::from("catalog")];
                         let icon_slots = if slot_label == "模型目录" {
@@ -467,8 +443,8 @@ impl ShellView {
                             row.slots.as_slice()
                         };
                         plugin_icon_tile(ui, &p, &row.id, icon_svg, icon_slots, row.active);
-                        ui.column().w_fill().gap(4.0).children(|ui| {
-                            ui.flow().w_fill().items_center().gap(7.0).children(|ui| {
+                        ui.column().w_fill().gap(4.0).show(|ui| {
+                            ui.flow().w_fill().items_center().gap(7.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::BODY,
@@ -530,7 +506,7 @@ impl ShellView {
                         });
                     });
 
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.row().items_center().gap(8.0).show(|ui| {
                         if is_pending
                             && let Some(sha) = &row.sha256
                             && ui.button("确认权限").primary().clicked()
@@ -549,16 +525,12 @@ impl ShellView {
                                 format!("更新 v{latest}")
                             };
                             let (clicked, wrap_resp) =
-                                ui.row().items_center().children_with_response(|ui| {
+                                ui.row().items_center().show_with_response_ret(|ui| {
                                     ui.button(btn_label)
                                         .primary()
                                         .loading(is_updating)
                                         .clicked()
                                 });
-                            update_btn_rect = Some(wrap_resp.rect());
-                            if is_updating {
-                                update_loading_rect = Some(wrap_resp.rect());
-                            }
                             if wrap_resp.clicked() {
                                 control_interacted = true;
                             }
@@ -623,29 +595,25 @@ impl ShellView {
                             });
                         }
 
-                        let (_, status_resp) =
-                            ui.row().items_center().children_with_response(|ui| {
-                                status_pill(ui, &p, st, status_text);
-                            });
-                        status_rect = Some(status_resp.rect());
+                        ui.row().items_center().show(|ui| {
+                            status_pill(ui, &p, st, status_text);
+                        });
 
-                        let (_, switch_resp) =
-                            ui.row().items_center().children_with_response(|ui| {
-                                let mut enabled = row.enabled;
-                                if ui
-                                    .switch(&mut enabled, "")
-                                    .disabled(is_pending || is_broken || is_updating)
-                                    .changed()
-                                {
-                                    action = Some(InstalledRowAction::ToggleEnabled {
-                                        id: row.id.clone(),
-                                        host,
-                                        exclusive_slot: excl_slot.clone(),
-                                        enabled,
-                                    });
-                                }
-                            });
-                        switch_rect = Some(switch_resp.rect());
+                        let (_, switch_resp) = ui.row().items_center().show_with_response(|ui| {
+                            let mut enabled = row.enabled;
+                            if ui
+                                .switch(&mut enabled, "")
+                                .disabled(is_pending || is_broken || is_updating)
+                                .changed()
+                            {
+                                action = Some(InstalledRowAction::ToggleEnabled {
+                                    id: row.id.clone(),
+                                    host,
+                                    exclusive_slot: excl_slot.clone(),
+                                    enabled,
+                                });
+                            }
+                        });
                         if switch_resp.clicked() {
                             control_interacted = true;
                         }
@@ -655,27 +623,6 @@ impl ShellView {
         pointer_on_hover(ui, &row_resp);
         if action.is_none() && !control_interacted && row_resp.clicked() {
             action = Some(InstalledRowAction::Inspect { id: row.id.clone() });
-        }
-        record_debug_bounds(
-            self,
-            format!("installed-plugin-row-{}", row.id),
-            row_resp.rect(),
-        );
-        if let Some(rect) = update_btn_rect {
-            record_debug_bounds(self, format!("installed-plugin-update-{}", row.id), rect);
-        }
-        if let Some(rect) = update_loading_rect {
-            record_debug_bounds(
-                self,
-                format!("installed-plugin-update-loading-{}", row.id),
-                rect,
-            );
-        }
-        if let Some(rect) = status_rect {
-            record_debug_bounds(self, format!("installed-plugin-status-{}", row.id), rect);
-        }
-        if let Some(rect) = switch_rect {
-            record_debug_bounds(self, format!("installed-plugin-switch-{}", row.id), rect);
         }
         action
     }

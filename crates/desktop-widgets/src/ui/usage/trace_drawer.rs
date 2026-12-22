@@ -9,6 +9,7 @@ use super::{format_duration_ms, format_timestamp_full, format_token_count};
 use crate::federation::TraceRow;
 use crate::pages::Status;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, dot, hairline_h, label, mask_account, mono_text, scroll_column, status_pill,
     tonal_section, weight,
@@ -173,7 +174,7 @@ pub fn render_kv_cell_spanned(
         .min_w(0.0)
         .when(span_cols > 1, |col| col.col_span(span_cols))
         .gap(2.0)
-        .children(|ui| {
+        .show(|ui| {
             label(ui, type_scale::SUB, p.text_secondary, title);
             if is_mono {
                 mono_text(ui, value_color, value).w_fill().selectable();
@@ -191,7 +192,7 @@ pub fn render_mini_tile(ui: &mut Ui<'_>, p: &Palette, title: &str, val: &str, fg
         .rounded(10.0)
         .bg(c(p.surface_container_high()))
         .gap(3.0)
-        .children(|ui| {
+        .show(|ui| {
             label(ui, type_scale::SUB, p.text_secondary, title).w_fill();
             ui.text(val)
                 .text_size(15.0)
@@ -384,27 +385,27 @@ pub fn render_trace_drawer(
         .w_fill()
         .h_fill()
         .overflow_hidden()
-        .children(|ui| {
+        .show(|ui| {
 
             ui.column()
                 .w_fill()
                 .px(20.0)
                 .py(16.0)
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     ui.row()
                         .w_fill()
                         .items_start()
                         .justify_between()
                         .gap(10.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .min_w(0.0)
                                 .flex_wrap()
                                 .items_center()
                                 .gap(8.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(ui, type_scale::GROUP, p.text_primary, &t.target)
                                         .selectable();
                                     status_pill(ui, p, header_status, &status_label);
@@ -430,7 +431,7 @@ pub fn render_trace_drawer(
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(ui, type_scale::SUB, p.text_secondary, &ts_label)
                                 .tabular_nums(true);
                             if ui
@@ -451,9 +452,9 @@ pub fn render_trace_drawer(
                 .px(20.0)
                 .py(16.0)
                 .gap(14.0)
-                .children(|ui| {
+                .show(|ui| {
 
-                    tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
+                    tonal_section(ui, p).p(16.0).gap(12.0).show(|ui| {
                         label(
                             ui,
                             type_scale::GROUP,
@@ -468,7 +469,7 @@ pub fn render_trace_drawer(
                             .w_fill()
                             .gap(12.0)
                             .items_start()
-                            .children(|ui| {
+                            .show(|ui| {
                                 render_kv_cell_spanned(
                                     ui,
                                     p,
@@ -561,7 +562,7 @@ pub fn render_trace_drawer(
                             .items_center()
                             .justify_between()
                             .gap(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, "请求编号");
                                 mono_text(ui, p.text_secondary, &t.request_id).selectable();
                             });
@@ -574,8 +575,8 @@ pub fn render_trace_drawer(
                                 .rounded(8.0)
                                 .bg(c_alpha(p.warn, if p.is_dark() { 0.16 } else { 0.10 }))
                                 .gap(4.0)
-                                .children(|ui| {
-                                    ui.row().items_center().gap(6.0).children(|ui| {
+                                .show(|ui| {
+                                    ui.row().items_center().gap(6.0).show(|ui| {
                                         ui.icon(IconName::Warning).size(14.0).text_color(c(p.warn));
                                         label(ui, type_scale::SUB, p.warn, "模型不一致警告")
                                             .font_weight(weight(600));
@@ -601,7 +602,7 @@ pub fn render_trace_drawer(
                                 .rounded(8.0)
                                 .bg(c_alpha(p.warn, if p.is_dark() { 0.14 } else { 0.08 }))
                                 .gap(3.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(ui, type_scale::SUB, p.warn, "协议转换提示");
                                     for w in &t.translation_warnings {
                                         label(
@@ -616,9 +617,9 @@ pub fn render_trace_drawer(
                     });
 
 
-                    tonal_section(ui, p).p(16.0).gap(12.0).children(|ui| {
+                    tonal_section(ui, p).p(16.0).gap(12.0).show(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "Token 与性能");
-                        ui.grid(104.0).w_fill().gap(8.0).children(|ui| {
+                        ui.grid(104.0).w_fill().gap(8.0).show(|ui| {
                             render_mini_tile(ui, p, "输入 Token", &inp_str, p.text_primary);
                             render_mini_tile(ui, p, "输出 Token", &out_str, p.text_primary);
                             render_mini_tile(ui, p, "思考 Token", &reason_str, p.accent_text());
@@ -666,7 +667,7 @@ pub fn render_trace_drawer(
                                 out.fetch_preview = card_out.fetch_preview;
                             }
                         } else if ctx.detail_loading {
-                            tonal_section(ui, p).p(14.0).children(|ui| {
+                            tonal_section(ui, p).p(14.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::SUB,
@@ -679,7 +680,7 @@ pub fn render_trace_drawer(
 
 
                     if has_tool_section {
-                        tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+                        tonal_section(ui, p).p(16.0).gap(10.0).show(|ui| {
                             label(ui, type_scale::GROUP, p.text_primary, "工具调用");
 
                             if t.tools_offered.is_some()
@@ -692,7 +693,7 @@ pub fn render_trace_drawer(
                                     .w_fill()
                                     .gap(12.0)
                                     .items_start()
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         if let Some(offered) = t.tools_offered {
                                             render_kv_cell(
                                                 ui,
@@ -752,7 +753,7 @@ pub fn render_trace_drawer(
                                 };
                                 label(ui, type_scale::SUB, p.text_secondary, note);
                             } else {
-                                ui.column().w_fill().gap(6.0).children(|ui| {
+                                ui.column().w_fill().gap(6.0).show(|ui| {
                                     label(ui, type_scale::SUB, p.text_secondary, "实际触发工具");
                                     for tc in &t.tool_calls {
                                         let kind_label = match tc.kind.as_str() {
@@ -771,14 +772,14 @@ pub fn render_trace_drawer(
                                             .items_center()
                                             .justify_between()
                                             .gap(8.0)
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 ui.row()
                                                     .w_fill()
                                                     .min_w(0.0)
                                                     .flex_wrap()
                                                     .items_center()
                                                     .gap(8.0)
-                                                    .children(|ui| {
+                                                    .show(|ui| {
                                                         mono_text(ui, p.text_primary, &tc.name)
                                                             .selectable();
                                                         ui.row()
@@ -793,7 +794,7 @@ pub fn render_trace_drawer(
                                                                     0.10
                                                                 },
                                                             ))
-                                                            .children(|ui| {
+                                                            .show(|ui| {
                                                                 label(
                                                                     ui,
                                                                     type_scale::SUB,
@@ -818,7 +819,7 @@ pub fn render_trace_drawer(
                     }
 
 
-                    tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+                    tonal_section(ui, p).p(16.0).gap(10.0).show(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "转发路径");
                         if t.hops.is_empty() {
                             let chain_text = if t.chain.trim().is_empty() {
@@ -829,7 +830,7 @@ pub fn render_trace_drawer(
                             label(ui, type_scale::SUB, p.text_secondary, chain_text);
                         } else {
                             let count = t.hops.len();
-                            ui.column().w_fill().children(|ui| {
+                            ui.column().w_fill().show(|ui| {
                                 for (idx, hop) in t.hops.iter().enumerate() {
                                     render_trace_hop_step(ui, p, hop, idx + 1 == count);
                                 }
@@ -875,8 +876,8 @@ pub fn render_trace_drawer(
                             .rounded(12.0)
                             .bg(c_alpha(diag_color, if p.is_dark() { 0.14 } else { 0.08 }))
                             .gap(6.0)
-                            .children(|ui| {
-                                ui.row().items_center().gap(6.0).children(|ui| {
+                            .show(|ui| {
+                                ui.row().items_center().gap(6.0).show(|ui| {
                                     ui.icon(IconName::Warning)
                                         .size(15.0)
                                         .text_color(c(diag_color));
@@ -939,9 +940,9 @@ pub fn render_trace_hop_step(ui: &mut Ui<'_>, p: &Palette, hop: &TraceHop, is_la
     }
     right_meta.push(format_duration_ms(hop.latency_ms));
 
-    ui.row().w_fill().gap(10.0).children(|ui| {
-        ui.column().w(12.0).h_fill().items_center().children(|ui| {
-            ui.row().mt(6.0).children(|ui| {
+    ui.row().w_fill().gap(10.0).show(|ui| {
+        ui.column().w(12.0).h_fill().items_center().show(|ui| {
+            ui.row().mt(6.0).show(|ui| {
                 dot(ui, p, st);
             });
             if !is_last {
@@ -957,15 +958,15 @@ pub fn render_trace_hop_step(ui: &mut Ui<'_>, p: &Palette, hop: &TraceHop, is_la
             .w_fill()
             .pb(if is_last { 2.0 } else { 12.0 })
             .gap(3.0)
-            .children(|ui| {
+            .show(|ui| {
                 ui.row()
                     .w_fill()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(8.0)
-                    .children(|ui| {
-                        ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                    .show(|ui| {
+                        ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                             label(ui, type_scale::BODY, p.text_primary, &target_label)
                                 .font_weight(weight(500));
                             status_pill(ui, p, st, outcome_cn);

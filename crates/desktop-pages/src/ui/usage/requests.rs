@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::usage::requests::*;
 
 use cpui::{Align, Key, Ui};
@@ -100,9 +101,9 @@ impl ShellView {
         let mut updated_card_state = None;
         let has_traces = visible_total > 0;
 
-        ui.column().fill().overflow_hidden().children(|ui| {
+        ui.column().fill().overflow_hidden().show(|ui| {
 
-            padded_page(ui).gap(12.0).children(|ui| {
+            padded_page(ui).gap(12.0).show(|ui| {
                 page_header_bar(
                     ui,
                     &p,
@@ -118,7 +119,7 @@ impl ShellView {
                     .items_center()
                     .justify_between()
                     .gap(12.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         if let Some(picked) = segmented_control(ui, &p, &filter_options, req_filter)
                         {
                             req_filter = picked;
@@ -131,15 +132,15 @@ impl ShellView {
                         }
                     });
 
-                scroll_column(ui).gap(14.0).children(|ui| {
+                scroll_column(ui).gap(14.0).show(|ui| {
                     if inflight_count > 0 {
-                        tonal_section(ui, &p).p(12.0).gap(6.0).children(|ui| {
+                        tonal_section(ui, &p).p(12.0).gap(6.0).show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     status_pill(
                                         ui,
                                         &p,
@@ -183,7 +184,7 @@ impl ShellView {
                                     .items_center()
                                     .justify_between()
                                     .gap(8.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         label(
                                             ui,
                                             type_scale::SUB,
@@ -231,7 +232,7 @@ impl ShellView {
                             );
                         }
                     } else {
-                        tonal_section(ui, &p).children(|ui| {
+                        tonal_section(ui, &p).show(|ui| {
                             for (row_idx, trace_idx) in
                                 filtered_indices.iter().take(120).copied().enumerate()
                             {
@@ -413,20 +414,20 @@ fn render_request_compact_row(
                 ))
             })
             .hover(|s| s.bg(hover_bg))
-            .children_with_response(|ui| {
+            .show_with_response(|ui| {
                 ui.row()
                     .w_fill()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.row()
                             .w_fill()
                             .min_w(0.0)
                             .flex_wrap()
                             .items_center()
                             .gap(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 dot(ui, p, st);
                                 let target_label = format_trace_target_label(t);
                                 label(
@@ -470,7 +471,7 @@ fn render_request_compact_row(
                                         .rounded(5.0)
                                         .bg(badge_bg)
                                         .items_center()
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             ui.text(format!("→ {alias_target}"))
                                                 .text_size(12.0)
                                                 .font_weight(weight(500))
@@ -523,7 +524,7 @@ fn render_request_compact_row(
                                             if p.is_dark() { 0.18 } else { 0.11 },
                                         ))
                                         .items_center()
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             ui.text(badge)
                                                 .text_size(11.5)
                                                 .font_weight(weight(500))
@@ -545,7 +546,7 @@ fn render_request_compact_row(
                                             if p.is_dark() { 0.14 } else { 0.08 },
                                         ))
                                         .items_center()
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             ui.text(badge)
                                                 .text_size(11.5)
                                                 .font_weight(weight(500))
@@ -558,8 +559,8 @@ fn render_request_compact_row(
                                 }
                             });
 
-                        ui.row().items_center().gap(10.0).children(|ui| {
-                            ui.row().min_w(140.0).justify_end().children(|ui| {
+                        ui.row().items_center().gap(10.0).show(|ui| {
+                            ui.row().min_w(140.0).justify_end().show(|ui| {
                                 ui.text(&latency_tps)
                                     .mono()
                                     .tabular_nums(true)
@@ -580,7 +581,7 @@ fn render_request_compact_row(
                                 .rounded_full()
                                 .center()
                                 .bg(c_alpha(status_fg, if p.is_dark() { 0.16 } else { 0.10 }))
-                                .children(|ui| {
+                                .show(|ui| {
                                     if t.status == 499 {
                                         ui.text("已取消")
                                             .text_size(12.0)
@@ -596,7 +597,7 @@ fn render_request_compact_row(
                                     }
                                 });
 
-                            ui.row().w(14.0).justify_end().children(|ui| {
+                            ui.row().w(14.0).justify_end().show(|ui| {
                                 ui.icon(IconName::ChevronRight)
                                     .size(14.0)
                                     .text_color(c(p.text_tertiary()));
@@ -621,7 +622,7 @@ fn render_request_compact_row(
                         .flex_wrap()
                         .items_center()
                         .gap(6.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             for (i, part) in meta_parts.iter().enumerate() {
                                 if i > 0 {
                                     mono_text(ui, sep_fg, "·");

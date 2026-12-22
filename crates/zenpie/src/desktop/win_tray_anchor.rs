@@ -4,21 +4,21 @@
 )]
 
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::sync::Mutex;
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_TOPMOST, IsWindow, IsWindowVisible, SW_HIDE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowLongW, SetWindowPos, ShowWindow,
+    AllowSetForegroundWindow, BringWindowToTop, GWL_EXSTYLE, GWL_STYLE, GetClientRect,
+    GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    HWND_TOPMOST, IsWindow, IsWindowVisible, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongW, SetWindowPos,
+    ShowWindow,
 };
-use windows::core::BOOL;
 use zenpie_desktop::tray::{
     PopupFocusSample, PopupPlatformHooks, TrayAnchor, infer_anchor_edge, is_popup_ex_style,
     is_popup_window_class, physical_rect_to_logical, popup_client_screen_rect,
@@ -182,49 +182,23 @@ fn configure_and_place_popup(
         }
     }
 
-    struct EnumState {
-        pid: u32,
-        target_rect: Option<(i32, i32, i32, i32)>,
-        activate: bool,
-        found_hwnd: isize,
-    }
-
-    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let state = unsafe { &mut *(lparam.0 as *mut EnumState) };
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid != state.pid {
-            return BOOL(1);
-        }
+    let mut found_hwnd = 0isize;
+    super::win_ffi::for_each_process_window(|hwnd| {
         if !unsafe { IsWindowVisible(hwnd).as_bool() } {
-            return BOOL(1);
+            return ControlFlow::Continue(());
         }
         let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
         if !is_popup_ex_style(ex_style) {
-            return BOOL(1);
+            return ControlFlow::Continue(());
         }
-        let mut class_buf = [0u16; 64];
-        let len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
-        if len <= 0 {
-            return BOOL(1);
+        if !super::win_ffi::window_class_name(hwnd).is_some_and(|name| is_popup_window_class(&name))
+        {
+            return ControlFlow::Continue(());
         }
-        let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
-        if !is_popup_window_class(&class_name) {
-            return BOOL(1);
-        }
-
-        state.found_hwnd = apply_popup_window_placement(hwnd, state.target_rect, state.activate);
-        BOOL(0)
-    }
-
-    let mut state = EnumState {
-        pid: std::process::id(),
-        target_rect: target_physical_rect,
-        activate,
-        found_hwnd: 0,
-    };
-    let _ = unsafe { EnumWindows(Some(enum_cb), LPARAM((&raw mut state) as isize)) };
-    state.found_hwnd
+        found_hwnd = apply_popup_window_placement(hwnd, target_physical_rect, activate);
+        ControlFlow::Break(())
+    });
+    found_hwnd
 }
 
 fn hide_popup_hwnd(popup_hwnd: isize) {
@@ -250,25 +224,18 @@ pub(super) fn hide_visible_popups() {
         }
     }
 
-    unsafe extern "system" fn hide_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let target_pid = lparam.0 as u32;
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid != target_pid || !unsafe { IsWindowVisible(hwnd).as_bool() } {
-            return BOOL(1);
+    super::win_ffi::for_each_process_window(|hwnd| {
+        if unsafe { IsWindowVisible(hwnd).as_bool() } {
+            let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+            if is_popup_ex_style(ex_style)
+                && super::win_ffi::window_class_name(hwnd)
+                    .is_some_and(|name| is_popup_window_class(&name))
+            {
+                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            }
         }
-        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-        if !is_popup_ex_style(ex_style) {
-            return BOOL(1);
-        }
-        let mut class_buf = [0u16; 64];
-        let len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
-        if len > 0 && is_popup_window_class(&String::from_utf16_lossy(&class_buf[..len as usize])) {
-            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-        }
-        BOOL(1)
-    }
-    let _ = unsafe { EnumWindows(Some(hide_cb), LPARAM(std::process::id() as isize)) };
+        ControlFlow::Continue(())
+    });
 }
 
 fn sample_popup_focus(popup_hwnd: isize) -> PopupFocusSample {

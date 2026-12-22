@@ -189,7 +189,7 @@ pub(crate) async fn discover_usage_plugin(s: &Shared) -> Option<UsagePlugin> {
         return None;
     }
     let infos = s.plugin_infos();
-    let probe_payload = serde_json::to_vec(&json!({
+    let probe_payload = zenpie_x::json::to_vec(&json!({
         "module": "default",
         "call": { "action": "usage-recorder-info" },
     }))
@@ -308,7 +308,7 @@ pub(crate) async fn usage_list_traces(s: &Shared, mut query: UsageTracesQuery) -
     if query.status_class.is_none() {
         query.status_class = query.status.take();
     }
-    let params = serde_json::to_value(query).unwrap_or_else(|_| json!({}));
+    let params = zenpie_x::json::to_value(query).unwrap_or_else(|_| json!({}));
     proxy_action(s, "usage-list-traces", params, QUERY_BUDGET).await
 }
 
@@ -331,7 +331,7 @@ pub(crate) async fn usage_list_request_traces(
     };
     items
         .iter()
-        .filter_map(|item| serde_json::from_value::<RequestTrace>(item.clone()).ok())
+        .filter_map(|item| zenpie_x::json::from_value::<RequestTrace>(item.clone()).ok())
         .collect()
 }
 
@@ -430,7 +430,7 @@ mod tests {
             method: &'a str,
             payload: &'a [u8],
         ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-            let body: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+            let body: Value = zenpie_x::json::from_slice(payload).unwrap_or(Value::Null);
             let call = body.get("call").unwrap_or(&body);
             let action = call.get("action").and_then(Value::as_str).unwrap_or("");
             let out = if method == "ui-decl#invoke-action" {
@@ -477,7 +477,7 @@ mod tests {
             } else {
                 json!({"err": {"code": "unsupported", "message": "unsupported"}})
             };
-            let bytes = serde_json::to_vec(&out).unwrap_or_default();
+            let bytes = zenpie_x::json::to_vec(&out).unwrap_or_default();
             Box::pin(async move { Ok(bytes) })
         }
     }

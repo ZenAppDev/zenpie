@@ -1,6 +1,7 @@
 use super::plugin_tab::{PluginTabAction, PluginTabSnapshot, ProviderPluginTabState};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, hairline_h, label, mono_text, pointer_on_hover, section_heading, state_layer_hover,
     subtle_pill, weight,
@@ -13,10 +14,6 @@ use tokio::sync::mpsc::UnboundedSender;
 use zenpie_decl::{FieldKind, FieldSpec};
 
 pub const FORM_LABEL_COL_W: f32 = 176.0;
-
-std::thread_local! {
-    pub static LAST_PROTOCOL_PILLS: std::cell::RefCell<Vec<(String, cpui::Rect)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
 
 pub fn soft_card<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, 'a> {
     let alpha = if p.is_translucent() { 0.72 } else { 1.0 };
@@ -78,8 +75,6 @@ pub fn render_protocol_card(
 ) -> Option<PluginTabAction> {
     let choices = selectable_provider_protocols(&snap.active_protocols);
     if choices.len() < 2 {
-        #[cfg(any(test, feature = "test-probes"))]
-        LAST_PROTOCOL_PILLS.with(|slot| slot.borrow_mut().clear());
         return None;
     }
 
@@ -92,17 +87,15 @@ pub fn render_protocol_card(
     let hover_bg = state_layer_hover(p, false);
     let chip_bg = card_chip_bg(p);
     let mut action: Option<PluginTabAction> = None;
-    #[cfg(any(test, feature = "test-probes"))]
-    let mut rendered_pills: Vec<(String, cpui::Rect)> = Vec::new();
 
-    soft_card(ui, p).p(20.0).gap(12.0).children(|ui| {
-        ui.column().w_fill().gap(4.0).children(|ui| {
+    soft_card(ui, p).p(20.0).gap(12.0).show(|ui| {
+        ui.column().w_fill().gap(4.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::GROUP, p.text_primary, "使用协议");
                     label(ui, type_scale::CAPTION, p.text_tertiary, "即时生效");
                 });
@@ -114,7 +107,7 @@ pub fn render_protocol_card(
             );
         });
 
-        ui.flow().w_fill().gap(8.0).children(|ui| {
+        ui.flow().w_fill().gap(8.0).show(|ui| {
             let mut render_pill =
                 |ui: &mut Ui<'_>, title: &str, value: Option<&str>, active: bool| {
                     let (_, resp) = ui
@@ -127,7 +120,7 @@ pub fn render_protocol_card(
                         .border(1.0, c(if active { p.accent } else { p.hairline }))
                         .when(!active, |r| r.hover(|h| h.bg(hover_bg)))
                         .items_center()
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             if active {
                                 ui.icon(IconName::Check)
                                     .size(12.0)
@@ -149,8 +142,6 @@ pub fn render_protocol_card(
                                 500
                             }));
                         });
-                    #[cfg(any(test, feature = "test-probes"))]
-                    rendered_pills.push((title.to_string(), resp.rect()));
                     pointer_on_hover(ui, &resp);
                     if resp.clicked() && !active {
                         action = Some(PluginTabAction::SetPreferredProtocol {
@@ -168,8 +159,6 @@ pub fn render_protocol_card(
         });
     });
 
-    #[cfg(any(test, feature = "test-probes"))]
-    LAST_PROTOCOL_PILLS.with(|slot| *slot.borrow_mut() = rendered_pills);
     action
 }
 
@@ -183,7 +172,7 @@ pub fn format_field_draft_value(draft: &Value, field: &FieldSpec) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         (FieldKind::JsonObject, Some(v)) => {
-            serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
+            zenpie_x::json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
         }
         (_, Some(Value::String(s))) => s.clone(),
         (_, Some(v)) => v.to_string(),
@@ -223,7 +212,7 @@ pub fn apply_text_to_draft(draft: &mut Value, key: &str, kind: &FieldKind, raw: 
             obj.insert(key.to_string(), Value::Array(items));
         }
         FieldKind::JsonObject => {
-            if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+            if let Ok(parsed) = zenpie_x::json::from_str::<Value>(trimmed) {
                 obj.insert(key.to_string(), parsed);
             }
         }
@@ -234,10 +223,9 @@ pub fn apply_text_to_draft(draft: &mut Value, key: &str, kind: &FieldKind, raw: 
 }
 
 pub fn field_is_visible(draft: &Value, field: &FieldSpec) -> bool {
-    let Some(pred) = &field.visible_when else {
-        return true;
-    };
-    draft.get(&pred.field) == Some(&pred.equals)
+    let empty = serde_json::Map::new();
+    let map = draft.as_object().unwrap_or(&empty);
+    crate::ui::plugins::decl_merge::is_field_visible(field, map)
 }
 
 impl ProviderPluginTabState {
@@ -261,8 +249,8 @@ impl ProviderPluginTabState {
                     .items_center()
                     .justify_between()
                     .gap(16.0)
-                    .children(|ui| {
-                        ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
+                    .show(|ui| {
+                        ui.column().w_fill().min_w(0.0).gap(3.0).show(|ui| {
                             label(ui, type_scale::BODY, p.text_primary, lbl)
                                 .font_weight(weight(500));
                             if let Some(desc) = &field.description {
@@ -287,17 +275,12 @@ impl ProviderPluginTabState {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                ui.row().w_fill().items_start().gap(16.0).children(|ui| {
-                    ui.column()
-                        .w(FORM_LABEL_COL_W)
-                        .pt(6.0)
-                        .gap(2.0)
-                        .children(|ui| {
-                            label(ui, type_scale::BODY, p.text_primary, lbl)
-                                .font_weight(weight(500));
-                        });
-                    ui.column().w_fill().min_w(0.0).gap(6.0).children(|ui| {
-                        ui.flow().w_fill().gap(6.0).children(|ui| {
+                ui.row().w_fill().items_start().gap(16.0).show(|ui| {
+                    ui.column().w(FORM_LABEL_COL_W).pt(6.0).gap(2.0).show(|ui| {
+                        label(ui, type_scale::BODY, p.text_primary, lbl).font_weight(weight(500));
+                    });
+                    ui.column().w_fill().min_w(0.0).gap(6.0).show(|ui| {
+                        ui.flow().w_fill().gap(6.0).show(|ui| {
                             for opt in options {
                                 let active = opt.value == current;
                                 let opt_lbl = if opt.label.trim().is_empty() {
@@ -335,17 +318,12 @@ impl ProviderPluginTabState {
                             .collect()
                     })
                     .unwrap_or_default();
-                ui.row().w_fill().items_start().gap(16.0).children(|ui| {
-                    ui.column()
-                        .w(FORM_LABEL_COL_W)
-                        .pt(4.0)
-                        .gap(2.0)
-                        .children(|ui| {
-                            label(ui, type_scale::BODY, p.text_primary, lbl)
-                                .font_weight(weight(500));
-                        });
-                    ui.column().w_fill().min_w(0.0).gap(6.0).children(|ui| {
-                        ui.flow().w_fill().gap(10.0).children(|ui| {
+                ui.row().w_fill().items_start().gap(16.0).show(|ui| {
+                    ui.column().w(FORM_LABEL_COL_W).pt(4.0).gap(2.0).show(|ui| {
+                        label(ui, type_scale::BODY, p.text_primary, lbl).font_weight(weight(500));
+                    });
+                    ui.column().w_fill().min_w(0.0).gap(6.0).show(|ui| {
+                        ui.flow().w_fill().gap(10.0).show(|ui| {
                             for opt in options {
                                 let mut is_on = cur_set.iter().any(|x| x == &opt.value);
                                 let opt_lbl = if opt.label.trim().is_empty() {
@@ -377,11 +355,11 @@ impl ProviderPluginTabState {
             FieldKind::Secret { .. } | FieldKind::AllowHosts => {}
             FieldKind::MultilineText | FieldKind::JsonObject => {
                 let buf = self.field_texts.entry(field.key.clone()).or_default();
-                ui.row().w_fill().items_start().gap(16.0).children(|ui| {
-                    ui.column().w(FORM_LABEL_COL_W).pt(6.0).children(|ui| {
+                ui.row().w_fill().items_start().gap(16.0).show(|ui| {
+                    ui.column().w(FORM_LABEL_COL_W).pt(6.0).show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, lbl).font_weight(weight(500));
                     });
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                         let resp = ui
                             .textarea(buf)
                             .multiline(3)
@@ -403,8 +381,8 @@ impl ProviderPluginTabState {
             }
             FieldKind::Integer { .. } | FieldKind::Number { .. } => {
                 let buf = self.field_texts.entry(field.key.clone()).or_default();
-                ui.row().w_fill().items_center().gap(16.0).children(|ui| {
-                    ui.column().w(FORM_LABEL_COL_W).children(|ui| {
+                ui.row().w_fill().items_center().gap(16.0).show(|ui| {
+                    ui.column().w(FORM_LABEL_COL_W).show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, lbl).font_weight(weight(500));
                     });
                     ui.row()
@@ -412,8 +390,8 @@ impl ProviderPluginTabState {
                         .min_w(0.0)
                         .items_center()
                         .gap(10.0)
-                        .children(|ui| {
-                            ui.row().w(140.0).children(|ui| {
+                        .show(|ui| {
+                            ui.row().w(140.0).show(|ui| {
                                 let resp = ui
                                     .text_input(buf)
                                     .placeholder(field.placeholder.as_deref().unwrap_or_default())
@@ -435,11 +413,11 @@ impl ProviderPluginTabState {
             }
             _ => {
                 let buf = self.field_texts.entry(field.key.clone()).or_default();
-                ui.row().w_fill().items_start().gap(16.0).children(|ui| {
-                    ui.column().w(FORM_LABEL_COL_W).pt(7.0).children(|ui| {
+                ui.row().w_fill().items_start().gap(16.0).show(|ui| {
+                    ui.column().w(FORM_LABEL_COL_W).pt(7.0).show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, lbl).font_weight(weight(500));
                     });
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                         let resp = ui
                             .text_input(buf)
                             .placeholder(field.placeholder.as_deref().unwrap_or_default())
@@ -509,11 +487,11 @@ impl ProviderPluginTabState {
 
         let chip_bg = card_chip_bg(p);
 
-        soft_card(ui, p).p(20.0).gap(16.0).children(|ui| {
+        soft_card(ui, p).p(20.0).gap(16.0).show(|ui| {
             label(ui, type_scale::GROUP, p.text_primary, "连接参数");
 
             if !basic_fields.is_empty() {
-                ui.column().w_fill().gap(16.0).children(|ui| {
+                ui.column().w_fill().gap(16.0).show(|ui| {
                     for field in &basic_fields {
                         self.render_single_schema_field(ui, p, field);
                     }
@@ -521,23 +499,19 @@ impl ProviderPluginTabState {
                 hairline_h(ui, p);
             }
 
-            ui.row().w_fill().items_start().gap(16.0).children(|ui| {
-                ui.column()
-                    .w(FORM_LABEL_COL_W)
-                    .pt(4.0)
-                    .gap(3.0)
-                    .children(|ui| {
-                        label(ui, type_scale::BODY, p.text_primary, "允许访问的域名")
-                            .font_weight(weight(500));
-                        label(
-                            ui,
-                            type_scale::CAPTION,
-                            p.text_secondary,
-                            "按最小权限原则，仅放行以下域名访问",
-                        );
-                    });
+            ui.row().w_fill().items_start().gap(16.0).show(|ui| {
+                ui.column().w(FORM_LABEL_COL_W).pt(4.0).gap(3.0).show(|ui| {
+                    label(ui, type_scale::BODY, p.text_primary, "允许访问的域名")
+                        .font_weight(weight(500));
+                    label(
+                        ui,
+                        type_scale::CAPTION,
+                        p.text_secondary,
+                        "按最小权限原则，仅放行以下域名访问",
+                    );
+                });
 
-                ui.flow().w_fill().min_w(0.0).gap(8.0).children(|ui| {
+                ui.flow().w_fill().min_w(0.0).gap(8.0).show(|ui| {
                     for builtin_host in &snap.manifest_allow_hosts {
                         ui.row()
                             .min_h(32.0)
@@ -548,7 +522,7 @@ impl ProviderPluginTabState {
                             .bg(c(chip_bg))
                             .border(1.0, c(p.hairline))
                             .items_center()
-                            .children(|ui| {
+                            .show(|ui| {
                                 mono_text(ui, p.text_primary, builtin_host);
                                 ui.row()
                                     .px(5.0)
@@ -556,7 +530,7 @@ impl ProviderPluginTabState {
                                     .rounded(4.0)
                                     .bg(c(p.surface_container_high))
                                     .items_center()
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         label(ui, type_scale::CAPTION, p.text_tertiary, "内置");
                                     });
                             });
@@ -581,7 +555,7 @@ impl ProviderPluginTabState {
                             .bg(c(p.primary_container))
                             .border(1.0, c(p.accent))
                             .items_center()
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 mono_text(ui, p.accent_text, host);
                                 label(ui, type_scale::CAPTION, p.accent_text, "×")
                                     .font_weight(weight(600));
@@ -593,8 +567,8 @@ impl ProviderPluginTabState {
                     }
 
                     if self.adding_host {
-                        ui.row().items_center().flex_wrap().gap(6.0).children(|ui| {
-                            ui.row().w(210.0).children(|ui| {
+                        ui.row().items_center().flex_wrap().gap(6.0).show(|ui| {
+                            ui.row().w(210.0).show(|ui| {
                                 let input = ui
                                     .text_input(&mut self.new_host_input)
                                     .placeholder("例如 api.example.com")
@@ -620,28 +594,24 @@ impl ProviderPluginTabState {
 
             if !advanced_fields.is_empty() {
                 hairline_h(ui, p);
-                ui.column().w_fill().gap(14.0).children(|ui| {
-                    let (_, adv_resp) =
-                        ui.row()
-                            .items_center()
-                            .gap(6.0)
-                            .children_with_response(|ui| {
-                                ui.icon(if self.show_advanced {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .size(14.0)
-                                .text_color(c(p.text_secondary));
-                                label(ui, type_scale::BODY, p.text_primary, "高级选项")
-                                    .font_weight(weight(500));
-                                label(
-                                    ui,
-                                    type_scale::CAPTION,
-                                    p.text_tertiary,
-                                    format!("{} 项", advanced_fields.len()),
-                                );
-                            });
+                ui.column().w_fill().gap(14.0).show(|ui| {
+                    let (_, adv_resp) = ui.row().items_center().gap(6.0).show_with_response(|ui| {
+                        ui.icon(if self.show_advanced {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(14.0)
+                        .text_color(c(p.text_secondary));
+                        label(ui, type_scale::BODY, p.text_primary, "高级选项")
+                            .font_weight(weight(500));
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_tertiary,
+                            format!("{} 项", advanced_fields.len()),
+                        );
+                    });
                     pointer_on_hover(ui, &adv_resp);
                     if adv_resp.clicked() {
                         self.show_advanced = !self.show_advanced;
@@ -656,7 +626,7 @@ impl ProviderPluginTabState {
             }
 
             hairline_h(ui, p);
-            ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+            ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
                 if ui.button("恢复默认").outline().disabled(saving).clicked() {
                     reset_clicked = true;
                 }
@@ -714,7 +684,7 @@ impl ProviderPluginTabState {
         let hover_bg = state_layer_hover(p, false);
         let mut action: Option<PluginTabAction> = None;
 
-        ui.column().w_fill().gap(8.0).children(|ui| {
+        ui.column().w_fill().gap(8.0).show(|ui| {
             section_heading(
                 ui,
                 p,
@@ -731,7 +701,7 @@ impl ProviderPluginTabState {
             );
 
             if snap.custom_instances.is_empty() {
-                soft_card(ui, p).p(16.0).children(|ui| {
+                soft_card(ui, p).p(16.0).show(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
@@ -740,7 +710,7 @@ impl ProviderPluginTabState {
                     );
                 });
             } else {
-                soft_card(ui, p).children(|ui| {
+                soft_card(ui, p).show(|ui| {
                     for (idx, inst) in snap.custom_instances.iter().enumerate() {
                         if idx > 0 {
                             hairline_h(ui, p);
@@ -756,9 +726,9 @@ impl ProviderPluginTabState {
                                 .items_center()
                                 .justify_between()
                                 .gap(10.0)
-                                .children(|ui| {
-                                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
-                                        ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+                                .show(|ui| {
+                                    ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
+                                        ui.row().items_center().flex_wrap().gap(8.0).show(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::BODY,
@@ -777,7 +747,7 @@ impl ProviderPluginTabState {
                                         mono_text(ui, p.text_secondary, &inst.base_url).truncate();
                                     });
 
-                                    ui.row().items_center().gap(6.0).children(|ui| {
+                                    ui.row().items_center().gap(6.0).show(|ui| {
                                         if ui.button("编辑").ghost().clicked() {
                                             action = Some(PluginTabAction::OpenCustomStd {
                                                 plugin_id: snap.plugin_id.clone(),

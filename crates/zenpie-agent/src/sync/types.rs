@@ -213,9 +213,9 @@ pub(super) fn digest_of(
         })
         .collect();
     let bytes = match (keychain.is_empty(), launcher) {
-        (true, None) => serde_json::to_vec(&entries),
-        (false, None) => serde_json::to_vec(&(&entries, keychain)),
-        (_, Some(op)) => serde_json::to_vec(&(&entries, keychain, op)),
+        (true, None) => zenpie_x::json::to_vec(&entries),
+        (false, None) => zenpie_x::json::to_vec(&(&entries, keychain)),
+        (_, Some(op)) => zenpie_x::json::to_vec(&(&entries, keychain, op)),
     };
     sha256_hex(&bytes.unwrap_or_default())
 }

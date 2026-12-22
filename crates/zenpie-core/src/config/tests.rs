@@ -326,8 +326,8 @@ fn web_search_mode_global_and_per_provider_roundtrip() {
         WebSearchMode::Emulate
     );
 
-    let wire = serde_json::to_string(&cfg).expect("ser");
-    let back: GatewayConfig = serde_json::from_str(&wire).expect("de");
+    let wire = zenpie_x::json::to_string(&cfg).expect("ser");
+    let back: GatewayConfig = zenpie_x::json::from_str(&wire).expect("de");
     assert_eq!(back.web_search_mode, WebSearchMode::Emulate);
     assert_eq!(
         back.effective_web_search_mode("provider-std", "openai"),
@@ -378,8 +378,8 @@ fn model_visibility_all_and_allowlist_modes_roundtrip() {
     cfg.set_model_selection("provider-std", "openai", ProviderModelSelection::default());
     assert!(!cfg.model_visibility.contains_key("provider-std/openai"));
 
-    let wire = serde_json::to_string(&cfg).expect("ser");
-    let back: GatewayConfig = serde_json::from_str(&wire).expect("de");
+    let wire = zenpie_x::json::to_string(&cfg).expect("ser");
+    let back: GatewayConfig = zenpie_x::json::from_str(&wire).expect("de");
     assert_eq!(back.model_visibility, cfg.model_visibility);
 }
 

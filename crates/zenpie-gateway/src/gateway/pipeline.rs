@@ -74,6 +74,17 @@ pub(crate) fn json_byte_len(v: &Value) -> usize {
     }
 }
 
+pub(crate) fn iter_wire_headers(list: &[Value]) -> impl Iterator<Item = (&str, Vec<u8>)> {
+    list.iter().filter_map(|h| {
+        let name = h.get("name").and_then(Value::as_str)?;
+        let val_b64 = h.get("value").and_then(Value::as_str)?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(val_b64)
+            .ok()?;
+        Some((name, bytes))
+    })
+}
+
 pub(crate) fn decode_wire_headers_where(
     raw: Option<&Value>,
     keep: impl Fn(&str) -> bool,
@@ -82,19 +93,10 @@ pub(crate) fn decode_wire_headers_where(
     let Some(list) = raw.and_then(Value::as_array) else {
         return out;
     };
-    for h in list {
-        let (Some(name), Some(val_b64)) = (
-            h.get("name").and_then(Value::as_str),
-            h.get("value").and_then(Value::as_str),
-        ) else {
-            continue;
-        };
+    for (name, bytes) in iter_wire_headers(list) {
         if !keep(name) {
             continue;
         }
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(val_b64) else {
-            continue;
-        };
         if let (Ok(n), Ok(v)) = (
             HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_bytes(&bytes),
@@ -728,7 +730,7 @@ fn middleware_error_response(
     plugin_id: &str,
     message: &str,
 ) -> PipelineResponse {
-    let body = serde_json::to_vec(&json!({
+    let body = zenpie_x::json::to_vec(&json!({
         "error": {
             "type": code,
             "code": code,
