@@ -48,13 +48,17 @@ def classify(output: str) -> str:
     return "other"
 
 
-def warm_index(fetch: Callable[[], None], sleep: Callable[[float], None]) -> bool:
+def warm_index(
+    fetch: Callable[[], None],
+    sleep: Callable[[float], None],
+    log: Callable[[str], None] = print,
+) -> bool:
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             fetch()
             return True
         except Exception as e:
-            print(f"index warm-up {attempt}/{MAX_ATTEMPTS} failed: {e}")
+            log(f"index warm-up {attempt}/{MAX_ATTEMPTS} failed: {e}")
             sleep(5 * attempt)
     return False
 
@@ -63,6 +67,7 @@ def run_with_retry(
     cmd: Sequence[str],
     runner: Callable[[Sequence[str]], "tuple[int, str]"],
     sleep: Callable[[float], None],
+    log: Callable[[str], None] = print,
 ) -> int:
     for attempt in range(1, MAX_ATTEMPTS + 1):
         code, out = runner(cmd)
@@ -70,14 +75,14 @@ def run_with_retry(
             return 0
         kind = classify(out)
         if kind != "network":
-            print(f"::error::release build failed ({kind}), not retrying")
+            log(f"::error::release build failed ({kind}), not retrying")
             return code
         if attempt == MAX_ATTEMPTS:
             break
         delay = 15 * attempt
-        print(f"::warning::transient network error (attempt {attempt}/{MAX_ATTEMPTS}), retrying in {delay}s")
+        log(f"::warning::transient network error (attempt {attempt}/{MAX_ATTEMPTS}), retrying in {delay}s")
         sleep(delay)
-    print("::error::release build failed after network retries")
+    log("::error::release build failed after network retries")
     return 1
 
 
@@ -121,18 +126,18 @@ def self_test() -> None:
 
     print("  · 网络错误重试，退避 15s * attempt")
     runner, calls = seq([(101, "error: failed to download from x"), (101, "Could not resolve host"), (0, "ok")])
-    assert run_with_retry(["cargo"], runner, sleeps.append) == 0 and len(calls) == 3
+    assert run_with_retry(["cargo"], runner, sleeps.append, lambda _: None) == 0 and len(calls) == 3
     assert sleeps == [15, 30], sleeps
 
     print("  · 编译错误第 1 次即失败")
     sleeps.clear()
     runner, calls = seq([(101, "error[E0308]: mismatched types")])
-    assert run_with_retry(["cargo"], runner, sleeps.append) == 101 and len(calls) == 1 and not sleeps
+    assert run_with_retry(["cargo"], runner, sleeps.append, lambda _: None) == 101 and len(calls) == 1 and not sleeps
 
     print("  · 网络错误最多 5 次")
     sleeps.clear()
     runner, calls = seq([(101, "dns error")] * 5)
-    assert run_with_retry(["cargo"], runner, sleeps.append) == 1 and len(calls) == 5 and len(sleeps) == 4
+    assert run_with_retry(["cargo"], runner, sleeps.append, lambda _: None) == 1 and len(calls) == 5 and len(sleeps) == 4
 
     print("  · 索引预热线性退避")
     sleeps.clear()
@@ -143,7 +148,7 @@ def self_test() -> None:
         if state["n"] < 3:
             raise OSError("dns")
 
-    assert warm_index(flaky, sleeps.append) and sleeps == [5, 10], sleeps
+    assert warm_index(flaky, sleeps.append, lambda _: None) and sleeps == [5, 10], sleeps
     print("cargo_release_build self-test: ok")
 
 
