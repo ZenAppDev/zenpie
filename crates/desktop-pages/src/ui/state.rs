@@ -807,6 +807,7 @@ impl ShellView {
         if let Some(live) = &mut self.live {
             apply_window(&mut live.prefs.window);
             live.prefs.set_last_page(&self.page);
+            live.prefs.last_scope = live.active_workspace.to_scope_key();
             let prefs = live.prefs.clone();
             let _ = prefs.save(config_dir);
             let _ = live.tx.send(Command::SaveDesktopPrefs(prefs));

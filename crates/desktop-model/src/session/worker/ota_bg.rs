@@ -292,7 +292,7 @@ pub async fn maybe_auto_apply_when_idle(
             let check = IdleAutoUpdateCheck {
                 auto_disabled: DesktopUpdater::auto_disabled(),
                 auto_check: prefs.auto_check,
-                auto_apply_when_idle: prefs.auto_apply_when_idle,
+                auto_apply_when_idle: false,
                 apply_in_progress: is_ota_apply_in_progress(),
                 gateway_active_requests: active,
                 gateway_idle_secs: idle_secs,
@@ -312,7 +312,7 @@ pub async fn maybe_auto_apply_when_idle(
                 rt.idle_ota_earliest_at = Some(tokio::time::Instant::now() + remaining);
                 return false;
             }
-            let Some(apply_lock) = OtaApplyLock::try_acquire() else {
+            let Some(apply_lock) = OtaApplyLock::try_acquire(&rt.dirs.data.join("update")) else {
                 return false;
             };
 

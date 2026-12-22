@@ -91,6 +91,7 @@ impl GuiIpcRequest {
         }
     }
 
+    #[cfg(any(target_os = "windows", target_os = "macos", test))]
     pub(super) fn quit() -> Self {
         Self {
             cmd: "quit".into(),
@@ -117,6 +118,7 @@ pub(super) enum GuiCommand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 pub(super) enum TrayCommand {
     Quit,
 }
@@ -150,7 +152,7 @@ pub(super) fn handle_gui_ipc(req: &[u8], tx: &UnboundedSender<GuiCommand>) -> Ve
             });
             br#"{"ok":"opened"}"#.to_vec()
         }
-        "focus" | "show" | "hide" | "toggle" => {
+        "focus" | "show" => {
             if parsed.page.is_some() || parsed.agent.is_some() || parsed.trace.is_some() {
                 let page = parsed.page.as_deref().and_then(PageId::parse);
                 let _ = tx.send(GuiCommand::Open {
@@ -168,6 +170,7 @@ pub(super) fn handle_gui_ipc(req: &[u8], tx: &UnboundedSender<GuiCommand>) -> Ve
     }
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 pub(super) fn handle_tray_ipc(req: &[u8], tx: &UnboundedSender<TrayCommand>) -> Vec<u8> {
     if is_ipc_ping(req) {
         return IPC_PONG.to_vec();
@@ -268,6 +271,7 @@ pub(super) fn acquire_gui_instance(
     })
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 pub(super) fn acquire_tray_instance(
     runtime: &Path,
     cmd_tx: &UnboundedSender<TrayCommand>,
@@ -296,6 +300,7 @@ pub(super) fn signal_existing_gui(runtime: &Path) -> bool {
     })
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(super) fn call_gui_blocking(
     runtime: &Path,
     request: &GuiIpcRequest,
@@ -331,6 +336,7 @@ pub(super) fn call_tray_blocking(runtime: &Path, request: &[u8], timeout: Durati
     })
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(super) fn probe_daemon_preexisting(runtime: &std::path::Path) -> bool {
     let ep = zenpie_x::ipc::Endpoint::for_runtime(runtime);
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()

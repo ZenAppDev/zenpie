@@ -297,8 +297,13 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
             &forward_args,
             super::single_instance::signal_existing_gui,
         ) {
-            SelfInstallOutcome::InstalledAndRelaunched { .. }
-            | SelfInstallOutcome::FocusedExisting { .. } => {
+            SelfInstallOutcome::InstalledAndRelaunched { .. } => {
+                return ExitCode::SUCCESS;
+            }
+            SelfInstallOutcome::FocusedExisting { .. } => {
+                if let Some(dirs) = resolved_dirs.as_ref() {
+                    process_link::ensure_tray_running(&dirs.runtime, home.as_deref());
+                }
                 return ExitCode::SUCCESS;
             }
             SelfInstallOutcome::FallbackInPlace(reason) => {

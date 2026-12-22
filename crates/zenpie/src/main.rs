@@ -337,6 +337,18 @@ fn main() -> ExitCode {
         }
     };
 
+    #[cfg(not(feature = "gui"))]
+    let _ = (
+        &parsed.demo,
+        &parsed.agent,
+        &parsed.trace,
+        &parsed.page,
+        &parsed.theme,
+        parsed.drawer,
+        &parsed.size,
+        parsed.exit_after_ms,
+    );
+
     if parsed.tray {
         if parsed.command.is_some() {
             attach_console_for_cli();

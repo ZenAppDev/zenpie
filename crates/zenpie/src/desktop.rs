@@ -31,9 +31,9 @@ pub(crate) use main_window::{GuiArgs, run_gui};
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(crate) use tray_app::run_tray;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-pub(crate) fn run_tray(_home: Option<std::path::PathBuf>) -> std::process::ExitCode {
-    eprintln!("zenpie: 当前平台不支持独立系统托盘进程，请使用 `zenpie --gui` 或 `zenpie serve`。");
-    std::process::ExitCode::FAILURE
+pub(crate) fn run_tray(home: Option<std::path::PathBuf>) -> std::process::ExitCode {
+    eprintln!("zenpie: 当前平台不支持独立系统托盘进程，已改为启动主界面进程。");
+    main_window::run_gui(home, GuiArgs::default())
 }
 
 pub(crate) fn register_memory_hooks() {

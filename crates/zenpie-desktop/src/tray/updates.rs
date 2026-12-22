@@ -304,7 +304,7 @@ impl SyncWorker {
             return;
         }
 
-        let Some(apply_lock) = OtaApplyLock::try_acquire() else {
+        let Some(apply_lock) = OtaApplyLock::try_acquire(&self.dirs.data.join("update")) else {
             self.idle_ota_earliest_at = Some(tokio::time::Instant::now() + grace);
             self.updater = Some(u);
             return;
@@ -326,6 +326,23 @@ impl SyncWorker {
                 )
             };
             self.idle_ota_earliest_at = Some(tokio::time::Instant::now() + remaining);
+            self.updater = Some(u);
+            return;
+        }
+
+        let gui_ep = zenpie_x::ipc::Endpoint::for_named(&self.dirs.runtime, "zenpie-gui");
+        if zenpie_x::ipc::call_with_timeout(
+            &gui_ep,
+            br#"{"cmd":"ping"}"#,
+            Duration::from_millis(500),
+        )
+        .await
+        .is_ok()
+        {
+            drop(apply_lock);
+            self.idle_ota_earliest_at = Some(
+                tokio::time::Instant::now() + Duration::from_secs(DEFAULT_IDLE_AUTO_UPDATE_SECS),
+            );
             self.updater = Some(u);
             return;
         }
@@ -440,7 +457,7 @@ impl SyncWorker {
         }
 
         if let Some(ver) = ready_version {
-            let Some(apply_lock) = OtaApplyLock::try_acquire() else {
+            let Some(apply_lock) = OtaApplyLock::try_acquire(&self.dirs.data.join("update")) else {
                 self.updater = Some(u);
                 return;
             };

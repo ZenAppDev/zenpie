@@ -255,6 +255,8 @@ impl TrayCoordinator {
             placement.bounds.height,
         );
         app.open_window(pop, opts);
+        #[cfg(target_os = "macos")]
+        super::macos_activation::activate_app();
         self.sync.refresh_all();
     }
 

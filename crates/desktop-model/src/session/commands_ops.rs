@@ -905,7 +905,9 @@ pub async fn dispatch_ops_command(
         Command::OtaRestartAndApply => {
             rt.idle_ota_guard.reset();
             rt.idle_ota_earliest_at = None;
-            let Some(apply_lock) = crate::updater::OtaApplyLock::try_acquire() else {
+            let Some(apply_lock) =
+                crate::updater::OtaApplyLock::try_acquire(&rt.dirs.data.join("update"))
+            else {
                 let _ = tx.send(Update::Notice("正在重启并完成更新，请稍候…".into()));
                 return CommandFlow::Continue;
             };

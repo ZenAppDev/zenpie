@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -74,8 +74,8 @@ pub(super) fn ensure_tray_running(runtime: &Path, home: Option<&Path>) {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(super) fn open_main_window_async(
-    home: Option<PathBuf>,
-    runtime: PathBuf,
+    home: Option<std::path::PathBuf>,
+    runtime: std::path::PathBuf,
     page: Option<zenpie_desktop::shell::PageId>,
     agent: Option<String>,
     trace: Option<String>,
@@ -124,7 +124,7 @@ pub(super) fn signal_tray_quit(runtime: &Path) {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-pub(super) fn quit_gui_async(runtime: PathBuf) {
+pub(super) fn quit_gui_async(runtime: std::path::PathBuf) {
     let _ = std::thread::Builder::new()
         .name("zenpie-quit-gui".into())
         .spawn(move || {

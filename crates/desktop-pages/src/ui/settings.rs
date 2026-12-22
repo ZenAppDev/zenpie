@@ -65,7 +65,7 @@ impl ShellView {
         let (title, subtitle) = match section {
             SettingsSection::General => (
                 "系统与常规",
-                "设置开机启动、窗口关闭行为、命令行工具与本地服务控制",
+                "设置开机自启托盘、关闭界面行为、命令行工具与本地服务控制",
             ),
             SettingsSection::Sync => (
                 "备份与同步",
