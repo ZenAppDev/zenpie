@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.1-rc.2] - 2026-12-22
+
 ### Added
 
 - 桌面端 Google 风格视觉体系与小窗口交互：默认主题切换为 `GoogleLight` / `GoogleDark` + `GoogleBlue` 强调色，引入 `surface_card`、`tonal_card`、`filter_chip`、`banner_card`、居中模态小窗口（`ModalSize` / `modal_window*` / `modal_header_bar` / `modal_footer_bar`）与纯 `cpui::Painter` 图表原语（`render_time_series_bar_chart`、`render_attribution_bar_rows`）；全部 19 处侧滑抽屉与 OOBE / 远程配对浮层迁移为居中模态小窗口并移除旧 `floating_page_drawer*`。
@@ -560,7 +562,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.1-rc.2...HEAD
+[0.2.1-rc.2]: https://github.com/ZenAppDev/zenpie/compare/v0.2.1-rc.1...v0.2.1-rc.2
 [0.2.0]: https://github.com/ZenAppDev/zenpie/compare/v0.1.9...v0.2.0
 [0.1.9]: https://github.com/ZenAppDev/zenpie/compare/v0.1.8...v0.1.9
 [0.1.7]: https://github.com/ZenAppDev/zenpie/compare/v0.1.6...v0.1.7
