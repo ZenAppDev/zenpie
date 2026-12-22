@@ -1,44 +1,53 @@
 use std::time::Duration;
 
 use zenpie_desktop::tokens::ThemeMode;
-use zenpie_desktop::win_install::WindowCommand;
 
 use super::GuiArgs;
 use super::single_instance::{
-    acquire_desktop_instance, is_ipc_ping, parse_ipc_window_command, process_memory,
+    GuiCommand, GuiIpcRequest, TrayCommand, acquire_gui_instance, acquire_tray_instance,
+    handle_gui_ipc, is_ipc_ping,
 };
 
 #[test]
 fn parses_gui_options_and_rejects_invalid_values() {
-    let parsed = GuiArgs::from_cli(
-        None,
-        Some("dark"),
-        true,
-        Some("1240x800"),
-        Some(500),
-        true,
-        true,
-    )
-    .expect("valid gui args");
-    assert_eq!(
-        parsed,
-        GuiArgs {
-            page: None,
-            theme: Some(ThemeMode::Dark),
-            drawer: true,
-            size: Some((1240.0, 800.0)),
-            exit_after: Some(Duration::from_millis(500)),
-            demo: true,
-            minimized: true,
-        }
-    );
-    assert!(GuiArgs::from_cli(None, Some("neon"), false, None, None, false, false).is_err());
-    assert!(GuiArgs::from_cli(None, None, false, Some("bad"), None, false, false).is_err());
+    use clap::Parser;
+    let cli = crate::Cli::try_parse_from([
+        "zenpie",
+        "--gui",
+        "--page",
+        "overview",
+        "--theme",
+        "dark",
+        "--drawer",
+        "--size",
+        "1240x800",
+        "--exit-after-ms",
+        "500",
+        "--demo",
+        "--agent",
+        "agent-1",
+    ])
+    .expect("parse gui cli");
+    let parsed = GuiArgs::from_cli(&cli).expect("valid gui args");
+    assert_eq!(parsed.page, Some(zenpie_desktop::shell::PageId::Overview));
+    assert_eq!(parsed.theme, Some(ThemeMode::Dark));
+    assert!(parsed.drawer);
+    assert_eq!(parsed.size, Some((1240.0, 800.0)));
+    assert_eq!(parsed.exit_after, Some(Duration::from_millis(500)));
+    assert!(parsed.demo);
+    assert_eq!(parsed.agent.as_deref(), Some("agent-1"));
+    assert_eq!(parsed.trace, None);
+    let bad_theme = crate::Cli::try_parse_from(["zenpie", "--gui", "--theme", "neon"])
+        .expect("clap accepts string theme");
+    assert!(GuiArgs::from_cli(&bad_theme).is_err());
+    let bad_size = crate::Cli::try_parse_from(["zenpie", "--gui", "--size", "bad"])
+        .expect("clap accepts string size");
+    assert!(GuiArgs::from_cli(&bad_size).is_err());
 }
 
 #[test]
 fn process_memory_hooks_collect_and_trim_safely() {
-    process_memory::register_hooks();
+    super::register_memory_hooks();
     let mut buf = vec![0xA5u8; 4 * 1024 * 1024];
     std::hint::black_box(buf.as_mut_ptr());
     drop(buf);
@@ -47,44 +56,34 @@ fn process_memory_hooks_collect_and_trim_safely() {
 }
 
 #[test]
-fn parses_single_instance_ipc_window_commands() {
+fn gui_ipc_open_and_quit_dispatch_expected_commands() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     assert_eq!(
-        parse_ipc_window_command(br#"{"cmd":"focus"}"#),
-        WindowCommand::Focus
+        handle_gui_ipc(br#"{"cmd":"focus"}"#, &tx),
+        br#"{"ok":"focused"}"#
     );
-    assert_eq!(
-        parse_ipc_window_command(br#"{"cmd":"show"}"#),
-        WindowCommand::Show
-    );
-    assert_eq!(
-        parse_ipc_window_command(br#"{"cmd":"hide"}"#),
-        WindowCommand::Hide
-    );
-    assert_eq!(
-        parse_ipc_window_command(br#"{"cmd":"toggle"}"#),
-        WindowCommand::ToggleVisible
-    );
-    assert_eq!(parse_ipc_window_command(b"invalid"), WindowCommand::Focus);
-}
+    assert_eq!(rx.try_recv().expect("focus cmd"), GuiCommand::Focus);
 
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_login_item_hooks_are_safe_outside_app_bundle() {
-    assert!(!super::macos_login_item::launched_as_login_item());
+    let open = GuiIpcRequest::open(Some("agents".into()), Some("claude".into()), None);
+    let _ = handle_gui_ipc(&open.to_json(), &tx);
     assert_eq!(
-        super::macos_login_item::status_for_test(),
-        zenpie_desktop::autostart::MacOsLoginItemStatus::Unavailable
+        rx.try_recv().expect("open cmd"),
+        GuiCommand::Open {
+            page: Some(zenpie_desktop::shell::PageId::Agents),
+            agent: Some("claude".into()),
+            trace: None,
+        }
     );
-    assert!(matches!(
-        super::macos_login_item::register_for_test(),
-        zenpie_desktop::autostart::MacOsLoginItemRegisterResult::FallbackToLaunchAgent(_)
-    ));
+
+    let _ = handle_gui_ipc(&GuiIpcRequest::quit().to_json(), &tx);
+    assert_eq!(rx.try_recv().expect("quit cmd"), GuiCommand::Quit);
 }
 
 #[test]
 fn single_instance_release_frees_ipc_endpoint_before_drop() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let first = acquire_desktop_instance(tmp.path())
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let first = acquire_gui_instance(tmp.path(), &tx, &GuiIpcRequest::focus())
         .expect("bind first single-instance server")
         .expect("first instance must acquire lock");
     let release = first.release_handle();
@@ -92,7 +91,7 @@ fn single_instance_release_frees_ipc_endpoint_before_drop() {
 
     let mut second = None;
     for _ in 0..40 {
-        if let Ok(Some(guard)) = acquire_desktop_instance(tmp.path()) {
+        if let Ok(Some(guard)) = acquire_gui_instance(tmp.path(), &tx, &GuiIpcRequest::focus()) {
             second = Some(guard);
             break;
         }
@@ -107,7 +106,7 @@ fn single_instance_release_frees_ipc_endpoint_before_drop() {
 }
 
 #[test]
-fn single_instance_ping_replies_pong_without_focusing_and_detects_gui_liveness() {
+fn single_instance_ping_detects_gui_and_tray_liveness() {
     assert!(is_ipc_ping(br#"{"cmd":"ping"}"#));
     assert!(!is_ipc_ping(br#"{"cmd":"focus"}"#));
     assert!(!is_ipc_ping(b"invalid"));
@@ -117,14 +116,23 @@ fn single_instance_ping_replies_pong_without_focusing_and_detects_gui_liveness()
         .enable_all()
         .build()
         .expect("rt");
-    assert!(
-        !rt.block_on(crate::cli::serve_ota::is_desktop_gui_running(tmp.path())),
-        "must report false when no GUI single-instance server is bound"
-    );
+    assert!(!rt.block_on(crate::cli::serve_ota::is_desktop_running(tmp.path())));
 
-    let guard = acquire_desktop_instance(tmp.path())
-        .expect("bind single-instance")
-        .expect("acquire");
+    let (tray_tx, _tray_rx) = tokio::sync::mpsc::unbounded_channel();
+    let tray_guard = acquire_tray_instance(tmp.path(), &tray_tx)
+        .expect("bind tray instance")
+        .expect("acquire tray");
+    assert!(
+        rt.block_on(crate::cli::serve_ota::is_desktop_running(tmp.path())),
+        "tray ping must suppress duplicate headless idle OTA"
+    );
+    drop(tray_guard);
+    assert!(!rt.block_on(crate::cli::serve_ota::is_desktop_running(tmp.path())));
+
+    let (gui_tx, _gui_rx) = tokio::sync::mpsc::unbounded_channel();
+    let guard = acquire_gui_instance(tmp.path(), &gui_tx, &GuiIpcRequest::focus())
+        .expect("bind gui instance")
+        .expect("acquire gui");
     let ep = zenpie_x::ipc::Endpoint::for_named(tmp.path(), "zenpie-gui");
     let reply = rt
         .block_on(zenpie_x::ipc::call_with_timeout(
@@ -134,17 +142,21 @@ fn single_instance_ping_replies_pong_without_focusing_and_detects_gui_liveness()
         ))
         .expect("ping call");
     assert_eq!(reply, br#"{"ok":"pong"}"#);
-    assert!(
-        rt.block_on(crate::cli::serve_ota::is_desktop_gui_running(tmp.path())),
-        "headless serve must detect active GUI via non-activating ping"
-    );
+    assert!(rt.block_on(crate::cli::serve_ota::is_desktop_running(tmp.path())));
 
     guard.release_handle().release();
     drop(guard);
-    assert!(
-        !rt.block_on(crate::cli::serve_ota::is_desktop_gui_running(tmp.path())),
-        "must report false once GUI releases single-instance endpoint"
+    assert!(!rt.block_on(crate::cli::serve_ota::is_desktop_running(tmp.path())));
+}
+
+#[test]
+fn tray_ipc_quit_command_is_routed() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TrayCommand>();
+    assert_eq!(
+        super::single_instance::handle_tray_ipc(br#"{"cmd":"quit"}"#, &tx),
+        br#"{"ok":"quitting"}"#
     );
+    assert_eq!(rx.try_recv().expect("tray quit"), TrayCommand::Quit);
 }
 
 #[cfg(windows)]

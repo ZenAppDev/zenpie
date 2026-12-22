@@ -13,6 +13,19 @@ pub const LEGACY_RUNTIME_ENDPOINT_NAME: &str = "zenpied";
 
 pub const DEFAULT_PIPE_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
+pub fn take_envelope_response(
+    v: &mut serde_json::Value,
+) -> Option<Result<serde_json::Value, String>> {
+    let map = v.as_object_mut()?;
+    if let Some(ok) = map.remove("ok") {
+        return Some(Ok(ok));
+    }
+    if let Some(e) = map.get("err") {
+        return Some(Err(e.as_str().unwrap_or("未知错误").to_string()));
+    }
+    None
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     #[cfg(unix)]

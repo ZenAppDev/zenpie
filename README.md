@@ -23,7 +23,7 @@
 
 ### Install ZenPie
 
-**Windows** and **macOS** ship as a single `zenpie` binary. In a terminal, it runs the CLI and local background gateway. Started with `--gui`, it opens the desktop app and launches the local service automatically.
+**Windows** and **macOS** ship as a single `zenpie` binary split into independent process modes: `zenpie serve` runs the pure headless gateway and plugins, `zenpie --tray` runs the resident system tray icon and on-demand popover (macOS: menu bar only, no Dock icon), and `zenpie --gui` runs the main window connected to the local gateway (closing the window saves the current page and window position and exits the GUI process, releasing its memory and GPU memory while the tray and gateway stay running).
 
 **Linux** ships as the official multi-arch Docker image `ghcr.io/zenappdev/zenpie` for `linux/amd64` and `linux/arm64`.
 
@@ -84,7 +84,8 @@ zenpie key rotate <key-id>
 
 | Runtime mode | Responsibilities |
 | --- | --- |
-| **`zenpie --gui`** (`zenpie-desktop`) | Hosts `zenpie-agent` for local `skills` and `agent` plugins, manages commit-pinned remote skills and user-authored local skills under `$ZENPIE_SKILLS/**`, applies format-preserving config diffs with backups, renders plugin settings/actions/status views from `zenpie-decl`, switches between Local and Remote Server workspaces in the top bar, and launches the local `zenpie serve` gateway from the same binary. |
+| **`zenpie --tray`** (`zenpie-desktop`) | Standalone resident tray process: hosts only the native tray icon and on-demand popover/quick-menu views, ensures and supervises the local `zenpie serve` gateway, registers login autostart as `--tray`, and launches or focuses a separate `zenpie --gui` process on demand. On macOS it runs as Accessory (menu bar only, no Dock icon). |
+| **`zenpie --gui`** (`zenpie-desktop`) | Standalone main-window process (macOS Regular with Dock icon): hosts `zenpie-agent` for local `skills` and `agent` plugins, manages commit-pinned remote skills and user-authored local skills under `$ZENPIE_SKILLS/**`, applies format-preserving config diffs with backups, renders plugin settings/actions/status views from `zenpie-decl`, switches between Local and Remote Server workspaces, and attaches to the local `zenpie serve` gateway (starting it if needed). Closing the main window persists the current page and window geometry and exits the process without stopping the tray or gateway. |
 | **`zenpie serve`** (`zenpie-gateway`) | Serves AI inference APIs and `/mcp` on `:3625` and the key-authenticated management API on `:3626`. The host keeps only foundational primitives: a dynamic protocol table, direct `{provider}/{model}` calls, an `enc:v1:` encrypted KeyPool per provider, and zero-copy passthrough when formats match. Routing, protocol translation, model catalog enrichment, usage recording, and sync merge planning all run in plugins with zero hardcoded official plugin IDs, guarded by [`tests/deps`](tests/deps/src/plugin_boundary.rs). `zenpie-core`, `zenpie-host`, and `zenpie-gateway` compile with zero C code; only the `zenpie` binary enables audited `mimalloc` (plus `vc-ltl` on Windows MSVC) and supports headless `--no-default-features` builds. |
 
 ## Plugin ecosystem

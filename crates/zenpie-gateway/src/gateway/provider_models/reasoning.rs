@@ -3,7 +3,7 @@ pub(crate) use zenpie_api::{
     EFFORT_ORDER, clamp_effort, is_canonical_effort, normalize_effort_list,
 };
 use zenpie_api::{ProviderModelItem, ProviderModelLimit};
-pub(super) use zenpie_x::protocol::protocol_from_supported_api;
+pub(super) use zenpie_x::protocol::is_pure_passthrough_protocols;
 
 pub(crate) fn capabilities_has_reasoning(capabilities: &Option<Value>) -> bool {
     capabilities
@@ -36,39 +36,12 @@ pub(super) fn clamp_model_limit(limit: Option<ProviderModelLimit>) -> Option<Pro
     })
 }
 
-fn derive_protocols_from_supported_apis(supported_apis: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for api in supported_apis {
-        if let Some(proto) = protocol_from_supported_api(api)
-            && !out.iter().any(|existing| existing == proto)
-        {
-            out.push(proto.to_string());
-        }
-    }
-    out
-}
-
-pub(super) fn is_pure_passthrough_protocols(protocols: &[String]) -> bool {
-    let mut has_any = false;
-    for p in protocols {
-        let norm = crate::gateway::protocol::normalize_protocol(p);
-        if norm.is_empty() {
-            continue;
-        }
-        if zenpie_core::router::is_chat_protocol(&norm) {
-            return false;
-        }
-        has_any = true;
-    }
-    has_any
-}
-
 pub(super) fn reconcile_model_protocols(
     protocols: &mut Vec<String>,
     supported_apis: &[String],
     fallback_protocols: &[String],
 ) {
-    let derived = derive_protocols_from_supported_apis(supported_apis);
+    let derived = zenpie_x::protocol::protocols_from_supported_apis(supported_apis);
     if !derived.is_empty()
         && derived
             .iter()

@@ -92,11 +92,6 @@ pub fn verify_secret_hash(actual_hash: &str, stored_hash: &str) -> bool {
     constant_time_eq(actual_hash.as_bytes(), stored_hash.as_bytes())
 }
 
-pub fn verify_secret(secret: &str, stored_hash: &str) -> bool {
-    let actual = hash_secret(secret);
-    verify_secret_hash(&actual, stored_hash)
-}
-
 pub fn generate_secret(prefix: &str) -> Result<String, CryptoError> {
     generate_prefixed_secret(prefix).map_err(map_primitive_err)
 }
@@ -166,8 +161,8 @@ mod tests {
         let s = generate_secret("zp").expect("gen");
         assert!(s.starts_with("zp_") && s.len() > 40);
         let h = hash_secret(&s);
-        assert!(verify_secret(&s, &h));
-        assert!(!verify_secret("zp_wrong", &h));
+        assert!(verify_secret_hash(&hash_secret(&s), &h));
+        assert!(!verify_secret_hash(&hash_secret("zp_wrong"), &h));
     }
 
     #[test]

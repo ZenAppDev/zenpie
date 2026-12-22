@@ -107,23 +107,18 @@ impl PeerFormState {
             is_workspace_server: true,
             has_peer: matched_peer.is_some(),
             manageable: srv.manageable,
-            confirm_remove: false,
-            pairing_input: String::new(),
-            pairing_hint: None,
             id: srv.id.clone(),
             name: srv.name.clone(),
             zone_idx: zone_to_idx(srv.zone),
             env,
             inference_url: srv.inference_url.clone(),
             admin_url,
-            admin_key: String::new(),
-            api_key: String::new(),
             proxy: matched_peer
                 .and_then(|p| p.proxy.clone())
                 .unwrap_or_default(),
             enabled: matched_peer.is_some_and(|p| p.enabled),
             allow_insecure_http,
-            error: None,
+            ..Self::default()
         };
     }
 
@@ -133,22 +128,16 @@ impl PeerFormState {
             editing_id: Some(peer.id.clone()),
             is_workspace_server: false,
             has_peer: true,
-            manageable: false,
-            confirm_remove: false,
-            pairing_input: String::new(),
-            pairing_hint: None,
             id: peer.id.clone(),
             name: peer.name.clone(),
             zone_idx: zone_to_idx(peer.zone),
             env: peer.env.clone().unwrap_or_default(),
             inference_url: peer.inference_url.clone(),
             admin_url: peer.admin_url.clone().unwrap_or_default(),
-            admin_key: String::new(),
-            api_key: String::new(),
             proxy: peer.proxy.clone().unwrap_or_default(),
             enabled: peer.enabled,
             allow_insecure_http: peer.allow_insecure_http,
-            error: None,
+            ..Self::default()
         };
     }
 

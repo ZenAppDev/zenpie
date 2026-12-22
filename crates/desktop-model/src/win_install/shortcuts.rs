@@ -4,7 +4,7 @@ use std::sync::RwLock;
 use zenpie_x::dirs::Dirs;
 
 use super::{
-    GUI_ARG, MINIMIZED_ARG, SHORTCUT_DESCRIPTION, SHORTCUT_NAME, canonical_bin_dir, canonical_exe,
+    GUI_ARG, SHORTCUT_DESCRIPTION, SHORTCUT_NAME, canonical_bin_dir, canonical_exe,
     is_exe_in_bin_dir, is_no_install_env_active, strip_windows_verbatim,
 };
 
@@ -275,7 +275,7 @@ pub fn windows_install_info(dirs: &Dirs) -> InstallInfo {
 pub fn autostart_desktop_config(installed_exe: &Path) -> zenpie_x::autostart::AutostartConfig {
     let mut cfg =
         zenpie_x::autostart::AutostartConfig::desktop(strip_windows_verbatim(installed_exe));
-    cfg.args = vec![GUI_ARG.to_string(), MINIMIZED_ARG.to_string()];
+    cfg.args = vec!["--tray".to_string()];
     cfg
 }
 

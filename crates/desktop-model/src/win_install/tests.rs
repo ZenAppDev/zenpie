@@ -286,16 +286,13 @@ fn window_hooks_dispatch_and_report_visibility() {
 }
 
 #[test]
-fn autostart_config_passes_gui_and_minimized_while_shortcuts_pass_gui_only() {
+fn autostart_config_passes_tray_while_shortcuts_pass_gui_only() {
     let exe = Path::new(r"C:\Users\Alice\.zenpie\bin\zenpie.exe");
     let cfg = autostart_desktop_config(exe);
     assert_eq!(cfg.program, exe);
-    assert_eq!(
-        cfg.args,
-        vec![GUI_ARG.to_string(), MINIMIZED_ARG.to_string()]
-    );
+    assert_eq!(cfg.args, vec!["--tray".to_string()]);
     let win_cmd = zenpie_x::autostart::render_windows_command(&cfg);
-    assert!(win_cmd.ends_with(" --gui --minimized"), "{win_cmd}");
+    assert!(win_cmd.ends_with(" --tray"), "{win_cmd}");
 
     let specs = shortcut_specs_for(
         exe,

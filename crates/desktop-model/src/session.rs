@@ -716,13 +716,14 @@ pub enum Update {
     Error(String),
 }
 
-pub type SessionWakeSlot = std::sync::Arc<std::sync::RwLock<Option<cpui::Waker>>>;
+pub type SessionWakeSlot =
+    std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>>;
 
 pub fn notify_wake_slot(slot: &SessionWakeSlot) {
     if let Ok(guard) = slot.read()
         && let Some(waker) = guard.as_ref()
     {
-        waker.wake();
+        waker();
     }
 }
 

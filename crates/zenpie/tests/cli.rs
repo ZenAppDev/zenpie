@@ -44,6 +44,8 @@ fn headless_build_rejects_gui_flag_clearly() {
         out.contains("--no-default-features") || out.contains("GUI"),
         "{out}"
     );
+    let (tray_ok, tray_out) = zenpie(&["--tray"]);
+    assert!(!tray_ok, "无头构建收到 --tray 必须失败退出：{tray_out}");
 }
 
 #[test]

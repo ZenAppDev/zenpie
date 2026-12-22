@@ -87,13 +87,7 @@ impl RouteCandidateConfig {
     }
 
     pub fn declared_protocols(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        for item in &self.protocols {
-            let norm = normalize_protocol(item);
-            if !norm.is_empty() && !out.contains(&norm) {
-                out.push(norm);
-            }
-        }
+        let mut out = zenpie_x::protocol::normalize_protocol_list(&self.protocols);
         if out.is_empty()
             && let Some(p) = self.protocol.as_deref()
         {

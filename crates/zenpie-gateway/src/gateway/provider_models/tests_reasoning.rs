@@ -14,10 +14,10 @@ use zenpie_x::SingleFlight;
 use super::catalog_plugin::{
     EnrichRequest, discover_catalog_plugin, enrich_batch, refresh_catalog_if_stale,
 };
-use super::reasoning::protocol_from_supported_api;
 use super::routes_sync::{
     normalize_provider_models, parse_model_web_search_capability, sync_routes_with_router_id,
 };
+use zenpie_x::protocol::protocol_from_supported_api;
 
 struct MockCatalogPlugin {
     refresh_calls: Arc<AtomicUsize>,

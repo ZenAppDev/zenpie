@@ -106,14 +106,6 @@ impl TrayWindowLifecycle {
     }
 }
 
-pub const fn should_start_tray_headless(
-    supports_tray_platform: bool,
-    tray_runtime_enabled: bool,
-    started_minimized: bool,
-) -> bool {
-    supports_tray_platform && tray_runtime_enabled && started_minimized
-}
-
 pub fn should_process_tray_sse_event(event: &str) -> bool {
     let trimmed = event.trim();
     if trimmed.is_empty() || matches!(trimmed, "heartbeat" | "ping" | "keepalive") {
@@ -272,14 +264,6 @@ mod tests {
         assert_ne!(reopen_gen, after_popup_gen);
         assert!(!lc.should_reclaim_memory(after_popup_gen));
         assert!(!lc.is_tray_idle());
-    }
-
-    #[test]
-    fn minimized_autostart_starts_headless_only_when_tray_enabled() {
-        assert!(should_start_tray_headless(true, true, true));
-        assert!(!should_start_tray_headless(true, true, false));
-        assert!(!should_start_tray_headless(true, false, true));
-        assert!(!should_start_tray_headless(false, true, true));
     }
 
     #[test]

@@ -362,9 +362,15 @@ mod tests {
             live_mono_font_kind(Some(fonts::classic_mono_font()), None, &registered),
             (FontKind::Custom(CLASSIC_MONO_STACK_IDX), true)
         );
+        let jetbrains_expected =
+            if fonts::default_mono_font().eq_ignore_ascii_case("JetBrains Mono") {
+                FontKind::Mono
+            } else {
+                FontKind::Custom(MODERN_MONO_STACK_IDX)
+            };
         assert_eq!(
             live_mono_font_kind(Some("JetBrains Mono"), None, &registered),
-            (FontKind::Custom(MODERN_MONO_STACK_IDX), true)
+            (jetbrains_expected, true)
         );
 
         assert_eq!(

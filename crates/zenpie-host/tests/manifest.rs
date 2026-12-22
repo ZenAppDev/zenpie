@@ -565,8 +565,8 @@ fn scan_succeeds_when_all_entries_present() {
     let tmp = tempfile::tempdir().expect("临时目录");
     let dir = tmp.path().join("mcp-hub");
     write_plugin(&dir, MCP_HUB, &["plugin.wasm", "icon.svg"]);
-    let (plugin, manifest) = scan_dir(&dir, &HostPolicy::default()).expect("应当扫描成功");
-    assert_eq!(manifest.id, "mcp-hub");
+    let plugin = scan_dir(&dir, &HostPolicy::default()).expect("应当扫描成功");
+    assert_eq!(plugin.manifest.id, "mcp-hub");
     assert!(plugin.dir_name_matches_id);
 }
 

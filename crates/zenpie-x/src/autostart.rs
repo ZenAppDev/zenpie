@@ -55,7 +55,7 @@ impl AutostartConfig {
         Self {
             label: DESKTOP_LABEL.into(),
             program,
-            args: vec!["--gui".into()],
+            args: vec!["--tray".into()],
             description: "ZenPie Desktop".into(),
             associated_bundle_ids: vec![bundle_id],
         }
@@ -429,7 +429,7 @@ mod tests {
             desktop_cfg.associated_bundle_ids,
             vec!["com.zenappdev.zenpie.dev".to_string()]
         );
-        assert_eq!(desktop_cfg.args, vec!["--gui".to_string()]);
+        assert_eq!(desktop_cfg.args, vec!["--tray".to_string()]);
         let daemon_cfg = AutostartConfig::daemon(macos.join("zenpie"));
         assert_eq!(
             daemon_cfg.associated_bundle_ids,

@@ -135,7 +135,7 @@ pub const LAYERS: &[Layer] = &[
     },
     Layer {
         name: "zenpie",
-        role: "统一单二进制入口（默认 CLI/网关，--gui 启动桌面）",
+        role: "统一单二进制入口（serve 无头网关，--tray 独立托盘，--gui 主界面）",
         allows: &[
             "zenpie-api",
             "zenpie-core",

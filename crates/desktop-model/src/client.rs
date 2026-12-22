@@ -168,17 +168,6 @@ impl AdminClient {
             .await
     }
 
-    pub async fn healthz(&self) -> Result<bool, ClientError> {
-        let resp = self
-            .http
-            .get(format!("{}{}", self.base, paths::HEALTHZ))
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await
-            .map_err(|e| http_err(&e))?;
-        Ok(resp.status().is_success())
-    }
-
     pub async fn mcp_registry_search(
         &self,
         request: &zenpie_api::mcp_registry::Search,

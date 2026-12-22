@@ -1,13 +1,14 @@
 #[cfg(test)]
 mod tests;
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use zenpie_x::dirs::Dirs;
-use zenpie_x::ota::replace::{ArmedReplacer, arm_replacer, ensure_target_writable};
+use zenpie_x::ota::replace::{ArmedReplacer, arm_replacer, ensure_target_writable, is_pid_alive};
 use zenpie_x::ota::{
     AssetFamily, HttpClient, MAX_AUTO_APPLY_FAILURES, OtaConfig, OtaError, PendingUpdate,
     PreparedUpdate, ReleaseOffer, UpdateChannel, UpdateState, auto_apply_backoff, check_latest,
@@ -40,14 +41,67 @@ pub static OTA_APPLY_TEST_GUARD: Mutex<()> = Mutex::new(());
 
 #[derive(Debug)]
 pub struct OtaApplyLock {
+    lock_path: PathBuf,
     release_on_drop: bool,
 }
 
 impl OtaApplyLock {
-    pub fn try_acquire() -> Option<Self> {
-        (!OTA_APPLY_IN_PROGRESS.swap(true, Ordering::AcqRel)).then_some(Self {
-            release_on_drop: true,
-        })
+    pub fn try_acquire(update_dir: &Path) -> Option<Self> {
+        if OTA_APPLY_IN_PROGRESS.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        match Self::acquire_lock_file(update_dir) {
+            Some(lock_path) => Some(Self {
+                lock_path,
+                release_on_drop: true,
+            }),
+            None => {
+                OTA_APPLY_IN_PROGRESS.store(false, Ordering::Release);
+                None
+            }
+        }
+    }
+
+    fn acquire_lock_file(update_dir: &Path) -> Option<PathBuf> {
+        std::fs::create_dir_all(update_dir).ok()?;
+        let lock_path = update_dir.join("ota-apply.lock");
+        for _ in 0..2 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(mut file) => {
+                    if file
+                        .write_all(std::process::id().to_string().as_bytes())
+                        .is_err()
+                    {
+                        let _ = std::fs::remove_file(&lock_path);
+                        return None;
+                    }
+                    let _ = file.sync_data();
+                    return Some(lock_path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let pid = std::fs::read_to_string(&lock_path)
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u32>().ok());
+                    let stale = match pid {
+                        Some(pid) => pid != std::process::id() && !is_pid_alive(pid),
+                        None => std::fs::metadata(&lock_path)
+                            .and_then(|m| m.modified())
+                            .ok()
+                            .and_then(|t| t.elapsed().ok())
+                            .is_some_and(|age| age.as_secs() >= 30),
+                    };
+                    if !stale || std::fs::remove_file(&lock_path).is_err() {
+                        return None;
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+        None
     }
 
     pub fn keep_until_exit(mut self) {
@@ -58,6 +112,7 @@ impl OtaApplyLock {
 impl Drop for OtaApplyLock {
     fn drop(&mut self) {
         if self.release_on_drop {
+            let _ = std::fs::remove_file(&self.lock_path);
             OTA_APPLY_IN_PROGRESS.store(false, Ordering::Release);
         }
     }
@@ -211,19 +266,21 @@ impl DesktopUpdater {
         &self.state
     }
 
+    fn last_offer_entry(&self, version: &str) -> Option<&(String, Option<String>, Option<String>)> {
+        self.last_offer_notes
+            .as_ref()
+            .filter(|(ver, _, _)| ver == version)
+    }
+
     pub fn active_release_notes(&self) -> Option<&str> {
         match &self.state {
             UpdateState::Available(offer) => offer.release_notes.as_deref(),
             UpdateState::Ready(prep) => prep.manifest.release_notes.as_deref().or_else(|| {
-                self.last_offer_notes
-                    .as_ref()
-                    .filter(|(ver, _, _)| ver == &prep.version)
+                self.last_offer_entry(&prep.version)
                     .and_then(|(_, notes, _)| notes.as_deref())
             }),
             UpdateState::Downloading { version } => self
-                .last_offer_notes
-                .as_ref()
-                .filter(|(ver, _, _)| ver == version)
+                .last_offer_entry(version)
                 .and_then(|(_, notes, _)| notes.as_deref()),
             _ => None,
         }
@@ -233,15 +290,11 @@ impl DesktopUpdater {
         match &self.state {
             UpdateState::Available(offer) => offer.notes_url.as_deref(),
             UpdateState::Ready(prep) => prep.manifest.notes_url.as_deref().or_else(|| {
-                self.last_offer_notes
-                    .as_ref()
-                    .filter(|(ver, _, _)| ver == &prep.version)
+                self.last_offer_entry(&prep.version)
                     .and_then(|(_, _, url)| url.as_deref())
             }),
             UpdateState::Downloading { version } => self
-                .last_offer_notes
-                .as_ref()
-                .filter(|(ver, _, _)| ver == version)
+                .last_offer_entry(version)
                 .and_then(|(_, _, url)| url.as_deref()),
             _ => None,
         }
@@ -442,11 +495,7 @@ impl DesktopUpdater {
         ))
     }
 
-    pub fn arm_staged(
-        &mut self,
-        mut prepared: PreparedUpdate,
-    ) -> Result<&PreparedUpdate, OtaError> {
-        ensure_gui_relaunch_args(&prepared.manifest_path, &mut prepared.manifest, false)?;
+    pub fn arm_staged(&mut self, prepared: PreparedUpdate) -> Result<&PreparedUpdate, OtaError> {
         if let Some(old) = self.armed_background.take() {
             old.cancel();
         }
@@ -543,7 +592,9 @@ impl DesktopUpdater {
         cleanup_previous_binaries(data_dir, std::slice::from_ref(&current_exe.to_path_buf()));
         reconcile_pending_update(data_dir, current_version, |manifest_path, manifest| {
             let mut updated = manifest.clone();
-            ensure_gui_relaunch_args(manifest_path, &mut updated, false)?;
+            let relaunch = tray_relaunch_args(data_dir.parent());
+            let refs: Vec<&str> = relaunch.iter().map(String::as_str).collect();
+            ensure_relaunch_args(manifest_path, &mut updated, &refs)?;
 
             if let Some(runtime_dir) = data_dir.parent().map(|p| p.join("run")) {
                 drain_local_daemon_blocking(&runtime_dir, Some(current_exe), DEFAULT_STOP_TIMEOUT);
@@ -597,13 +648,24 @@ impl DesktopUpdater {
         &mut self,
         daemon: Option<DaemonCtl>,
     ) -> Result<ArmedReplacer, OtaError> {
-        self.restart_to_apply_with_mode(daemon, false).await
+        let strings = desktop_relaunch_args(&self.dirs, "--gui");
+        let refs: Vec<&str> = strings.iter().map(String::as_str).collect();
+        self.restart_to_apply_with_args(daemon, &refs).await
     }
 
-    pub async fn restart_to_apply_with_mode(
+    pub async fn restart_to_tray_apply(
         &mut self,
         daemon: Option<DaemonCtl>,
-        relaunch_minimized: bool,
+    ) -> Result<ArmedReplacer, OtaError> {
+        let strings = desktop_relaunch_args(&self.dirs, "--tray");
+        let refs: Vec<&str> = strings.iter().map(String::as_str).collect();
+        self.restart_to_apply_with_args(daemon, &refs).await
+    }
+
+    async fn restart_to_apply_with_args(
+        &mut self,
+        daemon: Option<DaemonCtl>,
+        relaunch_args: &[&str],
     ) -> Result<ArmedReplacer, OtaError> {
         let manifest_path = match &mut self.state {
             UpdateState::Ready(p) => {
@@ -612,7 +674,7 @@ impl DesktopUpdater {
                 {
                     ensure_target_writable(dir)?;
                 }
-                ensure_gui_relaunch_args(&p.manifest_path, &mut p.manifest, relaunch_minimized)?;
+                ensure_relaunch_args(&p.manifest_path, &mut p.manifest, relaunch_args)?;
                 p.manifest_path.clone()
             }
             _ => {
@@ -652,19 +714,44 @@ impl Drop for DesktopUpdater {
     }
 }
 
-pub fn ensure_gui_relaunch_args(
+fn desktop_relaunch_args(dirs: &Dirs, mode_flag: &str) -> Vec<String> {
+    let mut out = vec![mode_flag.to_string()];
+    let root = dirs.root_dir();
+    if !is_default_home_root(&root) {
+        out.push("--home".to_string());
+        out.push(root.to_string_lossy().into_owned());
+    }
+    out
+}
+
+fn tray_relaunch_args(data_dir_parent: Option<&Path>) -> Vec<String> {
+    let root = data_dir_parent
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(".zenpie"));
+    if is_default_home_root(&root) {
+        vec!["--tray".to_string()]
+    } else {
+        vec![
+            "--tray".to_string(),
+            "--home".to_string(),
+            root.to_string_lossy().into_owned(),
+        ]
+    }
+}
+
+fn is_default_home_root(root: &Path) -> bool {
+    zenpie_x::dirs::home_dir()
+        .map(|h| h.join(".zenpie"))
+        .as_deref()
+        == Some(root)
+}
+
+pub fn ensure_relaunch_args(
     manifest_path: &Path,
     manifest: &mut zenpie_x::ota::PendingManifest,
-    minimized: bool,
+    args: &[&str],
 ) -> Result<(), OtaError> {
-    let expected: Vec<String> = if minimized {
-        vec![
-            crate::win_install::GUI_ARG.to_string(),
-            crate::win_install::MINIMIZED_ARG.to_string(),
-        ]
-    } else {
-        vec![crate::win_install::GUI_ARG.to_string()]
-    };
+    let expected: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
     if manifest.relaunch_args == expected {
         return Ok(());
     }

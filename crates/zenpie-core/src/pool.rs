@@ -329,5 +329,3 @@ impl KeyPool {
         until.checked_duration_since(now).filter(|d| !d.is_zero())
     }
 }
-
-pub type KeyReport = Report;

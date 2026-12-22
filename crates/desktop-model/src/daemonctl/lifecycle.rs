@@ -74,15 +74,11 @@ pub async fn probe_ipc_state(endpoint: &Endpoint) -> IpcProbe {
     let Ok(mut v) = serde_json::from_slice::<Value>(&raw) else {
         return IpcProbe::Stopping;
     };
-    if let Some(map) = v.as_object_mut() {
-        if let Some(ok) = map.remove("ok") {
-            return IpcProbe::Ready(ok);
-        }
-        if let Some(e) = map.get("err") {
-            return classify_ipc_err_message(e.as_str().unwrap_or("未知错误"));
-        }
+    match zenpie_x::ipc::take_envelope_response(&mut v) {
+        Some(Ok(ok)) => IpcProbe::Ready(ok),
+        Some(Err(msg)) => classify_ipc_err_message(&msg),
+        None => IpcProbe::Busy,
     }
-    IpcProbe::Busy
 }
 
 pub async fn ipc(endpoint: &Endpoint, req: Value) -> Result<Value, DaemonError> {
@@ -91,17 +87,11 @@ pub async fn ipc(endpoint: &Endpoint, req: Value) -> Result<Value, DaemonError> 
         .await
         .map_err(|e| DaemonError::Ipc(format!("{}：{e}", endpoint.display())))?;
     let mut v: Value = serde_json::from_slice(&raw).map_err(|e| DaemonError::Ipc(e.to_string()))?;
-    if let Some(map) = v.as_object_mut() {
-        if let Some(ok) = map.remove("ok") {
-            return Ok(ok);
-        }
-        if let Some(e) = map.get("err") {
-            return Err(DaemonError::Ipc(
-                e.as_str().unwrap_or("未知错误").to_string(),
-            ));
-        }
+    match zenpie_x::ipc::take_envelope_response(&mut v) {
+        Some(Ok(ok)) => Ok(ok),
+        Some(Err(msg)) => Err(DaemonError::Ipc(msg)),
+        None => Err(DaemonError::Ipc("响应格式错误".into())),
     }
-    Err(DaemonError::Ipc("响应格式错误".into()))
 }
 
 pub fn block_on_current_thread<T, F>(fut: F) -> Result<T, DaemonError>

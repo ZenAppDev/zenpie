@@ -143,11 +143,21 @@ fn load_stored_update_channel(home: Option<&PathBuf>) -> zenpie_x::ota::UpdateCh
     zenpie_x::ota::UpdatePreferences::load_from_dirs(&d).channel
 }
 
-pub(crate) async fn is_desktop_gui_running(runtime_dir: &Path) -> bool {
-    let ep = zenpie_x::ipc::Endpoint::for_named(runtime_dir, "zenpie-gui");
-    zenpie_x::ipc::call_with_timeout(&ep, br#"{"cmd":"ping"}"#, std::time::Duration::from_secs(1))
+pub(crate) async fn is_desktop_running(runtime_dir: &Path) -> bool {
+    for name in ["zenpie-gui", "zenpie-tray"] {
+        let ep = zenpie_x::ipc::Endpoint::for_named(runtime_dir, name);
+        if zenpie_x::ipc::call_with_timeout(
+            &ep,
+            br#"{"cmd":"ping"}"#,
+            std::time::Duration::from_secs(1),
+        )
         .await
         .is_ok()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 async fn run_headless_idle_ota_loop(
@@ -219,7 +229,7 @@ async fn run_headless_idle_ota_loop(
                     idle_deadline = None;
                     continue;
                 }
-                if is_desktop_gui_running(&dirs.runtime).await {
+                if is_desktop_running(&dirs.runtime).await {
                     idle_deadline = None;
                     continue;
                 }
@@ -276,7 +286,7 @@ async fn run_headless_idle_ota_loop(
                 if !prefs.auto_check || !prefs.auto_apply_when_idle {
                     continue;
                 }
-                if is_desktop_gui_running(&dirs.runtime).await {
+                if is_desktop_running(&dirs.runtime).await {
                     continue;
                 }
                 if staged.is_none()
@@ -338,7 +348,7 @@ async fn run_headless_idle_ota_loop(
                         Some(tokio::time::Instant::now() + remaining_idle_wait(&shared, grace));
                     continue;
                 }
-                if is_desktop_gui_running(&dirs.runtime).await {
+                if is_desktop_running(&dirs.runtime).await {
                     continue;
                 }
                 if !shared.is_idle_for(grace) {

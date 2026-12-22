@@ -23,6 +23,17 @@ pub enum KeyOutcome {
     Unauthorized,
 }
 
+fn outcome_report(outcome: KeyOutcome) -> Option<zenpie_core::Report> {
+    match outcome {
+        KeyOutcome::Ok => Some(zenpie_core::Report::Success),
+        KeyOutcome::QuotaExhausted(retry_after) => {
+            Some(zenpie_core::Report::Cooling { retry_after })
+        }
+        KeyOutcome::RateLimited(_) | KeyOutcome::TransientError => None,
+        KeyOutcome::Unauthorized => Some(zenpie_core::Report::InvalidCredential),
+    }
+}
+
 impl KeyOutcome {
     pub fn from_wire(value: &Value) -> Self {
         let retry = value
@@ -276,14 +287,7 @@ impl HostKeyPools {
             if !matched {
                 return false;
             }
-            let report = match outcome {
-                KeyOutcome::Ok => Some(zenpie_core::Report::Success),
-                KeyOutcome::QuotaExhausted(retry_after) => {
-                    Some(zenpie_core::Report::Cooling { retry_after })
-                }
-                KeyOutcome::RateLimited(_) | KeyOutcome::TransientError => None,
-                KeyOutcome::Unauthorized => Some(zenpie_core::Report::InvalidCredential),
-            };
+            let report = outcome_report(outcome);
             if let Some(report) = report {
                 entry.pool.report(zenpie_core::KeyId(key_id), report);
                 reported = true;
@@ -581,14 +585,7 @@ impl KeyPoolRegistry for HostKeyPools {
         let (Some(entry), Ok(id)) = (self.entry(plugin_id, pool_id), key_id.parse::<u64>()) else {
             return;
         };
-        let report = match outcome {
-            KeyOutcome::Ok => Some(zenpie_core::Report::Success),
-            KeyOutcome::QuotaExhausted(retry_after) => {
-                Some(zenpie_core::Report::Cooling { retry_after })
-            }
-            KeyOutcome::RateLimited(_) | KeyOutcome::TransientError => None,
-            KeyOutcome::Unauthorized => Some(zenpie_core::Report::InvalidCredential),
-        };
+        let report = outcome_report(outcome);
         if let Some(report) = report {
             entry.pool.report(zenpie_core::KeyId(id), report);
             self.notify_change();

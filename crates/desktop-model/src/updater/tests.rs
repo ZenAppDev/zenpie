@@ -282,7 +282,14 @@ async fn restart_to_apply_drains_daemon_and_writes_gui_relaunch_args() {
     let persisted: zenpie_x::ota::PendingManifest =
         serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
             .expect("parse persisted manifest");
-    assert_eq!(persisted.relaunch_args, vec!["--gui".to_string()]);
+    assert_eq!(
+        persisted.relaunch_args,
+        vec![
+            "--gui".to_string(),
+            "--home".to_string(),
+            dirs.root_dir().to_string_lossy().into_owned(),
+        ]
+    );
 
     assert!(
         stopped.load(Ordering::SeqCst),
@@ -445,7 +452,7 @@ fn staged_manifest_on_disk_hydrates_ready_state() {
 }
 
 #[test]
-fn ensure_gui_relaunch_args_supports_visible_and_minimized_tray_relaunch() {
+fn ensure_relaunch_args_writes_tray_and_gui_args_to_memory_and_disk() {
     let dir = tempfile::tempdir().expect("tempdir");
     let manifest_path = dir.path().join("manifest.json");
     let mut manifest = zenpie_x::ota::PendingManifest {
@@ -458,13 +465,13 @@ fn ensure_gui_relaunch_args_supports_visible_and_minimized_tray_relaunch() {
         notes_url: None,
     };
 
-    ensure_gui_relaunch_args(&manifest_path, &mut manifest, true).expect("minimized args");
-    assert_eq!(manifest.relaunch_args, vec!["--gui", "--minimized"]);
-    let disk_min: zenpie_x::ota::PendingManifest =
-        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read min")).expect("parse");
-    assert_eq!(disk_min.relaunch_args, vec!["--gui", "--minimized"]);
+    ensure_relaunch_args(&manifest_path, &mut manifest, &["--tray"]).expect("tray args");
+    assert_eq!(manifest.relaunch_args, vec!["--tray"]);
+    let disk_tray: zenpie_x::ota::PendingManifest =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read tray")).expect("parse");
+    assert_eq!(disk_tray.relaunch_args, vec!["--tray"]);
 
-    ensure_gui_relaunch_args(&manifest_path, &mut manifest, false).expect("visible args");
+    ensure_relaunch_args(&manifest_path, &mut manifest, &["--gui"]).expect("gui args");
     assert_eq!(manifest.relaunch_args, vec!["--gui"]);
     let disk_vis: zenpie_x::ota::PendingManifest =
         serde_json::from_slice(&std::fs::read(&manifest_path).expect("read vis")).expect("parse");
@@ -476,16 +483,18 @@ fn ota_apply_lock_is_exclusive_and_releases_on_drop() {
     let _guard = OTA_APPLY_TEST_GUARD
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let update_dir = dir.path().join("update");
     assert!(!is_ota_apply_in_progress());
-    let lock = OtaApplyLock::try_acquire().expect("first acquire");
+    let lock = OtaApplyLock::try_acquire(&update_dir).expect("first acquire");
     assert!(is_ota_apply_in_progress());
     assert!(
-        OtaApplyLock::try_acquire().is_none(),
+        OtaApplyLock::try_acquire(&update_dir).is_none(),
         "concurrent second acquire must fail while lock is held"
     );
     drop(lock);
     assert!(!is_ota_apply_in_progress());
-    assert!(OtaApplyLock::try_acquire().is_some());
+    assert!(OtaApplyLock::try_acquire(&update_dir).is_some());
 }
 
 #[test]

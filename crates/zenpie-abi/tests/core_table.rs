@@ -81,11 +81,11 @@ fn every_wit_type_is_in_the_section_4_whitelist() {
     for (_, iface) in &resolve.interfaces {
         let iface_name = iface.name.clone().unwrap_or_default();
         for (fname, func) in &iface.functions {
-            for p in &func.params {
+            for (pname, pty) in &func.params {
                 check_type(
                     &resolve,
-                    &p.ty,
-                    &format!("{iface_name}.{fname}({})", p.name),
+                    pty,
+                    &format!("{iface_name}.{fname}({pname})"),
                     false,
                     &mut errors,
                 );

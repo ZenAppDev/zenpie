@@ -23,7 +23,7 @@
 
 ### 安装 ZenPie
 
-**Windows** 与 **macOS** 只提供一个 `zenpie` 程序。在终端里它默认运行命令行与本地后台服务；加上 `--gui` 就打开桌面界面，并自动拉起本地服务。
+**Windows** 与 **macOS** 只提供一个 `zenpie` 程序，按三种独立进程模式运行：`zenpie serve` 纯无头后台运行网关与插件；`zenpie --tray` 常驻系统托盘图标与按需浮窗（macOS 仅菜单栏图标，不占 Dock）；`zenpie --gui` 运行主界面并连接本地网关，关闭窗口即保存当前页与窗口位置并退出主界面进程，释放内存与显存，托盘和网关继续在后台常驻。
 
 **Linux** 提供官方多架构 Docker 镜像 `ghcr.io/zenappdev/zenpie`，支持 `linux/amd64` 与 `linux/arm64`。
 
@@ -84,7 +84,8 @@ zenpie key rotate <key-id>
 
 | 运行模式 | 职责范围 |
 | --- | --- |
-| **`zenpie --gui`**（`zenpie-desktop`） | 运行 `zenpie-agent` 加载本机 `skills` 与 `agent` 插件，管理 `$ZENPIE_SKILLS/**` 下按提交锁定的远端技能与用户自建本地技能，在不破坏原格式的前提下写入工具配置；依据 `zenpie-decl` 声明渲染插件的设置表单、快捷动作与状态视图；顶栏在「本机」与「远程服务器」工作区之间切换，并由同一份可执行文件拉起本地 `zenpie serve`。 |
+| **`zenpie --tray`**（`zenpie-desktop`） | 独立常驻托盘进程：只运行原生托盘图标与按需弹出的浮窗/快捷菜单，确保本地 `zenpie serve` 网关运行并处理托盘侧更新；开机自启注册为 `--tray`；点击浮窗入口时拉起或聚焦独立 `zenpie --gui` 进程。macOS 下为 Accessory 模式（仅菜单栏，不占 Dock）。 |
+| **`zenpie --gui`**（`zenpie-desktop`） | 独立主界面进程（macOS Regular 模式，打开时显示 Dock 图标）：运行 `zenpie-agent` 加载本机 `skills` 与 `agent` 插件，管理 `$ZENPIE_SKILLS/**` 下按提交锁定的远端技能与用户自建本地技能，在不破坏原格式的前提下写入工具配置；依据 `zenpie-decl` 声明渲染插件的设置表单、快捷动作与状态视图；顶栏在「本机」与「远程服务器」工作区之间切换；连接本地 `zenpie serve`（未运行时自动拉起）。关闭主窗口即同步保存当前页与窗口位置/最大化状态并退出进程，不停止托盘和网关。 |
 | **`zenpie serve`**（`zenpie-gateway`） | 在 `:3625` 提供 AI 推理接口与 `/mcp`，在 `:3626` 提供带密钥鉴权的管理接口。宿主只保留底层基础能力：动态协议表、`{provider}/{model}` 直连、基于 `enc:v1:` 加密的供应商密钥池，以及同格式零改写透传。路由选路、协议转换、模型目录补全、用量记录与同步合并规划均交由插件承担，宿主不写死任何官方插件 ID，由 [`tests/deps`](tests/deps/src/plugin_boundary.rs) 持续检查。`zenpie-core`、`zenpie-host` 与 `zenpie-gateway` 零 C 代码编译；仅 `zenpie` 可执行入口按白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl`），加 `--no-default-features` 即可构建无头版本。 |
 
 ## 插件生态

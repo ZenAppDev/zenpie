@@ -1,14 +1,14 @@
 use serde_json::{Value, json};
 use zenpie_api::{
-    AddPeerRequest, AgentPoliciesDto, AgentRulesDto, ApplyUpdateResult, CacheMode,
-    ClearCacheResult, ClearLogsResult, DiscoverResponse, InstallRemoteSkillRequest,
-    ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus, PluginCatalogResponse,
-    PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff, PluginUpdateStatus, ProtocolConfig,
-    ProtocolStatus, RemoteSkillMarkdownResponse, RemoteSkillsResponse, RollbackResult,
-    RouterStatus, SourceInfo, SourcesList, StorageStats, SyncConfigDto, SyncConfigUpdateResponse,
-    SyncGatewaySnapshot, SyncImportResult, SyncPullRequest, SyncPullResult, SyncPushRequest,
-    SyncPushResult, SyncResolutionChoice, SyncResolveRequest, SyncStatus, SyncTestRequest,
-    SyncTestResult, UpdatePeerRequest, UpdateRemoteSkillAssignmentsRequest, ZoneProfile, paths,
+    AddPeerRequest, AgentPoliciesDto, AgentRulesDto, ApplyUpdateResult, ClearCacheResult,
+    ClearLogsResult, InstallRemoteSkillRequest, ObserverFlushResult, PeerInfo, PipelineConfig,
+    PipelineStatus, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff,
+    PluginUpdateStatus, ProtocolConfig, ProtocolStatus, RemoteSkillMarkdownResponse,
+    RemoteSkillsResponse, RollbackResult, RouterStatus, SourceInfo, SourcesList, StorageStats,
+    SyncConfigDto, SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult,
+    SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice,
+    SyncResolveRequest, SyncStatus, SyncTestRequest, SyncTestResult, UpdatePeerRequest,
+    UpdateRemoteSkillAssignmentsRequest, ZoneProfile, paths,
 };
 
 use super::{AdminClient, ClientError, encode_query};
@@ -114,43 +114,6 @@ impl AdminClient {
         req: &PluginSyncRequest,
     ) -> Result<PluginSyncResponse, ClientError> {
         self.post(paths::PLUGIN_SYNC, req).await
-    }
-
-    pub async fn discover(
-        &self,
-        source: Option<&str>,
-        mark_seen: bool,
-    ) -> Result<DiscoverResponse, ClientError> {
-        self.post(
-            paths::DISCOVER,
-            &json!({"source": source, "mark_seen": mark_seen}),
-        )
-        .await
-    }
-
-    pub async fn discover_with_mode(
-        &self,
-        source: Option<&str>,
-        mark_seen: bool,
-        cache_mode: CacheMode,
-    ) -> Result<DiscoverResponse, ClientError> {
-        self.post(
-            paths::DISCOVER,
-            &json!({"source": source, "mark_seen": mark_seen, "cache_mode": cache_mode}),
-        )
-        .await
-    }
-
-    pub async fn check_updates(&self) -> Result<Vec<PluginUpdateStatus>, ClientError> {
-        self.post(paths::CHECK_UPDATES, &json!({})).await
-    }
-
-    pub async fn check_updates_with_mode(
-        &self,
-        cache_mode: CacheMode,
-    ) -> Result<Vec<PluginUpdateStatus>, ClientError> {
-        self.post(paths::CHECK_UPDATES, &json!({"cache_mode": cache_mode}))
-            .await
     }
 
     pub async fn storage_stats(&self) -> Result<StorageStats, ClientError> {

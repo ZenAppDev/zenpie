@@ -19,7 +19,6 @@ use zenpie_desktop::tray_popover::{TrayMenuView, TrayPopoverView, fixed_popover_
 
 use super::launcher::build_tray_popup_options;
 use super::native_tray::{NativeTray, NativeTrayEvent, note_tray_click, resolve_popover_anchor};
-use super::single_instance::SingleInstanceRelease;
 #[cfg(windows)]
 use super::win_tray_anchor;
 
@@ -62,16 +61,12 @@ pub(super) struct TrayCoordinator {
     dismiss_quick_menu: Arc<AtomicBool>,
     last_dismissed: Option<(TrayPopupKind, Instant)>,
     pub(super) lifecycle: TrayWindowLifecycle,
-    explicit_quit: Arc<AtomicBool>,
-    single_instance_release: SingleInstanceRelease,
     quit_started: bool,
 }
 
 impl TrayCoordinator {
     pub(super) fn new(
         dirs: zenpie_x::dirs::Dirs,
-        explicit_quit: Arc<AtomicBool>,
-        single_instance_release: SingleInstanceRelease,
         daemon_preexisting: bool,
         start_idle: bool,
         waker_slot: Arc<std::sync::RwLock<Option<Waker>>>,
@@ -90,7 +85,7 @@ impl TrayCoordinator {
             dirs.clone(),
             daemon_preexisting,
             start_idle,
-            start_idle,
+            true,
             Arc::new(move || {
                 dirty_cb.store(true, Ordering::SeqCst);
                 if let Ok(guard) = wake_on_snap.read()
@@ -124,9 +119,7 @@ impl TrayCoordinator {
             dismiss_popover: Arc::new(AtomicBool::new(false)),
             dismiss_quick_menu: Arc::new(AtomicBool::new(false)),
             last_dismissed: None,
-            lifecycle: TrayWindowLifecycle::new(!start_idle, !start_idle),
-            explicit_quit,
-            single_instance_release,
+            lifecycle: TrayWindowLifecycle::new(false, false),
             quit_started: false,
         }
     }
@@ -160,10 +153,6 @@ impl TrayCoordinator {
                 }
             }
         }
-        self.native_tray.is_some()
-    }
-
-    pub(super) fn has_tray(&self) -> bool {
         self.native_tray.is_some()
     }
 
@@ -266,6 +255,8 @@ impl TrayCoordinator {
             placement.bounds.height,
         );
         app.open_window(pop, opts);
+        #[cfg(target_os = "macos")]
+        super::macos_activation::activate_app();
         self.sync.refresh_all();
     }
 
@@ -452,6 +443,11 @@ impl TrayCoordinator {
         }
     }
 
+    pub(super) fn shutdown_now(&mut self, app: &mut AppControl<'_>) {
+        self.close_popups(app);
+        self.native_tray = None;
+    }
+
     pub(super) fn begin_quit(
         &mut self,
         scope: QuitScope,
@@ -462,10 +458,8 @@ impl TrayCoordinator {
             return;
         }
         self.quit_started = true;
-        self.explicit_quit.store(true, Ordering::SeqCst);
         self.close_popups(app);
         self.native_tray = None;
-        self.single_instance_release.release();
 
         let sync = Arc::clone(&self.sync);
         let dirs = self.dirs.clone();

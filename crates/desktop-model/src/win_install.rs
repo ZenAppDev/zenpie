@@ -8,7 +8,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use zenpie_x::dirs::Dirs;
 use zenpie_x::{strip_verbatim_prefix, suffixed, unique_stamp};
@@ -32,18 +31,6 @@ pub const NO_INSTALL_ENV: &str = "ZENPIE_NO_INSTALL";
 pub const RELAUNCHED_ENV: &str = "ZENPIE_RELAUNCHED";
 
 pub const GUI_ARG: &str = "--gui";
-
-pub const MINIMIZED_ARG: &str = "--minimized";
-
-static STARTED_MINIMIZED: AtomicBool = AtomicBool::new(false);
-
-pub fn set_started_minimized(minimized: bool) {
-    STARTED_MINIMIZED.store(minimized, Ordering::SeqCst);
-}
-
-pub fn started_minimized() -> bool {
-    STARTED_MINIMIZED.load(Ordering::SeqCst)
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowCommand {
@@ -447,6 +434,30 @@ pub enum SelfInstallOutcome {
     FallbackInPlace(String),
 }
 
+fn request_tray_quit_for_install(runtime: &std::path::Path) {
+    let runtime_dir = runtime.to_path_buf();
+    let _ = std::thread::Builder::new()
+        .name("zenpie-tray-quit-install".into())
+        .spawn(move || {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            let ep = zenpie_x::ipc::Endpoint::for_named(&runtime_dir, "zenpie-tray");
+            let responded = rt.block_on(zenpie_x::ipc::call_with_timeout(
+                &ep,
+                br#"{"cmd":"quit"}"#,
+                std::time::Duration::from_millis(500),
+            ));
+            if responded.is_ok() {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        })
+        .and_then(|h| h.join().map_err(|_| std::io::Error::other("join failed")));
+}
+
 pub fn maybe_self_install<F>(
     dirs: &Dirs,
     demo_mode: bool,
@@ -485,6 +496,7 @@ where
             };
         }
 
+        request_tray_quit_for_install(&dirs.runtime);
         let _ = crate::daemonctl::stop_local_daemon_blocking(
             &dirs.runtime,
             Some(&report.exe_path),

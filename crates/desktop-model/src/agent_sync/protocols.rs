@@ -6,39 +6,16 @@ use zenpie_api::{
     ProviderModelsEntry, ProviderModelsResponse,
 };
 
-use zenpie_x::protocol::protocol_from_supported_api as supported_api_to_protocol;
 pub use zenpie_x::protocol::{
     CHAT_PROTOCOLS, PASSTHROUGH_PROTOCOLS, is_chat_protocol, is_passthrough_only_protocol,
-    normalize_protocol,
+    is_pure_passthrough_protocols, normalize_protocol,
 };
-
-pub fn is_pure_passthrough_protocols<S: AsRef<str>>(protocols: &[S]) -> bool {
-    let mut has_non_empty = false;
-    for raw in protocols {
-        let norm = normalize_protocol(raw.as_ref());
-        if norm.is_empty() {
-            continue;
-        }
-        has_non_empty = true;
-        if CHAT_PROTOCOLS.contains(&norm.as_str()) {
-            return false;
-        }
-    }
-    has_non_empty
-}
 
 pub fn provider_item_effective_protocols(
     entry: &ProviderModelsEntry,
     item: &ProviderModelItem,
 ) -> Vec<String> {
-    let mut derived_from_apis = Vec::new();
-    for api in &item.supported_apis {
-        if let Some(proto) = supported_api_to_protocol(api)
-            && !derived_from_apis.iter().any(|p| p == proto)
-        {
-            derived_from_apis.push(proto.to_string());
-        }
-    }
+    let derived_from_apis = zenpie_x::protocol::protocols_from_supported_apis(&item.supported_apis);
     if !derived_from_apis.is_empty() && is_pure_passthrough_protocols(&derived_from_apis) {
         return derived_from_apis;
     }
