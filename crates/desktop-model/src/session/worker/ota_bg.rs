@@ -339,7 +339,7 @@ pub async fn maybe_auto_apply_when_idle(
             let version = prep.version.clone();
             let ctl = rt.ctl.take();
             let apply_res = match rt.updater.as_mut() {
-                Some(u) => u.restart_to_apply_with_mode(ctl, false).await,
+                Some(u) => u.restart_to_apply(ctl).await,
                 None => return false,
             };
             match apply_res {

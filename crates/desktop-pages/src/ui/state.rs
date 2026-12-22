@@ -790,6 +790,35 @@ impl ShellView {
         self.page.clone()
     }
 
+    pub fn save_session_on_close(&mut self, config_dir: &std::path::Path) {
+        self.bounds_save_deadline = None;
+        let (w, h, pos, maximized) = self.last_window_geometry;
+        let apply_window = |window: &mut crate::prefs::WindowPrefs| {
+            window.maximized = maximized;
+            if !maximized && w >= size::MIN_WINDOW.0 && h >= size::MIN_WINDOW.1 {
+                window.width = w;
+                window.height = h;
+                if let Some((x, y)) = pos {
+                    window.x = Some(x);
+                    window.y = Some(y);
+                }
+            }
+        };
+        if let Some(live) = &mut self.live {
+            apply_window(&mut live.prefs.window);
+            live.prefs.set_last_page(&self.page);
+            let prefs = live.prefs.clone();
+            let _ = prefs.save(config_dir);
+            let _ = live.tx.send(Command::SaveDesktopPrefs(prefs));
+            let _ = live.tx.send(Command::CloseForTray);
+        } else {
+            let mut prefs = crate::prefs::DesktopPrefs::load(config_dir).0;
+            apply_window(&mut prefs.window);
+            prefs.set_last_page(&self.page);
+            let _ = prefs.save(config_dir);
+        }
+    }
+
     pub(in crate::ui) fn persist_prefs(&mut self) {
         let theme_preset = self.theme_preset;
         let appearance_mode = self.appearance_mode;
@@ -797,7 +826,6 @@ impl ShellView {
         let ui_font = self.ui_font.clone();
         let mono_font = self.mono_font.clone();
         let text_scale = self.text_scale;
-        let close_to_tray = self.close_to_tray;
         let reduce_motion = self.reduce_motion;
         let hide_accounts = self.hide_accounts;
         let sidebar_collapsed = self.sidebar_collapsed;
@@ -809,7 +837,6 @@ impl ShellView {
             live.prefs.ui_font = ui_font;
             live.prefs.mono_font = mono_font;
             live.prefs.text_scale = text_scale;
-            live.prefs.close_to_tray = close_to_tray;
             live.prefs.reduce_motion = reduce_motion;
             live.prefs.hide_accounts = hide_accounts;
             live.prefs.sidebar_collapsed = sidebar_collapsed;

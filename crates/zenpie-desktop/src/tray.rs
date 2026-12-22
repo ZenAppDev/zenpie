@@ -39,34 +39,6 @@ pub use self::popup::{
 };
 pub use self::worker::{TraySyncHandle, spawn_tray_sync_worker_with_callbacks};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CloseAction {
-    HideToTray,
-    AllowClose,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CloseDecisionInput {
-    pub supports_tray: bool,
-    pub close_to_tray_pref: bool,
-    pub explicit_quit: bool,
-    pub demo_mode: bool,
-    pub has_exit_after: bool,
-}
-
-pub const fn decide_window_close(input: CloseDecisionInput) -> CloseAction {
-    if input.explicit_quit
-        || input.demo_mode
-        || input.has_exit_after
-        || !input.supports_tray
-        || !input.close_to_tray_pref
-    {
-        CloseAction::AllowClose
-    } else {
-        CloseAction::HideToTray
-    }
-}
-
 const TRAY_CLICK_REOPEN_SUPPRESSION: Duration = Duration::from_millis(500);
 
 pub const TRAY_QUOTA_CACHE_TTL: Duration = Duration::from_secs(zenpie_api::PROVIDER_QUOTA_TTL_SECS);

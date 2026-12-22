@@ -20,7 +20,7 @@ use super::views::{
 };
 use super::worker::{OtaBgEvent, WorkspaceRuntime};
 use super::{Command, InstanceConnectionState, IssuedKeyBanner, Update};
-use crate::autostart::{self, EnableOutcome};
+use crate::autostart;
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::matrix::Matrix;
 use crate::plugins::{PluginCenter, is_safe_batch_update_candidate};
@@ -757,15 +757,9 @@ pub async fn dispatch_ops_command(
         Command::SetAutostart(enabled) => {
             if enabled {
                 match autostart::enable(&rt.autostart_cfg) {
-                    Ok(EnableOutcome::Enabled) => {
+                    Ok(()) => {
                         let _ = tx.send(Update::Autostart(true));
-                        let _ = tx.send(Update::Notice("已开启登录自启".into()));
-                    }
-                    Ok(EnableOutcome::RequiresApproval) => {
-                        let _ = tx.send(Update::Autostart(false));
-                        let _ = tx.send(Update::Notice(
-                            "已提交登录项，请在系统设置「登录项与扩展」中允许 ZenPie".into(),
-                        ));
+                        let _ = tx.send(Update::Notice("已开启登录自启（启动系统托盘）".into()));
                     }
                     Err(e) => {
                         let _ = tx.send(Update::Autostart(

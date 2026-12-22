@@ -8,7 +8,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use zenpie_x::dirs::Dirs;
 use zenpie_x::{strip_verbatim_prefix, suffixed, unique_stamp};
@@ -32,18 +31,6 @@ pub const NO_INSTALL_ENV: &str = "ZENPIE_NO_INSTALL";
 pub const RELAUNCHED_ENV: &str = "ZENPIE_RELAUNCHED";
 
 pub const GUI_ARG: &str = "--gui";
-
-pub const MINIMIZED_ARG: &str = "--minimized";
-
-static STARTED_MINIMIZED: AtomicBool = AtomicBool::new(false);
-
-pub fn set_started_minimized(minimized: bool) {
-    STARTED_MINIMIZED.store(minimized, Ordering::SeqCst);
-}
-
-pub fn started_minimized() -> bool {
-    STARTED_MINIMIZED.load(Ordering::SeqCst)
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowCommand {

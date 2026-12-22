@@ -166,7 +166,6 @@ impl ShellView {
             self.startup_mono_font = prefs.mono_font.clone();
         }
         self.text_scale = clamp_text_scale(prefs.text_scale);
-        self.close_to_tray = prefs.close_to_tray;
         self.reduce_motion = prefs.reduce_motion;
         self.hide_accounts = prefs.hide_accounts;
         self.sidebar_collapsed = prefs.sidebar_collapsed;
@@ -523,11 +522,6 @@ impl ShellView {
         self.reduce_motion = reduced;
         self.theme_sync_needed = true;
         self.sync_window_theme(ui);
-        self.persist_prefs();
-    }
-
-    pub fn set_close_to_tray(&mut self, enabled: bool) {
-        self.close_to_tray = enabled;
         self.persist_prefs();
     }
 }

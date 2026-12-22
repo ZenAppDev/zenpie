@@ -444,7 +444,7 @@ impl DesktopUpdater {
         &mut self,
         mut prepared: PreparedUpdate,
     ) -> Result<&PreparedUpdate, OtaError> {
-        ensure_gui_relaunch_args(&prepared.manifest_path, &mut prepared.manifest, false)?;
+        ensure_relaunch_args(&prepared.manifest_path, &mut prepared.manifest, &["--gui"])?;
         if let Some(old) = self.armed_background.take() {
             old.cancel();
         }
@@ -541,7 +541,7 @@ impl DesktopUpdater {
         cleanup_previous_binaries(data_dir, std::slice::from_ref(&current_exe.to_path_buf()));
         reconcile_pending_update(data_dir, current_version, |manifest_path, manifest| {
             let mut updated = manifest.clone();
-            ensure_gui_relaunch_args(manifest_path, &mut updated, false)?;
+            ensure_relaunch_args(manifest_path, &mut updated, &["--tray"])?;
 
             if let Some(runtime_dir) = data_dir.parent().map(|p| p.join("run")) {
                 drain_local_daemon_blocking(&runtime_dir, Some(current_exe), DEFAULT_STOP_TIMEOUT);
@@ -595,13 +595,20 @@ impl DesktopUpdater {
         &mut self,
         daemon: Option<DaemonCtl>,
     ) -> Result<ArmedReplacer, OtaError> {
-        self.restart_to_apply_with_mode(daemon, false).await
+        self.restart_to_apply_with_args(daemon, &["--gui"]).await
     }
 
-    pub async fn restart_to_apply_with_mode(
+    pub async fn restart_to_tray_apply(
         &mut self,
         daemon: Option<DaemonCtl>,
-        relaunch_minimized: bool,
+    ) -> Result<ArmedReplacer, OtaError> {
+        self.restart_to_apply_with_args(daemon, &["--tray"]).await
+    }
+
+    async fn restart_to_apply_with_args(
+        &mut self,
+        daemon: Option<DaemonCtl>,
+        relaunch_args: &[&str],
     ) -> Result<ArmedReplacer, OtaError> {
         let manifest_path = match &mut self.state {
             UpdateState::Ready(p) => {
@@ -610,7 +617,7 @@ impl DesktopUpdater {
                 {
                     ensure_target_writable(dir)?;
                 }
-                ensure_gui_relaunch_args(&p.manifest_path, &mut p.manifest, relaunch_minimized)?;
+                ensure_relaunch_args(&p.manifest_path, &mut p.manifest, relaunch_args)?;
                 p.manifest_path.clone()
             }
             _ => {
@@ -650,19 +657,12 @@ impl Drop for DesktopUpdater {
     }
 }
 
-pub fn ensure_gui_relaunch_args(
+pub fn ensure_relaunch_args(
     manifest_path: &Path,
     manifest: &mut zenpie_x::ota::PendingManifest,
-    minimized: bool,
+    args: &[&str],
 ) -> Result<(), OtaError> {
-    let expected: Vec<String> = if minimized {
-        vec![
-            crate::win_install::GUI_ARG.to_string(),
-            crate::win_install::MINIMIZED_ARG.to_string(),
-        ]
-    } else {
-        vec![crate::win_install::GUI_ARG.to_string()]
-    };
+    let expected: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
     if manifest.relaunch_args == expected {
         return Ok(());
     }

@@ -1,6 +1,6 @@
 [package]
 name = "zenpie"
-description = "ZenPie 统一可执行入口（默认 CLI/无头网关，--gui 启动桌面壳；支持 --no-default-features 无头构建）"
+description = "ZenPie 统一可执行入口（serve 纯无头网关，--tray 独立托盘进程，--gui 主界面进程；支持 --no-default-features 无头构建）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

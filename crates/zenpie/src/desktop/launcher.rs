@@ -3,20 +3,9 @@ use zenpie_desktop::prefs::{DesktopPrefs, WindowPrefs};
 use zenpie_desktop::tokens::{clamp_text_scale, size};
 use zenpie_desktop::ui::{brand_icon_light, build_font_set, cpui_appearance, theme_pair_for};
 
-pub(super) fn build_main_window_options(
-    prefs: &DesktopPrefs,
-    win_prefs: &WindowPrefs,
-    explicit_size: bool,
-    visible: bool,
-) -> Options {
+fn themed_options(title: &str, prefs: &DesktopPrefs) -> Options {
     let (light, dark) = theme_pair_for(prefs.theme_preset, prefs.accent, prefs.reduce_motion);
-    let width = win_prefs.width.max(size::MIN_WINDOW.0);
-    let height = win_prefs.height.max(size::MIN_WINDOW.1);
-
-    let mut opts = Options::new("ZenPie")
-        .size(width, height)
-        .min_size(size::MIN_WINDOW.0, size::MIN_WINDOW.1)
-        .app_id("dev.zenpie.desktop")
+    Options::new(title)
         .locale(Locale::zh_cn())
         .themes(light, dark)
         .appearance(cpui_appearance(prefs.appearance_mode))
@@ -25,8 +14,27 @@ pub(super) fn build_main_window_options(
             prefs.ui_font.as_deref(),
             prefs.mono_font.as_deref(),
         ))
+}
+
+pub(super) fn build_main_window_options(
+    prefs: &DesktopPrefs,
+    win_prefs: &WindowPrefs,
+    explicit_size: bool,
+    visible: bool,
+) -> Options {
+    let width = win_prefs.width.max(size::MIN_WINDOW.0);
+    let height = win_prefs.height.max(size::MIN_WINDOW.1);
+
+    let mut opts = themed_options("ZenPie", prefs)
+        .size(width, height)
+        .min_size(size::MIN_WINDOW.0, size::MIN_WINDOW.1)
+        .app_id("dev.zenpie.desktop")
         .visible(visible)
         .focused(visible);
+
+    if !explicit_size {
+        opts = opts.maximized(win_prefs.maximized);
+    }
 
     if cfg!(target_os = "macos") {
         opts = opts.integrated_title_bar(true).transparent(true);
@@ -48,6 +56,11 @@ pub(super) fn build_main_window_options(
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn build_tray_base_options(prefs: &DesktopPrefs) -> Options {
+    themed_options("ZenPie Tray", prefs)
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(super) fn build_tray_popup_options(
     title: &str,
     prefs: &DesktopPrefs,
@@ -56,8 +69,7 @@ pub(super) fn build_tray_popup_options(
     width: f32,
     height: f32,
 ) -> Options {
-    let (light, dark) = theme_pair_for(prefs.theme_preset, prefs.accent, prefs.reduce_motion);
-    Options::new(title)
+    themed_options(title, prefs)
         .size(width, height)
         .position(x, y)
         .resizable(false)
@@ -67,12 +79,4 @@ pub(super) fn build_tray_popup_options(
         .skip_taskbar(true)
         .focused(true)
         .visible(true)
-        .locale(Locale::zh_cn())
-        .themes(light, dark)
-        .appearance(cpui_appearance(prefs.appearance_mode))
-        .text_scale(TextScale::Fixed(clamp_text_scale(prefs.text_scale)))
-        .fonts(build_font_set(
-            prefs.ui_font.as_deref(),
-            prefs.mono_font.as_deref(),
-        ))
 }

@@ -89,7 +89,6 @@ pub struct ShellView {
     font_download_rx: Option<mpsc::Receiver<FontDownloadOutcome>>,
     font_probe_rx: Option<mpsc::Receiver<BTreeSet<String>>>,
     text_scale: f32,
-    close_to_tray: bool,
     reduce_motion: bool,
     hide_accounts: bool,
     sidebar_collapsed: bool,
@@ -199,7 +198,6 @@ impl ShellView {
             font_download_rx: None,
             font_probe_rx: None,
             text_scale: DEFAULT_TEXT_SCALE,
-            close_to_tray: true,
             reduce_motion: false,
             hide_accounts: false,
             sidebar_collapsed: false,
@@ -267,10 +265,6 @@ impl ShellView {
 
     pub fn reduce_motion(&self) -> bool {
         self.reduce_motion
-    }
-
-    pub fn close_to_tray(&self) -> bool {
-        self.close_to_tray
     }
 
     pub fn palette(&self) -> &Palette {

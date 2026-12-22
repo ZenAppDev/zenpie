@@ -4,6 +4,9 @@
 
 ### Changed
 
+- 桌面端拆分为三个独立进程模式：`zenpie serve` 保持纯无头后台网关；新增 `zenpie --tray` 常驻托盘进程，只挂系统托盘图标与按需浮窗、不创建主界面视图，macOS 下设为 Accessory 仅驻留菜单栏；开机自启统一改为启动 `--tray`（macOS 改用带 `--tray` 参数的 LaunchAgent，并兼容旧登录项 AppleEvent 自动路由到托盘）。
+- `zenpie --gui` 改为独立主界面进程：点托盘或图标启动，macOS 下为 Regular 显示 Dock 图标；关闭主窗口即同步保存当前页与窗口位置/最大化状态并直接退出主界面进程，操作系统回收界面内存与显存，托盘与本地服务继续后台常驻，下次冷启动直接连接本地网关并恢复上次页面。
+
 - `cpui`、`cpui-desktop`、`cpui-icons` 升至 0.4.3：Windows 移除 D3D11/DXGI 交换链并恢复 GDI 呈现，修复浅色背景文字偏细、深色偏粗、非整数 DPI 发虚及 Windows 11 MPO 悬停抖动，同时修复 X11 输入法 `COMPOUND_TEXT` 崩溃。
 - `wasmparser` 对齐 `wasmi 2.0.6` 内部使用的 0.228（`wat` 精确固定 1.228.0、`wit-parser` 对齐 0.228），消除构建图中两份 `wasmparser` 并存；Windows 下 `zenpie` 的 `windows` crate 统一到与 `cpui` 一致的 0.62，移除整套重复的 `windows 0.101` 依赖。
 - 编译优化参数（`opt-level`、LTO、`codegen-units`、`panic` 等）保持不变；桌面模型层 `desktop-model` 的唤醒槽改为通用闭包回调，不再依赖 `cpui`。

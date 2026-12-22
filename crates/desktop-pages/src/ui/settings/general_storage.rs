@@ -19,9 +19,7 @@ impl ShellView {
         };
         let safe_mode = live.overview.as_ref().is_some_and(|o| o.status.safe_mode);
         let mut autostart = live.autostart;
-        let mut close_to_tray = self.close_to_tray();
         let mut autostart_changed = false;
-        let mut tray_changed = false;
 
         tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
             section_heading(ui, &p, IconName::Settings, "启动与托盘行为", |_| {});
@@ -43,7 +41,7 @@ impl ShellView {
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
-                            "开机后自动启动本地服务并最小化到系统托盘",
+                            "开机后自动启动独立托盘进程与本地服务",
                         )
                         .w_fill();
                     });
@@ -53,39 +51,28 @@ impl ShellView {
                 });
 
             hairline_h(ui, &p);
-            ui.row()
-                .w_fill()
-                .items_center()
-                .justify_between()
-                .gap(16.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
-                        label(
-                            ui,
-                            type_scale::BODY,
-                            p.text_primary,
-                            "关闭主窗口时最小化到托盘",
-                        );
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "保持本地服务在后台运行，可随时从系统托盘图标重新打开主窗口",
-                        )
-                        .w_fill();
-                    });
-                    if ui.switch(&mut close_to_tray, "").changed() {
-                        tray_changed = true;
-                    }
+            ui.row().w_fill().items_center().gap(16.0).children(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                    label(
+                        ui,
+                        type_scale::BODY,
+                        p.text_primary,
+                        "关闭主窗口即退出界面进程",
+                    );
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "保存当前页与窗口位置并释放界面内存，托盘与本地服务继续在后台运行",
+                    )
+                    .w_fill();
                 });
+            });
         });
 
         if autostart_changed && let Some(live) = &mut self.live {
             live.autostart = autostart;
             let _ = live.tx.send(Command::SetAutostart(autostart));
-        }
-        if tray_changed {
-            self.set_close_to_tray(close_to_tray);
         }
     }
 

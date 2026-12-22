@@ -11,7 +11,7 @@ extern crate vc_ltl as _;
 
 mod cli;
 #[cfg(feature = "gui")]
-mod gui;
+mod desktop;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -115,21 +115,27 @@ pub(crate) mod win_console {
 #[command(
     name = "zenpie",
     version,
-    about = "ZenPie：AI 模型与工具统一管理（默认命令行模式，--gui 启动桌面应用）",
+    about = "ZenPie：AI 模型与工具统一管理（默认命令行模式，--tray 独立托盘，--gui 主界面，serve 无头网关）",
     long_about = None
 )]
 struct Cli {
     #[arg(long, global = true, env = "ZENPIE_HOME")]
     home: Option<PathBuf>,
 
-    #[arg(long)]
+    #[arg(long, conflicts_with = "tray")]
     gui: bool,
 
-    #[arg(long, requires = "gui")]
-    minimized: bool,
+    #[arg(long, conflicts_with = "gui")]
+    tray: bool,
 
     #[arg(long, requires = "gui")]
     demo: bool,
+
+    #[arg(long, requires = "gui", value_name = "AGENT_ID")]
+    agent: Option<String>,
+
+    #[arg(long, requires = "gui", value_name = "TRACE_ID")]
+    trace: Option<String>,
 
     #[arg(long, requires = "gui", value_name = "PAGE")]
     page: Option<String>,
@@ -306,7 +312,11 @@ fn main() -> ExitCode {
         if implicit_gui {
             #[cfg(feature = "gui")]
             {
-                return gui::run_gui(None, gui::GuiArgs::default());
+                #[cfg(target_os = "macos")]
+                if desktop::launched_as_login_item() {
+                    return desktop::run_tray(None);
+                }
+                return desktop::run_gui(None, desktop::GuiArgs::default());
             }
             #[cfg(not(feature = "gui"))]
             {
@@ -327,6 +337,26 @@ fn main() -> ExitCode {
         }
     };
 
+    if parsed.tray {
+        if parsed.command.is_some() {
+            attach_console_for_cli();
+            eprintln!("zenpie: `--tray` 不能与命令行子命令同时使用");
+            return ExitCode::FAILURE;
+        }
+        #[cfg(feature = "gui")]
+        {
+            return desktop::run_tray(parsed.home);
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            attach_console_for_cli();
+            eprintln!(
+                "zenpie: 当前为服务器无界面版本（--no-default-features），未包含桌面托盘；请运行 `zenpie serve` 启动服务，或在 Windows / macOS 下载桌面版。"
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+
     if parsed.gui {
         if parsed.command.is_some() {
             attach_console_for_cli();
@@ -335,15 +365,7 @@ fn main() -> ExitCode {
         }
         #[cfg(feature = "gui")]
         {
-            let gui_args = match gui::GuiArgs::from_cli(
-                parsed.page.as_deref(),
-                parsed.theme.as_deref(),
-                parsed.drawer,
-                parsed.size.as_deref(),
-                parsed.exit_after_ms,
-                parsed.demo,
-                parsed.minimized,
-            ) {
+            let gui_args = match desktop::GuiArgs::from_cli(&parsed) {
                 Ok(a) => a,
                 Err(e) => {
                     attach_console_for_cli();
@@ -351,7 +373,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            return gui::run_gui(parsed.home, gui_args);
+            return desktop::run_gui(parsed.home, gui_args);
         }
         #[cfg(not(feature = "gui"))]
         {
@@ -401,15 +423,16 @@ mod tests {
 
     #[test]
     fn cli_rejects_gui_only_flags_without_gui() {
-        assert!(Cli::try_parse_from(["zenpie", "--minimized"]).is_err());
         assert!(Cli::try_parse_from(["zenpie", "--demo"]).is_err());
         assert!(Cli::try_parse_from(["zenpie", "--page", "overview"]).is_err());
         assert!(Cli::try_parse_from(["zenpie", "--theme", "dark"]).is_err());
+        assert!(Cli::try_parse_from(["zenpie", "--agent", "a"]).is_err());
+        assert!(Cli::try_parse_from(["zenpie", "--trace", "t"]).is_err());
+        assert!(Cli::try_parse_from(["zenpie", "--tray", "--gui"]).is_err());
 
         let ok = Cli::try_parse_from([
             "zenpie",
             "--gui",
-            "--minimized",
             "--demo",
             "--drawer",
             "--theme",
@@ -418,15 +441,25 @@ mod tests {
             "1240x800",
             "--exit-after-ms",
             "500",
+            "--agent",
+            "agent-x",
+            "--trace",
+            "trace-1",
         ])
         .expect("valid gui flags");
         assert!(ok.gui);
-        assert!(ok.minimized);
+        assert!(!ok.tray);
         assert!(ok.demo);
         assert!(ok.drawer);
         assert_eq!(ok.theme.as_deref(), Some("dark"));
         assert_eq!(ok.size.as_deref(), Some("1240x800"));
         assert_eq!(ok.exit_after_ms, Some(500));
+        assert_eq!(ok.agent.as_deref(), Some("agent-x"));
+        assert_eq!(ok.trace.as_deref(), Some("trace-1"));
+
+        let tray = Cli::try_parse_from(["zenpie", "--tray"]).expect("valid tray flag");
+        assert!(tray.tray);
+        assert!(!tray.gui);
     }
 
     #[test]
@@ -444,6 +477,7 @@ mod tests {
         ])
         .expect("parse serve");
         assert!(!serve.gui);
+        assert!(!serve.tray);
         assert_eq!(serve.home, Some(PathBuf::from("/tmp/zp")));
         assert!(matches!(serve.command, Some(cli::Command::Serve { .. })));
 

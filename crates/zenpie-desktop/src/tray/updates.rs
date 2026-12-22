@@ -332,7 +332,7 @@ impl SyncWorker {
 
         self.stream = None;
         self.admin = None;
-        match u.restart_to_apply_with_mode(None, true).await {
+        match u.restart_to_tray_apply(None).await {
             Ok(armed) => {
                 armed.keep_until_exit();
                 apply_lock.keep_until_exit();
@@ -455,7 +455,7 @@ impl SyncWorker {
             (self.on_changed)();
             self.stream = None;
             self.admin = None;
-            match u.restart_to_apply(None).await {
+            match u.restart_to_tray_apply(None).await {
                 Ok(armed) => {
                     armed.keep_until_exit();
                     apply_lock.keep_until_exit();

@@ -270,23 +270,17 @@ fn parse_status_view_and_build_plugin_action_call_handle_v1_1_payloads() {
 }
 
 #[test]
-fn session_autostart_config_includes_gui_and_minimized_flags() {
+fn session_autostart_config_includes_tray_flag() {
     let exe = Path::new(r"\\?\C:\Users\Alice\.zenpie\bin\zenpie.exe");
     let cfg = session_autostart_config(exe);
     assert_eq!(
         cfg.program,
         Path::new(r"C:\Users\Alice\.zenpie\bin\zenpie.exe")
     );
-    assert_eq!(
-        cfg.args,
-        vec![
-            crate::win_install::GUI_ARG.to_string(),
-            crate::win_install::MINIMIZED_ARG.to_string()
-        ]
-    );
+    assert_eq!(cfg.args, vec!["--tray".to_string()]);
     assert!(
-        zenpie_x::autostart::render_windows_command(&cfg).ends_with(" --gui --minimized"),
-        "Windows Run 注册表命令必须包含 --gui --minimized"
+        zenpie_x::autostart::render_windows_command(&cfg).ends_with(" --tray"),
+        "Windows Run 注册表命令必须包含 --tray"
     );
 }
 
