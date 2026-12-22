@@ -154,7 +154,7 @@ fn collect_dir(
     })
 }
 
-pub fn scan_dir(path: &Path, policy: &HostPolicy) -> Result<(PluginDir, Manifest), ScanError> {
+pub fn scan_dir(path: &Path, policy: &HostPolicy) -> Result<PluginDir, ScanError> {
     if !path.is_dir() {
         return Err(ScanError::MissingDir {
             path: path.display().to_string(),
@@ -196,14 +196,11 @@ pub fn scan_dir(path: &Path, policy: &HostPolicy) -> Result<(PluginDir, Manifest
         .and_then(|n| n.to_str())
         .is_some_and(|n| n == manifest.id);
 
-    Ok((
-        PluginDir {
-            path: path.to_path_buf(),
-            manifest: manifest.clone(),
-            dir_name_matches_id,
-        },
+    Ok(PluginDir {
+        path: path.to_path_buf(),
         manifest,
-    ))
+        dir_name_matches_id,
+    })
 }
 
 pub fn scan_root(root: &Path, policy: &HostPolicy) -> ScanReport {
@@ -232,7 +229,7 @@ pub fn scan_root(root: &Path, policy: &HostPolicy) -> ScanReport {
 
     for dir in dirs {
         match scan_dir(&dir, policy) {
-            Ok((plugin, _)) => report.plugins.push(plugin),
+            Ok(plugin) => report.plugins.push(plugin),
             Err(err) => {
                 if let ScanError::InvalidManifest { ref source, .. } = err
                     && is_upgradeable_incompatibility(source)

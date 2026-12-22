@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `cpui`、`cpui-desktop`、`cpui-icons` 升至 0.4.3：Windows 移除 D3D11/DXGI 交换链并恢复 GDI 呈现，修复浅色背景文字偏细、深色偏粗、非整数 DPI 发虚及 Windows 11 MPO 悬停抖动，同时修复 X11 输入法 `COMPOUND_TEXT` 崩溃。
+- `wasmparser` 对齐 `wasmi 2.0.6` 内部使用的 0.228（`wat` 精确固定 1.228.0、`wit-parser` 对齐 0.228），消除构建图中两份 `wasmparser` 并存；Windows 下 `zenpie` 的 `windows` crate 统一到与 `cpui` 一致的 0.62，移除整套重复的 `windows 0.101` 依赖。
+- 编译优化参数（`opt-level`、LTO、`codegen-units`、`panic` 等）保持不变；桌面模型层 `desktop-model` 的唤醒槽改为通用闭包回调，不再依赖 `cpui`。
+- 清理无调用方的公开接口与死代码（`AdminClient` 的 `discover`/`discover_with_mode`/`check_updates`/`check_updates_with_mode`/`healthz`、`verify_secret`、`KeyReport` 别名等），收窄 `probe` 内部类型可见性，`scan_dir` 不再冗余克隆 `Manifest`；协议列表推导、IPC `{ok}/{err}` 响应解码、KeyPool 结果映射与配置写盘等重复实现合并复用。
+
 ## [0.1.9] - 2026-12-21
 
 ### Changed

@@ -74,6 +74,44 @@ pub fn protocol_from_supported_api(raw: &str) -> Option<&'static str> {
     }
 }
 
+pub fn normalize_protocol_list<S: AsRef<str>>(iter: impl IntoIterator<Item = S>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in iter {
+        let norm = normalize_protocol(raw.as_ref());
+        if !norm.is_empty() && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+pub fn protocols_from_supported_apis(supported_apis: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for api in supported_apis {
+        if let Some(proto) = protocol_from_supported_api(api)
+            && !out.iter().any(|existing| existing == proto)
+        {
+            out.push(proto.to_string());
+        }
+    }
+    out
+}
+
+pub fn is_pure_passthrough_protocols<S: AsRef<str>>(protocols: &[S]) -> bool {
+    let mut has_non_empty = false;
+    for raw in protocols {
+        let norm = normalize_protocol(raw.as_ref());
+        if norm.is_empty() {
+            continue;
+        }
+        has_non_empty = true;
+        if CHAT_PROTOCOLS.contains(&norm.as_str()) {
+            return false;
+        }
+    }
+    has_non_empty
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

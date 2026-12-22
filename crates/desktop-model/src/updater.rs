@@ -211,19 +211,21 @@ impl DesktopUpdater {
         &self.state
     }
 
+    fn last_offer_entry(&self, version: &str) -> Option<&(String, Option<String>, Option<String>)> {
+        self.last_offer_notes
+            .as_ref()
+            .filter(|(ver, _, _)| ver == version)
+    }
+
     pub fn active_release_notes(&self) -> Option<&str> {
         match &self.state {
             UpdateState::Available(offer) => offer.release_notes.as_deref(),
             UpdateState::Ready(prep) => prep.manifest.release_notes.as_deref().or_else(|| {
-                self.last_offer_notes
-                    .as_ref()
-                    .filter(|(ver, _, _)| ver == &prep.version)
+                self.last_offer_entry(&prep.version)
                     .and_then(|(_, notes, _)| notes.as_deref())
             }),
             UpdateState::Downloading { version } => self
-                .last_offer_notes
-                .as_ref()
-                .filter(|(ver, _, _)| ver == version)
+                .last_offer_entry(version)
                 .and_then(|(_, notes, _)| notes.as_deref()),
             _ => None,
         }
@@ -233,15 +235,11 @@ impl DesktopUpdater {
         match &self.state {
             UpdateState::Available(offer) => offer.notes_url.as_deref(),
             UpdateState::Ready(prep) => prep.manifest.notes_url.as_deref().or_else(|| {
-                self.last_offer_notes
-                    .as_ref()
-                    .filter(|(ver, _, _)| ver == &prep.version)
+                self.last_offer_entry(&prep.version)
                     .and_then(|(_, _, url)| url.as_deref())
             }),
             UpdateState::Downloading { version } => self
-                .last_offer_notes
-                .as_ref()
-                .filter(|(ver, _, _)| ver == version)
+                .last_offer_entry(version)
                 .and_then(|(_, _, url)| url.as_deref()),
             _ => None,
         }

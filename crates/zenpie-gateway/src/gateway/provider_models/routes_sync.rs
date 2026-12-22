@@ -845,8 +845,5 @@ pub(crate) fn has_configured_key(
     plugin_id: &str,
     pool: &str,
 ) -> bool {
-    cfg.keypools
-        .get(plugin_id)
-        .and_then(|pools| pools.get(pool))
-        .is_some_and(|spec| !spec.keys.is_empty())
+    cfg.has_pool_keys(plugin_id, pool)
 }

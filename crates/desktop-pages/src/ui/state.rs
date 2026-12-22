@@ -36,7 +36,8 @@ use zenpie_api::{NetworkConfigDto, ProviderModelsResponse, RouterConfigDto};
 impl ShellView {
     pub fn attach_waker(&mut self, waker: cpui::Waker) {
         if let Ok(mut guard) = self.wake_slot.write() {
-            *guard = Some(waker.clone());
+            let cb = waker.clone();
+            *guard = Some(Arc::new(move || cb.wake()));
         }
         waker.wake();
     }

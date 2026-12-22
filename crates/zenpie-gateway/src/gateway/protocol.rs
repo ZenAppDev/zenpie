@@ -39,21 +39,10 @@ use super::{Shared, lock};
 const CAPS_BUDGET: Duration = Duration::from_secs(10);
 const MAX_META_BYTES: usize = 64 * 1024;
 
-pub(crate) use zenpie_x::protocol::normalize_protocol;
+pub(crate) use zenpie_x::protocol::{normalize_protocol, normalize_protocol_list};
 
 pub(crate) fn same_protocol(a: &str, b: &str) -> bool {
     normalize_protocol(a) == normalize_protocol(b)
-}
-
-pub(crate) fn normalize_protocol_list<'a>(iter: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in iter {
-        let norm = normalize_protocol(raw);
-        if !norm.is_empty() && !out.contains(&norm) {
-            out.push(norm);
-        }
-    }
-    out
 }
 
 #[derive(Debug)]

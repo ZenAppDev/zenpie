@@ -626,6 +626,13 @@ impl Shared {
         }
     }
 
+    fn persist_config(&self, next: GatewayConfig) -> Result<(), GatewayError> {
+        next.save(&self.dirs.data.join("gateway.json"))
+            .map_err(|e| GatewayError::Config(e.to_string()))?;
+        self.config.store(Arc::new(next));
+        Ok(())
+    }
+
     pub(crate) fn mutate_config<T>(
         &self,
         what: &str,
@@ -635,9 +642,7 @@ impl Shared {
             let _guard = lock(&self.config_write_lock);
             let mut next = (**self.config.load()).clone();
             let out = f(&mut next)?;
-            next.save(&self.dirs.data.join("gateway.json"))
-                .map_err(|e| GatewayError::Config(e.to_string()))?;
-            self.config.store(Arc::new(next));
+            self.persist_config(next)?;
             out
         };
         self.revision.fetch_add(1, Ordering::SeqCst);
@@ -656,9 +661,7 @@ impl Shared {
             let Some(out) = f(&mut next)? else {
                 return Ok(None);
             };
-            next.save(&self.dirs.data.join("gateway.json"))
-                .map_err(|e| GatewayError::Config(e.to_string()))?;
-            self.config.store(Arc::new(next));
+            self.persist_config(next)?;
             out
         };
         self.revision.fetch_add(1, Ordering::SeqCst);

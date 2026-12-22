@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-use cpui::{Rect, Ui, Waker};
+use cpui::{Rect, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -17,7 +17,7 @@ use crate::ui::ShellView;
 use crate::ui::components::{c, label, pointer_on_hover, state_layer_hover};
 use crate::ui::state::LiveMatrix;
 
-type WakeSlot = RwLock<Option<Waker>>;
+type WakeSlot = RwLock<Option<Arc<dyn Fn() + Send + Sync>>>;
 
 pub(super) struct TestTapBridge {
     pub(super) cmd_rx: UnboundedReceiver<Command>,

@@ -5,9 +5,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-pub const CRASH_WINDOW: Duration = Duration::from_secs(60);
+const CRASH_WINDOW: Duration = Duration::from_secs(60);
 
-pub const CRASH_THRESHOLD: usize = 3;
+const CRASH_THRESHOLD: usize = 3;
 
 const LEGACY_PROBE: &str = "loading-probe.json";
 const PROBE_PREFIX: &str = "loading-probe-";
@@ -37,11 +37,11 @@ fn ms(t: SystemTime) -> u64 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProbeRecord {
-    pub plugin_id: String,
-    pub version: String,
-    pub sha256: String,
-    pub timestamp_ms: u64,
+struct ProbeRecord {
+    plugin_id: String,
+    version: String,
+    sha256: String,
+    timestamp_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
