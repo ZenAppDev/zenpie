@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.1-rc.1] - 2026-12-22
+
 ### Changed
 
 - 构建工具链切回 Rust `stable`（移除 `.cargo/config.toml` nightly 并行前端参数），CI 与 Docker 镜像同步切换以复用标准稳定版编译缓存；发布配置改为 `opt-level = "s"` + `lto = "thin"` + `codegen-units = 16` + `panic = "abort"`（仅对 WASM 与字体/压缩热路径保留 `opt-level = 3`），Windows MSVC 发布构建开启 `/OPT:REF` 与 `/OPT:ICF`。
@@ -545,7 +547,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.1-rc.1...HEAD
+[0.2.1-rc.1]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...v0.2.1-rc.1
 [0.2.0]: https://github.com/ZenAppDev/zenpie/compare/v0.1.9...v0.2.0
 [0.1.9]: https://github.com/ZenAppDev/zenpie/compare/v0.1.8...v0.1.9
 [0.1.7]: https://github.com/ZenAppDev/zenpie/compare/v0.1.6...v0.1.7
