@@ -520,7 +520,7 @@ pub fn remove_assignment_with_tools(
     } else {
         list.retain(|a| a.id != target);
     }
-    out["assignments"] = serde_json::to_value(list).unwrap_or(Value::Null);
+    out["assignments"] = zenpie_x::json::to_value(list).unwrap_or(Value::Null);
     out
 }
 
@@ -568,7 +568,7 @@ pub fn upsert_with_tools(
         Some(a) => *a = clean_assignment,
         None => list.push(clean_assignment),
     }
-    out["assignments"] = serde_json::to_value(list).unwrap_or(Value::Null);
+    out["assignments"] = zenpie_x::json::to_value(list).unwrap_or(Value::Null);
     out
 }
 
@@ -867,7 +867,7 @@ impl Matrix {
                     if let Some(obj) = next.as_object_mut() {
                         obj.insert(
                             "assignments".into(),
-                            serde_json::to_value(&reply.normalized_assignments)
+                            zenpie_x::json::to_value(&reply.normalized_assignments)
                                 .unwrap_or(Value::Null),
                         );
                     }

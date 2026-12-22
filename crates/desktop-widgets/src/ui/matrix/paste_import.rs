@@ -8,6 +8,7 @@ use crate::matrix::paste::{
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, drawer_header_bar, floating_page_drawer, label, scroll_column, segmented_control,
     status_pill, tonal_section,
@@ -326,14 +327,14 @@ impl PasteImportState {
         if self.agents.is_empty() {
             return;
         }
-        ui.column().w_fill().gap(6.0).children(|ui| {
+        ui.column().w_fill().gap(6.0).show(|ui| {
             label(
                 ui,
                 type_scale::SUB,
                 p.text_primary,
                 "启用到哪些 AI 工具（不选则默认全部可用）",
             );
-            ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
+            ui.row().w_fill().flex_wrap().gap(6.0).show(|ui| {
                 for agent in &self.agents {
                     let on = self.selected_agents.contains(agent);
                     if super::inspector::render_agent_toggle_chip(ui, p, agent, on)
@@ -357,7 +358,7 @@ impl PasteImportState {
     ) {
         let p = &props.palette;
         let Some(describe) = props.plugin_ui.as_ref() else {
-            tonal_section(ui, p).p(14.0).gap(8.0).children(|ui| {
+            tonal_section(ui, p).p(14.0).gap(8.0).show(|ui| {
                 let msg = if props.plugin_ui_loading {
                     "正在加载核心插件声明式表单定义…".to_string()
                 } else if let Some(err) = &props.plugin_ui_error {
@@ -397,7 +398,7 @@ impl PasteImportState {
         );
 
         if paste_spec.is_none() && manual_spec.is_none() {
-            tonal_section(ui, p).p(14.0).gap(8.0).children(|ui| {
+            tonal_section(ui, p).p(14.0).gap(8.0).show(|ui| {
                 label(
                     ui,
                     type_scale::SUB,
@@ -452,7 +453,7 @@ impl PasteImportState {
                         .p(10.0)
                         .rounded(8.0)
                         .bg(c(p.warn_soft))
-                        .children(|ui| {
+                        .show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -483,7 +484,7 @@ impl PasteImportState {
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -494,7 +495,7 @@ impl PasteImportState {
                                     "访问密钥 / 请求头（选填）"
                                 },
                             );
-                            ui.row().flex_wrap().gap(6.0).children(|ui| {
+                            ui.row().flex_wrap().gap(6.0).show(|ui| {
                                 if is_stdio {
                                     if ui.button("+ 环境变量").outline().clicked() {
                                         self.manual_secrets.push(MaskedSecretRow {
@@ -537,14 +538,14 @@ impl PasteImportState {
                             continue;
                         }
                         ui.key(("man-sec", idx), |ui| {
-                            tonal_section(ui, p).p(10.0).gap(6.0).children(|ui| {
+                            tonal_section(ui, p).p(10.0).gap(6.0).show(|ui| {
                                 ui.row()
                                     .w_fill()
                                     .flex_wrap()
                                     .items_center()
                                     .gap(8.0)
-                                    .children(|ui| {
-                                        ui.column().w_fill().min_w(140.0).children(|ui| {
+                                    .show(|ui| {
+                                        ui.column().w_fill().min_w(140.0).show(|ui| {
                                             ui.text_input(&mut row.name)
                                                 .placeholder(if is_stdio {
                                                     "环境变量名，例如 API_KEY"
@@ -584,7 +585,7 @@ impl PasteImportState {
             } else {
                 "查找并安全审阅技能"
             };
-            ui.row().w_fill().pt(4.0).justify_end().children(|ui| {
+            ui.row().w_fill().pt(4.0).justify_end().show(|ui| {
                 if ui
                     .button(submit_lbl)
                     .primary()
@@ -607,7 +608,7 @@ impl PasteImportState {
             }
 
             if is_mcp && self.scrubbed_notice {
-                ui.row().children(|ui| {
+                ui.row().show(|ui| {
                     status_pill(
                         ui,
                         p,
@@ -625,13 +626,13 @@ impl PasteImportState {
                 let mut remove_idx = None;
                 for (idx, row) in self.paste_secrets.iter_mut().enumerate() {
                     ui.key(("paste-sec", idx), |ui| {
-                        tonal_section(ui, p).p(10.0).gap(6.0).children(|ui| {
+                        tonal_section(ui, p).p(10.0).gap(6.0).show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(
                                         ui,
                                         type_scale::SUB,
@@ -662,40 +663,35 @@ impl PasteImportState {
 
             self.render_agent_pills(ui, p);
 
-            ui.row()
-                .w_fill()
-                .pt(4.0)
-                .justify_end()
-                .gap(8.0)
-                .children(|ui| {
-                    if is_mcp && !self.parsed_mcp_items.is_empty() {
-                        if ui
-                            .button("重新解析")
-                            .outline()
-                            .disabled(self.busy)
-                            .clicked()
-                        {
-                            *trigger_parse = true;
-                        }
-                        if ui
-                            .button(format!("导入 {} 个 MCPs", self.parsed_mcp_items.len()))
-                            .primary()
-                            .disabled(self.busy)
-                            .clicked()
-                        {
-                            *trigger_import_parsed = true;
-                        }
-                    } else {
-                        let cta = if is_mcp {
-                            "解析配置"
-                        } else {
-                            "解析并查找技能"
-                        };
-                        if ui.button(cta).primary().disabled(self.busy).clicked() {
-                            *trigger_parse = true;
-                        }
+            ui.row().w_fill().pt(4.0).justify_end().gap(8.0).show(|ui| {
+                if is_mcp && !self.parsed_mcp_items.is_empty() {
+                    if ui
+                        .button("重新解析")
+                        .outline()
+                        .disabled(self.busy)
+                        .clicked()
+                    {
+                        *trigger_parse = true;
                     }
-                });
+                    if ui
+                        .button(format!("导入 {} 个 MCPs", self.parsed_mcp_items.len()))
+                        .primary()
+                        .disabled(self.busy)
+                        .clicked()
+                    {
+                        *trigger_import_parsed = true;
+                    }
+                } else {
+                    let cta = if is_mcp {
+                        "解析配置"
+                    } else {
+                        "解析并查找技能"
+                    };
+                    if ui.button(cta).primary().disabled(self.busy).clicked() {
+                        *trigger_parse = true;
+                    }
+                }
+            });
         }
     }
 }
@@ -751,75 +747,71 @@ impl MatrixWorkbenchState {
             let Some(sheet) = self.paste_sheet.as_mut() else {
                 return;
             };
-            scroll_column(ui)
-                .px(20.0)
-                .py(16.0)
-                .gap(10.0)
-                .children(|ui| {
-                    if sheet.busy {
-                        label(ui, type_scale::SUB, p.text_secondary, "正在调用插件处理…");
-                    }
-                    if let Some(err) = &sheet.error {
-                        ui.row()
-                            .w_fill()
-                            .p(10.0)
-                            .rounded(8.0)
-                            .bg(c(p.error_soft))
-                            .children(|ui| {
-                                label(ui, type_scale::SUB, p.error, err).w_fill();
-                            });
-                    }
+            scroll_column(ui).px(20.0).py(16.0).gap(10.0).show(|ui| {
+                if sheet.busy {
+                    label(ui, type_scale::SUB, p.text_secondary, "正在调用插件处理…");
+                }
+                if let Some(err) = &sheet.error {
+                    ui.row()
+                        .w_fill()
+                        .p(10.0)
+                        .rounded(8.0)
+                        .bg(c(p.error_soft))
+                        .show(|ui| {
+                            label(ui, type_scale::SUB, p.error, err).w_fill();
+                        });
+                }
 
-                    let step_kind = match &sheet.step {
-                        SheetStep::Compose => 0,
-                        SheetStep::SkillCandidates(_) => 1,
-                        SheetStep::SkillReview(_) => 2,
-                        SheetStep::Done(_) => 3,
-                    };
-                    match step_kind {
-                        0 => {
-                            sheet.render_compose(
-                                ui,
-                                props,
-                                &mut jump_existing,
-                                &mut trigger_parse,
-                                &mut trigger_import_parsed,
-                                &mut trigger_manual_submit,
-                            );
-                        }
-                        1 => {
-                            if let SheetStep::SkillCandidates(repo) = &sheet.step {
-                                let repo_arc = repo.clone();
-                                if let Some(req) = sheet.render_skill_candidates(ui, p, &repo_arc) {
-                                    pending_hub_req = Some(req);
-                                }
-                            }
-                        }
-                        2 => {
-                            if let SheetStep::SkillReview(rev) = &sheet.step {
-                                let rev_arc = rev.clone();
-                                if let Some(req) = sheet.render_skill_review(ui, p, &rev_arc) {
-                                    pending_hub_req = Some(req);
-                                }
-                            }
-                        }
-                        _ => {
-                            if let SheetStep::Done(msg) = &sheet.step {
-                                ui.column().w_fill().gap(12.0).children(|ui| {
-                                    ui.row().children(|ui| {
-                                        status_pill(ui, p, Status::Ok, "导入完成");
-                                    });
-                                    label(ui, type_scale::BODY, p.text_primary, msg).w_fill();
-                                    ui.row().w_fill().justify_end().children(|ui| {
-                                        if ui.button("完成").primary().clicked() {
-                                            close_now = true;
-                                        }
-                                    });
-                                });
+                let step_kind = match &sheet.step {
+                    SheetStep::Compose => 0,
+                    SheetStep::SkillCandidates(_) => 1,
+                    SheetStep::SkillReview(_) => 2,
+                    SheetStep::Done(_) => 3,
+                };
+                match step_kind {
+                    0 => {
+                        sheet.render_compose(
+                            ui,
+                            props,
+                            &mut jump_existing,
+                            &mut trigger_parse,
+                            &mut trigger_import_parsed,
+                            &mut trigger_manual_submit,
+                        );
+                    }
+                    1 => {
+                        if let SheetStep::SkillCandidates(repo) = &sheet.step {
+                            let repo_arc = repo.clone();
+                            if let Some(req) = sheet.render_skill_candidates(ui, p, &repo_arc) {
+                                pending_hub_req = Some(req);
                             }
                         }
                     }
-                });
+                    2 => {
+                        if let SheetStep::SkillReview(rev) = &sheet.step {
+                            let rev_arc = rev.clone();
+                            if let Some(req) = sheet.render_skill_review(ui, p, &rev_arc) {
+                                pending_hub_req = Some(req);
+                            }
+                        }
+                    }
+                    _ => {
+                        if let SheetStep::Done(msg) = &sheet.step {
+                            ui.column().w_fill().gap(12.0).show(|ui| {
+                                ui.row().show(|ui| {
+                                    status_pill(ui, p, Status::Ok, "导入完成");
+                                });
+                                label(ui, type_scale::BODY, p.text_primary, msg).w_fill();
+                                ui.row().w_fill().justify_end().show(|ui| {
+                                    if ui.button("完成").primary().clicked() {
+                                        close_now = true;
+                                    }
+                                });
+                            });
+                        }
+                    }
+                }
+            });
         });
 
         if drawer.outside_clicked || (!props.key_sheet_open && ui.take_key(Key::Escape)) {

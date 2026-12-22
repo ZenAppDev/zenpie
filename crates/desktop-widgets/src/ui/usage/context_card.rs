@@ -4,6 +4,7 @@ use super::context_card_viz::{
 };
 use super::format_token_count;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, hairline_h, label, mono_chip, mono_text, pointer_on_hover, segmented_control,
     state_layer_hover, status_pill, tonal_section, weight,
@@ -15,7 +16,7 @@ pub use zenpie_api::{
     ContextBreakdownDto, ContextItemDto, ContextPartDto, ContextPreviewSectionDto,
 };
 
-#[cfg(any(test, feature = "test-probes"))]
+#[cfg(test)]
 std::thread_local! {
     static TEST_ITEM_ROW_BOUNDS: std::cell::RefCell<std::collections::BTreeMap<(String, String), Rect>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
@@ -97,12 +98,12 @@ pub fn render_prompt_cache_bar(
     let warn_col = c(p.warn);
     let track_col = c(p.surface_container_high);
 
-    ui.column().w_fill().gap(6.0).children(|ui| {
+    ui.column().w_fill().gap(6.0).show(|ui| {
         ui.row()
             .w_fill()
             .items_center()
             .justify_between()
-            .children(|ui| {
+            .show(|ui| {
                 label(ui, type_scale::SUB, p.text_secondary, "提示词缓存").font_weight(weight(600));
                 label(
                     ui,
@@ -117,7 +118,7 @@ pub fn render_prompt_cache_bar(
                 .tabular_nums(true);
             });
 
-        ui.column().w_fill().h(8.0).children(|ui| {
+        ui.column().w_fill().h(8.0).show(|ui| {
             ui.canvas(Sizing::FILL, Sizing::FILL)
                 .aria_label("提示词缓存分布条")
                 .paint(|painter| {
@@ -139,7 +140,7 @@ pub fn render_prompt_cache_bar(
             .flex_wrap()
             .gap(10.0)
             .items_center()
-            .children(|ui| {
+            .show(|ui| {
                 label(
                     ui,
                     type_scale::CAPTION,
@@ -207,7 +208,7 @@ pub fn render_expanded_preview(
         .bg(c(p.surface_container_low))
         .border(1.0, c_alpha(p.hairline, 0.85))
         .gap(8.0)
-        .children(|ui| match &state.preview {
+        .show(|ui| match &state.preview {
             ContextPreviewState::Idle | ContextPreviewState::Loading => {
                 label(
                     ui,
@@ -231,7 +232,7 @@ pub fn render_expanded_preview(
                             .w_fill()
                             .items_center()
                             .justify_between()
-                            .children(|ui| {
+                            .show(|ui| {
                                 let role = if pc.role.is_empty() {
                                     "fragment"
                                 } else {
@@ -254,7 +255,7 @@ pub fn render_expanded_preview(
                                 format!("[加密思考块 · {} 字节]", pc.size),
                             );
                         } else {
-                            #[cfg(any(test, feature = "test-probes"))]
+                            #[cfg(test)]
                             TEST_RENDERED_PREVIEW
                                 .with(|slot| slot.borrow_mut().push(pc.text.clone()));
                             mono_text(ui, p.text_primary, &pc.text)
@@ -264,7 +265,7 @@ pub fn render_expanded_preview(
                     }
                 }
                 if !matched_any {
-                    #[cfg(any(test, feature = "test-probes"))]
+                    #[cfg(test)]
                     TEST_RENDERED_PREVIEW
                         .with(|slot| slot.borrow_mut().push("<empty_preview>".into()));
                     label(
@@ -313,14 +314,14 @@ pub fn render_context_card(
     let mut waffle_cells: Vec<String> = Vec::new();
     let mut next_viz_mode = viz_mode;
 
-    tonal_section(ui, p).p(14.0).gap(12.0).children(|ui| {
+    tonal_section(ui, p).p(14.0).gap(12.0).show(|ui| {
         ui.row()
             .w_fill()
             .items_center()
             .justify_between()
             .gap(8.0)
-            .children(|ui| {
-                ui.row().items_center().gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.row().items_center().gap(8.0).show(|ui| {
                     ui.icon(IconName::Layers)
                         .size(14.0)
                         .text_color(c(p.text_secondary));
@@ -351,7 +352,7 @@ pub fn render_context_card(
             .flex_wrap()
             .items_center()
             .gap(8.0)
-            .children(|ui| {
+            .show(|ui| {
                 let cap_str = if window > 0 {
                     format!(
                         "{} / {} Token",
@@ -406,7 +407,7 @@ pub fn render_context_card(
             .bg(c_alpha(p.canvas, if dark { 0.45 } else { 0.72 }))
             .border(1.0, c_alpha(p.hairline, 0.85))
             .p(4.0)
-            .children(|ui| {
+            .show(|ui| {
                 let resp = ui
                     .canvas(Sizing::FILL, Sizing::FILL)
                     .aria_label("上下文构成可视化画布")
@@ -465,7 +466,7 @@ pub fn render_context_card(
                 .flex_wrap()
                 .items_center()
                 .gap(6.0)
-                .children(|ui| {
+                .show(|ui| {
                     ui.row().size(8.0, 8.0).rounded_full().bg(c(hex));
                     label(ui, type_scale::CAPTION, p.text_primary, name_zh)
                         .font_weight(weight(600));
@@ -486,7 +487,7 @@ pub fn render_context_card(
             .flex_wrap()
             .gap(6.0)
             .items_center()
-            .children(|ui| {
+            .show(|ui| {
                 let all_active = state.selected_kind.is_none();
                 let (_, all_resp) = ui
                     .row()
@@ -500,7 +501,7 @@ pub fn render_context_card(
                     })
                     .when(!all_active, |r| r.hover(|s| s.bg(hover_bg)))
                     .items_center()
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         label(
                             ui,
                             type_scale::CAPTION,
@@ -540,7 +541,7 @@ pub fn render_context_card(
                         .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
                         .items_center()
                         .gap(5.0)
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             ui.row().size(7.0, 7.0).rounded_full().bg(c(hex));
                             label(ui, type_scale::CAPTION, p.text_primary, name_zh)
                                 .font_weight(weight(if active { 600 } else { 500 }));
@@ -584,7 +585,7 @@ pub fn render_context_card(
 
         if !flat_items.is_empty() {
             hairline_h(ui, p);
-            ui.column().w_fill().gap(4.0).children(|ui| {
+            ui.column().w_fill().gap(4.0).show(|ui| {
                 for (kind, item, denom) in flat_items {
                     let (_, hex) = part_meta(kind, dark);
                     let ratio = (item.tokens as f32 / denom as f32).clamp(0.02, 1.0);
@@ -613,20 +614,20 @@ pub fn render_context_card(
                         .px(9.0)
                         .py(6.0)
                         .gap(4.0)
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             ui.row()
                                 .w_fill()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     ui.row()
                                         .w_fill()
                                         .min_w(0.0)
                                         .flex_wrap()
                                         .items_center()
                                         .gap(6.0)
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             ui.icon(if is_expanded {
                                                 IconName::ChevronDown
                                             } else {
@@ -661,7 +662,7 @@ pub fn render_context_card(
                                     .tabular_nums(true);
                                 });
 
-                            ui.column().w_fill().h(3.0).children(|ui| {
+                            ui.column().w_fill().h(3.0).show(|ui| {
                                 let bar_col = c_alpha(hex, if dark { 0.78 } else { 0.72 });
                                 let bg_col = c_alpha(p.hairline, 0.45);
                                 ui.canvas(Sizing::FILL, Sizing::FILL)
@@ -678,7 +679,7 @@ pub fn render_context_card(
                             });
                         });
                     pointer_on_hover(ui, &row_resp);
-                    #[cfg(any(test, feature = "test-probes"))]
+                    #[cfg(test)]
                     TEST_ITEM_ROW_BOUNDS.with(|slot| {
                         slot.borrow_mut()
                             .insert((kind.to_string(), item.name.clone()), row_resp.rect());
@@ -779,7 +780,7 @@ mod tests {
                 cache_read_tokens: Some(1_000),
                 cache_write_tokens: Some(0),
             };
-            ui.column().fill().p(16.0).children(|ui| {
+            ui.column().fill().p(16.0).show(|ui| {
                 let outcome = render_context_card(ui, &LIGHT, &input, &mut self.usage.context_card);
                 if let Some(req) = outcome.fetch_preview {
                     self.captured_fetches.push(req);

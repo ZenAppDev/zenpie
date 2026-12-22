@@ -58,7 +58,7 @@ impl UpdatePreferences {
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), OtaError> {
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| OtaError::Io(e.to_string()))?;
+        let bytes = crate::json::to_vec_pretty(self).map_err(|e| OtaError::Io(e.to_string()))?;
         crate::atomic_write(&dir.join(UPDATE_PREFS_FILE), &bytes)
             .map_err(|e| OtaError::Io(e.to_string()))
     }
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn update_preferences_serde_defaults_auto_apply_when_idle_true_on_legacy_json() {
         let legacy = r#"{"auto_check":true,"auto_download":false,"auto_update_plugins":false,"channel":"stable"}"#;
-        let parsed: UpdatePreferences = serde_json::from_str(legacy).expect("parse legacy prefs");
+        let parsed: UpdatePreferences = crate::json::from_str(legacy).expect("parse legacy prefs");
         assert!(parsed.auto_check);
         assert!(!parsed.auto_download);
         assert!(
@@ -186,14 +186,15 @@ mod tests {
     #[test]
     fn update_preferences_update_plugins_unless_the_user_turned_it_off() {
         assert!(UpdatePreferences::default().auto_update_plugins);
-        let without_field: UpdatePreferences =
-            serde_json::from_str(r#"{"auto_check":true,"auto_download":false,"channel":"stable"}"#)
-                .expect("parse prefs without auto_update_plugins");
+        let without_field: UpdatePreferences = crate::json::from_str(
+            r#"{"auto_check":true,"auto_download":false,"channel":"stable"}"#,
+        )
+        .expect("parse prefs without auto_update_plugins");
         assert!(
             without_field.auto_update_plugins,
             "auto_update_plugins missing from update-prefs.json must default to true"
         );
-        let opted_out: UpdatePreferences = serde_json::from_str(
+        let opted_out: UpdatePreferences = crate::json::from_str(
             r#"{"auto_check":true,"auto_download":false,"auto_update_plugins":false,"channel":"stable"}"#,
         )
         .expect("parse prefs with auto_update_plugins off");

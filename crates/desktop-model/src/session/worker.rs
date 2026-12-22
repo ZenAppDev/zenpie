@@ -822,7 +822,7 @@ pub async fn run(
                 Some(Ok(e)) => match classify_sse_event(&e.event) {
                     SseAction::RequestPhase => {
                         if let Ok(flight) =
-                            serde_json::from_value::<zenpie_api::InFlightRequest>(e.data)
+                            zenpie_x::json::from_value::<zenpie_api::InFlightRequest>(e.data)
                         {
                             if flight.phase.is_terminal() {
                                 active_inflight_ids.remove(&flight.request_id);

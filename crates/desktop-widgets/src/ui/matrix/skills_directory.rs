@@ -9,6 +9,7 @@ use crate::matrix::catalog::{
 use crate::matrix::paste::looks_like_paste_shortcut;
 use crate::pages::Status;
 use crate::tokens::type_scale;
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     empty_state_card, info_pill, label, pointer_on_hover, scroll_column, status_pill, subtle_pill,
 };
@@ -373,21 +374,16 @@ impl MatrixWorkbenchState {
         };
         let grouped_cards = filter_and_group_skills(&enriched, topic_code, &local_q);
 
-        #[cfg(any(test, feature = "test-probes"))]
-        {
-            self.test_probes.skills_dir_card_count = grouped_cards.len();
-        }
-
         scroll_column(ui)
             .pt(4.0)
             .gap(14.0)
-            .children(|ui| {
+            .show(|ui| {
                 if let Some(msg) = &self.skills_directory.notice {
-                    ui.row().children(|ui| status_pill(ui, &p, Status::Ok, msg));
+                    ui.row().show(|ui| status_pill(ui, &p, Status::Ok, msg));
                 }
                 if let Some(err) = &self.skills_directory.error {
                     ui.row()
-                        .children(|ui| status_pill(ui, &p, Status::Error, err));
+                        .show(|ui| status_pill(ui, &p, Status::Error, err));
                 }
 
                 if self.skills_directory.loading && self.skills_directory.raw_hits.is_empty() {
@@ -407,14 +403,14 @@ impl MatrixWorkbenchState {
                         .w_fill()
                         .gap(crate::tokens::size::GRID_GAP)
                         .items_stretch()
-                        .children(|ui| {
+                        .show(|ui| {
                             for (idx, card) in grouped_cards.iter().enumerate() {
                                 ui.key(("skills-dir-card", idx), |ui| match card {
                                     SkillDirectoryCard::Single(entry) => {
                                         let gh_href =
                                             format!("https://github.com/{}", entry.repository);
                                         directory_card(ui, &p, hover_shadow, |ui| {
-                                            ui.column().w_fill().gap(8.0).children(|ui| {
+                                            ui.column().w_fill().gap(8.0).show(|ui| {
                                                 label(
                                                     ui,
                                                     type_scale::GROUP,
@@ -428,14 +424,14 @@ impl MatrixWorkbenchState {
                                                     .flex_wrap()
                                                     .items_center()
                                                     .gap(6.0)
-                                                    .children(|ui| {
+                                                    .show(|ui| {
                                                         if entry.is_curated {
                                                             info_pill(ui, &p, "官方精选");
                                                         }
                                                         subtle_pill(ui, &p, &entry.topic_label);
                                                         let (_, lk_resp) = ui
                                                             .row()
-                                                            .children_with_response(|ui| {
+                                                            .show_with_response(|ui| {
                                                                 label(
                                                                     ui,
                                                                     type_scale::CAPTION,
@@ -456,7 +452,7 @@ impl MatrixWorkbenchState {
                                                 )
                                                 .w_fill();
                                             });
-                                            ui.row().w_fill().justify_end().children(|ui| {
+                                            ui.row().w_fill().justify_end().show(|ui| {
                                                 if entry.installed {
                                                     if ui
                                                         .button("已添加 · 管理")
@@ -481,18 +477,18 @@ impl MatrixWorkbenchState {
                                         skills.iter().filter(|s| s.installed).count();
                                     let gh_href = format!("https://github.com/{repository}");
                                     directory_card(ui, &p, hover_shadow, |ui| {
-                                            ui.column().w_fill().gap(8.0).children(|ui| {
+                                            ui.column().w_fill().gap(8.0).show(|ui| {
                                                 ui.row()
                                                     .w_fill()
                                                     .items_center()
                                                     .justify_between()
                                                     .gap(8.0)
-                                                    .children(|ui| {
+                                                    .show(|ui| {
                                                         let (_, lk_resp) = ui
                                                             .row()
                                                             .w_fill()
                                                             .min_w(0.0)
-                                                            .children_with_response(|ui| {
+                                                            .show_with_response(|ui| {
                                                                 label(
                                                                     ui,
                                                                     type_scale::GROUP,
@@ -514,7 +510,7 @@ impl MatrixWorkbenchState {
                                                     .flex_wrap()
                                                     .items_center()
                                                     .gap(6.0)
-                                                    .children(|ui| {
+                                                    .show(|ui| {
                                                         subtle_pill(ui, &p, "多技能聚合仓库");
                                                         if installed_cnt > 0 {
                                                             status_pill(
@@ -526,7 +522,7 @@ impl MatrixWorkbenchState {
                                                         }
                                                     });
 
-                                                ui.column().w_fill().gap(3.0).children(|ui| {
+                                                ui.column().w_fill().gap(3.0).show(|ui| {
                                                     for sk in skills.iter().take(3) {
                                                         label(
                                                             ui,
@@ -547,7 +543,7 @@ impl MatrixWorkbenchState {
                                                     }
                                                 });
                                             });
-                                            ui.row().w_fill().justify_end().children(|ui| {
+                                            ui.row().w_fill().justify_end().show(|ui| {
                                                 if ui
                                                     .button(format!("选择技能 ({count})…"))
                                                     .primary()

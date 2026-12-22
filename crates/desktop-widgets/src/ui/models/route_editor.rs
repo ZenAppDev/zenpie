@@ -11,6 +11,7 @@ use super::routing::{RouterEngineAvailability, resolve_router_engine_availabilit
 use crate::hub::{Request, Response};
 use crate::session::Command;
 use crate::tokens::Palette;
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, empty_state_card, scroll_column};
 use crate::ui::key_sheet::PendingHubCall;
 use crate::ui::state::LiveMatrix;
@@ -476,7 +477,7 @@ impl RouteEditorState {
             .fill()
             .bg(c(p.canvas))
             .overflow_hidden()
-            .children(|ui| {
+            .show(|ui| {
 
                 let rail_out = self.render_left_rail(
                     ui,
@@ -505,14 +506,14 @@ impl RouteEditorState {
                 }
 
 
-                ui.column().fill().min_w(0.0).overflow_hidden().children(|ui| {
-                    scroll_column(ui).children(|ui| {
+                ui.column().fill().min_w(0.0).overflow_hidden().show(|ui| {
+                    scroll_column(ui).show(|ui| {
                         ui.column()
                             .w_fill()
                             .px(24.0)
                             .py(18.0)
                             .gap(16.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 if !read_only && self.composer_open {
                                     self.render_inline_route_composer(ui, p, tx, snap);
                                     return;

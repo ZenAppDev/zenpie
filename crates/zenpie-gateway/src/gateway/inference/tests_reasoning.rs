@@ -27,7 +27,7 @@ impl SlotHandler for MockControlProtocol {
         method: &'a str,
         payload: &'a [u8],
     ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-        let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+        let v: Value = zenpie_x::json::from_slice(payload).unwrap_or(Value::Null);
         let op = v.pointer("/ctx/op").and_then(Value::as_str).unwrap_or("");
         let out = match (method, op) {
             ("translate-request", "inspect-inbound") => json!({
@@ -64,7 +64,7 @@ impl SlotHandler for MockControlProtocol {
                         "resp": {
                             "status": 200,
                             "headers": [],
-                            "body": b64(&serde_json::to_vec(&resp_json).unwrap_or_default())
+                            "body": b64(&zenpie_x::json::to_vec(&resp_json).unwrap_or_default())
                         },
                         "warnings": []
                     }
@@ -72,7 +72,7 @@ impl SlotHandler for MockControlProtocol {
             }
             _ => json!({"err": {"code": "unsupported", "message": "unsupported"}}),
         };
-        let bytes = serde_json::to_vec(&out).unwrap_or_default();
+        let bytes = zenpie_x::json::to_vec(&out).unwrap_or_default();
         Box::pin(async move { Ok(bytes) })
     }
 }

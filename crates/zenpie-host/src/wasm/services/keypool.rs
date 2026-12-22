@@ -647,7 +647,7 @@ fn extract_json_secret_fields(raw: &str, out: &mut Vec<String>) {
     if !trimmed.starts_with('{') {
         return;
     }
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) else {
+    let Ok(Value::Object(map)) = zenpie_x::json::from_str::<Value>(trimmed) else {
         return;
     };
     push_secret_fields(&map, out);

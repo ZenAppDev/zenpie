@@ -279,45 +279,6 @@ pub fn fonts_dir() -> Option<PathBuf> {
         .map(|d| d.data.join("fonts"))
 }
 
-pub fn read_cached_font_files(dir: &Path) -> Vec<Vec<u8>> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let ft = entry.file_type().ok()?;
-            if ft.is_symlink() || !ft.is_file() {
-                return None;
-            }
-            let path = entry.path();
-            let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-            if matches!(ext.as_str(), "ttf" | "otf") {
-                Some(path)
-            } else {
-                None
-            }
-        })
-        .collect();
-    paths.sort();
-
-    let mut out = Vec::new();
-    for path in paths {
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        if meta.len() > MAX_FONT_BYTES as u64 {
-            continue;
-        }
-        if let Ok(bytes) = fs::read(&path)
-            && is_valid_font_bytes(&bytes)
-        {
-            out.push(bytes);
-        }
-    }
-    out
-}
-
 pub fn download_font_blocking(
     spec: &'static DownloadableFont,
     dir: &Path,
@@ -548,23 +509,7 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn reads_only_valid_cached_font_files_from_directory() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let mut good_ttf = vec![0x00, 0x01, 0x00, 0x00];
-        good_ttf.extend_from_slice(&[1u8; 32]);
-        let mut good_otf = b"OTTO".to_vec();
-        good_otf.extend_from_slice(&[2u8; 32]);
-
-        fs::write(tmp.path().join("a-good.ttf"), &good_ttf).expect("write ttf");
-        fs::write(tmp.path().join("b-good.otf"), &good_otf).expect("write otf");
-        fs::write(tmp.path().join("c-bad.ttf"), b"not a font").expect("write corrupt");
-        fs::write(tmp.path().join("d-ignored.txt"), &good_ttf).expect("write txt");
-
-        let loaded = read_cached_font_files(tmp.path());
-        assert_eq!(loaded.len(), 2);
-        assert_eq!(loaded[0], good_ttf);
-        assert_eq!(loaded[1], good_otf);
-
+    fn downloadable_font_specs_have_safe_names_and_https_urls() {
         for spec in DOWNLOADABLE_FONTS {
             assert!(sanitize_font_filename(spec.file_name).is_some());
             assert!(!spec.urls.is_empty());

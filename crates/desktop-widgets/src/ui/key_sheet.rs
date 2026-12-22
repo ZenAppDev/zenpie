@@ -1,6 +1,7 @@
 use crate::hub::{Request, Response};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, c_alpha, label, weight};
 use cpui::Ui;
 pub use mcp_sheets::KeySheetHost;
@@ -65,7 +66,7 @@ pub fn field_label(ui: &mut Ui<'_>, p: &Palette, title: impl Display, hint: Opti
         .items_center()
         .justify_between()
         .gap(8.0)
-        .children(|ui| {
+        .show(|ui| {
             label(ui, type_scale::SUB, p.text_primary, title).font_weight(weight(500));
             if let Some(h) = hint {
                 label(ui, type_scale::CAPTION, p.text_secondary, h);
@@ -81,7 +82,7 @@ pub fn sheet_tinted_box(ui: &mut Ui<'_>, bg: u32, fg: u32, msg: &str) {
         .rounded(size::CARD_RADIUS)
         .bg(c(bg))
         .border(1.0, c_alpha(fg, 0.25))
-        .children(|ui| {
+        .show(|ui| {
             label(ui, type_scale::SUB, fg, msg).w_fill();
         });
 }
@@ -101,7 +102,7 @@ pub fn sheet_info_bar(ui: &mut Ui<'_>, p: &Palette, msg: impl Display) {
         .py(9.0)
         .rounded(size::CARD_RADIUS)
         .bg(c(p.surface_container_high))
-        .children(|ui| {
+        .show(|ui| {
             label(ui, type_scale::SUB, p.text_secondary, msg).w_fill();
         });
 }
@@ -120,7 +121,7 @@ pub fn labeled_input(
 
 pub fn sheet_cancel_save(ui: &mut Ui<'_>, busy: bool, save_label: &str) -> (bool, bool) {
     let (mut cancel, mut save) = (false, false);
-    ui.row().items_center().gap(8.0).children(|ui| {
+    ui.row().items_center().gap(8.0).show(|ui| {
         cancel = ui.button("取消").ghost().disabled(busy).clicked();
         save = ui.button(save_label).primary().loading(busy).clicked();
     });

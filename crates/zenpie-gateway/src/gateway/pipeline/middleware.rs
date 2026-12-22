@@ -95,7 +95,7 @@ impl PipelineManager {
                     vec![body_input],
                     |h| {
                         input_handle = h[0];
-                        serde_json::to_vec(&json!({
+                        zenpie_x::json::to_vec(&json!({
                             "ctx": &wire_ctx,
                             "req": {
                                 "method": &req.method,
@@ -322,7 +322,7 @@ impl PipelineManager {
                             if ctx.surface == PipelineSurface::Inference
                                 && !ctx.model_in_path
                                 && let Ok(env) =
-                                    serde_json::from_slice::<ModelOnlyEnvelope<'_>>(&req.body)
+                                    zenpie_x::json::from_slice::<ModelOnlyEnvelope<'_>>(&req.body)
                                 && let Some(m) = env.model
                             {
                                 ctx.model = Some(m.into_owned());
@@ -396,7 +396,7 @@ impl PipelineManager {
                 .plugin
                 .call_with_bodies(&call_ctx, "middleware", "on-response", vec![body_in], |h| {
                     input_handle = h[0];
-                    serde_json::to_vec(&json!({
+                    zenpie_x::json::to_vec(&json!({
                         "ctx": &wire_ctx,
                         "resp": {
                             "status": status_u16,

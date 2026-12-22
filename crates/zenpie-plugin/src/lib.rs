@@ -113,11 +113,15 @@ pub const fn __abi_bytes<const N: usize>(prefix: &str, sdk: &str, suffix: &str) 
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __abi_parts {
-    ($first:literal $(, $rest:literal)* $(,)?) => {
+macro_rules! __abi_parts_ver {
+    ($abi:literal, $wit:literal, $first:literal $(, $rest:literal)* $(,)?) => {
         (
             concat!(
-                r#"{"abi":"1.0","wit":"zenpie:plugin@1.0.0","worlds":[""#,
+                r#"{"abi":""#,
+                $abi,
+                r#"","wit":""#,
+                $wit,
+                r#"","worlds":[""#,
                 $first, "\""
                 $(, ",\"", $rest, "\"")*,
                 r#"],"sdk":""#
@@ -129,77 +133,89 @@ macro_rules! __abi_parts {
 
 #[doc(hidden)]
 #[macro_export]
+macro_rules! __abi_parts {
+    ($($world:literal),+ $(,)?) => {
+        $crate::__abi_parts_ver!("1.0", "zenpie:plugin@1.0.0", $($world),+)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __abi_parts_1_1 {
-    ($first:literal $(, $rest:literal)* $(,)?) => {
-        (
-            concat!(
-                r#"{"abi":"1.1","wit":"zenpie:plugin@1.1.0","worlds":[""#,
-                $first, "\""
-                $(, ",\"", $rest, "\"")*,
-                r#"],"sdk":""#
-            ),
-            r#""}"#,
-        )
+    ($($world:literal),+ $(,)?) => {
+        $crate::__abi_parts_ver!("1.1", "zenpie:plugin@1.1.0", $($world),+)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __abi_section_ver {
+    ($abi:literal, $wit:literal, $($world:literal),+ $(,)?) => {
+        #[cfg(target_arch = "wasm32")]
+        const _: () = {
+            const PARTS: (&str, &str) = $crate::__abi_parts_ver!($abi, $wit, $($world),+);
+            const LEN: usize = PARTS.0.len() + $crate::SDK_ID.len() + PARTS.1.len();
+            #[unsafe(link_section = "zenpie:abi")]
+            #[used]
+            static ZENPIE_ABI: [u8; LEN] =
+                $crate::__abi_bytes::<LEN>(PARTS.0, $crate::SDK_ID, PARTS.1);
+        };
     };
 }
 
 #[macro_export]
 macro_rules! abi_section {
     ($($world:literal),+ $(,)?) => {
-        #[cfg(target_arch = "wasm32")]
-        const _: () = {
-            const PARTS: (&str, &str) = $crate::__abi_parts!($($world),+);
-            const LEN: usize = PARTS.0.len() + $crate::SDK_ID.len() + PARTS.1.len();
-            #[unsafe(link_section = "zenpie:abi")]
-            #[used]
-            static ZENPIE_ABI: [u8; LEN] =
-                $crate::__abi_bytes::<LEN>(PARTS.0, $crate::SDK_ID, PARTS.1);
-        };
+        $crate::__abi_section_ver!("1.0", "zenpie:plugin@1.0.0", $($world),+);
     };
 }
 
 #[macro_export]
 macro_rules! abi_section_1_1 {
     ($($world:literal),+ $(,)?) => {
+        $crate::__abi_section_ver!("1.1", "zenpie:plugin@1.1.0", $($world),+);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __export_ver {
+    ($ver:literal, $dispatch:path, $iface:literal, $function:literal, $handler:path) => {
         #[cfg(target_arch = "wasm32")]
         const _: () = {
-            const PARTS: (&str, &str) = $crate::__abi_parts_1_1!($($world),+);
-            const LEN: usize = PARTS.0.len() + $crate::SDK_ID.len() + PARTS.1.len();
-            #[unsafe(link_section = "zenpie:abi")]
-            #[used]
-            static ZENPIE_ABI: [u8; LEN] =
-                $crate::__abi_bytes::<LEN>(PARTS.0, $crate::SDK_ID, PARTS.1);
+            #[unsafe(export_name = concat!("zenpie:plugin/", $iface, "@", $ver, "#", $function))]
+            extern "C" fn __zenpie_export(ptr: *mut u8, len: usize) -> i64 {
+                unsafe { $dispatch(ptr, len, $handler) }
+            }
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        const _: fn($crate::serde_json::Value) -> Option<$crate::serde_json::Value> = $handler;
     };
 }
 
 #[macro_export]
 macro_rules! export {
     ($iface:literal, $function:literal, $handler:path) => {
-        #[cfg(target_arch = "wasm32")]
-        const _: () = {
-            #[unsafe(export_name = concat!("zenpie:plugin/", $iface, "@1.0.0#", $function))]
-            extern "C" fn __zenpie_export(ptr: *mut u8, len: usize) -> i64 {
-                unsafe { $crate::guest::dispatch(ptr, len, $handler) }
-            }
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        const _: fn($crate::serde_json::Value) -> Option<$crate::serde_json::Value> = $handler;
+        $crate::__export_ver!(
+            "1.0.0",
+            $crate::guest::dispatch,
+            $iface,
+            $function,
+            $handler
+        );
     };
 }
 
 #[macro_export]
 macro_rules! export_1_1 {
     ($iface:literal, $function:literal, $handler:path) => {
-        #[cfg(target_arch = "wasm32")]
-        const _: () = {
-            #[unsafe(export_name = concat!("zenpie:plugin/", $iface, "@1.1.0#", $function))]
-            extern "C" fn __zenpie_export(ptr: *mut u8, len: usize) -> i64 {
-                unsafe { $crate::guest::v1_1::dispatch(ptr, len, $handler) }
-            }
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        const _: fn($crate::serde_json::Value) -> Option<$crate::serde_json::Value> = $handler;
+        $crate::__export_ver!(
+            "1.1.0",
+            $crate::guest::v1_1::dispatch,
+            $iface,
+            $function,
+            $handler
+        );
     };
 }
 

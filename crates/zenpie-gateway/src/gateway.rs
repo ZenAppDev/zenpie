@@ -223,7 +223,7 @@ impl Drop for StartupCleanup {
 }
 
 fn ipc_err_payload(msg: &str) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({ "err": msg })).unwrap_or_default()
+    zenpie_x::json::to_vec(&serde_json::json!({ "err": msg })).unwrap_or_default()
 }
 
 pub(crate) async fn shutdown_signal(shared: Arc<Shared>) {
@@ -286,7 +286,7 @@ async fn start_inner(
                                 }
                             };
                             let Some(shared) = snapshot else {
-                                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&req)
+                                if let Ok(v) = zenpie_x::json::from_slice::<serde_json::Value>(&req)
                                     && v.get("cmd").and_then(serde_json::Value::as_str)
                                         == Some("stop")
                                 {
@@ -558,4 +558,113 @@ async fn start_inner(
         ipc_stop,
         ipc_task,
     })
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Json<T>(pub(crate) T);
+
+fn has_json_content_type(headers: &axum::http::HeaderMap) -> bool {
+    let Some(content_type) = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    mime == "application/json" || (mime.starts_with("application/") && mime.ends_with("+json"))
+}
+
+#[inline(never)]
+fn json_bytes_into_response(
+    encoded: Result<Vec<u8>, zenpie_x::json::JsonError>,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::http::header::{CONTENT_TYPE, HeaderValue};
+    use axum::response::IntoResponse;
+
+    match encoded {
+        Ok(bytes) => (
+            [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+            bytes,
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [(
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            )],
+            err.to_string(),
+        )
+            .into_response(),
+    }
+}
+
+impl<T, S> axum::extract::FromRequest<S> for Json<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = axum::response::Response;
+
+    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
+        use axum::body::Bytes;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+
+        if !has_json_content_type(req.headers()) {
+            return Err((
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Expected request with `Content-Type: application/json`",
+            )
+                .into_response());
+        }
+        let bytes = Bytes::from_request(req, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let value = zenpie_x::json::from_slice(&bytes).map_err(|err| {
+            let status = if err.is_data() {
+                StatusCode::UNPROCESSABLE_ENTITY
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, err.to_string()).into_response()
+        })?;
+        Ok(Self(value))
+    }
+}
+
+impl<T, S> axum::extract::OptionalFromRequest<S> for Json<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = axum::response::Response;
+
+    async fn from_request(
+        req: axum::extract::Request,
+        state: &S,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        if req
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        <Self as axum::extract::FromRequest<S>>::from_request(req, state)
+            .await
+            .map(Some)
+    }
+}
+
+impl<T: serde::Serialize> axum::response::IntoResponse for Json<T> {
+    fn into_response(self) -> axum::response::Response {
+        json_bytes_into_response(zenpie_x::json::to_vec(&self.0))
+    }
 }

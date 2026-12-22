@@ -229,40 +229,51 @@ def notarize_file(
     if not os.path.exists(path):
         raise SigningError(f"待公证产物不存在：{path}")
     apple_id, team_id, app_password = require_notary_env(env)
-    print(f"Submitting for Apple notarization: {os.path.basename(path)}")
-    p = _run(
-        [
-            "xcrun", "notarytool", "submit", path,
-            "--apple-id", apple_id,
-            "--team-id", team_id,
-            "--password", app_password,
-            "--wait",
-            "--timeout", timeout,
-            "--output-format", "json",
-        ],
-        check=False,
-    )
-    status, submission_id = parse_notary_result(p.stdout)
-    if p.returncode != 0 or status != "Accepted":
-        if submission_id:
-            log_proc = _run(
-                [
-                    "xcrun", "notarytool", "log", submission_id,
-                    "--apple-id", apple_id,
-                    "--team-id", team_id,
-                    "--password", app_password,
-                ],
-                check=False,
-            )
-            if log_proc.stdout.strip():
-                print("=== Apple Notarization Log ===")
-                print(log_proc.stdout.strip())
-            if log_proc.stderr.strip():
-                print(log_proc.stderr.strip(), file=sys.stderr)
-        detail = (p.stderr or p.stdout or "").strip()
-        raise SigningError(
-            f"Apple 公证未通过（exit={p.returncode}, status={status or 'unknown'}, id={submission_id or 'n/a'}）：{detail}"
+    max_attempts = 3
+    submission_id = ""
+    for attempt in range(1, max_attempts + 1):
+        print(f"Submitting for Apple notarization (attempt {attempt}/{max_attempts}): {os.path.basename(path)}")
+        p = _run(
+            [
+                "xcrun", "notarytool", "submit", path,
+                "--apple-id", apple_id,
+                "--team-id", team_id,
+                "--password", app_password,
+                "--wait",
+                "--timeout", timeout,
+                "--output-format", "json",
+            ],
+            check=False,
         )
+        status, submission_id = parse_notary_result(p.stdout)
+        if p.returncode == 0 and status == "Accepted":
+            break
+        if status in ("Invalid", "Rejected") or attempt == max_attempts:
+            if submission_id:
+                log_proc = _run(
+                    [
+                        "xcrun", "notarytool", "log", submission_id,
+                        "--apple-id", apple_id,
+                        "--team-id", team_id,
+                        "--password", app_password,
+                    ],
+                    check=False,
+                )
+                if log_proc.stdout.strip():
+                    print("=== Apple Notarization Log ===")
+                    print(log_proc.stdout.strip())
+                if log_proc.stderr.strip():
+                    print(log_proc.stderr.strip(), file=sys.stderr)
+            detail = (p.stderr or p.stdout or "").strip()
+            raise SigningError(
+                f"Apple 公证未通过（exit={p.returncode}, status={status or 'unknown'}, id={submission_id or 'n/a'}）：{detail}"
+            )
+        delay = 15 * attempt
+        print(
+            f"::warning::notarytool transient failure (attempt {attempt}/{max_attempts}, "
+            f"exit={p.returncode}, status={status or 'unknown'}), retrying in {delay}s"
+        )
+        time.sleep(delay)
     print(f"Apple notarization accepted: {os.path.basename(path)} (id={submission_id})")
 
     if staple:

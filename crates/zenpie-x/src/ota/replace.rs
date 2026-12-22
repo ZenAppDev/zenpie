@@ -119,7 +119,7 @@ pub fn ensure_target_writable(target_dir: &Path) -> Result<(), OtaError> {
 pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(), OtaError> {
     let raw = fs::read(manifest_path)
         .map_err(|e| OtaError::Io(format!("{}: {e}", manifest_path.display())))?;
-    let manifest: PendingManifest = serde_json::from_slice(&raw)
+    let manifest: PendingManifest = crate::json::from_slice(&raw)
         .map_err(|e| OtaError::InvalidManifest(format!("解析清单失败：{e}")))?;
     if manifest.entries.is_empty() {
         return Err(OtaError::InvalidManifest("清单没有待替换二进制".into()));
@@ -313,7 +313,7 @@ pub fn arm_replacer(
 ) -> Result<ArmedReplacer, OtaError> {
     let raw = fs::read(manifest_path)
         .map_err(|e| OtaError::Io(format!("{}: {e}", manifest_path.display())))?;
-    let manifest: PendingManifest = serde_json::from_slice(&raw)
+    let manifest: PendingManifest = crate::json::from_slice(&raw)
         .map_err(|e| OtaError::InvalidManifest(format!("解析清单失败：{e}")))?;
     if let Some(first) = manifest.entries.first()
         && let Some(dir) = first.target_path.parent()
@@ -550,21 +550,14 @@ fn arm_windows_helper(
     current_exe: &Path,
     relaunch: bool,
 ) -> Result<ArmedReplacer, OtaError> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    let no_window = crate::process::CREATE_NO_WINDOW;
-
     let update_dir = data_dir.join("update");
     fs::create_dir_all(&update_dir)
         .map_err(|e| OtaError::Io(format!("{}: {e}", update_dir.display())))?;
-    let pid = std::process::id();
+    let pid_str = std::process::id().to_string();
     let helper_path = update_dir.join(format!("zenpie-update-helper-{}.exe", unique_stamp()));
     copy_file_synced(current_exe, &helper_path)?;
 
-    let pid_str = pid.to_string();
-    let spawn_with = |flags: u32| -> io::Result<Child> {
-        let mut cmd = Command::new(&helper_path);
+    let mut child = crate::process::spawn_detached_with(&helper_path, |cmd| {
         cmd.arg(APPLY_ARG)
             .arg("--manifest")
             .arg(manifest_path)
@@ -573,24 +566,9 @@ fn arm_windows_helper(
         if relaunch {
             cmd.arg("--relaunch");
         }
-        cmd.creation_flags(flags)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-    };
-
-    let mut child =
-        match spawn_with(no_window | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
-            Ok(c) => c,
-            Err(e) if e.raw_os_error() == Some(5) => {
-                spawn_with(no_window | CREATE_NEW_PROCESS_GROUP)
-                    .map_err(|e| OtaError::Replace(format!("无法启动 Windows 更新助手：{e}")))?
-            }
-            Err(e) => {
-                return Err(OtaError::Replace(format!("无法启动 Windows 更新助手：{e}")));
-            }
-        };
+        cmd.stdin(Stdio::piped());
+    })
+    .map_err(|e| OtaError::Replace(format!("无法启动 Windows 更新助手：{e}")))?;
     let keep_stdin = child.stdin.take();
     Ok(ArmedReplacer {
         artifact: helper_path,
@@ -706,45 +684,11 @@ pub(crate) fn remove_file_brief_retry(path: &Path) {
 }
 
 fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), OtaError> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        let no_window = crate::process::CREATE_NO_WINDOW;
-        let spawn_with = |flags: u32| -> io::Result<Child> {
-            Command::new(exe)
-                .args(args)
-                .creation_flags(flags)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-        };
-        match spawn_with(no_window | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
-            Ok(_) => Ok(()),
-            Err(e) if e.raw_os_error() == Some(5) => {
-                spawn_with(no_window | CREATE_NEW_PROCESS_GROUP)
-                    .map(|_| ())
-                    .map_err(|e| OtaError::Replace(format!("无法重新拉起 {}: {e}", exe.display())))
-            }
-            Err(e) => Err(OtaError::Replace(format!(
-                "无法重新拉起 {}: {e}",
-                exe.display()
-            ))),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        Command::new(exe)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| OtaError::Replace(format!("无法重新拉起 {}: {e}", exe.display())))
-    }
+    crate::process::spawn_detached_with(exe, |cmd| {
+        cmd.args(args);
+    })
+    .map(|_| ())
+    .map_err(|e| OtaError::Replace(format!("无法重新拉起 {}: {e}", exe.display())))
 }
 
 #[cfg(any(windows, test))]

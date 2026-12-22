@@ -582,13 +582,13 @@ fn parse_release_list_offer(
     cfg: &OtaConfig,
     current: &SemVer,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
-    let releases: Vec<GithubRelease> = serde_json::from_slice(body)
+    let releases: Vec<GithubRelease> = crate::json::from_slice(body)
         .map_err(|e| OtaError::Http(brief(&format!("解析 Release 列表 JSON 失败：{e}"))))?;
     select_best_from_list(releases, cfg, current)
 }
 
 fn parse_single_release(body: &[u8]) -> Result<GithubRelease, OtaError> {
-    serde_json::from_slice(body)
+    crate::json::from_slice(body)
         .map_err(|e| OtaError::Http(brief(&format!("解析 Release JSON 失败：{e}"))))
 }
 
@@ -609,7 +609,7 @@ fn parse_cached_offer(
 }
 
 fn persist_ota_cache(cache_path: &Path, cache: &OtaLatestCache) {
-    if let Ok(bytes) = serde_json::to_vec(cache) {
+    if let Ok(bytes) = crate::json::to_vec(cache) {
         let _ = crate::atomic_write(cache_path, &bytes);
     }
 }

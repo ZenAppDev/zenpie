@@ -22,11 +22,11 @@ tokio.workspace = true
 tracing.workspace = true
 zenpie-agent = { workspace = true }
 zenpie-api = { workspace = true }
-zenpie-decl = { workspace = true }
 zenpie-x = { workspace = true }
 
 [dev-dependencies]
 tempfile.workspace = true
+zenpie-decl = { workspace = true }
 
 [lints]
 workspace = true

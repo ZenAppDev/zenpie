@@ -7,6 +7,7 @@ use crate::matrix::catalog::{
 };
 use crate::pages::Status;
 use crate::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, empty_state_card, info_pill, label, pointer_on_hover, scroll_column, status_pill,
     subtle_pill,
@@ -56,7 +57,7 @@ pub fn directory_card(
         })
         .justify_between()
         .gap(12.0)
-        .children(f);
+        .show(f);
 }
 
 pub struct GuidedSetupState {
@@ -339,15 +340,15 @@ impl MatrixWorkbenchState {
         scroll_column(ui)
             .pt(4.0)
             .gap(14.0)
-            .children(|ui| {
+            .show(|ui| {
                 if let Some(msg) = &self.mcp_directory.notice {
-                    ui.row().children(|ui| status_pill(ui, &p, Status::Ok, msg));
+                    ui.row().show(|ui| status_pill(ui, &p, Status::Ok, msg));
                 }
                 if let Some(err) = &self.mcp_directory.error
                     && self.mcp_directory.guided.is_none()
                 {
                     ui.row()
-                        .children(|ui| status_pill(ui, &p, Status::Error, err));
+                        .show(|ui| status_pill(ui, &p, Status::Error, err));
                 }
 
                 if self.mcp_directory.loading && self.mcp_directory.page.items.is_empty() {
@@ -367,7 +368,7 @@ impl MatrixWorkbenchState {
                         .w_fill()
                         .gap(size::GRID_GAP)
                         .items_stretch()
-                        .children(|ui| {
+                        .show(|ui| {
                             for (idx, item) in filtered.iter().enumerate() {
                             let installed = find_installed_mcp_server(
                                 &props.mcp_servers,
@@ -388,14 +389,14 @@ impl MatrixWorkbenchState {
 
                             ui.key(("mcp-card", (idx, item.name.as_str())), |ui| {
                                 directory_card(ui, &p, hover_shadow, |ui| {
-                                        ui.column().w_fill().gap(8.0).children(|ui| {
+                                        ui.column().w_fill().gap(8.0).show(|ui| {
                                             ui.row()
                                                 .w_fill()
                                                 .items_start()
                                                 .justify_between()
                                                 .gap(8.0)
-                                                .children(|ui| {
-                                                    ui.column().w_fill().min_w(0.0).children(|ui| {
+                                                .show(|ui| {
+                                                    ui.column().w_fill().min_w(0.0).show(|ui| {
                                                         label(
                                                             ui,
                                                             type_scale::GROUP,
@@ -424,7 +425,7 @@ impl MatrixWorkbenchState {
                                                 .flex_wrap()
                                                 .items_center()
                                                 .gap(6.0)
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     if let Some(b) = src_badge {
                                                         if item
                                                             .source
@@ -452,7 +453,7 @@ impl MatrixWorkbenchState {
                                                         if let Some(href) = url_opt {
                                                             let (_, lk_resp) = ui
                                                                 .row()
-                                                                .children_with_response(|ui| {
+                                                                .show_with_response(|ui| {
                                                                     label(
                                                                         ui,
                                                                         type_scale::CAPTION,
@@ -478,7 +479,7 @@ impl MatrixWorkbenchState {
                                             ui.column()
                                                 .w_fill()
                                                 .min_h(38.0)
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     label(
                                                         ui,
                                                         type_scale::SUB,
@@ -497,7 +498,7 @@ impl MatrixWorkbenchState {
                                             .items_center()
                                             .justify_end()
                                             .gap(6.0)
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 if let Some(existing) = installed {
                                                     if ui
                                                         .button("已添加 · 管理")
@@ -562,7 +563,7 @@ impl MatrixWorkbenchState {
                     });
 
                     if let Some(cursor) = &self.mcp_directory.page.next_cursor {
-                        ui.row().w_fill().pt(6.0).justify_center().children(|ui| {
+                        ui.row().w_fill().pt(6.0).justify_center().show(|ui| {
                             if ui
                                 .button("加载更多服务")
                                 .outline()

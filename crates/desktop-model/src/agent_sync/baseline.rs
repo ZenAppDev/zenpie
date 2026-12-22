@@ -80,7 +80,7 @@ fn baseline_path(data_dir: &Path, plugin_id: &str) -> Option<PathBuf> {
 pub fn load_takeover_baseline(data_dir: &Path, plugin_id: &str) -> Option<TakeoverBaseline> {
     let path = baseline_path(data_dir, plugin_id)?;
     let raw = std::fs::read_to_string(path).ok()?;
-    let parsed: TakeoverBaseline = serde_json::from_str(&raw).ok()?;
+    let parsed: TakeoverBaseline = zenpie_x::json::from_str(&raw).ok()?;
     (!parsed.is_empty()).then_some(parsed)
 }
 
@@ -92,8 +92,8 @@ fn save_takeover_baseline(
     let Some(path) = baseline_path(data_dir, plugin_id) else {
         return Err(format!("无效的插件标识：{plugin_id}"));
     };
-    let bytes =
-        serde_json::to_vec_pretty(baseline).map_err(|e| format!("序列化覆盖前基线失败：{e}"))?;
+    let bytes = zenpie_x::json::to_vec_pretty(baseline)
+        .map_err(|e| format!("序列化覆盖前基线失败：{e}"))?;
     zenpie_x::atomic_write(&path, &bytes)
         .map_err(|e| format!("写入覆盖前基线 {} 失败：{e}", path.display()))
 }
@@ -159,7 +159,7 @@ fn is_private_pruned_file(ch: &FileChange) -> bool {
 
 fn extract_mcp_maps(raw: &str) -> Vec<(Vec<String>, serde_json::Map<String, Value>)> {
     let clean = strip_jsonc_comments(raw);
-    let Ok(val) = serde_json::from_str::<Value>(&clean) else {
+    let Ok(val) = zenpie_x::json::from_str::<Value>(&clean) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -522,7 +522,7 @@ mod tests {
             .find(|c| c.path == "~/.pi/agent/mcp.json")
             .expect("mcp restored");
         let parsed: Value =
-            serde_json::from_str(mcp_ch.after.as_deref().expect("mcp text")).expect("json");
+            zenpie_x::json::from_str(mcp_ch.after.as_deref().expect("mcp text")).expect("json");
         assert_eq!(parsed["theme"], json!("light"), "must preserve user edit");
         assert!(parsed["mcpServers"].get("zenpie").is_none());
         assert_eq!(

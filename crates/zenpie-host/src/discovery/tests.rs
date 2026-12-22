@@ -110,11 +110,11 @@ fn compatibility_and_discovery() {
 fn index_rejects_foreign_repository_and_duplicates() {
     let src = Sources::default().sources[0].clone();
     let good = serde_json::json!({"schema_version": 1, "repository": OFFICIAL_REPOSITORY, "plugins": [entry("aa", "1.0.0")]});
-    RegistryIndex::parse(&serde_json::to_vec(&good).expect("json"), &src).expect("ok");
+    RegistryIndex::parse(&zenpie_x::json::to_vec(&good).expect("json"), &src).expect("ok");
     let foreign = serde_json::json!({"schema_version": 1, "repository": "https://github.com/evil/x", "plugins": []});
-    assert!(RegistryIndex::parse(&serde_json::to_vec(&foreign).expect("json"), &src).is_err());
+    assert!(RegistryIndex::parse(&zenpie_x::json::to_vec(&foreign).expect("json"), &src).is_err());
     let dup = serde_json::json!({"schema_version": 1, "repository": OFFICIAL_REPOSITORY, "plugins": [entry("aa", "1.0.0"), entry("aa", "2.0.0")]});
-    assert!(RegistryIndex::parse(&serde_json::to_vec(&dup).expect("json"), &src).is_err());
+    assert!(RegistryIndex::parse(&zenpie_x::json::to_vec(&dup).expect("json"), &src).is_err());
 }
 
 #[test]

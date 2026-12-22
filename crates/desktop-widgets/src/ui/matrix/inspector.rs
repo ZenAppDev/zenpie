@@ -10,6 +10,7 @@ use crate::matrix::{
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     bounded_scroll_box, c, floating_page_drawer, hairline_h, info_pill, label, mono_chip,
     mono_text, pointer_on_hover, scroll_column, segmented_control, state_layer_hover, status_pill,
@@ -200,7 +201,7 @@ impl MatrixWorkbenchState {
         };
         let mut close_requested = false;
 
-        ui.column().fill().children(|ui| {
+        ui.column().fill().show(|ui| {
             let show_header_id_chip = !is_tool_plugin
                 && props.capability != Capability::Skills
                 && !id_chip_text.trim().is_empty()
@@ -216,27 +217,27 @@ impl MatrixWorkbenchState {
                 .when(!show_header_subline, |r| r.items_center())
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(5.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(5.0).show(|ui| {
                         ui.row()
                             .w_fill()
                             .flex_wrap()
                             .items_center()
                             .gap(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(ui, type_scale::GROUP, p.text_primary, &display_title);
                                 status_pill(ui, p, header_status, header_status_label);
                             });
                         if is_tool_plugin {
                             label(ui, type_scale::SUB, p.text_secondary, &id_chip_text);
                         } else if show_header_id_chip {
-                            ui.row().children(|ui| {
+                            ui.row().show(|ui| {
                                 mono_chip(ui, p, &id_chip_text);
                             });
                         }
                     });
 
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.row().items_center().gap(8.0).show(|ui| {
                         if ui.switch(&mut group_enabled, "").changed() {
                             let batch: Vec<MatrixRow> = target_rows
                                 .iter()
@@ -273,7 +274,7 @@ impl MatrixWorkbenchState {
                 .pt(14.0)
                 .pb(20.0)
                 .gap(14.0)
-                .children(|ui| {
+                .show(|ui| {
                     if props.capability == Capability::Mcp {
                         if is_tool_plugin {
                             if self.render_inspector_reflected_tool_card(
@@ -328,11 +329,6 @@ impl MatrixWorkbenchState {
                     }
 
                     if !remote_mcp_workspace {
-                        #[cfg(any(test, feature = "test-probes"))]
-                        {
-                            self.test_probes.inspector_targets_card_rendered = true;
-                            self.test_probes.inspector_load_mode_card_rendered = true;
-                        }
                         render_inspector_targets_card(
                             ui,
                             props,
@@ -366,14 +362,14 @@ impl MatrixWorkbenchState {
         let confirming = self.pending_delete_skill.as_deref() == Some(skill_id);
         let mut deleted_and_close = false;
 
-        tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+        tonal_section(ui, p).p(16.0).gap(10.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::GROUP, p.text_primary, "技能来源与版本");
                     let (pill_status, pill_text) = if !props.workspace_is_local {
                         (Status::Ok, "远程服务器 · 已安装".to_string())
@@ -399,7 +395,7 @@ impl MatrixWorkbenchState {
                             .items_center()
                             .justify_between()
                             .gap(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, "开源仓库");
                                 if ui.button(format!("{repository} ↗")).ghost().clicked() {
                                     open_external_url(&href);
@@ -412,7 +408,7 @@ impl MatrixWorkbenchState {
                             .w_fill()
                             .items_center()
                             .justify_between()
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, "锁定提交 SHA");
                                 mono_chip(ui, p, &short_sha);
                             });
@@ -439,7 +435,7 @@ impl MatrixWorkbenchState {
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "相对路径");
                     mono_text(ui, p.text_primary, &meta.display_path).selectable();
                 });
@@ -504,14 +500,14 @@ impl MatrixWorkbenchState {
                     .rounded(8.0)
                     .bg(c(p.surface_container_low))
                     .border(1.0, c(p.hairline))
-                    .children(|ui| {
+                    .show(|ui| {
                         mono_text(ui, p.text_primary, &self.skill_md_review_cached)
                             .w_fill()
                             .selectable();
                     });
 
                 if total_len > SKILL_MD_PAGE_BYTES {
-                    ui.row().w_fill().justify_end().gap(6.0).children(|ui| {
+                    ui.row().w_fill().justify_end().gap(6.0).show(|ui| {
                         if ui
                             .button("上一段")
                             .outline()
@@ -547,7 +543,7 @@ impl MatrixWorkbenchState {
                     .items_center()
                     .justify_end()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         if ui.button("取消").ghost().clicked() {
                             self.pending_delete_skill = None;
                         }
@@ -568,7 +564,7 @@ impl MatrixWorkbenchState {
                         }
                     });
             } else {
-                ui.row().w_fill().justify_end().children(|ui| {
+                ui.row().w_fill().justify_end().show(|ui| {
                     let delete_label = if !props.workspace_is_local {
                         "删除远程技能"
                     } else if meta.is_remote() {
@@ -598,7 +594,7 @@ impl MatrixWorkbenchState {
         let peer_ref = props.peers.iter().find(|item| item.id == peer_id);
         let mut removed_close = false;
 
-        tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+        tonal_section(ui, p).p(16.0).gap(10.0).show(|ui| {
             label(ui, type_scale::GROUP, p.text_primary, "远程服务器 MCP 服务");
             if let Some((peer, svc)) = active_match {
                 let peer_name = peer_display_name(peer);
@@ -615,7 +611,7 @@ impl MatrixWorkbenchState {
                     .flex_wrap()
                     .items_center()
                     .gap(6.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         info_pill(ui, p, format!("远程 · {peer_name}"));
                         status_pill(ui, p, h_st, h_lbl);
                         if tool_cnt > 0 {
@@ -659,7 +655,7 @@ impl MatrixWorkbenchState {
                     .flex_wrap()
                     .items_center()
                     .gap(6.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         info_pill(ui, p, format!("远程 · {peer_name}"));
                         status_pill(ui, p, Status::Idle, "探测中…");
                     });
@@ -683,7 +679,7 @@ impl MatrixWorkbenchState {
                     .flex_wrap()
                     .items_center()
                     .gap(6.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         info_pill(ui, p, format!("远程 · {peer_name}"));
                         status_pill(ui, p, Status::Error, "服务器离线");
                     });
@@ -697,7 +693,7 @@ impl MatrixWorkbenchState {
                     ),
                 )
                 .w_fill();
-                ui.row().w_fill().justify_end().children(|ui| {
+                ui.row().w_fill().justify_end().show(|ui| {
                     if ui.button("移除旧条目").danger().clicked() {
                         self.expanded_mcp_tools.remove(row.assignment.id.as_str());
                         let _ = props.tx.send(Command::RemoveMatrixEntry {
@@ -718,7 +714,7 @@ impl MatrixWorkbenchState {
                     ),
                 };
                 label(ui, type_scale::SUB, p.text_secondary, desc).w_fill();
-                ui.row().w_fill().justify_end().children(|ui| {
+                ui.row().w_fill().justify_end().show(|ui| {
                     if ui.button("移除旧条目").danger().clicked() {
                         self.expanded_mcp_tools.remove(row.assignment.id.as_str());
                         let _ = props.tx.send(Command::RemoveMatrixEntry {
@@ -742,7 +738,7 @@ impl MatrixWorkbenchState {
     ) -> bool {
         let p = &props.palette;
         let mut removed_close = false;
-        tonal_section(ui, p).p(16.0).gap(8.0).children(|ui| {
+        tonal_section(ui, p).p(16.0).gap(8.0).show(|ui| {
             label(ui, type_scale::GROUP, p.text_primary, "远程服务器工具转发");
             label(
                 ui,
@@ -751,7 +747,7 @@ impl MatrixWorkbenchState {
                 format!("旧版整服务器分配条目（{peer_id}），可点击下方按钮移除。"),
             )
             .w_fill();
-            ui.row().w_fill().justify_end().children(|ui| {
+            ui.row().w_fill().justify_end().show(|ui| {
                 if ui.button("移除旧条目").danger().clicked() {
                     let _ = props.tx.send(Command::RemoveMatrixEntry {
                         capability: row.capability,
@@ -775,14 +771,14 @@ pub fn render_inspector_targets_card(
     let p = &props.palette;
     let is_specific = matches!(primary_row.assignment.targets, Targets::Specific { .. });
 
-    tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+    tonal_section(ui, p).p(16.0).gap(10.0).show(|ui| {
         ui.row()
             .w_fill()
             .flex_wrap()
             .items_center()
             .justify_between()
             .gap(10.0)
-            .children(|ui| {
+            .show(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, "分配给哪些 AI 工具");
                 if let Some(idx) = segmented_control(
                     ui,
@@ -817,7 +813,7 @@ pub fn render_inspector_targets_card(
             });
 
         if !props.agent_columns.is_empty() {
-            ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
+            ui.row().w_fill().flex_wrap().gap(6.0).show(|ui| {
                 for col in &props.agent_columns {
                     let is_on = is_agent_enabled_on_assignment(&primary_row.assignment, &col.id);
                     if render_agent_toggle_chip(ui, p, &col.id, is_on) {
@@ -867,7 +863,7 @@ pub fn render_agent_toggle_chip(
         .hover(|s| s.bg(hover_bg))
         .items_center()
         .gap(5.0)
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             if active {
                 ui.icon(IconName::Check)
                     .size(11.0)
@@ -913,14 +909,14 @@ pub fn render_inspector_load_mode_card(
         }
     };
 
-    tonal_section(ui, p).p(16.0).gap(10.0).children(|ui| {
+    tonal_section(ui, p).p(16.0).gap(10.0).show(|ui| {
         ui.row()
             .w_fill()
             .flex_wrap()
             .items_center()
             .justify_between()
             .gap(10.0)
-            .children(|ui| {
+            .show(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, "加载方式");
                 if let Some(idx) =
                     segmented_control(ui, p, &["常驻加载", "按需加载"], usize::from(is_dynamic))

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use axum::Json;
+use crate::gateway::Json;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -787,7 +787,7 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
             }
             if !m.providers.is_empty() {
                 item["providers"] =
-                    serde_json::to_value(&m.providers).unwrap_or(Value::Array(vec![]));
+                    zenpie_x::json::to_value(&m.providers).unwrap_or(Value::Array(vec![]));
             }
             if !m.reasoning_efforts.is_empty() {
                 item["reasoning_efforts"] = json!(m.reasoning_efforts);

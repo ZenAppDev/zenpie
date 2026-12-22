@@ -2,11 +2,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use crate::gateway::Json;
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde_json::json;
 use zenpie_api::{
     FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationModel, NetworkZone,
@@ -65,7 +66,7 @@ impl SlotHandler for LoopingRouter {
     ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
-            Ok(serde_json::to_vec(&json!({"need_prompt_digest": true})).unwrap_or_default())
+            Ok(zenpie_x::json::to_vec(&json!({"need_prompt_digest": true})).unwrap_or_default())
         })
     }
 }
@@ -92,7 +93,7 @@ impl SlotHandler for LegacyArrayRouter {
         _method: &'a str,
         _payload: &'a [u8],
     ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-        Box::pin(async move { Ok(serde_json::to_vec(&json!([])).unwrap_or_default()) })
+        Box::pin(async move { Ok(zenpie_x::json::to_vec(&json!([])).unwrap_or_default()) })
     }
 }
 
@@ -106,7 +107,7 @@ impl SlotHandler for MockBridgeProtocol {
         payload: &'a [u8],
     ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
         let v: serde_json::Value =
-            serde_json::from_slice(payload).unwrap_or(serde_json::Value::Null);
+            zenpie_x::json::from_slice(payload).unwrap_or(serde_json::Value::Null);
         let out = match method {
             "capabilities" => json!({
                 "schema_version": 1,
@@ -166,7 +167,7 @@ impl SlotHandler for MockBridgeProtocol {
                             json!({"model": v.pointer("/ctx/upstream_model"), "messages": [{"role": "user", "content": "ping"}]}),
                         )
                     };
-                    let body_bytes = serde_json::to_vec(&body_json).unwrap_or_default();
+                    let body_bytes = zenpie_x::json::to_vec(&body_json).unwrap_or_default();
                     json!({
                         "ok": {
                             "req": {
@@ -204,7 +205,7 @@ impl SlotHandler for MockBridgeProtocol {
             }
             _ => json!({"err": {"code": "unsupported", "message": "unsupported"}}),
         };
-        let bytes = serde_json::to_vec(&out).unwrap_or_default();
+        let bytes = zenpie_x::json::to_vec(&out).unwrap_or_default();
         Box::pin(async move { Ok(bytes) })
     }
 }
@@ -404,7 +405,7 @@ async fn federation_peer_cross_protocol_dispatch_forwards_translated_headers() {
     let fed =
         check_federation_headers_for(&shared, &HeaderMap::new(), &oai_proto).expect("fed ctx");
     let req_bytes = Bytes::from(
-        serde_json::to_vec(&json!({
+        zenpie_x::json::to_vec(&json!({
             "model": "peer1/claude-sonnet-4-6",
             "messages": [{"role": "user", "content": "ping"}]
         }))
@@ -475,7 +476,7 @@ async fn federation_peer_cross_protocol_dispatch_forwards_translated_headers() {
     let fed2 =
         check_federation_headers_for(&shared, &HeaderMap::new(), &ant_proto).expect("fed ctx 2");
     let ant_bytes = Bytes::from(
-        serde_json::to_vec(&json!({
+        zenpie_x::json::to_vec(&json!({
             "model": "peer1/gpt-5.2",
             "max_tokens": 1024,
             "messages": [{"role": "user", "content": "ping"}]
@@ -675,7 +676,7 @@ impl SlotHandler for MismatchedProtocolRouter {
         _payload: &'a [u8],
     ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
         Box::pin(async move {
-            Ok(serde_json::to_vec(&json!([{
+            Ok(zenpie_x::json::to_vec(&json!([{
                 "target": "provider",
                 "plugin": "provider-std",
                 "provider": "openai",
@@ -796,7 +797,7 @@ async fn missing_core_plugins_return_503_actionable_chinese_errors() {
     .await;
     assert_eq!(resp1.status, StatusCode::SERVICE_UNAVAILABLE);
     let err1: serde_json::Value =
-        serde_json::from_slice(&resp1.body.collect().await.expect("body")).expect("json");
+        zenpie_x::json::from_slice(&resp1.body.collect().await.expect("body")).expect("json");
     assert_eq!(err1["error"]["code"], "router_plugin_required");
     assert!(
         err1["error"]["message"]
@@ -815,7 +816,7 @@ async fn missing_core_plugins_return_503_actionable_chinese_errors() {
             _payload: &'a [u8],
         ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
             Box::pin(async move {
-                Ok(serde_json::to_vec(&json!([{
+                Ok(zenpie_x::json::to_vec(&json!([{
                     "target": "provider",
                     "plugin": "provider-std",
                     "provider": "anthropic",
@@ -861,7 +862,7 @@ async fn missing_core_plugins_return_503_actionable_chinese_errors() {
     .await;
     assert_eq!(resp2.status, StatusCode::SERVICE_UNAVAILABLE);
     let err2: serde_json::Value =
-        serde_json::from_slice(&resp2.body.collect().await.expect("body")).expect("json");
+        zenpie_x::json::from_slice(&resp2.body.collect().await.expect("body")).expect("json");
     assert_eq!(err2["error"]["code"], "protocol_plugin_required");
     assert!(
         err2["error"]["message"]
@@ -958,7 +959,7 @@ async fn without_router_plugin_unknown_model_is_404_and_cross_proto_direct_is_50
     .await;
     assert_eq!(resp_alias.status, StatusCode::SERVICE_UNAVAILABLE);
     let err_alias: serde_json::Value =
-        serde_json::from_slice(&resp_alias.body.collect().await.expect("body")).expect("json");
+        zenpie_x::json::from_slice(&resp_alias.body.collect().await.expect("body")).expect("json");
     assert_eq!(err_alias["error"]["code"], "router_plugin_required");
 
     let unknown_body = Bytes::from_static(
@@ -985,7 +986,8 @@ async fn without_router_plugin_unknown_model_is_404_and_cross_proto_direct_is_50
     .await;
     assert_eq!(resp_unknown.status, StatusCode::NOT_FOUND);
     let err_unknown: serde_json::Value =
-        serde_json::from_slice(&resp_unknown.body.collect().await.expect("body")).expect("json");
+        zenpie_x::json::from_slice(&resp_unknown.body.collect().await.expect("body"))
+            .expect("json");
     assert_eq!(err_unknown["error"]["code"], "model_not_found");
 
     let direct_body = Bytes::from_static(
@@ -1012,6 +1014,6 @@ async fn without_router_plugin_unknown_model_is_404_and_cross_proto_direct_is_50
     .await;
     assert_eq!(resp_direct.status, StatusCode::SERVICE_UNAVAILABLE);
     let err_direct: serde_json::Value =
-        serde_json::from_slice(&resp_direct.body.collect().await.expect("body")).expect("json");
+        zenpie_x::json::from_slice(&resp_direct.body.collect().await.expect("body")).expect("json");
     assert_eq!(err_direct["error"]["code"], "protocol_plugin_required");
 }

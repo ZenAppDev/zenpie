@@ -27,7 +27,7 @@ fn skills_plugin_id(s: &Shared) -> Option<String> {
 pub(super) fn export_update_prefs(s: &Shared) -> Option<Vec<u8>> {
     let update_path = s.dirs.update_prefs_path();
     let raw = fs::read_to_string(&update_path).ok()?;
-    let Value::Object(map) = serde_json::from_str::<Value>(&raw).ok()? else {
+    let Value::Object(map) = zenpie_x::json::from_str::<Value>(&raw).ok()? else {
         return None;
     };
     let mut safe = serde_json::Map::new();
@@ -46,7 +46,7 @@ pub(super) fn export_agent_settings(
     let Ok(raw) = fs::read_to_string(agent_settings_path(s)) else {
         return Ok(None);
     };
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else {
+    let Ok(Value::Object(map)) = zenpie_x::json::from_str::<Value>(&raw) else {
         return Ok(None);
     };
     let skills_pid = skills_plugin_id(s);
@@ -68,12 +68,12 @@ pub(super) fn export_agent_settings(
 
 pub(super) fn import_update_prefs(s: &Shared, bytes: &[u8]) -> Result<(), SyncError> {
     let rel = UPDATE_PREFS_PATH;
-    let val: Value = serde_json::from_slice(bytes)
+    let val: Value = zenpie_x::json::from_slice(bytes)
         .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
     let update_path = s.dirs.update_prefs_path();
     let mut current = fs::read_to_string(&update_path)
         .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|t| zenpie_x::json::from_str::<Value>(&t).ok())
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
     if let Some(src) = val.as_object() {
@@ -94,7 +94,7 @@ pub(super) fn import_update_prefs(s: &Shared, bytes: &[u8]) -> Result<(), SyncEr
 
 pub(super) fn import_agent_settings(s: &Shared, bytes: &[u8]) -> Result<(), SyncError> {
     let rel = AGENT_SETTINGS_PATH;
-    let val: Value = serde_json::from_slice(bytes)
+    let val: Value = zenpie_x::json::from_slice(bytes)
         .map_err(|e| SyncError::Invalid(format!("{rel} 不是合法 JSON：{e}")))?;
     let Some(src) = val.as_object() else {
         return Err(SyncError::Invalid(format!("{rel} 必须是 JSON 对象")));
@@ -127,7 +127,7 @@ pub(super) fn has_agent_plugin_settings(s: &Shared) -> bool {
     let skills_pid = skills_plugin_id(s);
     fs::read_to_string(agent_settings_path(s))
         .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|raw| zenpie_x::json::from_str::<Value>(&raw).ok())
         .is_some_and(|v| {
             v.as_object().is_some_and(|map| {
                 map.iter().any(|(pid, modules)| {

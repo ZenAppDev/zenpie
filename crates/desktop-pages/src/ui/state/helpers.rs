@@ -67,21 +67,6 @@ impl ShellView {
     }
 }
 
-const APPLIED_UPDATE_HINT_PREFIX: &str = "已更新到 v";
-
-pub(in crate::ui) fn is_applied_update_hint(hint: &str) -> bool {
-    hint.starts_with(APPLIED_UPDATE_HINT_PREFIX)
-}
-
-pub(in crate::ui) fn dismiss_applied_ota_hint(ota_hint: &mut Option<String>) -> bool {
-    if ota_hint.as_deref().is_some_and(is_applied_update_hint) {
-        *ota_hint = None;
-        true
-    } else {
-        false
-    }
-}
-
 pub(in crate::ui) fn recover_startup_connection_status(
     status: &mut Status,
     message: &mut Option<String>,
@@ -99,14 +84,7 @@ pub(in crate::ui) fn apply_ota_update(
     live_ota: &mut Option<OtaSnapshot>,
     ota: OtaSnapshot,
 ) {
-    if let Some(hint) = &ota.topbar_hint {
-        *ota_hint = Some(hint.clone());
-    } else {
-        let preserve_applied_notice = ota_hint.as_deref().is_some_and(is_applied_update_hint);
-        if !preserve_applied_notice {
-            *ota_hint = None;
-        }
-    }
+    *ota_hint = ota.topbar_hint.clone();
 
     let clear_transient_message = match live_message.as_deref() {
         Some(OTA_CHECKING_MESSAGE) => !matches!(ota.state, UpdateState::Checking),

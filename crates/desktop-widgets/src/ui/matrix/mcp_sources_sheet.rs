@@ -3,6 +3,7 @@ use crate::matrix::Capability;
 use crate::matrix::catalog::{McpSourceMeta, attribution_display_and_url};
 use crate::pages::Status;
 use crate::tokens::type_scale;
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, floating_page_drawer, hairline_h, label, pointer_on_hover, scroll_column, state_layer_hover,
     status_pill, subtle_pill, weight,
@@ -60,12 +61,6 @@ impl MatrixWorkbenchState {
         let active_source_label = active_source.label.clone();
         let sources: Vec<McpSourceMeta> = meta.sources_or_default().to_vec();
 
-        #[cfg(any(test, feature = "test-probes"))]
-        if is_open {
-            self.test_probes.mcp_sources_drawer_rendered = true;
-            self.test_probes.mcp_sources_count_rendered = sources.len();
-        }
-
         let sync_note = self.mcp_directory.page.fetched_at.map(|_| {
             let ago = format_synced_ago(self.mcp_directory.page.fetched_at);
             if self.mcp_directory.page.offline {
@@ -87,8 +82,8 @@ impl MatrixWorkbenchState {
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.column().w_fill().gap(2.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().gap(2.0).show(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "管理市场源")
                             .font_weight(weight(600));
                         label(
@@ -111,224 +106,205 @@ impl MatrixWorkbenchState {
                 });
             hairline_h(ui, &p);
 
-            scroll_column(ui)
-                .px(20.0)
-                .py(16.0)
-                .gap(16.0)
-                .children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .p(12.0)
-                        .rounded(10.0)
-                        .bg(c(p.surface_container))
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .children(|ui| {
-                            ui.column().w_fill().min_w(180.0).gap(2.0).children(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_primary,
-                                    format!("当前检索源：{active_source_label}"),
-                                )
-                                .font_weight(weight(600));
-                                label(
-                                    ui,
-                                    type_scale::CAPTION,
-                                    p.text_secondary,
-                                    sync_note.as_deref().unwrap_or("尚未同步目录"),
-                                );
-                            });
-                            if ui
-                                .button(if self.mcp_directory.loading {
-                                    "刷新中…"
-                                } else {
-                                    "刷新目录"
-                                })
-                                .icon(IconName::Refresh)
-                                .outline()
-                                .disabled(self.mcp_directory.loading)
-                                .clicked()
-                            {
-                                trigger_refresh = true;
-                            }
+            scroll_column(ui).px(20.0).py(16.0).gap(16.0).show(|ui| {
+                ui.row()
+                    .w_fill()
+                    .p(12.0)
+                    .rounded(10.0)
+                    .bg(c(p.surface_container))
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .show(|ui| {
+                        ui.column().w_fill().min_w(180.0).gap(2.0).show(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_primary,
+                                format!("当前检索源：{active_source_label}"),
+                            )
+                            .font_weight(weight(600));
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_secondary,
+                                sync_note.as_deref().unwrap_or("尚未同步目录"),
+                            );
+                        });
+                        if ui
+                            .button(if self.mcp_directory.loading {
+                                "刷新中…"
+                            } else {
+                                "刷新目录"
+                            })
+                            .icon(IconName::Refresh)
+                            .outline()
+                            .disabled(self.mcp_directory.loading)
+                            .clicked()
+                        {
+                            trigger_refresh = true;
+                        }
+                    });
+
+                hairline_h(ui, &p);
+
+                ui.column().w_fill().gap(10.0).show(|ui| {
+                    label(ui, type_scale::BODY, p.text_primary, "可用市场源")
+                        .font_weight(weight(600));
+
+                    for src in &sources {
+                        let active = active_source_id.eq_ignore_ascii_case(&src.id);
+                        let hover_bg = state_layer_hover(&p, false);
+                        let attribution = src
+                            .attribution
+                            .as_deref()
+                            .and_then(attribution_display_and_url);
+                        let key_pool = src
+                            .optional_key_pool
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let existing_key = key_pool.and_then(|pool| {
+                            props
+                                .keypools
+                                .iter()
+                                .find(|kp| kp.plugin == props.plugin_id && kp.pool == pool)
+                                .and_then(|kp| kp.keys.first())
+                                .cloned()
                         });
 
-                    hairline_h(ui, &p);
+                        ui.key(format!("mcp-src-card-{}", src.id), |ui| {
+                            ui.column()
+                                .w_fill()
+                                .p(12.0)
+                                .rounded(10.0)
+                                .bg(c(p.surface_container))
+                                .border(1.0, c(if active { p.accent } else { p.hairline }))
+                                .when(!active, |col| col.hover(|s| s.bg(hover_bg)))
+                                .gap(8.0)
+                                .show(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(10.0)
+                                        .show(|ui| {
+                                            ui.column().w_fill().min_w(180.0).gap(3.0).show(|ui| {
+                                                ui.row().items_center().flex_wrap().gap(8.0).show(
+                                                    |ui| {
+                                                        label(
+                                                            ui,
+                                                            type_scale::SUB,
+                                                            p.text_primary,
+                                                            &src.label,
+                                                        )
+                                                        .font_weight(weight(600));
+                                                        if active {
+                                                            status_pill(
+                                                                ui,
+                                                                &p,
+                                                                Status::Ok,
+                                                                "当前使用",
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                                if let Some((lbl, url_opt)) = attribution {
+                                                    if let Some(href) = url_opt {
+                                                        let (_, lk_resp) =
+                                                            ui.row().show_with_response(|ui| {
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::CAPTION,
+                                                                    p.text_secondary,
+                                                                    format!("{lbl} ↗"),
+                                                                );
+                                                            });
+                                                        pointer_on_hover(ui, &lk_resp);
+                                                        if lk_resp.clicked() {
+                                                            open_external_url(&href);
+                                                        }
+                                                    } else {
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            p.text_secondary,
+                                                            lbl,
+                                                        );
+                                                    }
+                                                } else {
+                                                    label(
+                                                        ui,
+                                                        type_scale::CAPTION,
+                                                        p.text_secondary,
+                                                        source_summary_text(src),
+                                                    );
+                                                }
+                                            });
 
-                    ui.column().w_fill().gap(10.0).children(|ui| {
-                        label(ui, type_scale::BODY, p.text_primary, "可用市场源")
-                            .font_weight(weight(600));
+                                            if !active && ui.button("使用此源").outline().clicked()
+                                            {
+                                                switch_source = Some(src.id.clone());
+                                            }
+                                        });
 
-                        for src in &sources {
-                            let active = active_source_id.eq_ignore_ascii_case(&src.id);
-                            let hover_bg = state_layer_hover(&p, false);
-                            let attribution = src
-                                .attribution
-                                .as_deref()
-                                .and_then(attribution_display_and_url);
-                            let key_pool = src
-                                .optional_key_pool
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty());
-                            let existing_key = key_pool.and_then(|pool| {
-                                props
-                                    .keypools
-                                    .iter()
-                                    .find(|kp| kp.plugin == props.plugin_id && kp.pool == pool)
-                                    .and_then(|kp| kp.keys.first())
-                                    .cloned()
-                            });
-
-                            ui.key(format!("mcp-src-card-{}", src.id), |ui| {
-                                ui.column()
-                                    .w_fill()
-                                    .p(12.0)
-                                    .rounded(10.0)
-                                    .bg(c(p.surface_container))
-                                    .border(1.0, c(if active { p.accent } else { p.hairline }))
-                                    .when(!active, |col| col.hover(|s| s.bg(hover_bg)))
-                                    .gap(8.0)
-                                    .children(|ui| {
+                                    if let Some(pool) = key_pool {
+                                        let title = src
+                                            .optional_key_label
+                                            .as_deref()
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or("目录搜索密钥");
+                                        hairline_h(ui, &p);
                                         ui.row()
                                             .w_fill()
                                             .flex_wrap()
                                             .items_center()
                                             .justify_between()
-                                            .gap(10.0)
-                                            .children(|ui| {
-                                                ui.column()
-                                                    .w_fill()
-                                                    .min_w(180.0)
-                                                    .gap(3.0)
-                                                    .children(|ui| {
-                                                        ui.row()
-                                                            .items_center()
-                                                            .flex_wrap()
-                                                            .gap(8.0)
-                                                            .children(|ui| {
-                                                                label(
-                                                                    ui,
-                                                                    type_scale::SUB,
-                                                                    p.text_primary,
-                                                                    &src.label,
-                                                                )
-                                                                .font_weight(weight(600));
-                                                                if active {
-                                                                    status_pill(
-                                                                        ui,
-                                                                        &p,
-                                                                        Status::Ok,
-                                                                        "当前使用",
-                                                                    );
-                                                                }
-                                                            });
-                                                        if let Some((lbl, url_opt)) = attribution {
-                                                            if let Some(href) = url_opt {
-                                                                let (_, lk_resp) = ui
-                                                                    .row()
-                                                                    .children_with_response(|ui| {
-                                                                        label(
-                                                                            ui,
-                                                                            type_scale::CAPTION,
-                                                                            p.text_secondary,
-                                                                            format!("{lbl} ↗"),
-                                                                        );
-                                                                    });
-                                                                pointer_on_hover(ui, &lk_resp);
-                                                                if lk_resp.clicked() {
-                                                                    open_external_url(&href);
-                                                                }
-                                                            } else {
-                                                                label(
-                                                                    ui,
-                                                                    type_scale::CAPTION,
-                                                                    p.text_secondary,
-                                                                    lbl,
-                                                                );
-                                                            }
-                                                        } else {
-                                                            label(
+                                            .gap(8.0)
+                                            .show(|ui| {
+                                                ui.row().items_center().flex_wrap().gap(6.0).show(
+                                                    |ui| {
+                                                        if existing_key.is_some() {
+                                                            status_pill(
                                                                 ui,
-                                                                type_scale::CAPTION,
-                                                                p.text_secondary,
-                                                                source_summary_text(src),
+                                                                &p,
+                                                                Status::Ok,
+                                                                "已配置搜索密钥",
                                                             );
+                                                        } else {
+                                                            subtle_pill(ui, &p, "可选搜索密钥");
                                                         }
-                                                    });
-
-                                                if !active
-                                                    && ui.button("使用此源").outline().clicked()
-                                                {
-                                                    switch_source = Some(src.id.clone());
-                                                }
-                                            });
-
-                                        if let Some(pool) = key_pool {
-                                            let title = src
-                                                .optional_key_label
-                                                .as_deref()
-                                                .map(str::trim)
-                                                .filter(|s| !s.is_empty())
-                                                .unwrap_or("目录搜索密钥");
-                                            hairline_h(ui, &p);
-                                            ui.row()
-                                                .w_fill()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap(8.0)
-                                                .children(|ui| {
-                                                    ui.row()
-                                                        .items_center()
-                                                        .flex_wrap()
-                                                        .gap(6.0)
-                                                        .children(|ui| {
-                                                            if existing_key.is_some() {
-                                                                status_pill(
-                                                                    ui,
-                                                                    &p,
-                                                                    Status::Ok,
-                                                                    "已配置搜索密钥",
-                                                                );
-                                                            } else {
-                                                                subtle_pill(ui, &p, "可选搜索密钥");
-                                                            }
-                                                        });
-                                                    if let Some(key) = existing_key {
-                                                        if ui.button("管理密钥").outline().clicked()
-                                                        {
-                                                            effects.push(
-                                                                MatrixSideEffect::OpenEditKey {
-                                                                    plugin: props.plugin_id.clone(),
-                                                                    pool: pool.to_string(),
-                                                                    key,
-                                                                },
-                                                            );
-                                                        }
-                                                    } else if ui
-                                                        .button("配置密钥")
-                                                        .outline()
-                                                        .clicked()
+                                                    },
+                                                );
+                                                if let Some(key) = existing_key {
+                                                    if ui.button("管理密钥").outline().clicked()
                                                     {
                                                         effects.push(
-                                                            MatrixSideEffect::OpenAddKey {
+                                                            MatrixSideEffect::OpenEditKey {
                                                                 plugin: props.plugin_id.clone(),
                                                                 pool: pool.to_string(),
-                                                                title: title.to_string(),
+                                                                key,
                                                             },
                                                         );
                                                     }
-                                                });
-                                        }
-                                    });
-                            });
-                        }
-                    });
+                                                } else if ui.button("配置密钥").outline().clicked()
+                                                {
+                                                    effects.push(MatrixSideEffect::OpenAddKey {
+                                                        plugin: props.plugin_id.clone(),
+                                                        pool: pool.to_string(),
+                                                        title: title.to_string(),
+                                                    });
+                                                }
+                                            });
+                                    }
+                                });
+                        });
+                    }
                 });
+            });
         });
 
         if is_open && drawer.outside_clicked {

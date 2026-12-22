@@ -56,7 +56,7 @@ pub fn parse_and_normalize_hosts_text(raw: &str) -> Result<Vec<String>, String> 
     Ok(out)
 }
 
-#[cfg(any(test, feature = "test-probes"))]
+#[cfg(test)]
 pub fn parse_hosts_text(raw: &str) -> Vec<String> {
     parse_and_normalize_hosts_text(raw).unwrap_or_else(|_| {
         let mut out = Vec::new();
@@ -154,7 +154,7 @@ pub(crate) fn parse_number_field(
 
 pub(crate) fn parse_json_object_field(raw: &str, label: &str) -> Result<Value, String> {
     let parsed: Value =
-        serde_json::from_str(raw).map_err(|e| format!("「{label}」JSON 格式有误：{e}"))?;
+        zenpie_x::json::from_str(raw).map_err(|e| format!("「{label}」JSON 格式有误：{e}"))?;
     if !parsed.is_object() {
         return Err(format!("「{label}」需要填写 JSON 对象（{{ ... }}）"));
     }
@@ -230,7 +230,7 @@ pub fn merge_schema_values(
             }
             FieldKind::JsonObject => {
                 if let Some(v) = text_values.get(&field.key)
-                    && let Ok(parsed) = serde_json::from_str::<Value>(v.trim())
+                    && let Ok(parsed) = zenpie_x::json::from_str::<Value>(v.trim())
                     && parsed.is_object()
                 {
                     preview.insert(field.key.clone(), parsed);

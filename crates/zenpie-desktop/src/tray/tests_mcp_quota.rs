@@ -135,7 +135,7 @@ fn build_mcp_items_unifies_plugin_tools_external_servers_and_filters_disabled_an
             { "id": "disabled-srv", "label": "Disabled MCP" },
             { "id": "other-agent-srv", "label": "Zed Only" }
         ],
-        "assignments": serde_json::to_value(&assignments).expect("serialize assignments")
+        "assignments": zenpie_x::json::to_value(&assignments).expect("serialize assignments")
     });
     let peers = vec![zenpie_api::PeerInfo {
         id: "gpu-box".into(),

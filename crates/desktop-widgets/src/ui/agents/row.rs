@@ -1,4 +1,5 @@
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, c_alpha, label, pointer_on_hover, state_layer_hover, weight};
 use cpui::Ui;
 
@@ -31,7 +32,7 @@ pub fn inline_choice_pill(
         )
         .hover(|s| s.bg(hover))
         .items_center()
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             let txt = label(
                 ui,
                 type_scale::SUB,

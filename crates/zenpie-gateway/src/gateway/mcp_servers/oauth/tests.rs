@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use axum::Json;
+use crate::gateway::Json;
 use serde_json::json;
 use zenpie_api::{
     McpOAuthAppInput, McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse, McpOAuthFinishRequest,
@@ -346,7 +346,7 @@ async fn e2e_oauth_happy_path_single_flight_rotation_dead_and_logout() {
                 .header("authorization", "Bearer zpk_test_oauth")
                 .header("content-type", "application/json")
                 .body(
-                    serde_json::to_vec(&json!({
+                    zenpie_x::json::to_vec(&json!({
                         "jsonrpc": "2.0",
                         "id": 1,
                         "method": "tools/call",

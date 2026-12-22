@@ -1,8 +1,7 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::usage::overview::*;
 
 mod observers;
-#[cfg(test)]
-mod tests;
 
 use super::{UsageTelemetrySummary, format_duration_ms, format_token_count};
 use crate::pages::Status;
@@ -28,9 +27,6 @@ impl ShellView {
         let Some(live) = self.live.as_ref() else {
             return;
         };
-
-        #[cfg(test)]
-        TEST_USAGE_BOUNDS.with(|slot| slot.borrow_mut().clear());
 
         let p = self.palette;
         let hide_accounts = self.hide_accounts();
@@ -163,7 +159,7 @@ impl ShellView {
         let kpi_cols = compute_kpi_grid_cols(ui.window_size().0, sidebar_pref_collapsed);
         let mut actions = UsageOverviewActions::default();
 
-        padded_page(ui).gap(16.0).children(|ui| {
+        padded_page(ui).gap(16.0).show(|ui| {
             page_header_bar_with_title_slot(
                 ui,
                 &p,
@@ -194,13 +190,8 @@ impl ShellView {
                 },
             );
 
-            scroll_column(ui).gap(20.0).children(|ui| {
-                #[cfg(test)]
-                let mut rendered_sections: Vec<&'static str> = Vec::new();
-
+            scroll_column(ui).gap(20.0).show(|ui| {
                 if usage_unavailable {
-                    #[cfg(test)]
-                    rendered_sections.push("empty_state");
                     empty_state_card(
                         ui,
                         &p,
@@ -208,7 +199,7 @@ impl ShellView {
                         "未启用「用量记录与上下文分析」插件",
                         "安装并启用该插件后，即可持久化统计历史请求、Token 用量、缓存命中率与上下文窗口组成。各供应商套餐额度与账户余额请前往「模型供应商」查看。",
                         |ui| {
-                            ui.row().items_center().flex_wrap().gap(10.0).children(|ui| {
+                            ui.row().items_center().flex_wrap().gap(10.0).show(|ui| {
                                 if ui.button("前往插件市场安装").primary().clicked() {
                                     actions.open_usage_marketplace = true;
                                 }
@@ -219,15 +210,11 @@ impl ShellView {
                         },
                     );
                 } else {
-                    #[cfg(test)]
-                    rendered_sections.push("kpi_strip");
-
-
                     ui.grid_cols(kpi_cols)
                         .w_fill()
                         .gap(12.0)
                         .items_stretch()
-                        .children(|ui| {
+                        .show(|ui| {
                             render_kpi_card(ui, &p, 0, "今日请求", &req_note_parts, req_st, |ui| {
                                 kpi_metric_text(ui, p.text_primary, &req_val);
                             });
@@ -239,11 +226,10 @@ impl ShellView {
                                 &token_note_parts,
                                 token_st,
                                 |ui| {
-                                    let (_, in_resp) = ui
-                                        .row()
+                                    ui.row()
                                         .items_baseline()
                                         .gap(3.0)
-                                        .children_with_response(|ui| {
+                                        .show(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::CAPTION,
@@ -252,13 +238,11 @@ impl ShellView {
                                             );
                                             kpi_metric_text(ui, p.text_primary, &input_val);
                                         });
-                                    record_test_bound("kpi-token-input", in_resp.rect());
                                     label(ui, type_scale::SUB, p.text_tertiary, "/");
-                                    let (_, out_resp) = ui
-                                        .row()
+                                    ui.row()
                                         .items_baseline()
                                         .gap(3.0)
-                                        .children_with_response(|ui| {
+                                        .show(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::CAPTION,
@@ -267,7 +251,6 @@ impl ShellView {
                                             );
                                             kpi_metric_text(ui, p.text_primary, &output_val);
                                         });
-                                    record_test_bound("kpi-token-output", out_resp.rect());
                                 },
                             );
                             render_kpi_card(
@@ -296,8 +279,6 @@ impl ShellView {
 
                     render_usage_composition_card(ui, &p, &tel, tel.avg_thinking_ms);
 
-                    #[cfg(test)]
-                    rendered_sections.push("provider_quotas");
                     render_provider_quota_section(
                         ui,
                         &p,
@@ -313,8 +294,6 @@ impl ShellView {
 
 
                     if !live.pipeline.observers.is_empty() {
-                        #[cfg(test)]
-                        rendered_sections.push("pipeline_observers");
                         render_pipeline_observer_section(
                             ui,
                             &p,
@@ -324,8 +303,6 @@ impl ShellView {
                         );
                     }
                 }
-                #[cfg(test)]
-                TEST_USAGE_SECTIONS.with(|slot| *slot.borrow_mut() = rendered_sections);
             });
         });
 

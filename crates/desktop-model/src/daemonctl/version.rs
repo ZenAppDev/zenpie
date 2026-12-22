@@ -81,7 +81,7 @@ pub fn parse_daemon_version_output(stdout: &str) -> Option<String> {
         return None;
     }
     if trimmed.starts_with('{')
-        && let Ok(val) = serde_json::from_str::<Value>(trimmed)
+        && let Ok(val) = zenpie_x::json::from_str::<Value>(trimmed)
         && let Some(ver) = val.get("version").and_then(Value::as_str)
         && let Some(norm) = normalize_version(ver)
     {

@@ -1,6 +1,7 @@
 use super::conflicts::render_sync_conflict_sheet;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     drawer_header_bar, floating_page_drawer_sized, hairline_h, label, scroll_column,
     segmented_control,
@@ -232,190 +233,184 @@ pub fn render_sync_config_sheet(
         if drawer_header_bar(ui, p, dialog_title, None).clicked() {
             close_now = true;
         }
-        scroll_column(ui)
-            .px(20.0)
-            .py(16.0)
-            .gap(14.0)
-            .children(|ui| {
-                label(ui, type_scale::SUB, p.text_secondary, dialog_desc).w_fill();
+        scroll_column(ui).px(20.0).py(16.0).gap(14.0).show(|ui| {
+            label(ui, type_scale::SUB, p.text_secondary, dialog_desc).w_fill();
 
-                if let Some(err) = &state.error {
-                    label(ui, type_scale::SUB, p.error, err).w_fill();
-                }
-                if let Some(msg) = &state.test_msg {
-                    label(ui, type_scale::SUB, p.ok, msg).w_fill();
-                }
+            if let Some(err) = &state.error {
+                label(ui, type_scale::SUB, p.error, err).w_fill();
+            }
+            if let Some(msg) = &state.test_msg {
+                label(ui, type_scale::SUB, p.ok, msg).w_fill();
+            }
 
-                if single_target {
-                    ui.column().w_fill().gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, target_label);
+            if single_target {
+                ui.column().w_fill().gap(4.0).show(|ui| {
+                    label(ui, type_scale::SUB, p.text_primary, target_label);
+                    let mut input = ui
+                        .text_input(&mut state.target)
+                        .placeholder(target_ph)
+                        .mono()
+                        .w_fill();
+                    if !state.focus_key {
+                        input = input.autofocus();
+                    }
+                    drop(input);
+                    let typed = !state.target.trim().is_empty();
+                    let (hint_tone, hint_text) = match form_owner_repo(state) {
+                        Some((owner, repo)) => (p.ok, format!("已识别：{owner}/{repo}")),
+                        None if typed => (p.error, "认不出这个地址，请检查后重新粘贴".to_string()),
+                        None => (
+                            p.text_secondary,
+                            "owner/repo、github.com/owner/repo 或完整链接都行，粘进来自动识别"
+                                .to_string(),
+                        ),
+                    };
+                    label(ui, type_scale::CAPTION, hint_tone, hint_text).w_fill();
+                });
+            } else {
+                ui.row().w_fill().gap(10.0).show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, owner_label);
                         let mut input = ui
-                            .text_input(&mut state.target)
-                            .placeholder(target_ph)
+                            .text_input(&mut state.owner)
+                            .placeholder(owner_ph)
                             .mono()
                             .w_fill();
                         if !state.focus_key {
                             input = input.autofocus();
                         }
                         drop(input);
-                        let typed = !state.target.trim().is_empty();
-                        let (hint_tone, hint_text) = match form_owner_repo(state) {
-                            Some((owner, repo)) => (p.ok, format!("已识别：{owner}/{repo}")),
-                            None if typed => {
-                                (p.error, "认不出这个地址，请检查后重新粘贴".to_string())
-                            }
-                            None => (
-                                p.text_secondary,
-                                "owner/repo、github.com/owner/repo 或完整链接都行，粘进来自动识别"
-                                    .to_string(),
-                            ),
-                        };
-                        label(ui, type_scale::CAPTION, hint_tone, hint_text).w_fill();
                     });
-                } else {
-                    ui.row().w_fill().gap(10.0).children(|ui| {
-                        ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, owner_label);
-                            let mut input = ui
-                                .text_input(&mut state.owner)
-                                .placeholder(owner_ph)
-                                .mono()
-                                .w_fill();
-                            if !state.focus_key {
-                                input = input.autofocus();
-                            }
-                            drop(input);
-                        });
-                        ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, repo_label);
-                            ui.text_input(&mut state.repo)
-                                .placeholder(repo_ph)
-                                .mono()
-                                .w_fill();
-                        });
-                    });
-                }
-
-                ui.column().w_fill().gap(4.0).children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .gap(8.0)
-                        .children(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, token_label);
-                            if state.base.has_git_token
-                                && !state.clear_token
-                                && ui.button("清除已存令牌").ghost().clicked()
-                            {
-                                state.clear_token = true;
-                                state.token.clear();
-                            }
-                        });
-                    ui.text_input(&mut state.token)
-                        .password()
-                        .revealable()
-                        .placeholder(if state.base.has_git_token && !state.clear_token {
-                            "已保存令牌，留空就不改；填新的会覆盖"
-                        } else {
-                            token_ph
-                        })
-                        .mono()
-                        .w_fill();
-                    label(
-                        ui,
-                        type_scale::CAPTION,
-                        p.text_secondary,
-                        if state.clear_token {
-                            "保存后会删掉这台电脑上存的令牌。"
-                        } else {
-                            "令牌只存在这台电脑上，不会传到仓库。"
-                        },
-                    )
-                    .w_fill();
-                });
-
-                ui.row().w_fill().gap(10.0).children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "分支");
-                        ui.text_input(&mut state.branch)
-                            .placeholder("main")
+                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, repo_label);
+                        ui.text_input(&mut state.repo)
+                            .placeholder(repo_ph)
                             .mono()
                             .w_fill();
                     });
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "本机设备名称");
-                        ui.text_input(&mut state.device_name)
-                            .placeholder("留空自动使用本机名称（如 windows-pc）")
-                            .w_fill();
+                });
+            }
+
+            ui.column().w_fill().gap(4.0).show(|ui| {
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_between()
+                    .gap(8.0)
+                    .show(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, token_label);
+                        if state.base.has_git_token
+                            && !state.clear_token
+                            && ui.button("清除已存令牌").ghost().clicked()
+                        {
+                            state.clear_token = true;
+                            state.token.clear();
+                        }
                     });
-                });
-
-                ui.column().w_fill().gap(4.0).children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_primary,
-                        "每隔多少分钟自动检查更新（0 = 不自动，推荐 15）",
-                    );
-                    ui.text_input(&mut state.auto_fetch)
-                        .placeholder("0 表示手动检查，如 15")
-                        .w_fill();
-                });
-
-                ui.checkbox(
-                    &mut state.auto_sync,
-                    "检查到更新就自动同步（关掉就只提醒、不动手）",
-                );
-
-                ui.column().w_fill().gap(6.0).children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_primary,
-                        "两边都改了同一个文件时",
-                    );
-                    let is_manual = matches!(state.conflict_policy, SyncConflictPolicy::Manual);
-                    let labels = ["用较新的那份", "先问我"];
-                    if let Some(idx) = segmented_control(ui, p, &labels, usize::from(is_manual)) {
-                        state.conflict_policy = if idx == 1 {
-                            SyncConflictPolicy::Manual
-                        } else {
-                            SyncConflictPolicy::LatestWins
-                        };
-                    }
-                });
-
-                ui.column().w_fill().gap(4.0).children(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_primary,
-                        "同步恢复口令（可选，换电脑时用它解开加密内容）",
-                    );
-                    let mut key_input = ui
-                        .text_input(&mut state.sync_key_phrase)
-                        .password()
-                        .revealable()
-                        .placeholder("可选：填另一台电脑上生成的恢复口令")
-                        .w_fill();
-                    if state.focus_key {
-                        key_input = key_input.autofocus();
-                    }
-                    drop(key_input);
-                    label(
-                        ui,
-                        type_scale::CAPTION,
-                        p.text_secondary,
-                        if let Some(fp) = &state.base.sync_key_fingerprint {
-                            format!("已设置恢复口令（指纹 {fp}），留空就不改。")
-                        } else {
-                            "口令只存在这台电脑上，不会传到仓库。".into()
-                        },
-                    )
+                ui.text_input(&mut state.token)
+                    .password()
+                    .revealable()
+                    .placeholder(if state.base.has_git_token && !state.clear_token {
+                        "已保存令牌，留空就不改；填新的会覆盖"
+                    } else {
+                        token_ph
+                    })
+                    .mono()
                     .w_fill();
+                label(
+                    ui,
+                    type_scale::CAPTION,
+                    p.text_secondary,
+                    if state.clear_token {
+                        "保存后会删掉这台电脑上存的令牌。"
+                    } else {
+                        "令牌只存在这台电脑上，不会传到仓库。"
+                    },
+                )
+                .w_fill();
+            });
+
+            ui.row().w_fill().gap(10.0).show(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                    label(ui, type_scale::SUB, p.text_primary, "分支");
+                    ui.text_input(&mut state.branch)
+                        .placeholder("main")
+                        .mono()
+                        .w_fill();
+                });
+                ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                    label(ui, type_scale::SUB, p.text_primary, "本机设备名称");
+                    ui.text_input(&mut state.device_name)
+                        .placeholder("留空自动使用本机名称（如 windows-pc）")
+                        .w_fill();
                 });
             });
+
+            ui.column().w_fill().gap(4.0).show(|ui| {
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_primary,
+                    "每隔多少分钟自动检查更新（0 = 不自动，推荐 15）",
+                );
+                ui.text_input(&mut state.auto_fetch)
+                    .placeholder("0 表示手动检查，如 15")
+                    .w_fill();
+            });
+
+            ui.checkbox(
+                &mut state.auto_sync,
+                "检查到更新就自动同步（关掉就只提醒、不动手）",
+            );
+
+            ui.column().w_fill().gap(6.0).show(|ui| {
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_primary,
+                    "两边都改了同一个文件时",
+                );
+                let is_manual = matches!(state.conflict_policy, SyncConflictPolicy::Manual);
+                let labels = ["用较新的那份", "先问我"];
+                if let Some(idx) = segmented_control(ui, p, &labels, usize::from(is_manual)) {
+                    state.conflict_policy = if idx == 1 {
+                        SyncConflictPolicy::Manual
+                    } else {
+                        SyncConflictPolicy::LatestWins
+                    };
+                }
+            });
+
+            ui.column().w_fill().gap(4.0).show(|ui| {
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_primary,
+                    "同步恢复口令（可选，换电脑时用它解开加密内容）",
+                );
+                let mut key_input = ui
+                    .text_input(&mut state.sync_key_phrase)
+                    .password()
+                    .revealable()
+                    .placeholder("可选：填另一台电脑上生成的恢复口令")
+                    .w_fill();
+                if state.focus_key {
+                    key_input = key_input.autofocus();
+                }
+                drop(key_input);
+                label(
+                    ui,
+                    type_scale::CAPTION,
+                    p.text_secondary,
+                    if let Some(fp) = &state.base.sync_key_fingerprint {
+                        format!("已设置恢复口令（指纹 {fp}），留空就不改。")
+                    } else {
+                        "口令只存在这台电脑上，不会传到仓库。".into()
+                    },
+                )
+                .w_fill();
+            });
+        });
 
         hairline_h(ui, p);
         ui.row()
@@ -426,8 +421,8 @@ pub fn render_sync_config_sheet(
             .items_center()
             .justify_between()
             .gap(8.0)
-            .children(|ui| {
-                ui.row().items_center().gap(6.0).children(|ui| {
+            .show(|ui| {
+                ui.row().items_center().gap(6.0).show(|ui| {
                     if ui
                         .button(if state.testing {
                             "测试中…"
@@ -455,7 +450,7 @@ pub fn render_sync_config_sheet(
                     }
                 });
 
-                ui.row().items_center().gap(8.0).children(|ui| {
+                ui.row().items_center().gap(8.0).show(|ui| {
                     if ui.button("取消").ghost().clicked() {
                         close_now = true;
                     }
@@ -671,40 +666,36 @@ pub fn render_sync_snapshot_sheet(
         }
         let has_payload = !state.payload.trim().is_empty();
 
-        scroll_column(ui)
-            .px(20.0)
-            .py(16.0)
-            .gap(12.0)
-            .children(|ui| {
-                label(
-                    ui,
-                    type_scale::SUB,
-                    p.text_secondary,
-                    "适用于离线电脑间的配置迁移，导入时会自动使用本机主密钥重新加密保存。",
+        scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
+            label(
+                ui,
+                type_scale::SUB,
+                p.text_secondary,
+                "适用于离线电脑间的配置迁移，导入时会自动使用本机主密钥重新加密保存。",
+            )
+            .w_fill();
+
+            ui.checkbox(
+                &mut state.include_secrets,
+                "导出时包含未加密的 API 密钥（高度敏感，仅限离线安全传输）",
+            );
+
+            if let Some(err) = &state.error {
+                label(ui, type_scale::SUB, p.error, err).w_fill();
+            }
+            if let Some(msg) = &state.status_msg {
+                label(ui, type_scale::SUB, p.ok, msg).w_fill();
+            }
+
+            ui.textarea(&mut state.payload)
+                .placeholder(
+                    "点击「导出配置」生成 JSON，或粘贴来自其他电脑的配置 JSON 后点击「导入配置」…",
                 )
+                .multiline(14)
+                .mono()
+                .h(320.0)
                 .w_fill();
-
-                ui.checkbox(
-                    &mut state.include_secrets,
-                    "导出时包含未加密的 API 密钥（高度敏感，仅限离线安全传输）",
-                );
-
-                if let Some(err) = &state.error {
-                    label(ui, type_scale::SUB, p.error, err).w_fill();
-                }
-                if let Some(msg) = &state.status_msg {
-                    label(ui, type_scale::SUB, p.ok, msg).w_fill();
-                }
-
-                ui.textarea(&mut state.payload)
-                    .placeholder(
-                        "点击「导出配置」生成 JSON，或粘贴来自其他电脑的配置 JSON 后点击「导入配置」…",
-                    )
-                    .multiline(14)
-                    .mono()
-                    .h(320.0)
-                    .w_fill();
-            });
+        });
 
         hairline_h(ui, p);
         ui.row()
@@ -715,8 +706,8 @@ pub fn render_sync_snapshot_sheet(
             .items_center()
             .justify_between()
             .gap(8.0)
-            .children(|ui| {
-                ui.row().items_center().gap(6.0).children(|ui| {
+            .show(|ui| {
+                ui.row().items_center().gap(6.0).show(|ui| {
                     if ui
                         .button(if state.busy {
                             "处理中…"
@@ -740,7 +731,7 @@ pub fn render_sync_snapshot_sheet(
                     }
                 });
 
-                ui.row().items_center().gap(8.0).children(|ui| {
+                ui.row().items_center().gap(8.0).show(|ui| {
                     if ui.button("关闭").ghost().clicked() {
                         close_now = true;
                     }

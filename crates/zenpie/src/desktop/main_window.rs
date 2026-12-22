@@ -340,6 +340,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
         saved_prefs.window.clone()
     };
 
+    let waker_slot: Arc<RwLock<Option<Waker>>> = Arc::new(RwLock::new(None));
     let (gui_cmd_tx, gui_cmd_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut _single_instance: Option<InstanceGuard> = None;
     if !args.demo
@@ -348,7 +349,12 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
     {
         let _ = dirs.ensure();
         process_link::ensure_tray_running(&dirs.runtime, home.as_deref());
-        match acquire_gui_instance(&dirs.runtime, &gui_cmd_tx, &args.initial_open_request()) {
+        match acquire_gui_instance(
+            &dirs.runtime,
+            &gui_cmd_tx,
+            &args.initial_open_request(),
+            &waker_slot,
+        ) {
             Ok(Some(guard)) => _single_instance = Some(guard),
             Ok(None) => return ExitCode::SUCCESS,
             Err(e) => {
@@ -370,7 +376,6 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
     );
 
     let exit_after_done = Arc::new(AtomicBool::new(false));
-    let waker_slot: Arc<RwLock<Option<Waker>>> = Arc::new(RwLock::new(None));
 
     if let Some(delay) = args.exit_after {
         let done = Arc::clone(&exit_after_done);

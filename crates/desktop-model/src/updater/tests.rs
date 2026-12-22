@@ -146,7 +146,7 @@ fn has_pending_update_and_manifest_drain_targets_validate_staged_manifest() {
         };
         std::fs::write(
             &manifest_path,
-            serde_json::to_vec(&manifest).expect("serialize manifest"),
+            zenpie_x::json::to_vec(&manifest).expect("serialize manifest"),
         )
         .expect("write manifest");
     };
@@ -200,7 +200,7 @@ async fn restart_to_apply_drains_daemon_and_writes_gui_relaunch_args() {
     };
     std::fs::write(
         &manifest_path,
-        serde_json::to_vec(&manifest).expect("serialize manifest"),
+        zenpie_x::json::to_vec(&manifest).expect("serialize manifest"),
     )
     .expect("write manifest");
 
@@ -239,9 +239,10 @@ async fn restart_to_apply_drains_daemon_and_writes_gui_relaunch_args() {
                     let stop_tx = Arc::clone(&stop_tx);
                     let stopped_c = Arc::clone(&stopped_c);
                     async move {
-                        let v: serde_json::Value = serde_json::from_slice(&req).unwrap_or_default();
+                        let v: serde_json::Value =
+                            zenpie_x::json::from_slice(&req).unwrap_or_default();
                         match v.get("cmd").and_then(serde_json::Value::as_str) {
-                            Some("status") => serde_json::to_vec(&serde_json::json!({
+                            Some("status") => zenpie_x::json::to_vec(&serde_json::json!({
                                 "ok": {
                                     "version": "0.0.1",
                                     "inference_addr": addr_str,
@@ -280,7 +281,7 @@ async fn restart_to_apply_drains_daemon_and_writes_gui_relaunch_args() {
     armed.cancel();
 
     let persisted: zenpie_x::ota::PendingManifest =
-        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
+        zenpie_x::json::from_slice(&std::fs::read(&manifest_path).expect("read manifest"))
             .expect("parse persisted manifest");
     assert_eq!(
         persisted.relaunch_args,
@@ -431,7 +432,7 @@ fn staged_manifest_on_disk_hydrates_ready_state() {
     };
     std::fs::write(
         update_dir.join("manifest.json"),
-        serde_json::to_vec(&manifest).expect("manifest json"),
+        zenpie_x::json::to_vec(&manifest).expect("manifest json"),
     )
     .expect("write manifest");
 
@@ -468,13 +469,15 @@ fn ensure_relaunch_args_writes_tray_and_gui_args_to_memory_and_disk() {
     ensure_relaunch_args(&manifest_path, &mut manifest, &["--tray"]).expect("tray args");
     assert_eq!(manifest.relaunch_args, vec!["--tray"]);
     let disk_tray: zenpie_x::ota::PendingManifest =
-        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read tray")).expect("parse");
+        zenpie_x::json::from_slice(&std::fs::read(&manifest_path).expect("read tray"))
+            .expect("parse");
     assert_eq!(disk_tray.relaunch_args, vec!["--tray"]);
 
     ensure_relaunch_args(&manifest_path, &mut manifest, &["--gui"]).expect("gui args");
     assert_eq!(manifest.relaunch_args, vec!["--gui"]);
     let disk_vis: zenpie_x::ota::PendingManifest =
-        serde_json::from_slice(&std::fs::read(&manifest_path).expect("read vis")).expect("parse");
+        zenpie_x::json::from_slice(&std::fs::read(&manifest_path).expect("read vis"))
+            .expect("parse");
     assert_eq!(disk_vis.relaunch_args, vec!["--gui"]);
 }
 
@@ -529,7 +532,7 @@ fn dropping_updater_cancels_armed_background_helper_instead_of_leaving_artifact(
     };
     std::fs::write(
         &manifest_path,
-        serde_json::to_vec(&manifest).expect("manifest json"),
+        zenpie_x::json::to_vec(&manifest).expect("manifest json"),
     )
     .expect("write manifest");
 
@@ -586,7 +589,7 @@ fn hydrate_staged_from_disk_promotes_available_failed_and_up_to_date_states_to_r
     };
     std::fs::write(
         update_dir.join("manifest.json"),
-        serde_json::to_vec(&manifest).expect("manifest json"),
+        zenpie_x::json::to_vec(&manifest).expect("manifest json"),
     )
     .expect("write manifest");
 

@@ -310,7 +310,7 @@ pub fn normalize_lf(text: &str) -> Vec<u8> {
 }
 
 pub fn canonical_json_bytes(value: &Value) -> Vec<u8> {
-    let mut bytes = serde_json::to_vec_pretty(value).unwrap_or_else(|_| b"{}".to_vec());
+    let mut bytes = crate::json::to_vec_pretty(value).unwrap_or_else(|_| b"{}".to_vec());
     if !bytes.is_empty() && !bytes.ends_with(b"\n") {
         bytes.push(b'\n');
     }

@@ -3,6 +3,7 @@ use super::route_detail::short_strategy_label;
 use super::route_schema::RouterUiSchema;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::agents::{effort_display_label, inline_choice_pill};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{info_pill, label, mono_chip, segmented_control, subtle_pill};
 use crate::ui::key_sheet::format_context_tokens;
 use cpui::Ui;
@@ -47,8 +48,8 @@ pub fn render_reasoning_property_row(
         .items_center()
         .flex_wrap()
         .gap(12.0)
-        .children(|ui| {
-            ui.row().w(PROPERTY_LABEL_W).items_center().children(|ui| {
+        .show(|ui| {
+            ui.row().w(PROPERTY_LABEL_W).items_center().show(|ui| {
                 label(ui, type_scale::SUB, p.text_secondary, "推理范围");
             });
             ui.row()
@@ -56,7 +57,7 @@ pub fn render_reasoning_property_row(
                 .items_center()
                 .flex_wrap()
                 .gap(6.0)
-                .children(|ui| {
+                .show(|ui| {
                     if !read_only {
                         if let Some(tab) =
                             segmented_control(ui, p, &["自动", "自定义"], usize::from(is_custom))
@@ -143,8 +144,8 @@ pub fn render_context_property_row(
         .items_center()
         .flex_wrap()
         .gap(12.0)
-        .children(|ui| {
-            ui.row().w(PROPERTY_LABEL_W).items_center().children(|ui| {
+        .show(|ui| {
+            ui.row().w(PROPERTY_LABEL_W).items_center().show(|ui| {
                 label(ui, type_scale::SUB, p.text_secondary, "上下文长度");
             });
             ui.row()
@@ -152,7 +153,7 @@ pub fn render_context_property_row(
                 .items_center()
                 .flex_wrap()
                 .gap(6.0)
-                .children(|ui| {
+                .show(|ui| {
                     if read_only {
                         let display = explicit_ctx
                             .or(auto_ctx)
@@ -223,8 +224,8 @@ pub fn render_strategy_property_row(
         .items_center()
         .flex_wrap()
         .gap(12.0)
-        .children(|ui| {
-            ui.row().w(PROPERTY_LABEL_W).items_center().children(|ui| {
+        .show(|ui| {
+            ui.row().w(PROPERTY_LABEL_W).items_center().show(|ui| {
                 label(ui, type_scale::SUB, p.text_secondary, "路由策略");
             });
             if read_only {

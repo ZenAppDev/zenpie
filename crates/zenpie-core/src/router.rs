@@ -267,11 +267,11 @@ impl RouterConfig {
         let mut obj = Map::new();
         obj.insert(
             "routes".into(),
-            serde_json::to_value(&self.routes).unwrap_or_else(|_| json!([])),
+            zenpie_x::json::to_value(&self.routes).unwrap_or_else(|_| json!([])),
         );
         obj.insert(
             "aliases".into(),
-            serde_json::to_value(&self.aliases).unwrap_or_else(|_| json!({})),
+            zenpie_x::json::to_value(&self.aliases).unwrap_or_else(|_| json!({})),
         );
         if let Some(def) = &self.default_route {
             obj.insert("default_route".into(), json!(def));
@@ -279,7 +279,8 @@ impl RouterConfig {
         if !self.disabled_direct_models.is_empty() {
             obj.insert(
                 "disabled_direct_models".into(),
-                serde_json::to_value(&self.disabled_direct_models).unwrap_or_else(|_| json!([])),
+                zenpie_x::json::to_value(&self.disabled_direct_models)
+                    .unwrap_or_else(|_| json!([])),
             );
         }
         Value::Object(obj)

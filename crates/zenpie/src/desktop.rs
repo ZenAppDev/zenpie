@@ -13,6 +13,8 @@ mod macos_backdrop;
 #[cfg(target_os = "macos")]
 mod macos_login_item;
 #[cfg(target_os = "macos")]
+mod macos_objc;
+#[cfg(target_os = "macos")]
 mod macos_tray_anchor;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod native_tray;
@@ -20,6 +22,8 @@ mod native_tray;
 mod tray_app;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod tray_coordinator;
+#[cfg(windows)]
+mod win_ffi;
 #[cfg(windows)]
 mod win_shell;
 #[cfg(windows)]

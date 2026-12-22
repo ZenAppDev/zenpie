@@ -218,7 +218,7 @@ async fn spawn(
         loop {
             match lines.next_line().await {
                 Ok(Some(line)) => {
-                    if let Ok(v) = serde_json::from_str::<Value>(&line)
+                    if let Ok(v) = zenpie_x::json::from_str::<Value>(&line)
                         && v["event"] == "ready"
                     {
                         return true;
@@ -259,7 +259,6 @@ pub struct DaemonCtl {
     admin: AdminClient,
     inference: String,
     attached: bool,
-    upgraded_from: Option<String>,
 }
 
 impl DaemonCtl {
@@ -284,7 +283,6 @@ impl DaemonCtl {
         endpoint: &Endpoint,
         child: Option<Child>,
         attached: bool,
-        upgraded_from: Option<String>,
         initial_status: Option<Value>,
     ) -> Result<Self, DaemonError> {
         let status = match initial_status {
@@ -319,7 +317,6 @@ impl DaemonCtl {
             admin,
             inference,
             attached,
-            upgraded_from,
         })
     }
 
@@ -332,7 +329,6 @@ impl DaemonCtl {
 
         let configured_addrs =
             collect_loopback_addrs([opts.inference_addr.as_str(), opts.admin_addr.as_str()]);
-        let mut upgraded_from: Option<String> = None;
 
         for attempt in 0..MAX_START_ATTEMPTS {
             match probe_ipc_state(&endpoint).await {
@@ -361,7 +357,6 @@ impl DaemonCtl {
                                 DEFAULT_STOP_TIMEOUT,
                             )
                             .await?;
-                            upgraded_from = Some(running);
                             continue;
                         }
                         VersionAlignmentDecision::SkipCheck
@@ -381,7 +376,6 @@ impl DaemonCtl {
                         &endpoint,
                         None,
                         true,
-                        None,
                         Some(running_status),
                     )
                     .await
@@ -465,7 +459,6 @@ impl DaemonCtl {
                                 DEFAULT_STOP_TIMEOUT,
                             )
                             .await?;
-                            upgraded_from = from_ver;
                             continue;
                         }
                         IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
@@ -538,7 +531,6 @@ impl DaemonCtl {
                                 &endpoint,
                                 Some(*child),
                                 false,
-                                upgraded_from,
                                 None,
                             )
                             .await;
@@ -601,7 +593,7 @@ impl DaemonCtl {
         let path = dirs.data.join(ADMIN_KEY_FILE);
         let stored: Option<KeyFile> = std::fs::read(&path)
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
+            .and_then(|b| zenpie_x::json::from_slice(&b).ok());
         if let Some(k) = &stored {
             let client =
                 AdminClient::new(base, &k.secret).map_err(|e| DaemonError::Api(e.to_string()))?;
@@ -616,8 +608,8 @@ impl DaemonCtl {
         )
         .await?;
         let key: KeyFile =
-            serde_json::from_value(issued).map_err(|e| DaemonError::Ipc(e.to_string()))?;
-        zenpie_x::atomic_write(&path, &serde_json::to_vec(&key).map_err(io)?).map_err(io)?;
+            zenpie_x::json::from_value(issued).map_err(|e| DaemonError::Ipc(e.to_string()))?;
+        zenpie_x::atomic_write(&path, &zenpie_x::json::to_vec(&key).map_err(io)?).map_err(io)?;
         let _ = zenpie_x::dirs::restrict_file(&path);
         AdminClient::new(base, &key.secret).map_err(|e| DaemonError::Api(e.to_string()))
     }
@@ -632,10 +624,6 @@ impl DaemonCtl {
 
     pub fn attached(&self) -> bool {
         self.attached
-    }
-
-    pub fn upgraded_from(&self) -> Option<&str> {
-        self.upgraded_from.as_deref()
     }
 
     pub fn dirs(&self) -> &Dirs {

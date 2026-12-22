@@ -1,12 +1,18 @@
 #![expect(
     unsafe_code,
-    reason = "macOS 玻璃透底主题（SakuraGlass / 磨砂黑曜等）需通过 libobjc 在 NSWindow 上配置 NSVisualEffectView 与 NSAppearance"
+    reason = "macOS 玻璃透底主题需通过 libobjc 在 NSWindow 上配置 NSVisualEffectView 与 NSAppearance"
 )]
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_void};
 
 use cpui::raw_window_handle::RawWindowHandle;
 use zenpie_desktop::tokens::WindowBackdrop;
+
+use super::macos_objc::{
+    AutoreleasePool, class, msg_add_subview_positioned, msg_bool_ptr, msg_id, msg_id_ptr,
+    msg_id_rect, msg_id_usize, msg_rect, msg_usize, msg_void, msg_void_bool, msg_void_f64,
+    msg_void_isize, msg_void_ptr, msg_void_rect, msg_void_usize, ns_string, sel,
+};
 
 const NS_WINDOW_BELOW: isize = -1;
 const NS_WINDOW_STYLE_MASK_TITLED: usize = 1 << 0;
@@ -17,199 +23,6 @@ const NS_VISUAL_EFFECT_MATERIAL_HUD_WINDOW: isize = 13;
 const NS_VISUAL_EFFECT_MATERIAL_UNDER_WINDOW_BG: isize = 21;
 const NS_VIEW_WIDTH_HEIGHT_SIZABLE: usize = 2 | 16;
 const BACKDROP_VIEW_ID: &CStr = c"ZenPieBackdropEffectView";
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct NsPoint {
-    x: f64,
-    y: f64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct NsSize {
-    width: f64,
-    height: f64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct NsRect {
-    origin: NsPoint,
-    size: NsSize,
-}
-
-#[link(name = "objc")]
-unsafe extern "C" {
-    fn objc_getClass(name: *const c_char) -> *mut c_void;
-    fn sel_registerName(name: *const c_char) -> *mut c_void;
-    fn objc_msgSend();
-    #[cfg(target_arch = "x86_64")]
-    fn objc_msgSend_stret();
-    fn objc_autoreleasePoolPush() -> *mut c_void;
-    fn objc_autoreleasePoolPop(pool: *mut c_void);
-}
-
-struct AutoreleasePool(*mut c_void);
-
-impl AutoreleasePool {
-    fn new() -> Self {
-        Self(unsafe { objc_autoreleasePoolPush() })
-    }
-}
-
-impl Drop for AutoreleasePool {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { objc_autoreleasePoolPop(self.0) };
-        }
-    }
-}
-
-#[inline]
-unsafe fn sel(name: &CStr) -> *mut c_void {
-    unsafe { sel_registerName(name.as_ptr()) }
-}
-
-#[inline]
-unsafe fn msg_id(receiver: *mut c_void, selector: *mut c_void) -> *mut c_void {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector) }
-}
-
-#[inline]
-unsafe fn msg_id_ptr(
-    receiver: *mut c_void,
-    selector: *mut c_void,
-    arg: *const c_void,
-) -> *mut c_void {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void) -> *mut c_void =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector, arg) }
-}
-
-#[inline]
-unsafe fn msg_id_usize(receiver: *mut c_void, selector: *mut c_void, arg: usize) -> *mut c_void {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> *mut c_void =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector, arg) }
-}
-
-#[inline]
-unsafe fn msg_id_rect(receiver: *mut c_void, selector: *mut c_void, rect: NsRect) -> *mut c_void {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, NsRect) -> *mut c_void =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector, rect) }
-}
-
-#[inline]
-unsafe fn msg_void(receiver: *mut c_void, selector: *mut c_void) {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector) };
-}
-
-#[inline]
-unsafe fn msg_rect(receiver: *mut c_void, selector: *mut c_void) -> NsRect {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let mut out = NsRect {
-            origin: NsPoint { x: 0.0, y: 0.0 },
-            size: NsSize {
-                width: 0.0,
-                height: 0.0,
-            },
-        };
-        let f: unsafe extern "C" fn(*mut NsRect, *mut c_void, *mut c_void) =
-            unsafe { std::mem::transmute(objc_msgSend_stret as *const ()) };
-        unsafe { f(&raw mut out, receiver, selector) };
-        out
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> NsRect =
-            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-        unsafe { f(receiver, selector) }
-    }
-}
-
-#[inline]
-unsafe fn msg_void_f64(receiver: *mut c_void, selector: *mut c_void, arg: f64) {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, f64) =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector, arg) };
-}
-
-#[inline]
-unsafe fn msg_usize(receiver: *mut c_void, selector: *mut c_void) -> usize {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector) }
-}
-
-#[inline]
-unsafe fn msg_bool_ptr(receiver: *mut c_void, selector: *mut c_void, arg: *const c_void) -> bool {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void) -> i8 =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector, arg) != 0 }
-}
-
-#[inline]
-unsafe fn msg_void_bool(receiver: *mut c_void, selector: *mut c_void, arg: bool) {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, i8) =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector, i8::from(arg)) };
-}
-
-#[inline]
-unsafe fn msg_void_ptr(receiver: *mut c_void, selector: *mut c_void, arg: *const c_void) {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void) =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector, arg) };
-}
-
-#[inline]
-unsafe fn msg_void_isize(receiver: *mut c_void, selector: *mut c_void, arg: isize) {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, isize) =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector, arg) };
-}
-
-#[inline]
-unsafe fn msg_void_usize(receiver: *mut c_void, selector: *mut c_void, arg: usize) {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector, arg) };
-}
-
-#[inline]
-unsafe fn msg_void_rect(receiver: *mut c_void, selector: *mut c_void, rect: NsRect) {
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, NsRect) =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(receiver, selector, rect) };
-}
-
-#[inline]
-unsafe fn msg_add_subview_positioned(
-    parent: *mut c_void,
-    subview: *mut c_void,
-    place: isize,
-    other: *const c_void,
-) {
-    let selector = unsafe { sel(c"addSubview:positioned:relativeTo:") };
-    let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, isize, *const c_void) =
-        unsafe { std::mem::transmute(objc_msgSend as *const ()) };
-    unsafe { f(parent, selector, subview, place, other) };
-}
-
-unsafe fn ns_string(cstr: &CStr) -> *mut c_void {
-    let cls = unsafe { objc_getClass(c"NSString".as_ptr()) };
-    if cls.is_null() {
-        return std::ptr::null_mut();
-    }
-    unsafe { msg_id_ptr(cls, sel(c"stringWithUTF8String:"), cstr.as_ptr().cast()) }
-}
 
 unsafe fn find_backdrop_view(content_view: *mut c_void, id_str: *mut c_void) -> *mut c_void {
     let subviews = unsafe { msg_id(content_view, sel(c"subviews")) };
@@ -249,7 +62,7 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
             return;
         }
 
-        let appearance_cls = objc_getClass(c"NSAppearance".as_ptr());
+        let appearance_cls = class(c"NSAppearance");
         if !appearance_cls.is_null() {
             let name = ns_string(if is_dark {
                 c"NSAppearanceNameDarkAqua"
@@ -290,7 +103,7 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
         };
 
         if let Some(mat) = material {
-            let color_cls = objc_getClass(c"NSColor".as_ptr());
+            let color_cls = class(c"NSColor");
             if !color_cls.is_null() {
                 let clear = msg_id(color_cls, sel(c"clearColor"));
                 msg_void_bool(ns_window, sel(c"setOpaque:"), false);
@@ -303,7 +116,7 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
             let effect_view = if !existing.is_null() {
                 existing
             } else {
-                let cls = objc_getClass(c"NSVisualEffectView".as_ptr());
+                let cls = class(c"NSVisualEffectView");
                 if cls.is_null() {
                     return;
                 }
@@ -358,7 +171,7 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
                 msg_void_bool(existing, sel(c"setHidden:"), true);
             }
             if matches!(backdrop, WindowBackdrop::Transparent) {
-                let color_cls = objc_getClass(c"NSColor".as_ptr());
+                let color_cls = class(c"NSColor");
                 if !color_cls.is_null() {
                     let clear = msg_id(color_cls, sel(c"clearColor"));
                     msg_void_bool(ns_window, sel(c"setOpaque:"), false);
@@ -367,7 +180,7 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
                     }
                 }
             } else {
-                let color_cls = objc_getClass(c"NSColor".as_ptr());
+                let color_cls = class(c"NSColor");
                 if !color_cls.is_null() {
                     let bg = msg_id(color_cls, sel(c"windowBackgroundColor"));
                     if !bg.is_null() {

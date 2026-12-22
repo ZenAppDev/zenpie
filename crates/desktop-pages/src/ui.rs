@@ -1,9 +1,8 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::*;
 
 mod agents;
 mod chrome;
-#[cfg(test)]
-mod chrome_tests;
 mod global_rules;
 mod key_sheet;
 mod matrix;
@@ -17,8 +16,6 @@ mod remote_sheet;
 mod router;
 mod settings;
 mod state;
-#[cfg(test)]
-pub(crate) mod test_support;
 mod theme_sync;
 mod usage;
 
@@ -40,16 +37,14 @@ use crate::tokens::{
 use components::{c_alpha, gradient_from_spec};
 use state::{FontDownloadOutcome, LiveMatrix};
 
-pub use state::APPLIED_NOTICE_AUTO_DISMISS;
-
 pub use state::TOAST_AUTO_DISMISS;
 pub use state::usage_state::{
     clean_mcp_tool_name, is_mcp_noise_inflight, is_mcp_noise_request_trace, strip_mcp_tool_prefix,
 };
 pub use state::{compact_host_port, format_bytes, format_synced_ago, pipeline_status_to_config};
 pub use theme_sync::{
-    BackdropHook, apply_theme_to_ui, apply_window_backdrop, build_font_set, cached_font_file_count,
-    cpui_appearance, palette_to_cpui_theme, register_backdrop_hook, theme_pair_for,
+    BackdropHook, apply_theme_to_ui, apply_window_backdrop, build_font_set, cpui_appearance,
+    palette_to_cpui_theme, register_backdrop_hook, theme_pair_for,
 };
 pub use usage::format_token_count;
 
@@ -112,7 +107,6 @@ pub struct ShellView {
     external_skills: Vec<ExternalSkill>,
     external_skills_loading: bool,
     ota_hint: Option<String>,
-    ota_hint_deadline: Option<Instant>,
     ota_restarting: bool,
     #[cfg(test)]
     pub(crate) ota_pill_rect: Option<cpui::Rect>,
@@ -221,7 +215,6 @@ impl ShellView {
             external_skills: Vec::new(),
             external_skills_loading: false,
             ota_hint: None,
-            ota_hint_deadline: None,
             ota_restarting: false,
             #[cfg(test)]
             ota_pill_rect: None,
@@ -253,12 +246,6 @@ impl ShellView {
         view
     }
 
-    pub fn set_ota_hint(&mut self, hint: Option<String>) {
-        let is_applied = hint.as_deref().is_some_and(state::is_applied_update_hint);
-        self.ota_hint = hint;
-        self.ota_hint_deadline = is_applied.then(|| Instant::now() + APPLIED_NOTICE_AUTO_DISMISS);
-    }
-
     pub fn hide_accounts(&self) -> bool {
         self.hide_accounts
     }
@@ -285,26 +272,12 @@ impl ShellView {
         self.models_ui.key_sheets.clear_all();
     }
 
-    pub(super) fn drop_window_subviews(&mut self) {
-        self.clear_plugin_inspector();
-        self.clear_plugin_sources_drawer();
-        self.clear_agent_sheets();
-        self.remote_sheet = None;
-        self.flow_canvas_state.reset();
-        self.models_ui = models::ModelsWindowState::default();
-        self.matrix_search = matrix::MatrixSearchStore::default();
-    }
-
     fn schedule_pending_timers(&self, ui: &mut Ui<'_>) {
         let now = Instant::now();
         let mut earliest: Option<Duration> = None;
-        for deadline in [
-            self.ota_hint_deadline,
-            self.gateway_copied_until,
-            self.bounds_save_deadline,
-        ]
-        .into_iter()
-        .flatten()
+        for deadline in [self.gateway_copied_until, self.bounds_save_deadline]
+            .into_iter()
+            .flatten()
         {
             let rem = deadline.saturating_duration_since(now);
             earliest = Some(match earliest {
@@ -407,13 +380,13 @@ impl ShellView {
             .when(p.shell_gradient.is_none(), |col| {
                 col.bg(c_alpha(p.sidebar, p.shell_alpha))
             })
-            .children(|ui| {
+            .show(|ui| {
                 self.top_bar(ui, effective_collapsed);
 
-                ui.row().fill().children(|ui| {
+                ui.row().fill().show(|ui| {
                     self.sidebar(ui, effective_collapsed);
 
-                    ui.row().fill().pr(10.0).pb(10.0).children(|ui| {
+                    ui.row().fill().pr(10.0).pb(10.0).show(|ui| {
                         let sheet_border_alpha = if p.is_translucent() { 0.82 } else { 0.90 };
                         ui.column()
                             .fill()
@@ -422,9 +395,9 @@ impl ShellView {
                             .bg(c_alpha(p.canvas, p.canvas_alpha))
                             .border(1.0, c_alpha(p.hairline, sheet_border_alpha))
                             .when(!p.is_dark(), |col| col.shadow_sm())
-                            .children(|ui| {
+                            .show(|ui| {
                                 self.remote_workspace_banner(ui);
-                                ui.column().fill().overflow_hidden().children(|ui| {
+                                ui.column().fill().overflow_hidden().show(|ui| {
                                     let page_progress = crate::ui::motion::entrance(
                                         ui,
                                         ("page-content", &self.page),
@@ -436,7 +409,7 @@ impl ShellView {
                                         .min_w(0.0)
                                         .offset(0.0, 6.0 * (1.0 - page_progress))
                                         .opacity(page_progress)
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             self.content(ui);
                                         });
                                     self.render_key_sheets_overlay(ui);

@@ -170,7 +170,7 @@ pub struct LocalCallbackListener {
 }
 
 impl LocalCallbackListener {
-    #[cfg(any(test, feature = "test-probes"))]
+    #[cfg(test)]
     pub fn start(target: &LocalCallbackTarget) -> Result<Self, String> {
         Self::start_with_timeout_and_waker(target, CALLBACK_TIMEOUT, None)
     }
@@ -182,7 +182,7 @@ impl LocalCallbackListener {
         Self::start_with_timeout_and_waker(target, CALLBACK_TIMEOUT, waker)
     }
 
-    #[cfg(any(test, feature = "test-probes"))]
+    #[cfg(test)]
     pub fn start_with_timeout(
         target: &LocalCallbackTarget,
         timeout: Duration,

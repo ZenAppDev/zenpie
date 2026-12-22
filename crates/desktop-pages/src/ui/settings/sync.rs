@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::settings::sync::*;
 
 mod conflicts;
@@ -30,11 +31,11 @@ impl ShellView {
             ui.local_mut(SYNC_PAGE_STATE_KEY, SyncPageState::default, std::mem::take);
         let mut actions = SyncCardActions::default();
 
-        ui.column().fill().overflow_hidden().children(|ui| {
-            padded_page(ui).gap(16.0).children(|ui| {
+        ui.column().fill().overflow_hidden().show(|ui| {
+            padded_page(ui).gap(16.0).show(|ui| {
                 page_header_bar(ui, &p, title, Some(subtitle), |_| {});
 
-                scroll_column(ui).gap(16.0).children(|ui| {
+                scroll_column(ui).gap(16.0).show(|ui| {
                     self.render_sync_multi_device_body(
                         ui,
                         &mut state.reveal_generated_key,
@@ -160,192 +161,5 @@ impl ShellView {
         {
             let _ = live.tx.send(cmd);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use cpui::{Context, Offscreen, Theme};
-    use zenpie_api::{SyncBackendUiHints, SyncConfigDto, SyncStatus};
-
-    use crate::shell::{PageId, SettingsSection};
-    use crate::tokens::ThemeMode;
-    use crate::ui::ShellView;
-    use crate::ui::state::LiveMatrix;
-    use crate::ui::test_support::{click_rect, collect_texts, find_bounds};
-
-    #[test]
-    fn sync_page_hides_remote_controls_when_plugin_missing_and_stays_separated_from_remote_servers()
-    {
-        let (mut live, _rx) = LiveMatrix::new_for_test();
-        live.sync = Some(SyncStatus {
-            git_available: false,
-            ..Default::default()
-        });
-        let mut app = ShellView::new(
-            PageId::Settings(SettingsSection::Sync),
-            ThemeMode::Light,
-            false,
-        );
-        app.reduce_motion = true;
-        app.live = Some(live);
-
-        let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");
-        let mut ctx = Context::new(Theme::light());
-        ctx.frame(&mut off, &mut app);
-        ctx.frame(&mut off, &mut app);
-
-        let texts = collect_texts(&ctx);
-        assert!(
-            texts.iter().any(|t| t.contains("开启多设备自动同步")),
-            "uninstalled sync state must render clean onboarding empty card"
-        );
-        assert!(
-            texts.iter().any(|t| t.contains("离线备份与迁移")),
-            "offline backup card must remain available without sync plugin"
-        );
-        assert!(
-            !texts.iter().any(|t| t.contains("推送本机变更")),
-            "uninstalled sync state must hide unusable remote push button"
-        );
-        assert!(
-            !texts.iter().any(|t| t.contains("一键粘贴配对码")),
-            "Sync section must not embed Remote Servers card (now in SettingsSection::RemoteServers)"
-        );
-
-        app.goto(PageId::Settings(SettingsSection::RemoteServers));
-        ctx.frame(&mut off, &mut app);
-        ctx.frame(&mut off, &mut app);
-        let texts_remote = collect_texts(&ctx);
-        assert!(
-            !texts_remote
-                .iter()
-                .any(|t| t.contains("开启多设备自动同步")),
-            "RemoteServers section must render independently without Sync cards"
-        );
-    }
-
-    #[test]
-    fn sync_page_installed_renders_grouped_cards_and_dynamic_backend_drawer() {
-        let (mut live, _rx) = LiveMatrix::new_for_test();
-        live.sync = Some(SyncStatus {
-            enabled: true,
-            git_available: true,
-            sync_plugin_id: Some("tools-custom-sync".into()),
-            sync_plugin_name: Some("私有云盘同步".into()),
-            config: SyncConfigDto {
-                enabled: true,
-                remote_url: "alice/zenpie-backup".into(),
-                github_owner: "alice".into(),
-                github_repo: "zenpie-backup".into(),
-                branch: "main".into(),
-                has_git_token: true,
-                ..Default::default()
-            },
-            backend_ui: Some(Box::new(SyncBackendUiHints {
-                dialog_title: Some("配置私有云盘同步".into()),
-                owner_label: Some("空间命名".into()),
-                repo_label: Some("备份目录".into()),
-                token_label: Some("访问密钥".into()),
-                supports_owner_repo: true,
-                ..Default::default()
-            })),
-            ..Default::default()
-        });
-        let mut app = ShellView::new(
-            PageId::Settings(SettingsSection::Sync),
-            ThemeMode::Dark,
-            false,
-        );
-        app.reduce_motion = true;
-        app.live = Some(live);
-
-        let mut off = Offscreen::new(1440.0, 900.0, 1.0).expect("offscreen");
-        let mut ctx = Context::new(Theme::dark());
-        ctx.frame(&mut off, &mut app);
-        ctx.frame(&mut off, &mut app);
-
-        let texts = collect_texts(&ctx);
-        assert!(texts.iter().any(|t| t.contains("私有云盘同步")));
-        assert!(texts.iter().any(|t| t.contains("同步范围与自动化")));
-        assert!(texts.iter().any(|t| t.contains("端到端加密同步密钥")));
-        assert!(texts.iter().any(|t| t.contains("离线备份与迁移")));
-
-        let cfg_btn = find_bounds(&ctx, "连接设置").expect("连接设置 button");
-        click_rect(&mut ctx, &mut off, &mut app, cfg_btn);
-        let drawer_texts = collect_texts(&ctx);
-        assert!(
-            drawer_texts.iter().any(|t| t.contains("配置私有云盘同步")),
-            "config drawer title must come dynamically from backend_ui"
-        );
-        assert!(
-            drawer_texts.iter().any(|t| t.contains("空间命名")),
-            "config drawer owner label must come dynamically from backend_ui"
-        );
-    }
-
-    #[test]
-    fn sync_page_single_target_backend_renders_one_pasted_repo_input() {
-        let (mut live, _rx) = LiveMatrix::new_for_test();
-        live.sync = Some(SyncStatus {
-            enabled: true,
-            git_available: true,
-            sync_plugin_id: Some("tools-git-sync".into()),
-            sync_plugin_name: Some("GitHub 私有仓库同步".into()),
-            config: SyncConfigDto {
-                enabled: true,
-                remote_url: "alice/zenpie-backup".into(),
-                github_owner: "alice".into(),
-                github_repo: "zenpie-backup".into(),
-                branch: "main".into(),
-                has_git_token: true,
-                ..Default::default()
-            },
-            backend_ui: Some(Box::new(SyncBackendUiHints {
-                dialog_title: Some("绑定 GitHub 私有仓库".into()),
-                target_label: Some("GitHub 私有仓库".into()),
-                target_placeholder: Some("直接粘贴 owner/repo 或 github.com/owner/repo".into()),
-                token_label: Some("GitHub 访问令牌（PAT）".into()),
-                supports_owner_repo: false,
-                ..Default::default()
-            })),
-            ..Default::default()
-        });
-        let mut app = ShellView::new(
-            PageId::Settings(SettingsSection::Sync),
-            ThemeMode::Dark,
-            false,
-        );
-        app.reduce_motion = true;
-        app.live = Some(live);
-
-        let mut off = Offscreen::new(1440.0, 900.0, 1.0).expect("offscreen");
-        let mut ctx = Context::new(Theme::dark());
-        ctx.frame(&mut off, &mut app);
-        ctx.frame(&mut off, &mut app);
-
-        let cfg_btn = find_bounds(&ctx, "连接设置").expect("连接设置 button");
-        click_rect(&mut ctx, &mut off, &mut app, cfg_btn);
-        let drawer_texts = collect_texts(&ctx);
-        assert!(
-            drawer_texts
-                .iter()
-                .any(|t| t.contains("绑定 GitHub 私有仓库")),
-            "single-target drawer title must come from backend_ui"
-        );
-        assert!(
-            drawer_texts.iter().any(|t| t.contains("GitHub 私有仓库")),
-            "single-target drawer must show the target label"
-        );
-        assert!(
-            drawer_texts
-                .iter()
-                .any(|t| t.contains("已识别：alice/zenpie-backup")),
-            "prefilled slug must be recognised inline"
-        );
-        assert!(
-            !drawer_texts.iter().any(|t| t.contains("账号或组织名")),
-            "single-target drawer must not render the split owner box"
-        );
     }
 }

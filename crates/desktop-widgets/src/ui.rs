@@ -15,8 +15,9 @@ pub mod svg_icon;
 pub mod theme_sync;
 pub mod usage;
 
+pub use components::ContainerDynExt;
 pub use state::{format_bytes, format_synced_ago};
 pub use theme_sync::{
-    BackdropHook, apply_theme_to_ui, apply_window_backdrop, build_font_set, cached_font_file_count,
-    cpui_appearance, palette_to_cpui_theme, register_backdrop_hook, theme_pair_for,
+    BackdropHook, apply_theme_to_ui, apply_window_backdrop, build_font_set, cpui_appearance,
+    palette_to_cpui_theme, register_backdrop_hook, theme_pair_for,
 };

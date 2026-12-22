@@ -148,7 +148,7 @@ impl PipelineManager {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
-                if let Ok(val) = serde_json::from_slice::<Value>(&ev.wire_args) {
+                if let Ok(val) = zenpie_x::json::from_slice::<Value>(&ev.wire_args) {
                     let _ = out_tx.send(val);
                 }
             }
@@ -199,7 +199,7 @@ impl PipelineManager {
                 .or_insert_with(|| Value::from(now));
         }
         redact_value_in_place(&shared.keypools, extra_secrets, &mut envelope);
-        let wire_bytes = serde_json::to_vec(&json!({
+        let wire_bytes = zenpie_x::json::to_vec(&json!({
             "event-type": event_type,
             "payload": envelope,
         }))

@@ -319,7 +319,7 @@ fn backup_and_remove_origins(
         created_at_unix: zenpie_x::now_unix_secs(),
         entries: manifest_entries,
     };
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(io_err)?;
+    let manifest_bytes = zenpie_x::json::to_vec_pretty(&manifest).map_err(io_err)?;
     zenpie_x::atomic_write(&snap_dir.join("adopt-manifest.json"), &manifest_bytes)
         .map_err(io_err)?;
     let _ = zenpie_x::dirs::restrict_dir(&snap_dir);

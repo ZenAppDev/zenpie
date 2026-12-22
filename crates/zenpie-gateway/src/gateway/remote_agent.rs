@@ -3,10 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use crate::gateway::Json;
+use axum::Router;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
-use axum::{Json, Router};
 use serde_json::{Value, json};
 use zenpie_api::{
     AgentPoliciesDto, AgentRulesDto, Assignment, InstallRemoteSkillRequest,
@@ -178,7 +179,7 @@ async fn put_agent_policies(
             )));
         }
     }
-    let val = serde_json::to_value(&req)
+    let val = zenpie_x::json::to_value(&req)
         .map_err(|e| bad_req(format!("序列化 agent-sync-policies.json 失败：{e}")))?;
     let path = agent_policies_path(&s);
     let _guard = io_guard();
@@ -196,7 +197,7 @@ pub(crate) fn read_agent_settings_map(
 ) -> Result<serde_json::Map<String, Value>, AdminError> {
     let path = agent_settings_path(s);
     match fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str::<Value>(&raw)
+        Ok(raw) => zenpie_x::json::from_str::<Value>(&raw)
             .ok()
             .and_then(|mut v| v.as_object_mut().map(std::mem::take))
             .ok_or_else(|| internal_err("agent-settings.json 格式无效")),
@@ -244,7 +245,7 @@ pub(crate) fn resolve_skills_plugin_id(
     settings_map: &serde_json::Map<String, Value>,
 ) -> Option<String> {
     if let Ok(raw) = fs::read_to_string(skills_lock_path(s))
-        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+        && let Ok(val) = zenpie_x::json::from_str::<Value>(&raw)
         && let Some(skills_obj) = val.get("skills").and_then(Value::as_object)
         && let Some(pid) = skills_obj.values().find_map(|entry| {
             entry
@@ -332,7 +333,7 @@ fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse, AdminErro
     }
 
     if let Ok(raw) = fs::read_to_string(skills_lock_path(s))
-        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+        && let Ok(val) = zenpie_x::json::from_str::<Value>(&raw)
         && let Some(skills_obj) = val.get("skills").and_then(Value::as_object)
     {
         for (id, entry) in skills_obj {
@@ -397,7 +398,7 @@ fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse, AdminErro
 
     let assignments: Vec<Assignment> = hub_default
         .and_then(|d| d.get("assignments"))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .and_then(|v| zenpie_x::json::from_value(v.clone()).ok())
         .unwrap_or_default();
 
     Ok(RemoteSkillsResponse {
@@ -424,7 +425,7 @@ fn write_hub_default(
         *def_entry = json!({});
     }
     update(def_entry.as_object_mut().expect("object"));
-    let bytes = serde_json::to_vec_pretty(&Value::Object(root))
+    let bytes = zenpie_x::json::to_vec_pretty(&Value::Object(root))
         .map_err(|e| internal_err(format!("序列化 agent-settings.json 失败：{e}")))?;
     atomic_write_restricted(&agent_settings_path(s), &bytes)
         .map_err(|e| internal_err(format!("保存 agent-settings.json 失败：{e}")))
@@ -501,7 +502,7 @@ async fn put_skill_assignments(
             return Err(bad_req(format!("重复的技能分配条目 `{}`", a.id)));
         }
     }
-    let val = serde_json::to_value(&req.assignments)
+    let val = zenpie_x::json::to_value(&req.assignments)
         .map_err(|e| bad_req(format!("序列化分配矩阵失败：{e}")))?;
     let _guard = io_guard();
     write_hub_default(&s, |def| {
@@ -627,7 +628,7 @@ async fn delete_skill(
 
     let lock_path = skills_lock_path(&s);
     if let Ok(raw) = fs::read_to_string(&lock_path)
-        && let Ok(mut lock_val) = serde_json::from_str::<Value>(&raw)
+        && let Ok(mut lock_val) = zenpie_x::json::from_str::<Value>(&raw)
         && let Some(skills_obj) = lock_val.get_mut("skills").and_then(Value::as_object_mut)
         && let Some(removed) = skills_obj.remove(&id)
     {
@@ -643,7 +644,7 @@ async fn delete_skill(
                 let _ = fs::remove_dir_all(&target);
             }
         }
-        if let Ok(bytes) = serde_json::to_vec_pretty(&lock_val) {
+        if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&lock_val) {
             let _ = atomic_write_restricted(&lock_path, &bytes);
         }
     }
@@ -701,12 +702,12 @@ mod tests {
         if let Some(v) = body {
             req = req
                 .header("content-type", "application/json")
-                .body(serde_json::to_vec(&v).expect("json"));
+                .body(zenpie_x::json::to_vec(&v).expect("json"));
         }
         let resp = req.send().await.expect("send");
         let status = StatusCode::from_u16(resp.status().as_u16()).expect("status");
         let bytes = resp.bytes().await.expect("bytes");
-        let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        let val = zenpie_x::json::from_slice(&bytes).unwrap_or(Value::Null);
         (status, val)
     }
 
@@ -817,7 +818,7 @@ mod tests {
             addr,
             Method::POST,
             paths::SKILLS_INSTALL,
-            Some(serde_json::to_value(&install_req).expect("val")),
+            Some(zenpie_x::json::to_value(&install_req).expect("val")),
         )
         .await;
         assert_eq!(st, StatusCode::OK);

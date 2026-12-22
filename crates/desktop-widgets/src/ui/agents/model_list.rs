@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use std::collections::BTreeSet;
 
 use super::canonical_agent_id;
@@ -130,7 +131,7 @@ pub(crate) fn render_checkbox(ui: &mut Ui<'_>, p: &Palette, checked: bool) {
             .bg(c(p.accent))
             .border(1.0, c(p.accent))
             .center()
-            .children(|ui| {
+            .show(|ui| {
                 ui.icon(IconName::Check)
                     .size(11.0)
                     .text_color(c(p.on_primary));
@@ -184,8 +185,8 @@ pub fn render_agent_model_list_sheet(
             .pt(16.0)
             .pb(20.0)
             .gap(12.0)
-            .children(|ui| {
-                ui.column().w_fill().gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.column().w_fill().gap(8.0).show(|ui| {
                     ui.switch(&mut state.picked_only, "只显示我勾选的模型");
                     label(
                         ui,
@@ -219,7 +220,7 @@ pub fn render_agent_model_list_sheet(
                     .items_center()
                     .justify_between()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(
                             ui,
                             type_scale::CAPTION,
@@ -230,7 +231,7 @@ pub fn render_agent_model_list_sheet(
                                 state.entries.len()
                             ),
                         );
-                        ui.row().items_center().gap(6.0).children(|ui| {
+                        ui.row().items_center().gap(6.0).show(|ui| {
                             if ui.button("全选").ghost().clicked() {
                                 for entry in &state.entries {
                                     state.shown.insert(entry.id.clone());
@@ -248,10 +249,10 @@ pub fn render_agent_model_list_sheet(
                     .rounded(12.0)
                     .bg(c(p.surface_container))
                     .overflow_hidden()
-                    .children(|ui| {
-                        bounded_scroll_box(ui, 360.0).children(|ui| {
+                    .show(|ui| {
+                        bounded_scroll_box(ui, 360.0).show(|ui| {
                             if indices.is_empty() {
-                                ui.row().w_fill().px(14.0).py(16.0).children(|ui| {
+                                ui.row().w_fill().px(14.0).py(16.0).show(|ui| {
                                     label(
                                         ui,
                                         type_scale::SUB,
@@ -276,51 +277,47 @@ pub fn render_agent_model_list_sheet(
                                         .when(is_in_use, |r| r.opacity(0.72))
                                         .items_center()
                                         .gap(10.0)
-                                        .children_with_response(|ui| {
+                                        .show_with_response(|ui| {
                                             render_checkbox(ui, p, checked);
-                                            ui.column().w_fill().min_w(0.0).gap(2.0).children(
-                                                |ui| {
-                                                    ui.row()
-                                                        .w_fill()
-                                                        .items_center()
-                                                        .gap(6.0)
-                                                        .children(|ui| {
-                                                            label(
-                                                                ui,
-                                                                type_scale::BODY,
-                                                                if checked {
-                                                                    p.text_primary
-                                                                } else {
-                                                                    p.text_secondary
-                                                                },
-                                                                &entry.display_model,
-                                                            )
-                                                            .font_weight(weight(if checked {
-                                                                500
-                                                            } else {
-                                                                400
-                                                            }))
-                                                            .truncate();
-                                                            if is_in_use {
-                                                                label(
-                                                                    ui,
-                                                                    type_scale::CAPTION,
-                                                                    p.accent_text(),
-                                                                    "当前默认",
-                                                                );
-                                                            }
-                                                        });
-                                                    if !meta_line.is_empty() {
+                                            ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
+                                                ui.row().w_fill().items_center().gap(6.0).show(
+                                                    |ui| {
                                                         label(
                                                             ui,
-                                                            type_scale::CAPTION,
-                                                            p.text_secondary,
-                                                            &meta_line,
+                                                            type_scale::BODY,
+                                                            if checked {
+                                                                p.text_primary
+                                                            } else {
+                                                                p.text_secondary
+                                                            },
+                                                            &entry.display_model,
                                                         )
+                                                        .font_weight(weight(if checked {
+                                                            500
+                                                        } else {
+                                                            400
+                                                        }))
                                                         .truncate();
-                                                    }
-                                                },
-                                            );
+                                                        if is_in_use {
+                                                            label(
+                                                                ui,
+                                                                type_scale::CAPTION,
+                                                                p.accent_text(),
+                                                                "当前默认",
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                                if !meta_line.is_empty() {
+                                                    label(
+                                                        ui,
+                                                        type_scale::CAPTION,
+                                                        p.text_secondary,
+                                                        &meta_line,
+                                                    )
+                                                    .truncate();
+                                                }
+                                            });
                                         })
                                 });
                                 if !is_in_use {
@@ -338,7 +335,7 @@ pub fn render_agent_model_list_sheet(
                     });
 
                 hairline_h(ui, p);
-                ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
                     if ui.button("取消").ghost().clicked() {
                         close_sheet = true;
                     }

@@ -7,6 +7,7 @@ use crate::plugins::{
 };
 use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -64,7 +65,7 @@ pub fn plugin_icon_tile(
         .bg(c(p.surface_container_high))
         .border(1.0, c(p.hairline))
         .center()
-        .children(|ui| {
+        .show(|ui| {
             render_plugin_icon(ui, icon_svg, icon, 18.0, fg);
         });
 }
@@ -130,7 +131,7 @@ pub fn pill_tab_bar<S: AsRef<str>>(
 ) -> Option<usize> {
     let mut picked = None;
     let hover_bg = state_layer_hover(p, false);
-    ui.flow().w_fill().gap(6.0).children(|ui| {
+    ui.flow().w_fill().gap(6.0).show(|ui| {
         for (idx, opt) in options.iter().enumerate() {
             let active = idx == selected;
             let (_, resp) = ui
@@ -153,7 +154,7 @@ pub fn pill_tab_bar<S: AsRef<str>>(
                 )
                 .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
                 .items_center()
-                .children_with_response(|ui| {
+                .show_with_response(|ui| {
                     label(
                         ui,
                         type_scale::SUB,

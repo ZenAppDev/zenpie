@@ -151,11 +151,9 @@ impl WasmRuntime {
     }
 
     pub fn compile(&self, bytes: &[u8], manifest: &Manifest) -> Result<WasmModule, LoadError> {
-        let started = std::time::Instant::now();
         let (engine, linker) = Self::new_engine_and_linker();
         let module = Module::new(&engine, bytes).map_err(|e| LoadError::Compile(e.to_string()))?;
         self.compiles.fetch_add(1, Ordering::Relaxed);
-        let compile_time = started.elapsed();
         let pages = u64::from(self.memory_limit_mb(manifest)) * 1024 * 1024 / WASM_PAGE;
         let abi = validate_module(&module, bytes, manifest, pages)?;
         Ok(WasmModule {
@@ -164,7 +162,6 @@ impl WasmRuntime {
                 linker,
                 module,
                 abi,
-                compile_time,
                 size: bytes.len(),
             }),
         })
@@ -255,7 +252,6 @@ struct ModuleInner {
     linker: Linker<HostState>,
     module: Module,
     abi: AbiSection,
-    compile_time: Duration,
     size: usize,
 }
 
@@ -268,7 +264,6 @@ impl fmt::Debug for WasmModule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WasmModule")
             .field("abi", &self.inner.abi)
-            .field("compile_time", &self.inner.compile_time)
             .field("size", &self.inner.size)
             .finish()
     }
@@ -277,10 +272,6 @@ impl fmt::Debug for WasmModule {
 impl WasmModule {
     pub fn abi(&self) -> &AbiSection {
         &self.inner.abi
-    }
-
-    pub fn compile_time(&self) -> Duration {
-        self.inner.compile_time
     }
 
     pub fn size(&self) -> usize {
@@ -354,10 +345,6 @@ pub struct CallOutput {
 impl CallOutput {
     pub fn take_body(&self, handle: u32) -> Option<Body> {
         lock(&self.bodies).take(handle)
-    }
-
-    pub fn live_handles(&self) -> usize {
-        lock(&self.bodies).live()
     }
 
     pub fn into_result(self) -> Result<Value, PluginError> {
@@ -526,6 +513,25 @@ impl WasmPlugin {
         inputs: Vec<Body>,
         build_args: impl FnOnce(&[u32]) -> Vec<u8>,
     ) -> Result<CallOutput, CallError> {
+        let mut table = BodyTable::default();
+        let mut handles = Vec::with_capacity(inputs.len());
+        for body in inputs {
+            handles.push(table.insert(body).map_err(|e| CallError::Trap(e.message))?);
+        }
+        let args = build_args(&handles);
+        self.call_prepared(ctx, interface, function, table, args)
+            .await
+    }
+
+    #[inline(never)]
+    async fn call_prepared(
+        self: &Arc<Self>,
+        ctx: &CallContext,
+        interface: &str,
+        function: &str,
+        table: BodyTable,
+        args: Vec<u8>,
+    ) -> Result<CallOutput, CallError> {
         let export = self.module.abi().generation().map_or_else(
             || core::export_name(interface, function),
             |g| g.export_name(interface, function),
@@ -545,12 +551,6 @@ impl WasmPlugin {
         } else {
             ctx.enter(self.id())
         };
-        let mut table = BodyTable::default();
-        let mut handles = Vec::with_capacity(inputs.len());
-        for body in inputs {
-            handles.push(table.insert(body).map_err(|e| CallError::Trap(e.message))?);
-        }
-        let args = build_args(&handles);
         let args = if interface == "provider" {
             inject_provider_now(args)
         } else {
@@ -611,7 +611,7 @@ impl WasmPlugin {
             .map_err(|_| CallError::Trap("驱动任务意外结束".into()))??;
         let value = match value {
             Some(bytes) => Some(
-                serde_json::from_slice(&bytes)
+                zenpie_x::json::from_slice(&bytes)
                     .map_err(|e| CallError::Trap(format!("返回值不是合法 JSON：{e}")))?,
             ),
             None => None,
@@ -663,7 +663,7 @@ impl SlotHandler for WasmSlotHandler {
                 .await
                 .map_err(|e| BusError::Plugin(e.into_plugin_error()))?;
             let value = out.into_result().map_err(BusError::Plugin)?;
-            Ok(serde_json::to_vec(&value).unwrap_or_default())
+            Ok(zenpie_x::json::to_vec(&value).unwrap_or_default())
         })
     }
 
@@ -682,7 +682,7 @@ async fn invoke_provider_call_over_bus(
     let mut parsed: Value = if payload.is_empty() {
         serde_json::json!({})
     } else {
-        serde_json::from_slice(payload).map_err(|e| {
+        zenpie_x::json::from_slice(payload).map_err(|e| {
             BusError::Plugin(PluginError::invalid_input(format!(
                 "provider.call 载荷不是合法 JSON：{e}"
             )))
@@ -709,7 +709,7 @@ async fn invoke_provider_call_over_bus(
         {
             let bytes = match body_val {
                 Value::String(s) => s.as_bytes().to_vec(),
-                other => serde_json::to_vec(other).unwrap_or_default(),
+                other => zenpie_x::json::to_vec(other).unwrap_or_default(),
             };
             inputs.push(Body::from_bytes(bytes));
             has_body = true;
@@ -723,7 +723,7 @@ async fn invoke_provider_call_over_bus(
             {
                 req_obj.insert("body".into(), Value::from(handle));
             }
-            serde_json::to_vec(&parsed).unwrap_or_default()
+            zenpie_x::json::to_vec(&parsed).unwrap_or_default()
         })
         .await
         .map_err(|e| BusError::Plugin(e.into_plugin_error()))?;
@@ -753,7 +753,7 @@ async fn invoke_provider_call_over_bus(
             }
             if raw.is_empty() {
                 map.insert("body".into(), Value::Null);
-            } else if let Ok(json_body) = serde_json::from_slice::<Value>(&raw) {
+            } else if let Ok(json_body) = zenpie_x::json::from_slice::<Value>(&raw) {
                 map.insert("body".into(), json_body);
             } else {
                 match String::from_utf8(raw) {
@@ -775,11 +775,11 @@ async fn invoke_provider_call_over_bus(
             map.insert("body".into(), Value::Null);
         }
     }
-    Ok(serde_json::to_vec(&value).unwrap_or_default())
+    Ok(zenpie_x::json::to_vec(&value).unwrap_or_default())
 }
 
 fn inject_provider_now(args: Vec<u8>) -> Vec<u8> {
-    let Ok(mut value) = serde_json::from_slice::<Value>(&args) else {
+    let Ok(mut value) = zenpie_x::json::from_slice::<Value>(&args) else {
         return args;
     };
     let Some(obj) = value.as_object_mut() else {
@@ -789,7 +789,7 @@ fn inject_provider_now(args: Vec<u8>) -> Vec<u8> {
         "now-unix-secs".into(),
         Value::from(zenpie_x::now_unix_secs()),
     );
-    serde_json::to_vec(&value).unwrap_or(args)
+    zenpie_x::json::to_vec(&value).unwrap_or(args)
 }
 
 #[cfg(test)]
@@ -800,7 +800,7 @@ mod tests {
     #[test]
     fn provider_clock_is_injected_by_the_host() {
         let args = inject_provider_now(br#"{"provider-id":"demo"}"#.to_vec());
-        let value: serde_json::Value = serde_json::from_slice(&args).expect("json");
+        let value: serde_json::Value = zenpie_x::json::from_slice(&args).expect("json");
         assert!(value["now-unix-secs"].as_i64().is_some_and(|now| now > 0));
     }
 
@@ -880,7 +880,6 @@ mod tests {
                     worlds: vec!["observer".into()],
                     sdk: String::new(),
                 },
-                compile_time: Duration::ZERO,
                 size: wasm_bytes.len(),
             }),
         };

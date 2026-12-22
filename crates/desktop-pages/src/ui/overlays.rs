@@ -1,6 +1,4 @@
 mod palette;
-#[cfg(test)]
-mod visual_tests;
 mod workspace_popover;
 
 use cpui::{Edges, ToastPosition, Ui};

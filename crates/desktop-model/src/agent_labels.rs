@@ -484,7 +484,7 @@ impl AgentLabelRegistry {
             let launch = obj
                 .get("launch")
                 .filter(|v| !v.is_null())
-                .and_then(|v| serde_json::from_value::<AgentLaunchSpec>(v.clone()).ok())
+                .and_then(|v| zenpie_x::json::from_value::<AgentLaunchSpec>(v.clone()).ok())
                 .filter(|spec| spec.validate().is_ok());
             let binary = str_field(obj, "binary").map(str::to_string);
             let probe_paths: Vec<String> = obj

@@ -3,6 +3,7 @@ use super::route_editor::{
     ROUTE_RAIL_W, ResolvedRouteSelection, RouteEditorSnapshot, RouteEditorState,
 };
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, hairline_h, hairline_v, info_pill, label, mono_text, pointer_on_hover, scroll_column,
     state_layer_hover, subtle_pill, weight,
@@ -13,13 +14,6 @@ use std::time::{Duration, Instant};
 use zenpie_api::RouterRouteDto;
 
 pub const COPIED_BADGE_DURATION: Duration = Duration::from_millis(1500);
-
-std::thread_local! {
-    pub static LAST_ROUTE_COPY_BUTTONS: std::cell::RefCell<Vec<(String, cpui::Rect)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-    pub static LAST_CUSTOM_ROUTE_ROWS: std::cell::RefCell<Vec<(String, cpui::Rect)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
 
 pub fn route_copy_icon_button(
     ui: &mut Ui<'_>,
@@ -47,7 +41,7 @@ pub fn route_copy_icon_button(
         .rounded(size::COMPACT_CONTROL_RADIUS)
         .hover(|s| s.bg(hover_bg))
         .center()
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             ui.icon(if copied {
                 IconName::Check
             } else {
@@ -56,8 +50,6 @@ pub fn route_copy_icon_button(
             .size(12.5)
             .text_color(c(icon_color));
         });
-    #[cfg(any(test, feature = "test-probes"))]
-    LAST_ROUTE_COPY_BUTTONS.with(|slot| slot.borrow_mut().push((name.to_string(), resp.rect())));
     ui.tooltip(&resp, &tip);
     pointer_on_hover(ui, &resp);
     resp.clicked()
@@ -103,11 +95,6 @@ impl RouteEditorState {
         let mut clicked_new = false;
         let mut clear_default = false;
         let mut copied_route: Option<String> = None;
-        #[cfg(any(test, feature = "test-probes"))]
-        {
-            LAST_ROUTE_COPY_BUTTONS.with(|slot| slot.borrow_mut().clear());
-            LAST_CUSTOM_ROUTE_ROWS.with(|slot| slot.borrow_mut().clear());
-        }
 
         let now = Instant::now();
         if let Some((_, until)) = &self.copied_route {
@@ -139,20 +126,20 @@ impl RouteEditorState {
             })
             .collect();
 
-        ui.row().w(ROUTE_RAIL_W + 1.0).h_fill().children(|ui| {
+        ui.row().w(ROUTE_RAIL_W + 1.0).h_fill().show(|ui| {
             ui.column()
                 .w(ROUTE_RAIL_W)
                 .h_fill()
                 .bg(c(p.surface_container))
-                .children(|ui| {
+                .show(|ui| {
 
                     ui.row()
                         .w_fill()
                         .p(10.0)
                         .gap(6.0)
                         .items_center()
-                        .children(|ui| {
-                            ui.row().w_fill().min_w(0.0).children(|ui| {
+                        .show(|ui| {
+                            ui.row().w_fill().min_w(0.0).show(|ui| {
                                 ui.text_input(&mut self.rail_search_query)
                                     .placeholder("搜索路由或模型…")
                                     .icon(IconName::Search)
@@ -166,7 +153,7 @@ impl RouteEditorState {
                     hairline_h(ui, p);
 
 
-                    scroll_column(ui).px(8.0).py(8.0).gap(4.0).children(|ui| {
+                    scroll_column(ui).px(8.0).py(8.0).gap(4.0).show(|ui| {
                         let is_direct_sel = !self.composer_open
                             && matches!(resolved, ResolvedRouteSelection::DirectModels);
                         let (_, direct_resp) = ui
@@ -180,7 +167,7 @@ impl RouteEditorState {
                             .rounded(size::COMPACT_TRACK_RADIUS)
                             .when(is_direct_sel, |d| d.bg(c(p.primary_container)))
                             .when(!is_direct_sel, |d| d.hover(|h| h.bg(hover_bg)))
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 label(
                                     ui,
                                     type_scale::SUB,
@@ -208,9 +195,9 @@ impl RouteEditorState {
                         ui.column()
                             .w_fill()
                             .py(4.0)
-                            .children(|ui| hairline_h(ui, p));
+                            .show(|ui| hairline_h(ui, p));
 
-                        ui.row().w_fill().px(8.0).py(4.0).children(|ui| {
+                        ui.row().w_fill().px(8.0).py(4.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::CAPTION,
@@ -221,7 +208,7 @@ impl RouteEditorState {
                         });
 
                         if filtered_custom.is_empty() {
-                            ui.row().w_fill().px(8.0).py(6.0).children(|ui| {
+                            ui.row().w_fill().px(8.0).py(6.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::CAPTION,
@@ -288,25 +275,25 @@ impl RouteEditorState {
                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                     .when(is_sel, |d| d.bg(c(p.primary_container)))
                                     .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
-                                    .children_with_response(|ui| {
+                                    .show_with_response(|ui| {
 
 
                                         ui.column()
                                             .w_fill()
                                             .min_w(0.0)
                                             .gap(3.0)
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 ui.row()
                                                     .w_fill()
                                                     .min_w(0.0)
                                                     .items_center()
                                                     .gap(6.0)
-                                                    .children(|ui| {
+                                                    .show(|ui| {
                                                         ui.row()
                                                             .w_fill()
                                                             .min_w(0.0)
                                                             .overflow_hidden()
-                                                            .children(|ui| {
+                                                            .show(|ui| {
                                                                 mono_text(
                                                                     ui,
                                                                     title_fg,
@@ -330,7 +317,7 @@ impl RouteEditorState {
                                                     .w_fill()
                                                     .min_w(0.0)
                                                     .overflow_hidden()
-                                                    .children(|ui| {
+                                                    .show(|ui| {
                                                         label(
                                                             ui,
                                                             type_scale::CAPTION,
@@ -350,10 +337,6 @@ impl RouteEditorState {
                                             copy_clicked = true;
                                         }
                                     });
-                                #[cfg(any(test, feature = "test-probes"))]
-                                LAST_CUSTOM_ROUTE_ROWS.with(|slot| {
-                                    slot.borrow_mut().push((route.name.clone(), resp.rect()));
-                                });
                                 pointer_on_hover(ui, &resp);
                                 if copy_clicked {
                                     copied_route = Some(route.name.clone());
@@ -367,7 +350,7 @@ impl RouteEditorState {
                             ui.column()
                                 .w_fill()
                                 .py(4.0)
-                                .children(|ui| hairline_h(ui, p));
+                                .show(|ui| hairline_h(ui, p));
                             let is_sel = !self.composer_open
                                 && matches!(resolved, ResolvedRouteSelection::StandaloneAliases);
                             let (_, resp) = ui
@@ -381,7 +364,7 @@ impl RouteEditorState {
                                 .rounded(size::COMPACT_TRACK_RADIUS)
                                 .when(is_sel, |d| d.bg(c(p.primary_container)))
                                 .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     label(
                                         ui,
                                         type_scale::SUB,
@@ -411,8 +394,8 @@ impl RouteEditorState {
                         .items_center()
                         .justify_between()
                         .gap(6.0)
-                        .children(|ui| {
-                            ui.column().w_fill().min_w(0.0).gap(1.0).children(|ui| {
+                        .show(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(1.0).show(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_tertiary, "默认路由");
                                 match &snap.router_cfg.default_route {
                                     Some(def) => {

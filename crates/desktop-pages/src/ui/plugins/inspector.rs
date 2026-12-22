@@ -443,7 +443,7 @@ impl PluginInspectorState {
                             .collect::<Vec<_>>()
                             .join("\n"),
                         (FieldKind::JsonObject, Some(v)) if v.is_object() => {
-                            serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".into())
+                            zenpie_x::json::to_string_pretty(v).unwrap_or_else(|_| "{}".into())
                         }
                         (_, Some(Value::String(s))) => s.clone(),
                         _ => String::new(),
@@ -558,7 +558,7 @@ impl PluginInspectorState {
                         self.loaded_module = Some(returned_mod.clone());
                         self.raw_settings = detail.settings.clone();
                         self.hosts_input = detail.granted_hosts.join("\n");
-                        self.settings_input = serde_json::to_string_pretty(&detail.settings)
+                        self.settings_input = zenpie_x::json::to_string_pretty(&detail.settings)
                             .unwrap_or_else(|_| "{}".into());
                         self.schema_populated_for_loaded = false;
                         self.schema_signature = None;
@@ -690,7 +690,7 @@ impl PluginInspectorState {
                     );
                 }
                 Some(FieldKind::JsonObject) => {
-                    if let Ok(parsed) = serde_json::from_str::<Value>(v.trim())
+                    if let Ok(parsed) = zenpie_x::json::from_str::<Value>(v.trim())
                         && parsed.is_object()
                     {
                         preview.insert(k.clone(), parsed);
@@ -799,7 +799,7 @@ impl PluginInspectorState {
             }
         };
         let raw_json = self.settings_input.trim();
-        let parsed: Value = match serde_json::from_str(raw_json) {
+        let parsed: Value = match zenpie_x::json::from_str(raw_json) {
             Ok(v) => v,
             Err(e) => {
                 let err = format!("原始设置格式有误：{e}");

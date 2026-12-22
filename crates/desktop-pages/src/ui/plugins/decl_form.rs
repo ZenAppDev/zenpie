@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::plugins::decl_form::*;
 
 use cpui::Ui;
@@ -6,18 +7,15 @@ use zenpie_decl::{ConfigSchema, FieldKind, FieldSpec, StatusTone, StatusView};
 
 use super::decl_merge::{is_field_visible, status_tone_to_status};
 use super::inspector::PluginInspectorState;
-use super::search::record_debug_bounds;
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
-use crate::ui::ShellView;
 use crate::ui::components::{
-    c, dot, hairline_h, label, mask_account, mono_text, pointer_on_hover, tonal_section, weight,
+    c, dot, hairline_h, label, mask_account, mono_text, tonal_section, weight,
 };
 use crate::ui::key_sheet::PoolKeyModalState;
 
 pub(super) fn save_row(
-    shell: &ShellView,
     ui: &mut Ui<'_>,
     p: &Palette,
     blocked: Option<&'static str>,
@@ -29,12 +27,11 @@ pub(super) fn save_row(
         .items_center()
         .justify_end()
         .gap(10.0)
-        .children(|ui| {
+        .show(|ui| {
             if let Some(msg) = blocked {
-                let (_, b_resp) = ui.column().w_fill().children_with_response(|ui| {
+                ui.column().w_fill().show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, msg).w_fill();
                 });
-                record_debug_bounds(shell, "inspector-save-blocked", b_resp.rect());
             }
             render_button(ui);
         });
@@ -45,10 +42,10 @@ impl PluginInspectorState {
         let p = &self.palette;
         let overall = status_tone_to_status(sv.tone);
 
-        tonal_section(ui, p).p(14.0).gap(8.0).children(|ui| {
+        tonal_section(ui, p).p(14.0).gap(8.0).show(|ui| {
             if let Some(summary) = sv.summary.as_deref().filter(|s| !s.trim().is_empty()) {
                 let summary = crate::ui::protocol::normalize_status_summary(summary);
-                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                     dot(ui, p, overall);
                     label(ui, type_scale::BODY, p.text_primary, &summary)
                         .font_weight(weight(600))
@@ -76,8 +73,8 @@ impl PluginInspectorState {
                     })
                     .items_start()
                     .gap(12.0)
-                    .children(|ui| {
-                        ui.column().w(120.0).min_w(0.0).children(|ui| {
+                    .show(|ui| {
+                        ui.column().w(120.0).min_w(0.0).show(|ui| {
                             label(ui, type_scale::SUB, p.text_secondary, &item_label).w_fill();
                         });
                         ui.row()
@@ -85,9 +82,9 @@ impl PluginInspectorState {
                             .min_w(0.0)
                             .items_start()
                             .gap(6.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 if show_dot {
-                                    ui.row().pt(5.0).children(|ui| dot(ui, p, st));
+                                    ui.row().pt(5.0).show(|ui| dot(ui, p, st));
                                 }
                                 if item.mono {
                                     mono_text(ui, p.text_primary, &val_text)
@@ -138,7 +135,7 @@ impl PluginInspectorState {
             }
         }
 
-        tonal_section(ui, &p).p(16.0).gap(14.0).children(|ui| {
+        tonal_section(ui, &p).p(16.0).gap(14.0).show(|ui| {
             if let Some(title) = schema.title.as_deref().filter(|s| !s.trim().is_empty()) {
                 label(ui, type_scale::GROUP, p.text_primary, title).w_fill();
             }
@@ -163,30 +160,13 @@ impl PluginInspectorState {
             }
 
             if !advanced_fields.is_empty() {
-                ui.column().w_fill().pt(4.0).gap(10.0).children(|ui| {
-                    let (_, adv_resp) =
-                        ui.row()
-                            .items_center()
-                            .gap(6.0)
-                            .children_with_response(|ui| {
-                                ui.icon(if self.show_advanced_fields {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .size(13.0)
-                                .text_color(c(p.text_secondary));
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    format!("更多选项（{}）", advanced_fields.len()),
-                                );
-                            });
-                    pointer_on_hover(ui, &adv_resp);
-                    if adv_resp.clicked() {
-                        self.show_advanced_fields = !self.show_advanced_fields;
-                    }
+                ui.column().w_fill().pt(4.0).gap(10.0).show(|ui| {
+                    render_advanced_toggle(
+                        ui,
+                        &p,
+                        &mut self.show_advanced_fields,
+                        advanced_fields.len(),
+                    );
                     if self.show_advanced_fields {
                         for field in &advanced_fields {
                             self.render_field(ui, field);
@@ -199,22 +179,10 @@ impl PluginInspectorState {
 
     fn render_field(&mut self, ui: &mut Ui<'_>, field: &FieldSpec) {
         let p = self.palette;
-        let field_label = if field.label.trim().is_empty() {
-            field.key.as_str()
-        } else {
-            field.label.as_str()
-        };
-        let label_display = if field.required {
-            format!("{field_label} *")
-        } else {
-            field_label.to_string()
-        };
-        let desc = field
-            .description
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let placeholder = field.placeholder.as_deref().unwrap_or("");
+        let field_label = field_display_label(field);
+        let label_display = field_required_label(field);
+        let desc = field_description(field);
+        let placeholder = field_placeholder(field);
 
         ui.key(format!("decl-field-{}", field.key), |ui| {
             match &field.kind {
@@ -225,70 +193,43 @@ impl PluginInspectorState {
                         .items_center()
                         .justify_between()
                         .gap(12.0)
-                        .children(|ui| {
-                            ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
-                                label(ui, type_scale::BODY, p.text_primary, &label_display)
-                                    .font_weight(weight(500))
-                                    .w_fill();
-                                if let Some(d) = desc {
-                                    label(ui, type_scale::SUB, p.text_secondary, d).w_fill();
-                                }
-                            });
+                        .show(|ui| {
+                            render_field_header(ui, &p, &label_display, desc);
                             ui.switch(checked, "");
                         });
                 }
                 FieldKind::Text => {
                     let val = self.text_fields.entry(field.key.clone()).or_default();
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         render_field_header(ui, &p, &label_display, desc);
                         ui.text_input(val).placeholder(placeholder).w_fill();
                     });
                 }
                 FieldKind::Integer { min, max } => {
-                    let range_hint = match (min, max) {
-                        (Some(lo), Some(hi)) => Some(format!("范围 {lo} ~ {hi}")),
-                        (Some(lo), None) => Some(format!("最小 {lo}")),
-                        (None, Some(hi)) => Some(format!("最大 {hi}")),
-                        (None, None) => None,
-                    };
+                    let range_hint = format_range_hint(min.as_ref(), max.as_ref());
                     let val = self.text_fields.entry(field.key.clone()).or_default();
-                    ui.column().w_fill().gap(6.0).children(|ui| {
-                        ui.row()
-                            .w_fill()
-                            .items_center()
-                            .justify_between()
-                            .gap(8.0)
-                            .children(|ui| {
-                                render_field_header(ui, &p, &label_display, desc);
-                                if let Some(r) = &range_hint {
-                                    label(ui, type_scale::SUB, p.text_tertiary, r);
-                                }
-                            });
-                        ui.text_input(val).placeholder(placeholder).w_fill();
-                    });
+                    render_numeric_input_field(
+                        ui,
+                        &p,
+                        &label_display,
+                        desc,
+                        range_hint.as_deref(),
+                        placeholder,
+                        val,
+                    );
                 }
                 FieldKind::Number { min, max } => {
-                    let range_hint = match (min, max) {
-                        (Some(lo), Some(hi)) => Some(format!("范围 {lo} ~ {hi}")),
-                        (Some(lo), None) => Some(format!("最小 {lo}")),
-                        (None, Some(hi)) => Some(format!("最大 {hi}")),
-                        (None, None) => None,
-                    };
+                    let range_hint = format_range_hint(min.as_ref(), max.as_ref());
                     let val = self.text_fields.entry(field.key.clone()).or_default();
-                    ui.column().w_fill().gap(6.0).children(|ui| {
-                        ui.row()
-                            .w_fill()
-                            .items_center()
-                            .justify_between()
-                            .gap(8.0)
-                            .children(|ui| {
-                                render_field_header(ui, &p, &label_display, desc);
-                                if let Some(r) = &range_hint {
-                                    label(ui, type_scale::SUB, p.text_tertiary, r);
-                                }
-                            });
-                        ui.text_input(val).placeholder(placeholder).w_fill();
-                    });
+                    render_numeric_input_field(
+                        ui,
+                        &p,
+                        &label_display,
+                        desc,
+                        range_hint.as_deref(),
+                        placeholder,
+                        val,
+                    );
                 }
                 FieldKind::MultilineText | FieldKind::StringList | FieldKind::JsonObject => {
                     let ph =
@@ -298,7 +239,7 @@ impl PluginInspectorState {
                             placeholder
                         };
                     let val = self.multiline_fields.entry(field.key.clone()).or_default();
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         render_field_header(ui, &p, &label_display, desc);
                         let inp = ui.textarea(val).h(96.0).placeholder(ph).w_fill();
                         if matches!(field.kind, FieldKind::JsonObject) {
@@ -313,9 +254,9 @@ impl PluginInspectorState {
                         .cloned()
                         .unwrap_or_default();
                     let mut picked = None;
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         render_field_header(ui, &p, &label_display, desc);
-                        ui.flow().w_fill().gap(6.0).children(|ui| {
+                        ui.flow().w_fill().gap(6.0).show(|ui| {
                             for opt in options {
                                 let active = current == opt.value;
                                 let opt_label = if opt.label.trim().is_empty() {
@@ -347,9 +288,9 @@ impl PluginInspectorState {
                 }
                 FieldKind::MultiSelect { options } => {
                     let mut toggled = None;
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         render_field_header(ui, &p, &label_display, desc);
-                        ui.flow().w_fill().gap(6.0).children(|ui| {
+                        ui.flow().w_fill().gap(6.0).show(|ui| {
                             let selected_set = self.multi_fields.get(&field.key);
                             for opt in options {
                                 let active = selected_set.is_some_and(|s| s.contains(&opt.value));
@@ -389,7 +330,7 @@ impl PluginInspectorState {
                     self.render_secret_field(ui, field_label, &label_display, desc, pool);
                 }
                 FieldKind::AllowHosts => {
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         render_field_header(ui, &p, &label_display, desc);
                         ui.textarea(&mut self.hosts_input)
                             .h(88.0)
@@ -398,7 +339,7 @@ impl PluginInspectorState {
                     });
                 }
                 FieldKind::Unknown | _ => {
-                    ui.column().w_fill().gap(4.0).children(|ui| {
+                    ui.column().w_fill().gap(4.0).show(|ui| {
                         render_field_header(ui, &p, &label_display, desc);
                         label(
                             ui,
@@ -443,14 +384,14 @@ impl PluginInspectorState {
             .rounded(size::CARD_RADIUS)
             .bg(c(p.surface_container_high))
             .gap(8.0)
-            .children(|ui| {
+            .show(|ui| {
                 ui.row()
                     .w_fill()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         render_field_header(ui, &p, label_display, desc);
                         if ui
                             .button("添加密钥")
@@ -498,19 +439,19 @@ impl PluginInspectorState {
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     ui.row()
                                         .w_fill()
                                         .min_w(0.0)
                                         .flex_wrap()
                                         .items_center()
                                         .gap(8.0)
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             dot(ui, &p, k_st);
                                             label(ui, type_scale::SUB, p.text_primary, &k_label);
                                             mono_text(ui, p.text_secondary, &k.masked);
                                         });
-                                    ui.row().items_center().gap(4.0).children(|ui| {
+                                    ui.row().items_center().gap(4.0).show(|ui| {
                                         if ui.button("修改").ghost().clicked() {
                                             open_modal = Some(PoolKeyModalState::new_edit(
                                                 self.row.id.clone(),
@@ -541,13 +482,38 @@ impl PluginInspectorState {
     }
 }
 
-fn render_field_header(ui: &mut Ui<'_>, p: &Palette, label_display: &str, desc: Option<&str>) {
-    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
-        label(ui, type_scale::BODY, p.text_primary, label_display)
-            .font_weight(weight(500))
-            .w_fill();
-        if let Some(d) = desc {
-            label(ui, type_scale::SUB, p.text_secondary, d).w_fill();
-        }
+fn render_numeric_input_field(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    label_display: &str,
+    desc: Option<&str>,
+    range_hint: Option<&str>,
+    placeholder: &str,
+    val: &mut String,
+) {
+    ui.column().w_fill().gap(6.0).show(|ui| {
+        ui.row()
+            .w_fill()
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .show(|ui| {
+                render_field_header(ui, p, label_display, desc);
+                if let Some(r) = range_hint {
+                    label(ui, type_scale::SUB, p.text_tertiary, r);
+                }
+            });
+        ui.text_input(val).placeholder(placeholder).w_fill();
     });
+}
+
+fn render_field_header(ui: &mut Ui<'_>, p: &Palette, label_display: &str, desc: Option<&str>) {
+    render_decl_field_header(
+        ui,
+        p,
+        type_scale::BODY,
+        type_scale::SUB,
+        label_display,
+        desc,
+    );
 }

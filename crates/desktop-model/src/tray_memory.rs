@@ -12,97 +12,26 @@ pub enum TraySyncMode {
     Idle,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TrayWindowLifecycle {
-    main_window_open: bool,
     popup_open: bool,
-    gpu_attached: bool,
-    idle_generation: u64,
 }
 
 impl TrayWindowLifecycle {
-    pub const fn new(main_window_open: bool, gpu_attached: bool) -> Self {
-        Self {
-            main_window_open,
-            popup_open: false,
-            gpu_attached,
-            idle_generation: 0,
-        }
-    }
-
-    pub const fn main_window_open(&self) -> bool {
-        self.main_window_open
-    }
-
-    pub const fn popup_open(&self) -> bool {
-        self.popup_open
-    }
-
-    pub const fn gpu_attached(&self) -> bool {
-        self.gpu_attached
-    }
-
-    pub const fn idle_generation(&self) -> u64 {
-        self.idle_generation
+    pub const fn new() -> Self {
+        Self { popup_open: false }
     }
 
     pub const fn is_tray_idle(&self) -> bool {
-        !self.main_window_open && !self.popup_open
+        !self.popup_open
     }
 
-    pub fn on_main_window_opening(&mut self) -> u64 {
-        self.main_window_open = true;
-        self.bump_generation()
-    }
-
-    pub fn on_main_window_closed(&mut self) -> u64 {
-        self.main_window_open = false;
-        self.bump_generation()
-    }
-
-    pub fn on_popup_opening(&mut self) -> u64 {
+    pub fn on_popup_opening(&mut self) {
         self.popup_open = true;
-        self.bump_generation()
     }
 
-    pub fn on_popup_closed(&mut self) -> u64 {
+    pub fn on_popup_closed(&mut self) {
         self.popup_open = false;
-        self.bump_generation()
-    }
-
-    pub fn set_gpu_attached(&mut self, attached: bool) {
-        self.gpu_attached = attached;
-    }
-
-    pub const fn should_detach_gpu(&self, expected_generation: u64) -> bool {
-        self.is_tray_idle() && self.gpu_attached && self.idle_generation == expected_generation
-    }
-
-    pub const fn should_detach_gpu_for_platform(
-        &self,
-        expected_generation: u64,
-        is_windows: bool,
-    ) -> bool {
-        !is_windows && self.should_detach_gpu(expected_generation)
-    }
-
-    pub const fn should_reclaim_memory(&self, expected_generation: u64) -> bool {
-        self.is_tray_idle() && self.idle_generation == expected_generation
-    }
-
-    pub const fn needs_attach_gpu_before_open(&self, is_windows: bool, opening_main: bool) -> bool {
-        if self.gpu_attached {
-            false
-        } else if is_windows {
-            true
-        } else {
-            opening_main
-        }
-    }
-
-    fn bump_generation(&mut self) -> u64 {
-        self.idle_generation = self.idle_generation.wrapping_add(1);
-        self.idle_generation
     }
 }
 
@@ -177,10 +106,6 @@ impl TrayRefreshThrottle {
         self.dirty_while_throttled = true;
     }
 
-    pub const fn has_deferred(&self) -> bool {
-        self.dirty_while_throttled
-    }
-
     pub fn next_deferred_delay(&self, now: Instant) -> Option<Duration> {
         if !self.dirty_while_throttled {
             return None;
@@ -228,42 +153,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lifecycle_transitions_and_generation_cancellation() {
-        let mut lc = TrayWindowLifecycle::new(true, true);
-        assert!(!lc.is_tray_idle());
-        assert!(!lc.needs_attach_gpu_before_open(true, true));
-
-        let idle_gen = lc.on_main_window_closed();
+    fn lifecycle_transitions_track_popup_idle_state() {
+        let mut lc = TrayWindowLifecycle::new();
         assert!(lc.is_tray_idle());
-        assert!(lc.should_detach_gpu(idle_gen));
-        assert!(!lc.should_detach_gpu_for_platform(idle_gen, true));
-        assert!(lc.should_detach_gpu_for_platform(idle_gen, false));
-        assert!(lc.should_reclaim_memory(idle_gen));
-
-        let popup_gen = lc.on_popup_opening();
-        assert_ne!(popup_gen, idle_gen);
+        lc.on_popup_opening();
         assert!(!lc.is_tray_idle());
-        assert!(!lc.should_detach_gpu(idle_gen));
-        assert!(!lc.should_reclaim_memory(idle_gen));
-
-        let after_popup_gen = lc.on_popup_closed();
+        lc.on_popup_closed();
         assert!(lc.is_tray_idle());
-        assert!(lc.should_detach_gpu(after_popup_gen));
-
-        lc.set_gpu_attached(false);
-        assert!(!lc.should_detach_gpu(after_popup_gen));
-        assert!(lc.should_reclaim_memory(after_popup_gen));
-
-        assert!(lc.needs_attach_gpu_before_open(true, false));
-        assert!(lc.needs_attach_gpu_before_open(true, true));
-
-        assert!(!lc.needs_attach_gpu_before_open(false, false));
-        assert!(lc.needs_attach_gpu_before_open(false, true));
-
-        let reopen_gen = lc.on_main_window_opening();
-        assert_ne!(reopen_gen, after_popup_gen);
-        assert!(!lc.should_reclaim_memory(after_popup_gen));
-        assert!(!lc.is_tray_idle());
     }
 
     #[test]
@@ -303,7 +199,6 @@ mod tests {
         let t1 = t0 + Duration::from_millis(500);
         assert!(!throttle.should_pull_for_sse(t1));
         throttle.mark_deferred();
-        assert!(throttle.has_deferred());
         assert_eq!(
             throttle.next_deferred_delay(t1),
             Some(Duration::from_millis(1500))
@@ -313,7 +208,6 @@ mod tests {
         assert!(throttle.should_pull_for_sse(t2));
         assert_eq!(throttle.next_deferred_delay(t2), Some(Duration::ZERO));
         throttle.mark_pulled(t2);
-        assert!(!throttle.has_deferred());
         assert_eq!(throttle.next_deferred_delay(t2), None);
 
         throttle.set_mode(TraySyncMode::Idle);

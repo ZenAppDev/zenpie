@@ -5,6 +5,7 @@ use super::capabilities::{
 use super::catalog::ProviderBrandGroup;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, hairline_h, info_pill, label, mono_text, pointer_on_hover, scroll_column, segmented_control,
     state_layer_hover, subtle_pill, tonal_section, weight,
@@ -276,8 +277,8 @@ impl ProviderModelsTabState {
             .map(|proto| format_protocol_name(proto))
             .take(2)
             .collect();
-        ui.row().items_center().gap(8.0).children(|ui| {
-            ui.row().min_w(68.0).items_center().children(|ui| {
+        ui.row().items_center().gap(8.0).show(|ui| {
+            ui.row().min_w(68.0).items_center().show(|ui| {
                 if let Some(ctx_str) = &ctx_tag {
                     subtle_pill(ui, p, ctx_str);
                 }
@@ -287,7 +288,7 @@ impl ProviderModelsTabState {
                 .items_center()
                 .flex_wrap()
                 .gap(5.0)
-                .children(|ui| {
+                .show(|ui| {
                     if model_has_image_gen(m) {
                         info_pill(ui, p, "图像生成");
                     }
@@ -339,9 +340,9 @@ impl ProviderModelsTabState {
                 .items_center()
                 .justify_between()
                 .gap(14.0)
-                .children(|ui| {
+                .show(|ui| {
                     let title_builder = ui.row().w_fill().min_w(140.0).items_center().gap(8.0);
-                    let (_, title_resp) = title_builder.children_with_response(|ui| {
+                    let (_, title_resp) = title_builder.show_with_response(|ui| {
                         if indent > 0.0 {
                             ui.row().w(indent);
                         }
@@ -354,8 +355,8 @@ impl ProviderModelsTabState {
                             .size(14.0)
                             .text_color(c(p.text_secondary));
                         }
-                        ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
-                            ui.row().items_center().gap(6.0).children(|ui| {
+                        ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
+                            ui.row().items_center().gap(6.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::BODY,
@@ -419,22 +420,22 @@ impl ProviderModelsTabState {
         let mut action: Option<ModelsTabAction> = None;
         let mut selection_dirty = false;
 
-        ui.column().fill().children(|ui| {
+        ui.column().fill().show(|ui| {
             ui.column()
                 .w_fill()
                 .px(24.0)
                 .pt(14.0)
                 .pb(10.0)
                 .gap(10.0)
-                .children(|ui| {
+                .show(|ui| {
                     ui.row()
                         .w_fill()
                         .items_center()
                         .justify_between()
                         .flex_wrap()
                         .gap(10.0)
-                        .children(|ui| {
-                            ui.row().w_fill().max_w(340.0).children(|ui| {
+                        .show(|ui| {
+                            ui.row().w_fill().max_w(340.0).show(|ui| {
                                 ui.text_input(&mut self.search_query)
                                     .placeholder("搜索模型名称、ID 或供应商…")
                                     .icon(IconName::Search)
@@ -442,7 +443,7 @@ impl ProviderModelsTabState {
                                     .w_fill();
                             });
 
-                            ui.row().items_center().gap(8.0).children(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::CAPTION,
@@ -485,8 +486,8 @@ impl ProviderModelsTabState {
                         .justify_between()
                         .flex_wrap()
                         .gap(8.0)
-                        .children(|ui| {
-                            ui.row().items_center().flex_wrap().gap(6.0).children(|ui| {
+                        .show(|ui| {
+                            ui.row().items_center().flex_wrap().gap(6.0).show(|ui| {
                                 for cap in ModelCapabilityFilter::ALL {
                                     if cap == ModelCapabilityFilter::Enabled {
                                         continue;
@@ -504,7 +505,7 @@ impl ProviderModelsTabState {
                                             p.surface_container
                                         }))
                                         .when(!active, |d| d.hover(|h| h.bg(hover_bg)))
-                                        .children_with_response(|ui| {
+                                        .show_with_response(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::CAPTION,
@@ -612,9 +613,9 @@ impl ProviderModelsTabState {
                 })
                 .collect();
 
-            scroll_column(ui).px(24.0).py(14.0).gap(10.0).children(|ui| {
+            scroll_column(ui).px(24.0).py(14.0).gap(10.0).show(|ui| {
                 if snap.refreshing && snap.models.is_empty() {
-                    tonal_section(ui, p).p(20.0).children(|ui| {
+                    tonal_section(ui, p).p(20.0).show(|ui| {
                         mount_gated_shimmer(ui, p, "正在获取模型列表…", true, true);
                     });
                 } else if snap.models.is_empty() {
@@ -631,14 +632,14 @@ impl ProviderModelsTabState {
                         }
                         _ => "暂无模型列表数据，可点击右上角「刷新列表」重新获取。".to_string(),
                     };
-                    tonal_section(ui, p).p(20.0).gap(10.0).children(|ui| {
+                    tonal_section(ui, p).p(20.0).gap(10.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, &empty_msg);
                         if is_unconfigured && ui.button("去添加密钥").primary().clicked() {
                             action = Some(ModelsTabAction::GotoKeysTab);
                         }
                     });
                 } else if visible.is_empty() {
-                    tonal_section(ui, p).p(20.0).children(|ui| {
+                    tonal_section(ui, p).p(20.0).show(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
@@ -647,7 +648,7 @@ impl ProviderModelsTabState {
                         );
                     });
                 } else {
-                    tonal_section(ui, p).children(|ui| {
+                    tonal_section(ui, p).show(|ui| {
                         let mut first_row = true;
                         for (gi, variant_indices, expanded) in visible {
                             let Some(group) = groups.get(gi) else {

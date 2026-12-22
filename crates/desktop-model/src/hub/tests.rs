@@ -64,7 +64,7 @@ fn prepare_mcp_call_never_leaks_plaintext_secrets_and_builds_gateway_requests() 
     values.insert("args".into(), json!(["mcp-server", "--profile", "dev"]));
 
     let call = build_prepare_mcp_call("edit", &values, &secrets);
-    let wire = serde_json::to_string(&call).expect("serialize call");
+    let wire = zenpie_x::json::to_string(&call).expect("serialize call");
     assert!(
         !wire.contains("super secret value"),
         "prepare_mcp_server call to plugin must never include plaintext secrets: {wire}"

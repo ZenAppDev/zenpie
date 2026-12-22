@@ -294,7 +294,7 @@ impl ScanIndex {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), ScanError> {
-        let bytes = serde_json::to_vec(self).map_err(|e| ScanError::Io {
+        let bytes = zenpie_x::json::to_vec(self).map_err(|e| ScanError::Io {
             path: path.display().to_string(),
             reason: e.to_string(),
         })?;

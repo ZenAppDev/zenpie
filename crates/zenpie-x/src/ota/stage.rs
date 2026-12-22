@@ -133,7 +133,7 @@ pub async fn download_and_stage(
         release_notes: offer.release_notes.clone(),
         notes_url: offer.notes_url.clone(),
     };
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+    let manifest_bytes = crate::json::to_vec_pretty(&manifest)
         .map_err(|e| OtaError::InvalidManifest(e.to_string()))?;
     crate::atomic_write(&manifest_path, &manifest_bytes)
         .map_err(|e| OtaError::Io(format!("写入 manifest.json 失败：{e}")))?;

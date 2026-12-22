@@ -205,7 +205,7 @@ pub struct RegistryIndex {
 impl RegistryIndex {
     pub fn parse(bytes: &[u8], source: &Source) -> Result<Self, DiscoveryError> {
         let index: Self =
-            serde_json::from_slice(bytes).map_err(|e| DiscoveryError::Index(e.to_string()))?;
+            zenpie_x::json::from_slice(bytes).map_err(|e| DiscoveryError::Index(e.to_string()))?;
         if index.schema_version != 1 {
             return Err(DiscoveryError::Index(format!(
                 "schema_version {} 不受支持",

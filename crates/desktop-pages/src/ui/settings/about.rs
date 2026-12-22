@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_x::ota::{ReleaseOffer, UpdateChannel, UpdateState};
@@ -97,8 +98,8 @@ fn ota_switch_tile(
         .items_center()
         .justify_between()
         .gap(12.0)
-        .children(|ui| {
-            ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+        .show(|ui| {
+            ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                 label(ui, type_scale::SUB, p.text_primary, title)
                     .font_weight(weight(500))
                     .w_fill();
@@ -129,7 +130,7 @@ fn render_notes_sections(
     let mut rendered = 0usize;
     let limit = max_items.unwrap_or(usize::MAX);
 
-    ui.column().w_fill().gap(10.0).children(|ui| {
+    ui.column().w_fill().gap(10.0).show(|ui| {
         for sec in sections {
             if rendered >= limit {
                 break;
@@ -139,10 +140,10 @@ fn render_notes_sections(
             if slice_len == 0 {
                 continue;
             }
-            ui.column().w_fill().gap(6.0).children(|ui| {
+            ui.column().w_fill().gap(6.0).show(|ui| {
                 if !sec.title.is_empty() {
                     let (fg, bg, bordered) = section_badge_colors(p, sec.kind);
-                    ui.row().items_center().gap(6.0).children(|ui| {
+                    ui.row().items_center().gap(6.0).show(|ui| {
                         ui.row()
                             .px(7.0)
                             .py(2.0)
@@ -152,7 +153,7 @@ fn render_notes_sections(
                                 r.border(1.0, c_alpha(p.outline_variant(), 0.7))
                             })
                             .items_center()
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.text(&sec.title)
                                     .text_size(11.5)
                                     .font_semibold()
@@ -167,13 +168,13 @@ fn render_notes_sections(
                         .min_w(0.0)
                         .items_start()
                         .gap(8.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.row()
                                 .mt(7.0)
                                 .size(5.0, 5.0)
                                 .rounded_full()
                                 .bg(c(p.text_tertiary));
-                            ui.column().w_fill().min_w(0.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).show(|ui| {
                                 label(ui, type_scale::SUB, p.text_primary, item)
                                     .w_fill()
                                     .selectable();
@@ -220,7 +221,7 @@ impl ShellView {
         let p = self.palette;
         let mut about_state = ui.local("settings-about-ui-state", AboutUiState::default);
 
-        padded_page(ui).gap(16.0).children(|ui| {
+        padded_page(ui).gap(16.0).show(|ui| {
             page_header_bar(
                 ui,
                 &p,
@@ -228,7 +229,7 @@ impl ShellView {
                 Some("查看当前版本信息、检查软件更新与新版本变更说明、浏览开源仓库与贡献者"),
                 |_| {},
             );
-            scroll_column(ui).gap(16.0).children(|ui| {
+            scroll_column(ui).gap(16.0).show(|ui| {
                 self.about_identity_card(ui);
                 self.about_ota_card(ui, &mut about_state);
                 self.about_current_changelog_card(ui, &mut about_state);
@@ -260,26 +261,26 @@ impl ShellView {
 
         let mut copy_version = false;
 
-        tonal_section(ui, &p).p(18.0).gap(10.0).children(|ui| {
+        tonal_section(ui, &p).p(18.0).gap(10.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(14.0)
-                .children(|ui| {
+                .show(|ui| {
                     ui.row()
                         .w_fill()
                         .min_w(240.0)
                         .items_center()
                         .gap(14.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.row()
                                 .size(44.0, 44.0)
                                 .rounded(size::CARD_RADIUS)
                                 .bg(c(p.surface_container_high))
                                 .center()
-                                .children(|ui| {
+                                .show(|ui| {
                                     if let Some(bmp) = &brand_bmp {
                                         ui.image(bmp).size(28.0, 28.0);
                                     } else {
@@ -289,8 +290,8 @@ impl ShellView {
                                     }
                                 });
 
-                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                                ui.row().flex_wrap().items_center().gap(7.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                                ui.row().flex_wrap().items_center().gap(7.0).show(|ui| {
                                     label(ui, type_scale::H1, p.text_primary, "ZenPie");
                                     mono_chip(ui, &p, format!("v{app_ver}"));
                                     if is_prerelease {
@@ -336,7 +337,7 @@ impl ShellView {
     fn about_ota_card(&mut self, ui: &mut Ui<'_>, about_state: &mut AboutUiState) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
-            tonal_section(ui, &p).p(20.0).gap(10.0).children(|ui| {
+            tonal_section(ui, &p).p(20.0).gap(10.0).show(|ui| {
                 section_heading(ui, &p, IconName::Refresh, "软件更新", |ui| {
                     mono_chip(ui, &p, format!("v{}", env!("CARGO_PKG_VERSION")));
                 });
@@ -500,7 +501,7 @@ impl ShellView {
         let mut restart_apply = false;
         let mut open_url: Option<String> = None;
 
-        tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
             section_heading(ui, &p, IconName::Refresh, "软件更新", |ui| {
                 if let Some((badge_st, badge_label)) = status_badge {
                     status_pill(ui, &p, badge_st, badge_label);
@@ -509,7 +510,7 @@ impl ShellView {
                 }
             });
 
-            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+            ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                 dot(ui, &p, st);
                 label(ui, type_scale::SUB, p.text_secondary, &state_text).w_fill();
             });
@@ -551,15 +552,15 @@ impl ShellView {
                     .rounded(size::CARD_RADIUS)
                     .bg(box_bg)
                     .border(1.0, c_alpha(p.outline_variant(), 0.7))
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.row()
                             .w_fill()
                             .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(10.0)
-                            .children(|ui| {
-                                ui.row().flex_wrap().items_center().gap(7.0).children(|ui| {
+                            .show(|ui| {
+                                ui.row().flex_wrap().items_center().gap(7.0).show(|ui| {
                                     ui.icon(IconName::Sparkle)
                                         .size(14.0)
                                         .text_color(c(p.accent_text));
@@ -616,7 +617,7 @@ impl ShellView {
                                     .items_center()
                                     .justify_between()
                                     .gap(8.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         render_expand_toggle(
                                             ui,
                                             &mut incoming_expanded,
@@ -644,7 +645,7 @@ impl ShellView {
                 .flex_wrap()
                 .items_center()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     if ui
                         .button(if matches!(ota_state, UpdateState::Checking) {
                             "检查中…"
@@ -701,7 +702,7 @@ impl ShellView {
                 .w_fill()
                 .gap(10.0)
                 .items_stretch()
-                .children(|ui| {
+                .show(|ui| {
                     if ota_switch_tile(
                         ui,
                         &p,
@@ -789,7 +790,7 @@ impl ShellView {
         let resolved = current_version_changelog();
         let mut open_releases = false;
 
-        tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
             section_heading(ui, &p, IconName::History, "当前版本更新内容", |ui| {
                 mono_chip(ui, &p, format!("v{}", resolved.matched_version));
                 if let Some(date) = &resolved.date {
@@ -827,8 +828,8 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
-                    ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                .show(|ui| {
+                    ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                         render_expand_toggle(
                             ui,
                             &mut about_state.current_notes_expanded,
@@ -865,8 +866,8 @@ impl ShellView {
             if about_state.history_expanded && !resolved.history.is_empty() {
                 for entry in resolved.history.iter().take(5) {
                     hairline_h(ui, &p);
-                    ui.column().w_fill().gap(8.0).children(|ui| {
-                        ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                    ui.column().w_fill().gap(8.0).show(|ui| {
+                        ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                             mono_chip(ui, &p, format!("v{}", entry.version));
                             if let Some(d) = &entry.date {
                                 label(ui, type_scale::CAPTION, p.text_tertiary, d);
@@ -932,7 +933,7 @@ impl ShellView {
             ),
         ];
 
-        tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
+        tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
             section_heading(ui, &p, IconName::Globe, "项目地址与贡献者", |_| {});
 
             let link_cols = if ui.window_size().0 < 840.0 { 1 } else { 2 };
@@ -940,7 +941,7 @@ impl ShellView {
                 .w_fill()
                 .gap(10.0)
                 .items_stretch()
-                .children(|ui| {
+                .show(|ui| {
                     for &(icon, title, subtitle, url) in links {
                         let (_, resp) = ui
                             .row()
@@ -954,15 +955,15 @@ impl ShellView {
                             .hover(|s| s.bg(hover_bg))
                             .items_center()
                             .justify_between()
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 ui.row()
                                     .w_fill()
                                     .min_w(0.0)
                                     .items_center()
                                     .gap(10.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         ui.icon(icon).size(15.0).text_color(c(p.text_secondary));
-                                        ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                                        ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                                             label(ui, type_scale::BODY, p.text_primary, title)
                                                 .font_weight(weight(500))
                                                 .truncate();
@@ -990,8 +991,8 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                .show(|ui| {
+                    ui.row().items_center().gap(8.0).show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "贡献者")
                             .font_weight(weight(600));
                         subtle_pill(ui, &p, format!("{} 位贡献者", CONTRIBUTORS.len()));
@@ -1019,7 +1020,7 @@ impl ShellView {
                 .flex_wrap()
                 .items_center()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     for &(handle, profile_url) in CONTRIBUTORS {
                         let initial = handle
                             .chars()
@@ -1035,13 +1036,13 @@ impl ShellView {
                             .bg(tile_bg)
                             .hover(|s| s.bg(hover_bg))
                             .items_center()
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 ui.row()
                                     .size(20.0, 20.0)
                                     .rounded_full()
                                     .bg(c(p.primary_container))
                                     .center()
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         ui.text(&initial)
                                             .text_size(11.0)
                                             .font_semibold()

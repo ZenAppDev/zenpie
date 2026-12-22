@@ -271,12 +271,6 @@ pub fn live_mono_font_kind(
     (FontKind::Mono, false)
 }
 
-pub fn cached_font_file_count() -> usize {
-    font_store::fonts_dir()
-        .map(|dir| font_store::read_cached_font_files(&dir).len())
-        .unwrap_or(0)
-}
-
 pub fn font_scheme_preview_kind(scheme: fonts::FontScheme) -> FontKind {
     fonts::FontScheme::ALL
         .iter()

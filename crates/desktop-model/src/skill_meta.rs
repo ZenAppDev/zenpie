@@ -206,10 +206,10 @@ pub fn parse_skills_metadata_from_json(
 pub fn refresh_skill_meta_cache(data_dir: &Path, plugin_id: &str) {
     let lock_json = std::fs::read(data_dir.join("skills-lock.json"))
         .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        .and_then(|b| zenpie_x::json::from_slice::<serde_json::Value>(&b).ok());
     let settings_json = std::fs::read(data_dir.join("agent-settings.json"))
         .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        .and_then(|b| zenpie_x::json::from_slice::<serde_json::Value>(&b).ok());
     let entries =
         parse_skills_metadata_from_json(lock_json.as_ref(), settings_json.as_ref(), plugin_id);
     let mut cache = SKILL_META_CACHE

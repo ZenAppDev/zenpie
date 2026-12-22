@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::ProtocolCapabilities;
@@ -271,14 +272,14 @@ fn render_protocol_engine_strip(
         .items_center()
         .justify_between()
         .gap(12.0)
-        .children(|ui| {
-            ui.column().w_fill().min_w(220.0).gap(3.0).children(|ui| {
+        .show(|ui| {
+            ui.column().w_fill().min_w(220.0).gap(3.0).show(|ui| {
                 ui.row()
                     .w_fill()
                     .flex_wrap()
                     .items_center()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         dot(ui, p, state.status());
                         label(ui, type_scale::BODY, p.text_primary, state.engine_title())
                             .font_weight(weight(600));
@@ -287,7 +288,7 @@ fn render_protocol_engine_strip(
                 label(ui, type_scale::CAPTION, p.text_secondary, subtitle).w_fill();
             });
 
-            ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+            ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                 if let ProtocolEngineState::ExternalDisabled { installed_ids } = state
                     && let Some(pid) = installed_ids.first()
                     && ui.button("立即启用组件").primary().clicked()
@@ -330,16 +331,16 @@ fn render_unified_quickstart_card(
     let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
     let rail_bg = c_alpha(p.surface_container_low, bg_alpha);
 
-    let (_, card_resp) = outlined_card(ui, p).p(1.0).children_with_response(|ui| {
+    outlined_card(ui, p).p(1.0).show(|ui| {
         if !has_any_endpoints {
-            ui.column().w_fill().p(18.0).gap(12.0).children(|ui| {
+            ui.column().w_fill().p(18.0).gap(12.0).show(|ui| {
                 render_empty_protocol_workspace(ui, p, ctx.base_url, ctx.engine_state, qs, actions);
             });
             return;
         }
 
         if ctx.wide_master_detail {
-            ui.row().w_fill().items_stretch().children(|ui| {
+            ui.row().w_fill().items_stretch().show(|ui| {
                 ui.column()
                     .w(QUICKSTART_RAIL_W)
                     .rounded(size::CARD_RADIUS - 1.0)
@@ -347,9 +348,9 @@ fn render_unified_quickstart_card(
                     .p(12.0)
                     .justify_between()
                     .gap(10.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         render_endpoint_rail_lists(ui, p, &ctx, qs, actions);
-                        ui.column().w_fill().gap(10.0).children(|ui| {
+                        ui.column().w_fill().gap(10.0).show(|ui| {
                             hairline_h(ui, p);
                             if ui
                                 .button("复制接口根地址")
@@ -374,7 +375,7 @@ fn render_unified_quickstart_card(
                     .min_w(0.0)
                     .p(20.0)
                     .gap(14.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         render_selected_endpoint_detail(ui, p, &ctx, qs, actions);
                     });
             });
@@ -385,7 +386,7 @@ fn render_unified_quickstart_card(
                 .px(16.0)
                 .py(12.0)
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     render_compact_endpoint_picker(ui, p, &ctx, qs, actions);
                 });
             hairline_h(ui, p);
@@ -394,17 +395,11 @@ fn render_unified_quickstart_card(
                 .min_w(0.0)
                 .p(16.0)
                 .gap(14.0)
-                .children(|ui| {
+                .show(|ui| {
                     render_selected_endpoint_detail(ui, p, &ctx, qs, actions);
                 });
         }
     });
-    #[cfg(test)]
-    super::gateway::LAST_GATEWAY_PROBE.with(|slot| {
-        slot.borrow_mut().quickstart_card_rect = Some(card_resp.rect());
-    });
-    #[cfg(not(test))]
-    let _ = card_resp;
 }
 
 fn render_endpoint_rail_lists(
@@ -415,9 +410,9 @@ fn render_endpoint_rail_lists(
     actions: &mut Vec<ProtocolAction>,
 ) {
     let hover_bg = state_layer_hover(p, false);
-    ui.column().w_fill().gap(4.0).children(|ui| {
+    ui.column().w_fill().gap(4.0).show(|ui| {
         if !ctx.chat_protos.is_empty() {
-            ui.row().w_fill().px(8.0).py(4.0).children(|ui| {
+            ui.row().w_fill().px(8.0).py(4.0).show(|ui| {
                 label(
                     ui,
                     type_scale::CAPTION,
@@ -450,13 +445,13 @@ fn render_endpoint_rail_lists(
                         .rounded(size::COMPACT_TRACK_RADIUS)
                         .when(is_sel, |d| d.bg(c(p.primary_container)))
                         .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             ui.row()
                                 .w_fill()
                                 .items_center()
                                 .justify_between()
                                 .gap(6.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(ui, type_scale::SUB, title_fg, &spec.label)
                                         .font_weight(weight(if is_sel { 600 } else { 500 }))
                                         .truncate();
@@ -482,11 +477,8 @@ fn render_endpoint_rail_lists(
         }
 
         if !ctx.passthrough_protos.is_empty() {
-            ui.column()
-                .w_fill()
-                .py(5.0)
-                .children(|ui| hairline_h(ui, p));
-            ui.row().w_fill().px(8.0).py(4.0).children(|ui| {
+            ui.column().w_fill().py(5.0).show(|ui| hairline_h(ui, p));
+            ui.row().w_fill().px(8.0).py(4.0).show(|ui| {
                 label(
                     ui,
                     type_scale::CAPTION,
@@ -520,13 +512,13 @@ fn render_endpoint_rail_lists(
                         .rounded(size::COMPACT_TRACK_RADIUS)
                         .when(is_sel, |d| d.bg(c(p.primary_container)))
                         .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
-                        .children_with_response(|ui| {
+                        .show_with_response(|ui| {
                             ui.row()
                                 .w_fill()
                                 .items_center()
                                 .justify_between()
                                 .gap(6.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(ui, type_scale::SUB, title_fg, &spec.label)
                                         .font_weight(weight(if is_sel { 600 } else { 500 }))
                                         .truncate();
@@ -559,7 +551,7 @@ fn render_compact_endpoint_picker(
         .items_center()
         .justify_between()
         .gap(8.0)
-        .children(|ui| {
+        .show(|ui| {
             label(ui, type_scale::CAPTION, p.text_tertiary, "选择接口协议")
                 .font_weight(weight(600));
             if ui
@@ -574,7 +566,7 @@ fn render_compact_endpoint_picker(
             }
         });
 
-    ui.flow().w_fill().gap(6.0).children(|ui| {
+    ui.flow().w_fill().gap(6.0).show(|ui| {
         for proto_id in ctx.chat_protos {
             let spec = protocol_spec(proto_id, ctx.catalog, ctx.caps);
             let is_sel = matches!(ctx.selected, SelectedEndpointKind::Chat(s) if s == proto_id);
@@ -591,7 +583,7 @@ fn render_compact_endpoint_picker(
                         .hover(|h| h.bg(hover_bg))
                 })
                 .items_center()
-                .children_with_response(|ui| {
+                .show_with_response(|ui| {
                     dot(
                         ui,
                         p,
@@ -636,7 +628,7 @@ fn render_compact_endpoint_picker(
                         .hover(|h| h.bg(hover_bg))
                 })
                 .items_center()
-                .children_with_response(|ui| {
+                .show_with_response(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
@@ -692,15 +684,15 @@ fn render_chat_quickstart_detail(
     let display_url = full_url.as_deref().unwrap_or(ctx.base_url);
     let row_badge = format_protocol_row_badge(ctx.matrix, proto_id, ctx.engine_state.is_active());
 
-    ui.column().w_fill().gap(4.0).children(|ui| {
+    ui.column().w_fill().gap(4.0).show(|ui| {
         ui.row()
             .w_fill()
             .flex_wrap()
             .items_center()
             .justify_between()
             .gap(8.0)
-            .children(|ui| {
-                ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                     label(
                         ui,
                         type_scale::GROUP,
@@ -754,16 +746,16 @@ fn render_chat_quickstart_detail(
         let expanded = expand_snippet_base_url(raw_code, snippet_base, ctx.base_url);
         let snippet = customize_protocol_snippet(&expanded, qs.selected_model_id.as_deref());
 
-        ui.column().w_fill().gap(8.0).children(|ui| {
+        ui.column().w_fill().gap(8.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(10.0)
-                .children(|ui| {
+                .show(|ui| {
                     render_model_picker(ui, p, ctx.models, &mut qs.selected_model_id);
-                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                         if let Some(idx) =
                             segmented_control(ui, p, &["curl 命令", "Python SDK"], qs.sdk_mode)
                         {
@@ -803,8 +795,8 @@ fn render_chat_quickstart_detail(
 
     if !ctx.matrix.protocols.is_empty() {
         hairline_h(ui, p);
-        ui.column().w_fill().gap(6.0).children(|ui| {
-            ui.flow().w_fill().items_center().gap(6.0).children(|ui| {
+        ui.column().w_fill().gap(6.0).show(|ui| {
+            ui.flow().w_fill().items_center().gap(6.0).show(|ui| {
                 label(
                     ui,
                     type_scale::CAPTION,
@@ -847,8 +839,8 @@ fn render_passthrough_quickstart_detail(
         .items_center()
         .justify_between()
         .gap(8.0)
-        .children(|ui| {
-            ui.row().items_center().gap(8.0).children(|ui| {
+        .show(|ui| {
+            ui.row().items_center().gap(8.0).show(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, &spec.label).font_weight(weight(600));
                 subtle_pill(ui, p, "按原协议直转");
             });
@@ -859,7 +851,7 @@ fn render_passthrough_quickstart_detail(
 
     render_endpoint_url_bar(ui, p, display_url, &spec.label, qs, actions);
 
-    ui.column().w_fill().gap(6.0).children(|ui| {
+    ui.column().w_fill().gap(6.0).show(|ui| {
         label(
             ui,
             type_scale::SUB,
@@ -895,8 +887,8 @@ fn render_endpoint_url_bar(
         .items_center()
         .justify_between()
         .gap(10.0)
-        .children(|ui| {
-            ui.row().w_fill().min_w(0.0).items_center().children(|ui| {
+        .show(|ui| {
+            ui.row().w_fill().min_w(0.0).items_center().show(|ui| {
                 mono_text(ui, p.text_primary, display_url)
                     .font_weight(weight(500))
                     .selectable()
@@ -934,7 +926,7 @@ fn render_empty_protocol_workspace(
             "当前以同协议直连转发模式运行（接口根地址：{base_url}）。安装并启用接口协议转换组件后，即可解锁全协议自动互转与多协议接入示例。"
         ),
         |ui| {
-            ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+            ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                 if ui
                     .button("复制接口根地址")
                     .icon(IconName::Copy)

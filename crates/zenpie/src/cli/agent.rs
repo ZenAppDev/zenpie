@@ -273,7 +273,7 @@ fn resolve_launch(
 
 fn load_launcher_entry(dirs: &Dirs, id: &str) -> Option<AgentLauncherEntry> {
     let bytes = std::fs::read(dirs.agent_launchers_path()).ok()?;
-    let file: AgentLaunchersFile = serde_json::from_slice(&bytes).ok()?;
+    let file: AgentLaunchersFile = zenpie_x::json::from_slice(&bytes).ok()?;
     file.find_case_insensitive(id).cloned()
 }
 
@@ -282,7 +282,7 @@ fn load_agent_secret(dirs: &Dirs, agent_key_id: &str) -> Option<String> {
         return None;
     }
     let bytes = std::fs::read(dirs.data.join(AGENT_KEYS_FILE)).ok()?;
-    let store: AgentKeyStoreFile = serde_json::from_slice(&bytes).ok()?;
+    let store: AgentKeyStoreFile = zenpie_x::json::from_slice(&bytes).ok()?;
     let rec = store.agents.get(agent_key_id).or_else(|| {
         store
             .agents
@@ -305,7 +305,7 @@ fn resolve_config_and_model(
     let expanded = expand_virtual_path(raw_config_path, dirs, user_home)?;
     let raw_text = std::fs::read_to_string(&expanded).ok()?;
     let cleaned = strip_jsonc(&raw_text);
-    let parsed: Value = serde_json::from_str(&cleaned).ok()?;
+    let parsed: Value = zenpie_x::json::from_str(&cleaned).ok()?;
     let model = if let Some(field) = entry.model_field.as_deref() {
         let value = read_json_string_path(&parsed, field)?;
         Some(value)
@@ -486,97 +486,7 @@ fn read_json_string_path(value: &Value, dot_path: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
-fn strip_jsonc(input: &str) -> String {
-    let src = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let bytes = src.as_bytes();
-    let len = bytes.len();
-    let mut no_comments = Vec::with_capacity(len);
-    let mut i = 0usize;
-    let mut in_string = false;
-
-    while i < len {
-        let b = bytes[i];
-        if in_string {
-            no_comments.push(b);
-            i += 1;
-            if b == b'\\' && i < len {
-                no_comments.push(bytes[i]);
-                i += 1;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        if b == b'"' {
-            in_string = true;
-            no_comments.push(b);
-            i += 1;
-            continue;
-        }
-        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
-            i += 2;
-            while i < len && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                if bytes[i] == b'\n' {
-                    no_comments.push(b'\n');
-                }
-                i += 1;
-            }
-            if i + 1 < len {
-                i += 2;
-            } else {
-                i = len;
-            }
-            continue;
-        }
-        no_comments.push(b);
-        i += 1;
-    }
-
-    let mut out = Vec::with_capacity(no_comments.len());
-    let mut j = 0usize;
-    in_string = false;
-    while j < no_comments.len() {
-        let b = no_comments[j];
-        if in_string {
-            out.push(b);
-            j += 1;
-            if b == b'\\' && j < no_comments.len() {
-                out.push(no_comments[j]);
-                j += 1;
-            } else if b == b'"' {
-                in_string = false;
-            }
-            continue;
-        }
-        if b == b'"' {
-            in_string = true;
-            out.push(b);
-            j += 1;
-            continue;
-        }
-        if b == b',' {
-            let mut k = j + 1;
-            while k < no_comments.len() && no_comments[k].is_ascii_whitespace() {
-                k += 1;
-            }
-            if k < no_comments.len() && matches!(no_comments[k], b'}' | b']') {
-                j += 1;
-                continue;
-            }
-        }
-        out.push(b);
-        j += 1;
-    }
-
-    String::from_utf8(out).unwrap_or_default()
-}
+use zenpie_x::strip_jsonc;
 
 #[cfg(test)]
 mod tests {
@@ -613,7 +523,7 @@ mod tests {
         });
         std::fs::write(
             dirs.data.join(AGENT_KEYS_FILE),
-            serde_json::to_vec_pretty(&keys_json).expect("keys json"),
+            zenpie_x::json::to_vec_pretty(&keys_json).expect("keys json"),
         )
         .expect("write keys");
 
@@ -654,7 +564,7 @@ mod tests {
         launchers.launchers.insert("acme".into(), entry);
         std::fs::write(
             dirs.agent_launchers_path(),
-            serde_json::to_vec_pretty(&launchers).expect("launchers json"),
+            zenpie_x::json::to_vec_pretty(&launchers).expect("launchers json"),
         )
         .expect("write launchers");
 
@@ -832,7 +742,7 @@ mod tests {
     fn strip_jsonc_preserves_urls_and_handles_comments_bom_and_trailing_commas() {
         let raw = "\u{feff}{\n  // line comment\n  \"url\": \"http://127.0.0.1:3625/*not-a-comment*/\",\n  /* block\n     comment */\n  \"nested\": { \"model\": \"zenpie/m1\", },\n}\n";
         let cleaned = strip_jsonc(raw);
-        let parsed: Value = serde_json::from_str(&cleaned).expect("valid json");
+        let parsed: Value = zenpie_x::json::from_str(&cleaned).expect("valid json");
         assert_eq!(
             parsed["url"].as_str(),
             Some("http://127.0.0.1:3625/*not-a-comment*/")

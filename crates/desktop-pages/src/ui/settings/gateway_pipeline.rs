@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use std::collections::BTreeSet;
 
 use cpui::Ui;
@@ -75,15 +76,15 @@ impl ShellView {
         render_pipeline_topology_strip(ui, &p, &pipeline, &mw_names);
 
         let mw_len = pipeline.middlewares.len();
-        outlined_card(ui, &p).p(18.0).gap(12.0).children(|ui| {
+        outlined_card(ui, &p).p(18.0).gap(12.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(10.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(220.0).gap(4.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(220.0).gap(4.0).show(|ui| {
                         label(
                             ui,
                             type_scale::GROUP,
@@ -113,8 +114,8 @@ impl ShellView {
                     .items_center()
                     .justify_between()
                     .gap(12.0)
-                    .children(|ui| {
-                        ui.column().w_fill().min_w(0.0).children(|ui| {
+                    .show(|ui| {
+                        ui.column().w_fill().min_w(0.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -154,20 +155,20 @@ impl ShellView {
                     let is_expanded = expanded_middlewares.contains(&mw.plugin_id);
 
                     ui.key(&mw.plugin_id, |ui| {
-                        ui.column().w_fill().py(4.0).gap(10.0).children(|ui| {
+                        ui.column().w_fill().py(4.0).gap(10.0).show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(12.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     ui.row()
                                         .w_fill()
                                         .min_w(220.0)
                                         .items_center()
                                         .gap(12.0)
-                                        .children(|ui| {
+                                        .show(|ui| {
 
                                             ui.row()
                                                 .size(28.0, 28.0)
@@ -175,7 +176,7 @@ impl ShellView {
                                                 .bg(c(p.surface_container_low))
                                                 .border(1.0, c(p.hairline))
                                                 .center()
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     label(
                                                         ui,
                                                         type_scale::CAPTION,
@@ -185,12 +186,12 @@ impl ShellView {
                                                     .font_weight(weight(600));
                                                 });
 
-                                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                                            ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                                                 ui.row()
                                                     .flex_wrap()
                                                     .items_center()
                                                     .gap(8.0)
-                                                    .children(|ui| {
+                                                    .show(|ui| {
                                                         dot(ui, &p, st);
                                                         label(
                                                             ui,
@@ -229,7 +230,7 @@ impl ShellView {
                                             });
                                         });
 
-                                    ui.row().items_center().gap(6.0).children(|ui| {
+                                    ui.row().items_center().gap(6.0).show(|ui| {
                                         if ui
                                             .button("上移")
                                             .icon(IconName::ArrowUp)
@@ -292,10 +293,10 @@ impl ShellView {
                                     .rounded(size::COMPACT_TRACK_RADIUS)
                                     .bg(c(p.surface_container_low))
                                     .border(1.0, c(p.hairline))
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         let surface_options: [&str; 3] =
                                             ["全部请求", "仅 AI 对话", "仅 MCP 工具"];
-                                        ui.column().w_fill().gap(4.0).children(|ui| {
+                                        ui.column().w_fill().gap(4.0).show(|ui| {
                                             if let Some(chosen) = render_policy_option_pills(
                                                 ui,
                                                 &p,
@@ -330,7 +331,7 @@ impl ShellView {
 
                                         let err_opts: [&str; 2] =
                                             ["忽略错误继续转发", "阻止本次请求"];
-                                        ui.column().w_fill().gap(4.0).children(|ui| {
+                                        ui.column().w_fill().gap(4.0).show(|ui| {
                                             if let Some(chosen) = render_policy_option_pills(
                                                 ui,
                                                 &p,
@@ -366,15 +367,15 @@ impl ShellView {
         });
 
         let obs_len = pipeline.observers.len();
-        outlined_card(ui, &p).p(18.0).gap(12.0).children(|ui| {
+        outlined_card(ui, &p).p(18.0).gap(12.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(10.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(220.0).gap(4.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(220.0).gap(4.0).show(|ui| {
                         label(
                             ui,
                             type_scale::GROUP,
@@ -409,8 +410,8 @@ impl ShellView {
                     .items_center()
                     .justify_between()
                     .gap(12.0)
-                    .children(|ui| {
-                        ui.column().w_fill().min_w(0.0).children(|ui| {
+                    .show(|ui| {
+                        ui.column().w_fill().min_w(0.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -455,9 +456,9 @@ impl ShellView {
                         .items_center()
                         .justify_between()
                         .gap(12.0)
-                        .children(|ui| {
-                            ui.column().w_fill().min_w(220.0).gap(6.0).children(|ui| {
-                                ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                        .show(|ui| {
+                            ui.column().w_fill().min_w(220.0).gap(6.0).show(|ui| {
+                                ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                                     dot(ui, &p, st);
                                     label(ui, type_scale::BODY, p.text_primary, display_name)
                                         .font_weight(weight(600));
@@ -468,36 +469,32 @@ impl ShellView {
                                     status_pill(ui, &p, st, st_label);
                                 });
 
-                                ui.row()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(10.0)
-                                    .children(|ui| {
-                                        render_queue_progress_bar(
-                                            ui,
-                                            &p,
+                                ui.row().flex_wrap().items_center().gap(10.0).show(|ui| {
+                                    render_queue_progress_bar(
+                                        ui,
+                                        &p,
+                                        obs.queued,
+                                        obs.queue_capacity,
+                                        st,
+                                    );
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        p.text_secondary,
+                                        format!(
+                                            "待保存 {}/{} · 已写入 {} · 丢弃 {} · 出错 {}",
                                             obs.queued,
                                             obs.queue_capacity,
-                                            st,
-                                        );
-                                        label(
-                                            ui,
-                                            type_scale::CAPTION,
-                                            p.text_secondary,
-                                            format!(
-                                                "待保存 {}/{} · 已写入 {} · 丢弃 {} · 出错 {}",
-                                                obs.queued,
-                                                obs.queue_capacity,
-                                                obs.delivered_events,
-                                                obs.dropped_events,
-                                                obs.error_count
-                                            ),
-                                        )
-                                        .tabular_nums(true);
-                                    });
+                                            obs.delivered_events,
+                                            obs.dropped_events,
+                                            obs.error_count
+                                        ),
+                                    )
+                                    .tabular_nums(true);
+                                });
                             });
 
-                            ui.row().items_center().gap(6.0).children(|ui| {
+                            ui.row().items_center().gap(6.0).show(|ui| {
                                 if ui.button("插件详情").outline().clicked() {
                                     inspect_plugin =
                                         Some((PluginCategory::Observer, obs.plugin_id.clone()));
@@ -573,8 +570,8 @@ fn render_pipeline_topology_strip(
         .items_center()
         .justify_between()
         .gap(12.0)
-        .children(|ui| {
-            ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+        .show(|ui| {
+            ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                 topology_endpoint_pill(ui, p, "AI 工具请求");
                 if active_mws.is_empty() {
                     topology_arrow(ui, p);
@@ -590,7 +587,7 @@ fn render_pipeline_topology_strip(
                             .bg(c(p.canvas))
                             .border(1.0, c(p.hairline))
                             .items_center()
-                            .children(|ui| {
+                            .show(|ui| {
                                 dot(ui, p, *st);
                                 label(
                                     ui,
@@ -606,7 +603,7 @@ fn render_pipeline_topology_strip(
                 topology_endpoint_pill(ui, p, "模型服务商");
             });
 
-            ui.row().items_center().gap(10.0).children(|ui| {
+            ui.row().items_center().gap(10.0).show(|ui| {
                 ui.row().w(1.0).h(18.0).bg(c(p.hairline));
                 ui.row()
                     .px(10.0)
@@ -615,7 +612,7 @@ fn render_pipeline_topology_strip(
                     .bg(c_alpha(p.surface_container, 0.7))
                     .border(1.0, c(p.hairline))
                     .items_center()
-                    .children(|ui| {
+                    .show(|ui| {
                         label(
                             ui,
                             type_scale::CAPTION,
@@ -634,7 +631,7 @@ fn topology_endpoint_pill(ui: &mut Ui<'_>, p: &Palette, text: &str) {
         .rounded(size::COMPACT_TRACK_RADIUS)
         .bg(c(p.surface_container_high))
         .items_center()
-        .children(|ui| {
+        .show(|ui| {
             label(ui, type_scale::CAPTION, p.text_primary, text).font_weight(weight(500));
         });
 }
@@ -675,7 +672,7 @@ fn render_queue_progress_bar(
         .bg(c(p.surface_container_high))
         .overflow_hidden()
         .items_center()
-        .children(|ui| {
+        .show(|ui| {
             if fill_w > 0.0 {
                 ui.row().w(fill_w).h(5.0).rounded_full().bg(c(fill_color));
             }
@@ -695,7 +692,7 @@ fn render_policy_option_pills(
         .flex_wrap()
         .items_center()
         .gap(8.0)
-        .children(|ui| {
+        .show(|ui| {
             label(ui, type_scale::SUB, p.text_secondary, title).font_weight(weight(500));
             clicked = segmented_control(ui, p, options, active_idx);
         });

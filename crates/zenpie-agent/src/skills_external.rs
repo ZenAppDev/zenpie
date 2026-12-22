@@ -916,7 +916,7 @@ pub(crate) fn upsert_adopted_skill_settings(
             .and_then(Value::as_str)
             .is_some_and(|old| old.eq_ignore_ascii_case(id))
     });
-    assignments.push(serde_json::to_value(assignment).map_err(io_err)?);
+    assignments.push(zenpie_x::json::to_value(assignment).map_err(io_err)?);
 
     Ok(settings)
 }

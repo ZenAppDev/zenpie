@@ -922,11 +922,11 @@ fn dir_storage_mem_cas_barrier_prevents_lost_updates() {
                                 None => (0, Vec::new()),
                                 Some(raw) => {
                                     let (v, body) = parse_cas_frame(&raw);
-                                    (v, serde_json::from_slice(body).expect("json"))
+                                    (v, zenpie_x::json::from_slice(body).expect("json"))
                                 }
                             };
                         list.push(item.clone());
-                        let payload = serde_json::to_vec(&list).expect("ser");
+                        let payload = zenpie_x::json::to_vec(&list).expect("ser");
                         match st.write("router-core", "mem.aff.00", &cas_frame(ver, &payload)) {
                             Ok(()) => break,
                             Err(e) if e.code == ErrorCode::StateMismatch => continue,
@@ -942,7 +942,7 @@ fn dir_storage_mem_cas_barrier_prevents_lost_updates() {
         .expect("final read")
         .expect("present");
     let (final_ver, body) = parse_cas_frame(&raw);
-    let list: Vec<String> = serde_json::from_slice(body).expect("final json");
+    let list: Vec<String> = zenpie_x::json::from_slice(body).expect("final json");
     assert_eq!(list.len(), 400, "400 条并发写入必须零丢失");
     assert_eq!(final_ver, 400);
 }

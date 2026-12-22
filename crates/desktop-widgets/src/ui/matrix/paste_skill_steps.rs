@@ -2,6 +2,7 @@ use super::paste_import::{PasteImportState, SheetStep};
 use crate::hub::Request;
 use crate::pages::Status;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     bounded_scroll_box, c, hairline_h, label, mono_chip, mono_text, status_pill, tonal_section,
     weight,
@@ -21,9 +22,9 @@ impl PasteImportState {
         let mut chosen_req = None;
         let mut go_back = false;
 
-        ui.column().w_fill().gap(8.0).children(|ui| {
+        ui.column().w_fill().gap(8.0).show(|ui| {
             label(ui, type_scale::BODY, p.text_primary, repo.repository()).font_weight(weight(600));
-            ui.row().children(|ui| {
+            ui.row().show(|ui| {
                 mono_chip(ui, p, format!("锁定提交 {short_sha}"));
             });
 
@@ -33,15 +34,15 @@ impl PasteImportState {
                 } else {
                     path.clone()
                 };
-                tonal_section(ui, p).p(10.0).children(|ui| {
+                tonal_section(ui, p).p(10.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .children(|ui| {
-                            ui.column().w_fill().min_w(180.0).children(|ui| {
+                        .show(|ui| {
+                            ui.column().w_fill().min_w(180.0).show(|ui| {
                                 label(ui, type_scale::SUB, p.text_primary, &display).w_fill();
                             });
                             if ui
@@ -59,7 +60,7 @@ impl PasteImportState {
                 });
             }
 
-            ui.row().w_fill().justify_end().children(|ui| {
+            ui.row().w_fill().justify_end().show(|ui| {
                 if ui.button("返回").ghost().clicked() {
                     go_back = true;
                 }
@@ -82,14 +83,14 @@ impl PasteImportState {
         let mut confirm_req = None;
         let mut go_back = false;
 
-        ui.column().w_fill().gap(10.0).children(|ui| {
+        ui.column().w_fill().gap(10.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::BODY, p.text_primary, review.name())
                         .font_weight(weight(600));
                     status_pill(
@@ -127,7 +128,7 @@ impl PasteImportState {
                 .w_fill();
             }
 
-            ui.row().w_fill().flex_wrap().gap(6.0).children(|ui| {
+            ui.row().w_fill().flex_wrap().gap(6.0).show(|ui| {
                 for path in review.paths() {
                     let active = self.active_file == path;
                     let btn = ui.button(path);
@@ -149,7 +150,7 @@ impl PasteImportState {
                     .rounded(8.0)
                     .bg(c(p.surface_container_low))
                     .border(1.0, c(p.hairline))
-                    .children(|ui| {
+                    .show(|ui| {
                         mono_text(ui, p.text_primary, &preview_slice)
                             .w_fill()
                             .selectable();
@@ -158,7 +159,7 @@ impl PasteImportState {
 
             hairline_h(ui, p);
             let skills_plugin = self.plugin.clone();
-            ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+            ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
                 if ui.button("返回").ghost().clicked() {
                     go_back = true;
                 }

@@ -7,7 +7,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::RwLock;
 
 use zenpie_x::dirs::Dirs;
 use zenpie_x::{strip_verbatim_prefix, suffixed, unique_stamp};
@@ -31,60 +30,6 @@ pub const NO_INSTALL_ENV: &str = "ZENPIE_NO_INSTALL";
 pub const RELAUNCHED_ENV: &str = "ZENPIE_RELAUNCHED";
 
 pub const GUI_ARG: &str = "--gui";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WindowCommand {
-    Focus,
-
-    Show,
-
-    Hide,
-
-    ToggleVisible,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct WindowHooks {
-    pub dispatch: fn(WindowCommand) -> bool,
-
-    pub is_visible: fn() -> bool,
-}
-
-static WINDOW_HOOKS: RwLock<Option<WindowHooks>> = RwLock::new(None);
-
-fn current_window_hooks() -> Option<WindowHooks> {
-    WINDOW_HOOKS.read().ok().and_then(|g| *g)
-}
-
-pub fn register_window_hooks(hooks: WindowHooks) {
-    if let Ok(mut guard) = WINDOW_HOOKS.write() {
-        *guard = Some(hooks);
-    }
-}
-
-pub fn dispatch_window_command(cmd: WindowCommand) -> bool {
-    current_window_hooks().is_some_and(|hooks| (hooks.dispatch)(cmd))
-}
-
-pub fn focus_main_window() -> bool {
-    dispatch_window_command(WindowCommand::Focus)
-}
-
-pub fn show_main_window() -> bool {
-    dispatch_window_command(WindowCommand::Show)
-}
-
-pub fn hide_main_window() -> bool {
-    dispatch_window_command(WindowCommand::Hide)
-}
-
-pub fn toggle_main_window() -> bool {
-    dispatch_window_command(WindowCommand::ToggleVisible)
-}
-
-pub fn is_main_window_visible() -> bool {
-    current_window_hooks().is_some_and(|hooks| (hooks.is_visible)())
-}
 
 pub fn canonical_bin_dir(dirs: &Dirs) -> PathBuf {
     dirs.root_dir().join("bin")
@@ -416,8 +361,7 @@ fn spawn_installed_process(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        cmd.creation_flags(zenpie_x::process::CREATE_NEW_PROCESS_GROUP);
     }
     cmd.spawn()?;
     Ok(())
@@ -439,19 +383,12 @@ fn request_tray_quit_for_install(runtime: &std::path::Path) {
     let _ = std::thread::Builder::new()
         .name("zenpie-tray-quit-install".into())
         .spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
-                return;
-            };
             let ep = zenpie_x::ipc::Endpoint::for_named(&runtime_dir, "zenpie-tray");
-            let responded = rt.block_on(zenpie_x::ipc::call_with_timeout(
+            if zenpie_x::ipc::call_blocking_ok(
                 &ep,
                 br#"{"cmd":"quit"}"#,
                 std::time::Duration::from_millis(500),
-            ));
-            if responded.is_ok() {
+            ) {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
         })

@@ -33,14 +33,14 @@ fn state_path(data_dir: &Path, id: &str) -> PathBuf {
 impl InstallState {
     pub fn load(data_dir: &Path, id: &str) -> Option<Self> {
         check_plugin_id(id).ok()?;
-        serde_json::from_slice(&std::fs::read(state_path(data_dir, id)).ok()?).ok()
+        zenpie_x::json::from_slice(&std::fs::read(state_path(data_dir, id)).ok()?).ok()
     }
 
     pub fn save(&self, data_dir: &Path, id: &str) -> Result<(), DiscoveryError> {
         check_plugin_id(id)?;
         zenpie_x::atomic_write(
             &state_path(data_dir, id),
-            &serde_json::to_vec_pretty(self).map_err(io)?,
+            &zenpie_x::json::to_vec_pretty(self).map_err(io)?,
         )
         .map_err(io)
     }

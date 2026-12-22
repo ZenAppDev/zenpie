@@ -117,10 +117,10 @@ mod tests {
         let keys = ["models".into(), "zenpie".into()];
         let value = json!({"hosts": ["localhost"], "enabled": true});
         let result = edit_jsonc("", &keys, Some(&value)).expect("create");
-        let parsed: Value = serde_json::from_str(&result).expect("valid JSON");
+        let parsed: Value = zenpie_x::json::from_str(&result).expect("valid JSON");
         assert_eq!(parsed["models"]["zenpie"], value);
         let removed = edit_jsonc(&result, &keys, None).expect("remove");
-        let parsed: Value = serde_json::from_str(&removed).expect("valid JSON");
+        let parsed: Value = zenpie_x::json::from_str(&removed).expect("valid JSON");
         assert_eq!(parsed, json!({"models": {}}));
     }
 }

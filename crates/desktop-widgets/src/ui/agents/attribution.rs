@@ -2,6 +2,7 @@ use super::sheets::render_drawer_header;
 use super::{AgentUiAction, with_agents_ui};
 use crate::agent_sync::AgentSyncPolicy;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{floating_page_drawer, hairline_h, label, scroll_column};
 use crate::ui::motion::slide_over_progress;
 use cpui::{Key, Ui};
@@ -80,8 +81,8 @@ pub fn render_agent_attribution_sheet(
             .pt(16.0)
             .pb(20.0)
             .gap(12.0)
-            .children(|ui| {
-                ui.column().w_fill().gap(8.0).children(|ui| {
+            .show(|ui| {
+                ui.column().w_fill().gap(8.0).show(|ui| {
                     ui.switch(&mut state.enabled, "添加提交署名");
                     label(
                         ui,
@@ -103,7 +104,7 @@ pub fn render_agent_attribution_sheet(
                 });
 
                 hairline_h(ui, p);
-                ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
                     if ui.button("取消").ghost().clicked() {
                         close_sheet = true;
                     }

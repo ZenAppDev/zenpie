@@ -37,7 +37,7 @@ pub(super) async fn probe_local_admin(dirs: &Dirs) -> Option<(AdminClient, Strin
     .await
     .ok()?
     .ok()?;
-    let val: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let val: serde_json::Value = zenpie_x::json::from_slice(&raw).ok()?;
     let ok = val.get("ok")?;
     let admin_addr = ok.get("admin_addr")?.as_str()?;
     let inference_addr = ok
@@ -46,7 +46,7 @@ pub(super) async fn probe_local_admin(dirs: &Dirs) -> Option<(AdminClient, Strin
         .unwrap_or("127.0.0.1:3625")
         .to_string();
     let key_bytes = std::fs::read(dirs.data.join(ADMIN_KEY_FILE)).ok()?;
-    let key: StoredAdminKey = serde_json::from_slice(&key_bytes).ok()?;
+    let key: StoredAdminKey = zenpie_x::json::from_slice(&key_bytes).ok()?;
     let client = AdminClient::new(format!("http://{admin_addr}"), &key.secret).ok()?;
     Some((client, inference_addr))
 }
@@ -106,7 +106,7 @@ fn load_disk_synced_agent_ids(sync_state_path: &Path) -> BTreeSet<String> {
     let Ok(bytes) = std::fs::read(sync_state_path) else {
         return BTreeSet::new();
     };
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+    let Ok(val) = zenpie_x::json::from_slice::<serde_json::Value>(&bytes) else {
         return BTreeSet::new();
     };
     val.get("agents")
@@ -463,7 +463,7 @@ fn count_skills_from_agent_settings_file(data_dir: &Path) -> Option<usize> {
     let saved: std::collections::BTreeMap<
         String,
         std::collections::BTreeMap<String, serde_json::Value>,
-    > = serde_json::from_slice(&raw).ok()?;
+    > = zenpie_x::json::from_slice(&raw).ok()?;
     for mods in saved.values() {
         if let Some(count) = mods.get("default").and_then(count_skills_in_settings_value) {
             return Some(count);

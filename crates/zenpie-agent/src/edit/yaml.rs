@@ -120,7 +120,7 @@ fn is_json_object_root(normalized: &str) -> bool {
     trimmed.starts_with('{')
         && trimmed.ends_with('}')
         && trimmed[1..trimmed.len() - 1].trim().starts_with('"')
-        && serde_json::from_str::<Value>(trimmed).is_ok()
+        && zenpie_x::json::from_str::<Value>(trimmed).is_ok()
 }
 
 fn maybe_expand_root_flow_mapping(

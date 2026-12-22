@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::{Color, Key, Place, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
@@ -216,7 +217,7 @@ fn render_probe_status_strip(
             .py(8.0)
             .rounded(size::COMPACT_TRACK_RADIUS)
             .bg(c(p.surface_container))
-            .children(|ui| {
+            .show(|ui| {
                 mount_gated_shimmer(ui, p, "正在连接远程服务器管理接口并核对密钥…", true, true);
             });
         return;
@@ -235,7 +236,7 @@ fn render_probe_status_strip(
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     status_pill(
                         ui,
                         p,
@@ -262,7 +263,7 @@ fn render_probe_status_strip(
                 .rounded(size::COMPACT_TRACK_RADIUS)
                 .bg(c(p.error_soft))
                 .border(1.0, c_alpha(p.error, 0.28))
-                .children(|ui| {
+                .show(|ui| {
                     label(ui, type_scale::SUB, p.error, err).w_fill();
                 });
         }
@@ -277,7 +278,7 @@ fn render_probe_status_strip(
             .rounded(size::COMPACT_TRACK_RADIUS)
             .bg(c(p.error_soft))
             .border(1.0, c_alpha(p.error, 0.28))
-            .children(|ui| {
+            .show(|ui| {
                 label(ui, type_scale::SUB, p.error, format!("连接失败：{err}")).w_fill();
             });
     }
@@ -357,7 +358,7 @@ impl ShellView {
             .pt(64.0 + offset_y)
             .bg(Color::hex(0x000000).alpha(scrim_alpha))
             .items_center()
-            .children_with_response(|ui| {
+            .show_with_response(|ui| {
 
                 let _ = ui
                     .column()
@@ -369,15 +370,15 @@ impl ShellView {
                     .border(1.0, c(p.border_strong))
                     .shadow(sh_blur, sh_off, sh_col)
                     .opacity(shown)
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
 
                         ui.row()
                             .w_fill()
                             .items_center()
                             .justify_between()
                             .gap(10.0)
-                            .children(|ui| {
-                                ui.row().items_center().gap(8.0).children(|ui| {
+                            .show(|ui| {
+                                ui.row().items_center().gap(8.0).show(|ui| {
                                     info_pill(ui, &p, "Docker / 远程");
                                     label(ui, (16.0, 600, 22.0), p.text_primary, "连接远程服务器");
                                 });
@@ -394,14 +395,14 @@ impl ShellView {
                             });
 
 
-                        ui.column().w_fill().gap(5.0).children(|ui| {
+                        ui.column().w_fill().gap(5.0).show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(
                                         ui,
                                         type_scale::BODY,
@@ -419,7 +420,7 @@ impl ShellView {
                                     }
                                 });
 
-                            ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                            ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                                 let hero_resp = ui
                                     .text_input(&mut state.hero_input)
                                     .placeholder(
@@ -470,20 +471,20 @@ impl ShellView {
                                 .rounded(size::COMPACT_TRACK_RADIUS)
                                 .bg(c(p.error_soft))
                                 .border(1.0, c_alpha(p.error, 0.30))
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(ui, type_scale::SUB, p.error, err).w_fill();
                                 });
                         }
 
 
-                        ui.row().w_fill().gap(10.0).children(|ui| {
-                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                        ui.row().w_fill().gap(10.0).show(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, "显示名称（选填）");
                                 ui.text_input(&mut state.name_input)
                                     .placeholder("例如 家里 NAS / 香港云服务器（选填）")
                                     .w_fill();
                             });
-                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::SUB,
@@ -510,12 +511,12 @@ impl ShellView {
                         );
 
 
-                        ui.column().w_fill().gap(8.0).children(|ui| {
+                        ui.column().w_fill().gap(8.0).show(|ui| {
                             let (_, adv_resp) = ui
                                 .row()
                                 .items_center()
                                 .gap(4.0)
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     ui.icon(if state.advanced_open {
                                         IconName::ChevronDown
                                     } else {
@@ -538,8 +539,8 @@ impl ShellView {
                                     .rounded(size::CARD_RADIUS)
                                     .bg(c(p.surface_container))
                                     .border(1.0, c(p.hairline))
-                                    .children(|ui| {
-                                        ui.column().w_fill().gap(4.0).children(|ui| {
+                                    .show(|ui| {
+                                        ui.column().w_fill().gap(4.0).show(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::SUB,
@@ -576,7 +577,7 @@ impl ShellView {
                             .items_center()
                             .justify_between()
                             .gap(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 if ui
                                     .button(if probe_testing {
                                         "正在测试…"
@@ -590,7 +591,7 @@ impl ShellView {
                                     probe_clicked = true;
                                 }
 
-                                ui.row().items_center().gap(8.0).children(|ui| {
+                                ui.row().items_center().gap(8.0).show(|ui| {
                                     if ui.button("取消").ghost().clicked() {
                                         close_clicked = true;
                                     }

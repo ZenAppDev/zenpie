@@ -1,5 +1,4 @@
 pub const TOAST_AUTO_DISMISS: Duration = Duration::from_secs(3);
-pub const APPLIED_NOTICE_AUTO_DISMISS: Duration = Duration::from_secs(8);
 pub const OTA_DOWNLOADING_MESSAGE: &str = "正在下载并校验更新包…";
 pub const OTA_CHECKING_MESSAGE: &str = "正在检查客户端更新…";
 use super::LiveMatrix;

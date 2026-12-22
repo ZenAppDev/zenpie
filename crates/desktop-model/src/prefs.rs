@@ -323,7 +323,7 @@ impl DesktopPrefs {
         let mut copy = self.clone();
         copy.schema_version = CURRENT_PREFS_SCHEMA;
         copy.text_scale = clamp_text_scale(copy.text_scale);
-        let bytes = serde_json::to_vec_pretty(&copy)
+        let bytes = zenpie_x::json::to_vec_pretty(&copy)
             .map_err(|e| std::io::Error::other(format!("序列化 desktop.json 失败：{e}")))?;
         zenpie_x::atomic_write(&config_dir.join(DESKTOP_PREFS_FILE), &bytes)
     }

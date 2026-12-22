@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::settings::network::*;
 
 use std::collections::BTreeMap;
@@ -24,7 +25,7 @@ impl ShellView {
     pub(super) fn live_network_settings_page(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
-            padded_page(ui).gap(16.0).children(|ui| {
+            padded_page(ui).gap(16.0).show(|ui| {
                 page_header_bar(
                     ui,
                     &p,
@@ -32,8 +33,8 @@ impl ShellView {
                     Some("统一配置全局默认代理、多代理网关表，以及按功能、供应商与 AI 工具的分流策略"),
                     |_| {},
                 );
-                scroll_column(ui).gap(16.0).children(|ui| {
-                    tonal_section(ui, &p).p(20.0).children(|ui| {
+                scroll_column(ui).gap(16.0).show(|ui| {
+                    tonal_section(ui, &p).p(20.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
                     });
                 });
@@ -66,7 +67,7 @@ impl ShellView {
         let mut test_cmd: Option<PendingNetworkTest> = None;
         let mut table_actions = ProxyTableActions::default();
 
-        padded_page(ui).gap(16.0).children(|ui| {
+        padded_page(ui).gap(16.0).show(|ui| {
             page_header_bar(
                 ui,
                 &p,
@@ -75,9 +76,9 @@ impl ShellView {
                 |_| {},
             );
 
-            scroll_column(ui).gap(16.0).children(|ui| {
+            scroll_column(ui).gap(16.0).show(|ui| {
 
-                tonal_section(ui, &p).p(20.0).gap(14.0).children(|ui| {
+                tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
                     let mut next_default_picked: Option<ProxyTargetDto> = None;
                     section_heading(ui, &p, IconName::Globe, "全局默认策略", |ui| {
                         next_default_picked = render_proxy_target_pills(
@@ -112,7 +113,7 @@ impl ShellView {
                         .flex_wrap()
                         .items_center()
                         .gap(8.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -126,8 +127,8 @@ impl ShellView {
 
 
                     hairline_h(ui, &p);
-                    ui.row().w_fill().flex_wrap().gap(12.0).children(|ui| {
-                        ui.column().w_fill().min_w(240.0).gap(5.0).children(|ui| {
+                    ui.row().w_fill().flex_wrap().gap(12.0).show(|ui| {
+                        ui.column().w_fill().min_w(240.0).gap(5.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -147,7 +148,7 @@ impl ShellView {
                                 state.save_requested_at_seq = None;
                             }
                         });
-                        ui.column().w_fill().min_w(240.0).gap(5.0).children(|ui| {
+                        ui.column().w_fill().min_w(240.0).gap(5.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -170,8 +171,8 @@ impl ShellView {
                         .items_center()
                         .justify_between()
                         .gap(12.0)
-                        .children(|ui| {
-                            ui.row().items_center().gap(8.0).children(|ui| {
+                        .show(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
                                 if state.dirty {
                                     label(
                                         ui,
@@ -186,7 +187,7 @@ impl ShellView {
                                 }
                             });
 
-                            ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                            ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                                 if state.dirty && ui.button("重置").ghost().clicked() {
                                     state.reset_to_saved();
                                 }
@@ -255,7 +256,7 @@ impl ShellView {
                     &mut state.save_requested_at_seq,
                 );
 
-                ui.row().px(4.0).children(|ui| {
+                ui.row().px(4.0).show(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
@@ -321,8 +322,8 @@ fn render_network_test_banner(
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.row().min_w(0.0).items_center().gap(8.0).children(|ui| {
+                .show(|ui| {
+                    ui.row().min_w(0.0).items_center().gap(8.0).show(|ui| {
                         ui.icon(IconName::Success)
                             .size(15.0)
                             .text_color(c_alpha(p.ok, 1.0));
@@ -349,7 +350,7 @@ fn render_network_test_banner(
                 .bg(c_alpha(p.error, if p.is_dark() { 0.14 } else { 0.08 }))
                 .items_center()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     ui.icon(IconName::Warning)
                         .size(15.0)
                         .text_color(c_alpha(p.error, 1.0));
@@ -382,7 +383,7 @@ fn render_proxy_gateways_card(
     let mut delete_idx: Option<usize> = None;
     let mut set_default_id: Option<String> = None;
 
-    tonal_section(ui, p).p(20.0).gap(14.0).children(|ui| {
+    tonal_section(ui, p).p(20.0).gap(14.0).show(|ui| {
         section_heading(
             ui,
             p,
@@ -410,22 +411,22 @@ fn render_proxy_gateways_card(
                 matches!(default_target, ProxyTargetDto::Profile(id) if id == &prof.id);
             hairline_h(ui, p);
             ui.key(("proxy-profile-row", &prof.id, idx), |ui| {
-                ui.column().w_fill().gap(8.0).children(|ui| {
+                ui.column().w_fill().gap(8.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(10.0)
-                        .children(|ui| {
-                            ui.row().items_center().gap(8.0).children(|ui| {
+                        .show(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
                                 mono_chip(ui, p, &prof.id);
                                 if is_default {
                                     label(ui, type_scale::CAPTION, p.accent_text, "全局默认")
                                         .font_weight(weight(600));
                                 }
                             });
-                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                            ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                                 let test_disabled = testing || prof.url.trim().is_empty();
                                 if ui.button("测试连通").outline().disabled(test_disabled).clicked()
                                 {
@@ -440,8 +441,8 @@ fn render_proxy_gateways_card(
                             });
                         });
 
-                    ui.row().w_fill().flex_wrap().gap(10.0).children(|ui| {
-                        ui.column().w(180.0).gap(4.0).children(|ui| {
+                    ui.row().w_fill().flex_wrap().gap(10.0).show(|ui| {
+                        ui.column().w(180.0).gap(4.0).show(|ui| {
                             label(ui, type_scale::CAPTION, p.text_secondary, "网关名称");
                             let resp = ui
                                 .text_input(&mut prof.name)
@@ -453,7 +454,7 @@ fn render_proxy_gateways_card(
                                 *save_requested_at_seq = None;
                             }
                         });
-                        ui.column().w_fill().min_w(220.0).gap(4.0).children(|ui| {
+                        ui.column().w_fill().min_w(220.0).gap(4.0).show(|ui| {
                             label(ui, type_scale::CAPTION, p.text_secondary, "代理地址");
                             let resp = ui
                                 .text_input(&mut prof.url)
@@ -472,28 +473,28 @@ fn render_proxy_gateways_card(
         }
 
         hairline_h(ui, p);
-        ui.column().w_fill().gap(8.0).children(|ui| {
+        ui.column().w_fill().gap(8.0).show(|ui| {
             label(ui, type_scale::SUB, p.text_primary, "添加新代理网关").font_weight(weight(600));
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_end()
                 .gap(10.0)
-                .children(|ui| {
-                    ui.column().w(160.0).gap(4.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w(160.0).gap(4.0).show(|ui| {
                         label(ui, type_scale::CAPTION, p.text_secondary, "名称");
                         ui.text_input(new_name)
                             .placeholder("如：公司网关 / 海外代理")
                             .w_fill();
                     });
-                    ui.column().w_fill().min_w(220.0).gap(4.0).children(|ui| {
+                    ui.column().w_fill().min_w(220.0).gap(4.0).show(|ui| {
                         label(ui, type_scale::CAPTION, p.text_secondary, "代理地址");
                         ui.text_input(new_url)
                             .placeholder("http://127.0.0.1:7897 / socks5h://10.0.0.2:1080")
                             .mono()
                             .w_fill();
                     });
-                    ui.column().w(180.0).gap(4.0).children(|ui| {
+                    ui.column().w(180.0).gap(4.0).show(|ui| {
                         label(ui, type_scale::CAPTION, p.text_secondary, "专属绕过（可选）");
                         ui.text_input(new_no_proxy)
                             .placeholder(".corp.local")

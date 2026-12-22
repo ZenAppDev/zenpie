@@ -181,12 +181,14 @@ pub async fn dispatch_sync_and_io_command(
                 .sync_export(include_secrets)
                 .await
                 .map_err(|e| e.to_string())
-                .and_then(|snap| serde_json::to_string_pretty(&snap).map_err(|e| e.to_string()));
+                .and_then(|snap| {
+                    zenpie_x::json::to_string_pretty(&snap).map_err(|e| e.to_string())
+                });
             let _ = reply.send(out);
             rt.wake_ui();
         }
         Command::SyncImportSnapshot { json, reply } => {
-            let parsed = serde_json::from_str::<SyncGatewaySnapshot>(&json)
+            let parsed = zenpie_x::json::from_str::<SyncGatewaySnapshot>(&json)
                 .map_err(|e| format!("配置快照 JSON 格式无效：{e}"));
             let out = match parsed {
                 Ok(snap) => match rt.admin.sync_import(&snap).await {

@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -30,7 +31,7 @@ impl ShellView {
                         .is_some_and(|l| !l.active_workspace.is_local());
                     if is_remote {
                         let p = *self.palette();
-                        ui.column().fill().children(|ui| {
+                        ui.column().fill().show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .mx(size::CONTENT_PAD.1)
@@ -42,8 +43,8 @@ impl ShellView {
                                 .border(1.0, c_alpha(p.warn, 0.28))
                                 .items_center()
                                 .gap(10.0)
-                                .children(|ui| {
-                                    ui.row().w_fill().items_center().gap(7.0).children(|ui| {
+                                .show(|ui| {
+                                    ui.row().w_fill().items_center().gap(7.0).show(|ui| {
                                         ui.icon(IconName::Warning)
                                             .size(14.0)
                                             .text_color(c(p.warn));
@@ -55,7 +56,7 @@ impl ShellView {
                                         );
                                     });
                                 });
-                            ui.column().fill().children(|ui| {
+                            ui.column().fill().show(|ui| {
                                 if is_defaults {
                                     self.live_agent_defaults(ui);
                                 } else {
@@ -103,10 +104,10 @@ impl ShellView {
 
         let p = *self.palette();
         let title = title_for(&self.page, &self.nav);
-        padded_page(ui).gap(16.0).children(|ui| {
+        padded_page(ui).gap(16.0).show(|ui| {
             page_header_bar(ui, &p, &title, None, |_| {});
-            scroll_column(ui).gap(16.0).children(|ui| {
-                tonal_section(ui, &p).p(20.0).children(|ui| {
+            scroll_column(ui).gap(16.0).show(|ui| {
+                tonal_section(ui, &p).p(20.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
                 });
             });

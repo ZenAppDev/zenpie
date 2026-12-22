@@ -11,10 +11,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::gateway::Json;
+use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{
@@ -164,7 +165,7 @@ pub(crate) async fn refresh_models(
                         s.provider_oauth
                             .ensure_pool_fresh_before_call(&s, &plugin_id, &desc.id, &desc.pool)
                             .await;
-                        let args = serde_json::to_vec(&json!({
+                        let args = zenpie_x::json::to_vec(&json!({
                             "provider-id": desc.id,
                             "cred": { "pool": desc.pool },
                         }))

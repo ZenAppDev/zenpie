@@ -4,6 +4,7 @@ use crate::matrix::{Capability, MatrixFilter, MatrixRow};
 use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 pub use skill_meta::{refresh_remote_skill_meta_cache, refresh_skill_meta_cache};
@@ -144,31 +145,6 @@ pub struct MatrixWorkbenchState {
     pub mcp_sources_open: bool,
     pub mcp_directory: mcp_directory::McpDirectoryState,
     pub skills_directory: skills_directory::SkillsDirectoryState,
-    pub test_probes: MatrixAlignmentProbes,
-}
-
-#[derive(Default)]
-pub struct MatrixAlignmentProbes {
-    pub header_col_centers: BTreeMap<String, f32>,
-    pub cell_centers: BTreeMap<(String, String), f32>,
-    pub row_ids_rendered: Vec<String>,
-    pub mcp_table_card_height: f32,
-    pub load_mode_col_rendered: bool,
-    pub switch_col_rendered: bool,
-    pub inspector_targets_card_rendered: bool,
-    pub inspector_load_mode_card_rendered: bool,
-    pub mcp_dir_categories_rendered: Vec<String>,
-    pub mcp_sources_drawer_rendered: bool,
-    pub mcp_sources_count_rendered: usize,
-    pub external_skills_banner_rendered: bool,
-    pub external_skills_drawer_rendered: bool,
-    pub external_skills_adoptable_count: usize,
-    pub external_skills_attention_count: usize,
-    pub skills_dir_card_count: usize,
-    pub mcp_tools_disclosure_header_rect: Option<cpui::Rect>,
-    pub mcp_tools_disclosure_chevron_rect: Option<cpui::Rect>,
-    pub mcp_tools_disclosure_expanded: Option<bool>,
-    pub mcp_tools_items_rendered: usize,
 }
 
 impl MatrixWorkbenchState {
@@ -457,11 +433,6 @@ impl MatrixWorkbenchState {
     pub fn render(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) -> Vec<MatrixSideEffect> {
         self.sync_with_props(props, ui);
 
-        #[cfg(any(test, feature = "test-probes"))]
-        {
-            self.test_probes = MatrixAlignmentProbes::default();
-        }
-
         let p = props.palette;
         let cap = props.capability;
         let active_tab = self.active_tab(cap);
@@ -470,8 +441,8 @@ impl MatrixWorkbenchState {
         let mut trigger_refresh = false;
         let mut trigger_search_now = false;
 
-        ui.column().fill().overflow_hidden().children(|ui| {
-            padded_page(ui).gap(12.0).children(|ui| {
+        ui.column().fill().overflow_hidden().show(|ui| {
+            padded_page(ui).gap(12.0).show(|ui| {
                 let failed_row_ids: Vec<&str> = self
                     .failed_cells
                     .keys()
@@ -515,13 +486,13 @@ impl MatrixWorkbenchState {
                         .items_center()
                         .justify_between()
                         .gap(12.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .min_w(220.0)
                                 .items_center()
                                 .gap(8.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     ui.icon(IconName::Server)
                                         .size(14.0)
                                         .text_color(c(p.on_primary_container));
@@ -543,7 +514,7 @@ impl MatrixWorkbenchState {
                         _ => {}
                     }
                 }
-                ui.column().fill().children(|ui| match (cap, active_tab_now) {
+                ui.column().fill().show(|ui| match (cap, active_tab_now) {
                     (_, MatrixPageTab::Assigned) => {
                         self.render_app_grid_with_rows(ui, props, &mut effects, precomputed_rows);
                     }

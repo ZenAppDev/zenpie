@@ -5,11 +5,11 @@ use serde_json::{Value, json};
 use super::{Shared, admin};
 
 fn ok(v: Value) -> Vec<u8> {
-    serde_json::to_vec(&json!({ "ok": v })).unwrap_or_default()
+    zenpie_x::json::to_vec(&json!({ "ok": v })).unwrap_or_default()
 }
 
 fn err(msg: impl std::fmt::Display) -> Vec<u8> {
-    serde_json::to_vec(&json!({ "err": msg.to_string() })).unwrap_or_default()
+    zenpie_x::json::to_vec(&json!({ "err": msg.to_string() })).unwrap_or_default()
 }
 
 fn str_arg<'a>(req: &'a Value, name: &str) -> Result<&'a str, String> {
@@ -19,7 +19,7 @@ fn str_arg<'a>(req: &'a Value, name: &str) -> Result<&'a str, String> {
 }
 
 pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
-    let req: Value = match serde_json::from_slice(&raw) {
+    let req: Value = match zenpie_x::json::from_slice(&raw) {
         Ok(v) => v,
         Err(e) => return err(format!("请求不是合法 JSON：{e}")),
     };
@@ -27,7 +27,7 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
     let result: Result<Value, String> = async {
         match cmd {
             "status" => {
-                let mut val = serde_json::to_value(s.status_snapshot()).unwrap_or(Value::Null);
+                let mut val = zenpie_x::json::to_value(s.status_snapshot()).unwrap_or(Value::Null);
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("pid".into(), json!(std::process::id()));
                 }
@@ -40,7 +40,7 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
             "admin-key.add" => {
                 let label = req.get("label").and_then(Value::as_str).unwrap_or("cli");
                 admin::create_admin_key(&s, label)
-                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+                    .map(|r| zenpie_x::json::to_value(r).unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())
             }
             "admin-key.list" => Ok(json!(
@@ -64,7 +64,7 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                     .ok_or_else(|| format!("管理 Key {id} 不存在"))?;
                 let fresh = admin::create_admin_key(&s, &label).map_err(|e| e.to_string())?;
                 admin::delete_admin_key(&s, id, true).map_err(|e| e.to_string())?;
-                Ok(serde_json::to_value(fresh).unwrap_or(Value::Null))
+                Ok(zenpie_x::json::to_value(fresh).unwrap_or(Value::Null))
             }
             "api-key.list" => Ok(json!(
                 s.config()
@@ -115,7 +115,7 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                             .map(str::to_string),
                     },
                 )
-                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+                .map(|r| zenpie_x::json::to_value(r).unwrap_or(Value::Null))
                 .map_err(|e| e.to_string())
             }
             "api-key.remove" => admin::delete_api_key(&s, str_arg(&req, "id")?)
@@ -139,9 +139,9 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                     .ok_or_else(|| format!("AI 调用密钥 {id} 不存在"))?;
                 let fresh = admin::create_api_key(&s, spec).map_err(|e| e.to_string())?;
                 admin::delete_api_key(&s, id).map_err(|e| e.to_string())?;
-                Ok(serde_json::to_value(fresh).unwrap_or(Value::Null))
+                Ok(zenpie_x::json::to_value(fresh).unwrap_or(Value::Null))
             }
-            "plugins.list" => Ok(serde_json::to_value(s.plugin_infos()).unwrap_or(Value::Null)),
+            "plugins.list" => Ok(zenpie_x::json::to_value(s.plugin_infos()).unwrap_or(Value::Null)),
             "plugins.confirm" => s
                 .confirm_plugin(str_arg(&req, "id")?, str_arg(&req, "sha256")?)
                 .await
@@ -230,14 +230,14 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 .activate_exclusive(str_arg(&req, "id")?)
                 .await
                 .map_err(|e| e.to_string()),
-            "peers.list" => Ok(serde_json::to_value(s.list_peers()).unwrap_or(Value::Null)),
+            "peers.list" => Ok(zenpie_x::json::to_value(s.list_peers()).unwrap_or(Value::Null)),
             "peers.add" => {
                 let add: zenpie_api::AddPeerRequest =
-                    serde_json::from_value(req.get("peer").cloned().unwrap_or(Value::Null))
+                    zenpie_x::json::from_value(req.get("peer").cloned().unwrap_or(Value::Null))
                         .map_err(|e| format!("参数 peer 不合法：{e}"))?;
                 s.add_peer(add)
                     .await
-                    .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
+                    .map(|p| zenpie_x::json::to_value(p).unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())
             }
             "peers.remove" => s
@@ -247,45 +247,45 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
             "peers.probe" => s
                 .probe_peer(str_arg(&req, "id")?)
                 .await
-                .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
+                .map(|p| zenpie_x::json::to_value(p).unwrap_or(Value::Null))
                 .map_err(|e| e.to_string()),
             "sync.status" => super::sync::sync_status(&s)
                 .await
-                .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
                 .map_err(|e| e.to_string()),
             "sync.test" => {
                 let test_req: zenpie_api::SyncTestRequest =
-                    serde_json::from_value(req.get("request").cloned().unwrap_or(Value::Null))
+                    zenpie_x::json::from_value(req.get("request").cloned().unwrap_or(Value::Null))
                         .unwrap_or_default();
                 super::sync::sync_test(&s, test_req)
                     .await
-                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())
             }
             "sync.config" => {
                 let cfg: zenpie_api::SyncConfigDto =
-                    serde_json::from_value(req.get("config").cloned().unwrap_or(Value::Null))
+                    zenpie_x::json::from_value(req.get("config").cloned().unwrap_or(Value::Null))
                         .map_err(|e| format!("参数 config 不合法：{e}"))?;
                 super::sync::update_sync_config(&s, cfg)
-                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())
             }
             "sync.fetch" => super::sync::sync_fetch(&s)
                 .await
-                .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
                 .map_err(|e| e.to_string()),
             "sync.pull" => {
                 let apply = req.get("apply").and_then(Value::as_bool).unwrap_or(false);
                 super::sync::sync_pull(&s, apply)
                     .await
-                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())
             }
             "sync.push" => {
                 let message = req.get("message").and_then(Value::as_str);
                 super::sync::sync_push(&s, message)
                     .await
-                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())
             }
             "sync.resolve" => {
@@ -301,7 +301,7 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 };
                 super::sync::sync_resolve(&s, path, choice)
                     .await
-                    .map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+                    .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())
             }
             "dev.advance-clock" => {
@@ -403,10 +403,10 @@ mod tests {
         assert!(!shared.dev_network);
         assert_eq!(shared.clock.offset_ms(), 0);
 
-        let raw =
-            serde_json::to_vec(&json!({"cmd": "dev.advance-clock", "ms": 30_000})).expect("json");
+        let raw = zenpie_x::json::to_vec(&json!({"cmd": "dev.advance-clock", "ms": 30_000}))
+            .expect("json");
         let resp: Value =
-            serde_json::from_slice(&handle(Arc::clone(&shared), raw).await).expect("resp");
+            zenpie_x::json::from_slice(&handle(Arc::clone(&shared), raw).await).expect("resp");
         assert!(
             resp.get("err").is_some(),
             "生产配置必须拒绝时钟推进：{resp}"
@@ -419,10 +419,10 @@ mod tests {
         let (_tmp, shared) = make_shared(HttpPolicy::permissive_for_tests());
         assert!(shared.dev_network);
         let before = shared.now_ms();
-        let raw =
-            serde_json::to_vec(&json!({"cmd": "dev.advance-clock", "ms": 30_000})).expect("json");
+        let raw = zenpie_x::json::to_vec(&json!({"cmd": "dev.advance-clock", "ms": 30_000}))
+            .expect("json");
         let resp: Value =
-            serde_json::from_slice(&handle(Arc::clone(&shared), raw).await).expect("resp");
+            zenpie_x::json::from_slice(&handle(Arc::clone(&shared), raw).await).expect("resp");
         let now_ms = resp["ok"]["now_ms"].as_u64().expect("now_ms");
         assert!(now_ms >= before + 30_000);
         assert_eq!(shared.clock.offset_ms(), 30_000);
@@ -451,7 +451,7 @@ mod tests {
     #[tokio::test]
     async fn api_key_list_and_rotate_work_over_ipc() {
         let (_tmp, shared) = make_shared(HttpPolicy::default());
-        let add_raw = serde_json::to_vec(&json!({
+        let add_raw = zenpie_x::json::to_vec(&json!({
             "cmd": "api-key.add",
             "label": "cursor-dev",
             "agent": "cursor",
@@ -459,14 +459,14 @@ mod tests {
         }))
         .expect("json");
         let added: Value =
-            serde_json::from_slice(&handle(Arc::clone(&shared), add_raw).await).expect("resp");
+            zenpie_x::json::from_slice(&handle(Arc::clone(&shared), add_raw).await).expect("resp");
         let old_id = added["ok"]["id"].as_str().expect("id").to_string();
         let old_secret = added["ok"]["secret"].as_str().expect("secret").to_string();
         assert!(old_secret.starts_with("zpk_"));
 
-        let list_raw = serde_json::to_vec(&json!({"cmd": "api-key.list"})).expect("json");
+        let list_raw = zenpie_x::json::to_vec(&json!({"cmd": "api-key.list"})).expect("json");
         let listed: Value =
-            serde_json::from_slice(&handle(Arc::clone(&shared), list_raw).await).expect("resp");
+            zenpie_x::json::from_slice(&handle(Arc::clone(&shared), list_raw).await).expect("resp");
         let arr = listed["ok"].as_array().expect("array");
         assert_eq!(arr.len(), 1);
         assert_eq!(arr[0]["id"], old_id);
@@ -474,19 +474,19 @@ mod tests {
         assert_eq!(arr[0]["agent"], "cursor");
 
         let rot_raw =
-            serde_json::to_vec(&json!({"cmd": "api-key.rotate", "id": old_id})).expect("json");
+            zenpie_x::json::to_vec(&json!({"cmd": "api-key.rotate", "id": old_id})).expect("json");
         let rotated: Value =
-            serde_json::from_slice(&handle(Arc::clone(&shared), rot_raw).await).expect("resp");
+            zenpie_x::json::from_slice(&handle(Arc::clone(&shared), rot_raw).await).expect("resp");
         let new_id = rotated["ok"]["id"].as_str().expect("new id");
         let new_secret = rotated["ok"]["secret"].as_str().expect("new secret");
         assert_ne!(new_id, old_id);
         assert_ne!(new_secret, old_secret);
         assert!(new_secret.starts_with("zpk_"));
 
-        let list_after: Value = serde_json::from_slice(
+        let list_after: Value = zenpie_x::json::from_slice(
             &handle(
                 Arc::clone(&shared),
-                serde_json::to_vec(&json!({"cmd": "api-key.list"})).expect("json"),
+                zenpie_x::json::to_vec(&json!({"cmd": "api-key.list"})).expect("json"),
             )
             .await,
         )

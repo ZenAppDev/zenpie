@@ -73,7 +73,7 @@ fn parse_frame(frame: &[u8]) -> Option<Result<Event, ClientError>> {
         .filter_map(|l| l.strip_prefix("data:").map(str::trim_start));
     let first = lines.next()?;
     let parsed = match lines.next() {
-        None => serde_json::from_str::<Event>(first),
+        None => zenpie_x::json::from_str::<Event>(first),
         Some(second) => {
             let mut combined = String::with_capacity(first.len() + 1 + second.len());
             combined.push_str(first);
@@ -83,7 +83,7 @@ fn parse_frame(frame: &[u8]) -> Option<Result<Event, ClientError>> {
                 combined.push('\n');
                 combined.push_str(line);
             }
-            serde_json::from_str::<Event>(&combined)
+            zenpie_x::json::from_str::<Event>(&combined)
         }
     };
     Some(parsed.map_err(|e| ClientError::Decode(e.to_string())))

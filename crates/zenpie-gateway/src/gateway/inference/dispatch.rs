@@ -147,10 +147,12 @@ async fn proxy_inner(
         None if protocol.is_passthrough() && is_multipart_content_type(&headers) => {
             extract_multipart_model(&headers, &body)
         }
-        None if protocol.is_passthrough() => serde_json::from_slice::<InboundEnvelope<'_>>(&body)
-            .ok()
-            .and_then(|env| env.model.map(std::borrow::Cow::into_owned)),
-        None => match serde_json::from_slice::<Value>(&body) {
+        None if protocol.is_passthrough() => {
+            zenpie_x::json::from_slice::<InboundEnvelope<'_>>(&body)
+                .ok()
+                .and_then(|env| env.model.map(std::borrow::Cow::into_owned))
+        }
+        None => match zenpie_x::json::from_slice::<Value>(&body) {
             Ok(v @ Value::Object(_)) => {
                 let m = v.get("model").and_then(Value::as_str).map(str::to_string);
                 pre_parsed_request = Some(v);
@@ -597,7 +599,7 @@ async fn proxy_dispatch_with_guard(
         if is_passthrough && is_multipart_content_type(headers) {
             (Value::Null, extract_multipart_model(headers, body), false)
         } else if is_passthrough {
-            let Ok(env) = serde_json::from_slice::<InboundEnvelope<'_>>(body) else {
+            let Ok(env) = zenpie_x::json::from_slice::<InboundEnvelope<'_>>(body) else {
                 return (
                     pipeline_error_for(
                         protocol,
@@ -616,7 +618,7 @@ async fn proxy_dispatch_with_guard(
         } else {
             let req_val: Value = match pre_parsed_request {
                 Some(v @ Value::Object(_)) => v,
-                _ => match serde_json::from_slice(body) {
+                _ => match zenpie_x::json::from_slice(body) {
                     Ok(v @ Value::Object(_)) => v,
                     _ => {
                         return (

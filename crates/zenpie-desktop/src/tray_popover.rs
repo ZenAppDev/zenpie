@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 mod agents_tab;
 mod chrome;
 mod menu;
@@ -217,89 +218,41 @@ pub(super) fn extract_win32_hwnd(ui: &Ui<'_>) -> isize {
     }
 }
 
-pub struct TrayPopoverView {
-    store: TrayStore,
+pub(super) struct PopupWindowController {
+    pub(super) store: TrayStore,
     cached_rev: u64,
     cached_snap: Arc<TraySnapshot>,
-    prefs: DesktopPrefs,
-    anchor: Option<TrayAnchor>,
-    anchor_edge: PopoverAnchorEdge,
-    tab: PopoverTab,
-    agents_page: usize,
-    quotas_page: usize,
-    mcp_page: usize,
-    context_picker_agent: Option<String>,
-    brand_light: Option<Bitmap>,
-    brand_dark: Option<Bitmap>,
-    copied_endpoint: bool,
+    pub(super) prefs: DesktopPrefs,
+    pub(super) anchor: Option<TrayAnchor>,
+    pub(super) copied_endpoint: bool,
     copied_until: Option<Instant>,
     was_focused: bool,
     window_placed: bool,
-    dismissed: bool,
+    pub(super) dismissed: bool,
     popup_hwnd: isize,
-    opened_at: Instant,
+    pub(super) opened_at: Instant,
     dismiss_tracker: PopupDismissTracker,
     focus_watcher: Option<PopupFocusWatcher>,
     applied_backdrop: Option<(WindowBackdrop, bool)>,
     on_event: PopoverEventCallback,
     on_dismiss: PopoverDismissCallback,
-    #[cfg(test)]
-    pub(super) test_probes: PopoverTestProbes,
 }
 
-#[cfg(test)]
-#[derive(Debug, Default)]
-pub(super) struct PopoverTestProbes {
-    pub(super) requests_panel_rect: Option<cpui::Rect>,
-    pub(super) request_row_rects: Vec<(String, cpui::Rect)>,
-    pub(super) mcp_header_text: Option<String>,
-    pub(super) mcp_rows: Vec<(String, String)>,
-    pub(super) usage_install_banner_rect: Option<cpui::Rect>,
-    pub(super) usage_manage_link_rect: Option<cpui::Rect>,
-    pub(super) usage_quota_row_rects: Vec<(String, cpui::Rect)>,
-    pub(super) footer_rect: Option<cpui::Rect>,
-    pub(super) open_main_button_rect: Option<cpui::Rect>,
-}
-
-impl std::fmt::Debug for TrayPopoverView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TrayPopoverView")
-            .field("anchor_edge", &self.anchor_edge)
-            .field("tab", &self.tab)
-            .field("dismissed", &self.dismissed)
-            .finish_non_exhaustive()
-    }
-}
-
-impl TrayPopoverView {
-    pub fn new(
+impl PopupWindowController {
+    pub(super) fn new(
         store: TrayStore,
         prefs: DesktopPrefs,
-        anchor_edge: PopoverAnchorEdge,
         on_event: PopoverEventCallback,
         on_dismiss: PopoverDismissCallback,
     ) -> Self {
-        let rev = store.revision();
-        let snap = Arc::new(store.snapshot());
-        let tab = normalize_tab(
-            PopoverTab::Agents,
-            snap.summary.mcp_enabled,
-            snap.summary.skills_enabled,
-        );
+        let cached_rev = store.revision();
+        let cached_snap = Arc::new(store.snapshot());
         Self {
             store,
-            cached_rev: rev,
-            cached_snap: snap,
+            cached_rev,
+            cached_snap,
             prefs,
             anchor: None,
-            anchor_edge,
-            tab,
-            agents_page: 0,
-            quotas_page: 0,
-            mcp_page: 0,
-            context_picker_agent: None,
-            brand_light: brand_icon_light(),
-            brand_dark: brand_icon_dark(),
             copied_endpoint: false,
             copied_until: None,
             was_focused: false,
@@ -312,47 +265,16 @@ impl TrayPopoverView {
             applied_backdrop: None,
             on_event,
             on_dismiss,
-            #[cfg(test)]
-            test_probes: PopoverTestProbes::default(),
         }
     }
 
-    pub fn with_anchor(mut self, anchor: TrayAnchor) -> Self {
-        self.anchor_edge = anchor.edge;
-        self.anchor = Some(anchor);
-        self
-    }
-
-    pub fn set_prefs(&mut self, prefs: DesktopPrefs) {
-        self.prefs = prefs;
-    }
-
-    pub const fn active_tab(&self) -> PopoverTab {
-        self.tab
-    }
-
-    pub fn set_tab(&mut self, tab: PopoverTab) {
-        let (mcp, skills) = self
-            .store
-            .read(|s| (s.summary.mcp_enabled, s.summary.skills_enabled));
-        self.tab = normalize_tab(tab, mcp, skills);
-        self.context_picker_agent = None;
-    }
-
-    fn current_snapshot(&mut self) -> Arc<TraySnapshot> {
+    pub(super) fn current_snapshot(&mut self) -> Arc<TraySnapshot> {
         let rev = self.store.revision();
         if rev != self.cached_rev {
             self.cached_snap = Arc::new(self.store.snapshot());
             self.cached_rev = rev;
         }
         Arc::clone(&self.cached_snap)
-    }
-
-    fn target_physical_rect(&self) -> Option<(i32, i32, i32, i32)> {
-        let anchor = self.anchor?;
-        let desired_h = fixed_popover_height(self.prefs.text_scale);
-        let placed = compute_popover_placement(&anchor, desired_h);
-        Some(logical_rect_to_physical(placed.bounds, anchor.scale_factor))
     }
 
     pub(super) fn emit(&self, event: TrayEvent) {
@@ -364,37 +286,33 @@ impl TrayPopoverView {
             return;
         }
         self.dismissed = true;
-        self.context_picker_agent = None;
         self.focus_watcher = None;
         hide_popup_window(self.popup_hwnd);
         (self.on_dismiss)();
         ui.close_window();
     }
 
-    pub(super) fn copy_endpoint(&mut self, url: String, ui: &mut Ui<'_>) {
+    pub(super) fn copy_endpoint(&mut self, url: String, duration: Duration, ui: &mut Ui<'_>) {
         ui.copy_text(url);
         self.copied_endpoint = true;
-        let deadline = Instant::now() + Duration::from_millis(1800);
-        self.copied_until = Some(deadline);
-        ui.request_repaint_after(Duration::from_millis(1800));
+        self.copied_until = Some(Instant::now() + duration);
+        ui.request_repaint_after(duration);
     }
 
-    pub(super) fn select_tab(&mut self, tab: PopoverTab, snap: &TraySnapshot) {
-        let next = normalize_tab(tab, snap.summary.mcp_enabled, snap.summary.skills_enabled);
-        if self.tab != next {
-            self.tab = next;
-            self.context_picker_agent = None;
-            if next == PopoverTab::Usage
-                && !snap.quotas_loading
-                && !snap.demo_mode
-                && snap.summary.gateway_running
-            {
-                self.emit(TrayEvent::EnsureQuotasCached);
-            }
+    pub(super) fn sync_backdrop(&mut self, ui: &mut Ui<'_>, palette: &Palette) {
+        let desired_backdrop = (popover_backdrop(palette), palette.is_dark());
+        if self.applied_backdrop != Some(desired_backdrop) {
+            apply_window_backdrop(ui, desired_backdrop.0, desired_backdrop.1);
+            self.applied_backdrop = Some(desired_backdrop);
         }
     }
 
-    fn poll_window_lifecycle(&mut self, ui: &mut Ui<'_>) -> bool {
+    pub(super) fn poll_window_lifecycle(
+        &mut self,
+        ui: &mut Ui<'_>,
+        target_rect: Option<(i32, i32, i32, i32)>,
+        consume_escape: bool,
+    ) -> bool {
         if self.dismissed {
             return false;
         }
@@ -415,11 +333,7 @@ impl TrayPopoverView {
         if !self.window_placed {
             self.window_placed = true;
             if self.popup_hwnd != 0 {
-                let hwnd = configure_popup_hwnd_with_bounds(
-                    self.popup_hwnd,
-                    self.target_physical_rect(),
-                    true,
-                );
+                let hwnd = configure_popup_hwnd_with_bounds(self.popup_hwnd, target_rect, true);
                 if hwnd != 0 {
                     self.popup_hwnd = hwnd;
                 }
@@ -433,7 +347,12 @@ impl TrayPopoverView {
             }
         }
 
-        if ui.key_pressed(Key::Escape) {
+        let escape_pressed = if consume_escape {
+            ui.take_key(Key::Escape)
+        } else {
+            ui.key_pressed(Key::Escape)
+        };
+        if escape_pressed {
             self.dismiss(ui);
             return false;
         }
@@ -467,6 +386,133 @@ impl TrayPopoverView {
 
         true
     }
+}
+
+pub struct TrayPopoverView {
+    pub(super) popup: PopupWindowController,
+    anchor_edge: PopoverAnchorEdge,
+    tab: PopoverTab,
+    agents_page: usize,
+    quotas_page: usize,
+    mcp_page: usize,
+    context_picker_agent: Option<String>,
+    brand_light: Option<Bitmap>,
+    brand_dark: Option<Bitmap>,
+    #[cfg(test)]
+    pub(super) test_probes: PopoverTestProbes,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(super) struct PopoverTestProbes {
+    pub(super) requests_panel_rect: Option<cpui::Rect>,
+    pub(super) request_row_rects: Vec<(String, cpui::Rect)>,
+    pub(super) mcp_header_text: Option<String>,
+    pub(super) mcp_rows: Vec<(String, String)>,
+    pub(super) usage_install_banner_rect: Option<cpui::Rect>,
+    pub(super) usage_manage_link_rect: Option<cpui::Rect>,
+    pub(super) usage_quota_row_rects: Vec<(String, cpui::Rect)>,
+    pub(super) footer_rect: Option<cpui::Rect>,
+    pub(super) open_main_button_rect: Option<cpui::Rect>,
+}
+
+impl std::fmt::Debug for TrayPopoverView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrayPopoverView")
+            .field("anchor_edge", &self.anchor_edge)
+            .field("tab", &self.tab)
+            .field("dismissed", &self.popup.dismissed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TrayPopoverView {
+    pub fn new(
+        store: TrayStore,
+        prefs: DesktopPrefs,
+        anchor_edge: PopoverAnchorEdge,
+        on_event: PopoverEventCallback,
+        on_dismiss: PopoverDismissCallback,
+    ) -> Self {
+        let popup = PopupWindowController::new(store, prefs, on_event, on_dismiss);
+        let tab = normalize_tab(
+            PopoverTab::Agents,
+            popup.cached_snap.summary.mcp_enabled,
+            popup.cached_snap.summary.skills_enabled,
+        );
+        Self {
+            popup,
+            anchor_edge,
+            tab,
+            agents_page: 0,
+            quotas_page: 0,
+            mcp_page: 0,
+            context_picker_agent: None,
+            brand_light: brand_icon_light(),
+            brand_dark: brand_icon_dark(),
+            #[cfg(test)]
+            test_probes: PopoverTestProbes::default(),
+        }
+    }
+
+    pub fn with_anchor(mut self, anchor: TrayAnchor) -> Self {
+        self.anchor_edge = anchor.edge;
+        self.popup.anchor = Some(anchor);
+        self
+    }
+
+    pub fn set_prefs(&mut self, prefs: DesktopPrefs) {
+        self.popup.prefs = prefs;
+    }
+
+    pub const fn active_tab(&self) -> PopoverTab {
+        self.tab
+    }
+
+    pub fn set_tab(&mut self, tab: PopoverTab) {
+        let (mcp, skills) = self
+            .popup
+            .store
+            .read(|s| (s.summary.mcp_enabled, s.summary.skills_enabled));
+        self.tab = normalize_tab(tab, mcp, skills);
+        self.context_picker_agent = None;
+    }
+
+    fn target_physical_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        let anchor = self.popup.anchor?;
+        let desired_h = fixed_popover_height(self.popup.prefs.text_scale);
+        let placed = compute_popover_placement(&anchor, desired_h);
+        Some(logical_rect_to_physical(placed.bounds, anchor.scale_factor))
+    }
+
+    pub(super) fn emit(&self, event: TrayEvent) {
+        self.popup.emit(event);
+    }
+
+    pub(super) fn dismiss(&mut self, ui: &mut Ui<'_>) {
+        self.context_picker_agent = None;
+        self.popup.dismiss(ui);
+    }
+
+    pub(super) fn copy_endpoint(&mut self, url: String, ui: &mut Ui<'_>) {
+        self.popup
+            .copy_endpoint(url, Duration::from_millis(1800), ui);
+    }
+
+    pub(super) fn select_tab(&mut self, tab: PopoverTab, snap: &TraySnapshot) {
+        let next = normalize_tab(tab, snap.summary.mcp_enabled, snap.summary.skills_enabled);
+        if self.tab != next {
+            self.tab = next;
+            self.context_picker_agent = None;
+            if next == PopoverTab::Usage
+                && !snap.quotas_loading
+                && !snap.demo_mode
+                && snap.summary.gateway_running
+            {
+                self.emit(TrayEvent::EnsureQuotasCached);
+            }
+        }
+    }
 
     fn handle_tab_number_keys(&mut self, ui: &Ui<'_>, snap: &TraySnapshot) {
         let text = &ui.input().text;
@@ -491,18 +537,16 @@ impl TrayPopoverView {
     }
 
     pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
-        if !self.poll_window_lifecycle(ui) {
+        let target_rect = self.target_physical_rect();
+        if !self.popup.poll_window_lifecycle(ui, target_rect, false) {
+            self.context_picker_agent = None;
             return;
         }
 
-        let snap = self.current_snapshot();
+        let snap = self.popup.current_snapshot();
         let system_is_dark = ui.theme().is_dark();
-        let palette = self.prefs.resolve_palette(system_is_dark);
-        let desired_backdrop = (popover_backdrop(&palette), palette.is_dark());
-        if self.applied_backdrop != Some(desired_backdrop) {
-            apply_window_backdrop(ui, desired_backdrop.0, desired_backdrop.1);
-            self.applied_backdrop = Some(desired_backdrop);
-        }
+        let palette = self.popup.prefs.resolve_palette(system_is_dark);
+        self.popup.sync_backdrop(ui, &palette);
         self.tab = normalize_tab(
             self.tab,
             snap.summary.mcp_enabled,
@@ -515,10 +559,10 @@ impl TrayPopoverView {
         let grad = popup_gradient(&palette, is_windows);
         let solid_bg = c_alpha(palette.sidebar, frosted_alpha);
         let border = popup_border_color(&palette, is_windows);
-        let entrance = if self.prefs.reduce_motion {
+        let entrance = if self.popup.prefs.reduce_motion {
             1.0
         } else {
-            let raw = (self.opened_at.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
+            let raw = (self.popup.opened_at.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
             if raw < 1.0 {
                 ui.request_repaint_after(Duration::from_millis(16));
             }
@@ -541,7 +585,7 @@ impl TrayPopoverView {
             .opacity(entrance)
             .when_some(grad, |col, g| col.bg_gradient(g))
             .when(grad.is_none(), |col| col.bg(solid_bg))
-            .children(|ui| {
+            .show(|ui| {
                 self.render_header(ui, &palette, &snap);
                 self.render_tabs(ui, &palette, &snap);
 
@@ -551,7 +595,7 @@ impl TrayPopoverView {
                     .overflow_hidden()
                     .px(16.0)
                     .pb(10.0)
-                    .children(|ui| match self.tab {
+                    .show(|ui| match self.tab {
                         PopoverTab::Agents => self.render_agents_tab(ui, &palette, &snap),
                         PopoverTab::Usage => self.render_usage_tab(ui, &palette, &snap),
                         PopoverTab::Requests => self.render_requests_tab(ui, &palette, &snap),

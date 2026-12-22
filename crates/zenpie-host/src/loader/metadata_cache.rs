@@ -153,7 +153,7 @@ fn persist_cache(path: &Path, entries: BTreeMap<String, MetadataCacheEntry>) {
         schema_version: METADATA_CACHE_SCHEMA_VERSION,
         entries,
     };
-    if let Ok(bytes) = serde_json::to_vec(&payload) {
+    if let Ok(bytes) = zenpie_x::json::to_vec(&payload) {
         let _ = zenpie_x::atomic_write(path, &bytes);
     }
 }
@@ -181,7 +181,7 @@ fn settings_deps_match(
 }
 
 pub(super) fn normalize_args_hash(args: &[u8]) -> String {
-    if let Ok(mut parsed) = serde_json::from_slice::<Value>(args) {
+    if let Ok(mut parsed) = zenpie_x::json::from_slice::<Value>(args) {
         strip_volatile_fields(&mut parsed);
         hash_json(&parsed)
     } else {
@@ -208,7 +208,7 @@ fn strip_volatile_fields(value: &mut Value) {
 }
 
 pub(super) fn hash_json(value: &Value) -> String {
-    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    let bytes = zenpie_x::json::to_vec(value).unwrap_or_default();
     zenpie_x::crypto::sha256_hex(&bytes)
 }
 

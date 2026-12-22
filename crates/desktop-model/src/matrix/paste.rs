@@ -103,8 +103,8 @@ pub struct ParsedSkillImportResponse {
 }
 
 pub fn decode_mcp_import_response(value: &Value) -> Result<ParsedMcpImportResponse, String> {
-    let mut parsed: ParsedMcpImportResponse =
-        serde_json::from_value(value.clone()).map_err(|e| format!("解析插件返回格式无效：{e}"))?;
+    let mut parsed: ParsedMcpImportResponse = zenpie_x::json::from_value(value.clone())
+        .map_err(|e| format!("解析插件返回格式无效：{e}"))?;
     if !parsed.had_inline_secrets && parsed.servers.iter().any(|s| !s.secrets.is_empty()) {
         parsed.had_inline_secrets = true;
     }
@@ -115,8 +115,8 @@ pub fn decode_mcp_import_response(value: &Value) -> Result<ParsedMcpImportRespon
 }
 
 pub fn decode_skill_import_response(value: &Value) -> Result<ParsedSkillImportResponse, String> {
-    let parsed: ParsedSkillImportResponse =
-        serde_json::from_value(value.clone()).map_err(|e| format!("解析插件返回格式无效：{e}"))?;
+    let parsed: ParsedSkillImportResponse = zenpie_x::json::from_value(value.clone())
+        .map_err(|e| format!("解析插件返回格式无效：{e}"))?;
     if parsed.repository.trim().is_empty() {
         return Err("插件未识别到有效的技能仓库地址".into());
     }

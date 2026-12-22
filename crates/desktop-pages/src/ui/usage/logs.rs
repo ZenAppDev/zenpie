@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -134,156 +135,152 @@ fn render_logs_storage_card(
     };
     let hover_bg = state_layer_hover(p, false);
 
-    tonal_section(ui, p)
-        .px(16.0)
-        .py(12.0)
-        .gap(10.0)
-        .children(|ui| {
-            ui.row()
-                .w_fill()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .children(|ui| {
-                    let (_, toggle_resp) = ui
-                        .row()
-                        .min_w(0.0)
-                        .px(6.0)
-                        .py(3.0)
-                        .rounded(size::COMPACT_TRACK_RADIUS)
-                        .hover(|s| s.bg(hover_bg))
-                        .items_center()
-                        .gap(7.0)
-                        .children_with_response(|ui| {
-                            ui.icon(if *collapsed {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .size(13.0)
-                            .text_color(c(p.text_secondary));
-                            ui.icon(IconName::HardDrive)
-                                .size(14.0)
-                                .text_color(c(p.text_secondary));
-                            label(ui, type_scale::BODY, p.text_primary, "本地存储空间")
-                                .font_weight(weight(600));
-                            subtle_pill(ui, p, &total_label);
-                            ui.row()
-                                .px(7.0)
-                                .py(2.0)
-                                .rounded(size::COMPACT_CONTROL_RADIUS)
-                                .bg(tile_bg)
-                                .items_center()
-                                .children(|ui| {
-                                    mono_text(ui, p.text_secondary, home_dir).truncate();
-                                });
-                        });
-                    pointer_on_hover(ui, &toggle_resp);
-                    ui.tooltip(
-                        &toggle_resp,
-                        if *collapsed {
-                            "展开本地存储空间明细"
+    tonal_section(ui, p).px(16.0).py(12.0).gap(10.0).show(|ui| {
+        ui.row()
+            .w_fill()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(12.0)
+            .show(|ui| {
+                let (_, toggle_resp) = ui
+                    .row()
+                    .min_w(0.0)
+                    .px(6.0)
+                    .py(3.0)
+                    .rounded(size::COMPACT_TRACK_RADIUS)
+                    .hover(|s| s.bg(hover_bg))
+                    .items_center()
+                    .gap(7.0)
+                    .show_with_response(|ui| {
+                        ui.icon(if *collapsed {
+                            IconName::ChevronRight
                         } else {
-                            "折叠存储空间明细以留出更多日志空间"
-                        },
-                    );
-                    if toggle_resp.clicked() {
-                        *collapsed = !*collapsed;
+                            IconName::ChevronDown
+                        })
+                        .size(13.0)
+                        .text_color(c(p.text_secondary));
+                        ui.icon(IconName::HardDrive)
+                            .size(14.0)
+                            .text_color(c(p.text_secondary));
+                        label(ui, type_scale::BODY, p.text_primary, "本地存储空间")
+                            .font_weight(weight(600));
+                        subtle_pill(ui, p, &total_label);
+                        ui.row()
+                            .px(7.0)
+                            .py(2.0)
+                            .rounded(size::COMPACT_CONTROL_RADIUS)
+                            .bg(tile_bg)
+                            .items_center()
+                            .show(|ui| {
+                                mono_text(ui, p.text_secondary, home_dir).truncate();
+                            });
+                    });
+                pointer_on_hover(ui, &toggle_resp);
+                ui.tooltip(
+                    &toggle_resp,
+                    if *collapsed {
+                        "展开本地存储空间明细"
+                    } else {
+                        "折叠存储空间明细以留出更多日志空间"
+                    },
+                );
+                if toggle_resp.clicked() {
+                    *collapsed = !*collapsed;
+                }
+
+                ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
+                    if *collapsed && let Some(s) = storage {
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_tertiary,
+                            format!(
+                                "缓存 {} · 日志 {}",
+                                format_bytes(s.cache_bytes),
+                                format_bytes(s.logs_bytes)
+                            ),
+                        )
+                        .tabular_nums(true);
                     }
-
-                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
-                        if *collapsed && let Some(s) = storage {
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_tertiary,
-                                format!(
-                                    "缓存 {} · 日志 {}",
-                                    format_bytes(s.cache_bytes),
-                                    format_bytes(s.logs_bytes)
-                                ),
-                            )
-                            .tabular_nums(true);
-                        }
-                        if ui
-                            .button("清理日志")
-                            .icon(IconName::Trash)
-                            .tooltip("清空当前实时日志并删除 logs/ 下的历史日志文件")
-                            .outline()
-                            .clicked()
-                        {
-                            actions.push(LogsAction::ClearLogs);
-                        }
-                        if ui
-                            .button("清理缓存")
-                            .icon(IconName::Trash)
-                            .tooltip("仅删除 cache/ 可重建临时文件，不影响配置、密钥与技能库")
-                            .outline()
-                            .clicked()
-                        {
-                            actions.push(LogsAction::ClearCache);
-                        }
-                    });
+                    if ui
+                        .button("清理日志")
+                        .icon(IconName::Trash)
+                        .tooltip("清空当前实时日志并删除 logs/ 下的历史日志文件")
+                        .outline()
+                        .clicked()
+                    {
+                        actions.push(LogsAction::ClearLogs);
+                    }
+                    if ui
+                        .button("清理缓存")
+                        .icon(IconName::Trash)
+                        .tooltip("仅删除 cache/ 可重建临时文件，不影响配置、密钥与技能库")
+                        .outline()
+                        .clicked()
+                    {
+                        actions.push(LogsAction::ClearCache);
+                    }
                 });
+            });
 
-            if !*collapsed {
-                let source_size = storage
-                    .map(|s| format_bytes(s.source_bytes))
-                    .unwrap_or_else(|| "—".into());
-                let cache_size = storage
-                    .map(|s| format_bytes(s.cache_bytes))
-                    .unwrap_or_else(|| "—".into());
-                let logs_size = storage
-                    .map(|s| format_bytes(s.logs_bytes))
-                    .unwrap_or_else(|| "—".into());
-                let state_size = storage
-                    .map(|s| format_bytes(s.state_bytes))
-                    .unwrap_or_else(|| "—".into());
+        if !*collapsed {
+            let source_size = storage
+                .map(|s| format_bytes(s.source_bytes))
+                .unwrap_or_else(|| "—".into());
+            let cache_size = storage
+                .map(|s| format_bytes(s.cache_bytes))
+                .unwrap_or_else(|| "—".into());
+            let logs_size = storage
+                .map(|s| format_bytes(s.logs_bytes))
+                .unwrap_or_else(|| "—".into());
+            let state_size = storage
+                .map(|s| format_bytes(s.state_bytes))
+                .unwrap_or_else(|| "—".into());
 
-                let storage_cols = if ui.window_size().0 < 920.0 { 2 } else { 4 };
-                ui.grid_cols(storage_cols)
-                    .w_fill()
-                    .gap(8.0)
-                    .items_stretch()
-                    .children(|ui| {
-                        let tiles = [
-                            ("配置与数据", source_size.as_str(), "config/ 与 data/"),
-                            ("临时缓存", cache_size.as_str(), "cache/（可安全清理）"),
-                            ("运行日志", logs_size.as_str(), "logs/（历史日志文件）"),
-                            ("运行态数据", state_size.as_str(), "state/（本地运行状态）"),
-                        ];
-                        for (title, val, hint) in tiles {
-                            ui.column()
-                                .w_fill()
-                                .min_w(0.0)
-                                .px(12.0)
-                                .py(9.0)
-                                .gap(2.0)
-                                .rounded(size::CARD_RADIUS)
-                                .bg(tile_bg)
-                                .children(|ui| {
-                                    ui.row()
-                                        .w_fill()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(6.0)
-                                        .children(|ui| {
-                                            label(ui, type_scale::CAPTION, p.text_secondary, title)
-                                                .truncate();
-                                            label(ui, type_scale::BODY, p.text_primary, val)
-                                                .font_weight(weight(600))
-                                                .tabular_nums(true)
-                                                .truncate();
-                                        });
-                                    label(ui, type_scale::CAPTION, p.text_tertiary, hint)
-                                        .w_fill()
-                                        .truncate();
-                                });
-                        }
-                    });
-            }
-        });
+            let storage_cols = if ui.window_size().0 < 920.0 { 2 } else { 4 };
+            ui.grid_cols(storage_cols)
+                .w_fill()
+                .gap(8.0)
+                .items_stretch()
+                .show(|ui| {
+                    let tiles = [
+                        ("配置与数据", source_size.as_str(), "config/ 与 data/"),
+                        ("临时缓存", cache_size.as_str(), "cache/（可安全清理）"),
+                        ("运行日志", logs_size.as_str(), "logs/（历史日志文件）"),
+                        ("运行态数据", state_size.as_str(), "state/（本地运行状态）"),
+                    ];
+                    for (title, val, hint) in tiles {
+                        ui.column()
+                            .w_fill()
+                            .min_w(0.0)
+                            .px(12.0)
+                            .py(9.0)
+                            .gap(2.0)
+                            .rounded(size::CARD_RADIUS)
+                            .bg(tile_bg)
+                            .show(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(6.0)
+                                    .show(|ui| {
+                                        label(ui, type_scale::CAPTION, p.text_secondary, title)
+                                            .truncate();
+                                        label(ui, type_scale::BODY, p.text_primary, val)
+                                            .font_weight(weight(600))
+                                            .tabular_nums(true)
+                                            .truncate();
+                                    });
+                                label(ui, type_scale::CAPTION, p.text_tertiary, hint)
+                                    .w_fill()
+                                    .truncate();
+                            });
+                    }
+                });
+        }
+    });
 }
 
 impl ShellView {
@@ -328,7 +325,7 @@ impl ShellView {
             "查看本地服务实时日志流、浏览本机历史日志文件并管理本地存储空间"
         };
 
-        padded_page(ui).gap(12.0).children(|ui| {
+        padded_page(ui).gap(12.0).show(|ui| {
             page_header_bar(ui, &p, "日志与存储", Some(header_subtitle), |ui| {
                 if sse_connected {
                     status_pill(ui, &p, Status::Ok, "实时同步中");
@@ -369,7 +366,7 @@ impl ShellView {
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
+                .show(|ui| {
                     if let Some(next_mode) = segmented_control(ui, &p, &mode_options, state.mode) {
                         state.mode = next_mode;
                         if next_mode == 1 {
@@ -387,22 +384,18 @@ impl ShellView {
                         }
                     }
 
-                    ui.row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(10.0)
-                        .children(|ui| {
-                            if let Some(next_level) =
-                                segmented_control(ui, &p, &level_options, level_filter)
-                            {
-                                level_filter = next_level;
-                            }
-                            ui.text_input(&mut state.search)
-                                .w(240.0)
-                                .clearable()
-                                .icon(IconName::Search)
-                                .placeholder("搜索模块、关键词或错误信息…");
-                        });
+                    ui.row().flex_wrap().items_center().gap(10.0).show(|ui| {
+                        if let Some(next_level) =
+                            segmented_control(ui, &p, &level_options, level_filter)
+                        {
+                            level_filter = next_level;
+                        }
+                        ui.text_input(&mut state.search)
+                            .w(240.0)
+                            .clearable()
+                            .icon(IconName::Search)
+                            .placeholder("搜索模块、关键词或错误信息…");
+                    });
                 });
 
             section_divider(ui, &p);
@@ -516,8 +509,8 @@ fn render_live_stream(
         return;
     }
 
-    scroll_column(ui).children(|ui| {
-        tonal_section(ui, p).children(|ui| {
+    scroll_column(ui).show(|ui| {
+        tonal_section(ui, p).show(|ui| {
             for (idx, entry) in filtered.into_iter().enumerate() {
                 let level_upper = entry.level.to_ascii_uppercase();
                 let st = match level_upper.as_str() {
@@ -554,12 +547,12 @@ fn render_live_stream(
                         .py(9.0)
                         .items_start()
                         .gap(10.0)
-                        .children(|ui| {
-                            ui.row().w(78.0).min_h(20.0).items_center().children(|ui| {
+                        .show(|ui| {
+                            ui.row().w(78.0).min_h(20.0).items_center().show(|ui| {
                                 mono_text(ui, p.text_tertiary(), &ts_label).tabular_nums(true);
                             });
 
-                            ui.row().w(86.0).min_h(20.0).items_center().children(|ui| {
+                            ui.row().w(86.0).min_h(20.0).items_center().show(|ui| {
                                 status_pill(ui, p, st, level_label);
                             });
 
@@ -569,7 +562,7 @@ fn render_live_stream(
                                 .min_h(20.0)
                                 .items_center()
                                 .overflow_hidden()
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     mono_text(ui, p.text_secondary, &source_tag)
                                         .w_fill()
                                         .truncate();
@@ -581,7 +574,7 @@ fn render_live_stream(
                                 .min_w(0.0)
                                 .min_h(20.0)
                                 .items_center()
-                                .children(|ui| {
+                                .show(|ui| {
                                     mono_text(ui, msg_color, &entry.message)
                                         .w_fill()
                                         .selectable();
@@ -605,20 +598,20 @@ fn render_file_browser(
     let _ = state.parsed_tail_lines(level_filter);
     let visible_lines = state.cached_tail_lines.clone();
 
-    ui.row().fill().gap(12.0).children(|ui| {
+    ui.row().fill().gap(12.0).show(|ui| {
 
         tonal_section(ui, p)
             .w(272.0)
             .h_fill()
             .overflow_hidden()
-            .children(|ui| {
+            .show(|ui| {
                 ui.row()
                     .w_fill()
                     .px(14.0)
                     .py(10.0)
                     .items_center()
                     .justify_between()
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "~/.zenpie/logs/");
                         if ui
                             .button("刷新日志文件")
@@ -633,9 +626,9 @@ fn render_file_browser(
                     });
                 hairline_h(ui, p);
 
-                scroll_column(ui).pb(12.0).children(|ui| {
+                scroll_column(ui).pb(12.0).show(|ui| {
                     if log_files.is_empty() {
-                        ui.column().w_fill().p(16.0).children(|ui| {
+                        ui.column().w_fill().p(16.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -659,7 +652,7 @@ fn render_file_browser(
                                     .gap(3.0)
                                     .when(selected, |d| d.bg(c(p.primary_container())))
                                     .when(!selected, |d| d.hover(|s| s.bg(hover_bg)))
-                                    .children_with_response(|ui| {
+                                    .show_with_response(|ui| {
                                         mono_text(
                                             ui,
                                             if selected {
@@ -708,7 +701,7 @@ fn render_file_browser(
         tonal_section(ui, p)
             .fill()
             .overflow_hidden()
-            .children(|ui| {
+            .show(|ui| {
                 let selected_name = state.selected_log_file.clone();
                 ui.row()
                     .w_fill()
@@ -718,14 +711,14 @@ fn render_file_browser(
                     .items_center()
                     .justify_between()
                     .gap(12.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.row()
                             .w_fill()
                             .min_w(180.0)
                             .flex_wrap()
                             .items_center()
                             .gap(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 mono_text(
                                     ui,
                                     p.text_primary,
@@ -743,7 +736,7 @@ fn render_file_browser(
                                 }
                             });
 
-                        ui.row().items_center().gap(6.0).children(|ui| {
+                        ui.row().items_center().gap(6.0).show(|ui| {
                             if let Some(fname) = &selected_name
                                 && ui
                                     .button(if state.log_tail_loading {
@@ -783,9 +776,9 @@ fn render_file_browser(
                     .px(16.0)
                     .py(12.0)
                     .gap(4.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         if state.log_tail_loading {
-                            ui.row().items_center().gap(8.0).children(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
                                 ui.spinner().size(13.0);
                                 label(ui, type_scale::SUB, p.text_secondary, "正在读取日志尾部内容…");
                             });
@@ -825,9 +818,9 @@ fn render_file_browser(
                                             .w_fill()
                                             .items_start()
                                             .gap(8.0)
-                                            .children(|ui| {
+                                            .show(|ui| {
 
-                                                ui.row().w(78.0).children(|ui| {
+                                                ui.row().w(78.0).show(|ui| {
                                                     mono_text(
                                                         ui,
                                                         p.text_tertiary(),
@@ -836,7 +829,7 @@ fn render_file_browser(
                                                     .tabular_nums(true);
                                                 });
 
-                                                ui.row().w(60.0).children(|ui| {
+                                                ui.row().w(60.0).show(|ui| {
                                                     mono_text(
                                                         ui,
                                                         badge_color,
@@ -852,7 +845,7 @@ fn render_file_browser(
                                                         .row()
                                                         .w(156.0)
                                                         .overflow_hidden()
-                                                        .children_with_response(|ui| {
+                                                        .show_with_response(|ui| {
                                                             mono_text(
                                                                 ui,
                                                                 p.text_secondary,
@@ -866,7 +859,7 @@ fn render_file_browser(
                                                     }
                                                 }
 
-                                                ui.column().w_fill().min_w(0.0).children(|ui| {
+                                                ui.column().w_fill().min_w(0.0).show(|ui| {
                                                     mono_text(ui, msg_color, &line.message)
                                                         .w_fill()
                                                         .selectable();

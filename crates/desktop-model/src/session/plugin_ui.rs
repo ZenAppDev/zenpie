@@ -31,7 +31,7 @@ fn parse_action_meta<T: serde::de::DeserializeOwned + Default>(mut value: serde_
         .as_object_mut()
         .and_then(|m| m.remove("data"))
         .unwrap_or(value);
-    serde_json::from_value(root).unwrap_or_default()
+    zenpie_x::json::from_value(root).unwrap_or_default()
 }
 
 pub async fn invoke_plugin_action_any(

@@ -96,7 +96,7 @@ impl HostState {
     }
 
     pub(crate) fn put_json(&mut self, value: &Value) -> i64 {
-        self.put_inbox(serde_json::to_vec(value).unwrap_or_default())
+        self.put_inbox(zenpie_x::json::to_vec(value).unwrap_or_default())
     }
 
     pub(crate) fn put_err(&mut self, err: &PluginError) -> i64 {
@@ -161,7 +161,7 @@ pub(crate) fn read_mem(
 
 fn read_json(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Result<Value, Error> {
     let bytes = read_mem_slice(caller, ptr, len)?;
-    serde_json::from_slice(bytes).map_err(|e| violation(format!("参数不是合法 JSON：{e}")))
+    zenpie_x::json::from_slice(bytes).map_err(|e| violation(format!("参数不是合法 JSON：{e}")))
 }
 
 fn read_str(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Result<String, Error> {
@@ -444,7 +444,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
             let args = read_json(&c, p, n)?;
             let slot = str_field(&args, "slot")?.to_string();
             let method = str_field(&args, "method")?.to_string();
-            let payload = serde_json::to_vec(field(&args, "payload")?).unwrap_or_default();
+            let payload = zenpie_x::json::to_vec(field(&args, "payload")?).unwrap_or_default();
             if c.data().env.services.bus.is_none() {
                 return Ok(c.data_mut().put_json(&err_env(&unsupported("bus-invoke"))));
             }
@@ -685,7 +685,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         "return",
         |mut c: Caller<'_, HostState>, p: i32, n: i32| -> Result<(), Error> {
             let bytes = read_mem(&c, p, n)?;
-            serde_json::from_slice::<Value>(&bytes)
+            zenpie_x::json::from_slice::<Value>(&bytes)
                 .map_err(|e| violation(format!("return 载荷不是合法 JSON：{e}")))?;
             let scope = c
                 .data_mut()

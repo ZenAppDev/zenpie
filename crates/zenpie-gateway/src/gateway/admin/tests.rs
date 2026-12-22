@@ -169,7 +169,7 @@ fn redact_quota_json_scrubs_warning_and_nested_raw_fields() {
     });
     crate::gateway::pipeline::redact_value_in_place(&pools, &[], &mut ok_val);
     let snap: ProviderQuotaSnapshot =
-        serde_json::from_value(ok_val.clone()).expect("deserialize snapshot");
+        zenpie_x::json::from_value(ok_val.clone()).expect("deserialize snapshot");
     let warn = snap.warning.as_deref().unwrap_or("");
     assert!(warn.contains("上游提示"));
     assert!(!warn.contains("tok_warn_9988"));
@@ -290,8 +290,8 @@ fn router_dto_conversion_preserves_decision_and_candidate_metadata() {
     }));
 
     let dto = router_to_dto(&initial);
-    let wire = serde_json::to_value(&dto).expect("serialize dto");
-    let decoded_dto: RouterConfigDto = serde_json::from_value(wire).expect("deserialize dto");
+    let wire = zenpie_x::json::to_value(&dto).expect("serialize dto");
+    let decoded_dto: RouterConfigDto = zenpie_x::json::from_value(wire).expect("deserialize dto");
     let roundtripped = router_from_dto(decoded_dto);
     assert_eq!(roundtripped, initial);
     assert_eq!(
@@ -645,7 +645,7 @@ async fn background_loops_keep_zero_event_receivers_and_wake_on_real_lifecycle_e
 async fn router_put_and_get_validate_normalize_and_persist_reasoning_efforts() {
     use std::sync::Arc;
 
-    use axum::Json;
+    use crate::gateway::Json;
     use axum::extract::State;
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
@@ -695,7 +695,7 @@ async fn router_put_and_get_validate_normalize_and_persist_reasoning_efforts() {
         let bytes = axum::body::to_bytes(resp.into_body(), 4096)
             .await
             .expect("body");
-        let v: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        let v: serde_json::Value = zenpie_x::json::from_slice(&bytes).expect("json");
         assert_eq!(v["code"], "invalid_input");
         let msg = v["message"].as_str().unwrap_or_default();
         assert!(msg.contains("coding-fast"), "msg={msg}");

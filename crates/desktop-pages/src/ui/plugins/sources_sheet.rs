@@ -1,10 +1,11 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use zenpie_api::SourceInfo;
 
-use super::search::{record_debug_bounds, with_plugins_ui_mut};
+use super::search::with_plugins_ui_mut;
 use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse};
 use crate::session::Command;
 use crate::tokens::type_scale;
@@ -173,7 +174,6 @@ impl ShellView {
                 "管理插件源",
                 Some("从 GitHub 仓库直装插件，或维护已订阅的插件目录来源"),
             );
-            record_debug_bounds(self, "sources-drawer-close", close_resp.rect());
             if close_resp.clicked() {
                 close_requested = true;
             }
@@ -182,14 +182,14 @@ impl ShellView {
                 .px(20.0)
                 .py(16.0)
                 .gap(16.0)
-                .children(|ui| {
+                .show(|ui| {
                                     if let Some(err) = &drawer.error {
                                         ui.column()
                                             .w_fill()
                                             .p(10.0)
                                             .rounded(8.0)
                                             .bg(c_alpha(p.error, 0.10))
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 label(ui, type_scale::SUB, p.error, err);
                                             });
                                     }
@@ -199,13 +199,13 @@ impl ShellView {
                                             .p(10.0)
                                             .rounded(8.0)
                                             .bg(c(p.surface_container_high))
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 label(ui, type_scale::SUB, p.text_primary, msg);
                                             });
                                     }
 
 
-                                    ui.column().w_fill().gap(8.0).children(|ui| {
+                                    ui.column().w_fill().gap(8.0).show(|ui| {
                                         label(
                                             ui,
                                             type_scale::BODY,
@@ -224,7 +224,7 @@ impl ShellView {
                                                 "https://github.com/owner/zenpie-plugin-demo",
                                             )
                                             .w_fill();
-                                        ui.row().w_fill().justify_end().children(|ui| {
+                                        ui.row().w_fill().justify_end().show(|ui| {
                                             if ui
                                                 .button(if drawer.busy {
                                                     "正在解析…"
@@ -256,7 +256,7 @@ impl ShellView {
                                     hairline_h(ui, &p);
 
 
-                                    ui.column().w_fill().gap(8.0).children(|ui| {
+                                    ui.column().w_fill().gap(8.0).show(|ui| {
                                         label(
                                             ui,
                                             type_scale::BODY,
@@ -282,12 +282,12 @@ impl ShellView {
                                                     .items_center()
                                                     .justify_between()
                                                     .gap(12.0)
-                                                    .children(|ui| {
+                                                    .show(|ui| {
                                                         ui.column()
                                                             .w_fill()
                                                             .min_w(0.0)
                                                             .gap(3.0)
-                                                            .children(|ui| {
+                                                            .show(|ui| {
                                                                 label(
                                                                     ui,
                                                                     type_scale::SUB,
@@ -331,7 +331,7 @@ impl ShellView {
                                     hairline_h(ui, &p);
 
 
-                                    ui.column().w_fill().gap(8.0).children(|ui| {
+                                    ui.column().w_fill().gap(8.0).show(|ui| {
                                         label(
                                             ui,
                                             type_scale::BODY,
@@ -361,7 +361,7 @@ impl ShellView {
                                         ui.text_input(&mut drawer.source_index)
                                             .placeholder("留空将自动读取仓库默认 registry.json")
                                             .w_fill();
-                                        ui.row().w_fill().justify_end().children(|ui| {
+                                        ui.row().w_fill().justify_end().show(|ui| {
                                             if ui
                                                 .button("添加来源")
                                                 .outline()
@@ -395,7 +395,6 @@ impl ShellView {
                                     });
                 });
         });
-        record_debug_bounds(self, "sources-drawer-panel", drawer_out.panel.rect());
         if is_open && drawer_out.outside_clicked {
             close_requested = true;
         }

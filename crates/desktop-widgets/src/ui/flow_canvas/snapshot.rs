@@ -117,7 +117,7 @@ pub fn canonical_agent_key(raw: &str) -> String {
     if key.is_empty() { "direct".into() } else { key }
 }
 
-#[cfg(any(test, feature = "test-probes"))]
+#[cfg(test)]
 pub fn friendly_agent_label(raw: &str) -> String {
     if canonical_agent_key(raw) == "direct" {
         return "直接调用".into();
@@ -192,27 +192,7 @@ pub fn long_model_label(raw: &str) -> Option<String> {
     model_label_within(raw, LONG_MODEL_LABEL_MAX_CHARS)
 }
 
-pub fn format_duration_ms_compact(ms: u64) -> String {
-    if ms >= 60_000 {
-        format!("{}m{}s", ms / 60_000, (ms % 60_000) / 1_000)
-    } else if ms >= 1_000 {
-        let s = format!("{:.1}", ms as f64 / 1_000.0);
-        format!("{}s", s.trim_end_matches('0').trim_end_matches('.'))
-    } else {
-        format!("{ms}ms")
-    }
-}
-
-pub fn format_duration_ms_hud(ms: u64) -> String {
-    if ms >= 60_000 {
-        format!("{}m {}s", ms / 60_000, (ms % 60_000) / 1_000)
-    } else if ms >= 1_000 {
-        let s = format!("{:.2}", ms as f64 / 1_000.0);
-        format!("{} s", s.trim_end_matches('0').trim_end_matches('.'))
-    } else {
-        format!("{ms} ms")
-    }
-}
+pub use desktop_model::format::{format_duration_ms_compact, format_duration_ms_hud};
 
 pub fn meter_fill_ratio(tok_per_sec: f64) -> f32 {
     if !tok_per_sec.is_finite() || tok_per_sec <= 0.0 {

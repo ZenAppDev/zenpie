@@ -69,7 +69,7 @@ async fn invoke_sync_action(
 }
 
 async fn probe_sync_backend_info(s: &Shared, plugin_id: &str) -> Result<Value, PluginError> {
-    let payload = serde_json::to_vec(&json!({
+    let payload = zenpie_x::json::to_vec(&json!({
         "module": "default",
         "call": {"action": "sync-backend-info"},
     }))

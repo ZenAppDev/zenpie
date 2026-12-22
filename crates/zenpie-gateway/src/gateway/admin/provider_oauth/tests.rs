@@ -412,7 +412,7 @@ async fn single_flight_deduplicates_concurrent_refreshes_and_preserves_key_id() 
     assert_eq!(k1.label, "primary-account");
     assert_eq!(k1.weight, 3);
     assert_eq!(k1.priority, 5);
-    let parsed: Value = serde_json::from_str(&k1.secret).expect("json secret");
+    let parsed: Value = zenpie_x::json::from_str(&k1.secret).expect("json secret");
     assert_eq!(parsed["refresh_token"], "rt_rotated_2222");
     assert_eq!(parsed["access_token"], new_jwt);
 

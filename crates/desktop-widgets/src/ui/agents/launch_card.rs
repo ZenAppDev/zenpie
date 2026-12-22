@@ -1,9 +1,8 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 
 use super::AgentUiAction;
-#[cfg(any(test, feature = "test-probes"))]
-use super::LAST_AGENTS_PROBE;
 use super::detail::DetailTabCtx;
 use crate::agent_sync::AgentOwnershipMode;
 use crate::pages::Status;
@@ -69,7 +68,7 @@ pub fn render_launch_card(
         .rounded(12.0)
         .bg(ctx.sub_card_bg)
         .border(1.0, ctx.sub_card_border)
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             ui.row()
                 .w_fill()
                 .min_w(0.0)
@@ -77,13 +76,13 @@ pub fn render_launch_card(
                 .items_center()
                 .justify_between()
                 .gap(16.0)
-                .children(|ui| {
+                .show(|ui| {
                     ui.row()
                         .w_fill()
                         .min_w(220.0)
                         .items_center()
                         .gap(12.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.row()
                                 .size(36.0, 36.0)
                                 .rounded(10.0)
@@ -92,17 +91,17 @@ pub fn render_launch_card(
                                     if p.is_dark() { 0.52 } else { 0.72 },
                                 ))
                                 .center()
-                                .children(|ui| {
+                                .show(|ui| {
                                     ui.icon(IconName::Terminal)
                                         .size(18.0)
                                         .text_color(c(p.accent_text()));
                                 });
-                            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                                 ui.row()
                                     .flex_wrap()
                                     .items_center()
                                     .gap(8.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         label(
                                             ui,
                                             type_scale::BODY,
@@ -116,7 +115,7 @@ pub fn render_launch_card(
                                                 .flex_wrap()
                                                 .items_center()
                                                 .gap(6.0)
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     label(
                                                         ui,
                                                         type_scale::CAPTION,
@@ -155,10 +154,5 @@ pub fn render_launch_card(
                 });
         });
 
-    #[cfg(any(test, feature = "test-probes"))]
-    LAST_AGENTS_PROBE.with(|slot| {
-        slot.borrow_mut().launch_card_rect = Some(card_resp.rect());
-    });
-    #[cfg(not(any(test, feature = "test-probes")))]
     let _ = card_resp;
 }

@@ -5,6 +5,7 @@ use crate::matrix::{
     Capability, MatrixRow, is_agent_enabled_on_assignment, set_agent_on_assignment,
 };
 use crate::tokens::type_scale;
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, hairline_h, label, mono_chip, mono_text, weight};
 use crate::ui::state::{LiveMatrix, row_key};
 use cpui::Ui;
@@ -168,7 +169,7 @@ pub fn render_capability_matrix_tab(
         .rounded(10.0)
         .bg(ctx.sub_card_bg)
         .border(1.0, ctx.sub_card_border)
-        .children(|ui| {
+        .show(|ui| {
 
             ui.row()
                 .w_fill()
@@ -176,7 +177,7 @@ pub fn render_capability_matrix_tab(
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
+                .show(|ui| {
                     if ui.checkbox(&mut follow_default, "跟随默认").changed() {
                         let next_custom = !follow_default;
                         with_agents_ui(|s| match cap {
@@ -228,7 +229,7 @@ pub fn render_capability_matrix_tab(
                             "取消勾选可为当前 AI 工具单独选择",
                         );
                     } else if !items.is_empty() {
-                        ui.row().items_center().gap(6.0).children(|ui| {
+                        ui.row().items_center().gap(6.0).show(|ui| {
                             let all_checked = items.iter().all(|it| it.enabled_for_agent);
                             let none_checked = items.iter().all(|it| !it.enabled_for_agent);
                             if ui.button("全选").ghost().disabled(all_checked).clicked() {
@@ -305,7 +306,7 @@ pub fn render_capability_matrix_tab(
                         ),
                     );
                 } else {
-                    ui.flow().w_fill().gap(6.0).children(|ui| {
+                    ui.flow().w_fill().gap(6.0).show(|ui| {
                         for it in &assigned {
                             mono_chip(ui, p, &it.display_name);
                         }
@@ -330,7 +331,7 @@ pub fn render_capability_matrix_tab(
                         format!("尚未在「{cap_page}」中添加任何条目。"),
                     );
                 } else {
-                    ui.flow().w_fill().gap(10.0).children(|ui| {
+                    ui.flow().w_fill().gap(10.0).show(|ui| {
                         for it in &items {
                             let mut checked = it.enabled_for_agent;
                             ui.key(
@@ -346,7 +347,7 @@ pub fn render_capability_matrix_tab(
                                             p.surface_container_high()
                                         }))
                                         .items_center()
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             if ui
                                                 .checkbox(&mut checked, &it.display_name)
                                                 .changed()
@@ -391,7 +392,7 @@ pub fn render_capability_matrix_tab(
                     p.text_secondary,
                     format!("{private_heading}（{}）", private_names.len()),
                 );
-                ui.flow().w_fill().gap(6.0).children(|ui| {
+                ui.flow().w_fill().gap(6.0).show(|ui| {
                     for name in private_names {
                         mono_chip(ui, p, name);
                     }
@@ -416,14 +417,14 @@ pub fn render_rules_tab(ui: &mut Ui<'_>, ctx: &DetailTabCtx<'_>, actions: &mut V
         .rounded(10.0)
         .bg(ctx.sub_card_bg)
         .border(1.0, ctx.sub_card_border)
-        .children(|ui| {
+        .show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
+                .show(|ui| {
                     let rules_lbl = if has_global {
                         "跟随默认"
                     } else {
@@ -452,9 +453,9 @@ pub fn render_rules_tab(ui: &mut Ui<'_>, ctx: &DetailTabCtx<'_>, actions: &mut V
                     .flex_wrap()
                     .items_start()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "全局规则目标路径");
-                        ui.column().w_fill().min_w(180.0).children(|ui| {
+                        ui.column().w_fill().min_w(180.0).show(|ui| {
                             mono_text(ui, p.text_primary, gp).w_fill().selectable();
                         });
                     });
@@ -465,9 +466,9 @@ pub fn render_rules_tab(ui: &mut Ui<'_>, ctx: &DetailTabCtx<'_>, actions: &mut V
                     .flex_wrap()
                     .items_start()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "项目级规则路径");
-                        ui.column().w_fill().min_w(180.0).children(|ui| {
+                        ui.column().w_fill().min_w(180.0).show(|ui| {
                             mono_text(ui, p.text_primary, wp).w_fill().selectable();
                         });
                     });
@@ -505,15 +506,15 @@ pub fn render_history_tab(
         .rounded(10.0)
         .bg(ctx.sub_card_bg)
         .border(1.0, ctx.sub_card_border)
-        .children(|ui| {
+        .show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
-                    ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
+                .show(|ui| {
+                    ui.column().w_fill().min_w(200.0).gap(2.0).show(|ui| {
                         label(ui, type_scale::BODY, p.text_primary, "最近同步备份")
                             .font_weight(weight(600));
                         if let Some(snap) = &row.last_snapshot {
@@ -553,13 +554,13 @@ pub fn render_history_tab(
 
             hairline_h(ui, p);
 
-            ui.column().w_fill().gap(6.0).children(|ui| {
+            ui.column().w_fill().gap(6.0).show(|ui| {
                 ui.row()
                     .w_fill()
                     .flex_wrap()
                     .items_center()
                     .gap(10.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "插件标识");
                         mono_text(
                             ui,
@@ -573,9 +574,9 @@ pub fn render_history_tab(
                         .flex_wrap()
                         .items_start()
                         .gap(10.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(ui, type_scale::SUB, p.text_secondary, "检测路径");
-                            ui.column().w_fill().min_w(180.0).children(|ui| {
+                            ui.column().w_fill().min_w(180.0).show(|ui| {
                                 mono_text(ui, p.text_primary, bin).w_fill().selectable();
                             });
                         });
@@ -585,7 +586,7 @@ pub fn render_history_tab(
                     .flex_wrap()
                     .items_center()
                     .gap(10.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "同步状态");
                         label(
                             ui,

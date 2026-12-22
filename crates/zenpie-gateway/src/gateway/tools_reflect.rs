@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
+use crate::gateway::Json;
+use axum::Router;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::get;
-use axum::{Json, Router};
 use serde_json::{Value, json};
 use zenpie_api::{
     NetworkZone, ProviderModelFetchStatus, ReflectedToolInfo, ReflectedToolsResponse, paths,
@@ -308,7 +309,7 @@ pub(crate) async fn collect_plugin_tools(s: &Shared, caller_ctx: &Value) -> Vec<
         .map(|p| (p.id, (p.name, p.description)))
         .collect();
     let stable_ctx = strip_volatile_discovery_fields(caller_ctx);
-    let payload = serde_json::to_vec(&json!({ "ctx": stable_ctx })).unwrap_or_default();
+    let payload = zenpie_x::json::to_vec(&json!({ "ctx": stable_ctx })).unwrap_or_default();
     let futs = plugin_ids.into_iter().map(|plugin_id| {
         let payload = payload.clone();
         let (pname, pdesc) = meta_map
@@ -346,7 +347,7 @@ pub(crate) async fn collect_plugin_tools(s: &Shared, caller_ctx: &Value) -> Vec<
                     .invoke_multi(&call_ctx, Slot::Tools, &plugin_id, "discover-tools", &payload)
                     .await
                 {
-                    Ok(bytes) => serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                    Ok(bytes) => zenpie_x::json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
                     Err(e) => {
                         tracing::warn!(plugin = %plugin_id, error = %e, "Slot::Tools bus discover-tools failed");
                         return Vec::new();
@@ -386,7 +387,7 @@ pub(crate) async fn invoke_tools_plugin(
             plugin_id: Some(plugin_id),
         },
     );
-    let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+    let bytes = zenpie_x::json::to_vec(&payload).unwrap_or_default();
     if let Ok(plugin) = s.loader.plugin(plugin_id).await {
         let out = plugin
             .call(&call_ctx, "tools", method, bytes)
@@ -399,7 +400,7 @@ pub(crate) async fn invoke_tools_plugin(
             .invoke_multi(&call_ctx, Slot::Tools, plugin_id, method, &bytes)
             .await
             .map_err(|e| e.into_plugin_error())?;
-        Ok(serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null))
+        Ok(zenpie_x::json::from_slice::<Value>(&raw).unwrap_or(Value::Null))
     }
 }
 
@@ -455,7 +456,7 @@ pub(crate) async fn invoke_ui_action(
     call: Value,
     call_ctx: &CallContext,
 ) -> Result<Value, PluginError> {
-    let payload = serde_json::to_vec(&json!({
+    let payload = zenpie_x::json::to_vec(&json!({
         "module": module,
         "call": call,
     }))
@@ -479,7 +480,7 @@ pub(crate) async fn invoke_ui_action(
                 .invoke(call_ctx, slot, "ui-decl#invoke-action", &payload)
                 .await
                 .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-            let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+            let val: Value = zenpie_x::json::from_slice(&raw).unwrap_or(Value::Null);
             return unwrap_result(val);
         }
     } else if s.bus.active_multi(slot).iter().any(|id| id == plugin_id) {
@@ -488,7 +489,7 @@ pub(crate) async fn invoke_ui_action(
             .invoke_multi(call_ctx, slot, plugin_id, "ui-decl#invoke-action", &payload)
             .await
             .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
-        let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+        let val: Value = zenpie_x::json::from_slice(&raw).unwrap_or(Value::Null);
         return unwrap_result(val);
     }
 

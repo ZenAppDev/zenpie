@@ -249,7 +249,7 @@ mod tests {
         };
         std::fs::write(
             &manifest_path,
-            serde_json::to_vec(&manifest).expect("manifest json"),
+            zenpie_x::json::to_vec(&manifest).expect("manifest json"),
         )
         .expect("write manifest");
 

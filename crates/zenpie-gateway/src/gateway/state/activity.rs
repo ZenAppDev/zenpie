@@ -236,7 +236,7 @@ mod tests {
             .bytes()
             .await
             .expect("status 1 bytes");
-        let st1: ApiStatus = serde_json::from_slice(&st1_bytes).expect("decode status 1");
+        let st1: ApiStatus = zenpie_x::json::from_slice(&st1_bytes).expect("decode status 1");
         assert_eq!(st1.active_requests, 0);
         assert!(
             st1.idle_secs >= 1,
@@ -258,7 +258,7 @@ mod tests {
             .bytes()
             .await
             .expect("status 2 bytes");
-        let st2: ApiStatus = serde_json::from_slice(&st2_bytes).expect("decode status 2");
+        let st2: ApiStatus = zenpie_x::json::from_slice(&st2_bytes).expect("decode status 2");
         assert!(
             st2.idle_secs >= prev_idle,
             "/healthz and GET /status must not reset idle_secs ({} < {prev_idle})",
@@ -280,7 +280,7 @@ mod tests {
             .bytes()
             .await
             .expect("status 3 bytes");
-        let st3: ApiStatus = serde_json::from_slice(&st3_bytes).expect("decode status 3");
+        let st3: ApiStatus = zenpie_x::json::from_slice(&st3_bytes).expect("decode status 3");
         assert_eq!(st3.active_requests, 0);
         assert_eq!(st3.idle_secs, 0, "mutating POST must reset idle_secs to 0");
 

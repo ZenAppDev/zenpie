@@ -1,6 +1,7 @@
 use super::sheets::{SyncConflictModalState, SyncDrawerCtx};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, drawer_header_bar, floating_page_drawer_sized, hairline_h, label, mono_text, scroll_column,
 };
@@ -40,7 +41,7 @@ pub fn render_sync_conflict_sheet(
             .pt(14.0)
             .pb(10.0)
             .gap(4.0)
-            .children(|ui| {
+            .show(|ui| {
                 mono_text(ui, p.text_primary, &item.path);
                 label(
                     ui,
@@ -60,8 +61,8 @@ pub fn render_sync_conflict_sheet(
             });
         hairline_h(ui, p);
 
-        scroll_column(ui).px(20.0).py(14.0).children(|ui| {
-            ui.row().w_fill().gap(10.0).children(|ui| {
+        scroll_column(ui).px(20.0).py(14.0).show(|ui| {
+            ui.row().w_fill().gap(10.0).show(|ui| {
                 ui.column()
                     .w_fill()
                     .min_w(0.0)
@@ -69,7 +70,7 @@ pub fn render_sync_conflict_sheet(
                     .gap(6.0)
                     .rounded(size::CARD_RADIUS)
                     .bg(c(p.surface_container_high))
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "本机版本内容");
                         mono_text(
                             ui,
@@ -91,7 +92,7 @@ pub fn render_sync_conflict_sheet(
                     .gap(6.0)
                     .rounded(size::CARD_RADIUS)
                     .bg(c(p.surface_container_high))
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "远程版本内容");
                         mono_text(
                             ui,
@@ -117,11 +118,11 @@ pub fn render_sync_conflict_sheet(
             .items_center()
             .justify_between()
             .gap(8.0)
-            .children(|ui| {
+            .show(|ui| {
                 if ui.button("暂不处理").ghost().clicked() {
                     close_now = true;
                 }
-                ui.row().items_center().gap(8.0).children(|ui| {
+                ui.row().items_center().gap(8.0).show(|ui| {
                     if ui.button("保留本机版本").outline().clicked() {
                         resolve_choice = Some(SyncResolutionChoice::KeepLocal);
                         close_now = true;

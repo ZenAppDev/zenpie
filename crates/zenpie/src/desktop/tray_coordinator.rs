@@ -119,7 +119,7 @@ impl TrayCoordinator {
             dismiss_popover: Arc::new(AtomicBool::new(false)),
             dismiss_quick_menu: Arc::new(AtomicBool::new(false)),
             last_dismissed: None,
-            lifecycle: TrayWindowLifecycle::new(false, false),
+            lifecycle: TrayWindowLifecycle::new(),
             quit_started: false,
         }
     }

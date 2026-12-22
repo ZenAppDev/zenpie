@@ -317,7 +317,7 @@ mod tests {
     use super::*;
 
     fn sample_skills_meta() -> SkillsCuratedCatalogMeta {
-        serde_json::from_value(json!({
+        zenpie_x::json::from_value(json!({
             "schema_version": 1,
             "topics": [
                 {"code": "all", "label": "全部"},

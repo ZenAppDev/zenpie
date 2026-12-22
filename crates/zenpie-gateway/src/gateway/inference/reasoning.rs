@@ -364,7 +364,7 @@ pub(super) async fn inspect_inbound(
     let routing_features = out
         .meta
         .get("routing_features")
-        .and_then(|v| serde_json::from_value::<InboundRoutingFeatures>(v.clone()).ok());
+        .and_then(|v| zenpie_x::json::from_value::<InboundRoutingFeatures>(v.clone()).ok());
     let context_breakdown = out
         .meta
         .get("context_breakdown")
@@ -467,7 +467,7 @@ pub(super) async fn parse_effort_refusal_accepted(
     else {
         return None;
     };
-    let val: Value = serde_json::from_slice(&bytes).ok()?;
+    let val: Value = zenpie_x::json::from_slice(&bytes).ok()?;
     let raw: Vec<String> = val
         .get("accepted")
         .and_then(Value::as_array)?
@@ -754,7 +754,7 @@ mod tests {
                 method: &'a str,
                 payload: &'a [u8],
             ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-                let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+                let v: Value = zenpie_x::json::from_slice(payload).unwrap_or(Value::Null);
                 let op = v.pointer("/ctx/op").and_then(Value::as_str).unwrap_or("");
                 let out = match (method, op) {
                     ("translate-request", "") => json!({
@@ -792,7 +792,7 @@ mod tests {
                     }
                     _ => json!({"err": {"code": "unsupported", "message": "unsupported"}}),
                 };
-                let bytes = serde_json::to_vec(&out).unwrap_or_default();
+                let bytes = zenpie_x::json::to_vec(&out).unwrap_or_default();
                 Box::pin(async move { Ok(bytes) })
             }
         }
@@ -860,7 +860,7 @@ mod tests {
         let raw_body = Bytes::from_static(
             br#"{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}]}"#,
         );
-        let req_val: Value = serde_json::from_slice(&raw_body).expect("json");
+        let req_val: Value = zenpie_x::json::from_slice(&raw_body).expect("json");
 
         let mut tb = TraceBuilder::new_at("inst_test", "inference", 1_000);
         tb.trace.agent = Some("tool_a".into());

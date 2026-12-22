@@ -306,7 +306,7 @@ async fn mcp_handshake_and_discovery_do_not_emit_inflight_noise_while_tool_call_
             op: &'a str,
             payload: &'a [u8],
         ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-            let req: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+            let req: Value = zenpie_x::json::from_slice(payload).unwrap_or(Value::Null);
             let out = match op {
                 "discover-tools" => json!([{
                     "name": "web_search",
@@ -326,7 +326,7 @@ async fn mcp_handshake_and_discovery_do_not_emit_inflight_noise_while_tool_call_
                 }
                 _ => return Box::pin(async { Err(BusError::NoActivePlugin(Slot::Tools)) }),
             };
-            let bytes = serde_json::to_vec(&out).unwrap_or_default();
+            let bytes = zenpie_x::json::to_vec(&out).unwrap_or_default();
             Box::pin(async move { Ok(bytes) })
         }
     }
@@ -430,7 +430,7 @@ async fn mcp_handshake_and_discovery_do_not_emit_inflight_noise_while_tool_call_
         .expect("send tools/call");
     assert_eq!(call_resp.status(), reqwest::StatusCode::OK);
     let call_body: Value =
-        serde_json::from_slice(&call_resp.bytes().await.expect("bytes")).expect("json");
+        zenpie_x::json::from_slice(&call_resp.bytes().await.expect("bytes")).expect("json");
     assert_eq!(
         call_body["result"]["content"][0]["text"],
         "results for zenpie"

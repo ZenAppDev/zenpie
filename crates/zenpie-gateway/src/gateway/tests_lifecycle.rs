@@ -641,14 +641,14 @@ async fn ipc_reports_stopping_during_drain_and_cleans_running_json_with_open_sse
         zenpie_x::ipc::call_with_timeout(&endpoint, br#"{"cmd":"status"}"#, Duration::from_secs(2))
             .await
             .expect("ipc status ok");
-    let ok_json: serde_json::Value = serde_json::from_slice(&raw_ok).expect("json");
+    let ok_json: serde_json::Value = zenpie_x::json::from_slice(&raw_ok).expect("json");
     assert!(ok_json.get("ok").is_some(), "expected ok status: {ok_json}");
 
     let stop_raw =
         zenpie_x::ipc::call_with_timeout(&endpoint, br#"{"cmd":"stop"}"#, Duration::from_secs(2))
             .await
             .expect("ipc stop");
-    let stop_json: serde_json::Value = serde_json::from_slice(&stop_raw).expect("stop json");
+    let stop_json: serde_json::Value = zenpie_x::json::from_slice(&stop_raw).expect("stop json");
     assert_eq!(stop_json["ok"], "stopping");
 
     let stopping_raw =
@@ -656,7 +656,7 @@ async fn ipc_reports_stopping_during_drain_and_cleans_running_json_with_open_sse
             .await
             .expect("ipc responds while draining");
     let stopping_json: serde_json::Value =
-        serde_json::from_slice(&stopping_raw).expect("stopping json");
+        zenpie_x::json::from_slice(&stopping_raw).expect("stopping json");
     assert_eq!(
         stopping_json["err"].as_str(),
         Some(IPC_ERR_STOPPING),
@@ -951,7 +951,7 @@ async fn provider_plugin_disable_remove_safe_mode_and_enabled_non_active_route_p
 
     std::fs::write(
         dirs.state.join("safe-mode.json"),
-        serde_json::to_vec(&json!({"since_ms": 1, "reason": "test", "crashes_ms": [1, 2, 3]}))
+        zenpie_x::json::to_vec(&json!({"since_ms": 1, "reason": "test", "crashes_ms": [1, 2, 3]}))
             .expect("safe-mode json"),
     )
     .expect("write safe-mode.json");

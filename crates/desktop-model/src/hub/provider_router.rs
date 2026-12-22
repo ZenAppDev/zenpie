@@ -46,7 +46,7 @@ pub fn describe_supports_custom_instances(desc: &zenpie_api::PluginUiDescribe) -
 pub fn parse_custom_provider_presets(value: &Value) -> CustomProviderPresetsMeta {
     let root = value.get("data").unwrap_or(value);
     let mut meta: CustomProviderPresetsMeta =
-        serde_json::from_value(root.clone()).unwrap_or_default();
+        zenpie_x::json::from_value(root.clone()).unwrap_or_default();
     let clean_list = |items: &mut Vec<CustomProviderPreset>| {
         items.retain(|p| !p.id.trim().is_empty());
         for p in items {

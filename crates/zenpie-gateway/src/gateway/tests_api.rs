@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) async fn read_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> T {
     let bytes = resp.bytes().await.expect("resp bytes");
-    serde_json::from_slice(&bytes).expect("resp json")
+    zenpie_x::json::from_slice(&bytes).expect("resp json")
 }
 
 pub(super) fn with_json<T: serde::Serialize>(
@@ -10,7 +10,7 @@ pub(super) fn with_json<T: serde::Serialize>(
     body: &T,
 ) -> reqwest::RequestBuilder {
     req.header("content-type", "application/json")
-        .body(serde_json::to_vec(body).expect("ser json"))
+        .body(zenpie_x::json::to_vec(body).expect("ser json"))
 }
 
 struct ListModelsRouter(Arc<Shared>);
@@ -30,7 +30,7 @@ impl zenpie_host::bus::SlotHandler for ListModelsRouter {
             .iter()
             .map(|r| serde_json::json!({"id": r.name}))
             .collect();
-        let bytes = serde_json::to_vec(&serde_json::Value::Array(items)).unwrap_or_default();
+        let bytes = zenpie_x::json::to_vec(&serde_json::Value::Array(items)).unwrap_or_default();
         Box::pin(async move { Ok(bytes) })
     }
 }
@@ -66,7 +66,7 @@ async fn root_endpoints_return_200_json_and_dual_stack_loopback_works() {
         .expect("GET inference /");
     assert_eq!(inf_resp.status(), 200);
     let inf_json: serde_json::Value =
-        serde_json::from_slice(&inf_resp.bytes().await.expect("inf body")).expect("inf json");
+        zenpie_x::json::from_slice(&inf_resp.bytes().await.expect("inf body")).expect("inf json");
     assert_eq!(inf_json["service"], "zenpie");
     assert_eq!(inf_json["surface"], "inference");
     assert_eq!(inf_json["ok"], true);
@@ -78,7 +78,7 @@ async fn root_endpoints_return_200_json_and_dual_stack_loopback_works() {
         .expect("GET admin /");
     assert_eq!(adm_resp.status(), 200);
     let adm_json: serde_json::Value =
-        serde_json::from_slice(&adm_resp.bytes().await.expect("adm body")).expect("adm json");
+        zenpie_x::json::from_slice(&adm_resp.bytes().await.expect("adm body")).expect("adm json");
     assert_eq!(adm_json["service"], "zenpie");
     assert_eq!(adm_json["surface"], "admin");
     assert_eq!(adm_json["ok"], true);

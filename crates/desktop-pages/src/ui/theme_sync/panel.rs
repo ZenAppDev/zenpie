@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::{FontKind, Ui};
 use cpui_icons::IconName;
 
@@ -65,7 +66,7 @@ fn render_theme_preset_card(
         }))
         .border(1.0, c(if active { p.accent } else { p.hairline }))
         .hover(|s| s.bg(hover_bg))
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             ui.row()
                 .w_fill()
                 .h(30.0)
@@ -78,14 +79,14 @@ fn render_theme_preset_card(
                     r.bg_gradient(gradient_from_spec(grad))
                 })
                 .when(preview_grad.is_none(), |r| r.bg(c(shell_rgb)))
-                .children(|ui| {
+                .show(|ui| {
                     ui.column()
                         .w(24.0)
                         .h_fill()
                         .p(3.0)
                         .gap(3.0)
                         .justify_center()
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.row().w_fill().h(4.0).rounded_full().bg(c(pill_rgb));
                             ui.row()
                                 .w(12.0)
@@ -100,7 +101,7 @@ fn render_theme_preset_card(
                         .gap(3.0)
                         .rounded(4.5)
                         .bg(c(canvas_rgb))
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.row()
                                 .w(28.0)
                                 .h(4.0)
@@ -114,13 +115,13 @@ fn render_theme_preset_card(
                         });
                 });
 
-            ui.column().w_fill().gap(1.5).children(|ui| {
+            ui.column().w_fill().gap(1.5).show(|ui| {
                 ui.row()
                     .w_fill()
                     .items_center()
                     .justify_between()
                     .gap(4.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.text(preset.label())
                             .w_fill()
                             .text_size(12.5)
@@ -230,7 +231,7 @@ impl ShellView {
         let customized = self.is_appearance_customized();
         let scale_label = format_text_scale(self.text_scale);
 
-        padded_page(ui).gap(16.0).children(|ui| {
+        padded_page(ui).gap(16.0).show(|ui| {
             page_header_bar(
                 ui,
                 &p,
@@ -249,16 +250,16 @@ impl ShellView {
                 },
             );
 
-            scroll_column(ui).pb(16.0).gap(12.0).children(|ui| {
-                tonal_section(ui, &p).px(16.0).py(12.0).children(|ui| {
+            scroll_column(ui).pb(16.0).gap(12.0).show(|ui| {
+                tonal_section(ui, &p).px(16.0).py(12.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(12.0)
-                        .children(|ui| {
-                            ui.column().w_fill().min_w(200.0).gap(2.0).children(|ui| {
+                        .show(|ui| {
+                            ui.column().w_fill().min_w(200.0).gap(2.0).show(|ui| {
                                 label(ui, type_scale::GROUP, p.text_primary, "深浅色外观");
                                 label(
                                     ui,
@@ -276,17 +277,17 @@ impl ShellView {
                         });
                 });
 
-                tonal_section(ui, &p).p(13.0).gap(8.0).children(|ui| {
+                tonal_section(ui, &p).p(13.0).gap(8.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(12.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(ui, type_scale::GROUP, p.text_primary, "外观与配色");
 
-                            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                            ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, "强调色：");
                                 for &acc in AccentPreset::ALL {
                                     let active = self.accent == acc;
@@ -297,7 +298,7 @@ impl ShellView {
                                         .bg(c(acc.swatch()))
                                         .when(active, |r| r.border(2.0, c(p.text_primary)))
                                         .center()
-                                        .children_with_response(|ui| {
+                                        .show_with_response(|ui| {
                                             if active {
                                                 ui.icon(IconName::Check)
                                                     .size(11.0)
@@ -316,7 +317,7 @@ impl ShellView {
                                     .rounded_full()
                                     .bg(c(p.surface_container_high))
                                     .items_center()
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         ui.text(self.accent.label())
                                             .text_size(11.5)
                                             .font_medium()
@@ -327,13 +328,13 @@ impl ShellView {
                             });
                         });
 
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         label(ui, type_scale::CAPTION, p.text_tertiary, solid_group_label);
                         ui.grid_cols(5)
                             .w_fill()
                             .gap(10.0)
                             .items_stretch()
-                            .children(|ui| {
+                            .show(|ui| {
                                 for &preset in solid_presets {
                                     let active = self.theme_preset == preset;
                                     if render_theme_preset_card(
@@ -349,7 +350,7 @@ impl ShellView {
                             });
                     });
 
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         label(
                             ui,
                             type_scale::CAPTION,
@@ -360,7 +361,7 @@ impl ShellView {
                             .w_fill()
                             .gap(10.0)
                             .items_stretch()
-                            .children(|ui| {
+                            .show(|ui| {
                                 for &preset in GRADIENT_PRESETS {
                                     let active = self.theme_preset == preset;
                                     if render_theme_preset_card(
@@ -377,17 +378,17 @@ impl ShellView {
                     });
                 });
 
-                tonal_section(ui, &p).p(13.0).gap(9.0).children(|ui| {
+                tonal_section(ui, &p).p(13.0).gap(9.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(12.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(ui, type_scale::GROUP, p.text_primary, "字体与排版");
 
-                            ui.row().items_center().gap(8.0).children(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, "字号：");
                                 if let Some(idx) =
                                     segmented_control(ui, &p, &scale_options, scale_idx)
@@ -398,9 +399,9 @@ impl ShellView {
                             });
                         });
 
-                    ui.column().w_fill().gap(8.0).children(|ui| {
+                    ui.column().w_fill().gap(8.0).show(|ui| {
                         for chunk in fonts::FontScheme::ALL.chunks(3) {
-                            ui.row().w_fill().gap(10.0).items_stretch().children(|ui| {
+                            ui.row().w_fill().gap(10.0).items_stretch().show(|ui| {
                                 for &scheme in chunk {
                                     if self.render_font_scheme_card(ui, &p, scheme) {
                                         act.picked_scheme = Some(scheme);
@@ -416,7 +417,7 @@ impl ShellView {
                         label(ui, type_scale::CAPTION, p.warn, notice);
                     }
 
-                    ui.row().w_fill().gap(10.0).items_stretch().children(|ui| {
+                    ui.row().w_fill().gap(10.0).items_stretch().show(|ui| {
                         if let Some(choice) = self.render_font_picker_panel(ui, &p, false) {
                             act.picked_ui_font = Some(choice);
                         }
@@ -425,7 +426,7 @@ impl ShellView {
                         }
                     });
 
-                    ui.column().w_fill().pt(6.0).pb(4.0).children(|ui| {
+                    ui.column().w_fill().pt(6.0).pb(4.0).show(|ui| {
                         hairline_h(ui, &p);
                     });
 
@@ -442,14 +443,14 @@ impl ShellView {
                     );
                 });
 
-                tonal_section(ui, &p).px(16.0).py(12.0).children(|ui| {
+                tonal_section(ui, &p).px(16.0).py(12.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .items_center()
                         .justify_between()
                         .gap(16.0)
-                        .children(|ui| {
-                            ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                        .show(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                                 label(ui, type_scale::BODY, p.text_primary, "减弱界面动效");
                                 label(
                                     ui,
@@ -535,8 +536,8 @@ impl ShellView {
             }))
             .border(1.0, c(if active { p.accent } else { p.hairline }))
             .hover(|s| s.bg(hover_bg))
-            .children_with_response(|ui| {
-                ui.row().w_fill().gap(9.0).items_center().children(|ui| {
+            .show_with_response(|ui| {
+                ui.row().w_fill().gap(9.0).items_center().show(|ui| {
                     ui.row()
                         .size(32.0, 32.0)
                         .rounded(size::CONTROL_RADIUS)
@@ -546,7 +547,7 @@ impl ShellView {
                             c(p.surface_container_high)
                         })
                         .center()
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.text("Aa")
                                 .font(font_scheme_preview_kind(scheme))
                                 .text_size(14.0)
@@ -559,8 +560,8 @@ impl ShellView {
                                 }));
                         });
 
-                    ui.column().w_fill().min_w(0.0).gap(1.5).children(|ui| {
-                        ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(1.5).show(|ui| {
+                        ui.row().w_fill().items_center().gap(6.0).show(|ui| {
                             ui.text(scheme.label())
                                 .text_size(13.0)
                                 .font_weight(weight(if active { 600 } else { 500 }))
@@ -581,7 +582,7 @@ impl ShellView {
                                     c(p.surface_container_high)
                                 })
                                 .items_center()
-                                .children(|ui| {
+                                .show(|ui| {
                                     ui.text(badge_text)
                                         .text_size(10.5)
                                         .font_medium()
@@ -608,7 +609,7 @@ impl ShellView {
                             .truncate();
                     });
 
-                    ui.row().size(16.0, 16.0).center().children(|ui| {
+                    ui.row().size(16.0, 16.0).center().show(|ui| {
                         if active {
                             ui.icon(IconName::Check)
                                 .size(13.5)
@@ -661,13 +662,13 @@ impl ShellView {
             .rounded(size::COMPACT_TRACK_RADIUS)
             .bg(c(p.surface_container_low))
             .border(1.0, c(p.hairline))
-            .children(|ui| {
+            .show(|ui| {
                 ui.row()
                     .w_fill()
                     .items_center()
                     .justify_between()
                     .gap(8.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::CAPTION, p.text_secondary, heading)
                             .font_medium()
                             .truncate();
@@ -679,7 +680,7 @@ impl ShellView {
                             .truncate();
                     });
 
-                ui.flow().w_fill().gap(5.0).children(|ui| {
+                ui.flow().w_fill().gap(5.0).show(|ui| {
                     for (val, chip_label, availability) in visible {
                         let active = if val.is_empty() {
                             cur_font.is_empty()
@@ -704,7 +705,7 @@ impl ShellView {
                             }))
                             .when(active, |r| r.border(1.0, c(p.accent)))
                             .hover(|s| s.bg(hover_bg))
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 if downloading {
                                     ui.icon(IconName::Loader)
                                         .size(11.0)
@@ -755,7 +756,7 @@ impl ShellView {
             .bg(c(p.surface_container_low))
             .border(1.0, c(p.hairline))
             .items_stretch()
-            .children(|ui| {
+            .show(|ui| {
 
                 ui.column()
                     .w_fill()
@@ -763,14 +764,14 @@ impl ShellView {
                     .font(active_ui_kind)
                     .gap(6.0)
                     .justify_between()
-                    .children(|ui| {
-                        ui.column().w_fill().gap(4.0).children(|ui| {
+                    .show(|ui| {
+                        ui.column().w_fill().gap(4.0).show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(
                                         ui,
                                         type_scale::CAPTION,
@@ -798,14 +799,14 @@ impl ShellView {
                                 .text_color(c(p.text_secondary));
                         });
 
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                        ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                             ui.row()
                                 .h(23.0)
                                 .px(10.0)
                                 .rounded(size::COMPACT_CONTROL_RADIUS)
                                 .bg(c(p.accent))
                                 .items_center()
-                                .children(|ui| {
+                                .show(|ui| {
                                     ui.text("主要操作")
                                         .text_size(11.5)
                                         .font_semibold()
@@ -830,13 +831,13 @@ impl ShellView {
                     .min_w(0.0)
                     .gap(6.0)
                     .justify_between()
-                    .children(|ui| {
+                    .show(|ui| {
                         ui.row()
                             .w_fill()
                             .items_center()
                             .justify_between()
                             .gap(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(ui, type_scale::CAPTION, p.text_tertiary, "等宽代码与日志预览");
                                 ui.text(active_mono_label)
                                     .font(active_mono_kind)
@@ -854,7 +855,7 @@ impl ShellView {
                             .gap(2.5)
                             .rounded(size::COMPACT_TRACK_RADIUS)
                             .bg(c(p.surface_container_high))
-                            .children(|ui| {
+                            .show(|ui| {
                                 for (line_text, color_hex) in [
                                     ("GET  /v1/models             200   14ms", p.text_primary),
                                     ("POST /v1/chat/completions   200  412ms", p.text_primary),
@@ -875,7 +876,7 @@ impl ShellView {
                             .items_center()
                             .justify_between()
                             .gap(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(
                                     ui,
                                     type_scale::CAPTION,

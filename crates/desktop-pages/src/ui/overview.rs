@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::{Key, Ui};
 use cpui_icons::IconName;
 use zenpie_api::PeerHealth;
@@ -261,8 +262,8 @@ impl ShellView {
         let mut copy_endpoint = false;
         let mut probe_peer_id: Option<String> = None;
 
-        ui.column().fill().overflow_hidden().children(|ui| {
-            padded_page(ui).gap(16.0).children(|ui| {
+        ui.column().fill().overflow_hidden().show(|ui| {
+            padded_page(ui).gap(16.0).show(|ui| {
             page_header_bar(ui, &p, "总览", None, |ui| {
                 let (_, copy_resp) = ui
                     .row()
@@ -273,7 +274,7 @@ impl ShellView {
                     .hover(|s| s.bg(copy_hover_bg))
                     .items_center()
                     .gap(8.0)
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         dot(ui, &p, gw_status);
                         label(ui, type_scale::SUB, status_fg, service_status_label)
                             .font_weight(weight(500));
@@ -300,14 +301,14 @@ impl ShellView {
                 }
             });
 
-            scroll_column(ui).gap(16.0).children(|ui| {
+            scroll_column(ui).gap(16.0).show(|ui| {
 
-                tonal_section(ui, &p).children(|ui| {
-                    ui.grid_cols(4).w_fill().items_stretch().children(|ui| {
+                tonal_section(ui, &p).show(|ui| {
+                    ui.grid_cols(4).w_fill().items_stretch().show(|ui| {
                         for (idx, (key, title, value, sub, target)) in
                             metric_cells.into_iter().enumerate()
                         {
-                            ui.row().w_fill().h_fill().items_stretch().children(|ui| {
+                            ui.row().w_fill().h_fill().items_stretch().show(|ui| {
                                 if idx > 0 {
                                     ui.column()
                                         .w(1.0)
@@ -324,12 +325,12 @@ impl ShellView {
                                         .py(16.0)
                                         .gap(6.0)
                                         .when(cell_clickable, |col| col.hover(|s| s.bg(hover_bg)))
-                                        .children_with_response(|ui| {
+                                        .show_with_response(|ui| {
                                             ui.row()
                                                 .w_fill()
                                                 .h(20.0)
                                                 .items_center()
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     label(
                                                         ui,
                                                         type_scale::SUB,
@@ -342,7 +343,7 @@ impl ShellView {
                                                 .w_fill()
                                                 .h(32.0)
                                                 .items_baseline()
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     metric_text(ui, p.text_primary, value)
                                                         .truncate();
                                                 });
@@ -350,7 +351,7 @@ impl ShellView {
                                                 .w_fill()
                                                 .h(20.0)
                                                 .items_center()
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     label(
                                                         ui,
                                                         type_scale::SUB,
@@ -382,7 +383,7 @@ impl ShellView {
                 }
 
 
-                tonal_section(ui, &p).children(|ui| {
+                tonal_section(ui, &p).show(|ui| {
                     ui.row()
                         .w_fill()
                         .px(20.0)
@@ -390,7 +391,7 @@ impl ShellView {
                         .items_center()
                         .justify_between()
                         .gap(12.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(ui, type_scale::GROUP, p.text_primary, "最近请求速览");
                             if ui.button("查看全部请求记录").ghost().clicked() {
                                 nav_target = Some(PageId::Requests);
@@ -405,7 +406,7 @@ impl ShellView {
                             .py(28.0)
                             .items_center()
                             .gap(6.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(ui, type_scale::BODY, p.text_primary, "还没有请求记录");
                                 label(
                                     ui,
@@ -415,7 +416,7 @@ impl ShellView {
                                 );
                             });
                     } else {
-                        ui.column().w_fill().p(10.0).gap(6.0).children(|ui| {
+                        ui.column().w_fill().p(10.0).gap(6.0).show(|ui| {
                             for (idx, tr) in
                                 visible_traces.iter().copied().take(6).enumerate()
                             {
@@ -541,19 +542,19 @@ impl ShellView {
                                         .rounded(10.0)
                                         .bg(tile_bg)
                                         .hover(|s| s.bg(row_hover_bg))
-                                        .children_with_response(|ui| {
+                                        .show_with_response(|ui| {
                                             ui.row()
                                                 .w_fill()
                                                 .min_w(0.0)
                                                 .items_center()
                                                 .justify_between()
                                                 .gap(12.0)
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     ui.row()
                                                         .min_w(0.0)
                                                         .items_center()
                                                         .gap(8.0)
-                                                        .children(|ui| {
+                                                        .show(|ui| {
                                                             dot(ui, &p, row_status);
                                                             label(
                                                                 ui,
@@ -601,7 +602,7 @@ impl ShellView {
                                                                             0.10
                                                                         },
                                                                     ))
-                                                                    .children(|ui| {
+                                                                    .show(|ui| {
                                                                         label(
                                                                             ui,
                                                                             type_scale::CAPTION,
@@ -614,7 +615,7 @@ impl ShellView {
                                                     ui.row()
                                                         .items_center()
                                                         .gap(10.0)
-                                                        .children(|ui| {
+                                                        .show(|ui| {
                                                             if tr.status == 499 {
                                                                 label(
                                                                     ui,
@@ -646,7 +647,7 @@ impl ShellView {
                                                 .flex_wrap()
                                                 .items_center()
                                                 .gap(6.0)
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     for (i, part) in
                                                         meta_parts.iter().enumerate()
                                                     {
@@ -676,12 +677,12 @@ impl ShellView {
                                                 .justify_between()
                                                 .gap_x(14.0)
                                                 .gap_y(4.0)
-                                                .children(|ui| {
+                                                .show(|ui| {
                                                     ui.row()
                                                         .flex_wrap()
                                                         .items_center()
                                                         .gap(6.0)
-                                                        .children(|ui| {
+                                                        .show(|ui| {
                                                             if token_parts.is_empty() {
                                                                 label(
                                                                     ui,
@@ -705,7 +706,7 @@ impl ShellView {
                                                                                 0.09
                                                                             },
                                                                         ))
-                                                                        .children(|ui| {
+                                                                        .show(|ui| {
                                                                             label(
                                                                                 ui,
                                                                                 type_scale::CAPTION,
@@ -720,7 +721,7 @@ impl ShellView {
                                                     ui.row()
                                                         .items_center()
                                                         .gap(6.0)
-                                                        .children(|ui| {
+                                                        .show(|ui| {
                                                             for (i, part) in
                                                                 timing_parts.iter().enumerate()
                                                             {
@@ -755,7 +756,7 @@ impl ShellView {
                 });
 
                 if !live.peers.is_empty() {
-                    tonal_section(ui, &p).children(|ui| {
+                    tonal_section(ui, &p).show(|ui| {
                         ui.row()
                             .w_fill()
                             .px(20.0)
@@ -763,7 +764,7 @@ impl ShellView {
                             .items_center()
                             .justify_between()
                             .gap(12.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(
                                     ui,
                                     type_scale::GROUP,
@@ -826,17 +827,17 @@ impl ShellView {
                                     .items_center()
                                     .justify_between()
                                     .gap(16.0)
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         ui.row()
                                             .w_fill()
                                             .items_center()
                                             .gap(12.0)
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 dot(ui, &p, peer_status);
                                                 ui.column()
                                                     .w_fill()
                                                     .gap(1.0)
-                                                    .children(|ui| {
+                                                    .show(|ui| {
                                                         label(
                                                             ui,
                                                             type_scale::BODY,

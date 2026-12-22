@@ -8,6 +8,7 @@ use crate::matrix::{
     toggle_agent_on_assignment,
 };
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, hairline_h, info_pill, label, pointer_on_hover, scroll_column, state_layer_hover,
     status_pill, subtle_pill, tonal_section, weight,
@@ -45,7 +46,7 @@ impl MatrixWorkbenchState {
         scroll_column(ui)
             .pt(4.0)
             .gap(12.0)
-            .children(|ui| {
+            .show(|ui| {
                 if show_external_skills {
                     self.render_external_skills_banner(ui, p, props);
                 }
@@ -72,7 +73,7 @@ impl MatrixWorkbenchState {
                     .rounded(size::CARD_RADIUS)
                     .bg(c(p.canvas))
                     .border(1.0, c(p.hairline))
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         ui.row()
                             .w_fill()
                             .px(TABLE_ROW_PX)
@@ -81,8 +82,8 @@ impl MatrixWorkbenchState {
                             .bg(c(p.surface_container_low))
                             .items_center()
                             .gap(12.0)
-                            .children(|ui| {
-                                ui.row().w_fill().min_w(220.0).children(|ui| {
+                            .show(|ui| {
+                                ui.row().w_fill().min_w(220.0).show(|ui| {
                                     label(ui, type_scale::SUB, p.text_secondary, first_col_title)
                                         .font_weight(weight(500));
                                 });
@@ -97,15 +98,11 @@ impl MatrixWorkbenchState {
                                         &mut toggled_bulk_col,
                                     );
 
-                                    #[cfg(any(test, feature = "test-probes"))]
-                                    {
-                                        self.test_probes.load_mode_col_rendered = true;
-                                    }
                                     ui.row()
                                         .w(TABLE_LOAD_MODE_COL_W)
                                         .items_center()
                                         .justify_center()
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::SUB,
@@ -116,15 +113,11 @@ impl MatrixWorkbenchState {
                                         });
                                 }
 
-                                #[cfg(any(test, feature = "test-probes"))]
-                                {
-                                    self.test_probes.switch_col_rendered = true;
-                                }
                                 ui.row()
                                     .w(TABLE_SWITCH_COL_W)
                                     .items_center()
                                     .justify_center()
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         label(ui, type_scale::SUB, p.text_secondary, "启用开关")
                                             .font_weight(weight(500));
                                     });
@@ -138,7 +131,7 @@ impl MatrixWorkbenchState {
                                 .py(28.0)
                                 .rounded_b(inner_r)
                                 .items_center()
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(
                                         ui,
                                         type_scale::SUB,
@@ -149,9 +142,6 @@ impl MatrixWorkbenchState {
                         } else {
                             let last_idx = filtered_rows.len().saturating_sub(1);
                             for (idx, dr) in filtered_rows.iter().enumerate() {
-                                #[cfg(any(test, feature = "test-probes"))]
-                                self.test_probes.row_ids_rendered.push(dr.row_id.clone());
-
                                 if idx > 0 {
                                     hairline_h(ui, p);
                                 }
@@ -173,11 +163,6 @@ impl MatrixWorkbenchState {
                             }
                         }
                     });
-                #[cfg(any(test, feature = "test-probes"))]
-                {
-                    self.test_probes.mcp_table_card_height = card_resp.rect().h;
-                }
-                #[cfg(not(any(test, feature = "test-probes")))]
                 let _ = card_resp;
 
                 if props.capability == Capability::Mcp
@@ -187,15 +172,15 @@ impl MatrixWorkbenchState {
                     tonal_section(ui, p)
                         .p(16.0)
                         .border(1.0, c(p.hairline))
-                        .children(|ui| {
+                        .show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(12.0)
-                                .children(|ui| {
-                                    ui.column().w_fill().min_w(220.0).gap(2.0).children(|ui| {
+                                .show(|ui| {
+                                    ui.column().w_fill().min_w(220.0).gap(2.0).show(|ui| {
                                         label(
                                             ui,
                                             type_scale::BODY,
@@ -246,7 +231,7 @@ impl MatrixWorkbenchState {
         toggled_bulk_col: &mut Option<String>,
     ) {
         if columns.is_empty() {
-            ui.row().px(12.0).children(|ui| {
+            ui.row().px(12.0).show(|ui| {
                 label(
                     ui,
                     type_scale::SUB,
@@ -256,7 +241,7 @@ impl MatrixWorkbenchState {
             });
             return;
         }
-        ui.row().items_center().children(|ui| {
+        ui.row().items_center().show(|ui| {
             for col in columns {
                 let is_hovered = self.hovered_col.as_deref() == Some(col.id.as_str());
                 let is_popover_open = self.bulk_popover_col.as_deref() == Some(col.id.as_str());
@@ -283,7 +268,7 @@ impl MatrixWorkbenchState {
                     .items_center()
                     .justify_center()
                     .gap(3.0)
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
@@ -302,13 +287,6 @@ impl MatrixWorkbenchState {
                             format!("({enabled_in_col})"),
                         );
                     });
-                #[cfg(any(test, feature = "test-probes"))]
-                {
-                    let r = hdr_resp.rect();
-                    self.test_probes
-                        .header_col_centers
-                        .insert(col.id.clone(), r.x + r.w * 0.5);
-                }
                 pointer_on_hover(ui, &hdr_resp);
                 if hdr_resp.hovered() {
                     *next_hovered_col = Some(col.id.clone());
@@ -346,7 +324,7 @@ impl MatrixWorkbenchState {
                 .items_center()
                 .justify_between()
                 .gap(12.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
@@ -356,7 +334,7 @@ impl MatrixWorkbenchState {
                             filtered_rows.len()
                         ),
                     );
-                    ui.row().flex_wrap().items_center().gap(8.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                         if ui.button("全部开启").primary().clicked() {
                             bulk_enable = Some(true);
                         }
@@ -422,29 +400,29 @@ impl MatrixWorkbenchState {
             .hover(|s| s.bg(row_hover_bg))
             .items_center()
             .gap(12.0)
-            .children(|ui| {
+            .show(|ui| {
                 let (_, left_resp) = ui
                     .row()
                     .w_fill()
                     .min_w(220.0)
                     .items_center()
                     .gap(12.0)
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         ui.row()
                             .size(36.0, 36.0)
                             .rounded(10.0)
                             .bg(c(p.surface_container))
                             .center()
-                            .children(|ui| {
+                            .show(|ui| {
                                 ui.icon(dr.icon).size(18.0).text_color(c(p.text_primary));
                             });
-                        ui.column().w_fill().min_w(0.0).gap(3.0).children(|ui| {
+                        ui.column().w_fill().min_w(0.0).gap(3.0).show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .flex_wrap()
                                 .items_center()
                                 .gap(8.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(ui, type_scale::BODY, p.text_primary, &dr.title)
                                         .font_weight(weight(600));
                                     if dr.source_is_accent {
@@ -475,7 +453,7 @@ impl MatrixWorkbenchState {
                         .w(TABLE_LOAD_MODE_COL_W)
                         .items_center()
                         .justify_center()
-                        .children(|ui| {
+                        .show(|ui| {
                             self.render_load_mode_control(ui, p, dr, effects);
                         });
                 }
@@ -484,7 +462,7 @@ impl MatrixWorkbenchState {
                     .w(TABLE_SWITCH_COL_W)
                     .items_center()
                     .justify_center()
-                    .children(|ui| {
+                    .show(|ui| {
                         self.render_enable_switch_control(ui, dr, remote_mcp_table, effects);
                     });
             });
@@ -504,7 +482,7 @@ impl MatrixWorkbenchState {
         if columns.is_empty() {
             return;
         }
-        ui.row().items_center().children(|ui| {
+        ui.row().items_center().show(|ui| {
             for col in columns {
                 let col_hovered = self.hovered_col.as_deref() == Some(col.id.as_str());
                 let checked = dr
@@ -528,14 +506,14 @@ impl MatrixWorkbenchState {
                     })
                     .items_center()
                     .justify_center()
-                    .children(|ui| {
+                    .show(|ui| {
                         let (_, cell_resp) = ui
                             .row()
                             .size(28.0, 28.0)
                             .rounded(6.0)
                             .hover(|s| s.bg(hit_hover))
                             .center()
-                            .children_with_response(|ui| {
+                            .show_with_response(|ui| {
                                 if has_failed {
                                     ui.row()
                                         .size(18.0, 18.0)
@@ -543,7 +521,7 @@ impl MatrixWorkbenchState {
                                         .bg(c(p.error_soft))
                                         .border(1.0, c(p.error))
                                         .center()
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             ui.icon(IconName::Warning)
                                                 .size(11.0)
                                                 .text_color(c(p.error));
@@ -556,7 +534,7 @@ impl MatrixWorkbenchState {
                                         .border(1.0, c(p.border_strong))
                                         .border_dashed()
                                         .center()
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             label(ui, type_scale::CAPTION, p.text_tertiary, "—");
                                         });
                                 } else if checked {
@@ -567,7 +545,7 @@ impl MatrixWorkbenchState {
                                         .border(1.0, c(p.accent))
                                         .when(busy_dimmed, |d| d.opacity(0.52))
                                         .center()
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             ui.icon(IconName::Check)
                                                 .size(11.0)
                                                 .text_color(c(p.on_primary));
@@ -581,13 +559,6 @@ impl MatrixWorkbenchState {
                                         .when(busy_dimmed, |d| d.opacity(0.52));
                                 }
                             });
-                        #[cfg(any(test, feature = "test-probes"))]
-                        {
-                            let r = cell_resp.rect();
-                            self.test_probes
-                                .cell_centers
-                                .insert((dr.row_id.clone(), col.id.clone()), r.x + r.w * 0.5);
-                        }
                         pointer_on_hover(ui, &cell_resp);
                         if cell_resp.clicked() {
                             if let Some(failed) = self.failed_cell(&dr.row_id, &col.id).cloned() {
@@ -657,7 +628,7 @@ impl MatrixWorkbenchState {
             }))
             .hover(|s| s.bg(mode_hover))
             .items_center()
-            .children_with_response(|ui| {
+            .show_with_response(|ui| {
                 label(
                     ui,
                     type_scale::CAPTION,

@@ -349,7 +349,7 @@ async fn catalog_and_federation_propagate_peer_metadata_and_route_reasoning_over
             } else {
                 json!([])
             };
-            let bytes = serde_json::to_vec(&out).unwrap_or_default();
+            let bytes = zenpie_x::json::to_vec(&out).unwrap_or_default();
             Box::pin(async move { Ok(bytes) })
         }
     }
@@ -530,7 +530,7 @@ async fn catalog_and_federation_propagate_peer_metadata_and_route_reasoning_over
     let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
         .await
         .expect("models body");
-    let list: Value = serde_json::from_slice(&body).expect("models json");
+    let list: Value = zenpie_x::json::from_slice(&body).expect("models json");
     let items = list["data"].as_array().expect("data array");
     let find_item = |id: &str| {
         items
@@ -585,7 +585,7 @@ async fn catalog_and_federation_propagate_peer_metadata_and_route_reasoning_over
     let fed_body = axum::body::to_bytes(fed_resp.into_body(), 1 << 20)
         .await
         .expect("fed body");
-    let fed_cat: FederationCatalog = serde_json::from_slice(&fed_body).expect("fed json");
+    let fed_cat: FederationCatalog = zenpie_x::json::from_slice(&fed_body).expect("fed json");
     let fed_explicit = fed_cat
         .models
         .iter()
@@ -632,7 +632,7 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
             method: &'a str,
             payload: &'a [u8],
         ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-            let v: Value = serde_json::from_slice(payload).unwrap_or(Value::Null);
+            let v: Value = zenpie_x::json::from_slice(payload).unwrap_or(Value::Null);
             let op = v.pointer("/ctx/op").and_then(Value::as_str).unwrap_or("");
             let out = if method == "translate-request" && op == "prepare-same-protocol" {
                 let eff = v
@@ -654,7 +654,7 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
                             "method": "POST",
                             "url": "/v1/chat/completions",
                             "headers": [],
-                            "body": b64(&serde_json::to_vec(&rewritten).unwrap_or_default())
+                            "body": b64(&zenpie_x::json::to_vec(&rewritten).unwrap_or_default())
                         },
                         "meta": { "applied_reasoning_effort": eff },
                         "warnings": []
@@ -663,7 +663,7 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
             } else {
                 json!({"err": {"code": "unsupported", "message": "unsupported"}})
             };
-            let bytes = serde_json::to_vec(&out).unwrap_or_default();
+            let bytes = zenpie_x::json::to_vec(&out).unwrap_or_default();
             Box::pin(async move { Ok(bytes) })
         }
     }
@@ -708,10 +708,10 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
         post(move |body: Bytes| {
             let capture = Arc::clone(&capture_clone);
             async move {
-                if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                if let Ok(v) = zenpie_x::json::from_slice::<Value>(&body) {
                     *capture.lock().expect("lock") = Some(v);
                 }
-                axum::Json(json!({"id": "chatcmpl-1", "choices": []}))
+                crate::gateway::Json(json!({"id": "chatcmpl-1", "choices": []}))
             }
         }),
     );
@@ -796,7 +796,7 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
     let raw_body = Bytes::from_static(
         br#"{"model":"my-bounded-route","messages":[{"role":"user","content":"hi"}]}"#,
     );
-    let req_val: Value = serde_json::from_slice(&raw_body).expect("json");
+    let req_val: Value = zenpie_x::json::from_slice(&raw_body).expect("json");
 
     let mut tb = TraceBuilder::new_at("inst_test", "inference", 1_000);
     let mut state = DispatchState {
@@ -856,7 +856,7 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
     assert_eq!(prepared.sent_effort.as_deref(), Some("medium"));
     assert_eq!(tb.trace.reasoning_effort.as_deref(), Some("medium"));
     let wire_bytes = prepared.req_body.collect().await.expect("wire body");
-    let wire_json: Value = serde_json::from_slice(&wire_bytes).expect("wire json");
+    let wire_json: Value = zenpie_x::json::from_slice(&wire_bytes).expect("wire json");
     assert_eq!(wire_json["reasoning_effort"], json!("medium"));
 
     let mut tb_peer = TraceBuilder::new_at("inst_test", "inference", 2_000);

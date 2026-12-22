@@ -382,7 +382,7 @@ pub(crate) fn parse_telemetry_specs(caps_val: &Value) -> BTreeMap<String, Arc<Te
         if id.is_empty() {
             continue;
         }
-        if let Ok(mut parsed) = serde_json::from_value::<TelemetrySpec>(spec_val.clone()) {
+        if let Ok(mut parsed) = zenpie_x::json::from_value::<TelemetrySpec>(spec_val.clone()) {
             for rule in &mut parsed.finish_reason_rules {
                 if rule.paths.iter().any(|p| p == "/finishReason")
                     && !rule.paths.iter().any(|p| p == "/finish_reason")

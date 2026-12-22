@@ -22,6 +22,7 @@ struct TrayApp {
     tray: TrayCoordinator,
     tray_cmd_rx: UnboundedReceiver<TrayCommand>,
     quit_ready: Arc<AtomicBool>,
+    waker_slot: Arc<RwLock<Option<Waker>>>,
     waker_wired: bool,
     #[cfg(target_os = "macos")]
     activation_applied: bool,
@@ -42,7 +43,11 @@ impl App for TrayApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
         if !self.waker_wired {
             self.waker_wired = true;
-            if !self.tray.ensure_tray_initialized(app.waker()) {
+            let waker = app.waker();
+            if let Ok(mut guard) = self.waker_slot.write() {
+                *guard = Some(waker.clone());
+            }
+            if !self.tray.ensure_tray_initialized(waker) {
                 eprintln!("zenpie: 系统托盘图标初始化失败，已切换打开主界面");
                 open_main_window_async(
                     self.home.clone(),
@@ -176,8 +181,9 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
     let _log_guard =
         zenpie_x::logging::init_file_logging(&dirs.logs, "zenpie-tray", cfg!(debug_assertions));
 
+    let waker_slot: Arc<RwLock<Option<Waker>>> = Arc::new(RwLock::new(None));
     let (tray_cmd_tx, tray_cmd_rx) = unbounded_channel();
-    let _instance_guard = match acquire_tray_instance(&dirs.runtime, &tray_cmd_tx) {
+    let _instance_guard = match acquire_tray_instance(&dirs.runtime, &tray_cmd_tx, &waker_slot) {
         Ok(Some(guard)) => guard,
         Ok(None) => return ExitCode::SUCCESS,
         Err(e) => {
@@ -219,7 +225,6 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
 
     let daemon_preexisting = probe_daemon_preexisting(&dirs.runtime);
     let prefs = DesktopPrefs::load(&dirs.config).0;
-    let waker_slot: Arc<RwLock<Option<Waker>>> = Arc::new(RwLock::new(None));
 
     #[cfg(target_os = "macos")]
     let previous_frontmost_pid = {
@@ -240,6 +245,7 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
         tray,
         tray_cmd_rx,
         quit_ready,
+        waker_slot,
         waker_wired: false,
         #[cfg(target_os = "macos")]
         activation_applied: false,

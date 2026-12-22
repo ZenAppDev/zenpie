@@ -218,11 +218,11 @@ pub(in crate::gateway::inference) async fn run_mcp_web_search(
                 &shared.mcp_call_ctx(CONTROL_BUDGET),
                 Slot::Mcp,
                 "call-tool",
-                &serde_json::to_vec(&payload).unwrap_or_default(),
+                &zenpie_x::json::to_vec(&payload).unwrap_or_default(),
             )
             .await
             .map_err(|e| e.into_plugin_error().message)
-            .map(|raw| serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null))
+            .map(|raw| zenpie_x::json::from_slice::<Value>(&raw).unwrap_or(Value::Null))
     };
     let elapsed_ms = t0.elapsed().as_millis() as u64;
     let (plugin_id_opt, tool_name_str) = match &plugin_match {

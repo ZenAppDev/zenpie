@@ -2,9 +2,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::gateway::Json;
+use axum::Router;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{CacheMode, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse};
@@ -393,7 +394,7 @@ impl Shared {
         if let Some(t) = &old_trust
             && was_installed
         {
-            let bytes = serde_json::to_vec(t).map_err(de)?;
+            let bytes = zenpie_x::json::to_vec(t).map_err(de)?;
             zenpie_x::atomic_write(&rollback_root.join("trust.json"), &bytes).map_err(de)?;
         }
         {
@@ -448,7 +449,7 @@ impl Shared {
         let root = self.dirs.plugins().join(".rollback").join(id);
         let trust: Option<TrustRecord> = std::fs::read(root.join("trust.json"))
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
+            .and_then(|b| zenpie_x::json::from_slice(&b).ok());
         let (version, _) =
             discovery::rollback(&self.dirs.plugins(), &self.dirs.data, id).map_err(de)?;
         match trust {

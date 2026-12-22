@@ -51,15 +51,16 @@ pub(super) fn rewrite_model_only_body(
     }
     let mut candidate_req = if request.is_object() {
         request.clone()
-    } else if let Ok(v @ Value::Object(_)) = serde_json::from_slice::<Value>(raw_body) {
+    } else if let Ok(v @ Value::Object(_)) = zenpie_x::json::from_slice::<Value>(raw_body) {
         v
     } else {
         return raw_body.clone();
     };
     candidate_req["model"] = Value::String(eff_model.to_string());
-    Bytes::from(serde_json::to_vec(&candidate_req).unwrap_or_else(|_| raw_body.to_vec()))
+    Bytes::from(zenpie_x::json::to_vec(&candidate_req).unwrap_or_else(|_| raw_body.to_vec()))
 }
-use axum::{Json, Router};
+use crate::gateway::Json;
+use axum::Router;
 use serde_json::{Value, json};
 use zenpie_api::paths;
 

@@ -313,11 +313,11 @@ pub async fn push_runtime_views(
         Some(Ok(val)) if val.as_object().is_some_and(|o| !o.is_empty()) => val,
         Some(Ok(val)) => router_cfg_opt
             .as_ref()
-            .and_then(|c| serde_json::to_value(c).ok())
+            .and_then(|c| zenpie_x::json::to_value(c).ok())
             .unwrap_or(val),
         Some(Err(_)) => router_cfg_opt
             .as_ref()
-            .and_then(|c| serde_json::to_value(c).ok())
+            .and_then(|c| zenpie_x::json::to_value(c).ok())
             .unwrap_or(serde_json::Value::Null),
         None => serde_json::Value::Null,
     };

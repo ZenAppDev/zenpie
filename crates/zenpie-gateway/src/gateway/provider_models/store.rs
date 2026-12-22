@@ -112,7 +112,7 @@ impl ProviderModelsStore {
         let mut entry_plugin_versions = BTreeMap::new();
         let mut catalog_plugin = None;
         if let Ok(raw) = std::fs::read(&cache_path)
-            && let Ok(parsed) = serde_json::from_slice::<CacheFile>(&raw)
+            && let Ok(parsed) = zenpie_x::json::from_slice::<CacheFile>(&raw)
             && parsed.schema_version == CACHE_SCHEMA_VERSION
         {
             for mut entry in parsed.entries {
@@ -220,7 +220,7 @@ impl ProviderModelsStore {
     }
 
     fn write_cache_file(&self, snapshot: &CacheFile) {
-        if let Ok(bytes) = serde_json::to_vec_pretty(snapshot) {
+        if let Ok(bytes) = zenpie_x::json::to_vec_pretty(snapshot) {
             let _ = zenpie_x::atomic_write(&self.cache_path, &bytes);
         }
     }

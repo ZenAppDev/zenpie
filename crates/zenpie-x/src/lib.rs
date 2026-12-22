@@ -3,9 +3,11 @@
 pub mod archive;
 pub mod autostart;
 pub mod crypto;
+pub mod daemon;
 pub mod dirs;
 pub mod icon;
 pub mod ipc;
+pub mod json;
 pub mod local_time;
 pub mod logging;
 pub mod ota;
@@ -351,7 +353,7 @@ pub fn load_json_or_quarantine<T: DeserializeOwned + Default>(path: &Path) -> (T
         Ok(b) => b,
         Err(_) => return (T::default(), None),
     };
-    match serde_json::from_slice::<T>(&bytes) {
+    match crate::json::from_slice::<T>(&bytes) {
         Ok(v) => (v, None),
         Err(_) => {
             let quarantined = quarantine_corrupt_file(path);
@@ -380,7 +382,7 @@ pub fn quarantine_corrupt_file(path: &Path) -> Option<PathBuf> {
 
 pub fn load_cache_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let bytes = fs::read(path).ok()?;
-    match serde_json::from_slice::<T>(&bytes) {
+    match crate::json::from_slice::<T>(&bytes) {
         Ok(v) => Some(v),
         Err(_) => {
             let _ = remove_if_exists(path);
@@ -445,6 +447,98 @@ pub fn clear_cache(dirs: &dirs::Dirs) -> io::Result<u64> {
     }
     let after = dir_size_bytes(&dirs.cache);
     Ok(before.saturating_sub(after))
+}
+
+pub fn strip_jsonc(input: &str) -> String {
+    let src = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut no_comments = Vec::with_capacity(len);
+    let mut i = 0usize;
+    let mut in_string = false;
+
+    while i < len {
+        let b = bytes[i];
+        if in_string {
+            no_comments.push(b);
+            i += 1;
+            if b == b'\\' && i < len {
+                no_comments.push(bytes[i]);
+                i += 1;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            no_comments.push(b);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    no_comments.push(b'\n');
+                }
+                i += 1;
+            }
+            if i + 1 < len {
+                i += 2;
+            } else {
+                i = len;
+            }
+            continue;
+        }
+        no_comments.push(b);
+        i += 1;
+    }
+
+    let mut out = Vec::with_capacity(no_comments.len());
+    let mut j = 0usize;
+    in_string = false;
+    while j < no_comments.len() {
+        let b = no_comments[j];
+        if in_string {
+            out.push(b);
+            j += 1;
+            if b == b'\\' && j < no_comments.len() {
+                out.push(no_comments[j]);
+                j += 1;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            out.push(b);
+            j += 1;
+            continue;
+        }
+        if b == b',' {
+            let mut k = j + 1;
+            while k < no_comments.len() && no_comments[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < no_comments.len() && matches!(no_comments[k], b'}' | b']') {
+                j += 1;
+                continue;
+            }
+        }
+        out.push(b);
+        j += 1;
+    }
+
+    String::from_utf8(out).unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ where
         clean_update_dir(&update_dir);
         return PendingUpdate::None;
     };
-    let Ok(manifest) = serde_json::from_slice::<PendingManifest>(&raw) else {
+    let Ok(manifest) = crate::json::from_slice::<PendingManifest>(&raw) else {
         clean_update_dir(&update_dir);
         return PendingUpdate::None;
     };

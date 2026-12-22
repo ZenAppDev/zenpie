@@ -1,2 +1,0 @@
-[target."cfg(all())"]
-rustflags = ["-Zunstable-options", "--jobs-frontend=8"]

@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 
@@ -96,123 +97,118 @@ pub(super) fn render_provider_header(
         .map(|v| format_protocols_line(&v.cap.protocols))
         .unwrap_or_else(|| "OpenAI Chat".to_string());
 
-    ui.column()
-        .w_fill()
-        .px(24.0)
-        .pt(18.0)
-        .gap(12.0)
-        .children(|ui| {
-            ui.row()
-                .w_fill()
-                .items_center()
-                .justify_between()
-                .flex_wrap()
-                .gap(12.0)
-                .children(|ui| {
-                    ui.row().min_w(0.0).items_center().gap(12.0).children(|ui| {
-                        plugin_icon_badge(
+    ui.column().w_fill().px(24.0).pt(18.0).gap(12.0).show(|ui| {
+        ui.row()
+            .w_fill()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap(12.0)
+            .show(|ui| {
+                ui.row().min_w(0.0).items_center().gap(12.0).show(|ui| {
+                    plugin_icon_badge(
+                        ui,
+                        p,
+                        &group.plugin_id,
+                        params.icon_svg,
+                        IconName::Cpu,
+                        38.0,
+                        22.0,
+                    );
+                    ui.column().min_w(0.0).gap(3.0).show(|ui| {
+                        ui.row().items_center().flex_wrap().gap(8.0).show(|ui| {
+                            label(ui, type_scale::H1, p.text_primary, &group.title);
+                            status_pill(ui, p, group.status, status_label);
+                            if group.is_custom_endpoint {
+                                subtle_pill(ui, p, "自定义供应商");
+                            }
+                        });
+                        label(
                             ui,
-                            p,
-                            &group.plugin_id,
-                            params.icon_svg,
-                            IconName::Cpu,
-                            38.0,
-                            22.0,
+                            type_scale::CAPTION,
+                            p.text_secondary,
+                            format!("支持协议：{protocols_line}"),
                         );
-                        ui.column().min_w(0.0).gap(3.0).children(|ui| {
-                            ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
-                                label(ui, type_scale::H1, p.text_primary, &group.title);
-                                status_pill(ui, p, group.status, status_label);
-                                if group.is_custom_endpoint {
-                                    subtle_pill(ui, p, "自定义供应商");
-                                }
-                            });
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_secondary,
-                                format!("支持协议：{protocols_line}"),
-                            );
-                        });
                     });
-
-                    if let Some(inst) = &group.custom_instance {
-                        let confirming = params.pending_delete_std == Some(inst.id.as_str());
-                        ui.row().items_center().gap(6.0).children(|ui| {
-                            if ui.button("编辑").outline().clicked() {
-                                action = Some(HeaderAction::EditCustom {
-                                    plugin_id: group.plugin_id.clone(),
-                                    instance: inst.clone(),
-                                    protocols: active_var
-                                        .map(|v| v.cap.protocols.clone())
-                                        .unwrap_or_default(),
-                                });
-                            }
-                            if confirming {
-                                if ui.button("确认删除").danger().clicked() {
-                                    action = Some(HeaderAction::ConfirmDeleteCustom {
-                                        plugin_id: group.plugin_id.clone(),
-                                        instance_id: inst.id.clone(),
-                                    });
-                                }
-                                if ui.button("取消").ghost().clicked() {
-                                    action = Some(HeaderAction::CancelDeleteCustom);
-                                }
-                            } else if ui.button("删除").danger().ghost().clicked() {
-                                action = Some(HeaderAction::RequestDeleteCustom(inst.id.clone()));
-                            }
-                        });
-                    } else if let Some(toggle) = &params.plugin_toggle {
-                        ui.row().items_center().gap(8.0).children(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                if toggle.enabled {
-                                    p.text_secondary
-                                } else {
-                                    p.text_tertiary
-                                },
-                                if toggle.enabled {
-                                    "已启用"
-                                } else {
-                                    "已停用"
-                                },
-                            );
-                            let mut enabled = toggle.enabled;
-                            ui.key(
-                                ("provider-enabled-switch", toggle.plugin_id.as_str()),
-                                |ui| {
-                                    let resp = ui
-                                        .switch(&mut enabled, "")
-                                        .disabled(toggle.disabled)
-                                        .response();
-                                    #[cfg(test)]
-                                    LAST_PROVIDER_TOGGLE_RECT
-                                        .with(|slot| *slot.borrow_mut() = Some(resp.rect()));
-                                    if resp.changed() {
-                                        action = Some(HeaderAction::SetPluginEnabled {
-                                            id: toggle.plugin_id.clone(),
-                                            host: toggle.host,
-                                            enabled,
-                                        });
-                                    }
-                                },
-                            );
-                        });
-                    }
                 });
 
-            if group.variants.len() > 1 {
-                ui.flow().w_fill().gap(6.0).children(|ui| {
-                    for v in &group.variants {
-                        let active = v.cap.provider_id == params.active_provider_id;
-                        let pill_title = match &v.region_badge {
-                            Some(reg) => format!("{} · {reg}", v.plan_title),
-                            None => v.plan_title.clone(),
-                        };
-                        ui.key(&v.cap.provider_id, |ui| {
-                            let (_, resp) = ui
-                                .row()
+                if let Some(inst) = &group.custom_instance {
+                    let confirming = params.pending_delete_std == Some(inst.id.as_str());
+                    ui.row().items_center().gap(6.0).show(|ui| {
+                        if ui.button("编辑").outline().clicked() {
+                            action = Some(HeaderAction::EditCustom {
+                                plugin_id: group.plugin_id.clone(),
+                                instance: inst.clone(),
+                                protocols: active_var
+                                    .map(|v| v.cap.protocols.clone())
+                                    .unwrap_or_default(),
+                            });
+                        }
+                        if confirming {
+                            if ui.button("确认删除").danger().clicked() {
+                                action = Some(HeaderAction::ConfirmDeleteCustom {
+                                    plugin_id: group.plugin_id.clone(),
+                                    instance_id: inst.id.clone(),
+                                });
+                            }
+                            if ui.button("取消").ghost().clicked() {
+                                action = Some(HeaderAction::CancelDeleteCustom);
+                            }
+                        } else if ui.button("删除").danger().ghost().clicked() {
+                            action = Some(HeaderAction::RequestDeleteCustom(inst.id.clone()));
+                        }
+                    });
+                } else if let Some(toggle) = &params.plugin_toggle {
+                    ui.row().items_center().gap(8.0).show(|ui| {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            if toggle.enabled {
+                                p.text_secondary
+                            } else {
+                                p.text_tertiary
+                            },
+                            if toggle.enabled {
+                                "已启用"
+                            } else {
+                                "已停用"
+                            },
+                        );
+                        let mut enabled = toggle.enabled;
+                        ui.key(
+                            ("provider-enabled-switch", toggle.plugin_id.as_str()),
+                            |ui| {
+                                let resp = ui
+                                    .switch(&mut enabled, "")
+                                    .disabled(toggle.disabled)
+                                    .response();
+                                #[cfg(test)]
+                                LAST_PROVIDER_TOGGLE_RECT
+                                    .with(|slot| *slot.borrow_mut() = Some(resp.rect()));
+                                if resp.changed() {
+                                    action = Some(HeaderAction::SetPluginEnabled {
+                                        id: toggle.plugin_id.clone(),
+                                        host: toggle.host,
+                                        enabled,
+                                    });
+                                }
+                            },
+                        );
+                    });
+                }
+            });
+
+        if group.variants.len() > 1 {
+            ui.flow().w_fill().gap(6.0).show(|ui| {
+                for v in &group.variants {
+                    let active = v.cap.provider_id == params.active_provider_id;
+                    let pill_title = match &v.region_badge {
+                        Some(reg) => format!("{} · {reg}", v.plan_title),
+                        None => v.plan_title.clone(),
+                    };
+                    ui.key(&v.cap.provider_id, |ui| {
+                        let (_, resp) =
+                            ui.row()
                                 .h(28.0)
                                 .px(11.0)
                                 .gap(6.0)
@@ -225,7 +221,7 @@ pub(super) fn render_provider_header(
                                 .border(1.0, c(if active { p.accent } else { p.hairline }))
                                 .when(!active, |r| r.hover(|h| h.bg(hover_bg)))
                                 .items_center()
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     if v.key_count > 0 {
                                         dot(ui, p, v.status);
                                     }
@@ -241,68 +237,68 @@ pub(super) fn render_provider_header(
                                     )
                                     .font_weight(weight(if active { 600 } else { 500 }));
                                 });
-                            pointer_on_hover(ui, &resp);
-                            if resp.clicked() && !active {
-                                action = Some(HeaderAction::SelectPlan {
-                                    group_key: group.key.clone(),
-                                    provider_id: v.cap.provider_id.clone(),
-                                });
-                            }
-                        });
-                    }
-                });
-            }
-
-            let models_tab_label = if group.total_models > 0 {
-                format!("可用模型 ({}/{})", group.enabled_models, group.total_models)
-            } else {
-                "可用模型".to_string()
-            };
-            let tabs = [
-                (ProviderDetailTab::Keys, "密钥与接入".to_string()),
-                (ProviderDetailTab::Models, models_tab_label),
-                (
-                    ProviderDetailTab::PluginConfig,
-                    "连接设置与诊断".to_string(),
-                ),
-            ];
-            ui.row().w_fill().items_end().gap(20.0).children(|ui| {
-                for (tab, title) in tabs {
-                    let active = params.active_tab == tab;
-                    let (_, resp) = ui
-                        .column()
-                        .pt(2.0)
-                        .gap(8.0)
-                        .items_center()
-                        .children_with_response(|ui| {
-                            label(
-                                ui,
-                                type_scale::BODY,
-                                if active {
-                                    p.accent_text
-                                } else {
-                                    p.text_secondary
-                                },
-                                &title,
-                            )
-                            .font_weight(weight(if active {
-                                600
-                            } else {
-                                500
-                            }));
-                            ui.row()
-                                .w_fill()
-                                .h(2.0)
-                                .rounded(1.0)
-                                .when(active, |r| r.bg(c(p.accent)));
-                        });
-                    pointer_on_hover(ui, &resp);
-                    if resp.clicked() && !active {
-                        action = Some(HeaderAction::SelectTab(tab));
-                    }
+                        pointer_on_hover(ui, &resp);
+                        if resp.clicked() && !active {
+                            action = Some(HeaderAction::SelectPlan {
+                                group_key: group.key.clone(),
+                                provider_id: v.cap.provider_id.clone(),
+                            });
+                        }
+                    });
                 }
             });
+        }
+
+        let models_tab_label = if group.total_models > 0 {
+            format!("可用模型 ({}/{})", group.enabled_models, group.total_models)
+        } else {
+            "可用模型".to_string()
+        };
+        let tabs = [
+            (ProviderDetailTab::Keys, "密钥与接入".to_string()),
+            (ProviderDetailTab::Models, models_tab_label),
+            (
+                ProviderDetailTab::PluginConfig,
+                "连接设置与诊断".to_string(),
+            ),
+        ];
+        ui.row().w_fill().items_end().gap(20.0).show(|ui| {
+            for (tab, title) in tabs {
+                let active = params.active_tab == tab;
+                let (_, resp) = ui
+                    .column()
+                    .pt(2.0)
+                    .gap(8.0)
+                    .items_center()
+                    .show_with_response(|ui| {
+                        label(
+                            ui,
+                            type_scale::BODY,
+                            if active {
+                                p.accent_text
+                            } else {
+                                p.text_secondary
+                            },
+                            &title,
+                        )
+                        .font_weight(weight(if active {
+                            600
+                        } else {
+                            500
+                        }));
+                        ui.row()
+                            .w_fill()
+                            .h(2.0)
+                            .rounded(1.0)
+                            .when(active, |r| r.bg(c(p.accent)));
+                    });
+                pointer_on_hover(ui, &resp);
+                if resp.clicked() && !active {
+                    action = Some(HeaderAction::SelectTab(tab));
+                }
+            }
         });
+    });
 
     action
 }
@@ -326,24 +322,24 @@ pub(super) fn render_inactive_provider_detail(
     };
     let mut action: Option<InactiveDetailAction> = None;
 
-    ui.column().fill().children(|ui| {
+    ui.column().fill().show(|ui| {
         ui.column()
             .w_fill()
             .px(24.0)
             .py(18.0)
             .gap(12.0)
-            .children(|ui| {
+            .show(|ui| {
                 ui.row()
                     .w_fill()
                     .items_center()
                     .justify_between()
                     .flex_wrap()
                     .gap(12.0)
-                    .children(|ui| {
-                        ui.row().min_w(0.0).items_center().gap(12.0).children(|ui| {
+                    .show(|ui| {
+                        ui.row().min_w(0.0).items_center().gap(12.0).show(|ui| {
                             plugin_icon_badge(ui, p, &plugin.id, icon_svg, IconName::Cpu, 38.0, 22.0);
-                            ui.column().min_w(0.0).gap(3.0).children(|ui| {
-                                ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+                            ui.column().min_w(0.0).gap(3.0).show(|ui| {
+                                ui.row().items_center().flex_wrap().gap(8.0).show(|ui| {
                                     label(ui, type_scale::H1, p.text_primary, title);
                                     status_pill(
                                         ui,
@@ -364,7 +360,7 @@ pub(super) fn render_inactive_provider_detail(
                             });
                         });
 
-                        ui.row().items_center().gap(8.0).children(|ui| {
+                        ui.row().items_center().gap(8.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -397,8 +393,8 @@ pub(super) fn render_inactive_provider_detail(
 
         hairline_h(ui, p);
 
-        scroll_column(ui).px(24.0).py(20.0).children(|ui| {
-            ui.column().w_fill().children(|ui| {
+        scroll_column(ui).px(24.0).py(20.0).show(|ui| {
+            ui.column().w_fill().show(|ui| {
                     empty_state_card(
                         ui,
                         p,

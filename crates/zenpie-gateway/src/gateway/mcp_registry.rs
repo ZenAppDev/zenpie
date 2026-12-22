@@ -2,10 +2,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::gateway::Json;
+use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use reqwest::Url;
 use serde_json::json;
 use zenpie_api::{McpAuthHeaderInput, mcp_registry as api, paths};
@@ -113,7 +114,7 @@ async fn sources(State(s): State<Arc<Shared>>) -> ResultJson<Vec<api::SourceDesc
         return Err(registry_error("MCP 插件返回的黄页来源格式无效"));
     };
     let mut list: Vec<api::SourceDescriptor> =
-        serde_json::from_value(raw_list).map_err(|e| registry_error(e.to_string()))?;
+        zenpie_x::json::from_value(raw_list).map_err(|e| registry_error(e.to_string()))?;
     for item in &mut list {
         item.id = clean_text(&item.id, 32);
         item.label = clean_text(&item.label, 80);
@@ -185,7 +186,7 @@ async fn search(s: &Shared, req: api::Search) -> ResultJson<api::SearchPage> {
             }
         })?;
     let mut page: api::SearchPage =
-        serde_json::from_value(val).map_err(|e| registry_error(e.to_string()))?;
+        zenpie_x::json::from_value(val).map_err(|e| registry_error(e.to_string()))?;
     for item in &mut page.items {
         item.title = clean_text(&item.title, 120);
         item.description = clean_text(&item.description, 360);
@@ -316,7 +317,7 @@ fn validate_and_seal_preview(
         canonical_slug,
     };
     let unavailable: Vec<String> = unavailable_set.into_iter().collect();
-    let bytes = serde_json::to_vec(&(&listing, &endpoints, &unavailable, &attribution))
+    let bytes = zenpie_x::json::to_vec(&(&listing, &endpoints, &unavailable, &attribution))
         .map_err(|e| registry_error(e.to_string()))?;
     let sha256 = zenpie_x::crypto::sha256_hex(&bytes);
     Ok(api::Preview {
@@ -393,7 +394,7 @@ async fn preview(
             }
         })?;
     let raw: api::Preview =
-        serde_json::from_value(val).map_err(|e| registry_error(e.to_string()))?;
+        zenpie_x::json::from_value(val).map_err(|e| registry_error(e.to_string()))?;
     let sealed = validate_and_seal_preview(&req, raw)?;
     cache_preview(&s, &sealed);
     Ok(Json(sealed))

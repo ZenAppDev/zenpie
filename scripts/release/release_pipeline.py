@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tempfile
 
-SCRIPTS = Path(__file__).resolve().parents[2] / 'scripts' / 'release'
+SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 from package import FAMILIES, TARGETS, package, write_sidecar
 from verify_assets import verify

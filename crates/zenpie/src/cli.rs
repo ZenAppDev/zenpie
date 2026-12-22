@@ -352,7 +352,7 @@ pub(super) fn fail(msg: impl fmt::Display) -> ExitCode {
 }
 
 pub(super) fn print_json<T: Serialize>(value: &T) -> ExitCode {
-    match serde_json::to_string_pretty(value) {
+    match zenpie_x::json::to_string_pretty(value) {
         Ok(s) => {
             println!("{s}");
             ExitCode::SUCCESS
@@ -440,7 +440,7 @@ pub(super) fn try_ipc(
     let raw = cli_runtime()
         .block_on(zenpie_x::ipc::call(
             &endpoint,
-            &serde_json::to_vec(&request).unwrap_or_default(),
+            &zenpie_x::json::to_vec(&request).unwrap_or_default(),
         ))
         .map_err(|e| {
             IpcError::Unavailable(format!(
@@ -449,7 +449,7 @@ pub(super) fn try_ipc(
             ))
         })?;
     let mut v: serde_json::Value =
-        serde_json::from_slice(&raw).map_err(|e| IpcError::Remote(e.to_string()))?;
+        zenpie_x::json::from_slice(&raw).map_err(|e| IpcError::Remote(e.to_string()))?;
     match zenpie_x::ipc::take_envelope_response(&mut v) {
         Some(Ok(ok)) => Ok(ok),
         Some(Err(msg)) => Err(IpcError::Remote(msg)),

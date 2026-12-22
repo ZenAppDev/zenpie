@@ -159,7 +159,7 @@ async fn legacy_local_plugin_missing_install_state_updates_0x_to_1_0_x_and_block
         });
         zenpie_x::atomic_write(
             &dirs.cache.join("discovery").join(format!("{sid}.json")),
-            &serde_json::to_vec(&cache_doc).expect("cache doc"),
+            &zenpie_x::json::to_vec(&cache_doc).expect("cache doc"),
         )
         .expect("write discovery cache");
     }
@@ -376,7 +376,7 @@ cardinality = "multi"
     });
     zenpie_x::atomic_write(
         &dirs.cache.join("discovery/official.json"),
-        &serde_json::to_vec(&cache_json).expect("cache json"),
+        &zenpie_x::json::to_vec(&cache_json).expect("cache json"),
     )
     .expect("write discovery cache");
 
@@ -613,7 +613,7 @@ cardinality = "multi"
     let json_route = |body: serde_json::Value| {
         (
             "application/json".to_string(),
-            serde_json::to_vec(&body).expect("json"),
+            zenpie_x::json::to_vec(&body).expect("json"),
         )
     };
     let sidecar_route = |sha: &str, name: &str| {

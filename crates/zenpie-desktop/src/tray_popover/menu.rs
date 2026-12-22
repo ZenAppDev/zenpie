@@ -1,24 +1,21 @@
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::ui::components::ContainerDynExt;
+use std::time::Duration;
 
-use cpui::{Key, Ui};
+use cpui::Ui;
 use cpui_icons::IconName;
 
 use crate::prefs::DesktopPrefs;
-use crate::tokens::{WindowBackdrop, clamp_text_scale};
+use crate::tokens::clamp_text_scale;
 use crate::tray::{
-    POPUP_OUTSIDE_CLICK_GRACE, PopupDismissDecision, PopupDismissTracker, PopupFocusWatcher,
-    QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, TrayAnchor, TrayEvent, TraySnapshot, TrayStore,
-    TrayUpdatePhase, compute_quick_menu_placement, configure_popup_hwnd_with_bounds,
-    format_endpoint_url, hide_popup_window, logical_rect_to_physical, sample_popup_focus,
+    QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, TrayAnchor, TrayEvent, TrayStore,
+    TrayUpdatePhase, compute_quick_menu_placement, format_endpoint_url, logical_rect_to_physical,
     tray_gateway_menu_label, tray_update_phase_label,
 };
-use crate::ui::apply_window_backdrop;
 use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, weight};
 
 use super::{
-    PopoverDismissCallback, PopoverEventCallback, extract_win32_hwnd, popover_backdrop,
-    popup_border_color, popup_gradient, popup_surface_alpha, status_dot_color,
+    PopoverDismissCallback, PopoverEventCallback, PopupWindowController, popup_border_color,
+    popup_gradient, popup_surface_alpha, status_dot_color,
 };
 
 pub fn desired_quick_menu_height(text_scale: f32) -> f32 {
@@ -29,23 +26,7 @@ pub fn desired_quick_menu_height(text_scale: f32) -> f32 {
 }
 
 pub struct TrayMenuView {
-    store: TrayStore,
-    cached_rev: u64,
-    cached_snap: Arc<TraySnapshot>,
-    prefs: DesktopPrefs,
-    anchor: Option<TrayAnchor>,
-    copied_addr: bool,
-    copied_until: Option<Instant>,
-    was_focused: bool,
-    window_placed: bool,
-    dismissed: bool,
-    popup_hwnd: isize,
-    opened_at: Instant,
-    dismiss_tracker: PopupDismissTracker,
-    focus_watcher: Option<PopupFocusWatcher>,
-    applied_backdrop: Option<(WindowBackdrop, bool)>,
-    on_event: PopoverEventCallback,
-    on_dismiss: PopoverDismissCallback,
+    popup: PopupWindowController,
     #[cfg(test)]
     pub(super) rendered_labels: Vec<String>,
 }
@@ -53,7 +34,7 @@ pub struct TrayMenuView {
 impl std::fmt::Debug for TrayMenuView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TrayMenuView")
-            .field("dismissed", &self.dismissed)
+            .field("dismissed", &self.popup.dismissed)
             .finish_non_exhaustive()
     }
 }
@@ -65,170 +46,56 @@ impl TrayMenuView {
         on_event: PopoverEventCallback,
         on_dismiss: PopoverDismissCallback,
     ) -> Self {
-        let cached_rev = store.revision();
-        let cached_snap = Arc::new(store.snapshot());
         Self {
-            store,
-            cached_rev,
-            cached_snap,
-            prefs,
-            anchor: None,
-            copied_addr: false,
-            copied_until: None,
-            was_focused: false,
-            window_placed: false,
-            dismissed: false,
-            popup_hwnd: 0,
-            opened_at: Instant::now(),
-            dismiss_tracker: PopupDismissTracker::new(),
-            focus_watcher: None,
-            applied_backdrop: None,
-            on_event,
-            on_dismiss,
+            popup: PopupWindowController::new(store, prefs, on_event, on_dismiss),
             #[cfg(test)]
             rendered_labels: Vec::new(),
         }
     }
 
     pub fn with_anchor(mut self, anchor: TrayAnchor) -> Self {
-        self.anchor = Some(anchor);
+        self.popup.anchor = Some(anchor);
         self
     }
 
     pub fn set_prefs(&mut self, prefs: DesktopPrefs) {
-        self.prefs = prefs;
+        self.popup.prefs = prefs;
     }
 
     fn target_physical_rect(&self) -> Option<(i32, i32, i32, i32)> {
-        let anchor = self.anchor?;
-        let desired_h = desired_quick_menu_height(self.prefs.text_scale);
+        let anchor = self.popup.anchor?;
+        let desired_h = desired_quick_menu_height(self.popup.prefs.text_scale);
         let placed = compute_quick_menu_placement(&anchor, desired_h);
         Some(logical_rect_to_physical(placed.bounds, anchor.scale_factor))
     }
 
     fn emit(&self, event: TrayEvent) {
-        (self.on_event)(event);
+        self.popup.emit(event);
     }
 
     fn dismiss(&mut self, ui: &mut Ui<'_>) {
-        if self.dismissed {
-            return;
-        }
-        self.dismissed = true;
-        self.focus_watcher = None;
-        hide_popup_window(self.popup_hwnd);
-        (self.on_dismiss)();
-        ui.close_window();
+        self.popup.dismiss(ui);
     }
 
     fn copy_endpoint(&mut self, url: String, ui: &mut Ui<'_>) {
-        ui.copy_text(url);
-        self.copied_addr = true;
-        let deadline = Instant::now() + Duration::from_millis(1600);
-        self.copied_until = Some(deadline);
-        ui.request_repaint_after(Duration::from_millis(1600));
+        self.popup
+            .copy_endpoint(url, Duration::from_millis(1600), ui);
     }
 
     fn icon_slot(ui: &mut Ui<'_>, f: impl FnOnce(&mut Ui<'_>)) {
-        ui.row().w(16.0).center().children(f);
-    }
-
-    fn poll_window_lifecycle(&mut self, ui: &mut Ui<'_>) -> bool {
-        if self.dismissed {
-            return false;
-        }
-
-        if let Some(until) = self.copied_until {
-            let now = Instant::now();
-            if now >= until {
-                self.copied_addr = false;
-                self.copied_until = None;
-            } else {
-                ui.request_repaint_after(until.saturating_duration_since(now));
-            }
-        }
-
-        if self.popup_hwnd == 0 {
-            self.popup_hwnd = extract_win32_hwnd(ui);
-        }
-        if !self.window_placed {
-            self.window_placed = true;
-            if self.popup_hwnd != 0 {
-                let hwnd = configure_popup_hwnd_with_bounds(
-                    self.popup_hwnd,
-                    self.target_physical_rect(),
-                    true,
-                );
-                if hwnd != 0 {
-                    self.popup_hwnd = hwnd;
-                }
-                if self.focus_watcher.is_none() {
-                    self.focus_watcher = PopupFocusWatcher::start(
-                        self.popup_hwnd,
-                        self.opened_at,
-                        Arc::clone(&self.on_dismiss),
-                    );
-                }
-            }
-        }
-
-        if ui.take_key(Key::Escape) {
-            self.dismiss(ui);
-            return false;
-        }
-
-        if ui.window_focused() {
-            self.was_focused = true;
-        } else if self.was_focused && self.opened_at.elapsed() >= POPUP_OUTSIDE_CLICK_GRACE {
-            self.dismiss(ui);
-            return false;
-        }
-
-        if self.popup_hwnd != 0
-            && let Some(sample) = sample_popup_focus(self.popup_hwnd)
-        {
-            match self
-                .dismiss_tracker
-                .evaluate(self.opened_at.elapsed(), sample)
-            {
-                PopupDismissDecision::KeepOpen => {
-                    if self.focus_watcher.is_none() {
-                        ui.request_repaint_after(Duration::from_millis(60));
-                    }
-                }
-                PopupDismissDecision::DismissForegroundLost
-                | PopupDismissDecision::DismissOutsideClick => {
-                    self.dismiss(ui);
-                    return false;
-                }
-            }
-        }
-
-        true
-    }
-
-    fn current_snapshot(&mut self) -> Arc<TraySnapshot> {
-        let rev = self.store.revision();
-        if rev != self.cached_rev {
-            self.cached_snap = Arc::new(self.store.snapshot());
-            self.cached_rev = rev;
-        }
-        Arc::clone(&self.cached_snap)
+        ui.row().w(16.0).center().show(f);
     }
 
     pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
-        if !self.poll_window_lifecycle(ui) {
+        let target_rect = self.target_physical_rect();
+        if !self.popup.poll_window_lifecycle(ui, target_rect, true) {
             return;
         }
 
-        let snap = self.current_snapshot();
+        let snap = self.popup.current_snapshot();
         let system_is_dark = ui.theme().is_dark();
-        let p = self.prefs.resolve_palette(system_is_dark);
-        let desired_backdrop = (popover_backdrop(&p), p.is_dark());
-        if self.applied_backdrop != Some(desired_backdrop) {
-            apply_window_backdrop(ui, desired_backdrop.0, desired_backdrop.1);
-            self.applied_backdrop = Some(desired_backdrop);
-        }
+        let p = self.popup.prefs.resolve_palette(system_is_dark);
+        self.popup.sync_backdrop(ui, &p);
         let hover_bg = state_layer_hover(&p, false);
         let primary_hover = state_layer_hover(&p, true);
         let danger_hover = c_alpha(p.error, if p.is_dark() { 0.16 } else { 0.10 });
@@ -244,7 +111,7 @@ impl TrayMenuView {
                     | TrayUpdatePhase::Applying { .. }
                     | TrayUpdatePhase::Ready { .. }
             );
-        let copied = self.copied_addr;
+        let copied = self.popup.copied_endpoint;
         let dot_color = status_dot_color(&p, &snap);
 
         let is_windows = cfg!(target_os = "windows");
@@ -287,7 +154,7 @@ impl TrayMenuView {
             .when(grad.is_none(), |col| col.bg(solid_bg))
             .p(6.0)
             .gap(2.0)
-            .children(|ui| {
+            .show(|ui| {
                 let (_, resp) = ui
                     .row()
                     .w_fill()
@@ -298,8 +165,8 @@ impl TrayMenuView {
                     .items_center()
                     .justify_between()
                     .gap(8.0)
-                    .children_with_response(|ui| {
-                        ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                    .show_with_response(|ui| {
+                        ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                             Self::icon_slot(ui, |ui| {
                                 ui.icon(IconName::Modules)
                                     .size(14.0)
@@ -331,7 +198,7 @@ impl TrayMenuView {
                     .when(gw_busy, |r| r.opacity(0.65))
                     .items_center()
                     .gap(8.0)
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         Self::icon_slot(ui, |ui| {
                             ui.row().size(7.0, 7.0).rounded_full().bg(c(dot_color));
                         });
@@ -363,7 +230,7 @@ impl TrayMenuView {
                     .hover(|s| s.bg(hover_bg))
                     .items_center()
                     .gap(8.0)
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         Self::icon_slot(ui, |ui| {
                             ui.icon(if copied {
                                 IconName::Check
@@ -399,7 +266,7 @@ impl TrayMenuView {
                     .when(update_busy, |r| r.opacity(0.65))
                     .items_center()
                     .gap(8.0)
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         Self::icon_slot(ui, |ui| {
                             ui.icon(IconName::Refresh)
                                 .size(13.0)
@@ -429,7 +296,7 @@ impl TrayMenuView {
                     }
                 }
 
-                ui.row().w_fill().px(8.0).py(4.0).children(|ui| {
+                ui.row().w_fill().px(8.0).py(4.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .h(1.0)
@@ -446,13 +313,13 @@ impl TrayMenuView {
                     .hover(|s| s.bg(hover_bg))
                     .items_center()
                     .gap(8.0)
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         Self::icon_slot(ui, |ui| {
                             ui.icon(IconName::EyeOff)
                                 .size(13.0)
                                 .text_color(c(p.text_secondary));
                         });
-                        ui.column().w_fill().gap(2.0).children(|ui| {
+                        ui.column().w_fill().gap(2.0).show(|ui| {
                             ui.text("仅退出界面")
                                 .w_fill()
                                 .text_size(12.5)
@@ -482,7 +349,7 @@ impl TrayMenuView {
                     .hover(|s| s.bg(danger_hover))
                     .items_center()
                     .gap(8.0)
-                    .children_with_response(|ui| {
+                    .show_with_response(|ui| {
                         Self::icon_slot(ui, |ui| {
                             ui.icon(IconName::Close).size(13.0).text_color(c(p.error));
                         });

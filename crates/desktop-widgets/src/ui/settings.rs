@@ -1,6 +1,7 @@
 pub use super::hub_drawer::open_external_url;
 pub use crate::federation::{normalize_http_url, zone_label as network_zone_text};
 use crate::tokens::Palette;
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c_alpha, mono_text};
 use cpui::Ui;
 
@@ -16,7 +17,7 @@ pub fn truncating_mono_chip(ui: &mut Ui<'_>, p: &Palette, text: impl std::fmt::D
         .rounded(6.0)
         .bg(c_alpha(p.surface_container_high, bg_alpha))
         .items_center()
-        .children(|ui| {
+        .show(|ui| {
             mono_text(ui, p.text_secondary, text).selectable();
         });
 }

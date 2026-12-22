@@ -67,7 +67,7 @@ pub fn parse_protocol_catalog_meta(value: &serde_json::Value) -> Option<Protocol
         return None;
     }
     let root = value.get("data").unwrap_or(value);
-    let mut cat: ProtocolCatalogMeta = serde_json::from_value(root.clone()).ok()?;
+    let mut cat: ProtocolCatalogMeta = zenpie_x::json::from_value(root.clone()).ok()?;
     cat.protocols.retain(|p| !p.id.trim().is_empty());
     if cat.protocols.is_empty() {
         return None;
@@ -80,7 +80,7 @@ pub fn parse_protocol_snippets_meta(value: &serde_json::Value) -> Option<Protoco
         return None;
     }
     let root = value.get("data").unwrap_or(value);
-    let mut meta: ProtocolSnippetsMeta = serde_json::from_value(root.clone()).ok()?;
+    let mut meta: ProtocolSnippetsMeta = zenpie_x::json::from_value(root.clone()).ok()?;
     meta.snippets.retain(|s| !s.protocol_id.trim().is_empty());
     if meta.snippets.is_empty() {
         return None;

@@ -128,7 +128,7 @@ pub(super) fn write_snapshot(
     };
     zenpie_x::atomic_write_restricted(
         &snap_dir.join("snapshot.json"),
-        &serde_json::to_vec(&snap).map_err(io)?,
+        &zenpie_x::json::to_vec(&snap).map_err(io)?,
     )
     .map_err(io)?;
     Ok(snap)

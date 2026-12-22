@@ -338,7 +338,7 @@ fn atomic_replace_rolls_back_when_target_fails() {
         notes_url: None,
     };
     let mpath = update_dir.join("manifest.json");
-    fs::write(&mpath, serde_json::to_vec(&manifest).expect("ser")).expect("m");
+    fs::write(&mpath, crate::json::to_vec(&manifest).expect("ser")).expect("m");
 
     assert!(apply_manifest_atomic(&mpath, false).is_err());
     assert_eq!(
@@ -421,7 +421,7 @@ fn atomic_replace_is_idempotent_and_renders_unix_script() {
         notes_url: None,
     };
     let mpath = update_dir.join("manifest.json");
-    fs::write(&mpath, serde_json::to_vec(&manifest).expect("ser")).expect("m");
+    fs::write(&mpath, crate::json::to_vec(&manifest).expect("ser")).expect("m");
 
     apply_manifest_atomic(&mpath, false).expect("apply 1");
     assert_eq!(fs::read(&binary).expect("r1"), b_new);
@@ -460,7 +460,7 @@ fn reconcile_circuit_breaks_after_three_attempts() {
     };
     fs::write(
         update_dir.join("manifest.json"),
-        serde_json::to_vec(&manifest).expect("ser"),
+        crate::json::to_vec(&manifest).expect("ser"),
     )
     .expect("m");
 
@@ -494,7 +494,7 @@ fn reconcile_applied_cleans_staging() {
     };
     fs::write(
         update_dir.join("manifest.json"),
-        serde_json::to_vec(&manifest).expect("ser"),
+        crate::json::to_vec(&manifest).expect("ser"),
     )
     .expect("m");
     assert_eq!(
@@ -895,7 +895,7 @@ fn release_offer_parses_trimmed_body_and_manifest_defaults_missing_notes() {
     assert_eq!(blank_offer.release_notes, None);
 
     let legacy_manifest: PendingManifest =
-        serde_json::from_str(r#"{"version":"0.0.9","family":"zenpie","entries":[]}"#)
+        crate::json::from_str(r#"{"version":"0.0.9","family":"zenpie","entries":[]}"#)
             .expect("legacy manifest deserializes");
     assert_eq!(legacy_manifest.release_notes, None);
     assert_eq!(legacy_manifest.notes_url, None);

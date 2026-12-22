@@ -1,11 +1,15 @@
-use super::decl_form::{DeclChipStyle, decl_option_chip};
+use super::decl_form::{
+    DeclChipStyle, decl_option_chip, field_required_label, render_advanced_toggle,
+    render_decl_field_header,
+};
+pub use super::decl_form::{field_description, field_display_label, field_placeholder};
 use super::decl_merge::{
     is_field_visible, parse_integer_field, parse_json_object_field, parse_number_field,
 };
 use crate::tokens::{Palette, type_scale};
-use crate::ui::components::{c, label, pointer_on_hover, weight};
+use crate::ui::components::ContainerDynExt;
+use crate::ui::components::label;
 use cpui::Ui;
-use cpui_icons::IconName;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use zenpie_decl::{ActionSpec, FieldKind, FieldSpec, PluginUiDescribe, SelectOption};
@@ -16,27 +20,6 @@ pub fn find_action<'a>(describe: &'a PluginUiDescribe, action_id: &str) -> Optio
 
 pub fn find_input<'a>(action: &'a ActionSpec, key: &str) -> Option<&'a FieldSpec> {
     action.inputs.iter().find(|f| f.key == key)
-}
-
-pub fn field_display_label(field: &FieldSpec) -> &str {
-    let trimmed = field.label.trim();
-    if trimmed.is_empty() {
-        field.key.as_str()
-    } else {
-        trimmed
-    }
-}
-
-pub fn field_placeholder(field: &FieldSpec) -> &str {
-    field.placeholder.as_deref().unwrap_or("")
-}
-
-pub fn field_description(field: &FieldSpec) -> Option<&str> {
-    field
-        .description
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
 }
 
 pub fn select_options(field: &FieldSpec) -> &[SelectOption] {
@@ -54,7 +37,7 @@ pub fn value_to_string(value: &Value, kind: &FieldKind) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         (FieldKind::JsonObject, Value::Object(_)) => {
-            serde_json::to_string_pretty(value).unwrap_or_default()
+            zenpie_x::json::to_string_pretty(value).unwrap_or_default()
         }
         (_, Value::String(s)) => s.clone(),
         (_, Value::Number(n)) => n.to_string(),
@@ -198,7 +181,7 @@ impl DeclActionFormState {
                 }
                 FieldKind::JsonObject => {
                     if let Some(v) = self.text.get(&field.key)
-                        && let Ok(parsed) = serde_json::from_str::<Value>(v.trim())
+                        && let Ok(parsed) = zenpie_x::json::from_str::<Value>(v.trim())
                         && parsed.is_object()
                     {
                         preview.insert(field.key.clone(), parsed);
@@ -247,30 +230,8 @@ impl DeclActionFormState {
         }
 
         if !advanced.is_empty() {
-            ui.column().w_fill().pt(4.0).gap(8.0).children(|ui| {
-                let (_, adv_resp) = ui
-                    .row()
-                    .items_center()
-                    .gap(6.0)
-                    .children_with_response(|ui| {
-                        ui.icon(if self.show_advanced {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(13.0)
-                        .text_color(c(p.text_secondary));
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            format!("更多选项（{}）", advanced.len()),
-                        );
-                    });
-                pointer_on_hover(ui, &adv_resp);
-                if adv_resp.clicked() {
-                    self.show_advanced = !self.show_advanced;
-                }
+            ui.column().w_fill().pt(4.0).gap(8.0).show(|ui| {
+                render_advanced_toggle(ui, p, &mut self.show_advanced, advanced.len());
                 if self.show_advanced {
                     for field in advanced {
                         self.render_single_field(ui, p, key_prefix, field, disabled);
@@ -288,12 +249,7 @@ impl DeclActionFormState {
         field: &FieldSpec,
         disabled: bool,
     ) {
-        let base_label = field_display_label(field);
-        let label_display = if field.required {
-            format!("{base_label} *")
-        } else {
-            base_label.to_string()
-        };
+        let label_display = field_required_label(field);
         let desc = field_description(field);
         let placeholder = field_placeholder(field);
 
@@ -307,24 +263,17 @@ impl DeclActionFormState {
                         .items_center()
                         .justify_between()
                         .gap(12.0)
-                        .children(|ui| {
-                            ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
-                                label(ui, type_scale::SUB, p.text_primary, &label_display)
-                                    .font_weight(weight(500))
-                                    .w_fill();
-                                if let Some(d) = desc {
-                                    label(ui, type_scale::CAPTION, p.text_secondary, d).w_fill();
-                                }
-                            });
+                        .show(|ui| {
+                            render_input_header(ui, p, &label_display, desc);
                             ui.switch(checked, "").disabled(disabled);
                         });
                 }
                 FieldKind::Select { options } => {
                     let current = self.select.get(&field.key).cloned().unwrap_or_default();
                     let mut picked = None;
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         render_input_header(ui, p, &label_display, desc);
-                        ui.flow().w_fill().gap(6.0).children(|ui| {
+                        ui.flow().w_fill().gap(6.0).show(|ui| {
                             for opt in options {
                                 let active = current == opt.value;
                                 let opt_label = if opt.label.trim().is_empty() {
@@ -377,21 +326,21 @@ impl DeclActionFormState {
                         4
                     };
                     let val = self.text.entry(field.key.clone()).or_default();
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         render_input_header(ui, p, &label_display, desc);
                         ui.textarea(val).multiline(rows).mono().placeholder(ph);
                     });
                 }
                 FieldKind::Integer { .. } | FieldKind::Number { .. } | FieldKind::Text => {
                     let val = self.text.entry(field.key.clone()).or_default();
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         render_input_header(ui, p, &label_display, desc);
                         ui.text_input(val).placeholder(placeholder).w_fill();
                     });
                 }
                 _ => {
                     let val = self.text.entry(field.key.clone()).or_default();
-                    ui.column().w_fill().gap(6.0).children(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         render_input_header(ui, p, &label_display, desc);
                         ui.text_input(val).placeholder(placeholder).w_fill();
                     });
@@ -512,14 +461,14 @@ impl DeclActionFormState {
 }
 
 pub fn render_input_header(ui: &mut Ui<'_>, p: &Palette, label_display: &str, desc: Option<&str>) {
-    ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
-        label(ui, type_scale::SUB, p.text_primary, label_display)
-            .font_weight(weight(500))
-            .w_fill();
-        if let Some(d) = desc {
-            label(ui, type_scale::CAPTION, p.text_secondary, d).w_fill();
-        }
-    });
+    render_decl_field_header(
+        ui,
+        p,
+        type_scale::SUB,
+        type_scale::CAPTION,
+        label_display,
+        desc,
+    );
 }
 
 #[cfg(test)]

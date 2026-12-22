@@ -81,7 +81,7 @@ pub fn load_launchers_file(path: &Path) -> AgentLaunchersFile {
 }
 
 pub fn save_launchers_file(path: &Path, file: &AgentLaunchersFile) -> Result<(), SyncError> {
-    let bytes = serde_json::to_vec_pretty(file).map_err(io)?;
+    let bytes = zenpie_x::json::to_vec_pretty(file).map_err(io)?;
     zenpie_x::atomic_write_restricted(path, &bytes).map_err(io)
 }
 

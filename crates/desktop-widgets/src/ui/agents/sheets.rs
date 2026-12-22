@@ -4,6 +4,7 @@ use super::model_picker::{
 use super::{AgentUiAction, keep_existing_model_label, with_agents_ui};
 use crate::agent_sync::AgentSyncPolicy;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     bounded_scroll_box, c, floating_page_drawer, hairline_h, label, pointer_on_hover,
     scroll_column, state_layer_hover, weight,
@@ -80,7 +81,7 @@ impl AgentDefaultModelSheetState {
             .collect()
     }
 
-    #[cfg(any(test, feature = "test-probes"))]
+    #[cfg(test)]
     pub fn filtered_entries(&self) -> Vec<&ModelPickerEntry> {
         self.filtered_indices()
             .into_iter()
@@ -135,8 +136,8 @@ pub fn render_drawer_header(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle:
         .items_start()
         .justify_between()
         .gap(12.0)
-        .children(|ui| {
-            ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+        .show(|ui| {
+            ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, title)
                     .font_weight(weight(600))
                     .w_fill();
@@ -202,7 +203,7 @@ pub fn render_agent_model_sheet(
             .pt(16.0)
             .pb(20.0)
             .gap(12.0)
-            .children(|ui| {
+            .show(|ui| {
                 let outcome = render_agent_model_picker_body(ui, p, &mut state);
                 if let Some(choice) = outcome.picked {
                     picked_choice = Some(choice);
@@ -283,7 +284,7 @@ pub fn render_agent_model_picker_body(
         });
     let follow_selected = sync_models && current.is_none() && follow_label.is_some();
 
-    ui.column().w_fill().gap(12.0).children(|ui| {
+    ui.column().w_fill().gap(12.0).show(|ui| {
         ui.text_input(&mut state.filter)
             .placeholder("搜索模型名称、ID 或供应商/服务器…");
 
@@ -294,7 +295,7 @@ pub fn render_agent_model_picker_body(
                 .flex_wrap()
                 .items_center()
                 .gap(6.0)
-                .children(|ui| {
+                .show(|ui| {
                     for (tab, lbl) in ModelPickerFilter::ALL_TABS {
                         let active = state.source_filter == tab;
                         if provider_filter_pill(ui, p, lbl, active) {
@@ -311,8 +312,8 @@ pub fn render_agent_model_picker_body(
             .rounded(12.0)
             .bg(c(p.surface_container))
             .overflow_hidden()
-            .children(|ui| {
-                bounded_scroll_box(ui, 330.0).children(|ui| {
+            .show(|ui| {
+                bounded_scroll_box(ui, 330.0).show(|ui| {
                     let keep_hover = state_layer_hover(p, keep_existing_selected);
                     let (_, keep_resp) = ui
                         .row()
@@ -324,8 +325,8 @@ pub fn render_agent_model_picker_body(
                         .items_center()
                         .justify_between()
                         .gap(10.0)
-                        .children_with_response(|ui| {
-                            ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                        .show_with_response(|ui| {
+                            ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::SUB,
@@ -376,8 +377,8 @@ pub fn render_agent_model_picker_body(
                             .items_center()
                             .justify_between()
                             .gap(10.0)
-                            .children_with_response(|ui| {
-                                ui.column().w_fill().min_w(0.0).children(|ui| {
+                            .show_with_response(|ui| {
+                                ui.column().w_fill().min_w(0.0).show(|ui| {
                                     label(
                                         ui,
                                         type_scale::SUB,
@@ -405,7 +406,7 @@ pub fn render_agent_model_picker_body(
 
                     if filtered_indices.is_empty() {
                         hairline_h(ui, p);
-                        ui.row().w_fill().px(14.0).py(16.0).children(|ui| {
+                        ui.row().w_fill().px(14.0).py(16.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -432,8 +433,8 @@ pub fn render_agent_model_picker_body(
                                     .items_center()
                                     .justify_between()
                                     .gap(12.0)
-                                    .children_with_response(|ui| {
-                                        ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+                                    .show_with_response(|ui| {
+                                        ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                                             label(
                                                 ui,
                                                 type_scale::BODY,
@@ -484,7 +485,7 @@ pub fn render_agent_model_picker_body(
             });
 
         hairline_h(ui, p);
-        ui.column().w_fill().gap(8.0).children(|ui| {
+        ui.column().w_fill().gap(8.0).show(|ui| {
             label(ui, type_scale::SUB, p.text_primary, "或手动指定模型 ID");
             let submitted = ui
                 .text_input(&mut state.custom_model)
@@ -494,7 +495,7 @@ pub fn render_agent_model_picker_body(
             if submitted && !custom_trimmed.is_empty() {
                 picked = Some(AgentModelChoice::Model(custom_trimmed.to_string()));
             }
-            ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+            ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
                 if ui.button("取消").ghost().clicked() {
                     cancelled = true;
                 }
@@ -532,7 +533,7 @@ pub fn provider_filter_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, active: bo
         }))
         .hover(|s| s.bg(hover))
         .items_center()
-        .children_with_response(|ui| {
+        .show_with_response(|ui| {
             label(
                 ui,
                 type_scale::SUB,

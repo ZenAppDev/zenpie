@@ -7,6 +7,7 @@ use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
 use crate::session::Command;
 use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, dot, label, mono_text, scroll_column, status_soft_bg, weight};
 use crate::ui::key_sheet::{sheet_error_box, sheet_ok_box};
 use crate::ui::motion::mount_gated_shimmer;
@@ -366,8 +367,8 @@ impl ProviderPluginTabState {
         let mut cancel_pending = false;
         let chip_bg = card_chip_bg(p);
 
-        scroll_column(ui).px(24.0).py(20.0).children(|ui| {
-            ui.column().w_fill().gap(16.0).children(|ui| {
+        scroll_column(ui).px(24.0).py(20.0).show(|ui| {
+            ui.column().w_fill().gap(16.0).show(|ui| {
                 if let Some(err) = &self.error {
                     sheet_error_box(ui, p, err);
                 }
@@ -378,7 +379,7 @@ impl ProviderPluginTabState {
                     sheet_error_box(ui, p, ui_err);
                 }
 
-                soft_card(ui, p).px(20.0).py(16.0).gap(12.0).children(|ui| {
+                soft_card(ui, p).px(20.0).py(16.0).gap(12.0).show(|ui| {
                     if snap.ui_loading && status_view.is_none() {
                         mount_gated_shimmer(ui, p, "正在读取组件诊断信息…", true, true);
                     } else {
@@ -428,15 +429,15 @@ impl ProviderPluginTabState {
                             .justify_between()
                             .flex_wrap()
                             .gap(12.0)
-                            .children(|ui| {
-                                ui.row().min_w(0.0).items_center().gap(12.0).children(|ui| {
+                            .show(|ui| {
+                                ui.row().min_w(0.0).items_center().gap(12.0).show(|ui| {
                                     if st == Status::Ok {
                                         ui.row()
                                             .size(22.0, 22.0)
                                             .rounded_full()
                                             .bg(c(p.ok))
                                             .center()
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 ui.icon(IconName::Check)
                                                     .size(12.0)
                                                     .text_color(c(p.on_primary));
@@ -447,11 +448,11 @@ impl ProviderPluginTabState {
                                             .rounded_full()
                                             .bg(c(status_soft_bg(p, st)))
                                             .center()
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 dot(ui, p, st);
                                             });
                                     }
-                                    ui.column().min_w(0.0).gap(2.0).children(|ui| {
+                                    ui.column().min_w(0.0).gap(2.0).show(|ui| {
                                         label(ui, type_scale::BODY, p.text_primary, &headline)
                                             .font_weight(weight(600));
                                         if !meta_parts.is_empty() {
@@ -465,7 +466,7 @@ impl ProviderPluginTabState {
                                     });
                                 });
 
-                                ui.row().items_center().flex_wrap().gap(8.0).children(|ui| {
+                                ui.row().items_center().flex_wrap().gap(8.0).show(|ui| {
                                     if ui.button("诊断连通性").outline().clicked() {
                                         if let Some(act) = &test_conn_action {
                                             if act.confirm.is_some() {
@@ -520,7 +521,7 @@ impl ProviderPluginTabState {
                                 .py(8.0)
                                 .rounded(size::COMPACT_TRACK_RADIUS)
                                 .bg(c(p.info_soft))
-                                .children(|ui| {
+                                .show(|ui| {
                                     label(ui, type_scale::SUB, p.text_primary, n);
                                 });
                         }
@@ -534,7 +535,7 @@ impl ProviderPluginTabState {
                             .rounded(size::CARD_RADIUS)
                             .bg(c(chip_bg))
                             .border(1.0, c(p.border_strong))
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(
                                     ui,
                                     type_scale::BODY,
@@ -548,7 +549,7 @@ impl ProviderPluginTabState {
                                 .font_weight(weight(600));
                                 self.action_form
                                     .render(ui, p, "prov-act", &pending.inputs, false);
-                                ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                                ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
                                     if ui.button("取消").ghost().clicked() {
                                         cancel_pending = true;
                                     }
@@ -584,7 +585,7 @@ impl ProviderPluginTabState {
                     .justify_between()
                     .flex_wrap()
                     .gap(10.0)
-                    .children(|ui| {
+                    .show(|ui| {
                         mono_text(ui, p.text_tertiary, &comp_meta);
                         if ui
                             .rich_text(|t| {

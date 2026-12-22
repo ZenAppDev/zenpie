@@ -9,17 +9,17 @@ use zenpie_desktop::tokens::WindowBackdrop;
 mod platform {
     use std::ffi::c_void;
     use std::mem::size_of;
+    use std::ops::ControlFlow;
 
     use cpui::raw_window_handle::RawWindowHandle;
-    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
         DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
         DwmSetWindowAttribute,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongW,
-        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE, SW_SHOW,
-        SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
+        BringWindowToTop, GWL_EXSTYLE, GetWindowLongW, IsIconic, IsWindow, IsWindowVisible,
+        SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
     };
     use windows::core::BOOL;
     use zenpie_desktop::tokens::WindowBackdrop;
@@ -46,53 +46,25 @@ mod platform {
 
     static MAIN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
-    struct SearchState {
-        pid: u32,
-        preferred: isize,
-        fallback: isize,
-    }
-
-    unsafe extern "system" fn find_main_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let state = unsafe { &mut *(lparam.0 as *mut SearchState) };
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid != state.pid {
-            return BOOL(1);
-        }
-        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
-            return BOOL(1);
-        }
-        let mut class_buf = [0u16; 64];
-        let len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
-        let class_name = if len > 0 {
-            String::from_utf16_lossy(&class_buf[..len as usize])
-        } else {
-            String::new()
-        };
-        let raw = hwnd.0 as isize;
-        if class_name == "Window Class" {
-            state.preferred = raw;
-            return BOOL(0);
-        }
-        if state.fallback == 0 {
-            state.fallback = raw;
-        }
-        BOOL(1)
-    }
-
     fn discover_main_hwnd() -> Option<HWND> {
-        let mut state = SearchState {
-            pid: std::process::id(),
-            preferred: 0,
-            fallback: 0,
-        };
-        let _ = unsafe { EnumWindows(Some(find_main_cb), LPARAM((&raw mut state) as isize)) };
-        let raw = if state.preferred != 0 {
-            state.preferred
-        } else {
-            state.fallback
-        };
+        let mut preferred = 0isize;
+        let mut fallback = 0isize;
+        super::super::win_ffi::for_each_process_window(|hwnd| {
+            let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+            if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+                return ControlFlow::Continue(());
+            }
+            let raw = hwnd.0 as isize;
+            if super::super::win_ffi::window_class_name(hwnd).as_deref() == Some("Window Class") {
+                preferred = raw;
+                return ControlFlow::Break(());
+            }
+            if fallback == 0 {
+                fallback = raw;
+            }
+            ControlFlow::Continue(())
+        });
+        let raw = if preferred != 0 { preferred } else { fallback };
         if raw != 0 {
             MAIN_HWND.store(raw, std::sync::atomic::Ordering::SeqCst);
             Some(HWND(raw as *mut c_void))

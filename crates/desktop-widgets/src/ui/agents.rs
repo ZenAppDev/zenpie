@@ -12,25 +12,6 @@ use std::sync::{LazyLock, Mutex};
 use tier_models::AgentTierSheetState;
 use zenpie_api::{ModelPolicyDto, WebSearchMode};
 
-#[derive(Debug, Clone, Default)]
-pub struct AgentsLayoutProbe {
-    pub rail_rect: Option<cpui::Rect>,
-    pub detail_card_rect: Option<cpui::Rect>,
-    pub config_subcard_rect: Option<cpui::Rect>,
-    pub context_row_rect: Option<cpui::Rect>,
-    pub last_config_row_rect: Option<cpui::Rect>,
-    pub launch_card_rect: Option<cpui::Rect>,
-    pub defaults_ctx_card_rect: Option<cpui::Rect>,
-    pub defaults_web_card_rect: Option<cpui::Rect>,
-    pub defaults_policy_card_rect: Option<cpui::Rect>,
-    pub collapsed_switcher_rect: Option<cpui::Rect>,
-}
-
-std::thread_local! {
-    pub static LAST_AGENTS_PROBE: std::cell::RefCell<AgentsLayoutProbe> =
-        std::cell::RefCell::new(AgentsLayoutProbe::default());
-}
-
 pub const AGENT_RAIL_W: f32 = 260.0;
 
 pub const AGENT_CONTEXT_PRESETS: &[(&str, u64)] = crate::context_presets::TRAY_CONTEXT_PRESETS;

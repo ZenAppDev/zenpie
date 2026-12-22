@@ -1,10 +1,19 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use cpui::Waker;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_desktop::shell::PageId;
+
+fn wake_slot(slot: &RwLock<Option<Waker>>) {
+    if let Ok(guard) = slot.read()
+        && let Some(waker) = guard.as_ref()
+    {
+        waker.wake();
+    }
+}
 
 pub(super) const GUI_INSTANCE_NAME: &str = "zenpie-gui";
 pub(super) const TRAY_INSTANCE_NAME: &str = "zenpie-tray";
@@ -102,7 +111,7 @@ impl GuiIpcRequest {
     }
 
     pub(super) fn to_json(&self) -> Vec<u8> {
-        serde_json::to_vec(self).unwrap_or_else(|_| br#"{"cmd":"focus"}"#.to_vec())
+        zenpie_x::json::to_vec(self).unwrap_or_else(|_| br#"{"cmd":"focus"}"#.to_vec())
     }
 }
 
@@ -124,13 +133,13 @@ pub(super) enum TrayCommand {
 }
 
 pub(super) fn is_ipc_ping(req: &[u8]) -> bool {
-    serde_json::from_slice::<GuiIpcRequest>(req)
+    zenpie_x::json::from_slice::<GuiIpcRequest>(req)
         .map(|r| r.cmd == "ping")
         .unwrap_or(false)
 }
 
 pub(super) fn parse_gui_ipc_request(req: &[u8]) -> GuiIpcRequest {
-    serde_json::from_slice::<GuiIpcRequest>(req).unwrap_or_else(|_| GuiIpcRequest::focus())
+    zenpie_x::json::from_slice::<GuiIpcRequest>(req).unwrap_or_else(|_| GuiIpcRequest::focus())
 }
 
 pub(super) fn handle_gui_ipc(req: &[u8], tx: &UnboundedSender<GuiCommand>) -> Vec<u8> {
@@ -175,7 +184,7 @@ pub(super) fn handle_tray_ipc(req: &[u8], tx: &UnboundedSender<TrayCommand>) -> 
     if is_ipc_ping(req) {
         return IPC_PONG.to_vec();
     }
-    if serde_json::from_slice::<serde_json::Value>(req)
+    if zenpie_x::json::from_slice::<serde_json::Value>(req)
         .ok()
         .and_then(|v| v.get("cmd").and_then(|c| c.as_str()).map(str::to_owned))
         .as_deref()
@@ -263,11 +272,17 @@ pub(super) fn acquire_gui_instance(
     runtime: &Path,
     cmd_tx: &UnboundedSender<GuiCommand>,
     initial: &GuiIpcRequest,
+    waker_slot: &Arc<RwLock<Option<Waker>>>,
 ) -> std::io::Result<Option<InstanceGuard>> {
     let tx = cmd_tx.clone();
+    let waker = Arc::clone(waker_slot);
     let initial_bytes = initial.to_json();
     acquire_instance(runtime, GUI_INSTANCE_NAME, initial_bytes, move |req| {
-        handle_gui_ipc(req, &tx)
+        let reply = handle_gui_ipc(req, &tx);
+        if reply != IPC_PONG && reply != br#"{"ok":"ignored"}"# {
+            wake_slot(&waker);
+        }
+        reply
     })
 }
 
@@ -275,29 +290,31 @@ pub(super) fn acquire_gui_instance(
 pub(super) fn acquire_tray_instance(
     runtime: &Path,
     cmd_tx: &UnboundedSender<TrayCommand>,
+    waker_slot: &Arc<RwLock<Option<Waker>>>,
 ) -> std::io::Result<Option<InstanceGuard>> {
     let tx = cmd_tx.clone();
+    let waker = Arc::clone(waker_slot);
     acquire_instance(
         runtime,
         TRAY_INSTANCE_NAME,
         br#"{"cmd":"ping"}"#.to_vec(),
-        move |req| handle_tray_ipc(req, &tx),
+        move |req| {
+            let reply = handle_tray_ipc(req, &tx);
+            if reply == br#"{"ok":"quitting"}"# {
+                wake_slot(&waker);
+            }
+            reply
+        },
     )
 }
 
 pub(super) fn signal_existing_gui(runtime: &Path) -> bool {
     let ep = zenpie_x::ipc::Endpoint::for_named(runtime, GUI_INSTANCE_NAME);
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return false;
-    };
-    rt.block_on(async move {
-        zenpie_x::ipc::call(&ep, &GuiIpcRequest::focus().to_json())
-            .await
-            .is_ok()
-    })
+    zenpie_x::ipc::call_blocking_ok(
+        &ep,
+        &GuiIpcRequest::focus().to_json(),
+        zenpie_x::ipc::DEFAULT_PIPE_OPEN_TIMEOUT,
+    )
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -307,52 +324,16 @@ pub(super) fn call_gui_blocking(
     timeout: Duration,
 ) -> bool {
     let ep = zenpie_x::ipc::Endpoint::for_named(runtime, GUI_INSTANCE_NAME);
-    let body = request.to_json();
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return false;
-    };
-    rt.block_on(async move {
-        zenpie_x::ipc::call_with_timeout(&ep, &body, timeout)
-            .await
-            .is_ok()
-    })
+    zenpie_x::ipc::call_blocking_ok(&ep, &request.to_json(), timeout)
 }
 
 pub(super) fn call_tray_blocking(runtime: &Path, request: &[u8], timeout: Duration) -> bool {
     let ep = zenpie_x::ipc::Endpoint::for_named(runtime, TRAY_INSTANCE_NAME);
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return false;
-    };
-    rt.block_on(async move {
-        zenpie_x::ipc::call_with_timeout(&ep, request, timeout)
-            .await
-            .is_ok()
-    })
+    zenpie_x::ipc::call_blocking_ok(&ep, request, timeout)
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(super) fn probe_daemon_preexisting(runtime: &std::path::Path) -> bool {
     let ep = zenpie_x::ipc::Endpoint::for_runtime(runtime);
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return true;
-    };
-    rt.block_on(async move {
-        matches!(
-            tokio::time::timeout(
-                Duration::from_secs(3),
-                zenpie_x::ipc::call(&ep, br#"{"cmd":"status"}"#),
-            )
-            .await,
-            Ok(Ok(_))
-        )
-    })
+    zenpie_x::ipc::call_blocking_ok(&ep, br#"{"cmd":"status"}"#, Duration::from_secs(3))
 }

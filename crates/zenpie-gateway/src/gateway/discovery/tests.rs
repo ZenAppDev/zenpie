@@ -437,7 +437,7 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
         });
         zenpie_x::atomic_write(
             &dirs.cache.join("discovery").join(format!("{sid}.json")),
-            &serde_json::to_vec(&cache_json).expect("cache json"),
+            &zenpie_x::json::to_vec(&cache_json).expect("cache json"),
         )
         .expect("write discovery cache");
     }
@@ -450,7 +450,7 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
     });
     zenpie_x::atomic_write(
         &dirs.cache.join("discovery/update-summary.json"),
-        &serde_json::to_vec(&stale_v1).expect("stale json"),
+        &zenpie_x::json::to_vec(&stale_v1).expect("stale json"),
     )
     .expect("write stale v1");
 
@@ -500,7 +500,7 @@ async fn legacy_plugin_without_install_state_updates_0x_to_1_0_x_and_rejects_cro
         )),
         "foreign legacy plugin must NOT be hijacked by evil source: {updates:?}"
     );
-    let persisted_summary: UpdateSummaryCache = serde_json::from_slice(
+    let persisted_summary: UpdateSummaryCache = zenpie_x::json::from_slice(
         &std::fs::read(dirs.cache.join("discovery/update-summary.json")).expect("read summary"),
     )
     .expect("parse summary");
@@ -678,7 +678,7 @@ cardinality = "multi"
     });
     zenpie_x::atomic_write(
         &dirs.cache.join("discovery/official.json"),
-        &serde_json::to_vec(&cache_json).expect("cache json"),
+        &zenpie_x::json::to_vec(&cache_json).expect("cache json"),
     )
     .expect("write discovery cache");
 

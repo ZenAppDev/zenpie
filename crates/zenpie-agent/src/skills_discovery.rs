@@ -146,7 +146,7 @@ pub(super) fn parse_plugin_search_page(value: Value) -> Result<Option<SearchPage
         .ok_or_else(|| bad("Skills 插件返回的搜索结果缺少 items 数组"))?;
     let mut data = Vec::with_capacity(items_raw.len());
     for raw in items_raw {
-        let Ok(hit) = serde_json::from_value::<SearchHit>(raw.clone()) else {
+        let Ok(hit) = zenpie_x::json::from_value::<SearchHit>(raw.clone()) else {
             continue;
         };
         if valid_owner_repo(&hit.repository)
@@ -261,8 +261,8 @@ impl RepositorySkills {
 }
 
 pub(super) fn parse_plugin_discover(value: Value) -> Result<RepositorySkills, HostError> {
-    let payload: PluginDiscoverPayload =
-        serde_json::from_value(value).map_err(|e| bad(format!("Skills 插件发现结果无效：{e}")))?;
+    let payload: PluginDiscoverPayload = zenpie_x::json::from_value(value)
+        .map_err(|e| bad(format!("Skills 插件发现结果无效：{e}")))?;
     if !valid_github_ident(&payload.owner) || !valid_github_ident(&payload.repo) {
         return Err(bad("Skills 插件返回了非法的 GitHub owner/repo"));
     }
@@ -481,7 +481,7 @@ pub(crate) fn audit(path: &str, file: &str, executable: bool, findings: &mut Vec
 }
 
 pub(super) fn directory_digest(hashes: &BTreeMap<String, String>) -> String {
-    sha256_hex(&serde_json::to_vec(hashes).expect("字符串映射可编码为 JSON"))
+    sha256_hex(&zenpie_x::json::to_vec(hashes).expect("字符串映射可编码为 JSON"))
 }
 
 async fn limited_body(mut response: Response, max: usize) -> Result<Vec<u8>, HostError> {

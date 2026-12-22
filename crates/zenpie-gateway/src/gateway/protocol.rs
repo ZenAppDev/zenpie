@@ -199,7 +199,7 @@ fn decode_mock_body(val: Option<&Value>) -> Bytes {
             }
         }
         Some(other) if !other.is_null() => {
-            Bytes::from(serde_json::to_vec(other).unwrap_or_default())
+            Bytes::from(zenpie_x::json::to_vec(other).unwrap_or_default())
         }
         _ => Bytes::new(),
     }
@@ -254,7 +254,7 @@ impl ProtocolManager {
                 if let Some(arr) = item.get("endpoints").and_then(Value::as_array) {
                     for ep in arr {
                         if let Ok(parsed) =
-                            serde_json::from_value::<ProtocolEndpointSpec>(ep.clone())
+                            zenpie_x::json::from_value::<ProtocolEndpointSpec>(ep.clone())
                         {
                             endpoints.push(normalize_endpoint_spec(parsed));
                         }
@@ -326,7 +326,7 @@ impl ProtocolManager {
         model_ids: &[String],
     ) -> Option<Value> {
         let items: Vec<Value> = model_ids.iter().map(|id| json!({ "id": id })).collect();
-        let body = Bytes::from(serde_json::to_vec(&json!({ "models": items })).ok()?);
+        let body = Bytes::from(zenpie_x::json::to_vec(&json!({ "models": items })).ok()?);
         let bytes = self
             .call_response_control_op(
                 s,
@@ -337,7 +337,7 @@ impl ProtocolManager {
             )
             .await
             .ok()??;
-        serde_json::from_slice::<Value>(&bytes).ok()
+        zenpie_x::json::from_slice::<Value>(&bytes).ok()
     }
 
     async fn capabilities_entry(&self, s: &Shared) -> Option<Arc<CachedCapabilities>> {
@@ -394,10 +394,10 @@ impl ProtocolManager {
                     return None;
                 }
             };
-            serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null)
+            zenpie_x::json::from_slice::<Value>(&raw).unwrap_or(Value::Null)
         };
         let telemetry_specs = parse_telemetry_specs(&value);
-        let caps = match serde_json::from_value::<ProtocolCapabilities>(value) {
+        let caps = match zenpie_x::json::from_value::<ProtocolCapabilities>(value) {
             Ok(c) => normalize_capabilities(c),
             Err(e) => {
                 tracing::warn!(plugin = %lease.plugin_id(), error = %e, "解析 protocol.capabilities JSON 失败");
@@ -500,7 +500,7 @@ impl ProtocolManager {
                     "translate-request",
                     vec![Body::from_bytes(body)],
                     move |h| {
-                        serde_json::to_vec(&json!({
+                        zenpie_x::json::to_vec(&json!({
                             "ctx": req_ctx,
                             "req": {
                                 "method": method_owned,
@@ -579,7 +579,7 @@ impl ProtocolManager {
             });
         }
 
-        let payload = serde_json::to_vec(&json!({
+        let payload = zenpie_x::json::to_vec(&json!({
             "ctx": req_ctx,
             "req": {
                 "method": method_owned,
@@ -602,7 +602,7 @@ impl ProtocolManager {
                     TranslationError::Failed(pe.message)
                 }
             })?;
-        let val: Value = serde_json::from_slice(&raw).map_err(|e| {
+        let val: Value = zenpie_x::json::from_slice(&raw).map_err(|e| {
             TranslationError::Failed(format!("mock translate-request JSON 无效：{e}"))
         })?;
         let mut outcome = unwrap_result(val).map_err(|e| {
@@ -669,7 +669,7 @@ impl ProtocolManager {
                     "translate-response",
                     vec![body],
                     move |h| {
-                        serde_json::to_vec(&json!({
+                        zenpie_x::json::to_vec(&json!({
                             "ctx": resp_ctx,
                             "resp": {
                                 "status": status,
@@ -718,7 +718,7 @@ impl ProtocolManager {
         }
 
         let raw_body = body.collect().await.unwrap_or_default();
-        let payload = serde_json::to_vec(&json!({
+        let payload = zenpie_x::json::to_vec(&json!({
             "ctx": resp_ctx,
             "resp": {
                 "status": status,
@@ -734,7 +734,7 @@ impl ProtocolManager {
                 self.translations_failed.fetch_add(1, Ordering::Relaxed);
                 TranslationError::Failed(e.to_string())
             })?;
-        let val: Value = serde_json::from_slice(&raw).map_err(|e| {
+        let val: Value = zenpie_x::json::from_slice(&raw).map_err(|e| {
             self.translations_failed.fetch_add(1, Ordering::Relaxed);
             TranslationError::Failed(format!("mock translate-response JSON 无效：{e}"))
         })?;
@@ -801,7 +801,7 @@ impl ProtocolManager {
                     "translate-request",
                     vec![Body::from_bytes(body)],
                     move |h| {
-                        serde_json::to_vec(&json!({
+                        zenpie_x::json::to_vec(&json!({
                             "ctx": req_ctx,
                             "req": {
                                 "method": "POST",
@@ -849,7 +849,7 @@ impl ProtocolManager {
             }));
         }
 
-        let payload = serde_json::to_vec(&json!({
+        let payload = zenpie_x::json::to_vec(&json!({
             "ctx": req_ctx,
             "req": {
                 "method": "POST",
@@ -870,7 +870,7 @@ impl ProtocolManager {
                 return Err(TranslationError::Failed(pe.message));
             }
         };
-        let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+        let val: Value = zenpie_x::json::from_slice(&raw).unwrap_or(Value::Null);
         let mut outcome = match unwrap_result(val) {
             Ok(v) => v,
             Err(e) if is_unsupported_control_op(e.code, &e.message) => return Ok(None),
@@ -910,7 +910,7 @@ impl ProtocolManager {
                     "translate-response",
                     vec![Body::from_bytes(body)],
                     move |h| {
-                        serde_json::to_vec(&json!({
+                        zenpie_x::json::to_vec(&json!({
                             "ctx": resp_ctx,
                             "resp": {
                                 "status": 200,
@@ -949,7 +949,7 @@ impl ProtocolManager {
             return Ok(Some(bytes));
         }
 
-        let payload = serde_json::to_vec(&json!({
+        let payload = zenpie_x::json::to_vec(&json!({
             "ctx": resp_ctx,
             "resp": {
                 "status": 200,
@@ -968,7 +968,7 @@ impl ProtocolManager {
                 return Err(TranslationError::Failed(pe.message));
             }
         };
-        let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+        let val: Value = zenpie_x::json::from_slice(&raw).unwrap_or(Value::Null);
         let outcome = match unwrap_result(val) {
             Ok(v) => v,
             Err(e) if is_unsupported_control_op(e.code, &e.message) => return Ok(None),

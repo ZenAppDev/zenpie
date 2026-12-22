@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::plugins::*;
 
 mod decl_actions;
@@ -10,7 +11,6 @@ mod marketplace;
 mod modals;
 mod search;
 mod sources_sheet;
-mod test_driver;
 
 use super::ShellView;
 use super::components::{
@@ -25,7 +25,7 @@ use crate::tokens::{size, type_scale};
 use cpui::Ui;
 use cpui_icons::IconName;
 pub(in crate::ui) use decl_actions::merged_actions;
-use search::{clear_debug_bounds, pump_test_tap, record_debug_bounds, with_plugins_ui_mut};
+use search::with_plugins_ui_mut;
 
 impl ShellView {
     pub(super) fn start_plugin_update(&mut self, id: String, host: PluginHost) {
@@ -81,11 +81,10 @@ impl ShellView {
     }
 
     pub(super) fn live_plugins(&mut self, ui: &mut Ui<'_>) {
-        clear_debug_bounds(self);
         let p = *self.palette();
 
         if self.live.is_none() {
-            padded_page(ui).gap(12.0).children(|ui| {
+            padded_page(ui).gap(12.0).show(|ui| {
                 page_header_bar(
                     ui,
                     &p,
@@ -95,7 +94,7 @@ impl ShellView {
                         label(ui, type_scale::SUB, p.text_secondary, "正在连接…");
                     },
                 );
-                tonal_section(ui, &p).p(16.0).children(|ui| {
+                tonal_section(ui, &p).p(16.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "正在连接本地网关…");
                 });
             });
@@ -243,37 +242,30 @@ impl ShellView {
         let mut next_cat_idx: Option<usize> = None;
         let mut row1_action: Option<Row1Action> = None;
 
-        ui.column().fill().overflow_hidden().children(|ui| {
-            padded_page(ui).gap(12.0).children(|ui| {
+        ui.column().fill().overflow_hidden().show(|ui| {
+            padded_page(ui).gap(12.0).show(|ui| {
                 ui.row()
                     .w_fill()
                     .pb(6.0)
                     .items_center()
                     .justify_between()
                     .gap(16.0)
-                    .children(|ui| {
-                        ui.column().w_fill().gap(3.0).children(|ui| {
-                            ui.row().items_center().gap(6.0).children(|ui| {
-                                let (_, title_resp) =
-                                    ui.row().items_center().children_with_response(|ui| {
-                                        label(ui, type_scale::H1, p.text_primary, "插件管理");
-                                    });
-                                record_debug_bounds(self, "plugins-page-title", title_resp.rect());
+                    .show(|ui| {
+                        ui.column().w_fill().gap(3.0).show(|ui| {
+                            ui.row().items_center().gap(6.0).show(|ui| {
+                                ui.row().items_center().show(|ui| {
+                                    label(ui, type_scale::H1, p.text_primary, "插件管理");
+                                });
 
-                                let refresh_resp = ui
+                                if ui
                                     .button("刷新插件目录")
                                     .icon(IconName::Refresh)
                                     .ghost()
                                     .icon_only()
                                     .tooltip("刷新插件目录与更新状态")
                                     .disabled(catalog_syncing)
-                                    .response();
-                                record_debug_bounds(
-                                    self,
-                                    "plugins-header-refresh",
-                                    refresh_resp.rect(),
-                                );
-                                if refresh_resp.clicked() {
+                                    .clicked()
+                                {
                                     row1_action = Some(Row1Action::SyncMarketplace);
                                 }
                             });
@@ -284,35 +276,29 @@ impl ShellView {
                                 "管理已安装的核心组件与扩展插件，或从插件市场发现新功能",
                             );
                         });
-                        ui.row().items_center().gap(8.0).children(|ui| {
+                        ui.row().items_center().gap(8.0).show(|ui| {
                             label(ui, type_scale::SUB, p.text_secondary, &sync_status);
                         });
                     });
 
-                let (_, row1_resp) = ui
-                    .row()
+                ui.row()
                     .w_fill()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
-                    .children_with_response(|ui| {
-                        ui.row().items_center().gap(12.0).children(|ui| {
-                            let (_, tabs_resp) =
-                                ui.row().items_center().children_with_response(|ui| {
-                                    if let Some(picked) = segmented_control(
-                                        ui,
-                                        &p,
-                                        &[
-                                            installed_tab_label.as_str(),
-                                            marketplace_tab_label.as_str(),
-                                        ],
-                                        section_idx,
-                                    ) {
-                                        next_section_idx = Some(picked);
-                                    }
-                                });
-                            record_debug_bounds(self, "plugins-section-tabs", tabs_resp.rect());
+                    .show(|ui| {
+                        ui.row().items_center().gap(12.0).show(|ui| {
+                            ui.row().items_center().show(|ui| {
+                                if let Some(picked) = segmented_control(
+                                    ui,
+                                    &p,
+                                    &[installed_tab_label.as_str(), marketplace_tab_label.as_str()],
+                                    section_idx,
+                                ) {
+                                    next_section_idx = Some(picked);
+                                }
+                            });
 
                             let hover_bg = state_layer_hover(&p, false);
                             let (_, manage_resp) = ui
@@ -322,15 +308,10 @@ impl ShellView {
                                 .py(4.0)
                                 .rounded(size::COMPACT_CONTROL_RADIUS)
                                 .hover(|s| s.bg(hover_bg))
-                                .children_with_response(|ui| {
+                                .show_with_response(|ui| {
                                     label(ui, type_scale::SUB, p.accent_text(), "管理插件源");
                                 });
                             pointer_on_hover(ui, &manage_resp);
-                            record_debug_bounds(
-                                self,
-                                "plugins-manage-sources-link",
-                                manage_resp.rect(),
-                            );
                             if manage_resp.clicked() {
                                 row1_action = Some(Row1Action::OpenSourcesDrawer);
                             }
@@ -341,7 +322,7 @@ impl ShellView {
                             .items_center()
                             .justify_end()
                             .gap(10.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 self.render_plugin_search_bar(ui, section);
                                 if section == PluginSection::Marketplace && sources_len > 1 {
                                     let source_btn_label = match source_filter.as_deref() {
@@ -360,7 +341,6 @@ impl ShellView {
                                 }
                             });
                     });
-                record_debug_bounds(self, "plugins-header-row1", row1_resp.rect());
 
                 if section == PluginSection::Marketplace
                     && source_menu_open
@@ -369,14 +349,13 @@ impl ShellView {
                     self.render_source_filter_strip(ui, live, source_filter.as_deref());
                 }
 
-                let (_, row2_resp) = ui
-                    .row()
+                ui.row()
                     .w_fill()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
-                    .children_with_response(|ui| {
+                    .show(|ui| {
                         if let Some(picked) =
                             pill_tab_bar(ui, &p, &category_labels, selected_cat_idx)
                         {
@@ -385,50 +364,25 @@ impl ShellView {
                         match section {
                             PluginSection::Installed => {
                                 let mut auto_upd = auto_update_plugins;
-                                let (_, auto_resp) = ui
-                                    .row()
-                                    .items_center()
-                                    .gap(6.0)
-                                    .children_with_response(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_secondary,
-                                            "自动更新插件",
-                                        );
-                                        if ui.switch(&mut auto_upd, "").changed() {
-                                            row1_action =
-                                                Some(Row1Action::ToggleAutoUpdate(auto_upd));
-                                        }
-                                    });
-                                record_debug_bounds(
-                                    self,
-                                    "plugins-auto-update-toggle",
-                                    auto_resp.rect(),
-                                );
+                                ui.row().items_center().gap(6.0).show(|ui| {
+                                    label(ui, type_scale::SUB, p.text_secondary, "自动更新插件");
+                                    if ui.switch(&mut auto_upd, "").changed() {
+                                        row1_action = Some(Row1Action::ToggleAutoUpdate(auto_upd));
+                                    }
+                                });
                             }
                             PluginSection::Marketplace => {
                                 let mut hide_inst = hide_installed;
-                                let (_, hide_resp) = ui
-                                    .row()
-                                    .items_center()
-                                    .gap(6.0)
-                                    .children_with_response(|ui| {
-                                        label(ui, type_scale::SUB, p.text_secondary, "隐藏已安装");
-                                        if ui.switch(&mut hide_inst, "").changed() {
-                                            row1_action =
-                                                Some(Row1Action::ToggleHideInstalled(hide_inst));
-                                        }
-                                    });
-                                record_debug_bounds(
-                                    self,
-                                    "plugins-hide-installed-toggle",
-                                    hide_resp.rect(),
-                                );
+                                ui.row().items_center().gap(6.0).show(|ui| {
+                                    label(ui, type_scale::SUB, p.text_secondary, "隐藏已安装");
+                                    if ui.switch(&mut hide_inst, "").changed() {
+                                        row1_action =
+                                            Some(Row1Action::ToggleHideInstalled(hide_inst));
+                                    }
+                                });
                             }
                         }
                     });
-                record_debug_bounds(self, "plugins-header-row2", row2_resp.rect());
 
                 if section == PluginSection::Installed {
                     self.render_installed_update_banner(ui);
@@ -436,7 +390,7 @@ impl ShellView {
 
                 let inspected_id_copy = self.inspected_plugin_id.clone();
                 ui.key(plugin_scroll_id(section, active_category), |ui| {
-                    scroll_column(ui).children(|ui| match section {
+                    scroll_column(ui).show(|ui| match section {
                         PluginSection::Installed => {
                             self.render_installed_section(
                                 ui,
@@ -523,7 +477,7 @@ impl ShellView {
                 }
             }
 
-            let current_inspected_row = self.inspected_plugin_id().and_then(|id| {
+            let current_inspected_row = self.inspected_plugin_id.as_deref().and_then(|id| {
                 self.live
                     .as_ref()
                     .and_then(|l| l.local_plugins.as_ref())
@@ -542,8 +496,6 @@ impl ShellView {
         if let Some(rm) = pending_remove_opt.as_ref() {
             self.render_remove_confirm_modal(ui, rm);
         }
-
-        pump_test_tap(self);
     }
 }
 

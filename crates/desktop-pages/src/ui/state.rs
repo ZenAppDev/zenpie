@@ -19,14 +19,13 @@ pub(in crate::ui) use appearance::FontDownloadOutcome;
 use cpui::Ui;
 #[cfg(test)]
 use helpers::OTA_DOWNLOADING_MESSAGE;
-pub use helpers::{
-    APPLIED_NOTICE_AUTO_DISMISS, TOAST_AUTO_DISMISS, compact_host_port, format_bytes,
-    format_synced_ago, pipeline_status_to_config,
-};
 pub(in crate::ui) use helpers::{
     ApprovalLoadingContext, ApprovalModalState, OTA_CHECKING_MESSAGE, PaletteAction, PaletteItem,
-    apply_ota_update, dismiss_applied_ota_hint, filter_palette_items, is_applied_update_hint,
-    recover_startup_connection_status, row_key,
+    apply_ota_update, filter_palette_items, recover_startup_connection_status, row_key,
+};
+pub use helpers::{
+    TOAST_AUTO_DISMISS, compact_host_port, format_bytes, format_synced_ago,
+    pipeline_status_to_config,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -100,14 +99,6 @@ impl ShellView {
         }
 
         let now = Instant::now();
-        if let Some(deadline) = self.ota_hint_deadline
-            && now >= deadline
-        {
-            self.ota_hint_deadline = None;
-            if dismiss_applied_ota_hint(&mut self.ota_hint) {
-                changed = true;
-            }
-        }
         if let Some(deadline) = self.gateway_copied_until
             && now >= deadline
         {
@@ -537,13 +528,7 @@ impl ShellView {
                 {
                     self.ota_restarting = false;
                 }
-                let prev_hint = self.ota_hint.clone();
                 apply_ota_update(&mut self.ota_hint, &mut live.message, &mut live.ota, ota);
-                if self.ota_hint != prev_hint
-                    && self.ota_hint.as_deref().is_some_and(is_applied_update_hint)
-                {
-                    self.ota_hint_deadline = Some(Instant::now() + APPLIED_NOTICE_AUTO_DISMISS);
-                }
             }
             Update::QuitApp => {
                 self.pending_quit = true;
@@ -759,34 +744,6 @@ impl ShellView {
     }
 
     pub fn current_page(&self) -> crate::shell::PageId {
-        self.page.clone()
-    }
-
-    pub fn prepare_hide_to_tray(&mut self) -> crate::shell::PageId {
-        let (w, h, pos, maximized) = self.last_window_geometry;
-        self.bounds_save_deadline = None;
-        self.ota_hint_deadline = None;
-        self.font_download_rx = None;
-        self.downloading_fonts.clear();
-        self.remote_sheet_open = false;
-        self.pending_pairing_prefill = None;
-        self.drop_window_subviews();
-        if let Some(live) = &mut self.live {
-            live.prefs.window.maximized = maximized;
-            if !maximized && w >= size::MIN_WINDOW.0 && h >= size::MIN_WINDOW.1 {
-                live.prefs.window.width = w;
-                live.prefs.window.height = h;
-                if let Some((x, y)) = pos {
-                    live.prefs.window.x = Some(x);
-                    live.prefs.window.y = Some(y);
-                }
-            }
-        }
-        self.persist_prefs();
-        if let Some(live) = &self.live {
-            let _ = live.tx.send(Command::CloseForTray);
-        }
-        self.updates_rx = None;
         self.page.clone()
     }
 

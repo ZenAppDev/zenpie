@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::models::routing::*;
 
 use cpui::Ui;
@@ -20,9 +21,9 @@ enum RouterBannerAction {
 }
 
 fn padded_scroll_section(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
-    padded_page(ui).gap(14.0).children(|ui| {
-        scroll_column(ui).children(|ui| {
-            ui.column().w_fill().pb(24.0).gap(16.0).children(body);
+    padded_page(ui).gap(14.0).show(|ui| {
+        scroll_column(ui).show(|ui| {
+            ui.column().w_fill().pb(24.0).gap(16.0).show(body);
         });
     });
 }
@@ -38,7 +39,7 @@ impl ShellView {
             .fill()
             .bg(c(p.canvas))
             .overflow_hidden()
-            .children(|ui| {
+            .show(|ui| {
                 let availability = self
                     .live
                     .as_ref()
@@ -138,7 +139,7 @@ impl ShellView {
         };
         let mut triggered: Option<RouterBannerAction> = None;
         empty_state_card(ui, &p, IconName::Replace, title, desc, |ui| {
-            ui.row().items_center().gap(8.0).children(|ui| {
+            ui.row().items_center().gap(8.0).show(|ui| {
                 if ui.button(primary.0).primary().clicked() {
                     triggered = Some(primary.1.clone());
                 }

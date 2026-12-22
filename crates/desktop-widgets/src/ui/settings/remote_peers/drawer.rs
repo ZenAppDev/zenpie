@@ -2,6 +2,7 @@ use super::PeerFormState;
 use crate::pages::Status;
 use crate::session::{Command, WorkspaceServerSummary, WorkspaceTarget};
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, dot, drawer_header_bar, floating_page_drawer, hairline_h, label, mask_account,
     mono_chip, mono_text, scroll_column, subtle_pill, weight,
@@ -108,15 +109,15 @@ pub fn render_server_info_summary(
         .rounded(size::CARD_RADIUS)
         .bg(c(p.surface_container))
         .border(1.0, c(p.hairline))
-        .children(|ui| {
+        .show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
-                    ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                .show(|ui| {
+                    ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                         dot(ui, p, status_kind);
                         label(ui, type_scale::BODY, p.text_primary, status_text)
                             .font_weight(weight(600));
@@ -125,7 +126,7 @@ pub fn render_server_info_summary(
                             subtle_pill(ui, p, "当前工作区");
                         }
                     });
-                    ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                    ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                         if is_active && ui.button("切回本机").outline().clicked() {
                             quick_cmd = Some(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
                         }
@@ -148,7 +149,7 @@ pub fn render_server_info_summary(
                     });
                 });
 
-            ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+            ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                 subtle_pill(ui, p, mode_desc);
                 if let Some(ver) = version {
                     mono_chip(ui, p, format!("v{ver}"));
@@ -168,7 +169,7 @@ pub fn render_server_info_summary(
             });
 
             if let Some(inst) = instance_id {
-                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                     label(ui, type_scale::CAPTION, p.text_secondary, "实例标识");
                     mono_chip(ui, p, inst);
                 });
@@ -177,7 +178,7 @@ pub fn render_server_info_summary(
             if let Some(url) = current_inf
                 && !url.trim().is_empty()
             {
-                ui.row().flex_wrap().items_center().gap(6.0).children(|ui| {
+                ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
                     label(ui, type_scale::CAPTION, p.text_secondary, "当前连接地址");
                     mono_text(ui, p.text_secondary, mask_account(url, hide));
                 });
@@ -191,7 +192,7 @@ pub fn render_server_info_summary(
                     .rounded(size::COMPACT_TRACK_RADIUS)
                     .bg(c(p.error_soft))
                     .border(1.0, c_alpha(p.error, 0.28))
-                    .children(|ui| {
+                    .show(|ui| {
                         label(ui, type_scale::CAPTION, p.error, err).w_fill();
                     });
             }
@@ -263,7 +264,7 @@ pub fn render_peer_sheet(
             .px(20.0)
             .py(16.0)
             .gap(12.0)
-            .children(|ui| {
+            .show(|ui| {
                 if let Some(err) = &state.error {
                     label(ui, type_scale::SUB, p.error, err).w_fill();
                 }
@@ -292,7 +293,7 @@ pub fn render_peer_sheet(
                     }
                     hairline_h(ui, p);
                 } else {
-                    ui.column().w_fill().gap(4.0).children(|ui| {
+                    ui.column().w_fill().gap(4.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, "连接配对串");
                         let pairing_resp = ui
                             .textarea(&mut state.pairing_input)
@@ -314,8 +315,8 @@ pub fn render_peer_sheet(
                     hairline_h(ui, p);
                 }
 
-                ui.row().w_fill().gap(10.0).children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                ui.row().w_fill().gap(10.0).show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, "服务器标识");
                         if let Some(eid) = &state.editing_id {
                             ui.row()
@@ -324,7 +325,7 @@ pub fn render_peer_sheet(
                                 .py(7.0)
                                 .rounded(6.0)
                                 .bg(c(p.surface_container_high))
-                                .children(|ui| {
+                                .show(|ui| {
                                     mono_text(ui, p.text_secondary, eid);
                                 });
                         } else {
@@ -333,7 +334,7 @@ pub fn render_peer_sheet(
                                 .w_fill();
                         }
                     });
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, "显示名称");
                         let mut input = ui
                             .text_input(&mut state.name)
@@ -346,7 +347,7 @@ pub fn render_peer_sheet(
                     });
                 });
 
-                ui.column().w_fill().gap(4.0).children(|ui| {
+                ui.column().w_fill().gap(4.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_primary, "AI 接口地址");
                     ui.text_input(&mut state.inference_url)
                         .placeholder("https://zp.example.com 或 http://10.0.0.5:3625")
@@ -354,7 +355,7 @@ pub fn render_peer_sheet(
                         .w_fill();
                 });
 
-                ui.column().w_fill().gap(4.0).children(|ui| {
+                ui.column().w_fill().gap(4.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_primary, "AI 调用密钥");
                     ui.text_input(&mut state.api_key)
                         .password()
@@ -379,9 +380,9 @@ pub fn render_peer_sheet(
                         .w_fill();
                 });
 
-                ui.column().w_fill().gap(6.0).children(|ui| {
+                ui.column().w_fill().gap(6.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_primary, "所属网络范围");
-                    ui.row().flex_wrap().gap(6.0).items_center().children(|ui| {
+                    ui.row().flex_wrap().gap(6.0).items_center().show(|ui| {
                         for &(idx, lbl) in zone_opts {
                             let active = state.zone_idx == idx;
                             let btn = ui.button(lbl);
@@ -397,14 +398,14 @@ pub fn render_peer_sheet(
                     });
                 });
 
-                ui.row().w_fill().gap(10.0).children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                ui.row().w_fill().gap(10.0).show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, "环境备注（选填）");
                         ui.text_input(&mut state.env)
                             .placeholder("选填：环境备注，如 公司 / 家里 / 云服务器")
                             .w_fill();
                     });
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_primary, "独立代理（选填）");
                         ui.text_input(&mut state.proxy)
                             .placeholder("留空跟随全局代理，或填写 direct / http://127.0.0.1:7897")
@@ -413,7 +414,7 @@ pub fn render_peer_sheet(
                     });
                 });
 
-                ui.column().w_fill().gap(4.0).children(|ui| {
+                ui.column().w_fill().gap(4.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_primary, "管理接口地址（选填）");
                     ui.text_input(&mut state.admin_url)
                         .placeholder("选填：远程服务器管理接口地址，如 http://10.0.0.5:3626")
@@ -421,7 +422,7 @@ pub fn render_peer_sheet(
                         .w_fill();
                 });
 
-                ui.column().w_fill().gap(4.0).children(|ui| {
+                ui.column().w_fill().gap(4.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_primary, "管理密钥（选填）");
                     ui.text_input(&mut state.admin_key)
                         .password()
@@ -434,7 +435,7 @@ pub fn render_peer_sheet(
                         .w_fill();
                 });
 
-                ui.flow().w_fill().gap(16.0).children(|ui| {
+                ui.flow().w_fill().gap(16.0).show(|ui| {
                     ui.checkbox(&mut state.enabled, "允许本机直接调用这台服务器的 AI 模型");
                     ui.checkbox(&mut state.allow_insecure_http, "允许局域网 HTTP 连接");
                 });
@@ -450,8 +451,8 @@ pub fn render_peer_sheet(
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .children(|ui| {
-                    ui.row().items_center().gap(6.0).children(|ui| {
+                .show(|ui| {
+                    ui.row().items_center().gap(6.0).show(|ui| {
                         if state.confirm_remove {
                             if ui.button("确认移除").danger().clicked() {
                                 submit_cmd = state.build_remove_command();
@@ -464,7 +465,7 @@ pub fn render_peer_sheet(
                             state.confirm_remove = true;
                         }
                     });
-                    ui.row().items_center().gap(8.0).children(|ui| {
+                    ui.row().items_center().gap(8.0).show(|ui| {
                         if ui.button("取消").ghost().clicked() {
                             close_now = true;
                         }
@@ -488,7 +489,7 @@ pub fn render_peer_sheet(
                 .py(12.0)
                 .justify_end()
                 .gap(8.0)
-                .children(|ui| {
+                .show(|ui| {
                     if ui.button("取消").ghost().clicked() {
                         close_now = true;
                     }

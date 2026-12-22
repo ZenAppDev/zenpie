@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::Json;
+use crate::gateway::Json;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -126,7 +126,7 @@ pub(super) async fn local_mcp_catalog(
         .iter()
         .map(ReflectedTool::to_mcp_ctx_value)
         .collect();
-    let payload = serde_json::to_vec(&json!({
+    let payload = zenpie_x::json::to_vec(&json!({
         "ctx": {
             "agent": agent,
             "include_dynamic": include_dynamic,
@@ -138,7 +138,7 @@ pub(super) async fn local_mcp_catalog(
     }))
     .unwrap_or_default();
     let v = invoke_mcp_bus_with_oauth_retry(s, "discover-catalog", &payload, None).await?;
-    let items: Value = serde_json::from_slice(&v).unwrap_or(Value::Null);
+    let items: Value = zenpie_x::json::from_slice(&v).unwrap_or(Value::Null);
     let raw_items: Vec<Value> = match items {
         Value::Array(arr) => arr,
         _ => Vec::new(),
@@ -197,8 +197,10 @@ pub(super) async fn local_mcp_catalog(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string(),
-            load_mode: serde_json::from_value(t.get("load_mode").cloned().unwrap_or(Value::Null))
-                .unwrap_or_default(),
+            load_mode: zenpie_x::json::from_value(
+                t.get("load_mode").cloned().unwrap_or(Value::Null),
+            )
+            .unwrap_or_default(),
             schema,
             annotations,
             placeholder: t
@@ -294,7 +296,7 @@ async fn tool_schema(
         return schema.clone();
     }
     if s.bus.active(Slot::Mcp).is_some() {
-        let payload = serde_json::to_vec(&json!({
+        let payload = zenpie_x::json::to_vec(&json!({
             "ctx": {"agent": agent, "now_unix_secs": zenpie_x::now_unix_secs()},
             "tool-id": entry.id,
         }))
@@ -307,7 +309,7 @@ async fn tool_schema(
         )
         .await
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+        .and_then(|b| zenpie_x::json::from_slice(&b).ok())
         .unwrap_or_else(|| json!({"type": "object"}));
     }
     json!({"type": "object"})
@@ -422,13 +424,13 @@ async fn call_tool(
             req = req.header(federation_headers::AGENT, ag);
         }
         return match req
-            .body(serde_json::to_vec(&rpc_body).unwrap_or_default())
+            .body(zenpie_x::json::to_vec(&rpc_body).unwrap_or_default())
             .send()
             .await
         {
             Ok(resp) if resp.status().is_success() => {
                 let bytes = resp.bytes().await.unwrap_or_default();
-                let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                let v: Value = zenpie_x::json::from_slice(&bytes).unwrap_or(Value::Null);
                 let out = if let Some(res) = v.get("result") {
                     res.clone()
                 } else if let Some(err) = v.get("error") {
@@ -467,7 +469,7 @@ async fn call_tool(
     }
 
     if s.bus.active(Slot::Mcp).is_some() {
-        let payload = serde_json::to_vec(&json!({
+        let payload = zenpie_x::json::to_vec(&json!({
             "ctx": {"agent": agent, "now_unix_secs": zenpie_x::now_unix_secs()},
             "tool-id": entry.id,
             "args": args,
@@ -482,7 +484,7 @@ async fn call_tool(
         .await
         {
             Ok(bytes) => {
-                let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                let v: Value = zenpie_x::json::from_slice(&bytes).unwrap_or(Value::Null);
                 let out = if v.get("content").is_some_and(Value::is_array) {
                     v
                 } else {
@@ -552,7 +554,7 @@ fn unwrap_mcp_tool_call(name: &str, args: Value) -> (String, Value) {
         return (name.to_string(), args);
     }
     let parse_obj = |v: Value| match v {
-        Value::String(ref raw) => serde_json::from_str::<Value>(raw)
+        Value::String(ref raw) => zenpie_x::json::from_str::<Value>(raw)
             .ok()
             .filter(Value::is_object)
             .unwrap_or(v),
@@ -786,7 +788,7 @@ pub(super) async fn mcp(
         }
     }
 
-    let req: Value = match serde_json::from_slice(&body) {
+    let req: Value = match zenpie_x::json::from_slice(&body) {
         Ok(v) => v,
         Err(_) => {
             let err_resp = error(

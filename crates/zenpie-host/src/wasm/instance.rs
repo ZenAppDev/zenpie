@@ -420,7 +420,7 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
                 .map(|s| s.ctx.clone())
                 .ok_or_else(|| CallError::Trap("缺少调用作用域".into()))?;
             let envelope = match bus.invoke_raw(&ctx, &slot, &method, &payload).await {
-                Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(bytes) => match zenpie_x::json::from_slice::<Value>(&bytes) {
                     Ok(v) => json!({ "ok": v }),
                     Err(_) => {
                         json!({"err": PluginError::internal("总线返回的不是合法 JSON").to_wire()})

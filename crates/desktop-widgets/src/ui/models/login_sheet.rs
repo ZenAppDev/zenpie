@@ -3,6 +3,7 @@ use crate::hub::{Request, Response};
 use crate::local_import::{ProbedLocalImport, probe_local_import};
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     hairline_h, label, mono_text, segmented_control, tonal_section, weight,
 };
@@ -534,7 +535,7 @@ impl ProviderLoginOverlayState {
         ui.dialog(LOGIN_DIALOG_KEY)
             .title(format!("账号登录 · {provider_title}"))
             .children(|ui| {
-                ui.column().w(460.0).gap(12.0).children(|ui| {
+                ui.column().w(460.0).gap(12.0).show(|ui| {
                     hairline_h(ui, p);
 
                     if methods.len() > 1 {
@@ -580,14 +581,14 @@ impl ProviderLoginOverlayState {
                             );
                         } else {
                             if let Some(code) = &ch.user_code {
-                                tonal_section(ui, p).p(12.0).children(|ui| {
+                                tonal_section(ui, p).p(12.0).show(|ui| {
                                     ui.row()
                                         .w_fill()
                                         .items_center()
                                         .justify_between()
                                         .gap(10.0)
-                                        .children(|ui| {
-                                            ui.column().gap(2.0).children(|ui| {
+                                        .show(|ui| {
+                                            ui.column().gap(2.0).show(|ui| {
                                                 label(
                                                     ui,
                                                     type_scale::CAPTION,
@@ -608,7 +609,7 @@ impl ProviderLoginOverlayState {
                             }
 
                             if let Some(uri) = &ch.verification_uri {
-                                tonal_section(ui, p).p(12.0).gap(8.0).children(|ui| {
+                                tonal_section(ui, p).p(12.0).gap(8.0).show(|ui| {
                                     label(
                                         ui,
                                         type_scale::CAPTION,
@@ -616,7 +617,7 @@ impl ProviderLoginOverlayState {
                                         "授权登录页面地址",
                                     );
                                     mono_text(ui, p.text_primary, uri).selectable();
-                                    ui.row().gap(8.0).children(|ui| {
+                                    ui.row().gap(8.0).show(|ui| {
                                         if ui.button("在浏览器打开登录页").primary().clicked()
                                         {
                                             open_external_url(uri);
@@ -681,7 +682,7 @@ impl ProviderLoginOverlayState {
                         .pt(4.0)
                         .justify_end()
                         .gap(8.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             if ui.button("关闭").ghost().clicked() {
                                 close_clicked = true;
                             }

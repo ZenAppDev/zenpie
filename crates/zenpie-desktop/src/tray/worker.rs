@@ -444,9 +444,9 @@ impl SyncWorker {
                     Wake::Sse(Some(Ok(event))) => {
                         let mut force_host_refresh = false;
                         if event.event.trim() == "request.phase" {
-                            if let Ok(req) =
-                                serde_json::from_value::<zenpie_api::InFlightRequest>(event.data)
-                            {
+                            if let Ok(req) = zenpie_x::json::from_value::<zenpie_api::InFlightRequest>(
+                                event.data,
+                            ) {
                                 let terminal = req.phase.is_terminal();
                                 self.idle_ota_earliest_at = Some(
                                     tokio::time::Instant::now()

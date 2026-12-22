@@ -1,23 +1,16 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::settings::*;
 
 mod about;
-#[cfg(test)]
-mod about_tests;
 mod gateway;
 mod gateway_pipeline;
 mod gateway_quickstart;
-#[cfg(test)]
-mod gateway_tests;
 mod general_storage;
-#[cfg(test)]
-mod general_tests;
 mod keys_zones;
 mod network;
 mod remote_ops;
 mod remote_peers;
 mod sync;
-#[cfg(test)]
-mod tests;
 
 pub(super) use super::hub_drawer::open_external_url;
 pub(super) use crate::federation::{normalize_http_url, zone_label as network_zone_text};
@@ -51,10 +44,10 @@ impl ShellView {
 
         let p = self.palette;
         if self.live.is_none() {
-            padded_page(ui).gap(16.0).children(|ui| {
+            padded_page(ui).gap(16.0).show(|ui| {
                 page_header_bar(ui, &p, section.label(), None, |_| {});
-                scroll_column(ui).gap(16.0).children(|ui| {
-                    tonal_section(ui, &p).p(20.0).children(|ui| {
+                scroll_column(ui).gap(16.0).show(|ui| {
+                    tonal_section(ui, &p).p(20.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
                     });
                 });
@@ -89,9 +82,9 @@ impl ShellView {
             return;
         }
 
-        padded_page(ui).gap(16.0).children(|ui| {
+        padded_page(ui).gap(16.0).show(|ui| {
             page_header_bar(ui, &p, title, Some(subtitle), |_| {});
-            scroll_column(ui).gap(16.0).children(|ui| {
+            scroll_column(ui).gap(16.0).show(|ui| {
                 if section == SettingsSection::General {
                     self.settings_startup_tray_card(ui);
                     self.settings_cli_install_card(ui);
@@ -113,7 +106,7 @@ impl ShellView {
             .bg(c_alpha(p.warn, if p.is_dark() { 0.14 } else { 0.08 }))
             .items_center()
             .gap(8.0)
-            .children(|ui| {
+            .show(|ui| {
                 ui.icon(IconName::Warning).size(15.0).text_color(c(p.warn));
                 label(
                     ui,

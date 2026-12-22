@@ -935,7 +935,7 @@ async fn get_video_content(
     );
     let Ok(mut out) = plugin
         .call_with_bodies(&call_ctx, "provider", "call", Vec::new(), move |_| {
-            serde_json::to_vec(&json!({
+            zenpie_x::json::to_vec(&json!({
                 "provider-id": provider_id,
                 "cred": {"pool": pool},
                 "req": {

@@ -301,7 +301,7 @@ impl StreamTelemetryTracker {
                 .saturating_add(payload.len().min(512) as u64);
             return;
         }
-        if let Ok(val) = serde_json::from_str::<Value>(payload) {
+        if let Ok(val) = zenpie_x::json::from_str::<Value>(payload) {
             self.inspect_json_value(&val, now_ms, true);
         }
     }
@@ -777,7 +777,7 @@ impl StreamTelemetryTracker {
             TelemetryMode::Json => {
                 if !self.json_overflow && !self.json_buf.is_empty() {
                     let raw = std::mem::take(&mut self.json_buf);
-                    if let Ok(val) = serde_json::from_slice::<Value>(&raw) {
+                    if let Ok(val) = zenpie_x::json::from_slice::<Value>(&raw) {
                         match val {
                             Value::Array(items) => {
                                 for item in &items {

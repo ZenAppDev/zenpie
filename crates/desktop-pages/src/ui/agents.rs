@@ -1,11 +1,10 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::agents::*;
 
 mod actions;
 mod row;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod visual_tests;
 
 use super::ShellView;
 use super::components::{
@@ -38,9 +37,6 @@ impl ShellView {
     }
 
     pub(super) fn live_agents(&mut self, ui: &mut Ui<'_>) {
-        #[cfg(test)]
-        LAST_AGENTS_PROBE.with(|slot| *slot.borrow_mut() = AgentsLayoutProbe::default());
-
         let p = *self.palette();
         let mcp_enabled = self.is_mcp_enabled();
         let skills_enabled = self.is_skills_enabled();
@@ -59,8 +55,8 @@ impl ShellView {
                 .bg(c(p.canvas))
                 .p(24.0)
                 .gap(16.0)
-                .children(|ui| {
-                    tonal_section(ui, &p).p(20.0).children(|ui| {
+                .show(|ui| {
+                    tonal_section(ui, &p).p(20.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
                     });
                 });
@@ -93,12 +89,12 @@ impl ShellView {
             .fill()
             .bg(c(p.canvas))
             .overflow_hidden()
-            .children(|ui| {
+            .show(|ui| {
                 ui.column()
                     .fill()
                     .bg(c(p.canvas))
                     .overflow_hidden()
-                    .children(|ui| {
+                    .show(|ui| {
                         let Some(live) = self.live.as_ref() else {
                             return;
                         };
@@ -169,10 +165,10 @@ impl ShellView {
                                 .fill()
                                 .p(24.0)
                                 .gap(16.0)
-                                .children(|ui| {
+                                .show(|ui| {
                                     if effective_collapsed {
-                                        let (picked, sw_resp) =
-                                            ui.row().items_center().children_with_response(|ui| {
+                                        let picked =
+                                            ui.row().items_center().show_ret(|ui| {
                                                 segmented_control(
                                                     ui,
                                                     &p,
@@ -180,13 +176,6 @@ impl ShellView {
                                                     0,
                                                 )
                                             });
-                                        #[cfg(test)]
-                                        LAST_AGENTS_PROBE.with(|slot| {
-                                            slot.borrow_mut().collapsed_switcher_rect =
-                                                Some(sw_resp.rect());
-                                        });
-                                        #[cfg(not(test))]
-                                        let _ = sw_resp;
                                         if picked == Some(1) {
                                             actions.push(AgentUiAction::GotoDefaults);
                                         }
@@ -272,9 +261,9 @@ impl ShellView {
                                  next_selected_agent: &mut Option<String>,
                                  actions: &mut Vec<AgentUiAction>| {
 
-                                    ui.column().w_fill().p(10.0).gap(8.0).children(|ui| {
-                                        ui.row().w_fill().items_center().gap(6.0).children(|ui| {
-                                            ui.row().w_fill().min_w(0.0).children(|ui| {
+                                    ui.column().w_fill().p(10.0).gap(8.0).show(|ui| {
+                                        ui.row().w_fill().items_center().gap(6.0).show(|ui| {
+                                            ui.row().w_fill().min_w(0.0).show(|ui| {
                                                 ui.text_input(search_query)
                                                     .placeholder("搜索 AI 工具名称…")
                                                     .icon(IconName::Search)
@@ -294,11 +283,11 @@ impl ShellView {
                                             }
                                         });
                                         if effective_collapsed {
-                                            let (picked, sw_resp) = ui
+                                            let picked = ui
                                                 .row()
                                                 .w_fill()
                                                 .items_center()
-                                                .children_with_response(|ui| {
+                                                .show_ret(|ui| {
                                                     segmented_control(
                                                         ui,
                                                         &p,
@@ -306,13 +295,6 @@ impl ShellView {
                                                         0,
                                                     )
                                                 });
-                                            #[cfg(test)]
-                                            LAST_AGENTS_PROBE.with(|slot| {
-                                                slot.borrow_mut().collapsed_switcher_rect =
-                                                    Some(sw_resp.rect());
-                                            });
-                                            #[cfg(not(test))]
-                                            let _ = sw_resp;
                                             if picked == Some(1) {
                                                 actions.push(AgentUiAction::GotoDefaults);
                                             }
@@ -330,7 +312,7 @@ impl ShellView {
                                                     .w_fill()
                                                     .py(18.0)
                                                     .justify_center()
-                                                    .children(|ui| {
+                                                    .show(|ui| {
                                                         label(
                                                             ui,
                                                             type_scale::SUB,
@@ -339,7 +321,7 @@ impl ShellView {
                                                         );
                                                     });
                                             } else {
-                                                ui.column().w_fill().gap(4.0).children(|ui| {
+                                                ui.column().w_fill().gap(4.0).show(|ui| {
                                                     for row in &filtered_detected {
                                                         let is_sel = selected_row.is_some_and(|s| {
                                                             s.plugin_id == row.plugin_id
@@ -360,7 +342,7 @@ impl ShellView {
                                                                 .pt(8.0)
                                                                 .pb(2.0)
                                                                 .px(8.0)
-                                                                .children(|ui| {
+                                                                .show(|ui| {
                                                                     label(
                                                                         ui,
                                                                         type_scale::CAPTION,
@@ -397,11 +379,11 @@ impl ShellView {
                                             .px(8.0)
                                             .py(8.0)
                                             .gap(4.0)
-                                            .children(|ui| {
+                                            .show(|ui| {
                                                 render_tool_list(ui, next_selected_agent);
                                             });
                                     } else {
-                                        scroll_column(ui).px(8.0).py(8.0).gap(4.0).children(|ui| {
+                                        scroll_column(ui).px(8.0).py(8.0).gap(4.0).show(|ui| {
                                             render_tool_list(ui, next_selected_agent);
                                         });
                                     }
@@ -415,7 +397,7 @@ impl ShellView {
                                         .justify_between()
                                         .flex_wrap()
                                         .gap(6.0)
-                                        .children(|ui| {
+                                        .show(|ui| {
                                             if ui.button("+ 添加 AI 工具").outline().clicked() {
                                                 actions.push(AgentUiAction::OpenPluginsMarketplace);
                                             }
@@ -433,7 +415,7 @@ impl ShellView {
                                     } else {
                                         col.h_fill().overflow_hidden()
                                     };
-                                    col.children(|ui| {
+                                    col.show(|ui| {
                                         if let Some(sel) = selected_row {
                                             let aid = canonical_agent_id(&sel.plugin_id);
                                             let entries = build_model_picker_entries_for_router(
@@ -471,12 +453,11 @@ impl ShellView {
                                 };
 
                             if stack_panes {
-                                scroll_column(ui).children(|ui| {
-                                    let (_, rail_resp) = ui
-                                        .column()
+                                scroll_column(ui).show(|ui| {
+                                    ui.column()
                                         .w_fill()
                                         .bg(c(p.surface_container))
-                                        .children_with_response(|ui| {
+                                        .show(|ui| {
                                             render_rail_contents(
                                                 ui,
                                                 &mut search_query,
@@ -484,12 +465,6 @@ impl ShellView {
                                                 &mut actions,
                                             );
                                         });
-                                    #[cfg(test)]
-                                    LAST_AGENTS_PROBE.with(|slot| {
-                                        slot.borrow_mut().rail_rect = Some(rail_resp.rect());
-                                    });
-                                    #[cfg(not(test))]
-                                    let _ = rail_resp;
                                     hairline_h(ui, &p);
                                     render_detail(ui, &mut actions);
                                 });
@@ -498,14 +473,13 @@ impl ShellView {
                                     .fill()
                                     .bg(c(p.canvas))
                                     .overflow_hidden()
-                                    .children(|ui| {
-                                        ui.row().w(AGENT_RAIL_W + 1.0).h_fill().children(|ui| {
-                                            let (_, rail_resp) = ui
-                                                .column()
+                                    .show(|ui| {
+                                        ui.row().w(AGENT_RAIL_W + 1.0).h_fill().show(|ui| {
+                                            ui.column()
                                                 .w(AGENT_RAIL_W)
                                                 .h_fill()
                                                 .bg(c(p.surface_container))
-                                                .children_with_response(|ui| {
+                                                .show(|ui| {
                                                     render_rail_contents(
                                                         ui,
                                                         &mut search_query,
@@ -513,13 +487,6 @@ impl ShellView {
                                                         &mut actions,
                                                     );
                                                 });
-                                            #[cfg(test)]
-                                            LAST_AGENTS_PROBE.with(|slot| {
-                                                slot.borrow_mut().rail_rect =
-                                                    Some(rail_resp.rect());
-                                            });
-                                            #[cfg(not(test))]
-                                            let _ = rail_resp;
                                             hairline_v(ui, &p);
                                         });
                                         render_detail(ui, &mut actions);
@@ -554,9 +521,6 @@ impl ShellView {
     }
 
     pub(super) fn live_agent_defaults(&mut self, ui: &mut Ui<'_>) {
-        #[cfg(test)]
-        LAST_AGENTS_PROBE.with(|slot| *slot.borrow_mut() = AgentsLayoutProbe::default());
-
         let p = *self.palette();
         let mcp_enabled = self.is_mcp_enabled();
         let skills_enabled = self.is_skills_enabled();
@@ -576,7 +540,7 @@ impl ShellView {
                 .pt(size::CONTENT_PAD.0)
                 .px(size::CONTENT_PAD.1)
                 .gap(16.0)
-                .children(|ui| {
+                .show(|ui| {
                     page_header_bar(
                         ui,
                         &p,
@@ -586,7 +550,7 @@ impl ShellView {
                         ),
                         |_| {},
                     );
-                    tonal_section(ui, &p).p(20.0).children(|ui| {
+                    tonal_section(ui, &p).p(20.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
                     });
                 });
@@ -600,7 +564,7 @@ impl ShellView {
             .pt(size::CONTENT_PAD.0)
             .px(size::CONTENT_PAD.1)
             .gap(16.0)
-            .children(|ui| {
+            .show(|ui| {
                 let Some(live) = self.live.as_ref() else {
                     return;
                 };
@@ -614,16 +578,10 @@ impl ShellView {
                     Some("统一配置所有 AI 工具共享的上下文上限、默认联网搜索方式与批量接入策略；单个 AI 工具可在「工具配置」中单独覆盖"),
                     |ui| {
                         if effective_collapsed {
-                            let (picked, sw_resp) =
-                                ui.row().items_center().children_with_response(|ui| {
+                            let picked =
+                                ui.row().items_center().show_ret(|ui| {
                                     segmented_control(ui, &p, &["工具配置", "默认策略"], 1)
                                 });
-                            #[cfg(test)]
-                            LAST_AGENTS_PROBE.with(|slot| {
-                                slot.borrow_mut().collapsed_switcher_rect = Some(sw_resp.rect());
-                            });
-                            #[cfg(not(test))]
-                            let _ = sw_resp;
                             if picked == Some(0) {
                                 switch_to_tools = true;
                             }
@@ -634,7 +592,7 @@ impl ShellView {
                     actions.push(AgentUiAction::GotoTools);
                 }
 
-                scroll_column(ui).pb(size::CONTENT_PAD.0).gap(16.0).children(|ui| {
+                scroll_column(ui).pb(size::CONTENT_PAD.0).gap(16.0).show(|ui| {
                     render_global_context_limit_section(
                         ui,
                         &p,

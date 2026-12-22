@@ -1,6 +1,7 @@
 use super::matrix_view::ProtocolAction;
 use super::{MatrixCell, ProtocolEngineState, ProtocolMatrixModel};
 use crate::tokens::{Palette, size, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, hairline_h, label, segmented_control, subtle_pill, weight,
 };
@@ -37,7 +38,7 @@ pub fn render_target_mapping_chip(
         .rounded(size::COMPACT_TRACK_RADIUS)
         .bg(bg)
         .items_center()
-        .children(|ui| {
+        .show(|ui| {
             ui.icon(icon).size(12.0).text_color(c(fg));
             label(ui, type_scale::CAPTION, fg, target_label).font_weight(weight(600));
             label(ui, type_scale::CAPTION, fg, format!("· {mode_text}"));
@@ -56,15 +57,15 @@ pub fn render_compat_policy_controls(
     let strict_supported = !state.is_active() || matrix.supports_strict;
     let mut expose_warn = cfg.expose_warning_header;
 
-    ui.column().w_fill().gap(12.0).children(|ui| {
+    ui.column().w_fill().gap(12.0).show(|ui| {
         ui.row()
             .w_fill()
             .items_center()
             .justify_between()
             .flex_wrap()
             .gap(10.0)
-            .children(|ui| {
-                ui.column().w_fill().min_w(160.0).gap(2.0).children(|ui| {
+            .show(|ui| {
+                ui.column().w_fill().min_w(160.0).gap(2.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_primary, "参数不兼容时的处理")
                         .font_weight(weight(600));
                     label(
@@ -100,8 +101,8 @@ pub fn render_compat_policy_controls(
             .items_center()
             .justify_between()
             .gap(10.0)
-            .children(|ui| {
-                ui.column().w_fill().min_w(0.0).gap(2.0).children(|ui| {
+            .show(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_primary, "在响应头附带转换提示")
                         .font_weight(weight(600));
                     label(

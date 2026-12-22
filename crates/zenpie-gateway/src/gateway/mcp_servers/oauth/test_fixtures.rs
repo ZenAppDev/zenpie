@@ -3,10 +3,11 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::gateway::Json;
+use axum::Router;
 use axum::extract::State as AxumState;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use base64::Engine as _;
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -41,14 +42,14 @@ fn encode_form(pairs: &BTreeMap<String, String>) -> String {
 
 pub(super) async fn recv_json(resp: reqwest::Response) -> Value {
     let bytes = resp.bytes().await.expect("resp bytes");
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    zenpie_x::json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
 async fn post_json(client: &reqwest::Client, url: &str, body: &Value) -> reqwest::Response {
     client
         .post(url)
         .header("content-type", "application/json")
-        .body(serde_json::to_vec(body).expect("ser"))
+        .body(zenpie_x::json::to_vec(body).expect("ser"))
         .send()
         .await
         .expect("post json")
@@ -594,7 +595,7 @@ impl MockMcpOAuthPlugin {
             .expect("oauth pool")
             .to_string();
         let lease = self.shared.keypools.acquire(&self.plugin_id, &pool)?;
-        let mut cred: Value = serde_json::from_str(&lease.secret).expect("cred json");
+        let mut cred: Value = zenpie_x::json::from_str(&lease.secret).expect("cred json");
         let cur_hash = Self::access_hash_16(cred["access_token"].as_str().expect("access_token"));
         if let Some(stale) = call["stale_access_hash"].as_str()
             && stale != cur_hash
@@ -696,7 +697,7 @@ impl MockMcpOAuthPlugin {
         let url = rec["url"].as_str().expect("server url");
         let pool = rec["oauth"]["pool"].as_str().expect("oauth pool");
         let lease = self.shared.keypools.acquire(&self.plugin_id, pool)?;
-        let cred: Value = serde_json::from_str(&lease.secret).expect("cred json");
+        let cred: Value = zenpie_x::json::from_str(&lease.secret).expect("cred json");
         let access = cred["access_token"].as_str().expect("access_token");
         let resp = self
             .http
@@ -704,7 +705,7 @@ impl MockMcpOAuthPlugin {
             .header("authorization", format!("Bearer {access}"))
             .header("content-type", "application/json")
             .body(
-                serde_json::to_vec(
+                zenpie_x::json::to_vec(
                     &json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
                 )
                 .expect("rpc body"),
@@ -740,13 +741,13 @@ impl SlotHandler for MockMcpOAuthPlugin {
         Box::pin(async move {
             match method.as_str() {
                 "ui-decl#invoke-action" => {
-                    let v: Value = serde_json::from_slice(&payload).unwrap_or_default();
+                    let v: Value = zenpie_x::json::from_slice(&payload).unwrap_or_default();
                     let call = v.get("call").cloned().unwrap_or(Value::Null);
                     let wrapped = match plugin.handle_ui_action(call).await {
                         Ok(ok) => json!({"ok": ok}),
                         Err(e) => json!({"err": {"code": e.code.as_wit(), "message": e.message}}),
                     };
-                    Ok(serde_json::to_vec(&wrapped).expect("wrap ui-action"))
+                    Ok(zenpie_x::json::to_vec(&wrapped).expect("wrap ui-action"))
                 }
                 "discover-catalog" => {
                     let out = json!([{
@@ -756,10 +757,10 @@ impl SlotHandler for MockMcpOAuthPlugin {
                         "load_mode": "static",
                         "input_schema": {"type": "object"}
                     }]);
-                    Ok(serde_json::to_vec(&out).expect("catalog json"))
+                    Ok(zenpie_x::json::to_vec(&out).expect("catalog json"))
                 }
                 "call-tool" => {
-                    let v: Value = serde_json::from_slice(&payload).unwrap_or_default();
+                    let v: Value = zenpie_x::json::from_slice(&payload).unwrap_or_default();
                     let tool_id = v["tool-id"].as_str().unwrap_or_default();
                     let (sid, tool) = tool_id.split_once("::").expect("server::tool id");
                     let res = plugin
@@ -770,7 +771,7 @@ impl SlotHandler for MockMcpOAuthPlugin {
                         )
                         .await
                         .map_err(BusError::Plugin)?;
-                    Ok(serde_json::to_vec(&res).expect("call-tool result json"))
+                    Ok(zenpie_x::json::to_vec(&res).expect("call-tool result json"))
                 }
                 _ => Err(BusError::Plugin(PluginError::new(
                     ErrorCode::Unsupported,

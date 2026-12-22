@@ -167,7 +167,7 @@ impl PersistentLogSink {
         };
         let _ = zenpie_x::dirs::restrict_file(&path);
         for line in &batch {
-            if let Ok(json) = serde_json::to_string(line) {
+            if let Ok(json) = zenpie_x::json::to_string(line) {
                 let _ = writeln!(file, "{json}");
             }
         }
@@ -340,7 +340,7 @@ fn try_push_log_line(raw: &[u8], out_rev: &mut Vec<LogEntry>) {
     if trimmed.is_empty() {
         return;
     }
-    if let Ok(parsed) = serde_json::from_slice::<DiskLogLine>(trimmed) {
+    if let Ok(parsed) = zenpie_x::json::from_slice::<DiskLogLine>(trimmed) {
         out_rev.push(parsed.into());
     }
 }
@@ -570,7 +570,7 @@ mod tests {
 
         let mut older_buf = String::new();
         for idx in 0u64..1200 {
-            let line = serde_json::to_string(&DiskLogLine {
+            let line = zenpie_x::json::to_string(&DiskLogLine {
                 ts: 1000 + idx,
                 plugin: "zenpie".into(),
                 level: "info".into(),
@@ -597,7 +597,7 @@ mod tests {
                 newer_buf.push('\n');
             }
             newer_buf.push_str(
-                &serde_json::to_string(&DiskLogLine {
+                &zenpie_x::json::to_string(&DiskLogLine {
                     ts: 5000 + idx,
                     plugin: "zenpie".into(),
                     level: "warn".into(),
@@ -633,7 +633,7 @@ mod tests {
         let mut names = Vec::with_capacity(shards.len());
         for (idx, (suffix, ts)) in shards.iter().enumerate() {
             let name = format!("zenpie-{date}{suffix}.jsonl");
-            let line = serde_json::to_string(&DiskLogLine {
+            let line = zenpie_x::json::to_string(&DiskLogLine {
                 ts: *ts,
                 plugin: "zenpie".into(),
                 level: "info".into(),

@@ -241,7 +241,7 @@ pub fn save_agent_sync_policy(
         schema_version: 1,
         policies,
     };
-    let bytes = serde_json::to_vec_pretty(&file)
+    let bytes = zenpie_x::json::to_vec_pretty(&file)
         .map_err(|e| format!("序列化 {AGENT_POLICIES_FILE} 失败：{e}"))?;
     zenpie_x::atomic_write(&path, &bytes)
         .map_err(|e| format!("保存 {AGENT_POLICIES_FILE} 失败：{e}"))?;

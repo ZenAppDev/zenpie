@@ -1,3 +1,4 @@
+use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::key_sheet::mcp_sheets::*;
 
 #[cfg(test)]
@@ -201,47 +202,43 @@ fn render_single_key_sheet(
         if drawer_header_bar(ui, p, &title, None).clicked() {
             cancel_clicked = true;
         }
-        scroll_column(ui)
-            .px(20.0)
-            .py(16.0)
-            .gap(12.0)
-            .children(|ui| {
-                if let Some(err) = &st.meta.error {
-                    sheet_error_box(ui, p, err);
-                }
-                if let Some(ok) = &st.done {
-                    sheet_ok_box(ui, p, ok);
-                }
-                sheet_info_bar(ui, p, &info_line);
-                labeled_input(
-                    ui,
-                    p,
-                    "备注名称",
-                    Some("便于区分多把密钥"),
-                    &mut st.label,
-                    lbl_ph,
-                );
-                field_label(ui, p, key_lbl, Some("本地加密保存，点击右侧眼睛切换可见"));
-                let resp = ui
-                    .text_input(&mut st.secret)
-                    .password()
-                    .revealable()
-                    .autofocus()
-                    .placeholder(key_ph)
-                    .w_fill();
-                submit_clicked |= resp.submitted() && !busy;
+        scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
+            if let Some(err) = &st.meta.error {
+                sheet_error_box(ui, p, err);
+            }
+            if let Some(ok) = &st.done {
+                sheet_ok_box(ui, p, ok);
+            }
+            sheet_info_bar(ui, p, &info_line);
+            labeled_input(
+                ui,
+                p,
+                "备注名称",
+                Some("便于区分多把密钥"),
+                &mut st.label,
+                lbl_ph,
+            );
+            field_label(ui, p, key_lbl, Some("本地加密保存，点击右侧眼睛切换可见"));
+            let resp = ui
+                .text_input(&mut st.secret)
+                .password()
+                .revealable()
+                .autofocus()
+                .placeholder(key_ph)
+                .w_fill();
+            submit_clicked |= resp.submitted() && !busy;
 
-                ui.row().w_fill().gap(12.0).children(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                        field_label(ui, p, "权重", Some(">= 1"));
-                        ui.text_input(&mut st.weight).w_fill();
-                    });
-                    ui.column().w_fill().min_w(0.0).gap(4.0).children(|ui| {
-                        field_label(ui, p, "优先级", Some("数字越小越先使用"));
-                        ui.text_input(&mut st.priority).w_fill();
-                    });
+            ui.row().w_fill().gap(12.0).show(|ui| {
+                ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                    field_label(ui, p, "权重", Some(">= 1"));
+                    ui.text_input(&mut st.weight).w_fill();
+                });
+                ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                    field_label(ui, p, "优先级", Some("数字越小越先使用"));
+                    ui.text_input(&mut st.priority).w_fill();
                 });
             });
+        });
 
         hairline_h(ui, p);
         ui.row()
@@ -249,7 +246,7 @@ fn render_single_key_sheet(
             .px(20.0)
             .py(12.0)
             .justify_end()
-            .children(|ui| {
+            .show(|ui| {
                 let (c, s) = sheet_cancel_save(ui, busy, save_lbl);
                 cancel_clicked |= c;
                 submit_clicked |= s;
@@ -361,7 +358,7 @@ fn render_mcp_edit_sheet(
             .px(20.0)
             .py(16.0)
             .gap(12.0)
-            .children(|ui| {
+            .show(|ui| {
                 if let Some(err) = &st.meta.error {
                     sheet_error_box(ui, p, err);
                 }
@@ -418,7 +415,7 @@ fn render_mcp_edit_sheet(
                         .items_center()
                         .justify_between()
                         .gap(8.0)
-                        .children(|ui| {
+                        .show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -430,7 +427,7 @@ fn render_mcp_edit_sheet(
                                 },
                             )
                             .font_weight(weight(600));
-                            ui.row().flex_wrap().gap(6.0).children(|ui| {
+                            ui.row().flex_wrap().gap(6.0).show(|ui| {
                                 if is_stdio {
                                     if ui.button("+ 环境变量").outline().disabled(busy).clicked() {
                                         add_secret = Some((next_default_env_name(&st.secrets), false));
@@ -465,14 +462,14 @@ fn render_mcp_edit_sheet(
                                     .gap(8.0)
                                     .rounded(size::CARD_RADIUS)
                                     .bg(c(p.surface_container_high))
-                                    .children(|ui| {
+                                    .show(|ui| {
                                         ui.row()
                                             .w_fill()
                                             .flex_wrap()
                                             .items_center()
                                             .gap(8.0)
-                                            .children(|ui| {
-                                                ui.column().w_fill().min_w(140.0).children(|ui| {
+                                            .show(|ui| {
+                                                ui.column().w_fill().min_w(140.0).show(|ui| {
                                                     ui.text_input(&mut row.name)
                                                         .placeholder(if is_stdio {
                                                             "环境变量名，例如 API_KEY"
@@ -533,8 +530,8 @@ fn render_mcp_edit_sheet(
             .items_center()
             .justify_between()
             .gap(8.0)
-            .children(|ui| {
-                ui.row().items_center().gap(6.0).children(|ui| {
+            .show(|ui| {
+                ui.row().items_center().gap(6.0).show(|ui| {
                     if st.confirm_delete {
                         if ui
                             .button("确认永久删除服务")

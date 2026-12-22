@@ -454,7 +454,7 @@ async fn cold_eviction_releases_long_idle_lazy_module_and_recompiles_on_next_cal
         .await
         .expect("first lazy bus invoke");
     assert_eq!(
-        serde_json::from_slice::<Value>(&res).expect("json"),
+        zenpie_x::json::from_slice::<Value>(&res).expect("json"),
         json!({"tools": ["demo"]})
     );
     assert!(bus.active(Slot::Mcp).expect("mcp route").instantiated);
@@ -501,7 +501,7 @@ async fn cold_eviction_releases_long_idle_lazy_module_and_recompiles_on_next_cal
         .await
         .expect("re-invoke after cold eviction");
     assert_eq!(
-        serde_json::from_slice::<Value>(&res2).expect("json"),
+        zenpie_x::json::from_slice::<Value>(&res2).expect("json"),
         json!({"tools": ["demo"]})
     );
     assert!(bus.active(Slot::Mcp).expect("mcp route").instantiated);
@@ -696,7 +696,7 @@ async fn reclaim_activity_notifies_after_insert_and_skips_active_lazy_calls() {
         .expect("join slow call")
         .expect("slow call ok");
     assert_eq!(
-        serde_json::from_slice::<Value>(&res).expect("json"),
+        zenpie_x::json::from_slice::<Value>(&res).expect("json"),
         json!({"tools": ["slow"]})
     );
     let (active_at_wake, delay_at_wake) = wake_on_finish.await.expect("join finish wake");

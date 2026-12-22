@@ -88,7 +88,7 @@ impl CubicBezier {
         )
     }
 
-    #[cfg(any(test, feature = "test-probes"))]
+    #[cfg(test)]
     #[inline]
     pub fn tangent_at(&self, t: f32) -> Vec2 {
         let t = t.clamp(0.0, 1.0);

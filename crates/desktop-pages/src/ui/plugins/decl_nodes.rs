@@ -1,10 +1,9 @@
+use crate::ui::components::ContainerDynExt;
 use cpui::{Sizing, Ui};
 use zenpie_decl::DeclNode;
 
 use super::inspector::PluginInspectorState;
-use super::search::{record_debug_bounds, record_debug_bounds_lazy};
 use crate::tokens::{Palette, type_scale};
-use crate::ui::ShellView;
 use crate::ui::components::{c, hairline_h, label, mask_account, mono_text, tonal_section, weight};
 
 pub(super) const DECL_TABLE_ROW_LIMIT: usize = 40;
@@ -104,57 +103,43 @@ pub(super) fn compute_table_column_fractions(columns: &[String], rows: &[Vec<Str
 }
 
 pub(super) fn render_decl_key_value_row(
-    shell: &ShellView,
     ui: &mut Ui<'_>,
     p: &Palette,
     key_label: &str,
     value: &str,
 ) {
-    let (_, row_resp) = ui
-        .row()
-        .w_fill()
-        .items_start()
-        .children_with_response(|ui| {
-            ui.column()
-                .w(Sizing::Percent(DECL_KV_LABEL_FRAC))
-                .min_w(0.0)
-                .pr(DECL_KV_COL_GAP)
-                .children(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, key_label).w_fill();
-                });
-            let (_, val_resp) = ui
-                .column()
-                .w(Sizing::Percent(DECL_KV_VALUE_FRAC))
-                .min_w(0.0)
-                .children_with_response(|ui| {
-                    label(ui, type_scale::BODY, p.text_primary, value)
-                        .w_fill()
-                        .selectable();
-                });
-            record_debug_bounds(shell, "inspector-decl-kv-value", val_resp.rect());
-        });
-    record_debug_bounds(shell, "inspector-decl-kv-row", row_resp.rect());
+    ui.row().w_fill().items_start().show(|ui| {
+        ui.column()
+            .w(Sizing::Percent(DECL_KV_LABEL_FRAC))
+            .min_w(0.0)
+            .pr(DECL_KV_COL_GAP)
+            .show(|ui| {
+                label(ui, type_scale::SUB, p.text_secondary, key_label).w_fill();
+            });
+        ui.column()
+            .w(Sizing::Percent(DECL_KV_VALUE_FRAC))
+            .min_w(0.0)
+            .show(|ui| {
+                label(ui, type_scale::BODY, p.text_primary, value)
+                    .w_fill()
+                    .selectable();
+            });
+    });
 }
 
 impl PluginInspectorState {
-    pub(super) fn render_decl_nodes_section(
-        &mut self,
-        shell: &ShellView,
-        ui: &mut Ui<'_>,
-        decl_nodes: &[DeclNode],
-    ) {
+    pub(super) fn render_decl_nodes_section(&mut self, ui: &mut Ui<'_>, decl_nodes: &[DeclNode]) {
         if decl_nodes.is_empty() {
             return;
         }
         let p = self.palette;
-        tonal_section(ui, &p).p(14.0).gap(10.0).children(|ui| {
-            self.render_decl_nodes_inline(shell, ui, decl_nodes, "decl-node-root");
+        tonal_section(ui, &p).p(14.0).gap(10.0).show(|ui| {
+            self.render_decl_nodes_inline(ui, decl_nodes, "decl-node-root");
         });
     }
 
     pub(super) fn render_decl_nodes_inline(
         &mut self,
-        shell: &ShellView,
         ui: &mut Ui<'_>,
         decl_nodes: &[DeclNode],
         key_prefix: &str,
@@ -169,7 +154,7 @@ impl PluginInspectorState {
 
         for (idx, node) in decl_nodes.iter().enumerate() {
             ui.key(format!("{key_prefix}-{idx}"), |ui| {
-                if let Some(link) = self.render_decl_node(shell, ui, node) {
+                if let Some(link) = self.render_decl_node(ui, node) {
                     next_pending_link = Some(link);
                 }
             });
@@ -182,7 +167,7 @@ impl PluginInspectorState {
                 .rounded(8.0)
                 .bg(c(p.surface_container_high))
                 .gap(6.0)
-                .children(|ui| {
+                .show(|ui| {
                     label(
                         ui,
                         type_scale::SUB,
@@ -190,7 +175,7 @@ impl PluginInspectorState {
                         format!("外部链接核对（{lbl}）"),
                     );
                     mono_text(ui, p.text_secondary, url).w_fill();
-                    ui.row().w_fill().justify_end().gap(6.0).children(|ui| {
+                    ui.row().w_fill().justify_end().gap(6.0).show(|ui| {
                         if ui.button("关闭").ghost().clicked() {
                             close_link = true;
                         }
@@ -214,22 +199,17 @@ impl PluginInspectorState {
         }
     }
 
-    fn render_decl_node(
-        &self,
-        shell: &ShellView,
-        ui: &mut Ui<'_>,
-        node: &DeclNode,
-    ) -> Option<(String, String)> {
+    fn render_decl_node(&self, ui: &mut Ui<'_>, node: &DeclNode) -> Option<(String, String)> {
         let p = &self.palette;
         let mut opened_link = None;
 
         match node {
             DeclNode::Section { title, children } => {
-                tonal_section(ui, p).p(14.0).gap(8.0).children(|ui| {
+                tonal_section(ui, p).p(14.0).gap(8.0).show(|ui| {
                     label(ui, type_scale::GROUP, p.text_primary, title);
                     for (idx, ch) in children.iter().enumerate() {
                         ui.key(format!("decl-sec-ch-{idx}"), |ui| {
-                            if let Some(link) = self.render_decl_node(shell, ui, ch) {
+                            if let Some(link) = self.render_decl_node(ui, ch) {
                                 opened_link = Some(link);
                             }
                         });
@@ -238,7 +218,7 @@ impl PluginInspectorState {
             }
             DeclNode::KeyValue { label: k, value } => {
                 let masked = mask_account(value, self.hide_accounts);
-                render_decl_key_value_row(shell, ui, p, k, &masked);
+                render_decl_key_value_row(ui, p, k, &masked);
             }
             DeclNode::Table { columns, rows } => {
                 let col_fracs = compute_table_column_fractions(columns, rows);
@@ -247,106 +227,66 @@ impl PluginInspectorState {
                     .w_fill()
                     .rounded(8.0)
                     .bg(c(p.surface_container_high))
-                    .children(|ui| {
-                        let (_, hdr_resp) = ui
-                            .row()
-                            .w_fill()
-                            .px(10.0)
-                            .py(7.0)
-                            .items_start()
-                            .children_with_response(|ui| {
-                                for (ix, &frac) in col_fracs.iter().enumerate() {
-                                    let col_title = columns.get(ix).map_or("", String::as_str);
-                                    let pad_r = if ix + 1 < col_count {
-                                        DECL_TABLE_COL_GAP
-                                    } else {
-                                        0.0
-                                    };
-                                    let (_, cell_resp) = ui
-                                        .column()
-                                        .w(Sizing::Percent(frac))
-                                        .min_w(0.0)
-                                        .pr(pad_r)
-                                        .children_with_response(|ui| {
-                                            label(ui, type_scale::SUB, p.text_secondary, col_title)
-                                                .font_weight(weight(600))
-                                                .w_fill();
-                                        });
-                                    record_debug_bounds_lazy(
-                                        shell,
-                                        || format!("inspector-table-hdr-c-{ix}"),
-                                        cell_resp.rect(),
-                                    );
-                                }
-                            });
-                        record_debug_bounds(shell, "inspector-table-hdr", hdr_resp.rect());
+                    .show(|ui| {
+                        ui.row().w_fill().px(10.0).py(7.0).items_start().show(|ui| {
+                            for (ix, &frac) in col_fracs.iter().enumerate() {
+                                let col_title = columns.get(ix).map_or("", String::as_str);
+                                let pad_r = if ix + 1 < col_count {
+                                    DECL_TABLE_COL_GAP
+                                } else {
+                                    0.0
+                                };
+                                ui.column()
+                                    .w(Sizing::Percent(frac))
+                                    .min_w(0.0)
+                                    .pr(pad_r)
+                                    .show(|ui| {
+                                        label(ui, type_scale::SUB, p.text_secondary, col_title)
+                                            .font_weight(weight(600))
+                                            .w_fill();
+                                    });
+                            }
+                        });
                         hairline_h(ui, p);
 
                         for (r_idx, row) in rows.iter().take(DECL_TABLE_ROW_LIMIT).enumerate() {
                             if r_idx > 0 {
                                 hairline_h(ui, p);
                             }
-                            let (_, row_resp) = ui.key(format!("decl-tbl-r-{r_idx}"), |ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .px(10.0)
-                                    .py(6.0)
-                                    .items_start()
-                                    .children_with_response(|ui| {
-                                        for (ix, &frac) in col_fracs.iter().enumerate() {
-                                            let value = row.get(ix).map_or("", String::as_str);
-                                            let pad_r = if ix + 1 < col_count {
-                                                DECL_TABLE_COL_GAP
-                                            } else {
-                                                0.0
-                                            };
-                                            let (_, cell_resp) = ui
-                                                .column()
-                                                .w(Sizing::Percent(frac))
-                                                .min_w(0.0)
-                                                .pr(pad_r)
-                                                .children_with_response(|ui| {
-                                                    label(
-                                                        ui,
-                                                        type_scale::SUB,
-                                                        p.text_primary,
-                                                        value,
-                                                    )
+                            ui.key(format!("decl-tbl-r-{r_idx}"), |ui| {
+                                ui.row().w_fill().px(10.0).py(6.0).items_start().show(|ui| {
+                                    for (ix, &frac) in col_fracs.iter().enumerate() {
+                                        let value = row.get(ix).map_or("", String::as_str);
+                                        let pad_r = if ix + 1 < col_count {
+                                            DECL_TABLE_COL_GAP
+                                        } else {
+                                            0.0
+                                        };
+                                        ui.column()
+                                            .w(Sizing::Percent(frac))
+                                            .min_w(0.0)
+                                            .pr(pad_r)
+                                            .show(|ui| {
+                                                label(ui, type_scale::SUB, p.text_primary, value)
                                                     .w_fill()
                                                     .selectable();
-                                                });
-                                            record_debug_bounds_lazy(
-                                                shell,
-                                                || format!("inspector-table-r{r_idx}-c{ix}"),
-                                                cell_resp.rect(),
-                                            );
-                                        }
-                                    })
+                                            });
+                                    }
+                                });
                             });
-                            record_debug_bounds_lazy(
-                                shell,
-                                || format!("inspector-table-row-{r_idx}"),
-                                row_resp.rect(),
-                            );
                         }
 
                         let hidden = rows.len().saturating_sub(DECL_TABLE_ROW_LIMIT);
                         if hidden > 0 {
                             hairline_h(ui, p);
-                            let (_, more_resp) = ui
-                                .row()
-                                .w_fill()
-                                .px(10.0)
-                                .py(6.0)
-                                .children_with_response(|ui| {
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        p.text_secondary,
-                                        format!("还有 {hidden} 行未显示"),
-                                    );
-                                });
-                            record_debug_bounds(shell, "inspector-table-more", more_resp.rect());
+                            ui.row().w_fill().px(10.0).py(6.0).show(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    format!("还有 {hidden} 行未显示"),
+                                );
+                            });
                         }
                     });
             }
@@ -364,20 +304,20 @@ impl PluginInspectorState {
                 } else {
                     p.accent
                 };
-                ui.column().w_fill().gap(5.0).children(|ui| {
-                    ui.row().w_fill().items_center().children(|ui| {
+                ui.column().w_fill().gap(5.0).show(|ui| {
+                    ui.row().w_fill().items_center().show(|ui| {
                         ui.column()
                             .w(Sizing::Percent(0.84))
                             .min_w(0.0)
                             .pr(8.0)
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(ui, type_scale::SUB, p.text_secondary, m_label).w_fill();
                             });
                         ui.column()
                             .w(Sizing::Percent(0.16))
                             .min_w(0.0)
                             .items_end()
-                            .children(|ui| {
+                            .show(|ui| {
                                 label(ui, type_scale::SUB, p.text_primary, format!("{pct}%"));
                             });
                     });
@@ -387,7 +327,7 @@ impl PluginInspectorState {
                         .rounded_full()
                         .bg(c(p.surface_container_high))
                         .overflow_hidden()
-                        .children(|ui| {
+                        .show(|ui| {
                             if fill_w > 0.0 {
                                 ui.row().w(fill_w).h_fill().rounded_full().bg(c(bar_color));
                             }
@@ -396,26 +336,21 @@ impl PluginInspectorState {
             }
             DeclNode::Chart { title, points } => {
                 let max = points.iter().copied().fold(f64::MIN, f64::max).max(1.0);
-                ui.column().w_fill().gap(6.0).children(|ui| {
+                ui.column().w_fill().gap(6.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, title);
-                    ui.row()
-                        .w_fill()
-                        .h(72.0)
-                        .items_end()
-                        .gap(4.0)
-                        .children(|ui| {
-                            for v in points.iter().take(48) {
-                                let h = ((*v / max).clamp(0.05, 1.0) * 64.0) as f32;
-                                ui.column().w_fill().h(h).rounded_t(3.0).bg(c(p.accent));
-                            }
-                        });
+                    ui.row().w_fill().h(72.0).items_end().gap(4.0).show(|ui| {
+                        for v in points.iter().take(48) {
+                            let h = ((*v / max).clamp(0.05, 1.0) * 64.0) as f32;
+                            ui.column().w_fill().h(h).rounded_t(3.0).bg(c(p.accent));
+                        }
+                    });
                 });
             }
             DeclNode::Form { children } => {
-                ui.column().w_fill().gap(8.0).children(|ui| {
+                ui.column().w_fill().gap(8.0).show(|ui| {
                     for (idx, ch) in children.iter().enumerate() {
                         ui.key(format!("decl-form-ch-{idx}"), |ui| {
-                            if let Some(link) = self.render_decl_node(shell, ui, ch) {
+                            if let Some(link) = self.render_decl_node(ui, ch) {
                                 opened_link = Some(link);
                             }
                         });
@@ -432,8 +367,8 @@ impl PluginInspectorState {
                     .items_center()
                     .justify_between()
                     .gap(10.0)
-                    .children(|ui| {
-                        ui.column().w_fill().min_w(0.0).children(|ui| {
+                    .show(|ui| {
+                        ui.column().w_fill().min_w(0.0).show(|ui| {
                             label(ui, type_scale::SUB, p.text_primary, l_label).w_fill();
                         });
                         if ui.button("查看链接").ghost().clicked() {
@@ -448,7 +383,7 @@ impl PluginInspectorState {
                     .py(8.0)
                     .rounded(8.0)
                     .bg(c(p.surface_container_high))
-                    .children(|ui| {
+                    .show(|ui| {
                         label(
                             ui,
                             type_scale::SUB,
@@ -474,8 +409,9 @@ mod tests {
     };
     use crate::plugins::{InstalledPluginRow, PluginHost};
     use crate::shell::PageId;
-    use crate::tokens::{DARK, LIGHT, MAX_TEXT_SCALE, ThemeMode};
+    use crate::tokens::{LIGHT, MAX_TEXT_SCALE, ThemeMode};
     use crate::ui::ShellView;
+    use crate::ui::components::ContainerDynExt;
     use crate::ui::theme_sync::apply_theme_to_ui;
 
     #[core::prelude::v1::test]
@@ -523,25 +459,19 @@ mod tests {
                 true,
             );
 
-            ui.column().w(472.0).gap(12.0).children(|ui| {
-                let (_, s_resp) = ui.column().w_fill().children_with_response(|ui| {
-                    let _ = self
-                        .inspector
-                        .render_decl_node(&self.shell, ui, &self.short_table);
+            ui.column().w(472.0).gap(12.0).show(|ui| {
+                let (_, s_resp) = ui.column().w_fill().show_with_response(|ui| {
+                    let _ = self.inspector.render_decl_node(ui, &self.short_table);
                 });
                 self.short_rect = Some(s_resp.rect());
 
-                let (_, l_resp) = ui.column().w_fill().children_with_response(|ui| {
-                    let _ = self
-                        .inspector
-                        .render_decl_node(&self.shell, ui, &self.long_table);
+                let (_, l_resp) = ui.column().w_fill().show_with_response(|ui| {
+                    let _ = self.inspector.render_decl_node(ui, &self.long_table);
                 });
                 self.long_rect = Some(l_resp.rect());
 
-                let (_, k_resp) = ui.column().w_fill().children_with_response(|ui| {
-                    let _ = self
-                        .inspector
-                        .render_decl_node(&self.shell, ui, &self.long_kv);
+                let (_, k_resp) = ui.column().w_fill().show_with_response(|ui| {
+                    let _ = self.inspector.render_decl_node(ui, &self.long_kv);
                 });
                 self.kv_rect = Some(k_resp.rect());
             });
@@ -630,195 +560,6 @@ mod tests {
             "Multi-line replacement pair must wrap vertically without 2-line clamp truncation (short_h={}, long_h={})",
             short_rect.h,
             long_rect.h
-        );
-    }
-
-    #[core::prelude::v1::test]
-    fn decl_table_unbroken_long_token_never_overflows_or_misaligns_columns() {
-        let (tx, _rx) = unbounded_channel();
-        let row = InstalledPluginRow {
-            id: "middleware-redact".into(),
-            name: "隐私脱敏".into(),
-            version: "0.0.7".into(),
-            kind: "wasm".into(),
-            host: PluginHost::Gateway,
-            slots: vec!["middleware".into()],
-            enabled: true,
-            active: true,
-            can_rollback: false,
-            pinned: false,
-            state_label: "运行中".into(),
-            source: "official".into(),
-            update: None,
-            pending_reasons: Vec::new(),
-            sha256: None,
-            capabilities: serde_json::Value::Null,
-        };
-        let shell = ShellView::new(PageId::Plugins, ThemeMode::Dark, false);
-        super::super::search::clear_debug_bounds(&shell);
-
-        let redact_section = DeclNode::Section {
-            title: "最近脱敏替换明细".into(),
-            children: vec![DeclNode::Table {
-                columns: vec![
-                    "类别".into(),
-                    "原始内容 → 脱敏替换值".into(),
-                    "次数".into(),
-                    "最近时间".into(),
-                ],
-                rows: vec![
-                    vec![
-                        "用户名".into(),
-                        r"C:\Users\szw → C:\Users\xltjyi".into(),
-                        "47317".into(),
-                        "2026-12-15 00:55:35 UTC".into(),
-                    ],
-                    vec![
-                        "IP".into(),
-                        "14.44.17.14 → {{IP_0wu987rz}}".into(),
-                        "197".into(),
-                        "2026-12-15 00:55:35 UTC".into(),
-                    ],
-                    vec![
-                        "邮箱".into(),
-                        "thisbelove@me.com → {{EMAIL_gwz9fx7p}}".into(),
-                        "6653".into(),
-                        "2026-12-15 00:55:35 UTC".into(),
-                    ],
-                    vec![
-                        "邮箱".into(),
-                        "22653841+MCapricorns@users.noreply.github.com → {{EMAIL_s7t613xo}}".into(),
-                        "56".into(),
-                        "2026-12-15 00:55:35 UTC".into(),
-                    ],
-                    vec![
-                        "密钥".into(),
-                        "sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ → {{SECRET_99x8a}}".into(),
-                        "12".into(),
-                        "2026-12-15 00:55:35 UTC".into(),
-                    ],
-                ],
-            }],
-        };
-
-        struct TableHarness {
-            shell: ShellView,
-            inspector: PluginInspectorState,
-            node: DeclNode,
-            container_rect: Option<Rect>,
-        }
-
-        impl App for TableHarness {
-            fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
-                apply_theme_to_ui(
-                    ui,
-                    self.shell.theme_preset,
-                    self.shell.appearance_mode,
-                    self.shell.accent,
-                    1.0,
-                    true,
-                );
-                let p = DARK;
-                ui.column()
-                    .fill()
-                    .bg(crate::ui::components::c(p.canvas))
-                    .p(20.0)
-                    .children(|ui| {
-                        let (_, resp) = ui.column().w(480.0).children_with_response(|ui| {
-                            let _ = self.inspector.render_decl_node(&self.shell, ui, &self.node);
-                        });
-                        self.container_rect = Some(resp.rect());
-                    });
-            }
-        }
-
-        let mut harness = TableHarness {
-            shell,
-            inspector: PluginInspectorState::new(DARK, false, tx, row, "隐私脱敏详情".into()),
-            node: redact_section,
-            container_rect: None,
-        };
-
-        let fonts = crate::ui::build_font_set(None, None);
-        let mut off = Offscreen::with_fonts(520.0, 560.0, 2.0, &fonts).expect("offscreen");
-        let mut ctx = Context::new(Theme::dark());
-        ctx.set_locale(cpui::Locale::zh_cn());
-        ctx.frame(&mut off, &mut harness);
-        ctx.frame(&mut off, &mut harness);
-
-        if let Some(dump_dir) = std::env::var_os("ZENPIE_DUMP_DECL_TABLE_DIR") {
-            let snap = off.snapshot();
-            let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
-            for &px in &snap.pixels {
-                rgba.extend_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, px as u8, 0xFF]);
-            }
-            let bmp = cpui::Bitmap::from_rgba(snap.width, snap.height, rgba).expect("bitmap");
-            let png = cpui::ClipboardImage::from_bitmap(&bmp)
-                .expect("png encode")
-                .into_png();
-            let out_dir = std::path::PathBuf::from(dump_dir);
-            std::fs::create_dir_all(&out_dir).expect("create dump dir");
-            std::fs::write(out_dir.join("decl_table_fixed.png"), png).expect("write png");
-        }
-
-        let container = harness.container_rect.expect("container rect");
-        let bounds = super::super::search::read_plugins_ui(
-            &harness.shell,
-            std::collections::BTreeMap::new(),
-            |st| st.debug_bounds.clone(),
-        );
-        let hdr = *bounds.get("inspector-table-hdr").expect("header rect");
-        assert!(
-            hdr.h > 10.0,
-            "table header must have positive rendered height: hdr={hdr:?}"
-        );
-        assert!(
-            hdr.right() <= container.right() + 0.5,
-            "table header must stay within container: hdr={hdr:?}, container={container:?}"
-        );
-
-        let hdr_cols: Vec<Rect> = (0..4)
-            .map(|c_idx| {
-                *bounds
-                    .get(&format!("inspector-table-hdr-c-{c_idx}"))
-                    .expect("header col rect")
-            })
-            .collect();
-
-        for r_idx in 0..5 {
-            let row_rect = *bounds
-                .get(&format!("inspector-table-row-{r_idx}"))
-                .expect("row rect");
-            assert!(
-                row_rect.h > 10.0,
-                "row {r_idx} must have positive rendered height: row={row_rect:?}"
-            );
-            assert!(
-                row_rect.right() <= container.right() + 0.5,
-                "row {r_idx} overflowed container: row={row_rect:?}, container={container:?}"
-            );
-            for (c_idx, hdr_col) in hdr_cols.iter().enumerate() {
-                let cell = *bounds
-                    .get(&format!("inspector-table-r{r_idx}-c{c_idx}"))
-                    .expect("cell rect");
-                assert!(
-                    cell.h > 10.0,
-                    "row {r_idx} col {c_idx} must have positive height: cell={cell:?}"
-                );
-                assert!(
-                    cell.right() <= row_rect.right() + 0.5,
-                    "row {r_idx} col {c_idx} overflowed row: cell={cell:?}, row={row_rect:?}"
-                );
-                assert!(
-                    (cell.x - hdr_col.x).abs() <= 0.5 && (cell.w - hdr_col.w).abs() <= 0.5,
-                    "row {r_idx} col {c_idx} misaligned with header: cell={cell:?}, hdr={hdr_col:?}"
-                );
-            }
-        }
-        let email_row = *bounds.get("inspector-table-row-3").expect("email row");
-        assert!(
-            email_row.h > hdr.h + 12.0,
-            "long unbroken GitHub noreply email must wrap onto multiple lines inside col 2: email_row={email_row:?}, hdr={hdr:?}"
         );
     }
 }

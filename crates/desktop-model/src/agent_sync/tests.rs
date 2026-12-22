@@ -416,7 +416,7 @@ fn per_agent_default_model_promotes_or_prepends_and_collects_available_models() 
     );
 
     let legacy: AgentSyncPolicy =
-        serde_json::from_str(r#"{"mode":"merge","sync_models":true}"#).expect("legacy policy");
+        zenpie_x::json::from_str(r#"{"mode":"merge","sync_models":true}"#).expect("legacy policy");
     assert_eq!(legacy.default_model, None);
 }
 

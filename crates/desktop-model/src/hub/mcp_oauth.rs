@@ -350,7 +350,7 @@ mod tests {
                 let resp_body = if first_line.starts_with("GET /api/v1/plugins/") {
                     json!({ "hosts": granted_srv.lock().expect("hosts lock").clone() }).to_string()
                 } else if first_line.starts_with("PUT /api/v1/plugins/") {
-                    if let Ok(v) = serde_json::from_str::<Value>(body_part)
+                    if let Ok(v) = zenpie_x::json::from_str::<Value>(body_part)
                         && let Some(arr) = v["hosts"].as_array()
                     {
                         *granted_srv.lock().expect("hosts lock") = arr

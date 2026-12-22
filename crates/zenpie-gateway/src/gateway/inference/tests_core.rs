@@ -936,7 +936,7 @@ async fn telemetry_generic_fallback_and_protocol_manager_spec_cache_work_end_to_
                     }
                 }
             });
-            let bytes = serde_json::to_vec(&out).unwrap_or_default();
+            let bytes = zenpie_x::json::to_vec(&out).unwrap_or_default();
             Box::pin(async move { Ok(bytes) })
         }
     }

@@ -116,7 +116,7 @@ impl fmt::Debug for StdioRequest {
 
 impl StdioRequest {
     pub(crate) fn parse(value: &Value) -> Result<Self, PluginError> {
-        let mut req: Self = serde_json::from_value(value.clone())
+        let mut req: Self = zenpie_x::json::from_value(value.clone())
             .map_err(|e| PluginError::invalid_input(format!("stdio 请求无效：{e}")))?;
         req.command = req.command.trim().to_string();
         req.validate()?;
@@ -366,7 +366,7 @@ async fn run_steps(
 }
 
 async fn write_frame(stdin: &mut ChildStdin, value: &Value) -> Result<(), PluginError> {
-    let mut bytes = serde_json::to_vec(value)
+    let mut bytes = zenpie_x::json::to_vec(value)
         .map_err(|e| PluginError::internal(format!("编码 stdio JSON 行失败：{e}")))?;
     bytes.push(b'\n');
     stdin
@@ -406,7 +406,7 @@ impl LineReader {
                     self.buf.drain(..=pos);
                     continue;
                 }
-                let parsed = serde_json::from_slice(trimmed)
+                let parsed = zenpie_x::json::from_slice(trimmed)
                     .map_err(|e| PluginError::internal(format!("stdio 子进程返回非 JSON 行：{e}")));
                 self.buf.drain(..=pos);
                 return parsed;
@@ -473,7 +473,7 @@ mod tests {
         let mut saw_server_req_rejection = false;
         for line in stdin.lock().lines() {
             let line = line.expect("fixture stdin");
-            let msg: Value = serde_json::from_str(&line).expect("fixture message");
+            let msg: Value = zenpie_x::json::from_str(&line).expect("fixture message");
             if msg.get("error").is_some() && msg.get("id") == Some(&json!("srv-1")) {
                 saw_server_req_rejection = msg["error"]["code"] == -32601;
                 continue;
