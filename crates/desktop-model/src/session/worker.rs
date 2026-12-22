@@ -670,6 +670,8 @@ pub async fn run(
     plugin_sync_interval.tick().await;
 
     let mut active_inflight_ids: BTreeSet<String> = BTreeSet::new();
+    let _ = rt.host.cleanup_stale_staging_dirs();
+    let mut last_local_plugins_rev = rt.host.local_plugins_rev();
 
     loop {
         let local_intentionally_stopped = rt.active_workspace.is_local() && rt.local_daemon_stopped;
@@ -797,6 +799,14 @@ pub async fn run(
                 }
             }
             _ = plugin_sync_interval.tick(), if !local_intentionally_stopped => {
+                if rt.active_workspace.is_local() {
+                    let rev = rt.host.local_plugins_rev();
+                    if rev != last_local_plugins_rev {
+                        last_local_plugins_rev = rev;
+                        let _ = rt.host.refresh().await;
+                        push_plugins_local(&rt.plugins, false, tx).await;
+                    }
+                }
                 spawn_catalog_sync(rt.make_sync_ctx(tx), false, false);
             }
             Some(bg) = ota_bg_rx.recv() => {
@@ -811,6 +821,9 @@ pub async fn run(
                 }
                 if rt.active_workspace != prev_workspace {
                     active_inflight_ids.clear();
+                }
+                if rt.active_workspace.is_local() {
+                    last_local_plugins_rev = rt.host.local_plugins_rev();
                 }
             }
             ev = async {
@@ -929,6 +942,10 @@ pub async fn run(
                                 push_traces(&rt.admin, &[], tx).await;
                             }
                         }
+                        if rt.active_workspace.is_local() {
+                            let _ = rt.host.refresh().await;
+                            last_local_plugins_rev = rt.host.local_plugins_rev();
+                        }
                         push_plugins_local(&rt.plugins, false, tx).await;
                         if let Some(scope) = AutoResyncScope::for_sse_event(&e.event)
                             && let Some(ctx) = rt.make_auto_resync_ctx(tx)
@@ -964,22 +981,6 @@ pub async fn run(
         }
     }
 
-    drain_pending_shutdown_commands(
-        &rt.config_dir,
-        &mut rt.closing_for_tray,
-        &mut rt.updater,
-        &mut commands,
-    );
-
-    if !rt.restarting_for_update
-        && !rt.closing_for_tray
-        && let Some(u) = &mut rt.updater
-        && u.is_ready()
-    {
-        if let Some(c) = rt.ctl.take() {
-            let _ = c.stop().await;
-        }
-        u.keep_armed_until_exit();
-    }
+    drain_pending_shutdown_commands(&rt.config_dir, &mut rt.closing_for_tray, &mut commands);
     Ok(())
 }

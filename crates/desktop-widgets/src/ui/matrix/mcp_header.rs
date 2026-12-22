@@ -5,7 +5,7 @@ use crate::matrix::{Capability, MatrixFilter};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, label, pointer_on_hover, segmented_control, state_layer_hover, weight,
+    filter_chip, label, pointer_on_hover, segmented_control, state_layer_hover,
 };
 use crate::ui::hub_drawer::format_synced_ago;
 use cpui::Ui;
@@ -29,46 +29,6 @@ pub fn render_text_link(ui: &mut Ui<'_>, p: &Palette, text: &str) -> bool {
         .hover(|s| s.bg(hover_bg))
         .show_with_response(|ui| {
             label(ui, type_scale::SUB, p.accent_text(), text);
-        });
-    pointer_on_hover(ui, &resp);
-    resp.clicked()
-}
-
-pub fn render_full_pill(ui: &mut Ui<'_>, p: &Palette, text: &str, active: bool) -> bool {
-    let hover_bg = state_layer_hover(p, false);
-    let (_, resp) = ui
-        .row()
-        .min_h(32.0)
-        .px(12.0)
-        .py(4.0)
-        .rounded_full()
-        .bg(c(if active {
-            p.primary_container
-        } else {
-            p.surface_container
-        }))
-        .border(
-            1.0,
-            c(if active {
-                p.primary_container
-            } else {
-                p.hairline
-            }),
-        )
-        .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
-        .items_center()
-        .show_with_response(|ui| {
-            label(
-                ui,
-                type_scale::SUB,
-                if active {
-                    p.on_primary_container
-                } else {
-                    p.text_secondary
-                },
-                text,
-            )
-            .font_weight(weight(if active { 600 } else { 500 }));
         });
     pointer_on_hover(ui, &resp);
     resp.clicked()
@@ -400,7 +360,7 @@ impl MatrixWorkbenchState {
                                         MatrixFilter::Unassigned => unassigned_total,
                                     };
                                     let text = format!("{} ({count})", f.label());
-                                    if render_full_pill(ui, &p, &text, filter == f) {
+                                    if filter_chip(ui, &p, &text, filter == f).clicked() {
                                         self.set_active_filter(cap, f);
                                     }
                                 }
@@ -414,7 +374,7 @@ impl MatrixWorkbenchState {
                                         .mcp_directory
                                         .category_code
                                         .eq_ignore_ascii_case(&cat.code);
-                                    if render_full_pill(ui, &p, &cat.label, active) {
+                                    if filter_chip(ui, &p, &cat.label, active).clicked() {
                                         self.mcp_directory.category_code = cat.code.clone();
                                     }
                                 }
@@ -428,7 +388,7 @@ impl MatrixWorkbenchState {
                                         .skills_directory
                                         .topic_code
                                         .eq_ignore_ascii_case(&topic.code);
-                                    if render_full_pill(ui, &p, &topic.label, active) {
+                                    if filter_chip(ui, &p, &topic.label, active).clicked() {
                                         self.skills_directory.topic_code = topic.code.clone();
                                     }
                                 }

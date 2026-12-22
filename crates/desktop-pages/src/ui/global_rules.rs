@@ -5,7 +5,7 @@ use cpui_icons::IconName;
 use super::ShellView;
 use super::components::{
     c, c_alpha, dot, hairline_h, label, mono_chip, padded_page, page_header_bar, status_pill,
-    subtle_pill, tonal_section,
+    subtle_pill, surface_card,
 };
 use super::state::format_bytes;
 use crate::pages::Status;
@@ -106,7 +106,7 @@ impl ShellView {
                     Some("集中编写所有 AI 工具共享的全局规则（AGENTS.md），按需同步到各 AI 工具"),
                     |_| {},
                 );
-                tonal_section(ui, &p).p(20.0).show(|ui| {
+                surface_card(ui, &p).p(20.0).show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
                 });
             });
@@ -170,8 +170,6 @@ impl ShellView {
             "正在编辑当前远程服务器的全局规则（AGENTS.md），保存后将在该服务器生效"
         };
 
-        let card_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
-
         let mut save_content: Option<String> = None;
         let mut reset_draft = false;
         let mut insert_template = false;
@@ -182,21 +180,9 @@ impl ShellView {
             .show(|ui| {
                 page_header_bar(ui, &p, "全局规则", Some(subtitle), |_| {});
 
-
-
-
-                let (_, card_resp) = ui
-                    .column()
-                    .w_fill()
+                let (_, card_resp) = surface_card(ui, &p)
                     .h_fill()
                     .min_h(260.0)
-                    .p(1.0)
-                    .rounded(size::CARD_RADIUS)
-                    .bg(c_alpha(p.surface_container_low, card_alpha))
-                    .border(
-                        1.0,
-                        c_alpha(p.hairline, if p.is_dark() { 0.85 } else { 0.9 }),
-                    )
                     .overflow_hidden()
                     .show_with_response(|ui| {
 

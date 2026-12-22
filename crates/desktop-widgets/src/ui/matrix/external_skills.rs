@@ -6,11 +6,11 @@ use crate::tokens::{Palette, size, type_scale};
 use crate::ui::agents::model_list::render_checkbox;
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, dot, floating_page_drawer_sized, hairline_h, label, pointer_on_hover, scroll_column,
+    c, dot, hairline_h, label, modal_window_sized, pointer_on_hover, scroll_column,
     state_layer_hover, status_color, status_pill, weight,
 };
-use crate::ui::motion::slide_over_progress;
-use cpui::{Key, Ui};
+use crate::ui::motion::modal_progress;
+use cpui::Ui;
 use cpui_icons::IconName;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ use zenpie_agent::{
 };
 use zenpie_decl::{LoadMode, Targets};
 
-pub const EXTERNAL_SKILLS_DRAWER_W: f32 = 460.0;
+pub const EXTERNAL_SKILLS_DRAWER_W: f32 = 620.0;
 
 pub fn build_adopt_request(
     skill: &ExternalSkill,
@@ -200,7 +200,7 @@ impl MatrixWorkbenchState {
         }
 
         let is_open = self.external_skills_drawer_open;
-        let progress = slide_over_progress(
+        let progress = modal_progress(
             ui,
             "external-skills-slide-over",
             is_open,
@@ -248,77 +248,94 @@ impl MatrixWorkbenchState {
         let mut remove_broken: Option<PathBuf> = None;
         let mut remove_invalid_local: Option<PathBuf> = None;
 
-        let drawer = floating_page_drawer_sized(ui, &p, EXTERNAL_SKILLS_DRAWER_W, progress, |ui| {
-            ui.row()
-                .w_fill()
-                .px(20.0)
-                .py(16.0)
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .show(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(3.0).show(|ui| {
-                        ui.row().items_center().gap(8.0).show(|ui| {
+        let allow_escape = is_open
+            && !props.key_sheet_open
+            && self.paste_sheet.is_none()
+            && !self.mcp_sources_open
+            && self.skills_directory.modal.is_none();
+        let modal = modal_window_sized(
+            ui,
+            &p,
+            EXTERNAL_SKILLS_DRAWER_W,
+            660.0,
+            progress,
+            allow_escape,
+            |ui| {
+                ui.row()
+                    .w_fill()
+                    .px(20.0)
+                    .py(16.0)
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .show(|ui| {
+                        ui.column().w_fill().min_w(0.0).gap(3.0).show(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::GROUP,
+                                    p.text_primary,
+                                    "未纳入 ZenPie 的技能",
+                                )
+                                .font_weight(weight(600))
+                                .truncate();
+                                ui.row()
+                                    .px(6.0)
+                                    .py(1.0)
+                                    .rounded(6.0)
+                                    .bg(c(p.surface_container_high))
+                                    .show(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::CAPTION,
+                                            p.text_secondary,
+                                            total_count,
+                                        )
+                                        .font_weight(weight(600));
+                                    });
+                            });
                             label(
                                 ui,
-                                type_scale::GROUP,
-                                p.text_primary,
-                                "未纳入 ZenPie 的技能",
-                            )
-                            .font_weight(weight(600))
-                            .truncate();
-                            ui.row()
-                                .px(6.0)
-                                .py(1.0)
-                                .rounded(6.0)
-                                .bg(c(p.surface_container_high))
-                                .show(|ui| {
-                                    label(ui, type_scale::CAPTION, p.text_secondary, total_count)
-                                        .font_weight(weight(600));
-                                });
+                                type_scale::CAPTION,
+                                p.text_secondary,
+                                "已自动扫描本机 AI 工具目录，勾选即可统一纳管",
+                            );
                         });
-                        label(
-                            ui,
-                            type_scale::CAPTION,
-                            p.text_secondary,
-                            "已自动扫描本机 AI 工具目录，勾选即可统一纳管",
-                        );
+                        ui.row().items_center().gap(4.0).show(|ui| {
+                            let refresh_resp = ui
+                                .button(if loading {
+                                    "扫描中…"
+                                } else {
+                                    "重新扫描"
+                                })
+                                .icon(IconName::Refresh)
+                                .ghost()
+                                .icon_only()
+                                .tooltip(if loading {
+                                    "正在扫描本机技能目录…"
+                                } else {
+                                    "重新扫描"
+                                })
+                                .disabled(loading)
+                                .response();
+                            if refresh_resp.clicked() {
+                                let _ = props.tx.send(Command::ScanExternalSkills);
+                            }
+                            let close_resp = ui
+                                .button("关闭")
+                                .icon(IconName::Close)
+                                .ghost()
+                                .icon_only()
+                                .tooltip("关闭")
+                                .response();
+                            if close_resp.clicked() {
+                                close_requested = true;
+                            }
+                        });
                     });
-                    ui.row().items_center().gap(4.0).show(|ui| {
-                        let refresh_resp = ui
-                            .button(if loading {
-                                "扫描中…"
-                            } else {
-                                "重新扫描"
-                            })
-                            .icon(IconName::Refresh)
-                            .ghost()
-                            .icon_only()
-                            .tooltip(if loading {
-                                "正在扫描本机技能目录…"
-                            } else {
-                                "重新扫描"
-                            })
-                            .disabled(loading)
-                            .response();
-                        if refresh_resp.clicked() {
-                            let _ = props.tx.send(Command::ScanExternalSkills);
-                        }
-                        let close_resp = ui
-                            .button("关闭")
-                            .icon(IconName::Close)
-                            .ghost()
-                            .icon_only()
-                            .tooltip("关闭")
-                            .response();
-                        if close_resp.clicked() {
-                            close_requested = true;
-                        }
-                    });
-                });
-            hairline_h(ui, &p);
+                hairline_h(ui, &p);
 
-            scroll_column(ui)
+                scroll_column(ui)
                     .px(20.0)
                     .py(16.0)
                     .gap(18.0)
@@ -778,47 +795,48 @@ impl MatrixWorkbenchState {
                         }
                     });
 
-            if !adoptable.is_empty() {
-                hairline_h(ui, &p);
-                ui.row()
-                    .w_fill()
-                    .px(20.0)
-                    .py(12.0)
-                    .bg(c(p.surface_container_low))
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(10.0)
-                    .show(|ui| {
-                        ui.row().flex_wrap().items_center().gap(10.0).show(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                format!("已选 {selected_count} 项"),
-                            )
-                            .font_weight(weight(500));
-                            ui.checkbox(
-                                &mut self.external_skills_copy_only,
-                                "仅复制（保留原目录）",
-                            );
+                if !adoptable.is_empty() {
+                    hairline_h(ui, &p);
+                    ui.row()
+                        .w_fill()
+                        .px(20.0)
+                        .py(12.0)
+                        .bg(c(p.surface_container_low))
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(10.0)
+                        .show(|ui| {
+                            ui.row().flex_wrap().items_center().gap(10.0).show(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    p.text_secondary,
+                                    format!("已选 {selected_count} 项"),
+                                )
+                                .font_weight(weight(500));
+                                ui.checkbox(
+                                    &mut self.external_skills_copy_only,
+                                    "仅复制（保留原目录）",
+                                );
+                            });
+                            let action_label = if self.external_skills_copy_only {
+                                format!("仅复制 ({selected_count})")
+                            } else {
+                                format!("挪入共管 ({selected_count})")
+                            };
+                            if ui
+                                .button(action_label)
+                                .primary()
+                                .disabled(selected_count == 0)
+                                .clicked()
+                            {
+                                trigger_batch_adopt = true;
+                            }
                         });
-                        let action_label = if self.external_skills_copy_only {
-                            format!("仅复制 ({selected_count})")
-                        } else {
-                            format!("挪入共管 ({selected_count})")
-                        };
-                        if ui
-                            .button(action_label)
-                            .primary()
-                            .disabled(selected_count == 0)
-                            .clicked()
-                        {
-                            trigger_batch_adopt = true;
-                        }
-                    });
-            }
-        });
+                }
+            },
+        );
 
         if toggle_select_all {
             if all_selected {
@@ -858,16 +876,7 @@ impl MatrixWorkbenchState {
             let _ = props.tx.send(Command::RemoveInvalidLocalSkill(path));
         }
 
-        if is_open && drawer.outside_clicked {
-            close_requested = true;
-        }
-        if is_open
-            && !props.key_sheet_open
-            && self.paste_sheet.is_none()
-            && !self.mcp_sources_open
-            && self.skills_directory.modal.is_none()
-            && ui.take_key(Key::Escape)
-        {
+        if is_open && modal.should_close() {
             close_requested = true;
         }
         if close_requested {

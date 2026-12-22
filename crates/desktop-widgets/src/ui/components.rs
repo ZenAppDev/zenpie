@@ -1,7 +1,8 @@
 use crate::pages::Status;
 use crate::tokens::{GradientSpec, Palette, size, type_scale};
 use cpui::{
-    Color, Container, CursorIcon, Element, FontWeight, Gradient, Response, Scrollbar, Text, Ui,
+    Color, Container, CursorIcon, Element, FontWeight, Gradient, Key, Place, Response, Scrollbar,
+    Text, Ui,
 };
 use cpui_icons::IconName;
 use std::fmt::Display;
@@ -61,6 +62,26 @@ pub fn state_layer_hover(p: &Palette, emphasized: bool) -> Color {
     }
 }
 
+#[inline(always)]
+fn once_slot<'a>(f: impl FnOnce(&mut Ui<'a>)) -> impl FnMut(&mut Ui<'a>) {
+    let mut f = Some(f);
+    move |ui| {
+        if let Some(cb) = f.take() {
+            cb(ui);
+        }
+    }
+}
+
+#[inline(always)]
+fn once_ui(f: impl FnOnce(&mut Ui<'_>)) -> impl FnMut(&mut Ui<'_>) {
+    let mut f = Some(f);
+    move |ui| {
+        if let Some(cb) = f.take() {
+            cb(ui);
+        }
+    }
+}
+
 pub trait ContainerDynExt<'a>: Sized {
     fn show_dyn(self, body: &mut dyn FnMut(&mut Ui<'a>));
 
@@ -68,46 +89,25 @@ pub trait ContainerDynExt<'a>: Sized {
 
     #[inline(always)]
     fn show(self, body: impl FnOnce(&mut Ui<'a>)) {
-        let mut body = Some(body);
-        self.show_dyn(&mut |ui| {
-            if let Some(f) = body.take() {
-                f(ui);
-            }
-        });
+        self.show_dyn(&mut once_slot(body));
     }
 
     #[inline(always)]
     fn show_ret<R>(self, body: impl FnOnce(&mut Ui<'a>) -> R) -> R {
-        let mut body = Some(body);
         let mut out = None;
-        self.show_dyn(&mut |ui| {
-            if let Some(f) = body.take() {
-                out = Some(f(ui));
-            }
-        });
+        self.show_dyn(&mut once_slot(|ui| out = Some(body(ui))));
         out.expect("Container::children executes body once")
     }
 
     #[inline(always)]
     fn show_with_response(self, body: impl FnOnce(&mut Ui<'a>)) -> ((), Response) {
-        let mut body = Some(body);
-        let resp = self.show_dyn_response(&mut |ui| {
-            if let Some(f) = body.take() {
-                f(ui);
-            }
-        });
-        ((), resp)
+        ((), self.show_dyn_response(&mut once_slot(body)))
     }
 
     #[inline(always)]
     fn show_with_response_ret<R>(self, body: impl FnOnce(&mut Ui<'a>) -> R) -> (R, Response) {
-        let mut body = Some(body);
         let mut out = None;
-        let resp = self.show_dyn_response(&mut |ui| {
-            if let Some(f) = body.take() {
-                out = Some(f(ui));
-            }
-        });
+        let resp = self.show_dyn_response(&mut once_slot(|ui| out = Some(body(ui))));
         (
             out.expect("Container::children_with_response executes body once"),
             resp,
@@ -256,12 +256,122 @@ pub fn section_divider(ui: &mut Ui<'_>, p: &Palette) {
     });
 }
 
-pub fn tonal_section<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, 'a> {
+pub fn surface_card<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, 'a> {
+    let border_alpha = if p.is_translucent() { 0.80 } else { 1.0 };
+    ui.column()
+        .w_fill()
+        .rounded(size::CARD_RADIUS)
+        .bg(c_alpha(p.elevated, p.elevated_alpha))
+        .border(1.0, c_alpha(p.hairline, border_alpha))
+}
+
+pub fn tonal_card<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, 'a> {
     let alpha = if p.is_translucent() { 0.72 } else { 1.0 };
     ui.column()
         .w_fill()
         .rounded(size::CARD_RADIUS)
         .bg(c_alpha(p.surface_container, alpha))
+}
+
+pub fn tonal_section<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, 'a> {
+    tonal_card(ui, p)
+}
+
+#[inline(never)]
+fn filter_chip_dyn(ui: &mut Ui<'_>, p: &Palette, text: &dyn Display, active: bool) -> Response {
+    let hover_bg = state_layer_hover(p, active);
+    let (_, resp) = ui
+        .row()
+        .h(30.0)
+        .px(12.0)
+        .gap(5.0)
+        .rounded(size::COMPACT_TRACK_RADIUS)
+        .items_center()
+        .when(active, |r| {
+            r.bg(c(p.primary_container)).border(
+                1.0,
+                c_alpha(p.accent, if p.is_dark() { 0.45 } else { 0.24 }),
+            )
+        })
+        .when(!active, |r| {
+            r.bg(c_alpha(p.elevated, p.elevated_alpha))
+                .border(1.0, c(p.hairline))
+                .hover(|s| s.bg(hover_bg))
+        })
+        .show_with_response(|ui| {
+            if active {
+                ui.icon(IconName::Check)
+                    .size(12.0)
+                    .text_color(c(p.on_primary_container));
+            }
+            label_dyn(
+                ui,
+                type_scale::SUB,
+                if active {
+                    p.on_primary_container
+                } else {
+                    p.text_secondary
+                },
+                text,
+            )
+            .font_weight(weight(if active { 600 } else { 500 }))
+            .truncate();
+        });
+    pointer_on_hover(ui, &resp);
+    resp
+}
+
+#[inline(always)]
+pub fn filter_chip(ui: &mut Ui<'_>, p: &Palette, text: impl Display, active: bool) -> Response {
+    filter_chip_dyn(ui, p, &text, active)
+}
+
+#[inline(never)]
+fn banner_card_dyn(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    status: Status,
+    icon: IconName,
+    message: &dyn Display,
+    actions: &mut dyn FnMut(&mut Ui<'_>),
+) {
+    let fg = status_color(p, status);
+    let bg = status_soft_bg(p, status);
+    let border_alpha = if p.is_dark() { 0.36 } else { 0.22 };
+    ui.row()
+        .w_fill()
+        .px(14.0)
+        .py(10.0)
+        .gap(12.0)
+        .rounded(size::CARD_RADIUS)
+        .bg(c(bg))
+        .border(1.0, c_alpha(fg, border_alpha))
+        .items_center()
+        .justify_between()
+        .show(|ui| {
+            ui.row()
+                .w_fill()
+                .min_w(0.0)
+                .items_center()
+                .gap(9.0)
+                .show(|ui| {
+                    ui.icon(icon).size(15.0).text_color(c(fg));
+                    label_dyn(ui, type_scale::SUB, p.text_primary, message).w_fill();
+                });
+            ui.row().items_center().gap(8.0).show(|ui| actions(ui));
+        });
+}
+
+#[inline(always)]
+pub fn banner_card(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    status: Status,
+    icon: IconName,
+    message: impl Display,
+    actions: impl FnOnce(&mut Ui<'_>),
+) {
+    banner_card_dyn(ui, p, status, icon, &message, &mut once_ui(actions));
 }
 
 #[inline(never)]
@@ -305,51 +415,48 @@ pub fn status_pill(ui: &mut Ui<'_>, p: &Palette, status: Status, text: impl Disp
 }
 
 #[inline(never)]
-fn info_pill_dyn(ui: &mut Ui<'_>, p: &Palette, text: &dyn Display) {
+fn pill_box_dyn(
+    ui: &mut Ui<'_>,
+    bg: Color,
+    fg: u32,
+    text_size: f32,
+    line_h: f32,
+    font_w: u16,
+    text: &dyn Display,
+) {
     ui.row()
         .px(8.0)
         .py(2.0)
         .rounded(size::COMPACT_TRACK_RADIUS)
-        .bg(c(p.info_soft))
+        .bg(bg)
         .items_center()
-        .gap(4.0)
         .show(|ui| {
             ui.text(text)
-                .text_size(11.5)
-                .font_semibold()
-                .line_height(15.0)
-                .text_color(c(p.info))
+                .text_size(text_size)
+                .font_weight(weight(font_w))
+                .line_height(line_h)
+                .text_color(c(fg))
                 .truncate();
         });
 }
 
 #[inline(always)]
 pub fn info_pill(ui: &mut Ui<'_>, p: &Palette, text: impl Display) {
-    info_pill_dyn(ui, p, &text);
-}
-
-#[inline(never)]
-fn subtle_pill_dyn(ui: &mut Ui<'_>, p: &Palette, text: &dyn Display) {
-    let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
-    ui.row()
-        .px(8.0)
-        .py(2.0)
-        .rounded(size::COMPACT_TRACK_RADIUS)
-        .bg(c_alpha(p.surface_container_high, bg_alpha))
-        .items_center()
-        .show(|ui| {
-            ui.text(text)
-                .text_size(12.0)
-                .font_medium()
-                .line_height(16.0)
-                .text_color(c(p.text_secondary))
-                .truncate();
-        });
+    pill_box_dyn(ui, c(p.info_soft), p.info, 11.5, 15.0, 600, &text);
 }
 
 #[inline(always)]
 pub fn subtle_pill(ui: &mut Ui<'_>, p: &Palette, text: impl Display) {
-    subtle_pill_dyn(ui, p, &text);
+    let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
+    pill_box_dyn(
+        ui,
+        c_alpha(p.surface_container_high, bg_alpha),
+        p.text_secondary,
+        12.0,
+        16.0,
+        500,
+        &text,
+    );
 }
 
 pub fn scroll_column<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
@@ -385,12 +492,7 @@ pub fn page_header_bar(
     subtitle: Option<&str>,
     right: impl FnOnce(&mut Ui<'_>),
 ) {
-    let mut right = Some(right);
-    page_header_bar_dyn(ui, p, &title, subtitle, &mut |_| {}, &mut |ui| {
-        if let Some(f) = right.take() {
-            f(ui);
-        }
-    });
+    page_header_bar_with_title_slot(ui, p, title, subtitle, |_| {}, right);
 }
 
 #[inline(never)]
@@ -431,120 +533,147 @@ pub fn page_header_bar_with_title_slot(
     title_slot: impl FnOnce(&mut Ui<'_>),
     right: impl FnOnce(&mut Ui<'_>),
 ) {
-    let mut title_slot = Some(title_slot);
-    let mut right = Some(right);
     page_header_bar_dyn(
         ui,
         p,
         &title,
         subtitle,
-        &mut |ui| {
-            if let Some(f) = title_slot.take() {
-                f(ui);
-            }
-        },
-        &mut |ui| {
-            if let Some(f) = right.take() {
-                f(ui);
-            }
-        },
+        &mut once_ui(title_slot),
+        &mut once_ui(right),
     );
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalSize {
+    Compact,
+    Standard,
+    Wide,
+    Detail,
+}
+
+impl ModalSize {
+    pub const fn dimensions(self) -> (f32, f32) {
+        match self {
+            Self::Compact => (size::MODAL_COMPACT_W, 560.0),
+            Self::Standard => (size::MODAL_STANDARD_W, 640.0),
+            Self::Wide => (size::MODAL_WIDE_W, 680.0),
+            Self::Detail => (size::MODAL_DETAIL_W, 740.0),
+        }
+    }
+}
+
 #[derive(Debug)]
-#[must_use = "handle `outside_clicked` so clicking outside dismisses the in-page drawer"]
-pub struct FloatingDrawerOutput<R> {
+#[must_use = "handle `should_close()` or `outside_clicked` so backdrop click / Escape dismisses the modal window"]
+pub struct ModalWindowOutput<R> {
     pub inner: R,
-
     pub panel: Response,
-
     pub outside_clicked: bool,
+    pub escape_pressed: bool,
 }
 
-#[inline(always)]
-pub fn floating_page_drawer<R>(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    progress: f32,
-    body: impl FnOnce(&mut Ui<'_>) -> R,
-) -> FloatingDrawerOutput<R> {
-    floating_page_drawer_sized(ui, p, size::DRAWER_W, progress, body)
-}
-
-#[inline(never)]
-fn floating_page_drawer_sized_dyn(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    width: f32,
-    progress: f32,
-    body: &mut dyn FnMut(&mut Ui<'_>),
-) -> (Response, bool) {
-    let slide_offset_x = 24.0 * (1.0 - progress);
-    let opacity = progress;
-    let win_w = ui.window_size().0;
-    let effective_w = if win_w > 0.0 {
-        width
-            .min((win_w - 120.0).max(size::DRAWER_W))
-            .max(size::DRAWER_W)
-    } else {
-        width.max(size::DRAWER_W)
-    };
-    let (blur, oy, shadow_col) = super::motion::overlay_shadow(p);
-    let (panel, scrim_resp) = ui
-        .row()
-        .absolute()
-        .inset(0.0)
-        .fill()
-        .justify_end()
-        .overflow_hidden()
-        .show_with_response_ret(|ui| {
-            ui.row()
-                .w(effective_w)
-                .h_fill()
-                .overflow_hidden()
-                .when(slide_offset_x > 0.0, |r| r.offset(slide_offset_x, 0.0))
-                .when(opacity < 1.0, |r| r.opacity(opacity))
-                .bg(c_alpha(p.elevated, p.elevated_alpha))
-                .shadow(blur, oy, shadow_col)
-                .show_with_response(|ui| {
-                    hairline_v(ui, p);
-                    ui.column()
-                        .fill()
-                        .min_w(0.0)
-                        .max_w(effective_w - 1.0)
-                        .overflow_hidden()
-                        .show(|ui| body(ui));
-                })
-                .1
-        });
-    (panel, scrim_resp.clicked())
-}
-
-#[inline(always)]
-pub fn floating_page_drawer_sized<R>(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    width: f32,
-    progress: f32,
-    body: impl FnOnce(&mut Ui<'_>) -> R,
-) -> FloatingDrawerOutput<R> {
-    let mut body = Some(body);
-    let mut out = None;
-    let (panel, outside_clicked) =
-        floating_page_drawer_sized_dyn(ui, p, width, progress, &mut |ui| {
-            if let Some(f) = body.take() {
-                out = Some(f(ui));
-            }
-        });
-    FloatingDrawerOutput {
-        inner: out.expect("floating_page_drawer_sized executes body once"),
-        panel,
-        outside_clicked,
+impl<R> ModalWindowOutput<R> {
+    #[inline]
+    pub const fn should_close(&self) -> bool {
+        self.outside_clicked || self.escape_pressed
     }
 }
 
 #[inline(never)]
-fn drawer_header_bar_dyn(
+fn modal_window_sized_dyn(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    width: f32,
+    max_height: f32,
+    progress: f32,
+    allow_escape: bool,
+    body: &mut dyn FnMut(&mut Ui<'_>),
+) -> (Response, bool, bool) {
+    let offset_y = 8.0 * (1.0 - progress);
+    let (win_w, win_h) = ui.window_size();
+    let effective_w = if win_w > 0.0 {
+        width.min((win_w - 64.0).max(360.0))
+    } else {
+        width
+    };
+    let effective_h = if win_h > 0.0 {
+        max_height.min((win_h - 64.0).max(320.0))
+    } else {
+        max_height
+    };
+    let scrim = super::motion::modal_scrim(p, progress);
+    let (blur, oy, shadow_col) = super::motion::overlay_shadow(p);
+    let border_col = c(if p.is_dark() {
+        p.border_strong
+    } else {
+        p.hairline
+    });
+
+    let (panel, scrim_resp) = ui
+        .overlay(Place::Fill)
+        .center()
+        .p(32.0)
+        .bg(scrim)
+        .show_with_response_ret(|ui| {
+            ui.column()
+                .w(effective_w)
+                .h(effective_h)
+                .overflow_hidden()
+                .rounded(size::DIALOG_RADIUS)
+                .bg(c_alpha(p.elevated, p.elevated_alpha))
+                .border(1.0, border_col)
+                .shadow(blur, oy, shadow_col)
+                .when(offset_y > 0.0, |c| c.offset(0.0, offset_y))
+                .when(progress < 1.0, |c| c.opacity(progress))
+                .show_with_response(|ui| body(ui))
+                .1
+        });
+    let escape_pressed = allow_escape && ui.take_key(Key::Escape);
+    (panel, scrim_resp.clicked(), escape_pressed)
+}
+
+#[inline(always)]
+pub fn modal_window<R>(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    modal_size: ModalSize,
+    progress: f32,
+    allow_escape: bool,
+    body: impl FnOnce(&mut Ui<'_>) -> R,
+) -> ModalWindowOutput<R> {
+    let (w, max_h) = modal_size.dimensions();
+    modal_window_sized(ui, p, w, max_h, progress, allow_escape, body)
+}
+
+#[inline(always)]
+pub fn modal_window_sized<R>(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    width: f32,
+    max_height: f32,
+    progress: f32,
+    allow_escape: bool,
+    body: impl FnOnce(&mut Ui<'_>) -> R,
+) -> ModalWindowOutput<R> {
+    let mut out = None;
+    let (panel, outside_clicked, escape_pressed) = modal_window_sized_dyn(
+        ui,
+        p,
+        width,
+        max_height,
+        progress,
+        allow_escape,
+        &mut once_ui(|ui| out = Some(body(ui))),
+    );
+    ModalWindowOutput {
+        inner: out.expect("modal_window_sized executes body once"),
+        panel,
+        outside_clicked,
+        escape_pressed,
+    }
+}
+
+#[inline(never)]
+fn modal_header_bar_dyn(
     ui: &mut Ui<'_>,
     p: &Palette,
     title: &dyn Display,
@@ -554,7 +683,7 @@ fn drawer_header_bar_dyn(
     ui.row()
         .w_fill()
         .px(20.0)
-        .py(16.0)
+        .py(15.0)
         .items_center()
         .justify_between()
         .gap(12.0)
@@ -579,17 +708,35 @@ fn drawer_header_bar_dyn(
             );
         });
     hairline_h(ui, p);
-    close_resp.expect("drawer_header_bar always renders close button")
+    close_resp.expect("modal_header_bar always renders close button")
 }
 
 #[inline(always)]
-pub fn drawer_header_bar(
+pub fn modal_header_bar(
     ui: &mut Ui<'_>,
     p: &Palette,
     title: impl Display,
     subtitle: Option<&str>,
 ) -> Response {
-    drawer_header_bar_dyn(ui, p, &title, subtitle)
+    modal_header_bar_dyn(ui, p, &title, subtitle)
+}
+
+#[inline(never)]
+fn modal_footer_bar_dyn(ui: &mut Ui<'_>, p: &Palette, actions: &mut dyn FnMut(&mut Ui<'_>)) {
+    hairline_h(ui, p);
+    ui.row()
+        .w_fill()
+        .px(20.0)
+        .py(12.0)
+        .items_center()
+        .justify_end()
+        .gap(8.0)
+        .show(|ui| actions(ui));
+}
+
+#[inline(always)]
+pub fn modal_footer_bar(ui: &mut Ui<'_>, p: &Palette, actions: impl FnOnce(&mut Ui<'_>)) {
+    modal_footer_bar_dyn(ui, p, &mut once_ui(actions));
 }
 
 #[inline(never)]
@@ -624,12 +771,7 @@ pub fn section_heading(
     title: impl Display,
     right: impl FnOnce(&mut Ui<'_>),
 ) {
-    let mut right = Some(right);
-    section_heading_dyn(ui, p, &title, &mut |ui| {
-        if let Some(f) = right.take() {
-            f(ui);
-        }
-    });
+    section_heading_dyn(ui, p, &title, &mut once_ui(right));
 }
 
 #[inline(never)]
@@ -670,12 +812,7 @@ pub fn empty_state_card(
     description: impl Display,
     action: impl FnOnce(&mut Ui<'_>),
 ) {
-    let mut action = Some(action);
-    empty_state_card_dyn(ui, p, icon, &title, &description, &mut |ui| {
-        if let Some(f) = action.take() {
-            f(ui);
-        }
-    });
+    empty_state_card_dyn(ui, p, icon, &title, &description, &mut once_ui(action));
 }
 
 #[inline(never)]
@@ -760,8 +897,8 @@ mod tests {
     use super::*;
     use crate::tokens::LIGHT;
 
+    #[derive(Default)]
     struct DrawerHarnessApp {
-        palette: Palette,
         open: bool,
         nested_open: bool,
         underlying_clicks: usize,
@@ -772,25 +909,9 @@ mod tests {
         inner_btn_rect: Option<Rect>,
     }
 
-    impl DrawerHarnessApp {
-        fn new() -> Self {
-            Self {
-                palette: LIGHT,
-                open: false,
-                nested_open: false,
-                underlying_clicks: 0,
-                inner_clicks: 0,
-                open_btn_rect: None,
-                under_btn_rect: None,
-                panel_rect: None,
-                inner_btn_rect: None,
-            }
-        }
-    }
-
     impl App for DrawerHarnessApp {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            let p = self.palette;
+            let p = LIGHT;
             ui.column().fill().overflow_hidden().show(|ui| {
                 ui.column().fill().p(24.0).gap(12.0).show(|ui| {
                     let open_resp = ui.button("Open Drawer").response();
@@ -806,7 +927,7 @@ mod tests {
                 });
 
                 if self.open {
-                    let drawer = floating_page_drawer(ui, &p, 1.0, |ui| {
+                    let modal = modal_window(ui, &p, ModalSize::Standard, 1.0, false, |ui| {
                         ui.column().fill().p(20.0).gap(12.0).show(|ui| {
                             let btn = ui.button("Inner Action").response();
                             self.inner_btn_rect = Some(btn.rect());
@@ -815,19 +936,19 @@ mod tests {
                             }
                         });
                     });
-                    self.panel_rect = Some(drawer.panel.rect());
-                    if drawer.outside_clicked {
+                    self.panel_rect = Some(modal.panel.rect());
+                    if modal.should_close() {
                         self.open = false;
                     }
                 }
 
                 if self.nested_open {
-                    let nested = floating_page_drawer_sized(ui, &p, 520.0, 1.0, |ui| {
+                    let nested = modal_window_sized(ui, &p, 520.0, 520.0, 1.0, false, |ui| {
                         ui.column().fill().p(20.0).show(|ui| {
-                            label(ui, type_scale::BODY, p.text_primary, "Nested Drawer");
+                            label(ui, type_scale::BODY, p.text_primary, "Nested Modal");
                         });
                     });
-                    if nested.outside_clicked {
+                    if nested.should_close() {
                         self.nested_open = false;
                     }
                 }
@@ -854,27 +975,27 @@ mod tests {
         ctx.frame(target, app);
     }
 
+    fn rect_mid(r: Rect) -> (f32, f32) {
+        (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    }
+
     #[test]
-    fn floating_page_drawer_dismisses_on_outside_click_and_guards_edges() {
+    fn modal_window_dismisses_on_outside_click_and_guards_edges() {
         let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("offscreen target");
         let mut ctx = Context::new(Theme::light());
-        let mut app = DrawerHarnessApp::new();
+        let mut app = DrawerHarnessApp::default();
 
         ctx.frame(&mut target, &mut app);
         let open_rect = app.open_btn_rect.expect("open button rect");
         let under_rect = app.under_btn_rect.expect("underlying button rect");
 
-        click_at(
-            &mut ctx,
-            &mut target,
-            &mut app,
-            open_rect.x + open_rect.w * 0.5,
-            open_rect.y + open_rect.h * 0.5,
-        );
-        assert!(app.open, "drawer must stay open after trigger click");
+        let (ox, oy) = rect_mid(open_rect);
+        click_at(&mut ctx, &mut target, &mut app, ox, oy);
+        assert!(app.open);
         let panel_rect = app.panel_rect.expect("panel rect");
-        assert!((panel_rect.w - size::DRAWER_W).abs() <= 1.0);
-        assert!(panel_rect.x > 400.0, "drawer must dock on the right edge");
+        assert!((panel_rect.w - size::MODAL_STANDARD_W).abs() <= 1.0);
+        let expected_x = (1100.0 - size::MODAL_STANDARD_W) * 0.5;
+        assert!((panel_rect.x - expected_x).abs() <= 2.0);
 
         click_at(
             &mut ctx,
@@ -883,20 +1004,11 @@ mod tests {
             panel_rect.x + panel_rect.w * 0.5,
             panel_rect.y + panel_rect.h * 0.8,
         );
-        assert!(
-            app.open,
-            "clicking blank space inside drawer must not dismiss it"
-        );
+        assert!(app.open);
 
-        let inner_rect = app.inner_btn_rect.expect("inner button rect");
-        click_at(
-            &mut ctx,
-            &mut target,
-            &mut app,
-            inner_rect.x + inner_rect.w * 0.5,
-            inner_rect.y + inner_rect.h * 0.5,
-        );
-        assert!(app.open, "clicking inner button must keep drawer open");
+        let (ix, iy) = rect_mid(app.inner_btn_rect.expect("inner button rect"));
+        click_at(&mut ctx, &mut target, &mut app, ix, iy);
+        assert!(app.open);
         assert_eq!(app.inner_clicks, 1);
 
         ctx.input.pointer = Some((panel_rect.x + 80.0, panel_rect.y + 200.0));
@@ -910,43 +1022,20 @@ mod tests {
         ctx.frame(&mut target, &mut app);
         ctx.input.released = false;
         ctx.frame(&mut target, &mut app);
-        assert!(
-            app.open,
-            "releasing outside after pressing inside must not dismiss drawer"
-        );
+        assert!(app.open);
 
-        click_at(
-            &mut ctx,
-            &mut target,
-            &mut app,
-            under_rect.x + under_rect.w * 0.5,
-            under_rect.y + under_rect.h * 0.5,
-        );
-        assert!(
-            !app.open,
-            "clicking outside the drawer panel must dismiss it"
-        );
-        assert_eq!(
-            app.underlying_clicks, 0,
-            "outside-click scrim must intercept click without triggering underlying buttons"
-        );
+        let (ux, uy) = rect_mid(under_rect);
+        click_at(&mut ctx, &mut target, &mut app, ux, uy);
+        assert!(!app.open);
+        assert_eq!(app.underlying_clicks, 0);
 
         app.open = true;
         app.nested_open = true;
         ctx.frame(&mut target, &mut app);
         click_at(&mut ctx, &mut target, &mut app, 80.0, 300.0);
-        assert!(
-            !app.nested_open,
-            "topmost stacked drawer must close on outside click"
-        );
-        assert!(
-            app.open,
-            "lower drawer must stay open when topmost stacked drawer closes"
-        );
+        assert!(!app.nested_open);
+        assert!(app.open);
         click_at(&mut ctx, &mut target, &mut app, 80.0, 300.0);
-        assert!(
-            !app.open,
-            "second outside click must close remaining drawer"
-        );
+        assert!(!app.open);
     }
 }

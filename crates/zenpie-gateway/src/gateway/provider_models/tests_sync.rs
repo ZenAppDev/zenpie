@@ -232,10 +232,7 @@ fn generic_reasoning_effort_normalization_fallback_and_clamping_work_without_cat
         by_id["custom-think"].reasoning_efforts,
         vec!["medium", "xhigh"]
     );
-    assert_eq!(
-        by_id["generic-think"].reasoning_efforts,
-        vec!["low", "medium", "high"]
-    );
+    assert!(by_id["generic-think"].reasoning_efforts.is_empty());
     assert!(by_id["plain-chat-off"].reasoning_efforts.is_empty());
     assert!(by_id["contradictory-chat"].reasoning_efforts.is_empty());
     assert_eq!(by_id["contradictory-chat"].default_reasoning_effort, None);

@@ -1,5 +1,5 @@
 use crate::ui::components::ContainerDynExt;
-use cpui::{Key, Ui};
+use cpui::Ui;
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
@@ -11,9 +11,9 @@ use crate::session::Command;
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, c_alpha, drawer_header_bar, floating_page_drawer, hairline_h, label, scroll_column, weight,
+    c, c_alpha, hairline_h, label, modal_header_bar, modal_window_sized, scroll_column, weight,
 };
-use crate::ui::motion::slide_over_progress;
+use crate::ui::motion::modal_progress;
 
 fn format_source_display_title(src: &SourceInfo) -> String {
     let name = src.name.trim();
@@ -151,7 +151,7 @@ impl ShellView {
         }
 
         let is_open = drawer.open;
-        let progress = slide_over_progress(
+        let progress = modal_progress(
             ui,
             "plugin-sources-slide-over",
             is_open,
@@ -163,12 +163,16 @@ impl ShellView {
         }
 
         let p = *self.palette();
+        let allow_escape = is_open
+            && !self.palette_open
+            && !self.remote_sheet_open
+            && !self.models_ui.key_sheets.has_open_sheet();
         let mut close_requested = false;
         let mut pending_request: Option<(PluginDrawerRequest, Option<String>, bool)> = None;
         let mut validation_error: Option<String> = None;
 
-        let drawer_out = floating_page_drawer(ui, &p, progress, |ui| {
-            let close_resp = drawer_header_bar(
+        let modal = modal_window_sized(ui, &p, 540.0, 620.0, progress, allow_escape, |ui| {
+            let close_resp = modal_header_bar(
                 ui,
                 &p,
                 "管理插件源",
@@ -395,16 +399,7 @@ impl ShellView {
                                     });
                 });
         });
-        if is_open && drawer_out.outside_clicked {
-            close_requested = true;
-        }
-
-        if is_open
-            && !self.palette_open
-            && !self.remote_sheet_open
-            && !self.models_ui.key_sheets.has_open_sheet()
-            && ui.take_key(Key::Escape)
-        {
+        if is_open && modal.should_close() {
             close_requested = true;
         }
         if close_requested {

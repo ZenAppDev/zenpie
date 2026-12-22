@@ -5,12 +5,12 @@ use crate::matrix::catalog::resolve_header_console_url;
 use crate::tokens::type_scale;
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, drawer_header_bar, floating_page_drawer, hairline_h, label, mono_text, scroll_column,
-    segmented_control, tonal_section, weight,
+    c, hairline_h, label, modal_footer_bar, modal_header_bar, modal_window_sized, mono_text,
+    scroll_column, segmented_control, tonal_section, weight,
 };
 use crate::ui::hub_drawer::{HubStream, open_external_url};
-use crate::ui::motion::slide_over_progress;
-use cpui::{Key, Ui};
+use crate::ui::motion::modal_progress;
+use cpui::Ui;
 use std::collections::BTreeMap;
 use zenpie_api::{AddMcpServerRequest, McpOAuthAppInput, mcp_registry as mcp};
 
@@ -37,8 +37,7 @@ impl McpDirectoryState {
 
     pub fn render_guided_sheet(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
         let is_open = self.guided.is_some();
-        let progress =
-            slide_over_progress(ui, "mcp-guided-setup-drawer", is_open, props.reduce_motion);
+        let progress = modal_progress(ui, "mcp-guided-setup-drawer", is_open, props.reduce_motion);
         if !is_open || progress <= 0.0 {
             return;
         }
@@ -55,17 +54,24 @@ impl McpDirectoryState {
         let mut submit_now = false;
         let mut next_ep_idx: Option<usize> = None;
 
-        let drawer = floating_page_drawer(ui, p, progress, |ui| {
-            if drawer_header_bar(ui, p, &title, None).clicked() {
-                close_now = true;
-            }
-            let Some(guided) = self.guided.as_mut() else {
-                return;
-            };
-            let preview = &guided.preview;
-            let has_ep = guided.endpoint_idx < preview.endpoints.len();
+        let modal = modal_window_sized(
+            ui,
+            p,
+            540.0,
+            620.0,
+            progress,
+            !props.key_sheet_open,
+            |ui| {
+                if modal_header_bar(ui, p, &title, None).clicked() {
+                    close_now = true;
+                }
+                let Some(guided) = self.guided.as_mut() else {
+                    return;
+                };
+                let preview = &guided.preview;
+                let has_ep = guided.endpoint_idx < preview.endpoints.len();
 
-            scroll_column(ui)
+                scroll_column(ui)
                 .px(20.0)
                 .py(16.0)
                 .gap(12.0)
@@ -234,14 +240,7 @@ impl McpDirectoryState {
                     }
                 });
 
-            hairline_h(ui, p);
-            ui.row()
-                .w_fill()
-                .px(20.0)
-                .py(12.0)
-                .justify_end()
-                .gap(8.0)
-                .show(|ui| {
+                modal_footer_bar(ui, p, |ui| {
                     if ui.button("取消").ghost().clicked() {
                         close_now = true;
                     }
@@ -258,9 +257,10 @@ impl McpDirectoryState {
                         submit_now = true;
                     }
                 });
-        });
+            },
+        );
 
-        if drawer.outside_clicked || (!props.key_sheet_open && ui.take_key(Key::Escape)) {
+        if modal.should_close() {
             close_now = true;
         }
 

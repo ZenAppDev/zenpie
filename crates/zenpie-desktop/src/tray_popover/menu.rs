@@ -262,19 +262,24 @@ impl TrayMenuView {
                     .h(34.0)
                     .px(10.0)
                     .rounded(10.0)
-                    .when(!update_busy, |r| r.hover(|s| s.bg(hover_bg)))
+                    .when(has_update && !update_busy, |r| r.bg(c(p.primary_container)))
+                    .when(!update_busy, |r| {
+                        r.hover(|s| s.bg(if has_update { primary_hover } else { hover_bg }))
+                    })
                     .when(update_busy, |r| r.opacity(0.65))
                     .items_center()
                     .gap(8.0)
                     .show_with_response(|ui| {
                         Self::icon_slot(ui, |ui| {
-                            ui.icon(IconName::Refresh)
-                                .size(13.0)
-                                .text_color(c(if has_update {
+                            ui.icon(IconName::Refresh).size(13.0).text_color(c(
+                                if has_update && !update_busy {
+                                    p.on_primary_container
+                                } else if has_update {
                                     p.accent_text
                                 } else {
                                     p.text_secondary
-                                }));
+                                },
+                            ));
                         });
                         ui.text(&update_label)
                             .w_fill()
@@ -283,7 +288,7 @@ impl TrayMenuView {
                             .text_color(c(if update_busy {
                                 p.text_secondary
                             } else if has_update {
-                                p.accent_text
+                                p.on_primary_container
                             } else {
                                 p.text_primary
                             }))

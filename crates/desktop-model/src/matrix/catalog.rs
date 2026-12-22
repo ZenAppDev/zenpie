@@ -112,6 +112,8 @@ pub struct McpCuratedEntryMeta {
     #[serde(default)]
     pub oauth_supported: bool,
     #[serde(default)]
+    pub auth_mode: String,
+    #[serde(default)]
     pub auth_badge: String,
     #[serde(default)]
     pub auth_pill_label: String,
@@ -315,7 +317,11 @@ pub fn resolve_mcp_auth_badge(
         };
     }
     if let Some(known) = lookup_curated_entry(meta, &listing.name, &listing.title) {
-        return if known.required_key || known.auth_badge == "required_key" {
+        return if known.required_key
+            || known.auth_badge == "required_key"
+            || known.oauth_supported
+            || known.auth_mode.eq_ignore_ascii_case("oauth")
+        {
             McpAuthBadge::RequiredKey
         } else {
             McpAuthBadge::Keyless {

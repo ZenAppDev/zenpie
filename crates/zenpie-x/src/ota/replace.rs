@@ -3,24 +3,43 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::shell_wrapper::posix_single_quote as shell_quote;
 use crate::{suffixed, unique_stamp};
 
 use super::archive::sha256_file;
+use super::locks::{OtaLock, OtaLockKind};
+use super::reconcile::clean_staging_files;
+use super::status::{
+    BlockedVersions, OtaPhase, OtaStatus, PendingHealth, STARTUP_HEALTH_TIMEOUT_SECS,
+};
 use super::{APPLY_ARG, OtaError, PendingManifest};
 
 const REPLACE_MAX_RETRIES: u32 = 30;
 const CLEANUP_MAX_RETRIES: u32 = 10;
 const COPY_MAX_RETRIES: u32 = 10;
 const BRIEF_CLEANUP_RETRIES: u32 = 5;
+const APPLY_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyArgs {
     pub manifest: PathBuf,
-    pub wait_pid: u32,
+    pub wait_pids: Vec<u32>,
+    pub runtime_dir: Option<PathBuf>,
     pub relaunch: bool,
+    pub health_check: bool,
+}
+
+impl ApplyArgs {
+    pub fn effective_runtime_dir(&self) -> Option<PathBuf> {
+        self.runtime_dir.clone().or_else(|| {
+            self.manifest
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::parent)
+                .map(|root| root.join("run"))
+        })
+    }
 }
 
 pub fn parse_apply_args_os<I, S>(args: I) -> Result<Option<ApplyArgs>, String>
@@ -37,8 +56,10 @@ where
         return Ok(None);
     }
     let mut manifest: Option<PathBuf> = None;
-    let mut wait_pid: u32 = 0;
+    let mut wait_pids: Vec<u32> = Vec::new();
+    let mut runtime_dir: Option<PathBuf> = None;
     let mut relaunch = false;
+    let mut health_check = false;
     let mut it = list.into_iter();
     while let Some(arg) = it.next() {
         if arg.as_os_str() == apply_os {
@@ -51,22 +72,49 @@ where
                     .ok_or_else(|| "--manifest 缺少路径参数".to_string())?;
                 manifest = Some(PathBuf::from(v));
             }
+            Some("--runtime-dir") => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| "--runtime-dir 缺少路径参数".to_string())?;
+                runtime_dir = Some(PathBuf::from(v));
+            }
             Some("--wait-pid") => {
                 let v = it.next().ok_or_else(|| "--wait-pid 缺少 PID".to_string())?;
                 let s = v.to_string_lossy();
-                wait_pid = s
+                let pid = s
                     .parse::<u32>()
                     .map_err(|_| format!("--wait-pid `{s}` 不是有效整数"))?;
+                if pid != 0 && !wait_pids.contains(&pid) {
+                    wait_pids.push(pid);
+                }
+            }
+            Some("--wait-pids") => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| "--wait-pids 缺少 PID 列表".to_string())?;
+                let s = v.to_string_lossy();
+                for seg in s.split(',').filter(|p| !p.trim().is_empty()) {
+                    let pid = seg
+                        .trim()
+                        .parse::<u32>()
+                        .map_err(|_| format!("--wait-pids `{seg}` 不是有效整数"))?;
+                    if pid != 0 && !wait_pids.contains(&pid) {
+                        wait_pids.push(pid);
+                    }
+                }
             }
             Some("--relaunch") => relaunch = true,
+            Some("--health-check") => health_check = true,
             _ => {}
         }
     }
     let manifest = manifest.ok_or_else(|| format!("{APPLY_ARG} 需要 --manifest <path>"))?;
     Ok(Some(ApplyArgs {
         manifest,
-        wait_pid,
+        wait_pids,
+        runtime_dir,
         relaunch,
+        health_check,
     }))
 }
 
@@ -75,10 +123,10 @@ pub fn run_apply_helper(args: &ApplyArgs, wait_stdin_eof: bool) -> Result<(), Ot
         let mut sink = Vec::new();
         let _ = io::stdin().read_to_end(&mut sink);
     }
-    if args.wait_pid != 0 {
-        wait_for_pid_exit(args.wait_pid);
+    for &pid in &args.wait_pids {
+        wait_for_pid_exit(pid);
     }
-    let res = apply_manifest_atomic(&args.manifest, args.relaunch);
+    let res = apply_manifest_with_options(&args.manifest, args.relaunch, args.health_check);
     record_apply_diagnostic(&args.manifest, &res);
     res
 }
@@ -117,6 +165,14 @@ pub fn ensure_target_writable(target_dir: &Path) -> Result<(), OtaError> {
 }
 
 pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(), OtaError> {
+    apply_manifest_with_options(manifest_path, relaunch, false)
+}
+
+pub fn apply_manifest_with_options(
+    manifest_path: &Path,
+    relaunch: bool,
+    health_check: bool,
+) -> Result<(), OtaError> {
     let raw = fs::read(manifest_path)
         .map_err(|e| OtaError::Io(format!("{}: {e}", manifest_path.display())))?;
     let manifest: PendingManifest = crate::json::from_slice(&raw)
@@ -127,6 +183,9 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
     let update_dir = manifest_path
         .parent()
         .ok_or_else(|| OtaError::InvalidManifest("清单缺少父目录".into()))?;
+    let data_dir = update_dir.parent();
+
+    let apply_lock = OtaLock::acquire_blocking(update_dir, OtaLockKind::Apply, APPLY_LOCK_TIMEOUT)?;
 
     let lock_path = lock_path_for(&manifest.entries[0].target_path);
     if let Some(parent) = lock_path.parent() {
@@ -151,6 +210,7 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
                 .unwrap_or(false)
     });
 
+    let mut backed_up: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
     if !already_applied {
         let mut pairs: Vec<(PathBuf, PathBuf, String)> = Vec::with_capacity(manifest.entries.len());
         for entry in &manifest.entries {
@@ -190,9 +250,7 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
             incoming_paths.push(incoming);
         }
 
-        let mut backed_up: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
         let mut replace_err: Option<OtaError> = None;
-
         for ((_, target, expected_sha), incoming) in pairs.iter().zip(incoming_paths.iter()) {
             if target.is_dir() {
                 replace_err = Some(OtaError::Replace(format!(
@@ -242,45 +300,118 @@ pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(),
         }
 
         if let Some(err) = replace_err {
-            for (target, previous, had_existing) in backed_up.into_iter().rev() {
-                let _ = remove_file_with_retry(&target, 5);
-                if had_existing && previous.exists() {
-                    let _ = rename_with_retry(&previous, &target);
-                }
-            }
+            restore_backups(&backed_up);
             for incoming in &incoming_paths {
                 let _ = fs::remove_file(incoming);
             }
             return Err(err);
         }
-
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(first) = manifest.entries.first() {
-                let _ = update_macos_info_plist(&first.target_path, &manifest.version);
-            }
-        }
-
-        for (_, previous, had_existing) in backed_up {
-            if had_existing {
-                let _ = remove_file_with_retry(&previous, CLEANUP_MAX_RETRIES);
-            }
-        }
     }
 
+    if !relaunch {
+        cleanup_backups(&backed_up);
+        drop(lock_file);
+        drop(apply_lock);
+        return Ok(());
+    }
+
+    let relaunch_target = manifest
+        .relaunch_target
+        .clone()
+        .or_else(|| manifest.entries.first().map(|e| e.target_path.clone()));
+    let Some(exe) = relaunch_target else {
+        cleanup_backups(&backed_up);
+        drop(lock_file);
+        drop(apply_lock);
+        return Ok(());
+    };
+
+    let primary_args: Vec<&str> = manifest.relaunch_args.iter().map(String::as_str).collect();
+    let should_verify_health = health_check && !already_applied && !backed_up.is_empty();
+
+    if should_verify_health && let Some(data_dir) = data_dir {
+        let prev_ver = OtaStatus::load(data_dir)
+            .previous_version
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+        let pending = PendingHealth {
+            target_version: manifest.version.clone(),
+            previous_version: prev_ver,
+            target_exe: exe.clone(),
+            created_at: crate::now_unix_secs(),
+        };
+        let _ = pending.write(data_dir);
+        drop(lock_file);
+        drop(apply_lock);
+
+        let mut child = spawn_detached_child(&exe, &primary_args)?;
+        let healthy = wait_for_startup_health(&mut child, data_dir);
+        if healthy {
+            cleanup_backups(&backed_up);
+            clean_staging_files(update_dir);
+            return Ok(());
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let reason = format!(
+            "新版本 v{} 启动健康检查失败（{} 秒内未确认就绪），已自动回滚",
+            manifest.version, STARTUP_HEALTH_TIMEOUT_SECS
+        );
+        let _rollback_lock =
+            OtaLock::acquire_blocking(update_dir, OtaLockKind::Apply, APPLY_LOCK_TIMEOUT);
+        restore_backups(&backed_up);
+        let _ = crate::remove_if_exists(&PendingHealth::path(data_dir));
+        BlockedVersions::block(data_dir, &manifest.version, &reason);
+        clean_staging_files(update_dir);
+        let _ = spawn_detached(&exe, &primary_args);
+        return Err(OtaError::Replace(reason));
+    }
+
+    cleanup_backups(&backed_up);
+    if let Some(data_dir) = data_dir {
+        let mut status = OtaStatus::load(data_dir);
+        status.phase = OtaPhase::UpToDate;
+        let _ = status.save(data_dir);
+    }
     drop(lock_file);
+    drop(apply_lock);
 
-    if relaunch {
-        let relaunch_target = manifest
-            .relaunch_target
-            .as_ref()
-            .or_else(|| manifest.entries.first().map(|e| &e.target_path));
-        if let Some(exe) = relaunch_target {
-            let args: Vec<&str> = manifest.relaunch_args.iter().map(String::as_str).collect();
-            spawn_detached(exe, &args)?;
+    spawn_detached(&exe, &primary_args)?;
+    Ok(())
+}
+
+fn wait_for_startup_health(child: &mut Child, data_dir: &Path) -> bool {
+    let marker = PendingHealth::path(data_dir);
+    let started = Instant::now();
+    let timeout = Duration::from_secs(STARTUP_HEALTH_TIMEOUT_SECS);
+    while started.elapsed() < timeout {
+        if !marker.exists() {
+            return true;
+        }
+        if let Ok(Some(_status)) = child.try_wait() {
+            std::thread::sleep(Duration::from_millis(300));
+            return !marker.exists();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    !marker.exists()
+}
+
+fn restore_backups(backed_up: &[(PathBuf, PathBuf, bool)]) {
+    for (target, previous, had_existing) in backed_up.iter().rev() {
+        let _ = remove_file_with_retry(target, 5);
+        if *had_existing && previous.exists() {
+            let _ = rename_with_retry(previous, target);
         }
     }
-    Ok(())
+}
+
+fn cleanup_backups(backed_up: &[(PathBuf, PathBuf, bool)]) {
+    for (_, previous, had_existing) in backed_up {
+        if *had_existing {
+            let _ = remove_file_with_retry(previous, CLEANUP_MAX_RETRIES);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -311,6 +442,27 @@ pub fn arm_replacer(
     current_exe: &Path,
     relaunch: bool,
 ) -> Result<ArmedReplacer, OtaError> {
+    let runtime_dir = data_dir.parent().map(|root| root.join("run"));
+    spawn_apply_helper(
+        data_dir,
+        runtime_dir.as_deref(),
+        manifest_path,
+        current_exe,
+        &[std::process::id()],
+        relaunch,
+        relaunch,
+    )
+}
+
+pub fn spawn_apply_helper(
+    data_dir: &Path,
+    runtime_dir: Option<&Path>,
+    manifest_path: &Path,
+    current_exe: &Path,
+    wait_pids: &[u32],
+    relaunch: bool,
+    health_check: bool,
+) -> Result<ArmedReplacer, OtaError> {
     let raw = fs::read(manifest_path)
         .map_err(|e| OtaError::Io(format!("{}: {e}", manifest_path.display())))?;
     let manifest: PendingManifest = crate::json::from_slice(&raw)
@@ -320,255 +472,44 @@ pub fn arm_replacer(
     {
         ensure_target_writable(dir)?;
     }
-    #[cfg(unix)]
-    {
-        let _ = current_exe;
-        arm_unix_script(data_dir, manifest_path, &manifest, relaunch)
-    }
-    #[cfg(windows)]
-    {
-        let _ = manifest;
-        arm_windows_helper(data_dir, manifest_path, current_exe, relaunch)
-    }
-}
 
-pub fn render_unix_script(
-    manifest_path: &Path,
-    manifest: &PendingManifest,
-    wait_pid: u32,
-    relaunch: bool,
-) -> Result<String, OtaError> {
-    let update_dir = manifest_path
-        .parent()
-        .ok_or_else(|| OtaError::InvalidManifest("清单缺少父目录".into()))?;
-    let first_target = manifest
-        .entries
-        .first()
-        .ok_or_else(|| OtaError::InvalidManifest("清单为空".into()))?
-        .target_path
-        .clone();
-    let lock_dir = suffixed(&first_target, ".zenpie-update-lock.d");
-    let relaunch_target = manifest
-        .relaunch_target
-        .as_ref()
-        .unwrap_or(&first_target)
-        .to_string_lossy()
-        .into_owned();
-
-    let mut s = String::new();
-    s.push_str("#!/bin/sh\nset -eu\n");
-    s.push_str("SCRIPT_SELF=\"$0\"\n");
-    s.push_str(&format!("WAIT_PID={wait_pid}\n"));
-    s.push_str(&format!(
-        "LOCK_DIR={}\n",
-        shell_quote(&lock_dir.to_string_lossy())
-    ));
-    s.push_str(&format!("RELAUNCH={}\n", u8::from(relaunch)));
-    s.push_str(&format!(
-        "RELAUNCH_TARGET={}\n",
-        shell_quote(&relaunch_target)
-    ));
-    s.push_str(
-        r#"
-sha256_of() {
-  if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print $1}'
-  else
-    sha256sum "$1" | awk '{print $1}'
-  fi
-}
-
-cleanup() {
-  if [ "$LOCK_ACQUIRED" -eq 1 ]; then
-    rmdir "$LOCK_DIR" 2>/dev/null || true
-  fi
-  rm -f "$SCRIPT_SELF" 2>/dev/null || true
-}
-LOCK_ACQUIRED=0
-trap cleanup EXIT
-
-if [ "$WAIT_PID" -gt 0 ]; then
-  i=0
-  while kill -0 "$WAIT_PID" 2>/dev/null; do
-    sleep 0.1
-    i=$((i + 1))
-    if [ "$i" -gt 36000 ]; then
-      exit 1
-    fi
-  done
-fi
-
-lock_i=0
-while ! mkdir "$LOCK_DIR" 2>/dev/null; do
-  sleep 0.1
-  lock_i=$((lock_i + 1))
-  if [ "$lock_i" -gt 3000 ]; then
-    exit 1
-  fi
-done
-LOCK_ACQUIRED=1
-"#,
-    );
-
-    s.push_str("ALREADY=1\n");
-    for entry in &manifest.entries {
-        let target = shell_quote(&entry.target_path.to_string_lossy());
-        let sha = shell_quote(&entry.sha256);
-        s.push_str(&format!(
-            "if [ ! -f {target} ] || [ \"$(sha256_of {target})\" != {sha} ]; then ALREADY=0; fi\n"
-        ));
-    }
-
-    s.push_str("if [ \"$ALREADY\" -eq 0 ]; then\n");
-    s.push_str("  rollback() {\n");
-    for entry in manifest.entries.iter().rev() {
-        let target = shell_quote(&entry.target_path.to_string_lossy());
-        let prev = shell_quote(&suffixed(&entry.target_path, ".zenpie-previous").to_string_lossy());
-        let inc = shell_quote(&suffixed(&entry.target_path, ".zenpie-incoming").to_string_lossy());
-        s.push_str(&format!("    rm -f {inc} 2>/dev/null || true\n"));
-        s.push_str(&format!(
-            "    if [ -f {prev} ]; then mv -f {prev} {target} 2>/dev/null || true; fi\n"
-        ));
-    }
-    s.push_str("  }\n");
-
-    for entry in &manifest.entries {
-        let pending = shell_quote(&update_dir.join(&entry.pending_file).to_string_lossy());
-        let inc = shell_quote(&suffixed(&entry.target_path, ".zenpie-incoming").to_string_lossy());
-        let sha = shell_quote(&entry.sha256);
-        s.push_str(&format!("  cp {pending} {inc}\n"));
-        s.push_str(&format!("  chmod +x {inc}\n"));
-        s.push_str(&format!(
-            "  if [ \"$(sha256_of {inc})\" != {sha} ]; then rollback; exit 1; fi\n"
-        ));
-    }
-
-    for entry in &manifest.entries {
-        let target = shell_quote(&entry.target_path.to_string_lossy());
-        let prev = shell_quote(&suffixed(&entry.target_path, ".zenpie-previous").to_string_lossy());
-        let inc = shell_quote(&suffixed(&entry.target_path, ".zenpie-incoming").to_string_lossy());
-        let sha = shell_quote(&entry.sha256);
-        s.push_str(&format!(
-            "  if [ -f {target} ]; then cp -p {target} {prev}; fi\n"
-        ));
-        s.push_str(&format!(
-            "  if ! mv -f {inc} {target}; then rollback; exit 1; fi\n"
-        ));
-        s.push_str(&format!("  chmod +x {target}\n"));
-        s.push_str(&format!(
-            "  if [ \"$(sha256_of {target})\" != {sha} ]; then rollback; exit 1; fi\n"
-        ));
-    }
-
-    if let Some(macos_dir) = first_target.parent()
-        && macos_dir.file_name().and_then(|n| n.to_str()) == Some("MacOS")
-        && let Some(contents_dir) = macos_dir.parent()
-        && contents_dir.file_name().and_then(|n| n.to_str()) == Some("Contents")
-    {
-        let plist = shell_quote(&contents_dir.join("Info.plist").to_string_lossy());
-        let short_ver = shell_quote(&manifest.version);
-        let bundle_ver = shell_quote(
-            &super::SemVer::parse(&manifest.version)
-                .map(|v| v.macos_bundle_version())
-                .unwrap_or_else(|| manifest.version.clone()),
-        );
-        s.push_str(&format!(
-            "  if command -v plutil >/dev/null 2>&1 && [ -f {plist} ]; then\n"
-        ));
-        s.push_str(&format!(
-            "    plutil -replace CFBundleShortVersionString -string {short_ver} {plist} 2>/dev/null || true\n"
-        ));
-        s.push_str(&format!(
-            "    plutil -replace CFBundleVersion -string {bundle_ver} {plist} 2>/dev/null || true\n"
-        ));
-        s.push_str("  fi\n");
-    }
-
-    for entry in &manifest.entries {
-        let prev = shell_quote(&suffixed(&entry.target_path, ".zenpie-previous").to_string_lossy());
-        s.push_str(&format!("  rm -f {prev} 2>/dev/null || true\n"));
-    }
-    s.push_str("fi\n");
-
-    let extra_args: String = manifest
-        .relaunch_args
-        .iter()
-        .map(|a| format!(" {}", shell_quote(a)))
-        .collect();
-    s.push_str(&format!(
-        r#"
-if [ "$LOCK_ACQUIRED" -eq 1 ]; then
-  rmdir "$LOCK_DIR" 2>/dev/null || true
-  LOCK_ACQUIRED=0
-fi
-if [ "$RELAUNCH" -eq 1 ]; then
-  nohup "$RELAUNCH_TARGET"{extra_args} >/dev/null 2>&1 </dev/null &
-fi
-"#
-    ));
-    Ok(s)
-}
-
-#[cfg(unix)]
-fn arm_unix_script(
-    data_dir: &Path,
-    manifest_path: &Path,
-    manifest: &PendingManifest,
-    relaunch: bool,
-) -> Result<ArmedReplacer, OtaError> {
-    use std::os::unix::fs::PermissionsExt;
     let update_dir = data_dir.join("update");
     fs::create_dir_all(&update_dir)
         .map_err(|e| OtaError::Io(format!("{}: {e}", update_dir.display())))?;
-    let pid = std::process::id();
-    let script_path = update_dir.join(format!("update-{}.sh", unique_stamp()));
-    let body = render_unix_script(manifest_path, manifest, pid, relaunch)?;
-    crate::atomic_write(&script_path, body.as_bytes())
-        .map_err(|e| OtaError::Io(format!("{}: {e}", script_path.display())))?;
-    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700))
-        .map_err(|e| OtaError::Io(format!("{}: {e}", script_path.display())))?;
-
-    let child = Command::new("/bin/sh")
-        .arg(&script_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| OtaError::Replace(format!("无法启动 Unix 替换脚本：{e}")))?;
-
-    Ok(ArmedReplacer {
-        artifact: script_path,
-        _keep_stdin: None,
-        _child: Some(child),
-    })
-}
-
-#[cfg(windows)]
-fn arm_windows_helper(
-    data_dir: &Path,
-    manifest_path: &Path,
-    current_exe: &Path,
-    relaunch: bool,
-) -> Result<ArmedReplacer, OtaError> {
-    let update_dir = data_dir.join("update");
-    fs::create_dir_all(&update_dir)
-        .map_err(|e| OtaError::Io(format!("{}: {e}", update_dir.display())))?;
-    let pid_str = std::process::id().to_string();
-    let helper_path = update_dir.join(format!("zenpie-update-helper-{}.exe", unique_stamp()));
+    let helper_name = if cfg!(windows) {
+        format!("zenpie-update-helper-{}.exe", unique_stamp())
+    } else {
+        format!("zenpie-update-helper-{}", unique_stamp())
+    };
+    let helper_path = update_dir.join(helper_name);
     copy_file_synced(current_exe, &helper_path)?;
+    set_executable_if_unix(&helper_path)?;
+
+    let pid_list: Vec<String> = wait_pids
+        .iter()
+        .copied()
+        .filter(|&pid| pid != 0)
+        .map(|pid| pid.to_string())
+        .collect();
+    let runtime_buf = runtime_dir.map(Path::to_path_buf);
 
     let mut child = crate::process::spawn_detached_with(&helper_path, |cmd| {
-        cmd.arg(APPLY_ARG)
-            .arg("--manifest")
-            .arg(manifest_path)
-            .arg("--wait-pid")
-            .arg(&pid_str);
+        cmd.arg(APPLY_ARG).arg("--manifest").arg(manifest_path);
+        if let Some(rt) = runtime_buf.as_deref() {
+            cmd.arg("--runtime-dir").arg(rt);
+        }
+        if !pid_list.is_empty() {
+            cmd.arg("--wait-pids").arg(pid_list.join(","));
+        }
         if relaunch {
             cmd.arg("--relaunch");
         }
+        if health_check {
+            cmd.arg("--health-check");
+        }
         cmd.stdin(Stdio::piped());
     })
-    .map_err(|e| OtaError::Replace(format!("无法启动 Windows 更新助手：{e}")))?;
+    .map_err(|e| OtaError::Replace(format!("无法启动更新助手：{e}")))?;
     let keep_stdin = child.stdin.take();
     Ok(ArmedReplacer {
         artifact: helper_path,
@@ -630,7 +571,8 @@ pub(crate) fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
             Ok(()) => return Ok(()),
             Err(e) if is_retryable_windows_lock(&e) && attempt < REPLACE_MAX_RETRIES => {
                 last_err = Some(e);
-                std::thread::sleep(Duration::from_millis(200));
+                let delay_ms = (50u64.saturating_mul(u64::from(attempt + 1))).min(250);
+                std::thread::sleep(Duration::from_millis(delay_ms));
             }
             Err(e) => return Err(e),
         }
@@ -683,12 +625,15 @@ pub(crate) fn remove_file_brief_retry(path: &Path) {
     let _ = remove_file_backoff(path, BRIEF_CLEANUP_RETRIES, 50);
 }
 
-fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), OtaError> {
+fn spawn_detached_child(exe: &Path, args: &[&str]) -> Result<Child, OtaError> {
     crate::process::spawn_detached_with(exe, |cmd| {
         cmd.args(args);
     })
-    .map(|_| ())
     .map_err(|e| OtaError::Replace(format!("无法重新拉起 {}: {e}", exe.display())))
+}
+
+fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), OtaError> {
+    spawn_detached_child(exe, args).map(|_| ())
 }
 
 #[cfg(any(windows, test))]
@@ -795,58 +740,4 @@ pub fn is_pid_alive(pid: u32) -> bool {
             })
             .unwrap_or(false)
     }
-}
-
-#[cfg(target_os = "macos")]
-fn update_macos_info_plist(exe: &Path, version: &str) -> io::Result<()> {
-    let Some(macos_dir) = exe.parent() else {
-        return Ok(());
-    };
-    if macos_dir.file_name().and_then(|s| s.to_str()) != Some("MacOS") {
-        return Ok(());
-    }
-    let Some(contents_dir) = macos_dir.parent() else {
-        return Ok(());
-    };
-    if contents_dir.file_name().and_then(|s| s.to_str()) != Some("Contents") {
-        return Ok(());
-    }
-    let plist_path = contents_dir.join("Info.plist");
-    if !plist_path.is_file() {
-        return Ok(());
-    }
-    let text = fs::read_to_string(&plist_path)?;
-    let bundle_version = super::SemVer::parse(version)
-        .map(|v| v.macos_bundle_version())
-        .unwrap_or_else(|| version.to_string());
-    let updated = replace_plist_key(
-        &replace_plist_key(&text, "CFBundleShortVersionString", version),
-        "CFBundleVersion",
-        &bundle_version,
-    );
-    if updated != text {
-        crate::atomic_write(&plist_path, updated.as_bytes())?;
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn replace_plist_key(xml: &str, key: &str, value: &str) -> String {
-    let needle = format!("<key>{key}</key>");
-    let Some(pos) = xml.find(&needle) else {
-        return xml.to_string();
-    };
-    let after = &xml[pos + needle.len()..];
-    let Some(start) = after.find("<string>") else {
-        return xml.to_string();
-    };
-    let val_start = start + "<string>".len();
-    let Some(end) = after[val_start..].find("</string>") else {
-        return xml.to_string();
-    };
-    let mut out = String::with_capacity(xml.len() + value.len());
-    out.push_str(&xml[..pos + needle.len() + val_start]);
-    out.push_str(value);
-    out.push_str(&after[val_start + end..]);
-    out
 }

@@ -1,11 +1,14 @@
 use crate::ui::components::ContainerDynExt;
 pub use desktop_widgets::ui::usage::requests::*;
 
-use cpui::{Align, Key, Ui};
+use cpui::{Align, Ui};
 use cpui_icons::IconName;
 
 use super::mismatch::{trace_model_mismatch, trace_route_alias};
-use super::{format_duration_ms, format_timestamp_hms, format_token_count};
+use super::{
+    format_billing_mode_label, format_duration_ms, format_purpose_label, format_timestamp_hms,
+    format_token_count,
+};
 use crate::federation::TraceRow;
 use crate::pages::Status;
 use crate::session::Command;
@@ -13,34 +16,45 @@ use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, c_alpha, dot, empty_state_card, floating_page_drawer_sized, hairline_h, label, mono_text,
-    padded_page, page_header_bar, pointer_on_hover, scroll_column, segmented_control,
-    state_layer_hover, status_pill, tonal_section, weight,
+    ModalSize, c, c_alpha, dot, empty_state_card, filter_chip, hairline_h, label, modal_window,
+    mono_text, padded_page, page_header_bar, pointer_on_hover, scroll_column, state_layer_hover,
+    status_pill, subtle_pill, surface_card, weight,
 };
-use crate::ui::motion::entrance;
+use crate::ui::motion::modal_progress;
 use crate::ui::usage::context_card::ContextPreviewState;
 use crate::ui::usage::trace_drawer::TraceDrawerContext;
+
+fn format_scoped_filter_chip(key: &str, val: &str) -> String {
+    match key {
+        "purpose" => format!("用途: {}", format_purpose_label(val)),
+        "billing_mode" => format!("计费: {}", format_billing_mode_label(val)),
+        "agent" => format!("Agent: {}", format_trace_agent(val)),
+        "provider" => format!("供应商: {val}"),
+        "model" => format!("模型: {val}"),
+        "route" => format!("路由: {val}"),
+        "key_id" => format!("密钥: {val}"),
+        "status_class" => format!("状态: {val}"),
+        _ => format!("{key}: {val}"),
+    }
+}
 
 impl ShellView {
     pub(super) fn live_requests_page(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let hide_accounts = self.hide_accounts();
         let reduce_motion = self.reduce_motion();
-
-        let has_selected = self
-            .live
-            .as_ref()
-            .and_then(|l| l.selected_trace_id.as_ref())
-            .is_some();
-        if has_selected && !self.palette_open && !self.remote_sheet_open && ui.take_key(Key::Escape)
-        {
-            self.select_trace(None);
-        }
+        let allow_trace_escape =
+            !self.palette_open && !self.remote_sheet_open && !self.update_dialog_open;
 
         let mut req_filter = self.requests_filter;
         let Some(live) = self.live.as_ref() else {
             return;
         };
+
+        let mut req_query_filter = live.usage.requests_filter.clone();
+        let prev_search = req_query_filter.search.clone();
+        let scoped_chips = req_query_filter.active_chips();
+        let has_active_filters = !req_query_filter.is_empty();
 
         let visible_total = live
             .traces
@@ -54,11 +68,16 @@ impl ShellView {
             "异常".to_string(),
         ];
 
+        let detail_trace = live.usage.detail.as_ref().and_then(|d| d.trace.as_ref());
         let filtered_indices: Vec<usize> = live
             .traces
             .iter()
             .enumerate()
             .filter(|(_, t)| !is_mcp_noise_trace(t))
+            .filter(|(_, t)| {
+                let d = detail_trace.filter(|dt| dt.request_id == t.request_id);
+                req_query_filter.matches_trace(t, d)
+            })
             .filter(|(_, t)| match req_filter {
                 1 => t.kind != "mcp" && !trace_has_tool_call(t),
                 2 => trace_has_tool_call(t),
@@ -99,42 +118,85 @@ impl ShellView {
         let mut clear_usage_clicked = false;
         let mut fetch_preview: Option<(String, Option<String>, Option<String>)> = None;
         let mut updated_card_state = None;
+        let mut remove_chip_key: Option<&'static str> = None;
+        let mut clear_all_filters = false;
         let has_traces = visible_total > 0;
 
         ui.column().fill().overflow_hidden().show(|ui| {
-
             padded_page(ui).gap(12.0).show(|ui| {
                 page_header_bar(
                     ui,
                     &p,
                     "请求与详情",
-                    Some("点击任意一条请求，在右侧查看完整模型路线、上下文构成、Token 明细与转发路径"),
-                    |_| {},
-                );
-
-
-                ui.row()
-                    .w_fill()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(12.0)
-                    .show(|ui| {
-                        if let Some(picked) = segmented_control(ui, &p, &filter_options, req_filter)
-                        {
-                            req_filter = picked;
-                        }
+                    Some("点击任意一条请求，在小窗口查看完整用途归因、上下文构成、Token 与费用明细"),
+                    |ui| {
                         if has_traces
                             && !usage_unavailable
                             && ui.button("清空记录").ghost().clicked()
                         {
                             clear_usage_clicked = true;
                         }
+                    },
+                );
+
+                ui.row()
+                    .w_fill()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(10.0)
+                    .show(|ui| {
+                        ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
+                            for (idx, opt) in filter_options.iter().enumerate() {
+                                if filter_chip(ui, &p, opt, req_filter == idx).clicked() {
+                                    req_filter = idx;
+                                }
+                            }
+                        });
+
+                        ui.row()
+                            .w(272.0)
+                            .h(32.0)
+                            .px(11.0)
+                            .gap(6.0)
+                            .rounded_full()
+                            .bg(c(p.surface_container))
+                            .border(1.0, c_alpha(p.hairline, 0.85))
+                            .items_center()
+                            .show(|ui| {
+                                ui.icon(IconName::Search)
+                                    .size(13.0)
+                                    .text_color(c(p.text_tertiary));
+                                ui.text_input(&mut req_query_filter.search)
+                                    .placeholder("搜索模型、Agent、供应商或编号…")
+                                    .w_fill()
+                                    .unframed();
+                            });
                     });
+
+                if !scoped_chips.is_empty() || has_active_filters {
+                    ui.row()
+                        .w_fill()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(6.0)
+                        .show(|ui| {
+                            label(ui, type_scale::CAPTION, p.text_tertiary, "筛选条件");
+                            for (key, val) in &scoped_chips {
+                                let text = format!("{} ×", format_scoped_filter_chip(key, val));
+                                if filter_chip(ui, &p, text, true).clicked() {
+                                    remove_chip_key = Some(*key);
+                                }
+                            }
+                            if ui.button("清除筛选").ghost().clicked() {
+                                clear_all_filters = true;
+                            }
+                        });
+                }
 
                 scroll_column(ui).gap(14.0).show(|ui| {
                     if inflight_count > 0 {
-                        tonal_section(ui, &p).p(12.0).gap(6.0).show(|ui| {
+                        surface_card(ui, &p).p(12.0).gap(6.0).show(|ui| {
                             ui.row()
                                 .w_fill()
                                 .items_center()
@@ -232,7 +294,7 @@ impl ShellView {
                             );
                         }
                     } else {
-                        tonal_section(ui, &p).show(|ui| {
+                        surface_card(ui, &p).show(|ui| {
                             for (row_idx, trace_idx) in
                                 filtered_indices.iter().take(120).copied().enumerate()
                             {
@@ -250,32 +312,38 @@ impl ShellView {
                 });
             });
 
-
             if let Some(trace) = selected_trace {
                 let mut card_state = live.usage.context_card.clone();
-                let progress = entrance(ui, "requests-trace-drawer", reduce_motion, 0.18);
-                let drawer = floating_page_drawer_sized(ui, &p, 580.0, progress, |ui| {
-                    super::trace_drawer::render_trace_drawer(
-                        ui,
-                        &p,
-                        trace,
-                        hide_accounts,
-                        Some(TraceDrawerContext {
-                            detail: live.usage.detail.as_ref(),
-                            detail_loading: live.usage.detail_loading,
-                            context_window: selected_context_window,
-                            supports_reasoning: selected_supports_reasoning,
-                            card_state: &mut card_state,
-                        }),
-                    )
-                });
-                if drawer.inner.close_clicked || drawer.outside_clicked {
+                let progress = modal_progress(ui, "requests-trace-modal", true, reduce_motion);
+                let modal = modal_window(
+                    ui,
+                    &p,
+                    ModalSize::Detail,
+                    progress,
+                    allow_trace_escape,
+                    |ui| {
+                        super::trace_drawer::render_trace_drawer(
+                            ui,
+                            &p,
+                            trace,
+                            hide_accounts,
+                            Some(TraceDrawerContext {
+                                detail: live.usage.detail.as_ref(),
+                                detail_loading: live.usage.detail_loading,
+                                context_window: selected_context_window,
+                                supports_reasoning: selected_supports_reasoning,
+                                card_state: &mut card_state,
+                            }),
+                        )
+                    },
+                );
+                if modal.inner.close_clicked || modal.should_close() {
                     next_selected = Some(None);
                 }
-                if let Some(id) = drawer.inner.copy_request_id {
+                if let Some(id) = modal.inner.copy_request_id {
                     copy_req_id = Some(id);
                 }
-                if let Some(req) = drawer.inner.fetch_preview {
+                if let Some(req) = modal.inner.fetch_preview {
                     fetch_preview = Some(req);
                 }
                 updated_card_state = Some(card_state);
@@ -283,6 +351,25 @@ impl ShellView {
         });
 
         self.requests_filter = req_filter;
+
+        let mut traces_query_dirty = req_query_filter.search != prev_search;
+        if let Some(key) = remove_chip_key {
+            req_query_filter.clear_chip(key);
+            traces_query_dirty = true;
+        }
+        if clear_all_filters {
+            req_query_filter.clear();
+            traces_query_dirty = true;
+        }
+        if traces_query_dirty && let Some(live) = &mut self.live {
+            live.usage.requests_filter = req_query_filter.clone();
+            let q = if req_query_filter.is_empty() {
+                zenpie_api::UsageTracesQuery::default()
+            } else {
+                req_query_filter.to_traces_query()
+            };
+            let _ = live.tx.send(Command::LoadUsageTraces(q));
+        }
 
         if let Some(card_state) = updated_card_state
             && let Some(live) = &mut self.live
@@ -537,25 +624,7 @@ fn render_request_compact_row(
                                 }
 
                                 if let Some(badge) = &ws_badge {
-                                    ui.row()
-                                        .px(6.0)
-                                        .py(1.0)
-                                        .rounded(5.0)
-                                        .bg(c_alpha(
-                                            p.accent,
-                                            if p.is_dark() { 0.14 } else { 0.08 },
-                                        ))
-                                        .items_center()
-                                        .show(|ui| {
-                                            ui.text(badge)
-                                                .text_size(11.5)
-                                                .font_weight(weight(500))
-                                                .text_color(c(if selected {
-                                                    p.on_primary_container()
-                                                } else {
-                                                    p.accent_text()
-                                                }));
-                                        });
+                                    subtle_pill(ui, p, badge);
                                 }
                             });
 

@@ -1,5 +1,5 @@
 pub use super::components::state_layer_hover;
-use super::components::{c, label, tonal_section};
+use super::components::{label, surface_card};
 use crate::tokens::{Palette, grid_columns, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use cpui::{Color, Motion, Ui};
@@ -34,16 +34,11 @@ pub fn entrance(ui: &mut Ui<'_>, key: impl Hash, reduce_motion: bool, seconds: f
     shown
 }
 
-pub fn slide_over_progress(
-    ui: &mut Ui<'_>,
-    key: impl Hash,
-    open: bool,
-    reduce_motion: bool,
-) -> f32 {
+pub fn modal_progress(ui: &mut Ui<'_>, key: impl Hash, open: bool, reduce_motion: bool) -> f32 {
     ui.animate_with(
         key,
         if open { 1.0 } else { 0.0 },
-        motion_for(reduce_motion, 0.18),
+        motion_for(reduce_motion, 0.16),
     )
 }
 
@@ -106,16 +101,11 @@ pub fn mount_gated_skeleton_cards(
         .items_stretch()
         .show(|ui| {
             for _ in 0..n {
-                tonal_section(ui, p)
-                    .w_fill()
-                    .p(16.0)
-                    .gap(10.0)
-                    .border(1.0, c(p.hairline))
-                    .show(|ui| {
-                        ui.skeleton().w(120.0).h(16.0).rounded(5.0);
-                        ui.skeleton().w_fill().h(12.0).rounded(4.0);
-                        ui.skeleton().w(180.0).h(12.0).rounded(4.0);
-                    });
+                surface_card(ui, p).p(16.0).gap(10.0).show(|ui| {
+                    ui.skeleton().w(120.0).h(16.0).rounded(5.0);
+                    ui.skeleton().w_fill().h(12.0).rounded(4.0);
+                    ui.skeleton().w(180.0).h(12.0).rounded(4.0);
+                });
             }
         });
 }

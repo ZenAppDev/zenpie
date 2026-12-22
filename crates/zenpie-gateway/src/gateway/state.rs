@@ -276,6 +276,7 @@ pub struct Shared {
     pub(crate) http_policy: HttpPolicy,
     pub(crate) effort_clamp: Mutex<BTreeMap<(String, String), Vec<String>>>,
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
+    pub(crate) discovery_generation: AtomicU64,
     pub(crate) mcp_preview_cache: Mutex<VecDeque<zenpie_api::mcp_registry::Preview>>,
     pub(crate) mcp_oauth_flows: Mutex<super::mcp_servers::PendingMcpOAuthFlows>,
     pub(crate) mcp_oauth_refresh_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -443,6 +444,10 @@ impl Shared {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => TrustLedger::new(),
             Err(e) => return Err(GatewayError::Config(e.to_string())),
         };
+        let _ = zenpie_host::discovery::Staged::cleanup_stale_staging_dirs(
+            &dirs.plugins(),
+            Duration::from_secs(3600),
+        );
         let staged = zenpie_host::discovery::load_valid_staged(&dirs.state, &host_policy);
         let (events, _) = broadcast::channel(256);
         let started = Instant::now();
@@ -497,6 +502,7 @@ impl Shared {
             http_policy,
             effort_clamp: Mutex::new(BTreeMap::new()),
             sync_coord: Arc::new(IndexSyncCoordinator::default()),
+            discovery_generation: AtomicU64::new(1),
             keypool_health_dirty,
             staged: Mutex::new(staged),
             clock: OffsetClock::default(),

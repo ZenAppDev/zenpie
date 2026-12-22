@@ -42,6 +42,7 @@ const MAX_PENDING_FLOWS: usize = 32;
 const PENDING_FLOW_TTL: Duration = Duration::from_secs(600);
 pub(super) const OAUTH_ACTION_BUDGET: Duration = Duration::from_secs(30);
 
+#[derive(Clone)]
 pub(crate) struct PendingMcpOAuthFlow {
     plugin_id: String,
     server_id: String,
@@ -87,7 +88,7 @@ impl PendingMcpOAuthFlows {
         self.entries.push_back(flow);
     }
 
-    pub(super) fn claim(
+    pub(super) fn peek(
         &mut self,
         plugin_id: &str,
         server_id: &str,
@@ -95,16 +96,22 @@ impl PendingMcpOAuthFlows {
         now: Instant,
     ) -> Option<PendingMcpOAuthFlow> {
         self.prune(now);
-        let idx = self.entries.iter().position(|entry| {
-            entry.plugin_id == plugin_id && entry.server_id == server_id && entry.state == auth_id
-        })?;
-        self.entries.remove(idx)
+        self.entries
+            .iter()
+            .find(|entry| {
+                entry.plugin_id == plugin_id
+                    && entry.server_id == server_id
+                    && entry.state == auth_id
+            })
+            .cloned()
     }
 
-    fn reinsert_unexpired(&mut self, flow: PendingMcpOAuthFlow, now: Instant) {
-        if now.saturating_duration_since(flow.created_at) <= PENDING_FLOW_TTL {
-            self.insert(flow);
-        }
+    pub(super) fn remove(&mut self, plugin_id: &str, server_id: &str, auth_id: &str) {
+        self.entries.retain(|entry| {
+            !(entry.plugin_id == plugin_id
+                && entry.server_id == server_id
+                && entry.state == auth_id)
+        });
     }
 
     pub(super) fn purge_server(&mut self, plugin_id: &str, server_id: &str) {
@@ -657,7 +664,7 @@ async fn oauth_finish(
     }
 
     let pending = lock(&s.mcp_oauth_flows)
-        .claim(&plugin_id, &id, auth_id, Instant::now())
+        .peek(&plugin_id, &id, auth_id, Instant::now())
         .ok_or_else(|| invalid("OAuth 登录会话已过期或已被使用，请重新发起授权登录"))?;
 
     let cfg0 = s.config();
@@ -675,6 +682,7 @@ async fn oauth_finish(
             .as_deref()
             .is_some_and(|fu| fu != pending.server_url.as_str())
     {
+        lock(&s.mcp_oauth_flows).remove(&plugin_id, &id, auth_id);
         return Err(invalid("MCP 服务地址已变更，请重新发起 OAuth 授权登录"));
     }
     let (existing_pools, _) = pool_snapshot_lists(&cfg0, &plugin_id);
@@ -698,6 +706,12 @@ async fn oauth_finish(
     )
     .await
     .map_err(|mut e| {
+        if matches!(
+            e.code,
+            zenpie_host::bus::ErrorCode::NeedsReauth | zenpie_host::bus::ErrorCode::StateMismatch
+        ) {
+            lock(&s.mcp_oauth_flows).remove(&plugin_id, &id, auth_id);
+        }
         e.message = redact_quota_message(&s, &e.message);
         map_action_err(e)
     })?;
@@ -712,8 +726,8 @@ async fn oauth_finish(
                 .map(normalize_server_url)
                 .as_deref()
                 == Some(pending.server_url.as_str());
-            if url_still_matches {
-                lock(&s.mcp_oauth_flows).reinsert_unexpired(pending, Instant::now());
+            if !url_still_matches {
+                lock(&s.mcp_oauth_flows).remove(&plugin_id, &id, auth_id);
             }
             Ok(Json(McpOAuthFinishResponse {
                 status: "needs_host_grant".into(),
@@ -729,6 +743,12 @@ async fn oauth_finish(
                 .get("error_kind")
                 .and_then(Value::as_str)
                 .unwrap_or("oauth_exchange_failed");
+            if matches!(
+                code,
+                "invalid_grant" | "access_denied" | "needs_reauth" | "expired" | "server_mismatch"
+            ) {
+                lock(&s.mcp_oauth_flows).remove(&plugin_id, &id, auth_id);
+            }
             let msg = opt_redacted_message(&s, &val, &["message"])
                 .unwrap_or_else(|| "OAuth 令牌换取失败".into());
             Err(AdminError::new(StatusCode::BAD_GATEWAY, code, msg))
@@ -784,6 +804,8 @@ async fn oauth_finish(
                     audit_what: "mcp.oauth_signed_in",
                 },
             )?;
+            lock(&s.mcp_oauth_flows).remove(&plugin_id, &id, auth_id);
+            crate::gateway::mcp_servers::invalidate_mcp_catalog_cache();
             let server = hydrate_server_info(&s, &plugin_id, &id)?;
             Ok(Json(McpOAuthFinishResponse {
                 status: "ok".into(),
@@ -834,6 +856,7 @@ async fn oauth_logout(
         json!({"id": plugin_id, "module": MODULE}),
     );
     s.emit("keypool.changed", json!({"plugin": plugin_id}));
+    crate::gateway::mcp_servers::invalidate_mcp_catalog_cache();
 
     let server = hydrate_server_info(&s, &plugin_id, &id).ok();
     Ok(Json(McpOAuthLogoutResponse {

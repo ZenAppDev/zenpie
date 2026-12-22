@@ -20,7 +20,7 @@ use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, empty_state_card, hairline_h, info_pill, label, mono_chip, pointer_on_hover,
-    section_heading, state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
+    section_heading, state_layer_hover, status_pill, subtle_pill, surface_card, weight,
 };
 use crate::ui::motion::mount_gated_skeleton_cards;
 
@@ -322,7 +322,7 @@ impl ShellView {
                 };
                 ui.column().w_fill().gap(8.0).show(|ui| {
                     section_heading(ui, &p, IconName::Modules, heading, |_| {});
-                    tonal_section(ui, &p).border(1.0, c(p.hairline)).show(|ui| {
+                    surface_card(ui, &p).show(|ui| {
                         for (idx, row) in rows.iter().enumerate() {
                             if idx > 0 {
                                 hairline_h(ui, &p);
@@ -464,6 +464,12 @@ impl ShellView {
                                 subtle_pill(ui, &p, slot_label);
                                 if row.pinned {
                                     subtle_pill(ui, &p, "已锁定");
+                                }
+                                if avail_ver.is_some()
+                                    && (row.host == PluginHost::Local
+                                        || !row.kind.eq_ignore_ascii_case("wasm"))
+                                {
+                                    status_pill(ui, &p, Status::Warn, "需确认权限");
                                 }
                                 if let Some((bst, btext)) = &update_badge {
                                     status_pill(ui, &p, *bst, btext);

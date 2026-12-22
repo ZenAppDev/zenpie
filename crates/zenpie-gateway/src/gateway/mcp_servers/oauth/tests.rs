@@ -85,20 +85,22 @@ fn pending_flow_store_bounds_size_expires_ttl_and_enforces_atomic_one_time_claim
         });
     }
     assert_eq!(store.len(), MAX_PENDING_FLOWS);
-    assert!(store.claim("sample-mcp", "notion", "st_0", t0).is_none());
+    assert!(store.peek("sample-mcp", "notion", "st_0", t0).is_none());
 
-    let claimed = store
-        .claim("sample-mcp", "notion", "st_39", t0)
-        .expect("first claim succeeds");
-    let dbg = format!("{claimed:?}");
+    let peeked = store
+        .peek("sample-mcp", "notion", "st_39", t0)
+        .expect("first peek succeeds");
+    let dbg = format!("{peeked:?}");
     assert!(!dbg.contains("pkce_secret_39"));
     assert!(!dbg.contains("very-secret"));
-    assert!(store.claim("sample-mcp", "notion", "st_39", t0).is_none());
+    assert!(store.peek("sample-mcp", "notion", "st_39", t0).is_some());
+    store.remove("sample-mcp", "notion", "st_39");
+    assert!(store.peek("sample-mcp", "notion", "st_39", t0).is_none());
 
     let expired_t = t0 + PENDING_FLOW_TTL + Duration::from_secs(1);
     assert!(
         store
-            .claim("sample-mcp", "notion", "st_38", expired_t)
+            .peek("sample-mcp", "notion", "st_38", expired_t)
             .is_none()
     );
     assert_eq!(store.len(), 0);

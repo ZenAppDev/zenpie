@@ -1,9 +1,13 @@
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::LocalHost;
-use zenpie_api::{ModelPolicyDto, PluginState, ProviderDescriptorInfo, ProviderModelsResponse};
+use zenpie_api::{
+    ModelPolicyDto, PluginState, ProviderDescriptorInfo, ProviderModelsResponse, RequestTrace,
+    UsageSummaryQuery, UsageTracesQuery,
+};
 
 use super::models::{
     DetailedModelsQuery, append_peer_models_from_info, fetch_detailed_models,
@@ -17,6 +21,94 @@ use crate::federation::{DesktopNodeRecord, TraceRow, trace_row};
 const TRACE_ROWS: usize = 60;
 
 const TRACE_LINK_LOOKUPS: usize = 20;
+
+fn default_usage_summary_query() -> UsageSummaryQuery {
+    UsageSummaryQuery {
+        range: Some("today".into()),
+        ..UsageSummaryQuery::default()
+    }
+}
+
+fn active_usage_summary_slot() -> &'static Mutex<UsageSummaryQuery> {
+    static SLOT: OnceLock<Mutex<UsageSummaryQuery>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(default_usage_summary_query()))
+}
+
+fn active_usage_traces_slot() -> &'static Mutex<Option<UsageTracesQuery>> {
+    static SLOT: OnceLock<Mutex<Option<UsageTracesQuery>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+pub(super) fn set_active_usage_summary_query(mut query: UsageSummaryQuery) {
+    if query
+        .range
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(str::is_empty)
+    {
+        query.range = Some("today".into());
+    }
+    *active_usage_summary_slot()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = query;
+}
+
+pub(super) fn active_usage_summary_query() -> UsageSummaryQuery {
+    active_usage_summary_slot()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+pub(super) fn has_active_trace_filter(q: &UsageTracesQuery) -> bool {
+    let non_empty =
+        |opt: &Option<String>| opt.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
+    non_empty(&q.request_id)
+        || q.offset.is_some_and(|v| v > 0)
+        || non_empty(&q.kind)
+        || non_empty(&q.purpose)
+        || non_empty(&q.purpose_tag)
+        || non_empty(&q.billing_mode)
+        || non_empty(&q.agent)
+        || non_empty(&q.provider)
+        || non_empty(&q.model)
+        || non_empty(&q.route)
+        || non_empty(&q.key_id)
+        || non_empty(&q.session_id)
+        || non_empty(&q.status_class)
+        || non_empty(&q.status)
+        || non_empty(&q.search)
+}
+
+pub(super) fn set_active_usage_traces_query(query: Option<UsageTracesQuery>) {
+    *active_usage_traces_slot()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = query;
+}
+
+fn active_usage_traces_query() -> Option<UsageTracesQuery> {
+    active_usage_traces_slot()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+pub(super) async fn fetch_filtered_traces(
+    admin: &AdminClient,
+    query: &UsageTracesQuery,
+) -> Vec<TraceRow> {
+    let Ok(resp) = admin.usage_traces_query(query).await else {
+        return Vec::new();
+    };
+    let Some(items) = resp.get("items").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| zenpie_x::json::from_value::<RequestTrace>(item.clone()).ok())
+        .map(|entry| trace_row(&entry, &[]))
+        .collect()
+}
 
 pub async fn federated_traces(admin: &AdminClient, nodes: &[DesktopNodeRecord]) -> Vec<TraceRow> {
     let entries: Vec<_> = admin
@@ -498,9 +590,11 @@ pub async fn push_runtime_views(
         let _ = tx.send(Update::Sync(sync));
     }
 
-    let (usage_status_res, usage_summary_res, flow_metrics_res) = tokio::join!(
+    let summary_query = active_usage_summary_query();
+    let (usage_status_res, usage_summary_res, usage_budget_res, flow_metrics_res) = tokio::join!(
         admin.usage_status(),
-        admin.usage_summary("today"),
+        admin.usage_summary_query(&summary_query),
+        admin.usage_budget(summary_query.tz_offset_mins),
         admin.usage_flow_metrics(90),
     );
     if let Ok(st) = usage_status_res {
@@ -508,6 +602,9 @@ pub async fn push_runtime_views(
     }
     if let Ok(sum) = usage_summary_res {
         let _ = tx.send(Update::UsageSummary(sum));
+    }
+    if let Ok(budget) = usage_budget_res {
+        let _ = tx.send(Update::UsageBudget(Some(budget)));
     }
     if let Ok(fm) = flow_metrics_res {
         let _ = tx.send(Update::FlowMetrics(fm));
@@ -520,6 +617,8 @@ pub async fn push_monitor_views(
     nodes: &[DesktopNodeRecord],
     tx: &UnboundedSender<Update>,
 ) -> Option<BTreeSet<String>> {
+    let summary_query = active_usage_summary_query();
+    let traces_query = active_usage_traces_query();
     let (
         pools,
         logs,
@@ -530,6 +629,7 @@ pub async fn push_monitor_views(
         inflight_res,
         usage_status_res,
         usage_summary_res,
+        usage_budget_res,
         flow_metrics_res,
     ) = tokio::join!(
         admin.keypools(),
@@ -543,10 +643,16 @@ pub async fn push_monitor_views(
             }
         },
         admin.pipeline(),
-        federated_traces(admin, nodes),
+        async {
+            match traces_query.as_ref() {
+                Some(q) => fetch_filtered_traces(admin, q).await,
+                None => federated_traces(admin, nodes).await,
+            }
+        },
         admin.inflight_requests(),
         admin.usage_status(),
-        admin.usage_summary("today"),
+        admin.usage_summary_query(&summary_query),
+        admin.usage_budget(summary_query.tz_offset_mins),
         admin.usage_flow_metrics(90),
     );
     let active_gateway_skills = remote_plugins
@@ -586,6 +692,9 @@ pub async fn push_monitor_views(
     }
     if let Ok(sum) = usage_summary_res {
         let _ = tx.send(Update::UsageSummary(sum));
+    }
+    if let Ok(budget) = usage_budget_res {
+        let _ = tx.send(Update::UsageBudget(Some(budget)));
     }
     if let Ok(fm) = flow_metrics_res {
         let _ = tx.send(Update::FlowMetrics(fm));

@@ -200,13 +200,14 @@ fn mcp_url_policy_allows_http_intranet_localhost_and_rejects_dangerous_targets()
         "http://100.64.0.5:8080/mcp",
         "http://[fd12:3456::1]:8080/mcp",
         "https://mcp.example.com/mcp",
-        "http://mcp.example.com/mcp",
     ] {
         assert!(
             validate_mcp_url(ok, false).is_ok(),
             "合法 HTTP/HTTPS 内网/回环/公网 MCP 地址应放行：{ok}"
         );
     }
+    assert!(validate_mcp_url("http://mcp.example.com/mcp", false).is_err());
+    assert!(validate_mcp_url("http://mcp.example.com/mcp", true).is_ok());
     for bad in [
         "http://169.254.169.254/latest/meta-data",
         "http://[::ffff:169.254.169.254]/mcp",

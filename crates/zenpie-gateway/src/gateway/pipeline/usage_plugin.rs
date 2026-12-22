@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use zenpie_api::RequestTrace;
+use zenpie_api::{RequestTrace, UsageSummaryQuery, UsageTracesQuery};
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, PluginError};
 
@@ -19,37 +19,27 @@ pub(crate) struct UsagePlugin {
     pub(crate) label: String,
     pub(crate) source: String,
     #[serde(default)]
+    pub(crate) schema_version: u32,
+    #[serde(default)]
     pub(crate) capabilities: Vec<String>,
     #[serde(default)]
     pub(crate) capture_prompt_preview: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct UsageTracesQuery {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) request_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) limit: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) offset: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) agent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) status_class: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) search: Option<String>,
-}
-
 fn local_day_start_ms(now_ms: u64) -> u64 {
     zenpie_x::local_time::local_day_start_unix_secs(now_ms / 1_000).saturating_mul(1_000)
+}
+
+fn local_tz_offset_mins(now_ms: u64) -> i32 {
+    let secs = i64::try_from(now_ms / 1_000).unwrap_or(0);
+    zenpie_x::local_time::local_utc_offset_secs(secs) / 60
+}
+
+fn budget_unavailable_payload() -> Value {
+    json!({
+        "available": false,
+        "reason": "budget_plugin_required",
+    })
 }
 
 pub(crate) fn unavailable_payload() -> Value {
@@ -115,6 +105,12 @@ pub(crate) fn parse_usage_plugin_descriptor(
                 .collect()
         })
         .unwrap_or_default();
+    let schema_version = val
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(1);
     let capture_prompt_preview = val
         .get("capture_prompt_preview")
         .or_else(|| val.get("record_prompt_preview"))
@@ -124,6 +120,7 @@ pub(crate) fn parse_usage_plugin_descriptor(
         plugin_id: plugin_id.to_string(),
         label,
         source,
+        schema_version,
         capabilities,
         capture_prompt_preview,
     })
@@ -275,33 +272,47 @@ pub(crate) async fn usage_status(s: &Shared) -> Value {
         "plugin_id": plugin.plugin_id,
         "label": plugin.label,
         "source": plugin.source,
+        "schema_version": plugin.schema_version,
         "capabilities": plugin.capabilities,
         "capture_prompt_preview": capture,
     })
 }
 
-pub(crate) async fn usage_summary(
-    s: &Shared,
-    range: Option<&str>,
-    agent: Option<&str>,
-    provider: Option<&str>,
-    model: Option<&str>,
-) -> Value {
+pub(crate) async fn usage_summary(s: &Shared, query: UsageSummaryQuery) -> Value {
     let now_ms = s.now_ms();
-    proxy_action(
-        s,
-        "usage-summary",
-        json!({
-            "range": range,
-            "agent": agent,
-            "provider": provider,
-            "model": model,
-            "now_ms": now_ms,
-            "day_start_ms": local_day_start_ms(now_ms),
-        }),
-        QUERY_BUDGET,
-    )
-    .await
+    let tz_offset_mins = query
+        .tz_offset_mins
+        .unwrap_or_else(|| local_tz_offset_mins(now_ms));
+    let mut params = zenpie_x::json::to_value(&query).unwrap_or_else(|_| json!({}));
+    if let Value::Object(ref mut m) = params {
+        m.insert("now_ms".into(), json!(now_ms));
+        m.insert("day_start_ms".into(), json!(local_day_start_ms(now_ms)));
+        m.insert("tz_offset_mins".into(), json!(tz_offset_mins));
+    }
+    proxy_action(s, "usage-summary", params, QUERY_BUDGET).await
+}
+
+pub(crate) async fn usage_budget(s: &Shared, tz_offset_mins: Option<i32>) -> Value {
+    let candidates = observer_candidates(s);
+    if candidates.is_empty() {
+        return budget_unavailable_payload();
+    }
+    let now_ms = s.now_ms();
+    let tz = tz_offset_mins.unwrap_or_else(|| local_tz_offset_mins(now_ms));
+    let call = json!({
+        "action": "budget-status",
+        "now_ms": now_ms,
+        "tz_offset_mins": tz,
+    });
+    for plugin_id in candidates {
+        match invoke_usage_action(s, &plugin_id, call.clone(), QUERY_BUDGET).await {
+            Ok(val) if val.get("capability").and_then(Value::as_str) == Some("budget-tracker") => {
+                return attach_available(val, &plugin_id);
+            }
+            Ok(_) | Err(_) => continue,
+        }
+    }
+    budget_unavailable_payload()
 }
 
 pub(crate) async fn usage_list_traces(s: &Shared, mut query: UsageTracesQuery) -> Value {
@@ -511,7 +522,14 @@ mod tests {
         assert_eq!(status["plugin_id"], json!("custom-telemetry-recorder"));
         assert_eq!(status["capture_prompt_preview"], json!(true));
 
-        let summary = usage_summary(&shared, Some("today"), None, None, None).await;
+        let summary = usage_summary(
+            &shared,
+            UsageSummaryQuery {
+                range: Some("today".into()),
+                ..UsageSummaryQuery::default()
+            },
+        )
+        .await;
         assert_eq!(summary["available"], json!(true));
         assert_eq!(summary["requests"], json!(1));
         assert_eq!(summary["has_now_ms"], json!(true));

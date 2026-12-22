@@ -55,6 +55,7 @@ pub(crate) struct PluginEnv {
 pub(crate) struct CallScope {
     pub(crate) ctx: CallContext,
     pub(crate) bodies: Arc<Mutex<BodyTable>>,
+    pub(crate) leased_keys: Arc<Mutex<Vec<(String, String)>>>,
     pub(crate) returned: bool,
 }
 
@@ -408,11 +409,20 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         "keypool-acquire",
         |mut c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i64, Error> {
             let args = read_json(&c, p, n)?;
-            let pool_id = str_field(&args, "pool-id")?;
+            let pool_id = str_field(&args, "pool-id")?.to_string();
             let env = Arc::clone(&c.data().env);
             let envelope = match &env.services.keypools {
-                Some(pools) => match pools.acquire(&env.plugin_id, pool_id) {
-                    Ok(lease) => ok_env(json!({ "key-id": lease.key_id, "secret": lease.secret })),
+                Some(pools) => match pools.acquire(&env.plugin_id, &pool_id) {
+                    Ok(lease) => {
+                        if let Some(scope) = c.data().scope.as_ref() {
+                            scope
+                                .leased_keys
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push((pool_id, lease.key_id.clone()));
+                        }
+                        ok_env(json!({ "key-id": lease.key_id, "secret": lease.secret }))
+                    }
                     Err(e) => err_env(&e),
                 },
                 None => err_env(&unsupported("keypool")),

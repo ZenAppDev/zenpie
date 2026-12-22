@@ -79,6 +79,7 @@ pub fn preview_agents() -> (Vec<String>, Vec<LiveAgentRow>) {
                 ..AgentSyncPolicy::default()
             },
             launch_status: None,
+            capabilities: Default::default(),
         })
         .collect();
     (sv(&["claude", "codex", "opencode", "zed"]), rows)

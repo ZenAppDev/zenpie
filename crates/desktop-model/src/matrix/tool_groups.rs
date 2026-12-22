@@ -154,6 +154,8 @@ pub fn build_tool_groups_normalize_call(
                 "plugin_id": t.plugin_id,
                 "tool_id": t.tool_id,
                 "plugin_name": t.plugin_name,
+                "plugin_description": t.plugin_description,
+                "category_label": t.category_label,
                 "name": t.name,
                 "title": t.title,
                 "description": t.description,

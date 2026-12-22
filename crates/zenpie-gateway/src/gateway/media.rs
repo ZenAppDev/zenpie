@@ -87,7 +87,6 @@ fn is_safe_segment(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 160
         && s != "."
-        && s != ".."
         && !s.contains("..")
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
@@ -123,19 +122,51 @@ fn is_inline_image_mime(mime: &str) -> bool {
     lower.starts_with("image/") && !is_svg_mime(&lower)
 }
 
-fn generate_random_hex(len_bytes: usize) -> String {
-    let mut buf = vec![0u8; len_bytes];
-    if zenpie_x::crypto::random_bytes(&mut buf).is_err() {
-        let seed = format!(
-            "zenpie-media-{}-{}",
-            zenpie_x::now_unix_ms(),
-            std::process::id()
-        );
+fn fill_random_or_fallback(buf: &mut [u8], tag: &str) {
+    if zenpie_x::crypto::random_bytes(buf).is_err() {
+        let seed = format!("{tag}-{}-{}", zenpie_x::now_unix_ms(), std::process::id());
         let digest = zenpie_x::crypto::sha256(seed.as_bytes());
-        let n = len_bytes.min(digest.len());
+        let n = buf.len().min(digest.len());
         buf[..n].copy_from_slice(&digest[..n]);
     }
+}
+
+fn generate_random_hex(len_bytes: usize) -> String {
+    let mut buf = vec![0u8; len_bytes];
+    fill_random_or_fallback(&mut buf, "zenpie-media");
     zenpie_x::crypto::hex_lower(&buf)
+}
+
+fn trim_field(obj: &Map<String, Value>, key: &str) -> String {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn opt_trim_field(obj: &Map<String, Value>, key: &str) -> Option<String> {
+    let s = trim_field(obj, key);
+    (!s.is_empty()).then_some(s)
+}
+
+fn is_safe_video_content_path(path: &str) -> bool {
+    let Some(inner) = path
+        .strip_prefix("/v1/videos/")
+        .and_then(|s| s.strip_suffix("/content"))
+    else {
+        return false;
+    };
+    !inner.is_empty()
+        && inner.len() <= 256
+        && !inner.starts_with('/')
+        && !inner.ends_with('/')
+        && !inner.contains("..")
+        && !inner.contains(['?', '#', '\\', '%'])
+        && !inner.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        && inner
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
 impl MediaStore {
@@ -158,14 +189,7 @@ impl MediaStore {
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::create_dir_all(&root);
         let mut secret = [0u8; 32];
-        if zenpie_x::crypto::random_bytes(&mut secret).is_err() {
-            let fallback = format!(
-                "zenpie-media-secret-{}-{}",
-                zenpie_x::now_unix_ms(),
-                std::process::id()
-            );
-            secret = zenpie_x::crypto::sha256(fallback.as_bytes());
-        }
+        fill_random_or_fallback(&mut secret, "zenpie-media-secret");
         Self {
             root,
             secret,
@@ -202,10 +226,13 @@ impl MediaStore {
         let _ = std::fs::remove_dir_all(&self.root);
     }
 
-    fn sign_token(&self, kind: &str, id: &str, caller_key_id: &str, exp: u64) -> String {
+    fn token_sig_hex(&self, kind: &str, id: &str, caller_key_id: &str, exp: u64) -> String {
         let msg = format!("{kind}\n{id}\n{caller_key_id}\n{exp}");
-        let mac = zenpie_x::crypto::hmac_sha256(&self.secret, msg.as_bytes());
-        format!("{exp}.{}", zenpie_x::crypto::hex_lower(&mac))
+        zenpie_x::crypto::hex_lower(&zenpie_x::crypto::hmac_sha256(&self.secret, msg.as_bytes()))
+    }
+
+    fn sign_token(&self, kind: &str, id: &str, caller_key_id: &str, exp: u64) -> String {
+        format!("{exp}.{}", self.token_sig_hex(kind, id, caller_key_id, exp))
     }
 
     fn verify_token(
@@ -225,12 +252,8 @@ impl MediaStore {
         if now > exp || sig_hex.len() != 64 {
             return false;
         }
-        let msg = format!("{kind}\n{id}\n{caller_key_id}\n{exp}");
-        let expected_hex = zenpie_x::crypto::hex_lower(&zenpie_x::crypto::hmac_sha256(
-            &self.secret,
-            msg.as_bytes(),
-        ));
-        zenpie_x::crypto::constant_time_eq(sig_hex.as_bytes(), expected_hex.as_bytes())
+        let expected = self.token_sig_hex(kind, id, caller_key_id, exp);
+        zenpie_x::crypto::constant_time_eq(sig_hex.as_bytes(), expected.as_bytes())
     }
 
     fn evict_expired_blobs(idx: &mut MediaIndex, now: u64) -> Vec<PathBuf> {
@@ -320,11 +343,13 @@ impl MediaStore {
         now: u64,
     ) -> Result<(String, String, String), String> {
         let path = spec.upstream_content_path.trim();
-        if !path.starts_with('/') || path.contains('\r') || path.contains('\n') {
+        if !is_safe_video_content_path(path) {
             return Err("invalid upstream_content_path for video stream".into());
         }
-        if spec.provider_plugin_id.trim().is_empty() || spec.provider_id.trim().is_empty() {
-            return Err("missing provider routing metadata for video stream".into());
+        if !is_safe_segment(spec.provider_plugin_id.trim())
+            || !is_safe_segment(spec.provider_id.trim())
+        {
+            return Err("missing or invalid provider routing metadata for video stream".into());
         }
         let id = if is_safe_segment(spec.id.trim()) {
             spec.id.trim().to_string()
@@ -376,9 +401,7 @@ impl MediaStore {
         let mut expired_path = None;
         let found = {
             let mut idx = self.lock_index();
-            if let Some(entry) = idx.blobs.get(id)
-                && entry.expires_at <= now
-            {
+            if idx.blobs.get(id).is_some_and(|e| e.expires_at <= now) {
                 if let Some(removed) = idx.blobs.remove(id) {
                     idx.total_bytes = idx.total_bytes.saturating_sub(removed.size);
                     expired_path = Some(removed.path);
@@ -387,9 +410,9 @@ impl MediaStore {
             } else {
                 idx.access_seq = idx.access_seq.saturating_add(1);
                 let seq = idx.access_seq;
-                idx.blobs.get_mut(id).map(|entry| {
-                    entry.last_access_seq = seq;
-                    entry.clone()
+                idx.blobs.get_mut(id).map(|e| {
+                    e.last_access_seq = seq;
+                    e.clone()
                 })
             }
         };
@@ -401,17 +424,15 @@ impl MediaStore {
 
     fn lookup_video(&self, id: &str, now: u64) -> Option<VideoRouteEntry> {
         let mut idx = self.lock_index();
-        if let Some(entry) = idx.videos.get(id)
-            && entry.expires_at <= now
-        {
+        if idx.videos.get(id).is_some_and(|e| e.expires_at <= now) {
             idx.videos.remove(id);
             return None;
         }
         idx.access_seq = idx.access_seq.saturating_add(1);
         let seq = idx.access_seq;
-        idx.videos.get_mut(id).map(|entry| {
-            entry.last_access_seq = seq;
-            entry.clone()
+        idx.videos.get_mut(id).map(|e| {
+            e.last_access_seq = seq;
+            e.clone()
         })
     }
 }
@@ -420,25 +441,45 @@ fn is_caller_key_active(s: &Shared, caller_key_id: &str) -> bool {
     !caller_key_id.is_empty() && s.config().api_keys.iter().any(|k| k.id == caller_key_id)
 }
 
-fn resolve_provider_id_for_plugin(s: &Shared, plugin_id: &str) -> String {
+fn resolve_provider_routing(
+    s: &Shared,
+    plugin_id: &str,
+    raw_provider_id: Option<String>,
+    raw_pool: Option<String>,
+) -> (String, String) {
     let snap = s.provider_models.snapshot(zenpie_x::now_unix_secs());
-    snap.providers
-        .into_iter()
-        .find(|e| e.plugin_id == plugin_id && !e.provider_id.trim().is_empty())
-        .map(|e| e.provider_id)
-        .unwrap_or_else(|| plugin_id.to_string())
+    let provider_id = raw_provider_id.unwrap_or_else(|| {
+        snap.providers
+            .iter()
+            .find(|e| e.plugin_id == plugin_id && !e.provider_id.trim().is_empty())
+            .map(|e| e.provider_id.clone())
+            .unwrap_or_else(|| plugin_id.to_string())
+    });
+    let pool = raw_pool.unwrap_or_else(|| {
+        snap.providers
+            .iter()
+            .find(|e| e.plugin_id == plugin_id && e.provider_id == provider_id)
+            .map(|e| {
+                let p = e.pool.trim();
+                if p.is_empty() {
+                    e.provider_id.clone()
+                } else {
+                    p.to_string()
+                }
+            })
+            .unwrap_or_else(|| provider_id.clone())
+    });
+    (provider_id, pool)
 }
 
-fn resolve_pool_for_provider(s: &Shared, plugin_id: &str, provider_id: &str) -> String {
-    let snap = s.provider_models.snapshot(zenpie_x::now_unix_secs());
-    snap.providers
-        .into_iter()
-        .find(|e| e.plugin_id == plugin_id && e.provider_id == provider_id)
-        .map(|e| {
-            let p = e.pool.trim().to_string();
-            if p.is_empty() { e.provider_id } else { p }
-        })
-        .unwrap_or_else(|| provider_id.to_string())
+fn ensure_array_field<'a>(obj: &'a mut Map<String, Value>, key: &str) -> &'a mut Vec<Value> {
+    let val = obj
+        .entry(key.to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if !val.is_array() {
+        *val = Value::Array(Vec::new());
+    }
+    val.as_array_mut().expect("array field")
 }
 
 pub(crate) fn rewrite_tool_media_result(
@@ -475,6 +516,8 @@ pub(crate) fn rewrite_tool_media_result(
     let mut inline_image_blocks: Vec<Value> = Vec::new();
     let mut appended_blob_urls: Vec<String> = Vec::new();
     let mut video_url_replacements: Vec<(String, String)> = Vec::new();
+    let mut attempted_blobs = 0usize;
+    let mut last_media_error: Option<String> = None;
 
     if let Some(Value::Array(blobs)) = raw_blobs {
         for blob in blobs {
@@ -486,84 +529,56 @@ pub(crate) fn rewrite_tool_media_result(
             else {
                 continue;
             };
+            attempted_blobs += 1;
             let mime_raw = blob
                 .get("mime_type")
                 .and_then(Value::as_str)
                 .unwrap_or("image/png");
             let requested_inline = blob.get("inline").and_then(Value::as_bool).unwrap_or(true);
-            let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(data_b64) else {
+            let compact: String = data_b64
+                .chars()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect();
+            let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&compact) else {
                 tracing::warn!("Slot::Tools returned invalid base64 in zenpie/media_blobs");
+                last_media_error = Some("failed to decode returned image base64 data".into());
                 continue;
             };
             match s.media.store_blob(&decoded, mime_raw, caller_key_id, now) {
                 Ok((id, token, clean_mime)) => {
-                    let url = if base.is_empty() {
-                        format!("/v1/media/{id}?t={token}")
-                    } else {
-                        format!("{base}/v1/media/{id}?t={token}")
-                    };
+                    let url = format!("{base}/v1/media/{id}?t={token}");
                     let inline = requested_inline
                         && decoded.len() <= s.media.inline_max_bytes.load(Ordering::Relaxed)
                         && is_inline_image_mime(&clean_mime);
                     if inline {
-                        inline_image_blocks.push(json!({
-                            "type": "image",
-                            "data": data_b64,
-                            "mimeType": clean_mime,
-                        }));
+                        inline_image_blocks.push(
+                            json!({"type": "image", "data": compact, "mimeType": clean_mime}),
+                        );
                     }
                     appended_blob_urls.push(url.clone());
-                    new_files.push(json!({
-                        "url": url,
-                        "mime_type": clean_mime,
-                        "inline": inline,
-                    }));
+                    new_files.push(json!({"url": url, "mime_type": clean_mime, "inline": inline}));
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "failed to store media blob in ephemeral cache");
+                    last_media_error = Some(e);
                 }
             }
         }
     }
 
+    let mut attempted_video = false;
     if let Some(Value::Object(vobj)) = raw_video {
-        let raw_id = vobj
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let provider_plugin_id = vobj
-            .get("provider_plugin_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let provider_id = vobj
-            .get("provider_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| resolve_provider_id_for_plugin(s, &provider_plugin_id));
-        let pool = vobj
-            .get("pool")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| resolve_pool_for_provider(s, &provider_plugin_id, &provider_id));
-        let upstream_content_path = vobj
-            .get("upstream_content_path")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let mime_type = vobj
-            .get("mime_type")
-            .and_then(Value::as_str)
-            .unwrap_or("video/mp4")
-            .to_string();
+        attempted_video = true;
+        let raw_id = trim_field(&vobj, "id");
+        let provider_plugin_id = trim_field(&vobj, "provider_plugin_id");
+        let (provider_id, pool) = resolve_provider_routing(
+            s,
+            &provider_plugin_id,
+            opt_trim_field(&vobj, "provider_id"),
+            opt_trim_field(&vobj, "pool"),
+        );
+        let upstream_content_path = trim_field(&vobj, "upstream_content_path");
+        let mime_type = opt_trim_field(&vobj, "mime_type").unwrap_or_else(|| "video/mp4".into());
 
         match s.media.register_video_stream(
             VideoStreamSpec {
@@ -578,11 +593,7 @@ pub(crate) fn rewrite_tool_media_result(
             now,
         ) {
             Ok((route_id, token, clean_mime)) => {
-                let signed_url = if base.is_empty() {
-                    format!("/v1/videos/{route_id}/content?t={token}")
-                } else {
-                    format!("{base}/v1/videos/{route_id}/content?t={token}")
-                };
+                let signed_url = format!("{base}/v1/videos/{route_id}/content?t={token}");
                 if !raw_id.is_empty() {
                     if !base.is_empty() {
                         video_url_replacements.push((
@@ -596,83 +607,74 @@ pub(crate) fn rewrite_tool_media_result(
                 if !upstream_content_path.is_empty() {
                     video_url_replacements.push((upstream_content_path, signed_url.clone()));
                 }
-                new_files.push(json!({
-                    "url": signed_url,
-                    "mime_type": clean_mime,
-                    "inline": false,
-                }));
+                new_files
+                    .push(json!({"url": signed_url, "mime_type": clean_mime, "inline": false}));
             }
             Err(e) => {
                 tracing::warn!(error = %e, "failed to register video stream proxy route");
+                last_media_error = Some(e);
             }
         }
     }
 
-    if !new_files.is_empty() {
-        let meta = root_obj
+    let has_existing_files = root_obj
+        .get("_meta")
+        .and_then(|m| m.get(META_FILES))
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty());
+    if (attempted_blobs > 0 || attempted_video) && new_files.is_empty() && !has_existing_files {
+        let msg = last_media_error.unwrap_or_else(|| "failed to persist generated media".into());
+        root_obj.insert("isError".into(), Value::Bool(true));
+        root_obj.insert("content".into(), json!([{"type": "text", "text": msg}]));
+        return;
+    }
+
+    if !new_files.is_empty()
+        && let Some(meta_obj) = root_obj
             .entry("_meta".to_string())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if let Some(meta_obj) = meta.as_object_mut() {
-            let files_val = meta_obj
-                .entry(META_FILES.to_string())
-                .or_insert_with(|| Value::Array(Vec::new()));
-            if !files_val.is_array() {
-                *files_val = Value::Array(Vec::new());
-            }
-            if let Some(arr) = files_val.as_array_mut() {
-                arr.extend(new_files);
-            }
-        }
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+    {
+        ensure_array_field(meta_obj, META_FILES).extend(new_files);
     }
 
     if !video_url_replacements.is_empty() || !appended_blob_urls.is_empty() {
-        let content = root_obj
-            .entry("content".to_string())
-            .or_insert_with(|| Value::Array(Vec::new()));
-        if !content.is_array() {
-            *content = Value::Array(Vec::new());
-        }
-        if let Some(blocks) = content.as_array_mut() {
-            for block in blocks.iter_mut() {
-                if block.get("type").and_then(Value::as_str) == Some("text")
-                    && let Some(text) = block.get("text").and_then(Value::as_str)
-                {
-                    let mut updated = text.to_string();
-                    for (from, to) in &video_url_replacements {
-                        if updated.contains(from) {
-                            updated = updated.replace(from, to);
-                            break;
-                        }
-                    }
-                    block["text"] = Value::String(updated);
-                }
-            }
-            if !appended_blob_urls.is_empty() {
-                let url_lines = appended_blob_urls
+        let blocks = ensure_array_field(root_obj, "content");
+        for block in blocks.iter_mut() {
+            if block.get("type").and_then(Value::as_str) == Some("text")
+                && let Some(text) = block.get("text").and_then(Value::as_str)
+                && let Some((from, to)) = video_url_replacements
                     .iter()
-                    .map(|u| format!("- {u}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if let Some(first_text) = blocks
-                    .iter_mut()
-                    .find(|b| b.get("type").and_then(Value::as_str) == Some("text"))
-                {
-                    let prev = first_text
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let sep = if prev.ends_with('\n') || prev.is_empty() {
-                        ""
-                    } else {
-                        "\n"
-                    };
-                    first_text["text"] = Value::String(format!("{prev}{sep}{url_lines}"));
-                } else {
-                    blocks.push(json!({"type": "text", "text": url_lines}));
-                }
+                    .find(|(f, _)| text.contains(f))
+            {
+                block["text"] = Value::String(text.replace(from, to));
             }
-            blocks.extend(inline_image_blocks);
         }
+        if !appended_blob_urls.is_empty() {
+            let url_lines = appended_blob_urls
+                .iter()
+                .map(|u| format!("- {u}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if let Some(first_text) = blocks
+                .iter_mut()
+                .find(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+            {
+                let prev = first_text
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let sep = if prev.ends_with('\n') || prev.is_empty() {
+                    ""
+                } else {
+                    "\n"
+                };
+                first_text["text"] = Value::String(format!("{prev}{sep}{url_lines}"));
+            } else {
+                blocks.push(json!({"type": "text", "text": url_lines}));
+            }
+        }
+        blocks.extend(inline_image_blocks);
     }
 }
 
@@ -695,26 +697,22 @@ fn parse_byte_range(raw: &str, total: u64) -> ByteRange {
     else {
         return ByteRange::Full;
     };
-    if spec.contains(',') {
-        return ByteRange::Unsatisfiable;
-    }
-    let Some((start_s, end_s)) = spec.trim().split_once('-') else {
+    let Some((start_s, end_s)) = (!spec.contains(','))
+        .then(|| spec.trim().split_once('-'))
+        .flatten()
+    else {
         return ByteRange::Unsatisfiable;
     };
     if total == 0 {
         return ByteRange::Unsatisfiable;
     }
     if start_s.is_empty() {
-        let Ok(suffix) = end_s.parse::<u64>() else {
-            return ByteRange::Unsatisfiable;
-        };
-        if suffix == 0 {
-            return ByteRange::Unsatisfiable;
-        }
-        let start = total.saturating_sub(suffix);
-        return ByteRange::Partial {
-            start,
-            end: total - 1,
+        return match end_s.parse::<u64>() {
+            Ok(suffix) if suffix > 0 => ByteRange::Partial {
+                start: total.saturating_sub(suffix),
+                end: total - 1,
+            },
+            _ => ByteRange::Unsatisfiable,
         };
     }
     let Ok(start) = start_s.parse::<u64>() else {
@@ -725,40 +723,42 @@ fn parse_byte_range(raw: &str, total: u64) -> ByteRange {
     }
     let end = if end_s.is_empty() {
         total - 1
+    } else if let Ok(p) = end_s.parse::<u64>()
+        && p >= start
+    {
+        p.min(total - 1)
     } else {
-        let Ok(parsed_end) = end_s.parse::<u64>() else {
-            return ByteRange::Unsatisfiable;
-        };
-        if parsed_end < start {
-            return ByteRange::Unsatisfiable;
-        }
-        parsed_end.min(total - 1)
+        return ByteRange::Unsatisfiable;
     };
     ByteRange::Partial { start, end }
 }
 
+fn set_header(headers: &mut HeaderMap, name: &'static str, value: &str) {
+    if let Ok(v) = HeaderValue::from_str(value) {
+        headers.insert(HeaderName::from_static(name), v);
+    }
+}
+
 fn apply_common_media_headers(headers: &mut HeaderMap, mime_type: &str) {
-    if let Ok(v) = HeaderValue::from_str(mime_type) {
-        headers.insert(HeaderName::from_static("content-type"), v);
-    }
-    headers.insert(
-        HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        HeaderName::from_static("cache-control"),
-        HeaderValue::from_static("private, no-store"),
-    );
-    headers.insert(
-        HeaderName::from_static("accept-ranges"),
-        HeaderValue::from_static("bytes"),
-    );
+    set_header(headers, "content-type", mime_type);
+    set_header(headers, "x-content-type-options", "nosniff");
+    set_header(headers, "cache-control", "private, no-store");
+    set_header(headers, "accept-ranges", "bytes");
     if is_svg_mime(mime_type) {
-        headers.insert(
-            HeaderName::from_static("content-security-policy"),
-            HeaderValue::from_static(SVG_SANDBOX_CSP),
-        );
+        set_header(headers, "content-security-policy", SVG_SANDBOX_CSP);
     }
+}
+
+fn authorize_media_token(
+    s: &Shared,
+    kind: &str,
+    id: &str,
+    caller_key_id: &str,
+    token: &str,
+    now: u64,
+) -> bool {
+    s.media.verify_token(kind, id, caller_key_id, token, now)
+        && is_caller_key_active(s, caller_key_id)
 }
 
 fn stream_file_range(file: std::fs::File, remaining: u64) -> AxumBody {
@@ -770,24 +770,17 @@ fn stream_file_range(file: std::fs::File, remaining: u64) -> AxumBody {
                 return None;
             }
             let want = (rem as usize).min(buf.len());
-            let read_res = tokio::task::spawn_blocking(move || {
+            match tokio::task::spawn_blocking(move || {
                 let res = f.read(&mut buf[..want]);
                 (f, buf, res)
             })
-            .await;
-            match read_res {
-                Ok((f, buf, Ok(0))) => {
-                    drop(f);
-                    drop(buf);
-                    None
-                }
-                Ok((f, buf, Ok(n))) => {
-                    let chunk = Bytes::copy_from_slice(&buf[..n]);
-                    Some((
-                        Ok::<Bytes, std::io::Error>(chunk),
-                        (Some(f), rem - n as u64, buf),
-                    ))
-                }
+            .await
+            {
+                Ok((_, _, Ok(0))) => None,
+                Ok((f, buf, Ok(n))) => Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::copy_from_slice(&buf[..n])),
+                    (Some(f), rem - n as u64, buf),
+                )),
                 Ok((_, buf, Err(e))) => Some((Err(e), (None, 0, buf))),
                 Err(e) => Some((
                     Err(std::io::Error::other(e.to_string())),
@@ -799,37 +792,40 @@ fn stream_file_range(file: std::fs::File, remaining: u64) -> AxumBody {
     AxumBody::from_stream(s)
 }
 
+fn range_header(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
+fn check_media_params<'a>(id: &str, query: &'a MediaTokenQuery) -> Result<&'a str, StatusCode> {
+    if !is_safe_segment(id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    query.t.as_deref().ok_or(StatusCode::FORBIDDEN)
+}
+
 async fn get_media(
     State(s): State<Arc<Shared>>,
     UrlPath(id): UrlPath<String>,
     Query(query): Query<MediaTokenQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if !is_safe_segment(&id) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let Some(token) = query.t.as_deref() else {
-        return StatusCode::FORBIDDEN.into_response();
+    let token = match check_media_params(&id, &query) {
+        Ok(t) => t,
+        Err(st) => return st.into_response(),
     };
     let now = s.now_ms() / 1000;
     let Some(entry) = s.media.lookup_blob(&id, now) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if !s
-        .media
-        .verify_token("media", &id, &entry.caller_key_id, token, now)
-    {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    if !is_caller_key_active(&s, &entry.caller_key_id) {
+    if !authorize_media_token(&s, "media", &id, &entry.caller_key_id, token, now) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let path = entry.path.clone();
     let fallback_size = entry.size;
-    let range_hdr = headers
-        .get("range")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
+    let range_hdr = range_header(&headers);
     let Ok(Ok((file, total, range))) = tokio::task::spawn_blocking(move || {
         let mut f = std::fs::File::open(&path)?;
         let len = f.metadata().map(|m| m.len()).unwrap_or(fallback_size);
@@ -851,19 +847,21 @@ async fn get_media(
 
     match range {
         ByteRange::Unsatisfiable => {
-            if let Ok(v) = HeaderValue::from_str(&format!("bytes */{total}")) {
-                resp_headers.insert(HeaderName::from_static("content-range"), v);
-            }
+            set_header(
+                &mut resp_headers,
+                "content-range",
+                &format!("bytes */{total}"),
+            );
             (StatusCode::RANGE_NOT_SATISFIABLE, resp_headers).into_response()
         }
         ByteRange::Partial { start, end } => {
             let len = end - start + 1;
-            if let Ok(v) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
-                resp_headers.insert(HeaderName::from_static("content-range"), v);
-            }
-            if let Ok(v) = HeaderValue::from_str(&len.to_string()) {
-                resp_headers.insert(HeaderName::from_static("content-length"), v);
-            }
+            set_header(
+                &mut resp_headers,
+                "content-range",
+                &format!("bytes {start}-{end}/{total}"),
+            );
+            set_header(&mut resp_headers, "content-length", &len.to_string());
             (
                 StatusCode::PARTIAL_CONTENT,
                 resp_headers,
@@ -872,12 +870,116 @@ async fn get_media(
                 .into_response()
         }
         ByteRange::Full => {
-            if let Ok(v) = HeaderValue::from_str(&total.to_string()) {
-                resp_headers.insert(HeaderName::from_static("content-length"), v);
-            }
+            set_header(&mut resp_headers, "content-length", &total.to_string());
             (StatusCode::OK, resp_headers, stream_file_range(file, total)).into_response()
         }
     }
+}
+
+const ALLOWED_VIDEO_HEADERS: &[&str] = &[
+    "content-type",
+    "content-length",
+    "content-range",
+    "accept-ranges",
+    "etag",
+    "last-modified",
+];
+
+fn finalize_video_headers(resp_headers: &mut HeaderMap, default_mime: &str) {
+    if !resp_headers.contains_key("content-type") {
+        set_header(resp_headers, "content-type", default_mime);
+    }
+    set_header(resp_headers, "x-content-type-options", "nosniff");
+    set_header(resp_headers, "cache-control", "private, no-store");
+}
+
+fn b64_header(name: &str, val: &[u8]) -> Value {
+    json!({"name": name, "value": base64::engine::general_purpose::STANDARD.encode(val)})
+}
+
+fn validate_redirect_url(url: &reqwest::Url) -> bool {
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(raw_host) = url.host_str() else {
+        return false;
+    };
+    let host = raw_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") || host.contains('%')
+    {
+        return false;
+    }
+    host.parse::<std::net::IpAddr>()
+        .map_or(true, zenpie_core::net::public_destination)
+}
+
+async fn follow_video_redirects(
+    s: &Shared,
+    entry: &VideoRouteEntry,
+    first_location: &str,
+    range_hdr: Option<&str>,
+) -> Option<Response> {
+    let mut current = reqwest::Url::parse(first_location.trim()).ok()?;
+    let cfg = s.config();
+    let nc = s.network.read().ok().map(|g| g.clone());
+    let resolved_proxy = nc.as_ref().and_then(|n| {
+        let t = n.select_target(zenpie_x::proxy::ProxyScope::Inference {
+            agent_id: None,
+            plugin_id: &entry.provider_plugin_id,
+            provider_id: Some(&entry.provider_id),
+        });
+        (!t.is_inherit()).then(|| n.resolve_target(&t))
+    });
+    let net_cfg = zenpie_core::net::NetConfig {
+        proxy: cfg.net.proxy.clone(),
+        network: nc,
+        no_proxy: resolved_proxy.as_ref().is_some_and(|p| p.is_direct()),
+        resolved_proxy,
+        max_redirects: 0,
+        ..zenpie_core::net::NetConfig::default()
+    };
+    let client = zenpie_core::net::plugin_http_client(&net_cfg, true).ok()?;
+    for _ in 0..3 {
+        if !validate_redirect_url(&current) {
+            return None;
+        }
+        let mut req = client
+            .get(current.clone())
+            .header("accept", format!("{}, */*", entry.mime_type));
+        if let Some(r) = range_hdr {
+            req = req.header("range", r);
+        }
+        let resp = req.timeout(REQUEST_BUDGET).send().await.ok()?;
+        let st = resp.status();
+        if st.is_redirection() {
+            let loc = resp.headers().get("location")?.to_str().ok()?;
+            current = current.join(loc.trim()).ok()?;
+            continue;
+        }
+        let mut resp_headers = HeaderMap::new();
+        for (name, val) in resp.headers() {
+            if ALLOWED_VIDEO_HEADERS
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(name.as_str()))
+            {
+                resp_headers.insert(name.clone(), val.clone());
+            }
+        }
+        finalize_video_headers(&mut resp_headers, &entry.mime_type);
+        let body_stream = stream::unfold(resp, |mut r| async move {
+            match r.chunk().await {
+                Ok(Some(chunk)) => Some((Ok::<Bytes, std::io::Error>(chunk), r)),
+                Ok(None) => None,
+                Err(e) => Some((Err(std::io::Error::other(e.to_string())), r)),
+            }
+        });
+        return Some((st, resp_headers, AxumBody::from_stream(body_stream)).into_response());
+    }
+    None
 }
 
 async fn get_video_content(
@@ -886,23 +988,15 @@ async fn get_video_content(
     Query(query): Query<MediaTokenQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if !is_safe_segment(&id) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let Some(token) = query.t.as_deref() else {
-        return StatusCode::FORBIDDEN.into_response();
+    let token = match check_media_params(&id, &query) {
+        Ok(t) => t,
+        Err(st) => return st.into_response(),
     };
     let now = s.now_ms() / 1000;
     let Some(entry) = s.media.lookup_video(&id, now) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if !s
-        .media
-        .verify_token("video", &id, &entry.caller_key_id, token, now)
-    {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    if !is_caller_key_active(&s, &entry.caller_key_id) {
+    if !authorize_media_token(&s, "video", &id, &entry.caller_key_id, token, now) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if !s.loader.has_slot(&entry.provider_plugin_id, Slot::Provider) {
@@ -912,15 +1006,13 @@ async fn get_video_content(
         return StatusCode::BAD_GATEWAY.into_response();
     };
 
-    let mut req_headers = vec![json!({
-        "name": "accept",
-        "value": base64::engine::general_purpose::STANDARD.encode(format!("{}, */*", entry.mime_type)),
-    })];
-    if let Some(range) = headers.get("range").and_then(|v| v.to_str().ok()) {
-        req_headers.push(json!({
-            "name": "range",
-            "value": base64::engine::general_purpose::STANDARD.encode(range.as_bytes()),
-        }));
+    let range_hdr = range_header(&headers);
+    let mut req_headers = vec![b64_header(
+        "accept",
+        format!("{}, */*", entry.mime_type).as_bytes(),
+    )];
+    if let Some(ref range) = range_hdr {
+        req_headers.push(b64_header("range", range.as_bytes()));
     }
     let provider_id = entry.provider_id.clone();
     let pool = entry.pool.clone();
@@ -961,32 +1053,24 @@ async fn get_video_content(
     let handle = resp.get("body").and_then(Value::as_u64).unwrap_or(0) as u32;
     let upstream_body = out.take_body(handle).unwrap_or_else(Body::empty);
 
-    const ALLOWED_VIDEO_HEADERS: &[&str] = &[
-        "content-type",
-        "content-length",
-        "content-range",
-        "accept-ranges",
-        "etag",
-        "last-modified",
-    ];
+    if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+        let loc_map =
+            decode_wire_headers_where(resp.get("headers"), |n| n.eq_ignore_ascii_case("location"));
+        let Some(loc) = loc_map.get("location").and_then(|v| v.to_str().ok()) else {
+            return StatusCode::BAD_GATEWAY.into_response();
+        };
+        drop((upstream_body, out));
+        return follow_video_redirects(&s, &entry, loc, range_hdr.as_deref())
+            .await
+            .unwrap_or_else(|| StatusCode::BAD_GATEWAY.into_response());
+    }
+
     let mut resp_headers = decode_wire_headers_where(resp.get("headers"), |name| {
         ALLOWED_VIDEO_HEADERS
             .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(name))
+            .any(|a| a.eq_ignore_ascii_case(name))
     });
-    if !resp_headers.contains_key("content-type")
-        && let Ok(v) = HeaderValue::from_str(&entry.mime_type)
-    {
-        resp_headers.insert(HeaderName::from_static("content-type"), v);
-    }
-    resp_headers.insert(
-        HeaderName::from_static("x-content-type-options"),
-        HeaderValue::from_static("nosniff"),
-    );
-    resp_headers.insert(
-        HeaderName::from_static("cache-control"),
-        HeaderValue::from_static("private, no-store"),
-    );
+    finalize_video_headers(&mut resp_headers, &entry.mime_type);
 
     let body_stream = stream::unfold((upstream_body, out), |(mut body, hold)| async move {
         match body.next_chunk().await {

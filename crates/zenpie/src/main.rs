@@ -276,13 +276,9 @@ fn main() -> ExitCode {
         Ok(Some(apply)) => {
             #[cfg(windows)]
             win_console::clear_std_handle_inheritance();
-            if cfg!(windows) {
-                let mut sink = Vec::new();
-                let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
-            }
-            if apply.relaunch {
-                cli::drain_daemon_for_manifest(&apply.manifest);
-            }
+            let mut sink = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut sink);
+            cli::serve_ota::quiesce_all_for_apply(&apply);
             return match zenpie_x::ota::replace::run_apply_helper(&apply, false) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {

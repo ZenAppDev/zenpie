@@ -1,15 +1,20 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_x::ota::{MAX_AUTO_APPLY_FAILURES, OtaError, PreparedUpdate, ReleaseOffer, UpdateState};
+use zenpie_x::ota::{
+    MAX_AUTO_APPLY_FAILURES, OtaError, OtaLock, OtaLockKind, OtaMachine, PreparedUpdate,
+    ReleaseOffer, UpdatePreferences, UpdateState,
+};
 
 use super::WorkspaceRuntime;
 use crate::session::Update;
 use crate::session::views::{manual_ota_check_feedback, ota_snapshot};
 use crate::updater::{
     DEFAULT_IDLE_AUTO_UPDATE_SECS, DesktopUpdater, IdleAutoUpdateCheck, OtaApplyLock,
-    auto_update_backoff_deadline, is_ota_apply_in_progress, should_auto_apply_when_idle,
+    auto_update_backoff_deadline, is_ota_apply_in_progress, notify_peer_ota_changed_async,
+    register_gui_ui_busy, register_ota_changed_notifier, should_auto_apply_when_idle,
 };
 
 pub enum OtaBgEvent {
@@ -17,11 +22,25 @@ pub enum OtaBgEvent {
         manual: bool,
         result: Result<Option<ReleaseOffer>, OtaError>,
     },
+    Progress {
+        version: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
     Staged {
         manual: bool,
         version: String,
         result: Result<PreparedUpdate, OtaError>,
     },
+    StatusChanged,
+}
+
+fn ensure_gui_ota_hooks(rt: &WorkspaceRuntime) {
+    register_gui_ui_busy(Arc::clone(&rt.ui_busy));
+    let bg_tx = rt.ota_bg_tx.clone();
+    register_ota_changed_notifier(Arc::new(move || {
+        let _ = bg_tx.send(OtaBgEvent::StatusChanged);
+    }));
 }
 
 pub fn spawn_background_ota_check(
@@ -30,12 +49,21 @@ pub fn spawn_background_ota_check(
     ota_bg_tx: &UnboundedSender<OtaBgEvent>,
     delay: Option<Duration>,
 ) {
+    let update_dir = dirs.data.join("update");
+    if OtaLock::is_locked(&update_dir, OtaLockKind::Owner) {
+        let _ = ota_bg_tx.send(OtaBgEvent::StatusChanged);
+        return;
+    }
     let (_, bg_cfg, bg_cache) = updater.background_check_params();
     let bg_dirs = dirs.clone();
     let bg_ota_tx = ota_bg_tx.clone();
     tokio::spawn(async move {
         if let Some(d) = delay {
             tokio::time::sleep(d).await;
+        }
+        if OtaLock::is_locked(&bg_dirs.data.join("update"), OtaLockKind::Owner) {
+            let _ = bg_ota_tx.send(OtaBgEvent::StatusChanged);
+            return;
         }
         let net_cfg = zenpie_x::proxy::load_network_config(&bg_dirs).unwrap_or_default();
         let result = match zenpie_x::ota::http_client_with_network_config(&[], &net_cfg) {
@@ -56,10 +84,27 @@ pub fn handle_ota_bg_event(
     bg: OtaBgEvent,
     tx: &UnboundedSender<Update>,
 ) {
+    ensure_gui_ota_hooks(rt);
     let Some(u) = &mut rt.updater else {
         return;
     };
     match bg {
+        OtaBgEvent::StatusChanged => {
+            let disk_prefs = UpdatePreferences::load_from_dirs(&rt.dirs);
+            if u.prefs() != &disk_prefs {
+                u.adopt_prefs(disk_prefs);
+            }
+            let _ = u.sync_from_disk();
+            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+        }
+        OtaBgEvent::Progress {
+            version,
+            downloaded_bytes,
+            total_bytes,
+        } => {
+            u.apply_download_progress(version, downloaded_bytes, total_bytes);
+            let _ = tx.send(Update::Ota(ota_snapshot(u)));
+        }
         OtaBgEvent::Checked { manual, result } => {
             if !manual && rt.manual_check_in_flight {
                 return;
@@ -67,10 +112,12 @@ pub fn handle_ota_bg_event(
             if manual {
                 rt.manual_check_in_flight = false;
             }
-            let _ = u.apply_check_result(result);
+            let _ = u.apply_check_result_with_manual(result, manual);
             let _ = tx.send(Update::Ota(ota_snapshot(u)));
+            notify_peer_ota_changed_async(rt.dirs.runtime.clone(), "zenpie-tray");
             let auto_download_offer = if u.prefs().should_auto_download()
                 && let UpdateState::Available(offer) = u.state().clone()
+                && !u.should_skip_auto_download(&offer, manual)
                 && (manual
                     || rt
                         .idle_ota_guard
@@ -96,11 +143,12 @@ pub fn handle_ota_bg_event(
             result: Ok(prepared),
         } => {
             let is_manual = manual || std::mem::take(&mut rt.pending_manual_download);
-            match u.arm_staged(prepared) {
+            match u.mark_staged(prepared) {
                 Ok(prep) => {
                     let ready_ver = prep.version.clone();
                     rt.idle_ota_earliest_at = None;
                     let _ = tx.send(Update::Ota(ota_snapshot(u)));
+                    notify_peer_ota_changed_async(rt.dirs.runtime.clone(), "zenpie-tray");
                     if is_manual {
                         let _ = tx.send(Update::Notice(format!(
                             "更新包 v{ready_ver} 已校验就绪，点击「立即重启更新」应用"
@@ -133,6 +181,7 @@ pub fn handle_ota_bg_event(
             }
             u.apply_stage_error(&e);
             let _ = tx.send(Update::Ota(ota_snapshot(u)));
+            notify_peer_ota_changed_async(rt.dirs.runtime.clone(), "zenpie-tray");
             if is_manual {
                 let _ = tx.send(Update::Error(format!(
                     "下载或校验更新包 v{version} 失败：{e}"
@@ -156,9 +205,38 @@ fn start_background_stage(
         Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
             let _ = tx.send(Update::Ota(ota_snapshot(u)));
             let bg_ota_tx = rt.ota_bg_tx.clone();
+            let prog_tx = rt.ota_bg_tx.clone();
+            let prog_ver = version.clone();
+            let last_sent = std::sync::Mutex::new(Instant::now() - Duration::from_secs(1));
             tokio::spawn(async move {
-                let result = zenpie_x::ota::download_and_stage(
-                    &dl_client, &dl_cfg, &offer, &dl_data, &dl_target,
+                let result = zenpie_x::ota::download_and_stage_with_progress(
+                    &dl_client,
+                    &dl_cfg,
+                    &offer,
+                    &dl_data,
+                    &dl_target,
+                    move |downloaded_bytes, total_bytes| {
+                        let should_emit = last_sent
+                            .lock()
+                            .map(|mut ts| {
+                                if ts.elapsed() >= Duration::from_millis(250)
+                                    || total_bytes.is_some_and(|t| downloaded_bytes >= t)
+                                {
+                                    *ts = Instant::now();
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .unwrap_or(false);
+                        if should_emit {
+                            let _ = prog_tx.send(OtaBgEvent::Progress {
+                                version: prog_ver.clone(),
+                                downloaded_bytes,
+                                total_bytes,
+                            });
+                        }
+                    },
                 )
                 .await;
                 let _ = bg_ota_tx.send(OtaBgEvent::Staged {
@@ -186,10 +264,17 @@ pub fn next_idle_ota_deadline(
     rt: &WorkspaceRuntime,
     has_active_inflight: bool,
 ) -> Option<tokio::time::Instant> {
+    ensure_gui_ota_hooks(rt);
     if DesktopUpdater::auto_disabled() || is_ota_apply_in_progress() {
         return None;
     }
+    if OtaLock::is_locked(&rt.dirs.data.join("update"), OtaLockKind::Owner) {
+        return None;
+    }
     let u = rt.updater.as_ref()?;
+    if u.external_manager().is_some() {
+        return None;
+    }
     let prefs = u.prefs();
     if !prefs.auto_check || !prefs.auto_apply_when_idle {
         return None;
@@ -248,13 +333,21 @@ pub async fn maybe_auto_apply_when_idle(
     rt: &mut WorkspaceRuntime,
     tx: &UnboundedSender<Update>,
 ) -> bool {
+    ensure_gui_ota_hooks(rt);
     if DesktopUpdater::auto_disabled() || is_ota_apply_in_progress() {
         return false;
     }
+    let update_dir = rt.dirs.data.join("update");
+    let Some(_owner_lock) = OtaLock::try_acquire(&update_dir, OtaLockKind::Owner) else {
+        return false;
+    };
     let now = Instant::now();
     let Some(u) = rt.updater.as_ref() else {
         return false;
     };
+    if u.external_manager().is_some() {
+        return false;
+    }
     let prefs = u.prefs().clone();
     if !prefs.auto_check || !prefs.auto_apply_when_idle {
         return false;
@@ -292,7 +385,7 @@ pub async fn maybe_auto_apply_when_idle(
             let check = IdleAutoUpdateCheck {
                 auto_disabled: DesktopUpdater::auto_disabled(),
                 auto_check: prefs.auto_check,
-                auto_apply_when_idle: false,
+                auto_apply_when_idle: prefs.auto_apply_when_idle,
                 apply_in_progress: is_ota_apply_in_progress(),
                 gateway_active_requests: active,
                 gateway_idle_secs: idle_secs,
@@ -300,19 +393,17 @@ pub async fn maybe_auto_apply_when_idle(
                 ui_busy,
             };
             if !should_auto_apply_when_idle(check) {
-                let remaining = if active > 0 {
-                    grace
-                } else {
-                    Duration::from_secs(
-                        DEFAULT_IDLE_AUTO_UPDATE_SECS
-                            .saturating_sub(idle_secs)
-                            .max(1),
-                    )
-                };
-                rt.idle_ota_earliest_at = Some(tokio::time::Instant::now() + remaining);
+                let wait = OtaMachine::next_idle_wait_secs(
+                    active,
+                    idle_secs,
+                    DEFAULT_IDLE_AUTO_UPDATE_SECS,
+                )
+                .max(1);
+                rt.idle_ota_earliest_at =
+                    Some(tokio::time::Instant::now() + Duration::from_secs(wait));
                 return false;
             }
-            let Some(apply_lock) = OtaApplyLock::try_acquire(&rt.dirs.data.join("update")) else {
+            let Some(apply_lock) = OtaApplyLock::try_acquire(&update_dir) else {
                 return false;
             };
 
@@ -324,16 +415,18 @@ pub async fn maybe_auto_apply_when_idle(
                 || recheck_active > 0
                 || recheck_idle < DEFAULT_IDLE_AUTO_UPDATE_SECS
             {
-                let remaining = if recheck_active > 0 || rt.ui_busy.load(Ordering::Acquire) {
-                    grace
+                let wait = if rt.ui_busy.load(Ordering::Acquire) {
+                    DEFAULT_IDLE_AUTO_UPDATE_SECS
                 } else {
-                    Duration::from_secs(
-                        DEFAULT_IDLE_AUTO_UPDATE_SECS
-                            .saturating_sub(recheck_idle)
-                            .max(1),
+                    OtaMachine::next_idle_wait_secs(
+                        recheck_active,
+                        recheck_idle,
+                        DEFAULT_IDLE_AUTO_UPDATE_SECS,
                     )
+                    .max(1)
                 };
-                rt.idle_ota_earliest_at = Some(tokio::time::Instant::now() + remaining);
+                rt.idle_ota_earliest_at =
+                    Some(tokio::time::Instant::now() + Duration::from_secs(wait));
                 return false;
             }
             let version = prep.version.clone();

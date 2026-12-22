@@ -6,22 +6,25 @@ use super::attribution::commit_attribution_summary;
 pub use super::detail_tabs::{
     all_matrix_items_for_agent, assigned_matrix_items_for_agent, is_following_default_matrix,
 };
-use super::detail_tabs::{render_history_tab, render_mcp_tab, render_rules_tab, render_skills_tab};
+use super::detail_tabs::{
+    render_history_tab, render_manual_model_config_card, render_mcp_tab, render_rules_tab,
+    render_skills_tab,
+};
 use super::model_picker::{ModelPickerEntry, resolve_model_entry};
-use super::row::inline_choice_pill;
 use super::tier_models::tier_models_summary;
 use super::{
     AGENT_CONTEXT_PRESETS, AgentUiAction, canonical_agent_id, effort_display_label,
     format_context_tokens, friendly_tool_name, keep_existing_model_label, with_agents_ui,
 };
-use crate::agent_sync::{AgentOwnershipMode, resolve_effective_agent_effort};
+use crate::agent_labels::{AgentCapabilities, AgentModelSupport};
+use crate::agent_sync::{AgentOwnershipMode, AgentRulesSupport, resolve_effective_agent_effort};
 use crate::model_names::display_model_name;
 use crate::pages::Status;
 use crate::session::LiveAgentRow;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    c, c_alpha, dot, hairline_h, label, mono_chip, pointer_on_hover, scroll_column,
-    state_layer_hover, status_pill, weight,
+    banner_card, c, c_alpha, dot, filter_chip, hairline_h, label, mono_chip, pointer_on_hover,
+    scroll_column, state_layer_hover, status_pill, surface_card, weight,
 };
 use crate::ui::models::route_catalog::matches_context_preset;
 use crate::ui::state::LiveMatrix;
@@ -39,8 +42,20 @@ pub struct DetailTabCtx<'a> {
     pub display_name: &'a str,
     pub synced: bool,
     pub is_local: bool,
-    pub sub_card_bg: cpui::Color,
-    pub sub_card_border: cpui::Color,
+}
+
+fn rules_tab_label(caps: &AgentCapabilities, rules_support: &AgentRulesSupport) -> String {
+    caps.primary_rules_filename()
+        .or_else(|| {
+            rules_support
+                .global_path
+                .as_deref()
+                .or(rules_support.workspace_path.as_deref())
+                .and_then(|p| p.rsplit('/').next())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("规则")
+        .to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,16 +87,24 @@ impl AgentDetailTab {
         }
     }
 
-    pub fn visible_tabs(mcp_enabled: bool, skills_enabled: bool) -> Vec<(Self, &'static str)> {
-        let mut tabs = vec![(Self::Config, "模型配置")];
-        if mcp_enabled {
-            tabs.push((Self::Mcp, "MCPs"));
+    pub fn visible_tabs(
+        caps: &AgentCapabilities,
+        rules_support: &AgentRulesSupport,
+        mcp_enabled: bool,
+        skills_enabled: bool,
+    ) -> Vec<(Self, String)> {
+        let mut tabs = Vec::new();
+        if caps.supports_model_config() {
+            tabs.push((Self::Config, "模型配置".to_string()));
+        }
+        if mcp_enabled && caps.supports_mcp {
+            tabs.push((Self::Mcp, "MCPs".to_string()));
         }
         if skills_enabled {
-            tabs.push((Self::Skills, "技能库"));
+            tabs.push((Self::Skills, "技能库".to_string()));
         }
-        tabs.push((Self::Rules, "AGENTS.md"));
-        tabs.push((Self::History, "变更记录"));
+        tabs.push((Self::Rules, rules_tab_label(caps, rules_support)));
+        tabs.push((Self::History, "变更记录".to_string()));
         tabs
     }
 }
@@ -107,10 +130,10 @@ pub fn format_agent_sync_summary(
         return "这台电脑上没找到它".to_string();
     }
     let mut parts = Vec::new();
-    if row.policy.sync_models {
+    if row.capabilities.supports_model_sync() && row.policy.sync_models {
         parts.push("模型");
     }
-    if mcp_enabled && row.policy.sync_mcp {
+    if mcp_enabled && row.capabilities.supports_mcp && row.policy.sync_mcp {
         parts.push("MCPs");
     }
     if skills_enabled && row.policy.sync_skills {
@@ -177,18 +200,17 @@ pub fn render_agent_detail_card(
         })
     };
 
-    let tabs = AgentDetailTab::visible_tabs(flags.mcp_enabled, flags.skills_enabled);
+    let tabs = AgentDetailTab::visible_tabs(
+        &row.capabilities,
+        &row.rules_support,
+        flags.mcp_enabled,
+        flags.skills_enabled,
+    );
     let active_tab = if tabs.iter().any(|(t, _)| *t == flags.active_tab) {
         flags.active_tab
     } else {
-        AgentDetailTab::Config
+        tabs.first().map_or(AgentDetailTab::History, |(t, _)| *t)
     };
-
-    let sub_card_bg = c_alpha(
-        p.surface_container_low,
-        if p.is_translucent() { 0.78 } else { 1.0 },
-    );
-    let sub_card_border = c_alpha(p.hairline, if p.is_dark() { 0.85 } else { 0.9 });
 
     let card = ui
         .column()
@@ -241,7 +263,7 @@ pub fn render_agent_detail_card(
                                 ui.row().min_w(0.0).items_center().gap(4.0).show(|ui| {
                                     for (candidate, candidate_label) in TAKEOVER_MODES {
                                         let selected = takeover_mode == candidate;
-                                        if inline_choice_pill(ui, p, candidate_label, selected, false)
+                                        if filter_chip(ui, p, candidate_label, selected).clicked()
                                             && !selected
                                             && is_local
                                         {
@@ -355,7 +377,7 @@ pub fn render_agent_detail_card(
                                 .gap(6.0)
                                 .show(|ui| {
                                     render_plugin_icon(ui, tab.icon_svg(), tab.icon(), 15.0, fg);
-                                    label(ui, type_scale::BODY, fg, *tab_label)
+                                    label(ui, type_scale::BODY, fg, tab_label.as_str())
                                         .font_weight(weight(if selected { 600 } else { 500 }));
                                 });
                             ui.row()
@@ -386,33 +408,30 @@ pub fn render_agent_detail_card(
             display_name: &display_name,
             synced,
             is_local,
-            sub_card_bg,
-            sub_card_border,
         };
+        let auth_notice = row
+            .capabilities
+            .auth_delivery
+            .as_ref()
+            .map(|d| d.notice.trim())
+            .filter(|n| !n.is_empty());
         let render_body = |ui: &mut Ui<'_>, actions: &mut Vec<AgentUiAction>| {
             if !is_detected_active {
-                ui.row()
-                    .w_fill()
-                    .px(14.0)
-                    .py(10.0)
-                    .rounded(8.0)
-                    .bg(c_alpha(p.surface_container_high(), 0.7))
-                    .items_center()
-                    .justify_between()
-                    .gap(12.0)
-                    .show(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            if !row.active {
-                                "该 AI 工具接入插件当前处于停用状态，启用后即可参与本机检测与一键同步。"
-                            } else {
-                                "尚未在本机检测到该 AI 工具的安装路径；安装对应客户端后，点击左侧刷新图标重新检测。"
-                            },
-                        )
-                        .w_fill();
-                    });
+                banner_card(
+                    ui,
+                    p,
+                    Status::Idle,
+                    IconName::Info,
+                    if !row.active {
+                        "该 AI 工具接入插件当前处于停用状态，启用后即可参与本机检测与一键同步。"
+                    } else {
+                        "尚未在本机检测到该 AI 工具的安装路径；安装对应客户端后，点击左侧刷新图标重新检测。"
+                    },
+                    |_| {},
+                );
+            }
+            if let Some(notice) = auth_notice {
+                banner_card(ui, p, Status::Idle, IconName::Info, notice, |_| {});
             }
             match active_tab {
                 AgentDetailTab::Config => {
@@ -497,10 +516,16 @@ pub fn render_config_tab(
     let p = ctx.p;
     let live = ctx.live;
     let row = ctx.row;
+    if row.capabilities.model_support == AgentModelSupport::None {
+        return;
+    }
+    if row.capabilities.model_support == AgentModelSupport::Manual {
+        render_manual_model_config_card(ui, ctx, entries);
+        super::launch_card::render_launch_card(ui, ctx, actions);
+        return;
+    }
     let agent_id = ctx.agent_id;
     let display_name = ctx.display_name;
-    let sub_card_bg = ctx.sub_card_bg;
-    let sub_card_border = ctx.sub_card_border;
     let pid = row.plugin_id.as_str();
     let policy = &row.policy;
     let sync_models = policy.sync_models;
@@ -563,15 +588,10 @@ pub fn render_config_tab(
         .copied();
     let global_context_cap = live.model_policy.global_max_context_tokens;
 
-    let (_, subcard_resp) = ui
-        .column()
-        .w_fill()
+    let (_, subcard_resp) = surface_card(ui, p)
         .min_w(0.0)
         .px(22.0)
         .py(6.0)
-        .rounded(12.0)
-        .bg(sub_card_bg)
-        .border(1.0, sub_card_border)
         .show_with_response(|ui| {
             ui.row()
                 .w_fill()
@@ -806,149 +826,154 @@ pub fn render_config_tab(
                     }
                 });
 
-            hairline_h(ui, p);
+            if row.capabilities.supports_effort() {
+                hairline_h(ui, p);
 
-            ui.row()
-                .w_fill()
-                .py(18.0)
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(16.0)
-                .when(model_controls_disabled, |r| r.opacity(0.48))
-                .show(|ui| {
-                    render_setting_label_col(
-                        ui,
-                        p,
-                        IconName::Sparkle,
-                        "思考强度",
-                        "控制模型的思考深度与推理能力",
-                    );
+                ui.row()
+                    .w_fill()
+                    .py(18.0)
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(16.0)
+                    .when(model_controls_disabled, |r| r.opacity(0.48))
+                    .show(|ui| {
+                        render_setting_label_col(
+                            ui,
+                            p,
+                            IconName::Sparkle,
+                            "思考强度",
+                            "控制模型的思考深度与推理能力",
+                        );
 
-                    ui.row()
-                        .w_fill()
-                        .min_w(220.0)
-                        .items_center()
-                        .gap(16.0)
-                        .disabled(model_controls_disabled)
-                        .show(|ui| {
-                            if model_controls_disabled {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_tertiary(),
-                                    "保持原有模型配置时不可用，选择模型后可调节",
-                                )
-                                .w_fill();
-                            } else if reasoning_efforts.is_empty() {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_tertiary(),
-                                    "当前模型不支持思考强度调节",
-                                )
-                                .w_fill();
-                            } else if reasoning_efforts.len() == 1 {
-                                let single =
-                                    effort_display_label(&reasoning_efforts[0], has_both_off_none);
-                                mono_chip(ui, p, &single);
-                            } else {
-                                let max_idx = (reasoning_efforts.len() - 1) as u32;
-                                let current_idx = effective_effort
-                                    .as_deref()
-                                    .and_then(|cur| {
-                                        reasoning_efforts
-                                            .iter()
-                                            .position(|e| e.eq_ignore_ascii_case(cur))
-                                    })
-                                    .map_or(max_idx, |i| i as u32);
-                                let mut slider_idx = current_idx;
-                                let mut picked_idx: Option<usize> = None;
+                        ui.row()
+                            .w_fill()
+                            .min_w(220.0)
+                            .items_center()
+                            .gap(16.0)
+                            .disabled(model_controls_disabled)
+                            .show(|ui| {
+                                if model_controls_disabled {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_tertiary(),
+                                        "保持原有模型配置时不可用，选择模型后可调节",
+                                    )
+                                    .w_fill();
+                                } else if reasoning_efforts.is_empty() {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_tertiary(),
+                                        "当前模型不支持思考强度调节",
+                                    )
+                                    .w_fill();
+                                } else if reasoning_efforts.len() == 1 {
+                                    let single = effort_display_label(
+                                        &reasoning_efforts[0],
+                                        has_both_off_none,
+                                    );
+                                    mono_chip(ui, p, &single);
+                                } else {
+                                    let max_idx = (reasoning_efforts.len() - 1) as u32;
+                                    let current_idx = effective_effort
+                                        .as_deref()
+                                        .and_then(|cur| {
+                                            reasoning_efforts
+                                                .iter()
+                                                .position(|e| e.eq_ignore_ascii_case(cur))
+                                        })
+                                        .map_or(max_idx, |i| i as u32);
+                                    let mut slider_idx = current_idx;
+                                    let mut picked_idx: Option<usize> = None;
 
-                                ui.column().w_fill().min_w(140.0).gap(6.0).show(|ui| {
-                                    ui.key(("agent-effort-slider", pid), |ui| {
-                                        if ui
-                                            .slider(&mut slider_idx, 0..=max_idx)
-                                            .step(1)
-                                            .w_fill()
-                                            .changed()
-                                        {
-                                            picked_idx = Some(slider_idx as usize);
-                                        }
-                                    });
-                                    ui.row()
-                                        .w_fill()
-                                        .items_center()
-                                        .justify_between()
-                                        .show(|ui| {
-                                            for (idx, level) in reasoning_efforts.iter().enumerate()
+                                    ui.column().w_fill().min_w(140.0).gap(6.0).show(|ui| {
+                                        ui.key(("agent-effort-slider", pid), |ui| {
+                                            if ui
+                                                .slider(&mut slider_idx, 0..=max_idx)
+                                                .step(1)
+                                                .w_fill()
+                                                .changed()
                                             {
-                                                let is_cur = idx as u32 == current_idx;
-                                                let tick_text =
-                                                    effort_display_label(level, has_both_off_none);
-                                                let (_, tick_resp) =
-                                                    ui.row().px(2.0).show_with_response(|ui| {
-                                                        label(
-                                                            ui,
-                                                            type_scale::CAPTION,
-                                                            if is_cur {
-                                                                p.accent_text()
-                                                            } else {
-                                                                p.text_secondary
-                                                            },
-                                                            &tick_text,
-                                                        )
-                                                        .font_weight(weight(if is_cur {
-                                                            600
-                                                        } else {
-                                                            400
-                                                        }));
-                                                    });
-                                                pointer_on_hover(ui, &tick_resp);
-                                                if tick_resp.clicked() && !is_cur {
-                                                    picked_idx = Some(idx);
-                                                }
+                                                picked_idx = Some(slider_idx as usize);
                                             }
                                         });
-                                });
-
-                                ui.column().w(1.0).h(24.0).bg(c(p.hairline));
-
-                                if ui
-                                    .button("恢复默认")
-                                    .icon(IconName::RotateCcw)
-                                    .outline()
-                                    .disabled(explicit_effort.is_none())
-                                    .tooltip(if explicit_effort.is_some() {
-                                        "恢复为模型默认思考强度"
-                                    } else {
-                                        "当前已使用默认思考强度"
-                                    })
-                                    .clicked()
-                                {
-                                    actions.push(AgentUiAction::SaveEffort {
-                                        plugin_id: pid.to_owned(),
-                                        agent_id: agent_id.to_string(),
-                                        current_policy: policy.clone(),
-                                        current_model_policy: live.model_policy.clone(),
-                                        effort: None,
+                                        ui.row().w_fill().items_center().justify_between().show(
+                                            |ui| {
+                                                for (idx, level) in
+                                                    reasoning_efforts.iter().enumerate()
+                                                {
+                                                    let is_cur = idx as u32 == current_idx;
+                                                    let tick_text = effort_display_label(
+                                                        level,
+                                                        has_both_off_none,
+                                                    );
+                                                    let (_, tick_resp) =
+                                                        ui.row().px(2.0).show_with_response(|ui| {
+                                                            label(
+                                                                ui,
+                                                                type_scale::CAPTION,
+                                                                if is_cur {
+                                                                    p.accent_text()
+                                                                } else {
+                                                                    p.text_secondary
+                                                                },
+                                                                &tick_text,
+                                                            )
+                                                            .font_weight(weight(if is_cur {
+                                                                600
+                                                            } else {
+                                                                400
+                                                            }));
+                                                        });
+                                                    pointer_on_hover(ui, &tick_resp);
+                                                    if tick_resp.clicked() && !is_cur {
+                                                        picked_idx = Some(idx);
+                                                    }
+                                                }
+                                            },
+                                        );
                                     });
-                                }
 
-                                if let Some(next_i) = picked_idx
-                                    && let Some(next_level) = reasoning_efforts.get(next_i)
-                                {
-                                    actions.push(AgentUiAction::SaveEffort {
-                                        plugin_id: pid.to_owned(),
-                                        agent_id: agent_id.to_string(),
-                                        current_policy: policy.clone(),
-                                        current_model_policy: live.model_policy.clone(),
-                                        effort: Some(next_level.clone()),
-                                    });
+                                    ui.column().w(1.0).h(24.0).bg(c(p.hairline));
+
+                                    if ui
+                                        .button("恢复默认")
+                                        .icon(IconName::RotateCcw)
+                                        .outline()
+                                        .disabled(explicit_effort.is_none())
+                                        .tooltip(if explicit_effort.is_some() {
+                                            "恢复为模型默认思考强度"
+                                        } else {
+                                            "当前已使用默认思考强度"
+                                        })
+                                        .clicked()
+                                    {
+                                        actions.push(AgentUiAction::SaveEffort {
+                                            plugin_id: pid.to_owned(),
+                                            agent_id: agent_id.to_string(),
+                                            current_policy: policy.clone(),
+                                            current_model_policy: live.model_policy.clone(),
+                                            effort: None,
+                                        });
+                                    }
+
+                                    if let Some(next_i) = picked_idx
+                                        && let Some(next_level) = reasoning_efforts.get(next_i)
+                                    {
+                                        actions.push(AgentUiAction::SaveEffort {
+                                            plugin_id: pid.to_owned(),
+                                            agent_id: agent_id.to_string(),
+                                            current_policy: policy.clone(),
+                                            current_model_policy: live.model_policy.clone(),
+                                            effort: Some(next_level.clone()),
+                                        });
+                                    }
                                 }
-                            }
-                        });
-                });
+                            });
+                    });
+            }
 
             hairline_h(ui, p);
 
@@ -982,7 +1007,7 @@ pub fn render_config_tab(
                                 Some(g) => format!("跟随全局 ({})", format_context_tokens(g)),
                                 None => "跟随全局 (不限)".to_string(),
                             };
-                            if inline_choice_pill(ui, p, &follow_label, is_follow_global, true)
+                            if filter_chip(ui, p, &follow_label, is_follow_global).clicked()
                                 && !model_controls_disabled
                             {
                                 actions.push(AgentUiAction::SaveContextCap {
@@ -995,7 +1020,7 @@ pub fn render_config_tab(
                             for &(preset_label, tokens) in AGENT_CONTEXT_PRESETS {
                                 let selected =
                                     matches_context_preset(explicit_context_cap, Some(tokens));
-                                if inline_choice_pill(ui, p, preset_label, selected, true)
+                                if filter_chip(ui, p, preset_label, selected).clicked()
                                     && !model_controls_disabled
                                 {
                                     actions.push(AgentUiAction::SaveContextCap {

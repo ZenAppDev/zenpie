@@ -35,7 +35,10 @@ pub fn inspect_agent_launch_ui_status(
     data_dir: &Path,
     plugin_id: &str,
 ) -> Option<AgentLaunchUiStatus> {
-    crate::agent_labels::launch_spec_for(plugin_id)?;
+    let caps = crate::agent_labels::capabilities_for(plugin_id);
+    if !caps.supports_model_sync() || caps.launch.is_none() {
+        return None;
+    }
     let agent_id = crate::agent_labels::canonical_agent_key(plugin_id);
     if agent_id.is_empty() {
         return None;

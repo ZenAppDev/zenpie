@@ -32,7 +32,7 @@ use self::config_routes::{
     list_zone_profiles, logs, put_grants, put_model_policy, put_network, put_pipeline,
     put_protocol, put_router, put_web_search_policy, remove_zone_profile, requests,
     requests_inflight, storage_stats, tail_log_file, test_network, update_zone_profile,
-    usage_clear, usage_flow_metrics, usage_list_traces, usage_status, usage_summary,
+    usage_budget, usage_clear, usage_flow_metrics, usage_list_traces, usage_status, usage_summary,
     usage_trace_detail, usage_trace_preview,
 };
 pub(crate) use self::keys::{
@@ -166,6 +166,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             get(usage_trace_preview),
         )
         .route(paths::USAGE_FLOW_METRICS, get(usage_flow_metrics))
+        .route(paths::USAGE_BUDGET, get(usage_budget))
         .route(paths::USAGE_CLEAR, post(usage_clear))
         .route(paths::ROUTER_STATUS, get(router_status))
         .route(

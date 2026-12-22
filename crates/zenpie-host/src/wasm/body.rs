@@ -193,7 +193,6 @@ impl BodyTable {
         }
     }
 
-    #[cfg(test)]
     pub fn live(&self) -> usize {
         self.bodies.len() + self.writers.len()
     }

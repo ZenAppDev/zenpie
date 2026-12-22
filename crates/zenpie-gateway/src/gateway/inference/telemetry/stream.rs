@@ -2,7 +2,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use serde_json::{Value, json};
-use zenpie_api::{RequestPhase, RequestTrace};
+use zenpie_api::{
+    BillingMode, ModelPricing, RequestPhase, RequestTrace, UsageCostInput, UsagePurpose,
+    calculate_usage_cost,
+};
 use zenpie_host::wasm::{Body, TryNextChunk};
 
 use super::{
@@ -11,10 +14,99 @@ use super::{
 };
 use crate::gateway::Shared;
 use crate::gateway::inference::InboundProtocol;
-use crate::gateway::inference::dispatch::DispatchMeta;
 use crate::gateway::pipeline::PipelineResponse;
 use crate::gateway::protocol::TelemetrySpec;
 use crate::gateway::trace::{InFlightGuard, apply_telemetry_to_trace};
+
+#[derive(Debug, Clone, Default)]
+pub(in crate::gateway::inference) struct BillingUsageOverride {
+    pub(in crate::gateway::inference) input_tokens: u64,
+    pub(in crate::gateway::inference) output_tokens: u64,
+    pub(in crate::gateway::inference) cache_read_tokens: u64,
+    pub(in crate::gateway::inference) cache_write_tokens: u64,
+    pub(in crate::gateway::inference) cache_write_1h_tokens: u64,
+    pub(in crate::gateway::inference) reasoning_tokens: u64,
+    pub(in crate::gateway::inference) web_search_requests: u32,
+    pub(in crate::gateway::inference) rounds: u32,
+}
+
+pub(in crate::gateway::inference) type BillingUsageSlot = Arc<Mutex<Option<BillingUsageOverride>>>;
+
+pub(in crate::gateway::inference) struct DispatchMeta {
+    pub(in crate::gateway::inference) target_type: &'static str,
+    pub(in crate::gateway::inference) target_id: Option<String>,
+    pub(in crate::gateway::inference) provider_id: Option<String>,
+    pub(in crate::gateway::inference) provider_plugin: Option<String>,
+    pub(in crate::gateway::inference) pool: Option<String>,
+    pub(in crate::gateway::inference) billing_mode: BillingMode,
+    pub(in crate::gateway::inference) purpose: UsagePurpose,
+    pub(in crate::gateway::inference) purpose_tag: Option<String>,
+    pub(in crate::gateway::inference) parent_agent: Option<String>,
+    pub(in crate::gateway::inference) subagent: Option<String>,
+    pub(in crate::gateway::inference) key_label: Option<String>,
+    pub(in crate::gateway::inference) session_id: Option<String>,
+    pub(in crate::gateway::inference) route_name: Option<String>,
+    pub(in crate::gateway::inference) route_kind: Option<&'static str>,
+    pub(in crate::gateway::inference) has_images: bool,
+    pub(in crate::gateway::inference) is_compact: bool,
+    pub(in crate::gateway::inference) asked_effort: Option<String>,
+    pub(in crate::gateway::inference) service_tier: Option<String>,
+    pub(in crate::gateway::inference) provider_multiplier: f64,
+    pub(in crate::gateway::inference) first_text_ms: Option<u64>,
+    pub(in crate::gateway::inference) generation_ms: Option<u64>,
+    pub(in crate::gateway::inference) cache_write_1h_tokens: Option<u64>,
+    pub(in crate::gateway::inference) zone: String,
+    pub(in crate::gateway::inference) cross_zone_fallback: bool,
+    pub(in crate::gateway::inference) upstream_protocol: Option<String>,
+    pub(in crate::gateway::inference) translated: bool,
+    pub(in crate::gateway::inference) stream: bool,
+    pub(in crate::gateway::inference) pricing: Option<Value>,
+    pub(in crate::gateway::inference) context_window: Option<u64>,
+    pub(in crate::gateway::inference) context_breakdown: Option<Value>,
+    pub(in crate::gateway::inference) preview_sections: Option<Value>,
+    pub(in crate::gateway::inference) upstream_served_model: Option<ServedModelSlot>,
+    pub(in crate::gateway::inference) billing_usage_override: Option<BillingUsageSlot>,
+}
+
+impl Default for DispatchMeta {
+    fn default() -> Self {
+        Self {
+            target_type: "provider",
+            target_id: None,
+            provider_id: None,
+            provider_plugin: None,
+            pool: None,
+            billing_mode: BillingMode::Payg,
+            purpose: UsagePurpose::Chat,
+            purpose_tag: None,
+            parent_agent: None,
+            subagent: None,
+            key_label: None,
+            session_id: None,
+            route_name: None,
+            route_kind: None,
+            has_images: false,
+            is_compact: false,
+            asked_effort: None,
+            service_tier: None,
+            provider_multiplier: 1.0,
+            first_text_ms: None,
+            generation_ms: None,
+            cache_write_1h_tokens: None,
+            zone: String::new(),
+            cross_zone_fallback: false,
+            upstream_protocol: None,
+            translated: false,
+            stream: false,
+            pricing: None,
+            context_window: None,
+            context_breakdown: None,
+            preview_sections: None,
+            upstream_served_model: None,
+            billing_usage_override: None,
+        }
+    }
+}
 
 pub(super) fn detect_fallback_phase(val: &Value) -> Option<(RequestPhase, Option<String>)> {
     let has_str = |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(|s| !s.is_empty());
@@ -101,52 +193,128 @@ pub(in crate::gateway::inference) fn build_inference_observer_event(
     ok: bool,
 ) -> Value {
     let provider = dmeta.provider_id.as_deref().or(dmeta.target_id.as_deref());
-    let mut ev = json!({
-        "request_id": trace.request_id,
-        "instance_id": trace.instance_id,
-        "started_at_ms": trace.started_at_ms,
-        "surface": "inference",
+    let parsed_pricing = dmeta.pricing.as_ref().and_then(ModelPricing::from_json);
+    let cost = calculate_usage_cost(
+        parsed_pricing.as_ref(),
+        UsageCostInput {
+            input_tokens: trace.input_tokens.unwrap_or(0),
+            output_tokens: trace.output_tokens.unwrap_or(0),
+            cache_read_tokens: trace.cache_read_tokens.unwrap_or(0),
+            cache_write_tokens: trace.cache_write_tokens.unwrap_or(0),
+            cache_write_1h_tokens: dmeta.cache_write_1h_tokens.unwrap_or(0),
+            reasoning_tokens: trace.reasoning_tokens.unwrap_or(0),
+            billing_mode: dmeta.billing_mode,
+            provider_multiplier: dmeta.provider_multiplier,
+            service_tier: dmeta.service_tier.as_deref(),
+        },
+    );
+    let attribution = json!({
+        "purpose": dmeta.purpose.as_str(),
+        "purpose_tag": dmeta.purpose_tag,
         "agent_id": trace.agent,
+        "parent_agent": dmeta.parent_agent,
+        "subagent": dmeta.subagent,
         "key_id": trace.key_id,
+        "key_label": dmeta.key_label,
+        "session_id": dmeta.session_id,
+        "route_name": dmeta.route_name,
+        "route_kind": dmeta.route_kind,
+        "provider": provider,
+        "provider_plugin": dmeta.provider_plugin,
+        "pool": dmeta.pool,
+        "billing_mode": dmeta.billing_mode.as_str(),
         "model": trace.model,
         "actual_model": trace.actual_model,
         "served_model": trace.served_model,
-        "provider": provider,
-        "inbound_protocol": inbound_protocol,
-        "upstream_protocol": dmeta.upstream_protocol.as_deref().unwrap_or(inbound_protocol),
-        "translated": dmeta.translated,
+        "has_images": dmeta.has_images,
+        "is_compact": dmeta.is_compact,
+        "surface": "inference",
         "target_type": dmeta.target_type,
-        "target_id": dmeta.target_id,
         "zone": dmeta.zone,
-        "cross_zone_fallback": dmeta.cross_zone_fallback,
-        "status": status,
-        "ttft_ms": trace.ttft_ms,
-        "latency_ms": trace.total_ms,
-        "usage": {
+    });
+    let mut m = serde_json::Map::new();
+    m.insert("request_id".into(), json!(trace.request_id));
+    m.insert("instance_id".into(), json!(trace.instance_id));
+    m.insert("started_at_ms".into(), json!(trace.started_at_ms));
+    m.insert("surface".into(), json!("inference"));
+    m.insert("purpose".into(), json!(dmeta.purpose.as_str()));
+    m.insert("purpose_tag".into(), json!(dmeta.purpose_tag));
+    m.insert("agent_id".into(), json!(trace.agent));
+    m.insert("parent_agent".into(), json!(dmeta.parent_agent));
+    m.insert("subagent".into(), json!(dmeta.subagent));
+    m.insert("key_id".into(), json!(trace.key_id));
+    m.insert("key_label".into(), json!(dmeta.key_label));
+    m.insert("session_id".into(), json!(dmeta.session_id));
+    m.insert("route_name".into(), json!(dmeta.route_name));
+    m.insert("route_kind".into(), json!(dmeta.route_kind));
+    m.insert("model".into(), json!(trace.model));
+    m.insert("actual_model".into(), json!(trace.actual_model));
+    m.insert("served_model".into(), json!(trace.served_model));
+    m.insert("provider".into(), json!(provider));
+    m.insert("provider_plugin".into(), json!(dmeta.provider_plugin));
+    m.insert("pool".into(), json!(dmeta.pool));
+    m.insert("billing_mode".into(), json!(dmeta.billing_mode.as_str()));
+    m.insert("has_images".into(), json!(dmeta.has_images));
+    m.insert("is_compact".into(), json!(dmeta.is_compact));
+    m.insert("inbound_protocol".into(), json!(inbound_protocol));
+    m.insert(
+        "upstream_protocol".into(),
+        json!(
+            dmeta
+                .upstream_protocol
+                .as_deref()
+                .unwrap_or(inbound_protocol)
+        ),
+    );
+    m.insert("translated".into(), json!(dmeta.translated));
+    m.insert("target_type".into(), json!(dmeta.target_type));
+    m.insert("target_id".into(), json!(dmeta.target_id));
+    m.insert("zone".into(), json!(dmeta.zone));
+    m.insert(
+        "cross_zone_fallback".into(),
+        json!(dmeta.cross_zone_fallback),
+    );
+    m.insert("status".into(), json!(status));
+    m.insert("ttft_ms".into(), json!(trace.ttft_ms));
+    m.insert("first_text_ms".into(), json!(dmeta.first_text_ms));
+    m.insert("generation_ms".into(), json!(dmeta.generation_ms));
+    m.insert("latency_ms".into(), json!(trace.total_ms));
+    m.insert(
+        "usage".into(),
+        json!({
             "input_tokens": trace.input_tokens,
             "output_tokens": trace.output_tokens,
             "reasoning_tokens": trace.reasoning_tokens,
             "cache_read_tokens": trace.cache_read_tokens,
             "cache_write_tokens": trace.cache_write_tokens,
-        },
-        "reasoning_effort": trace.reasoning_effort,
-        "reasoning_observed": trace.reasoning_observed,
-        "stop_reason": trace.stop_reason,
-        "error_summary": trace.error_summary,
-        "web_search_requests": trace.web_search_requests,
-        "web_search_mode": trace.web_search_mode,
-        "tools_offered": trace.tools_offered,
-        "tool_calls": trace.tool_calls,
-        "hops": trace.hops,
-        "via": trace.via,
-        "decision": trace.decision,
-        "pricing": dmeta.pricing,
-        "context_window": dmeta.context_window,
-        "context_breakdown": dmeta.context_breakdown,
-        "preview_sections": dmeta.preview_sections,
-        "middleware_trace": middleware_trace,
-    });
-    if !ok && let Value::Object(ref mut m) = ev {
+            "cache_write_1h_tokens": dmeta.cache_write_1h_tokens,
+        }),
+    );
+    m.insert("cost".into(), json!(cost));
+    m.insert("cost_usd".into(), json!(cost.billed_usd));
+    m.insert("attribution".into(), attribution);
+    m.insert("asked_effort".into(), json!(dmeta.asked_effort));
+    m.insert("reasoning_effort".into(), json!(trace.reasoning_effort));
+    m.insert("reasoning_observed".into(), json!(trace.reasoning_observed));
+    m.insert("service_tier".into(), json!(dmeta.service_tier));
+    m.insert("stop_reason".into(), json!(trace.stop_reason));
+    m.insert("error_summary".into(), json!(trace.error_summary));
+    m.insert(
+        "web_search_requests".into(),
+        json!(trace.web_search_requests),
+    );
+    m.insert("web_search_mode".into(), json!(trace.web_search_mode));
+    m.insert("tools_offered".into(), json!(trace.tools_offered));
+    m.insert("tool_calls".into(), json!(trace.tool_calls));
+    m.insert("hops".into(), json!(trace.hops));
+    m.insert("via".into(), json!(trace.via));
+    m.insert("decision".into(), json!(trace.decision));
+    m.insert("pricing".into(), json!(dmeta.pricing));
+    m.insert("context_window".into(), json!(dmeta.context_window));
+    m.insert("context_breakdown".into(), json!(dmeta.context_breakdown));
+    m.insert("preview_sections".into(), json!(dmeta.preview_sections));
+    m.insert("middleware_trace".into(), json!(middleware_trace));
+    if !ok {
         let code = if status == 499 {
             "client_canceled".to_string()
         } else {
@@ -155,7 +323,7 @@ pub(in crate::gateway::inference) fn build_inference_observer_event(
         m.insert("error_code".into(), Value::String(code));
         m.insert("stage".into(), Value::String(dmeta.target_type.to_string()));
     }
-    ev
+    Value::Object(m)
 }
 
 pub(in crate::gateway::inference) struct StreamCompletionContext {
@@ -409,7 +577,7 @@ fn finalize_telemetry_completion(
     let StreamCompletionContext {
         guard,
         mut trace,
-        dmeta,
+        mut dmeta,
         middleware_trace,
         extra_secrets,
         inbound_protocol,
@@ -417,7 +585,52 @@ fn finalize_telemetry_completion(
     } = completion;
     let cancel_detail = cancel_stage_detail(&tracker);
     let final_tel = tracker.finish();
+    dmeta.first_text_ms = final_tel.first_text_ms;
+    dmeta.generation_ms = final_tel.generation_ms;
+    dmeta.cache_write_1h_tokens = final_tel.cache_write_1h_tokens;
     apply_telemetry_to_trace(&mut trace, final_tel);
+    if let Some(billing) = dmeta
+        .billing_usage_override
+        .as_ref()
+        .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).clone())
+    {
+        if billing.rounds > 1 || trace.input_tokens.is_none() {
+            if billing.input_tokens > 0 {
+                trace.input_tokens = Some(billing.input_tokens);
+            }
+            if billing.output_tokens > 0 {
+                trace.output_tokens = Some(billing.output_tokens);
+            }
+            if billing.cache_read_tokens > 0 {
+                trace.cache_read_tokens = Some(billing.cache_read_tokens);
+            }
+            if billing.cache_write_tokens > 0 {
+                trace.cache_write_tokens = Some(billing.cache_write_tokens);
+            }
+            if billing.cache_write_1h_tokens > 0 {
+                dmeta.cache_write_1h_tokens = Some(billing.cache_write_1h_tokens);
+            }
+            if billing.reasoning_tokens > 0 {
+                trace.reasoning_tokens = Some(billing.reasoning_tokens);
+            }
+        }
+        if billing.web_search_requests > 0 {
+            trace.web_search_requests = Some(
+                trace
+                    .web_search_requests
+                    .map_or(billing.web_search_requests, |p| {
+                        p.max(billing.web_search_requests)
+                    }),
+            );
+        }
+    }
+    if trace.web_search_requests.unwrap_or(0) > 0
+        && matches!(dmeta.purpose, UsagePurpose::Chat | UsagePurpose::ToolUse)
+    {
+        dmeta.purpose = UsagePurpose::WebSearch;
+    } else if !trace.tool_calls.is_empty() && dmeta.purpose == UsagePurpose::Chat {
+        dmeta.purpose = UsagePurpose::ToolUse;
+    }
     if let Some(upstream_model) = dmeta
         .upstream_served_model
         .as_ref()

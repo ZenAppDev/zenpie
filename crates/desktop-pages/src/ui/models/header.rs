@@ -7,10 +7,10 @@ use super::catalog::ProviderBrandGroup;
 use crate::hub::ProviderStdInstance;
 use crate::pages::Status;
 use crate::plugins::{InstalledPluginRow, PluginHost};
-use crate::tokens::{Palette, size, type_scale};
+use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    c, dot, empty_state_card, hairline_h, label, pointer_on_hover, scroll_column,
-    state_layer_hover, status_pill, subtle_pill, weight,
+    c, empty_state_card, filter_chip, hairline_h, label, pointer_on_hover, scroll_column,
+    status_pill, subtle_pill, weight,
 };
 use crate::ui::key_sheet::format_protocols_line;
 use crate::ui::svg_icon::plugin_icon_badge;
@@ -78,7 +78,6 @@ pub(super) fn render_provider_header(
     params: ProviderHeaderParams<'_>,
 ) -> Option<HeaderAction> {
     let group = params.group;
-    let hover_bg = state_layer_hover(p, false);
     let mut action: Option<HeaderAction> = None;
 
     let status_label = match group.status {
@@ -207,38 +206,7 @@ pub(super) fn render_provider_header(
                         None => v.plan_title.clone(),
                     };
                     ui.key(&v.cap.provider_id, |ui| {
-                        let (_, resp) =
-                            ui.row()
-                                .h(28.0)
-                                .px(11.0)
-                                .gap(6.0)
-                                .rounded(size::COMPACT_TRACK_RADIUS)
-                                .bg(c(if active {
-                                    p.primary_container
-                                } else {
-                                    p.surface_container
-                                }))
-                                .border(1.0, c(if active { p.accent } else { p.hairline }))
-                                .when(!active, |r| r.hover(|h| h.bg(hover_bg)))
-                                .items_center()
-                                .show_with_response(|ui| {
-                                    if v.key_count > 0 {
-                                        dot(ui, p, v.status);
-                                    }
-                                    label(
-                                        ui,
-                                        type_scale::CAPTION,
-                                        if active {
-                                            p.accent_text
-                                        } else {
-                                            p.text_primary
-                                        },
-                                        &pill_title,
-                                    )
-                                    .font_weight(weight(if active { 600 } else { 500 }));
-                                });
-                        pointer_on_hover(ui, &resp);
-                        if resp.clicked() && !active {
+                        if filter_chip(ui, p, &pill_title, active).clicked() && !active {
                             action = Some(HeaderAction::SelectPlan {
                                 group_key: group.key.clone(),
                                 provider_id: v.cap.provider_id.clone(),

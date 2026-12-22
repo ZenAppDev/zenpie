@@ -4,7 +4,7 @@ use std::time::Instant;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
-use zenpie_api::{NetworkZone, PeerHealth, TraceHop, federation_headers};
+use zenpie_api::{BillingMode, NetworkZone, PeerHealth, TraceHop, federation_headers};
 use zenpie_host::bus::PluginError;
 use zenpie_host::wasm::Body;
 
@@ -571,9 +571,43 @@ pub(super) async fn dispatch_peer_candidate(
     if let Some(ag) = effective_agent {
         builder = builder.header(federation_headers::AGENT, ag);
     }
+    if let Some(ref p) = fed.purpose_hint {
+        builder = builder.header(federation_headers::PURPOSE, p);
+    }
+    if let Some(ref sub) = fed.subagent_hint {
+        builder = builder.header(federation_headers::SUBAGENT, sub);
+    }
+    if let Some(ref pa) = fed.parent_agent_hint {
+        builder = builder.header(federation_headers::PARENT_AGENT, pa);
+    }
+    if let Some(ref sess) = fed.session_hint {
+        builder = builder.header(federation_headers::SESSION, sess);
+    }
     if is_recursive_search {
         builder = builder.header(federation_headers::SEARCHING, "1");
     }
+    let peer_context_window = s.peers.with_peer_catalog(peer_id, |cat| {
+        cat.and_then(|c| c.models.iter().find(|m| m.id == eff_model))
+            .and_then(|m| m.limit.as_ref())
+            .and_then(|l| l.context)
+            .filter(|&v| v > 0)
+    });
+    let peer_context_window = cfg_snapshot
+        .model_policy
+        .cap_context(effective_agent, peer_context_window)
+        .or(peer_context_window);
+    let peer_pricing = crate::gateway::routing::resolve_effective_pricing_json(
+        cfg_snapshot,
+        Some(peer_id),
+        eff_model,
+        crate::gateway::routing::lookup_fallback_model_pricing(s, cfg_snapshot, eff_model),
+    );
+    let peer_multiplier = cfg_snapshot.pricing_overrides.provider_multiplier(peer_id);
+    let peer_billing_mode = if peer_zone == NetworkZone::Local {
+        BillingMode::Local
+    } else {
+        BillingMode::Payg
+    };
     let extra_auth_headers: Vec<String> = s
         .protocol
         .cached_table()
@@ -604,6 +638,7 @@ pub(super) async fn dispatch_peer_candidate(
                 exhausted_peers.insert(peer_id.to_string());
             }
             if (status == StatusCode::TOO_MANY_REQUESTS
+                || status == StatusCode::PAYMENT_REQUIRED
                 || status == StatusCode::UNAUTHORIZED
                 || status == StatusCode::FORBIDDEN
                 || status == StatusCode::NOT_FOUND
@@ -800,11 +835,15 @@ pub(super) async fn dispatch_peer_candidate(
                                 target_type: "peer",
                                 target_id: Some(peer_id.to_string()),
                                 provider_id: Some(peer_id.to_string()),
+                                billing_mode: peer_billing_mode,
+                                provider_multiplier: peer_multiplier,
                                 zone: peer_zone.as_str().to_string(),
                                 cross_zone_fallback: crossing_zone,
                                 upstream_protocol: Some(peer_target_protocol),
                                 translated: true,
                                 stream,
+                                pricing: peer_pricing.clone(),
+                                context_window: peer_context_window,
                                 upstream_served_model: Some(upstream_served_model),
                                 ..DispatchMeta::default()
                             },
@@ -861,11 +900,15 @@ pub(super) async fn dispatch_peer_candidate(
                     target_type: "peer",
                     target_id: Some(peer_id.to_string()),
                     provider_id: Some(peer_id.to_string()),
+                    billing_mode: peer_billing_mode,
+                    provider_multiplier: peer_multiplier,
                     zone: peer_zone.as_str().to_string(),
                     cross_zone_fallback: crossing_zone,
                     upstream_protocol: Some(protocol_str.to_string()),
                     translated: false,
                     stream,
+                    pricing: peer_pricing,
+                    context_window: peer_context_window,
                     ..DispatchMeta::default()
                 },
             )

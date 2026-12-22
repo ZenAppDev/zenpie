@@ -112,7 +112,12 @@ pub(super) async fn auto_install_pending_sync_plugins(
                     remaining.push(id.clone());
                 }
             }
-            _ => remaining.push(id.clone()),
+            _ => {
+                rt.plugins
+                    .discard_staged(&dialog.plugin_id, dialog.host)
+                    .await;
+                remaining.push(id.clone());
+            }
         }
     }
     if !installed_ids.is_empty() {

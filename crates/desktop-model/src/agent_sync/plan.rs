@@ -99,6 +99,9 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
             "reasoning_effort_changed".into(),
             Value::Bool(spec.reasoning_effort_changed),
         );
+    } else if spec.reasoning_effort_changed {
+        gateway.insert("reasoning_effort".into(), Value::Null);
+        gateway.insert("reasoning_effort_changed".into(), Value::Bool(true));
     }
     if spec.policy.sync_mcp
         && let Some(desc) = spec
@@ -142,6 +145,8 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
         && let Some(body) = spec.rules.filter(|r| !r.trim().is_empty())
     {
         root.insert("rules".into(), Value::String(body.to_string()));
+    } else {
+        root.insert("rules".into(), Value::Null);
     }
     if spec.policy.sync_skills {
         if !spec.skills.is_empty() {
@@ -151,18 +156,6 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
             root.insert(
                 "dynamic_skills".into(),
                 Value::Array(spec.dynamic_skills.to_vec()),
-            );
-        }
-        if !spec.remove_skills.is_empty() {
-            root.insert(
-                "remove_skills".into(),
-                Value::Array(
-                    spec.remove_skills
-                        .iter()
-                        .cloned()
-                        .map(Value::String)
-                        .collect(),
-                ),
             );
         }
         if spec.policy.mode == AgentOwnershipMode::FullTakeover && !spec.prune_files.is_empty() {
@@ -177,6 +170,18 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
                 ),
             );
         }
+    }
+    if !spec.remove_skills.is_empty() {
+        root.insert(
+            "remove_skills".into(),
+            Value::Array(
+                spec.remove_skills
+                    .iter()
+                    .cloned()
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
     }
     Value::Object(root)
 }
@@ -229,7 +234,7 @@ pub fn build_agent_sync_input_with_policy(
         models,
         model_details: &[],
         reasoning_effort: policy.reasoning_effort.as_deref(),
-        reasoning_effort_changed: true,
+        reasoning_effort_changed: policy.reasoning_effort.is_some(),
         mcp_description: None,
         rules,
         skills,
@@ -262,7 +267,7 @@ pub fn build_agent_sync_input_with_details(
         models,
         model_details,
         reasoning_effort,
-        reasoning_effort_changed: true,
+        reasoning_effort_changed: reasoning_effort.is_some(),
         mcp_description: None,
         rules,
         skills,
@@ -288,6 +293,7 @@ pub fn build_agent_unsync_input(scope: &str, skill_names: &[String]) -> Value {
 pub struct AgentIdentity {
     pub id: String,
     pub progressive_skills: bool,
+    pub capabilities: crate::agent_labels::AgentCapabilities,
 }
 
 pub async fn resolve_agent_identity(host: &LocalHost, plugin_id: &str) -> AgentIdentity {
@@ -298,15 +304,20 @@ pub async fn resolve_agent_identity(host: &LocalHost, plugin_id: &str) -> AgentI
             .to_string()
     };
     let Ok(list) = host.call_agent(plugin_id, "list-agents", json!({})).await else {
+        let capabilities = crate::agent_labels::capabilities_for(plugin_id);
         return AgentIdentity {
             id: fallback_id(),
-            progressive_skills: true,
+            progressive_skills: capabilities.progressive_skills,
+            capabilities,
         };
     };
+    crate::agent_labels::register_list_agents_json(&list, Some(plugin_id));
+    let capabilities = crate::agent_labels::capabilities_for(plugin_id);
     let Some(item) = list.as_array().and_then(|a| a.first()) else {
         return AgentIdentity {
             id: fallback_id(),
-            progressive_skills: true,
+            progressive_skills: capabilities.progressive_skills,
+            capabilities,
         };
     };
     AgentIdentity {
@@ -320,7 +331,8 @@ pub async fn resolve_agent_identity(host: &LocalHost, plugin_id: &str) -> AgentI
         progressive_skills: item
             .get("progressive_skills")
             .and_then(Value::as_bool)
-            .unwrap_or(true),
+            .unwrap_or(capabilities.progressive_skills),
+        capabilities,
     }
 }
 
@@ -545,9 +557,12 @@ pub async fn probe_agent_sync_has_changes(
             .map(|preview| !preview.is_empty());
     }
     let store = AgentKeyStore::in_data_dir(data_dir);
-    let agent_id = resolve_agent_identity(host, plugin_id).await.id;
+    let identity = resolve_agent_identity(host, plugin_id).await;
+    let agent_id = identity.id;
     let key_id = effective_agent_key_id(plugin_id, &agent_id);
-    if (policy.sync_models || policy.sync_mcp)
+    let needs_key = (policy.sync_models && identity.capabilities.supports_model_sync())
+        || (policy.sync_mcp && identity.capabilities.supports_mcp);
+    if needs_key
         && peek_valid_agent_api_key(admin, &store, &key_id)
             .await?
             .is_none()
@@ -598,6 +613,18 @@ async fn plan_agent_sync_inner<'a>(
         ));
     }
 
+    let identity = resolve_agent_identity(host, plugin_id).await;
+    let agent_id = identity.id;
+    let caps = &identity.capabilities;
+    let effective_sync_models = policy.sync_models && caps.supports_model_sync();
+    let effective_sync_mcp = policy.sync_mcp && caps.supports_mcp;
+    let effective_supports_effort = effective_sync_models && caps.supports_effort();
+    let effective_policy = AgentSyncPolicy {
+        sync_models: effective_sync_models,
+        sync_mcp: effective_sync_mcp,
+        ..policy.clone()
+    };
+
     let owned_shared;
     let ctx = match shared {
         Some(existing) => existing,
@@ -606,7 +633,7 @@ async fn plan_agent_sync_inner<'a>(
                 admin,
                 host,
                 config_dir,
-                std::slice::from_ref(policy),
+                std::slice::from_ref(&effective_policy),
                 user_home.map(Path::to_path_buf),
                 os_config_dir.map(Path::to_path_buf),
             )
@@ -615,10 +642,8 @@ async fn plan_agent_sync_inner<'a>(
         }
     };
 
-    let identity = resolve_agent_identity(host, plugin_id).await;
-    let agent_id = identity.id;
     let key_id = effective_agent_key_id(plugin_id, &agent_id);
-    let api_key = if policy.sync_models || policy.sync_mcp {
+    let api_key = if effective_sync_models || effective_sync_mcp {
         match key_mode {
             AgentKeyPlanMode::EnsureKey => Some(ensure_agent_api_key(admin, store, &key_id).await?),
             AgentKeyPlanMode::ExistingOnly => {
@@ -629,7 +654,7 @@ async fn plan_agent_sync_inner<'a>(
         None
     };
 
-    let (models, model_details, effective_effort) = if policy.sync_models {
+    let (models, model_details, effective_effort) = if effective_sync_models {
         let router_settings = ctx.router_settings.as_ref();
         let provider_models = ctx.provider_models.as_ref();
         let keypools = ctx.keypools.as_deref();
@@ -725,7 +750,11 @@ async fn plan_agent_sync_inner<'a>(
             model_policy,
             Some(&agent_id),
         );
-        let effort = resolve_sync_reasoning_effort(&details, policy, model_policy, &agent_id);
+        let effort = if effective_supports_effort {
+            resolve_sync_reasoning_effort(&details, policy, model_policy, &agent_id)
+        } else {
+            None
+        };
         (ordered, details, effort)
     } else {
         (Vec::new(), Vec::new(), None)
@@ -733,19 +762,19 @@ async fn plan_agent_sync_inner<'a>(
     let applied_effort = host
         .agent_sync_state(plugin_id)
         .and_then(|record| record.applied_fields.get(REASONING_EFFORT_FIELD).cloned());
-    let effort_update = if policy.sync_models {
+    let effort_update = if effective_supports_effort {
         sync_effort_update(effective_effort.as_deref(), applied_effort.as_deref())
     } else if applied_effort.is_some() {
         Some(None)
     } else {
         None
     };
-    let effort_changed = matches!(effort_update, Some(Some(_)));
+    let effort_changed = effective_supports_effort && effort_update.is_some();
     let applied_fields = effort_update
         .map(|value| BTreeMap::from([(REASONING_EFFORT_FIELD.to_string(), value)]))
         .unwrap_or_default();
 
-    let mcp_description = if policy.sync_mcp {
+    let mcp_description = if effective_sync_mcp {
         ctx.mcp_description_for(&agent_id)
     } else {
         None
@@ -757,6 +786,7 @@ async fn plan_agent_sync_inner<'a>(
         None
     };
 
+    let plugins_dir = host.dirs().plugins();
     let (resolved_skills, remove_skills, prune_files) = if policy.sync_skills {
         let resolved = ctx
             .skills_catalog
@@ -767,7 +797,6 @@ async fn plan_agent_sync_inner<'a>(
             &resolved.dynamic_skills,
             identity.progressive_skills,
         );
-        let plugins_dir = host.dirs().plugins();
         let (remove_skills, prune_files) =
             if let (Some(home), Some(os_cfg)) = (user_home, os_config_dir) {
                 let inspected =
@@ -794,9 +823,16 @@ async fn plan_agent_sync_inner<'a>(
             };
         (resolved, remove_skills, prune_files)
     } else {
+        let remove_skills = match (user_home, os_config_dir) {
+            (Some(home), Some(os_cfg)) => {
+                inspect_agent_private_state_in_dirs(&plugins_dir, plugin_id, home, os_cfg)
+                    .managed_skill_names
+            }
+            _ => inspect_agent_private_state(&plugins_dir, plugin_id).managed_skill_names,
+        };
         (
             self::skills::ResolvedAgentSkills::default(),
-            Vec::new(),
+            remove_skills,
             Vec::new(),
         )
     };
@@ -814,7 +850,7 @@ async fn plan_agent_sync_inner<'a>(
         dynamic_skills: &resolved_skills.dynamic_skills,
         remove_skills: &remove_skills,
         prune_files: &prune_files,
-        policy,
+        policy: &effective_policy,
     });
     let res = if resolved_skills.refs.is_empty() {
         host.plan_sync(plugin_id, &agent_id, input).await
@@ -823,6 +859,21 @@ async fn plan_agent_sync_inner<'a>(
             .await
     };
     res.map(|mut preview| {
+        if let Some(baseline) =
+            super::baseline::load_takeover_baseline(&host.dirs().data, plugin_id)
+        {
+            let restore_all_containers = policy.mode == AgentOwnershipMode::Merge;
+            preview = super::baseline::merge_disabled_dimensions_from_baseline(
+                preview,
+                &baseline,
+                effective_sync_models,
+                effective_sync_mcp,
+                policy.sync_rules,
+                policy.sync_skills,
+                &caps.rules_paths,
+                restore_all_containers,
+            );
+        }
         preview.applied_fields = applied_fields;
         preview
     })

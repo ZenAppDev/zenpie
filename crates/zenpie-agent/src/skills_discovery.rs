@@ -15,6 +15,7 @@ use frontmatter::frontmatter;
 
 pub(crate) const MAX_FILES: usize = 256;
 pub(super) const MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BINARY_FILE_BYTES: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -326,7 +327,7 @@ pub(super) fn parse_plugin_discover(value: Value) -> Result<RepositorySkills, Ho
 #[derive(Debug)]
 pub struct Review {
     pub(super) metadata: Metadata,
-    pub(super) files: BTreeMap<String, String>,
+    pub(super) files: BTreeMap<String, Vec<u8>>,
     findings: Vec<Finding>,
 }
 
@@ -382,7 +383,9 @@ impl Review {
     }
 
     pub fn file(&self, path: &str) -> Option<&str> {
-        self.files.get(path).map(String::as_str)
+        self.files
+            .get(path)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
     }
 }
 
@@ -575,31 +578,51 @@ pub(super) async fn review(
                     "{rel} 与固定提交的文件大小不符，或指向 Git LFS 对象"
                 )));
             }
-            let text = String::from_utf8(bytes)
-                .map_err(|_| bad(format!("{rel} 是二进制文件，当前 Agent 同步契约只支持文本")))?;
-            Ok((rel, text, executable))
+            if rel == "SKILL.md" && std::str::from_utf8(&bytes).is_err() {
+                return Err(bad("SKILL.md 不是有效的 UTF-8 文本"));
+            }
+            if std::str::from_utf8(&bytes).is_err() && bytes.len() > MAX_BINARY_FILE_BYTES {
+                return Err(bad(format!("{rel} 二进制附属文件超过 4 MiB 上限")));
+            }
+            Ok((rel, bytes, executable))
         })
         .buffer_unordered(8)
         .try_collect()
         .await?;
     let mut files = BTreeMap::new();
     let mut findings = Vec::new();
-    for (path, file, executable) in downloaded {
-        audit(&path, &file, executable, &mut findings);
+    for (path, bytes, executable) in downloaded {
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            audit(&path, text, executable, &mut findings);
+        } else {
+            if executable {
+                findings.push(Finding {
+                    path: path.clone(),
+                    line: None,
+                    reason: "脚本或可执行文件",
+                });
+            }
+            findings.push(Finding {
+                path: path.clone(),
+                line: None,
+                reason: "二进制附属文件（跳过文本审计）",
+            });
+        }
         if findings.len() > 4096 {
             return Err(bad("技能触发了超过 4096 条审阅发现"));
         }
-        files.insert(path, file);
+        files.insert(path, bytes);
     }
     findings.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
-    let data = frontmatter(
-        files
-            .get("SKILL.md")
-            .ok_or_else(|| bad("技能缺少 SKILL.md"))?,
-    )?;
+    let skill_md_bytes = files
+        .get("SKILL.md")
+        .ok_or_else(|| bad("技能缺少 SKILL.md"))?;
+    let skill_md =
+        std::str::from_utf8(skill_md_bytes).map_err(|_| bad("SKILL.md 不是有效的 UTF-8 文本"))?;
+    let data = frontmatter(skill_md)?;
     let file_hashes: BTreeMap<_, _> = files
         .iter()
-        .map(|(path, file)| (path.clone(), sha256_hex(file.as_bytes())))
+        .map(|(path, bytes)| (path.clone(), sha256_hex(bytes)))
         .collect();
     Ok(Review {
         files,
@@ -649,15 +672,15 @@ mod tests {
         );
         assert!(review_text(body).contains("⟦U+202E⟧"));
         let files = BTreeMap::from([
-            ("SKILL.md".into(), body.into()),
+            ("SKILL.md".into(), body.as_bytes().to_vec()),
             (
                 "scripts/run.sh".into(),
-                "#!/bin/sh\n# skill helper\n".into(),
+                b"#!/bin/sh\n# skill helper\n".to_vec(),
             ),
         ]);
         let file_hashes = files
             .iter()
-            .map(|(name, text): (&String, &String)| (name.clone(), sha256_hex(text.as_bytes())))
+            .map(|(name, bytes): (&String, &Vec<u8>)| (name.clone(), sha256_hex(bytes)))
             .collect();
         let review = Review {
             files,
@@ -706,7 +729,7 @@ mod tests {
         let verified = settings
             .verify_installed("demo-skill")
             .expect("verified disk read");
-        assert_eq!(verified["SKILL.md"], body);
+        assert_eq!(verified["SKILL.md"], body.as_bytes());
         assert!(settings.install("skills-hub", &review, vec![]).is_err());
         std::fs::write(data.join("skills/demo-skill/SKILL.md"), "changed")
             .expect("simulate external edit");

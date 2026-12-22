@@ -1,8 +1,11 @@
 pub mod archive;
 pub mod auto;
+pub mod driver;
+pub mod locks;
 mod reconcile;
 pub mod replace;
 mod stage;
+pub mod status;
 #[cfg(test)]
 mod tests;
 
@@ -20,8 +23,17 @@ pub use auto::{
     MAX_AUTO_APPLY_FAILURES, UPDATE_PREFS_FILE, UpdatePreferences, auto_apply_backoff,
     should_auto_apply_when_idle,
 };
-pub use reconcile::{cleanup_previous_binaries, cleanup_stale_stages, reconcile_pending_update};
-pub use stage::download_and_stage;
+pub use driver::OtaDriver;
+pub use locks::{ExternalPackageManager, OtaLock, OtaLockKind, detect_external_package_manager};
+pub use reconcile::{
+    clean_staging_files, cleanup_previous_binaries, cleanup_stale_stages, reconcile_pending_update,
+};
+pub use stage::{download_and_stage, download_and_stage_with_progress};
+pub use status::{
+    BlockedVersionEntry, BlockedVersions, OTA_BLOCKED_FILE, OTA_PENDING_HEALTH_FILE,
+    OTA_STATUS_FILE, OtaMachine, OtaPhase, OtaStatus, PendingHealth, STALE_DOWNLOAD_GRACE_SECS,
+    STARTUP_HEALTH_TIMEOUT_SECS,
+};
 
 pub const DEFAULT_API_BASE: &str = "https://api.github.com/repos/ZenAppDev/zenpie";
 pub const DEFAULT_DOWNLOAD_BASE: &str = "https://github.com/ZenAppDev/zenpie";
@@ -58,6 +70,8 @@ pub enum OtaError {
     InvalidManifest(String),
     #[error("{0}")]
     TargetNotWritable(String),
+    #[error("当前安装由 {manager} 管理，请运行 `{command}` 更新")]
+    ManagedExternally { manager: String, command: String },
     #[error("更新替换失败：{0}")]
     Replace(String),
     #[error("IO 失败：{0}")]
@@ -469,7 +483,7 @@ pub fn validate_download_url(
     Ok(())
 }
 
-pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 6 * 3600;
+pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 5 * 60;
 const OTA_CACHE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -701,7 +715,7 @@ pub async fn check_latest_cached(
 
     let resp = match req.send().await {
         Ok(r) => r,
-        Err(_) if has_cached => return parse_cached_offer(&cache, cfg, &current),
+        Err(_) if !force && has_cached => return parse_cached_offer(&cache, cfg, &current),
         Err(e) => return Err(OtaError::Http(brief(&e.to_string()))),
     };
 
@@ -726,7 +740,7 @@ pub async fn check_latest_cached(
         return Ok(None);
     }
     if !(200..300).contains(&status) {
-        if has_cached {
+        if !force && has_cached {
             return parse_cached_offer(&cache, cfg, &current);
         }
         let body = resp.text().await.unwrap_or_default();

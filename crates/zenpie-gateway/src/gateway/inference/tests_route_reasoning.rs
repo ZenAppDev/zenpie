@@ -384,6 +384,7 @@ async fn catalog_and_federation_propagate_peer_metadata_and_route_reasoning_over
                 label: "test-key".into(),
                 sha256: hash_secret(api_key),
                 agent: Some("agent_a".into()),
+                purpose: None,
                 models: Vec::new(),
                 allowed_zones: Vec::new(),
                 allowed_envs: Vec::new(),

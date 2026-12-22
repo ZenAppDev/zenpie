@@ -55,6 +55,8 @@ pub struct RouteCandidateConfig {
     pub protocols: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_protocol_translation: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_cross_zone_fallback: Option<bool>,
 }
 
 impl Default for RouteCandidateConfig {
@@ -73,6 +75,7 @@ impl Default for RouteCandidateConfig {
             protocol: None,
             protocols: Vec::new(),
             allow_protocol_translation: None,
+            allow_cross_zone_fallback: None,
         }
     }
 }
@@ -129,6 +132,8 @@ pub struct RouteGroupConfig {
     #[serde(default = "yes")]
     pub allow_protocol_translation: bool,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_cross_zone_fallback: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub auto_discovered: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Value>,
@@ -147,6 +152,7 @@ impl Default for RouteGroupConfig {
             max_context_tokens: None,
             strategy: default_strategy(),
             allow_protocol_translation: true,
+            allow_cross_zone_fallback: false,
             auto_discovered: false,
             decision: None,
             reasoning_efforts: Vec::new(),
@@ -308,21 +314,14 @@ impl RouterConfig {
                     return None;
                 }
                 return Some(RouteGroupConfig {
-                    enabled: true,
                     name: model.to_string(),
-                    display_name: None,
-                    max_context_tokens: None,
-                    strategy: default_strategy(),
-                    allow_protocol_translation: true,
-                    auto_discovered: false,
-                    decision: None,
-                    reasoning_efforts: Vec::new(),
                     candidates: vec![RouteCandidateConfig {
                         target: Some("peer".to_string()),
                         peer_id: Some(peer.to_string()),
                         model: remote.to_string(),
                         ..Default::default()
                     }],
+                    ..Default::default()
                 });
             }
         }
@@ -336,7 +335,7 @@ impl RouterConfig {
             let mut matched = Vec::new();
             let mut seen = Vec::new();
             for r in self.routes.iter().filter(|r| r.enabled) {
-                for c in &r.candidates {
+                for c in r.candidates.iter().filter(|c| c.enabled) {
                     if !c.is_peer()
                         && c.provider.as_deref() == Some(provider_prefix)
                         && c.model == upstream_model
@@ -356,16 +355,9 @@ impl RouterConfig {
             }
             if !matched.is_empty() {
                 return Some(RouteGroupConfig {
-                    enabled: true,
                     name: model.to_string(),
-                    display_name: None,
-                    max_context_tokens: None,
-                    strategy: default_strategy(),
-                    allow_protocol_translation: true,
-                    auto_discovered: false,
-                    decision: None,
-                    reasoning_efforts: Vec::new(),
                     candidates: matched,
+                    ..Default::default()
                 });
             }
         }

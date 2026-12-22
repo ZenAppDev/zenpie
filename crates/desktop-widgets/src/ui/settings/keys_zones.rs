@@ -1,5 +1,5 @@
-use crate::tokens::{Palette, size};
-use crate::ui::components::{c, c_alpha};
+use crate::tokens::Palette;
+use crate::ui::components::surface_card;
 use cpui::Ui;
 use zenpie_api::KeySummary;
 
@@ -24,10 +24,5 @@ pub fn format_api_key_display(key: &KeySummary) -> (String, Option<&'static str>
 }
 
 pub fn outlined_card<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> cpui::Container<'u, 'a> {
-    let bg_alpha = if p.is_translucent() { 0.84 } else { 1.0 };
-    ui.column()
-        .w_fill()
-        .rounded(size::CARD_RADIUS)
-        .bg(c_alpha(p.canvas, bg_alpha))
-        .border(1.0, c(p.hairline))
+    surface_card(ui, p)
 }

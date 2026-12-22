@@ -12,13 +12,13 @@ use crate::session::Command;
 use crate::tokens::{size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    bounded_scroll_box, c, floating_page_drawer, hairline_h, info_pill, label, mono_chip,
-    mono_text, pointer_on_hover, scroll_column, segmented_control, state_layer_hover, status_pill,
+    bounded_scroll_box, c, hairline_h, info_pill, label, modal_window_sized, mono_chip, mono_text,
+    pointer_on_hover, scroll_column, segmented_control, state_layer_hover, status_pill,
     subtle_pill, tonal_section, weight,
 };
 use crate::ui::hub_drawer::open_external_url;
-use crate::ui::motion::slide_over_progress;
-use cpui::{Key, Ui};
+use crate::ui::motion::modal_progress;
+use cpui::Ui;
 use cpui_icons::IconName;
 use std::borrow::Cow;
 use tokio::sync::oneshot;
@@ -36,29 +36,31 @@ impl MatrixWorkbenchState {
         effects: &mut Vec<MatrixSideEffect>,
     ) {
         let is_open = self.inspected_entry_id.is_some();
-        let progress =
-            slide_over_progress(ui, "matrix-inspector-drawer", is_open, props.reduce_motion);
+        let progress = modal_progress(ui, "matrix-inspector-drawer", is_open, props.reduce_motion);
         if !is_open || progress <= 0.0 {
             return;
         }
-        if !props.key_sheet_open
+        let allow_escape = !props.key_sheet_open
             && self.paste_sheet.is_none()
             && !self.mcp_sources_open
             && !self.external_skills_drawer_open
             && self.mcp_directory.guided.is_none()
-            && self.skills_directory.modal.is_none()
-            && ui.take_key(Key::Escape)
-        {
-            self.close_inspector();
-            return;
-        }
+            && self.skills_directory.modal.is_none();
 
         let mut close_now = false;
-        let drawer = floating_page_drawer(ui, &props.palette, progress, |ui| {
-            close_now = self.render_inspector_contents(ui, props, effects);
-        });
+        let modal = modal_window_sized(
+            ui,
+            &props.palette,
+            580.0,
+            660.0,
+            progress,
+            allow_escape,
+            |ui| {
+                close_now = self.render_inspector_contents(ui, props, effects);
+            },
+        );
 
-        if close_now || drawer.outside_clicked {
+        if close_now || modal.should_close() {
             self.close_inspector();
         }
     }

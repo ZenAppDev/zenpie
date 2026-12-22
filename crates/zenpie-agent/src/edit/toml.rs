@@ -40,6 +40,20 @@ fn to_value(json: &Json) -> Result<Value, TomlEditError> {
     })
 }
 
+fn to_item(json: &Json) -> Result<Item, TomlEditError> {
+    match json {
+        Json::Object(fields) => {
+            let mut table = Table::new();
+            table.set_implicit(false);
+            for (key, value) in fields {
+                table.insert(key, to_item(value)?);
+            }
+            Ok(Item::Table(table))
+        }
+        _ => Ok(Item::Value(to_value(json)?)),
+    }
+}
+
 pub fn edit_toml(
     text: &str,
     keys: &[String],
@@ -68,6 +82,17 @@ pub fn edit_toml(
         None => {
             if table.remove(key).is_none() {
                 return Ok(text.into());
+            }
+        }
+        Some(json @ Json::Object(_)) => {
+            let next_item = to_item(json)?;
+            if let Some(existing) = table.get_mut(key) {
+                if !existing.is_table_like() {
+                    return Err(TomlEditError::Conflict(key.clone()));
+                }
+                *existing = next_item;
+            } else {
+                table.insert(key, next_item);
             }
         }
         Some(json) => {

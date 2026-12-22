@@ -56,6 +56,20 @@ pub struct HttpPolicy {
     pub allow_private_ip: bool,
 }
 
+fn is_local_or_private_host(host: &str) -> bool {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return zenpie_core::net::private_network_destination(ip);
+    }
+    let lower = host.trim_end_matches('.');
+    lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".lan")
+        || lower.ends_with(".home.arpa")
+        || !lower.contains('.')
+}
+
 impl HttpPolicy {
     pub const fn permissive_for_tests() -> Self {
         Self {
@@ -96,6 +110,11 @@ impl HttpPolicy {
         } else {
             raw_host.to_ascii_lowercase()
         };
+        if parsed.scheme() == "http" && !self.allow_plain_http && !is_local_or_private_host(&host) {
+            return Err(PluginError::capability_denied(format!(
+                "明文 HTTP 仅允许本地或内网地址，公网主机 `{host}` 需要 HTTPS 或显式开启 allow_plain_http"
+            )));
+        }
         let allowed = caps
             .http_allow_hosts
             .iter()

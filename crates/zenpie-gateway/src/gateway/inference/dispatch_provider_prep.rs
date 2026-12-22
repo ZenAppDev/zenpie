@@ -1,7 +1,7 @@
 use axum::body::Bytes;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use zenpie_api::{NetworkZone, TraceHop};
+use zenpie_api::{BillingMode, NetworkZone, ProviderModelItem, TraceHop};
 use zenpie_host::Slot;
 use zenpie_host::wasm::{Body, CallOutput};
 
@@ -37,6 +37,8 @@ pub(super) struct PreparedProviderCall {
     pub(super) model_max_output: Option<u64>,
     pub(super) effective_context_cap: Option<u64>,
     pub(super) model_pricing: Option<Value>,
+    pub(super) billing_mode: BillingMode,
+    pub(super) provider_multiplier: f64,
     pub(super) sent_effort: Option<String>,
     pub(super) upstream_path: String,
     pub(super) req_headers: Vec<Value>,
@@ -334,33 +336,43 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         ));
         return Err(CandidateStep::Next);
     }
+    let model_meta = s
+        .provider_models
+        .find_model(&eff_plugin, &candidate.provider, eff_model)
+        .map(|(_, item)| item);
+    let model_pricing = crate::gateway::routing::resolve_effective_pricing_json(
+        cfg_snapshot,
+        Some(&candidate.provider),
+        eff_model,
+        model_meta.as_ref().and_then(ProviderModelItem::pricing),
+    );
+    let provider_multiplier = cfg_snapshot
+        .pricing_overrides
+        .provider_multiplier(&candidate.provider);
+    let billing_mode =
+        crate::gateway::routing::resolve_provider_billing_mode(s, &eff_plugin, &candidate.provider)
+            .await;
     let (
         model_max_output,
         effective_context_cap,
         is_media_only,
         model_web_search,
         model_capabilities,
-        model_pricing,
         model_disables_reasoning,
         model_default_effort,
         inject_effort,
         mut sent_effort,
         trace_effort,
     ) = if is_passthrough {
+        let model_ctx = model_meta
+            .as_ref()
+            .and_then(|m| m.limit.as_ref())
+            .and_then(|l| l.context)
+            .filter(|&v| v > 0);
         (
-            None, None, false, None, None, None, false, None, None, None, None,
+            None, model_ctx, false, None, None, false, None, None, None, None,
         )
     } else {
-        let model_meta = s
-            .provider_models
-            .find_model(&eff_plugin, &candidate.provider, eff_model)
-            .map(|(_, item)| item);
-        let model_pricing = model_meta.as_ref().and_then(|m| {
-            m.capabilities
-                .as_ref()
-                .and_then(|c| c.get("pricing").or_else(|| c.get("cost")))
-                .cloned()
-        });
         let model_efforts = model_meta
             .as_ref()
             .map(|m| m.reasoning_efforts.as_slice())
@@ -377,12 +389,14 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             .model_policy
             .effective_context_cap(effective_agent)
             .filter(|&v| v > 0);
-        let eff_ctx_cap = match (model_ctx, policy_cap) {
-            (Some(m), Some(p)) => Some(m.min(p)),
-            (Some(m), None) => Some(m),
-            (None, Some(p)) => Some(p),
-            (None, None) => None,
-        };
+        let route_ctx_cap = crate::gateway::state::effective_router_config(s)
+            .resolve_route(model)
+            .and_then(|r| r.max_context_tokens)
+            .filter(|&v| v > 0);
+        let eff_ctx_cap = [model_ctx, policy_cap, route_ctx_cap]
+            .into_iter()
+            .flatten()
+            .min();
         let max_output = model_meta
             .as_ref()
             .and_then(|m| m.limit.as_ref())
@@ -391,7 +405,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             .map(|o| eff_ctx_cap.map_or(o, |c| o.min(c)));
         let media_only = model_meta
             .as_ref()
-            .is_some_and(zenpie_api::ProviderModelItem::is_media_only_model);
+            .is_some_and(ProviderModelItem::is_media_only_model);
         let disables_reasoning = !media_only
             && model_meta
                 .as_ref()
@@ -421,7 +435,6 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             media_only,
             model_ws,
             model_meta,
-            model_pricing,
             disables_reasoning,
             model_default_effort,
             inject,
@@ -841,6 +854,8 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         model_max_output,
         effective_context_cap,
         model_pricing,
+        billing_mode,
+        provider_multiplier,
         sent_effort,
         upstream_path,
         req_headers,

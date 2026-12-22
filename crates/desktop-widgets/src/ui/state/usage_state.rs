@@ -4,8 +4,9 @@ use crate::ui::usage::context_card::{ContextCardState, ContextPreviewState};
 use std::collections::VecDeque;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
-    FlowMetricsDto, InFlightRequest, RequestPhase, TraceDetailDto, TracePreviewDto, UsageStatusDto,
-    UsageSummaryDto,
+    BudgetStatusDto, FlowMetricsDto, InFlightRequest, RequestPhase, TraceDetailDto,
+    TracePreviewDto, UsageStatusDto, UsageSummaryDto, UsageSummaryQuery, UsageTraceSummaryDto,
+    UsageTracesQuery,
 };
 
 pub const RECENT_TERMINAL_CAP: usize = 64;
@@ -143,6 +144,204 @@ pub fn merge_inflight_fields(existing: &mut InFlightRequest, incoming: InFlightR
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageRequestsFilter {
+    pub search: String,
+    pub purpose: Option<String>,
+    pub billing_mode: Option<String>,
+    pub agent: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub route: Option<String>,
+    pub key_id: Option<String>,
+    pub status_class: Option<String>,
+}
+
+impl UsageRequestsFilter {
+    pub fn is_empty(&self) -> bool {
+        self.search.trim().is_empty()
+            && self.purpose.is_none()
+            && self.billing_mode.is_none()
+            && self.agent.is_none()
+            && self.provider.is_none()
+            && self.model.is_none()
+            && self.route.is_none()
+            && self.key_id.is_none()
+            && self.status_class.is_none()
+    }
+
+    pub fn has_scoped_filters(&self) -> bool {
+        self.purpose.is_some()
+            || self.billing_mode.is_some()
+            || self.agent.is_some()
+            || self.provider.is_some()
+            || self.model.is_some()
+            || self.route.is_some()
+            || self.key_id.is_some()
+            || self.status_class.is_some()
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn active_chips(&self) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        if let Some(v) = &self.purpose {
+            out.push(("purpose", v.clone()));
+        }
+        if let Some(v) = &self.billing_mode {
+            out.push(("billing_mode", v.clone()));
+        }
+        if let Some(v) = &self.agent {
+            out.push(("agent", v.clone()));
+        }
+        if let Some(v) = &self.provider {
+            out.push(("provider", v.clone()));
+        }
+        if let Some(v) = &self.model {
+            out.push(("model", v.clone()));
+        }
+        if let Some(v) = &self.route {
+            out.push(("route", v.clone()));
+        }
+        if let Some(v) = &self.key_id {
+            out.push(("key_id", v.clone()));
+        }
+        if let Some(v) = &self.status_class {
+            out.push(("status_class", v.clone()));
+        }
+        out
+    }
+
+    pub fn clear_chip(&mut self, key: &str) {
+        match key {
+            "purpose" => self.purpose = None,
+            "billing_mode" => self.billing_mode = None,
+            "agent" => self.agent = None,
+            "provider" => self.provider = None,
+            "model" => self.model = None,
+            "route" => self.route = None,
+            "key_id" => self.key_id = None,
+            "status_class" => self.status_class = None,
+            _ => {}
+        }
+    }
+
+    pub fn to_traces_query(&self) -> UsageTracesQuery {
+        let search = self.search.trim();
+        UsageTracesQuery {
+            limit: Some(200),
+            purpose: self.purpose.clone(),
+            billing_mode: self.billing_mode.clone(),
+            agent: self.agent.clone(),
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            route: self.route.clone(),
+            key_id: self.key_id.clone(),
+            status_class: self.status_class.clone(),
+            search: (!search.is_empty()).then(|| search.to_string()),
+            ..UsageTracesQuery::default()
+        }
+    }
+
+    pub fn matches_trace(&self, t: &TraceRow, detail: Option<&UsageTraceSummaryDto>) -> bool {
+        let q = self.search.trim().to_ascii_lowercase();
+        if !q.is_empty() {
+            let hay = [
+                t.request_id.as_str(),
+                t.agent.as_str(),
+                t.provider.as_str(),
+                t.target.as_str(),
+                t.actual_model.as_deref().unwrap_or(""),
+                t.served_model.as_deref().unwrap_or(""),
+                t.key_id.as_deref().unwrap_or(""),
+                t.error_summary.as_deref().unwrap_or(""),
+            ];
+            if !hay.iter().any(|h| h.to_ascii_lowercase().contains(&q)) {
+                return false;
+            }
+        }
+        if let Some(agent) = self.agent.as_deref()
+            && !t.agent.eq_ignore_ascii_case(agent)
+        {
+            return false;
+        }
+        if let Some(prov) = self.provider.as_deref()
+            && !t.provider.eq_ignore_ascii_case(prov)
+        {
+            return false;
+        }
+        if let Some(model) = self.model.as_deref() {
+            let m_hit = t.target.eq_ignore_ascii_case(model)
+                || t.actual_model
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(model))
+                || t.served_model
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(model));
+            if !m_hit {
+                return false;
+            }
+        }
+        if let Some(route) = self.route.as_deref() {
+            let r_hit = detail
+                .and_then(|d| d.route_name.as_deref())
+                .is_some_and(|r| r.eq_ignore_ascii_case(route))
+                || t.target.eq_ignore_ascii_case(route);
+            if !r_hit {
+                return false;
+            }
+        }
+        if let Some(kid) = self.key_id.as_deref()
+            && t.key_id.as_deref() != Some(kid)
+        {
+            return false;
+        }
+        if let Some(purpose) = self.purpose.as_deref() {
+            let matched = match detail {
+                Some(d) => d.purpose.as_str().eq_ignore_ascii_case(purpose),
+                None => match purpose {
+                    "mcp_tool" => t.kind == "mcp",
+                    "web_search" => t.web_search_requests.unwrap_or(0) > 0,
+                    "tool_use" => {
+                        t.kind != "mcp"
+                            && (!t.tool_calls.is_empty()
+                                || matches!(
+                                    t.stop_reason.as_deref(),
+                                    Some("tool_use" | "tool_calls")
+                                ))
+                    }
+                    "chat" => t.kind != "mcp" && t.tool_calls.is_empty(),
+                    _ => true,
+                },
+            };
+            if !matched {
+                return false;
+            }
+        }
+        if let Some(bm) = self.billing_mode.as_deref()
+            && let Some(d) = detail
+            && !d.billing_mode.as_str().eq_ignore_ascii_case(bm)
+        {
+            return false;
+        }
+        if let Some(sc) = self.status_class.as_deref() {
+            let ok = match sc {
+                "2xx" => (200..300).contains(&t.status),
+                "4xx" => (400..500).contains(&t.status),
+                "5xx" => t.status >= 500,
+                "error" => t.status >= 400 || t.error_summary.is_some(),
+                _ => true,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct LiveUsageState {
     pub inflight: Vec<InFlightRequest>,
@@ -152,6 +351,12 @@ pub struct LiveUsageState {
     pub status: Option<UsageStatusDto>,
 
     pub summary: Option<UsageSummaryDto>,
+
+    pub budget: Option<BudgetStatusDto>,
+
+    pub query: UsageSummaryQuery,
+
+    pub requests_filter: UsageRequestsFilter,
 
     pub flow_metrics: Option<FlowMetricsDto>,
 
@@ -165,6 +370,22 @@ pub struct LiveUsageState {
 }
 
 impl LiveUsageState {
+    pub fn apply_dimension_drilldown(&mut self, dim: &str, key: &str) {
+        self.requests_filter.clear();
+        let val = Some(key.to_string());
+        match dim {
+            "purpose" => self.requests_filter.purpose = val,
+            "billing_mode" => self.requests_filter.billing_mode = val,
+            "agent" => self.requests_filter.agent = val,
+            "provider" => self.requests_filter.provider = val,
+            "model" => self.requests_filter.model = val,
+            "route" => self.requests_filter.route = val,
+            "key_id" => self.requests_filter.key_id = val,
+            "tool" => self.requests_filter.search = key.to_string(),
+            _ => {}
+        }
+    }
+
     pub fn is_plugin_unavailable(&self) -> bool {
         if let Some(st) = &self.status {
             return !st.available;

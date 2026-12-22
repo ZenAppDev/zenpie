@@ -56,15 +56,26 @@ impl SkillOriginMeta {
     }
 }
 
+fn strip_github_origin(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("https://www.github.com/"))
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
 fn format_skill_display_path(raw_path: Option<&str>, id: &str, is_remote: bool) -> String {
     let cleaned = raw_path
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.replace('\\', "/"))
         .map(|s| {
-            s.trim_start_matches("./")
-                .trim_start_matches('/')
-                .to_string()
+            let mut cur = s.as_str();
+            while let Some(rest) = cur.strip_prefix("./") {
+                cur = rest;
+            }
+            cur.trim_start_matches('/').to_string()
         });
     match cleaned {
         Some(p) if p.starts_with("skills/") => p,
@@ -122,10 +133,8 @@ pub fn parse_skills_metadata_from_json(
                 let repository = src
                     .and_then(|s| s.get("repository"))
                     .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .trim()
-                    .trim_start_matches("https://github.com/")
-                    .to_string();
+                    .map(strip_github_origin)
+                    .unwrap_or_default();
                 let commit_sha = src
                     .and_then(|s| s.get("commit_sha"))
                     .and_then(serde_json::Value::as_str)
@@ -170,10 +179,8 @@ pub fn parse_skills_metadata_from_json(
             let repository = entry
                 .get("repository")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .trim()
-                .trim_start_matches("https://github.com/")
-                .to_string();
+                .map(strip_github_origin)
+                .unwrap_or_default();
             let commit_sha = entry
                 .get("commit_sha")
                 .and_then(serde_json::Value::as_str)

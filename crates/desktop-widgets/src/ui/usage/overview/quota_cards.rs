@@ -7,7 +7,7 @@ use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, dot, empty_state_card, hairline_h, label, mask_account, mono_chip, section_heading,
-    state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
+    state_layer_hover, status_pill, subtle_pill, surface_card, weight,
 };
 use crate::ui::state::{LiveMatrix, format_synced_ago};
 use crate::ui::svg_icon::plugin_icon_badge;
@@ -125,17 +125,14 @@ pub fn render_provider_quota_section(
                         label(ui, type_scale::SUB, p.text_secondary, "正在查询额度信息…");
                     });
                 });
-                tonal_section(ui, p)
-                    .p(20.0)
-                    .border(1.0, c(p.hairline))
-                    .show(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "正在向已配置的模型供应商拉取套餐使用进度与账户余额…",
-                        );
-                    });
+                surface_card(ui, p).p(20.0).show(|ui| {
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "正在向已配置的模型供应商拉取套餐使用进度与账户余额…",
+                    );
+                });
             });
             return;
         }
@@ -224,75 +221,64 @@ pub fn render_provider_quota_section(
     let cols = compute_usage_grid_cols(ui.window_size().0, sidebar_pref_collapsed);
 
     ui.column().w_fill().gap(12.0).show(|ui| {
-
         section_heading(ui, p, IconName::Diagram, heading_title, |ui| {
-            ui.row()
-                .items_center()
-                .flex_wrap()
-                .gap(8.0)
-                .show(|ui| {
-                    label(ui, type_scale::SUB, p.text_secondary, &sync_note);
-                    if ui.button("去模型供应商管理").ghost().clicked() {
-                        actions.nav_target = Some(PageId::Providers);
+            ui.row().items_center().flex_wrap().gap(8.0).show(|ui| {
+                label(ui, type_scale::SUB, p.text_secondary, &sync_note);
+                if ui.button("去模型供应商管理").ghost().clicked() {
+                    actions.nav_target = Some(PageId::Providers);
+                }
+                if ordered_len > 0 {
+                    if manage_mode && has_custom_prefs && ui.button("恢复默认").ghost().clicked()
+                    {
+                        actions.quota_display_action = Some(QuotaDisplayAction::Reset);
                     }
-                    if ordered_len > 0 {
-                        if manage_mode
-                            && has_custom_prefs
-                            && ui.button("恢复默认").ghost().clicked()
-                        {
-                            actions.quota_display_action = Some(QuotaDisplayAction::Reset);
-                        }
-                        let manage_label = if manage_mode {
-                            "完成排序".to_string()
-                        } else if hidden_count > 0 {
-                            format!("管理显示（已隐藏 {hidden_count}）")
-                        } else {
-                            "管理显示 / 排序".to_string()
-                        };
-                        let btn = ui.button(&manage_label);
-                        let clicked = if manage_mode {
-                            btn.primary().clicked()
-                        } else {
-                            btn.outline().clicked()
-                        };
-                        if clicked {
-                            actions.set_manage_quota_mode = Some(!manage_mode);
-                        }
+                    let manage_label = if manage_mode {
+                        "完成排序".to_string()
+                    } else if hidden_count > 0 {
+                        format!("管理显示（已隐藏 {hidden_count}）")
+                    } else {
+                        "管理显示 / 排序".to_string()
+                    };
+                    let btn = ui.button(&manage_label);
+                    let clicked = if manage_mode {
+                        btn.primary().clicked()
+                    } else {
+                        btn.outline().clicked()
+                    };
+                    if clicked {
+                        actions.set_manage_quota_mode = Some(!manage_mode);
                     }
-                });
+                }
+            });
         });
 
         if !manage_mode && visible.is_empty() && hidden_count > 0 {
-            tonal_section(ui, p)
-                .px(16.0)
-                .py(12.0)
-                .border(1.0, c(p.hairline))
-                .show(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(12.0)
-                        .show(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                format!(
-                                    "已隐藏 {hidden_count} 个供应商额度卡片（主窗口与托盘小窗同步生效）"
-                                ),
-                            );
-                            ui.row().items_center().gap(8.0).show(|ui| {
-                                if ui.button("管理显示").outline().clicked() {
-                                    actions.set_manage_quota_mode = Some(true);
-                                }
-                                if ui.button("全部恢复显示").primary().clicked() {
-                                    actions.quota_display_action = Some(QuotaDisplayAction::Reset);
-                                }
-                            });
+            surface_card(ui, p).px(16.0).py(12.0).show(|ui| {
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(12.0)
+                    .show(|ui| {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            format!(
+                                "已隐藏 {hidden_count} 个供应商额度卡片（主窗口与托盘小窗同步生效）"
+                            ),
+                        );
+                        ui.row().items_center().gap(8.0).show(|ui| {
+                            if ui.button("管理显示").outline().clicked() {
+                                actions.set_manage_quota_mode = Some(true);
+                            }
+                            if ui.button("全部恢复显示").primary().clicked() {
+                                actions.quota_display_action = Some(QuotaDisplayAction::Reset);
+                            }
                         });
-                });
+                    });
+            });
         }
 
         if !visible.is_empty() || !unconfigured.is_empty() {
@@ -321,14 +307,7 @@ pub fn render_provider_quota_section(
                     }
 
                     for entry in unconfigured {
-                        render_unconfigured_quota_card(
-                            ui,
-                            p,
-                            live,
-                            entry,
-                            hide_accounts,
-                            actions,
-                        );
+                        render_unconfigured_quota_card(ui, p, live, entry, hide_accounts, actions);
                     }
                 });
         }
@@ -393,24 +372,15 @@ pub fn render_quota_card(
     let card_status = if is_hidden { Status::Idle } else { status_dot };
 
     ui.key(("quota-card", &entry.plugin_id, &entry.provider_id), |ui| {
-        tonal_section(ui, p)
+        surface_card(ui, p)
             .w_fill()
             .min_w(0.0)
             .p(16.0)
             .gap(12.0)
-            .border(1.0, c(p.hairline))
             .hover(|s| s.bg(hover_bg))
             .when(is_hidden, |card| card.opacity(0.62))
             .justify_between()
             .show(|ui| {
-                ui.row()
-                    .w_fill()
-                    .h(3.0)
-                    .rounded_full()
-                    .bg(c(crate::ui::components::status_color(p, card_status)))
-                    .when(is_hidden || card_status == Status::Idle, |r| {
-                        r.opacity(0.28)
-                    });
                 ui.column().w_fill().min_w(0.0).gap(12.0).show(|ui| {
                     ui.row()
                         .w_fill()
@@ -740,7 +710,7 @@ pub fn render_quota_card_window(
                 p.primary()
             });
             let track_color = c(p.surface_container_high());
-            ui.canvas(Sizing::FILL, 8.0).paint(move |painter| {
+            ui.canvas(Sizing::FILL, 6.0).paint(move |painter| {
                 let (w, h) = painter.size();
                 let radius = h * 0.5;
                 painter.rounded(Rect::new(0.0, 0.0, w, h), radius, track_color);
@@ -814,12 +784,11 @@ pub fn render_unconfigured_quota_card(
     ui.key(
         ("quota-setup-card", &entry.plugin_id, &entry.provider_id),
         |ui| {
-            tonal_section(ui, p)
+            surface_card(ui, p)
                 .w_fill()
                 .min_w(0.0)
                 .p(16.0)
                 .gap(12.0)
-                .border(1.0, c(p.hairline))
                 .hover(|s| s.bg(hover_bg))
                 .justify_between()
                 .show(|ui| {

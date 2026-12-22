@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::{HostPolicy, Manifest, PluginKind, Version, digest_dir};
 
 use super::{
-    DiscoveryError, OFFICIAL_SOURCE_ID, RegistryEntry, RegistryIndex, Source, Sources,
-    check_plugin_id, io, normalize_repository, repositories_match,
+    DiscoveryError, OFFICIAL_REPOSITORY, OFFICIAL_SOURCE_ID, RegistryEntry, RegistryIndex, Source,
+    Sources, check_plugin_id, io, normalize_repository, repositories_match,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +28,79 @@ pub struct InstallState {
 
 fn state_path(data_dir: &Path, id: &str) -> PathBuf {
     data_dir.join("plugin-state").join(format!("{id}.json"))
+}
+
+const AUTO_UPDATE_STATE_SCHEMA_VERSION: u32 = 1;
+const LOCAL_PLUGINS_REV_FILE: &str = ".local-rev";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum AutoUpdateEntryKind {
+    ManualReview,
+    Failed {
+        attempts: u32,
+        retry_after_unix: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AutoUpdateEntry {
+    version: String,
+    #[serde(flatten)]
+    kind: AutoUpdateEntryKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AutoUpdateStateFile {
+    #[serde(default = "auto_update_schema_version")]
+    schema_version: u32,
+    #[serde(default)]
+    entries: BTreeMap<String, AutoUpdateEntry>,
+}
+
+fn auto_update_schema_version() -> u32 {
+    AUTO_UPDATE_STATE_SCHEMA_VERSION
+}
+
+impl Default for AutoUpdateStateFile {
+    fn default() -> Self {
+        Self {
+            schema_version: AUTO_UPDATE_STATE_SCHEMA_VERSION,
+            entries: BTreeMap::new(),
+        }
+    }
+}
+
+fn auto_update_state_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("plugins").join("auto-update-state.json")
+}
+
+fn load_auto_update_state(data_dir: &Path) -> AutoUpdateStateFile {
+    std::fs::read(auto_update_state_path(data_dir))
+        .ok()
+        .and_then(|raw| zenpie_x::json::from_slice::<AutoUpdateStateFile>(&raw).ok())
+        .filter(|doc| doc.schema_version == AUTO_UPDATE_STATE_SCHEMA_VERSION)
+        .unwrap_or_default()
+}
+
+fn save_auto_update_state(data_dir: &Path, doc: &AutoUpdateStateFile) {
+    let path = auto_update_state_path(data_dir);
+    if doc.entries.is_empty() {
+        let _ = zenpie_x::remove_if_exists(&path);
+        return;
+    }
+    if let Ok(bytes) = zenpie_x::json::to_vec_pretty(doc) {
+        let _ = zenpie_x::atomic_write(&path, &bytes);
+    }
+}
+
+fn failure_backoff_secs(attempts: u32) -> u64 {
+    match attempts {
+        0 | 1 => 15 * 60,
+        2 => 60 * 60,
+        3 => 4 * 60 * 60,
+        _ => 24 * 60 * 60,
+    }
 }
 
 impl InstallState {
@@ -58,6 +131,114 @@ impl InstallState {
         match &self.installed_tag {
             Some(t) => format!("{}@{t}", self.repository),
             None => self.repository.clone(),
+        }
+    }
+
+    pub fn is_official_registry(&self) -> bool {
+        self.origin_kind == "registry"
+            && self.source_id.as_deref() == Some(OFFICIAL_SOURCE_ID)
+            && (normalize_repository(&self.repository).is_empty()
+                || repositories_match(&self.repository, OFFICIAL_REPOSITORY))
+    }
+
+    pub fn is_official_source_label(source: &str) -> bool {
+        let trimmed = source.trim();
+        if trimmed.eq_ignore_ascii_case(OFFICIAL_SOURCE_ID) {
+            return true;
+        }
+        let repo = trimmed.split('@').next().unwrap_or(trimmed);
+        repositories_match(repo, OFFICIAL_REPOSITORY)
+    }
+
+    pub fn is_official_installed(data_dir: &Path, id: &str, fallback_source: &str) -> bool {
+        match Self::load(data_dir, id) {
+            Some(st) => st.is_official_registry(),
+            None => Self::is_official_source_label(fallback_source),
+        }
+    }
+
+    pub fn read_local_rev(plugins_dir: &Path) -> u64 {
+        std::fs::read_to_string(plugins_dir.join(LOCAL_PLUGINS_REV_FILE))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    }
+
+    pub fn bump_local_rev(plugins_dir: &Path) -> u64 {
+        let next = Self::read_local_rev(plugins_dir).saturating_add(1);
+        let _ = zenpie_x::atomic_write(
+            &plugins_dir.join(LOCAL_PLUGINS_REV_FILE),
+            next.to_string().as_bytes(),
+        );
+        next
+    }
+
+    pub fn is_auto_update_suppressed(
+        data_dir: &Path,
+        id: &str,
+        latest_version: &str,
+        now: u64,
+    ) -> bool {
+        let doc = load_auto_update_state(data_dir);
+        let Some(entry) = doc.entries.get(id) else {
+            return false;
+        };
+        if entry.version != latest_version {
+            return false;
+        }
+        match entry.kind {
+            AutoUpdateEntryKind::ManualReview => true,
+            AutoUpdateEntryKind::Failed {
+                retry_after_unix, ..
+            } => now < retry_after_unix,
+        }
+    }
+
+    pub fn record_auto_update_manual_review(data_dir: &Path, id: &str, version: &str) {
+        if check_plugin_id(id).is_err() || version.trim().is_empty() {
+            return;
+        }
+        let mut doc = load_auto_update_state(data_dir);
+        doc.entries.insert(
+            id.to_string(),
+            AutoUpdateEntry {
+                version: version.to_string(),
+                kind: AutoUpdateEntryKind::ManualReview,
+            },
+        );
+        save_auto_update_state(data_dir, &doc);
+    }
+
+    pub fn record_auto_update_failure(data_dir: &Path, id: &str, version: &str, now: u64) {
+        if check_plugin_id(id).is_err() || version.trim().is_empty() {
+            return;
+        }
+        let mut doc = load_auto_update_state(data_dir);
+        let attempts = match doc.entries.get(id) {
+            Some(AutoUpdateEntry {
+                version: prev_ver,
+                kind: AutoUpdateEntryKind::Failed { attempts, .. },
+            }) if prev_ver == version => attempts.saturating_add(1),
+            _ => 1,
+        };
+        let retry_after_unix = now.saturating_add(failure_backoff_secs(attempts));
+        doc.entries.insert(
+            id.to_string(),
+            AutoUpdateEntry {
+                version: version.to_string(),
+                kind: AutoUpdateEntryKind::Failed {
+                    attempts,
+                    retry_after_unix,
+                },
+            },
+        );
+        save_auto_update_state(data_dir, &doc);
+    }
+
+    pub fn clear_auto_update_suppression(data_dir: &Path, id: &str) {
+        let mut doc = load_auto_update_state(data_dir);
+        if doc.entries.remove(id).is_some() {
+            save_auto_update_state(data_dir, &doc);
         }
     }
 }

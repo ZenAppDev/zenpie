@@ -199,6 +199,21 @@ fn provider_std_instance_map(
     };
     let mut map = match next.get_mut("instances").map(Value::take) {
         Some(Value::Object(map)) => map,
+        Some(Value::Array(items)) => {
+            let mut out = Map::new();
+            for item in items {
+                if let Some(id) = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                {
+                    out.insert(id, item);
+                }
+            }
+            out
+        }
         _ => Map::new(),
     };
     if map.is_empty() && !builtins.is_empty() {
@@ -266,6 +281,8 @@ pub struct RouterCandidateDraft {
     pub model: String,
 
     pub protocols: Vec<String>,
+    pub allow_protocol_translation: Option<bool>,
+    pub allow_cross_zone_fallback: Option<bool>,
 }
 
 impl Default for RouterCandidateDraft {
@@ -282,6 +299,8 @@ impl Default for RouterCandidateDraft {
             peer_id: String::new(),
             model: String::new(),
             protocols: Vec::new(),
+            allow_protocol_translation: None,
+            allow_cross_zone_fallback: None,
         }
     }
 }
@@ -293,6 +312,8 @@ pub struct RouterRouteDraft {
     pub display_name: Option<String>,
     pub max_context_tokens: Option<u64>,
     pub strategy: String,
+    pub allow_protocol_translation: bool,
+    pub allow_cross_zone_fallback: bool,
     pub auto_discovered: bool,
     pub decision: Option<Value>,
     pub reasoning_efforts: Vec<String>,
@@ -307,6 +328,8 @@ impl Default for RouterRouteDraft {
             display_name: None,
             max_context_tokens: None,
             strategy: String::new(),
+            allow_protocol_translation: true,
+            allow_cross_zone_fallback: false,
             auto_discovered: false,
             decision: None,
             reasoning_efforts: Vec::new(),
@@ -342,6 +365,14 @@ pub fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDraft> {
                         .and_then(Value::as_str)
                         .unwrap_or("failover")
                         .to_string();
+                    let allow_protocol_translation = r
+                        .get("allow_protocol_translation")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let allow_cross_zone_fallback = r
+                        .get("allow_cross_zone_fallback")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     let auto_discovered = r
                         .get("auto_discovered")
                         .and_then(Value::as_bool)
@@ -415,6 +446,12 @@ pub fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDraft> {
                                             .unwrap_or_default()
                                             .to_string(),
                                         protocols,
+                                        allow_protocol_translation: c
+                                            .get("allow_protocol_translation")
+                                            .and_then(Value::as_bool),
+                                        allow_cross_zone_fallback: c
+                                            .get("allow_cross_zone_fallback")
+                                            .and_then(Value::as_bool),
                                     }
                                 })
                                 .collect()
@@ -435,6 +472,8 @@ pub fn router_routes_from_settings(settings: &Value) -> Vec<RouterRouteDraft> {
                         display_name,
                         max_context_tokens,
                         strategy,
+                        allow_protocol_translation,
+                        allow_cross_zone_fallback,
                         auto_discovered,
                         decision,
                         reasoning_efforts,
@@ -504,11 +543,17 @@ pub fn apply_router_settings(
                         if !c.model.trim().is_empty() {
                             obj.insert("model".into(), json!(c.model.trim()));
                         }
-                        if c.protocols.len() == 1 {
-                            obj.insert("protocol".into(), json!(c.protocols[0]));
-                        } else if c.protocols.len() > 1 {
-                            obj.insert("protocols".into(), json!(c.protocols));
-                        }
+                    }
+                    if c.protocols.len() == 1 {
+                        obj.insert("protocol".into(), json!(c.protocols[0]));
+                    } else if c.protocols.len() > 1 {
+                        obj.insert("protocols".into(), json!(c.protocols));
+                    }
+                    if let Some(allow_tx) = c.allow_protocol_translation {
+                        obj.insert("allow_protocol_translation".into(), json!(allow_tx));
+                    }
+                    if let Some(allow_cz) = c.allow_cross_zone_fallback {
+                        obj.insert("allow_cross_zone_fallback".into(), json!(allow_cz));
                     }
                     Value::Object(obj)
                 })
@@ -529,14 +574,18 @@ pub fn apply_router_settings(
             if let Some(ctx) = r.max_context_tokens.filter(|&v| v > 0) {
                 obj.insert("max_context_tokens".into(), json!(ctx));
             }
-            obj.insert(
-                "strategy".into(),
-                json!(if r.strategy == "round_robin" {
-                    "round_robin"
-                } else {
-                    "failover"
-                }),
-            );
+            let strategy = match r.strategy.trim() {
+                "round_robin" => "round_robin",
+                "random" => "random",
+                _ => "failover",
+            };
+            obj.insert("strategy".into(), json!(strategy));
+            if !r.allow_protocol_translation {
+                obj.insert("allow_protocol_translation".into(), json!(false));
+            }
+            if r.allow_cross_zone_fallback {
+                obj.insert("allow_cross_zone_fallback".into(), json!(true));
+            }
             if r.auto_discovered {
                 obj.insert("auto_discovered".into(), json!(true));
             }

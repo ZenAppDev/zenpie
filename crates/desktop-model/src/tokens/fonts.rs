@@ -386,11 +386,11 @@ pub fn display_mono_font(custom: Option<&str>) -> String {
 
 pub mod size {
 
-    pub const TOPBAR_H: f32 = 46.0;
+    pub const TOPBAR_H: f32 = 52.0;
 
-    pub const SIDEBAR_W: f32 = 228.0;
+    pub const SIDEBAR_W: f32 = 240.0;
 
-    pub const SIDEBAR_COLLAPSED_W: f32 = 64.0;
+    pub const SIDEBAR_COLLAPSED_W: f32 = 72.0;
 
     pub const COLLAPSE_BELOW: f32 = 1080.0;
 
@@ -400,7 +400,7 @@ pub mod size {
 
     pub const MACOS_TRAFFIC_LIGHTS: f32 = 76.0;
 
-    pub const COMMAND_BAR_W: (f32, f32) = (320.0, 420.0);
+    pub const COMMAND_BAR_W: (f32, f32) = (340.0, 440.0);
 
     pub const TRACK_RADIUS: f32 = 10.0;
 
@@ -412,7 +412,9 @@ pub mod size {
 
     pub const TRACK_PADDING: f32 = 3.0;
 
-    pub const CARD_RADIUS: f32 = 10.0;
+    pub const CARD_RADIUS: f32 = 12.0;
+
+    pub const DIALOG_RADIUS: f32 = 16.0;
 
     pub const SHEET_RADIUS: f32 = 16.0;
 
@@ -422,9 +424,9 @@ pub mod size {
 
     pub const REMOTE_BANNER_H: f32 = 28.0;
 
-    pub const CONTENT_MAX_W: f32 = 1360.0;
+    pub const CONTENT_MAX_W: f32 = 1280.0;
 
-    pub const CONTENT_PAD: (f32, f32) = (24.0, 32.0);
+    pub const CONTENT_PAD: (f32, f32) = (24.0, 28.0);
 
     pub const MASTER_LIST_W: f32 = 280.0;
 
@@ -432,18 +434,24 @@ pub mod size {
 
     pub const MIN_CARD_W: f32 = 260.0;
 
-    pub const DRAWER_W: f32 = 520.0;
+    pub const MODAL_COMPACT_W: f32 = 480.0;
+
+    pub const MODAL_STANDARD_W: f32 = 560.0;
+
+    pub const MODAL_WIDE_W: f32 = 640.0;
+
+    pub const MODAL_DETAIL_W: f32 = 720.0;
 
     pub const FORM_MAX_W: f32 = 720.0;
 }
 
 pub mod type_scale {
 
-    pub const H1: (f32, u16, f32) = (20.0, 600, 28.0);
+    pub const H1: (f32, u16, f32) = (22.0, 600, 30.0);
 
-    pub const BODY: (f32, u16, f32) = (14.0, 400, 21.0);
+    pub const BODY: (f32, u16, f32) = (13.5, 400, 20.0);
 
-    pub const GROUP: (f32, u16, f32) = (14.0, 600, 21.0);
+    pub const GROUP: (f32, u16, f32) = (15.0, 600, 22.0);
 
     pub const SUB: (f32, u16, f32) = (13.0, 400, 19.0);
 

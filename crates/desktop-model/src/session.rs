@@ -24,17 +24,18 @@ use std::path::PathBuf;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use zenpie_agent::{AdoptExternalSkillRequest, ExternalSkill};
 use zenpie_api::{
-    AddPeerRequest, FlowMetricsDto, InFlightRequest, InferenceModelItem, KeySummary, LogEntry,
-    LogFileInfo, McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkZone,
-    NewKeyRequest, PeerInfo, PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus,
-    ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo, ProviderDescriptorInfo,
-    ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto,
-    RouterStatus, Status as GatewayStatus, StatusView, StorageStats, SyncConfigDto,
-    SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult, TraceDetailDto,
-    TracePreviewDto, UpdateProviderModelsSelectionRequest, UsageStatusDto, UsageSummaryDto,
-    WebSearchMode, WebSearchPolicyDto, ZoneProfile,
+    AddPeerRequest, BudgetStatusDto, FlowMetricsDto, InFlightRequest, InferenceModelItem,
+    KeySummary, LogEntry, LogFileInfo, McpServerInfo, McpServerTestResult, ModelPolicyDto,
+    NetworkConfigDto, NetworkZone, NewKeyRequest, PeerInfo, PipelineConfig, PipelineStatus,
+    PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo,
+    ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo,
+    RouterConfigDto, RouterStatus, Status as GatewayStatus, StatusView, StorageStats,
+    SyncConfigDto, SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult,
+    TraceDetailDto, TracePreviewDto, UpdateProviderModelsSelectionRequest, UsageStatusDto,
+    UsageSummaryDto, UsageSummaryQuery, UsageTracesQuery, WebSearchMode, WebSearchPolicyDto,
+    ZoneProfile,
 };
-use zenpie_x::ota::{ReleaseOffer, UpdateState};
+use zenpie_x::ota::{OtaStatus, ReleaseOffer, UpdateState};
 
 use crate::agent_sync::{
     AgentLaunchUiStatus, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
@@ -237,7 +238,9 @@ impl std::fmt::Debug for UpdateRemoteServerRequest {
     }
 }
 
-#[derive(Debug, Clone)]
+pub use crate::agent_labels::{AgentCapabilities, AgentModelSupport};
+
+#[derive(Debug, Clone, Default)]
 pub struct LiveAgentRow {
     pub plugin_id: String,
     pub name: String,
@@ -250,6 +253,7 @@ pub struct LiveAgentRow {
     pub private_state: AgentPrivateState,
     pub policy: AgentSyncPolicy,
     pub launch_status: Option<AgentLaunchUiStatus>,
+    pub capabilities: AgentCapabilities,
 }
 
 #[derive(Debug, Clone)]
@@ -273,6 +277,7 @@ pub struct LiveOverview {
 pub struct OtaSnapshot {
     pub prefs: UpdatePreferences,
     pub state: UpdateState,
+    pub status: OtaStatus,
     pub topbar_hint: Option<String>,
     pub auto_disabled: bool,
 }
@@ -388,6 +393,14 @@ pub enum Command {
     PluginAction {
         request: Box<PluginDrawerRequest>,
         reply: tokio::sync::oneshot::Sender<Result<PluginDrawerResponse, String>>,
+    },
+
+    LoadUsageSummary(UsageSummaryQuery),
+
+    LoadUsageTraces(UsageTracesQuery),
+
+    LoadUsageBudget {
+        tz_offset_mins: Option<i32>,
     },
 
     LoadTraceDetail {
@@ -651,6 +664,7 @@ pub enum Update {
     RequestPhaseEvent(InFlightRequest),
     UsageStatus(UsageStatusDto),
     UsageSummary(UsageSummaryDto),
+    UsageBudget(Option<BudgetStatusDto>),
     FlowMetrics(FlowMetricsDto),
     TraceDetail {
         request_id: String,

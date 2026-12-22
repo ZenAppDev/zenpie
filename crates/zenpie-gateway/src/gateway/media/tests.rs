@@ -25,6 +25,7 @@ fn make_shared_with_key(
         label: "media-test".into(),
         sha256: zenpie_core::crypto::hash_secret(raw_secret),
         agent: None,
+        purpose: None,
         models: Vec::new(),
         allowed_zones: Vec::new(),
         allowed_envs: Vec::new(),

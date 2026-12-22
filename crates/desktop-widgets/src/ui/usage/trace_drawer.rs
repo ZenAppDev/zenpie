@@ -4,15 +4,21 @@ use super::requests::{
     format_effort_label, format_protocol_name, format_trace_agent, trace_cache_hit_pct,
     trace_output_tps, trace_status_kind,
 };
-pub use super::requests::{format_trace_protocol, is_mcp_noise_trace};
-use super::{format_duration_ms, format_timestamp_full, format_token_count};
+pub use super::requests::{
+    format_stop_reason, format_trace_protocol, format_translation_warning, format_web_search_mode,
+    is_mcp_noise_trace,
+};
+use super::{
+    format_billing_mode_label, format_duration_ms, format_purpose_label, format_timestamp_full,
+    format_token_count, format_usd,
+};
 use crate::federation::TraceRow;
 use crate::pages::Status;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, c_alpha, dot, hairline_h, label, mask_account, mono_text, scroll_column, status_pill,
-    tonal_section, weight,
+    c, c_alpha, dot, hairline_h, info_pill, label, mask_account, mono_text, scroll_column,
+    status_pill, subtle_pill, surface_card, weight,
 };
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -40,72 +46,6 @@ pub fn has_disabled_thinking_warning(t: &TraceRow) -> bool {
         .any(|w| w.trim().starts_with("disabled:thinking_"))
 }
 
-pub fn format_translation_warning(raw: &str) -> String {
-    let code = raw.trim();
-    match code {
-        "dropped:thinking.unsigned_block" => {
-            "已忽略未签名的历史思考内容（目标协议要求有效签名）".into()
-        }
-        "disabled:thinking_missing_history_signature" => {
-            "因历史工具调用缺少思考签名，已自动关闭本轮思考以避免模型接口报错".into()
-        }
-        "disabled:thinking_with_forced_tool_choice" => {
-            "强制指定工具调用（tool_choice）与思考模式冲突，已自动关闭本轮思考".into()
-        }
-        "disabled:thinking_max_tokens_too_small" => {
-            "请求的最大输出长度（max_tokens）不足以分配思考预算，已自动关闭本轮思考".into()
-        }
-        "dropped:thinking.signature" => "目标协议不支持原样传递思考签名，已忽略原签名字段".into(),
-        "dropped:redacted_thinking" => {
-            "目标模型不支持加密思考块（redacted_thinking），已自动忽略".into()
-        }
-        "omitted:sampling_with_thinking" => {
-            "开启思考模式时模型接口不允许自定义温度或采样参数，已自动省略".into()
-        }
-        "omitted:sampling_deprecated_for_model" => "目标模型已弃用传统采样参数，已自动省略".into(),
-        "omitted:sampling_locked_for_model" => "目标模型采样参数固定不可调，已自动省略".into(),
-        "omitted:top_p_with_temperature" => {
-            "目标协议不允许同时传入 temperature 与 top_p，已自动省略 top_p".into()
-        }
-        "degraded:file_attachment" => "文件附件已自动转换为文本内容发送".into(),
-        "degraded:response_format_map_schema" => {
-            "动态字典结构化输出（Schema）已自动兼容为通用 JSON 对象约束".into()
-        }
-        "dropped:cache_control" => "目标协议不支持显式缓存标记（cache_control），已自动忽略".into(),
-        "dropped:hosted_tool:google_search_with_functions" => {
-            "目标协议不支持同时启用内置联网搜索与自定义函数工具，已忽略内置联网搜索".into()
-        }
-        "dropped:image_url" => "目标协议不支持外链图片地址（image_url），已自动忽略".into(),
-        "dropped:unsupported_image_mime" => "包含目标协议不支持的图片格式，已自动忽略".into(),
-        "dropped:response_format" => {
-            "目标协议不支持该结构化输出格式（response_format），已自动忽略".into()
-        }
-        "dropped:logprobs" => "目标协议不支持返回词元概率（logprobs），已自动忽略".into(),
-        "dropped:service_tier" => "目标协议不支持服务等级参数（service_tier），已自动忽略".into(),
-        "dropped:top_k" => "目标协议不支持 top_k 采样参数，已自动忽略".into(),
-        "dropped:stop" => "目标协议不支持自定义停止词（stop），已自动忽略".into(),
-        "dropped:n" => "目标协议不支持单次生成多条候选回复（n），已自动忽略".into(),
-        _ => {
-            if let Some(tool) = code.strip_prefix("dropped:hosted_tool:") {
-                return format!("目标协议不支持该内置工具（{}），已自动忽略", tool.trim());
-            }
-            if let Some(rest) = code.strip_prefix("disabled:") {
-                return format!("因协议兼容限制已自动关闭：{}", rest.replace('_', " "));
-            }
-            if let Some(rest) = code.strip_prefix("dropped:") {
-                return format!("目标协议不支持，已自动忽略：{}", rest.replace('_', " "));
-            }
-            if let Some(rest) = code.strip_prefix("degraded:") {
-                return format!("已自动兼容处理：{}", rest.replace('_', " "));
-            }
-            if let Some(rest) = code.strip_prefix("omitted:") {
-                return format!("按目标模型要求已自动省略：{}", rest.replace('_', " "));
-            }
-            code.to_string()
-        }
-    }
-}
-
 pub fn format_drawer_reasoning_effort(t: &TraceRow, supports_reasoning: Option<bool>) -> String {
     if let Some(e) = t
         .reasoning_effort
@@ -123,29 +63,6 @@ pub fn format_drawer_reasoning_effort(t: &TraceRow, supports_reasoning: Option<b
         "不支持 / 未开启".into()
     } else {
         "默认（未开启）".into()
-    }
-}
-
-pub fn format_web_search_mode(mode: &str) -> String {
-    match mode.trim() {
-        "native" => "原生搜索".into(),
-        "emulated" => "MCP 模拟".into(),
-        "mcp" => "MCP 直调".into(),
-        "stripped" | "drop" => "已移除".into(),
-        other => other.to_string(),
-    }
-}
-
-pub fn format_stop_reason(reason: &str) -> String {
-    match reason.trim() {
-        "end_turn" | "stop" | "STOP" | "completed" => "正常完成".into(),
-        "pending" => "异步生成中".into(),
-        "error" | "failed" => "执行失败".into(),
-        "max_tokens" | "length" | "MAX_TOKENS" => "达到长度上限".into(),
-        "tool_use" | "tool_calls" => "调用外部工具".into(),
-        "content_filter" | "safety" | "SAFETY" => "触发安全过滤".into(),
-        "stop_sequence" => "命中停止词".into(),
-        other => other.to_string(),
     }
 }
 
@@ -287,6 +204,10 @@ pub fn render_trace_drawer(
         st
     };
 
+    let detail_trace = extra
+        .as_ref()
+        .and_then(|c| c.detail)
+        .and_then(|d| d.trace.as_ref());
     let supports_reasoning = extra.as_ref().and_then(|c| c.supports_reasoning);
     let (sixth_title, sixth_val) = if is_mcp && t.reasoning_effort.is_none() {
         (
@@ -298,10 +219,25 @@ pub fn render_trace_drawer(
             },
         )
     } else {
-        (
-            "思考强度",
-            format_drawer_reasoning_effort(t, supports_reasoning),
-        )
+        let base_effort = format_drawer_reasoning_effort(t, supports_reasoning);
+        let effort_val = match (
+            detail_trace
+                .and_then(|d| d.asked_effort.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            t.reasoning_effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            (Some(asked), Some(applied)) if !asked.eq_ignore_ascii_case(applied) => format!(
+                "{} -> {}",
+                format_effort_label(asked),
+                format_effort_label(applied)
+            ),
+            _ => base_effort,
+        };
+        ("思考强度", effort_val)
     };
 
     let proto_val = match format_trace_protocol(t) {
@@ -346,7 +282,9 @@ pub fn render_trace_drawer(
         .map(|pct| format!("{pct}%"))
         .unwrap_or_else(|| "—".into());
 
-    let has_trace_cache = t.cache_read_tokens.is_some() || t.cache_write_tokens.is_some();
+    let has_trace_cache = t.cache_read_tokens.is_some()
+        || t.cache_write_tokens.is_some()
+        || detail_trace.and_then(|d| d.cache_write_1h_tokens).is_some();
     let mut perf_parts = Vec::new();
     if has_trace_cache {
         perf_parts.push(format!(
@@ -359,6 +297,12 @@ pub fn render_trace_drawer(
             t.cache_write_tokens
                 .map_or_else(|| "0".into(), format_token_count)
         ));
+        if let Some(cw1h) = detail_trace
+            .and_then(|d| d.cache_write_1h_tokens)
+            .filter(|&v| v > 0)
+        {
+            perf_parts.push(format!("1h 缓存写 {}", format_token_count(cw1h)));
+        }
     } else {
         perf_parts.push("缓存统计 —".into());
     }
@@ -368,10 +312,68 @@ pub fn render_trace_drawer(
             .map(format_duration_ms)
             .unwrap_or_else(|| "—".into())
     ));
+    if let Some(ft) = detail_trace.and_then(|d| d.first_text_ms) {
+        perf_parts.push(format!("首正文 {}", format_duration_ms(ft)));
+    }
+    if let Some(gen_ms) = detail_trace.and_then(|d| d.generation_ms) {
+        perf_parts.push(format!("生成 {}", format_duration_ms(gen_ms)));
+    }
     perf_parts.push(format!("总耗时 {}", format_duration_ms(t.total_ms)));
-    if let Some(tps) = trace_output_tps(t) {
+    let effective_tps = detail_trace
+        .and_then(|d| {
+            let out = d.output_tokens.or(t.output_tokens)?;
+            let gen_ms = d.generation_ms.filter(|&g| g > 0)?;
+            (out > 0).then_some(out as f64 / (gen_ms as f64 / 1000.0))
+        })
+        .or_else(|| trace_output_tps(t));
+    if let Some(tps) = effective_tps {
         perf_parts.push(format!("生成速度 {tps:.1} tok/s"));
     }
+    let cost_summary = detail_trace.and_then(|d| {
+        let billed = if d.billed_cost_usd > 0.0 || d.list_cost_usd > 0.0 {
+            d.billed_cost_usd
+        } else {
+            d.estimated_cost_usd
+        };
+        if billed <= 0.0 && d.list_cost_usd <= 0.0 && d.cache_saved_usd <= 0.0 {
+            return None;
+        }
+        let mut parts = vec![format!("实付 {}", format_usd(billed))];
+        if d.list_cost_usd > billed + 1e-6 {
+            parts.push(format!("标价 {}", format_usd(d.list_cost_usd)));
+        }
+        if d.cache_saved_usd > 1e-6 {
+            parts.push(format!("缓存节省 {}", format_usd(d.cache_saved_usd)));
+        }
+        Some(parts.join(" · "))
+    });
+    let purpose_pill_text = detail_trace.map(|d| {
+        match d
+            .purpose_tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(tag) => format!("{} · {tag}", format_purpose_label(d.purpose.as_str())),
+            None => format_purpose_label(d.purpose.as_str()),
+        }
+    });
+    let billing_pill_text =
+        detail_trace.map(|d| format_billing_mode_label(d.billing_mode.as_str()));
+    let route_info = detail_trace
+        .and_then(|d| d.route_name.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|name| {
+            match detail_trace
+                .and_then(|d| d.route_kind.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(kind) => format!("{name} ({kind})"),
+                None => name.to_string(),
+            }
+        });
 
     let has_tool_section = t.tools_offered.is_some()
         || !t.tool_calls.is_empty()
@@ -409,6 +411,12 @@ pub fn render_trace_drawer(
                                     label(ui, type_scale::GROUP, p.text_primary, &t.target)
                                         .selectable();
                                     status_pill(ui, p, header_status, &status_label);
+                                    if let Some(purpose_lbl) = &purpose_pill_text {
+                                        info_pill(ui, p, purpose_lbl);
+                                    }
+                                    if let Some(bm_lbl) = billing_pill_text {
+                                        subtle_pill(ui, p, bm_lbl);
+                                    }
                                     if served_changed {
                                         status_pill(ui, p, Status::Warn, "模型不一致");
                                     }
@@ -454,7 +462,7 @@ pub fn render_trace_drawer(
                 .gap(14.0)
                 .show(|ui| {
 
-                    tonal_section(ui, p).p(16.0).gap(12.0).show(|ui| {
+                    surface_card(ui, p).p(16.0).gap(12.0).show(|ui| {
                         label(
                             ui,
                             type_scale::GROUP,
@@ -553,6 +561,16 @@ pub fn render_trace_drawer(
                                     false,
                                     served_proto_span,
                                 );
+                                if let Some(route_val) = &route_info {
+                                    render_kv_cell(
+                                        ui,
+                                        p,
+                                        "命中路由",
+                                        route_val,
+                                        p.text_primary,
+                                        true,
+                                    );
+                                }
                             });
 
                         hairline_h(ui, p);
@@ -617,7 +635,7 @@ pub fn render_trace_drawer(
                     });
 
 
-                    tonal_section(ui, p).p(16.0).gap(12.0).show(|ui| {
+                    surface_card(ui, p).p(16.0).gap(12.0).show(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "Token 与性能");
                         ui.grid(104.0).w_fill().gap(8.0).show(|ui| {
                             render_mini_tile(ui, p, "输入 Token", &inp_str, p.text_primary);
@@ -643,6 +661,11 @@ pub fn render_trace_drawer(
                         )
                         .w_fill()
                         .tabular_nums(true);
+                        if let Some(cost_line) = &cost_summary {
+                            label(ui, type_scale::SUB, p.ok, cost_line)
+                                .w_fill()
+                                .tabular_nums(true);
+                        }
                     });
 
 
@@ -667,7 +690,7 @@ pub fn render_trace_drawer(
                                 out.fetch_preview = card_out.fetch_preview;
                             }
                         } else if ctx.detail_loading {
-                            tonal_section(ui, p).p(14.0).show(|ui| {
+                            surface_card(ui, p).p(14.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::SUB,
@@ -680,7 +703,7 @@ pub fn render_trace_drawer(
 
 
                     if has_tool_section {
-                        tonal_section(ui, p).p(16.0).gap(10.0).show(|ui| {
+                        surface_card(ui, p).p(16.0).gap(10.0).show(|ui| {
                             label(ui, type_scale::GROUP, p.text_primary, "工具调用");
 
                             if t.tools_offered.is_some()
@@ -819,7 +842,7 @@ pub fn render_trace_drawer(
                     }
 
 
-                    tonal_section(ui, p).p(16.0).gap(10.0).show(|ui| {
+                    surface_card(ui, p).p(16.0).gap(10.0).show(|ui| {
                         label(ui, type_scale::GROUP, p.text_primary, "转发路径");
                         if t.hops.is_empty() {
                             let chain_text = if t.chain.trim().is_empty() {

@@ -83,6 +83,10 @@ pub(super) struct FederationContext {
     pub(super) request_id: String,
     pub(super) budget: Duration,
     pub(super) agent_hint: Option<String>,
+    pub(super) purpose_hint: Option<String>,
+    pub(super) subagent_hint: Option<String>,
+    pub(super) parent_agent_hint: Option<String>,
+    pub(super) session_hint: Option<String>,
 }
 
 pub(super) fn check_federation_headers_for(
@@ -127,18 +131,29 @@ pub(super) fn check_federation_headers_for(
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map(|ms| Duration::from_millis(ms.max(100)).min(REQUEST_BUDGET))
         .unwrap_or(REQUEST_BUDGET);
-    let agent_hint = headers
-        .get(federation_headers::AGENT)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
+    let header_str = |name: &'static str| -> Option<String> {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let agent_hint = header_str(federation_headers::AGENT);
+    let purpose_hint = header_str(federation_headers::PURPOSE);
+    let subagent_hint = header_str(federation_headers::SUBAGENT);
+    let parent_agent_hint = header_str(federation_headers::PARENT_AGENT);
+    let session_hint = header_str(federation_headers::SESSION);
     Ok(FederationContext {
         via,
         no_peer_forward,
         request_id,
         budget,
         agent_hint,
+        purpose_hint,
+        subagent_hint,
+        parent_agent_hint,
+        session_hint,
     })
 }
 

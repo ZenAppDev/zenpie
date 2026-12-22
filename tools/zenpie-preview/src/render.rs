@@ -70,30 +70,30 @@ pub struct PreviewTheme {
 impl PreviewTheme {
     pub const LIGHT: Self = Self {
         name: "light",
-        preset: ThemePreset::GraphiteLight,
+        preset: ThemePreset::GoogleLight,
         appearance: AppearanceMode::Light,
-        accent: AccentPreset::Graphite,
+        accent: AccentPreset::GoogleBlue,
     };
 
     pub const DARK: Self = Self {
         name: "dark",
-        preset: ThemePreset::GraphiteDark,
+        preset: ThemePreset::GoogleDark,
         appearance: AppearanceMode::Dark,
-        accent: AccentPreset::Graphite,
+        accent: AccentPreset::GoogleBlue,
     };
 
     pub const GLASS_LIGHT: Self = Self {
         name: "glass",
         preset: ThemePreset::SakuraGlass,
         appearance: AppearanceMode::Light,
-        accent: AccentPreset::Graphite,
+        accent: AccentPreset::GoogleBlue,
     };
 
     pub const GLASS_DARK: Self = Self {
         name: "glass-dark",
         preset: ThemePreset::FrostedObsidian,
         appearance: AppearanceMode::Dark,
-        accent: AccentPreset::Graphite,
+        accent: AccentPreset::GoogleBlue,
     };
 
     pub const CORE_PRESETS: &'static [Self] =
@@ -122,7 +122,7 @@ impl PreviewTheme {
                     name: preset.as_key(),
                     preset,
                     appearance,
-                    accent: AccentPreset::Graphite,
+                    accent: AccentPreset::GoogleBlue,
                 })
             }
         }

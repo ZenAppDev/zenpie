@@ -434,8 +434,21 @@ pub fn collect_managed_skill_keep_names(
         .iter()
         .filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_string))
         .collect();
-    if progressive_skills && !dynamic_skills.is_empty() {
-        keep_names.insert(DYNAMIC_SKILLS_ROUTER_NAME.to_string());
+    if progressive_skills {
+        if !dynamic_skills.is_empty() {
+            keep_names.insert(DYNAMIC_SKILLS_ROUTER_NAME.to_string());
+        }
+    } else {
+        for skill in dynamic_skills {
+            if skill
+                .get("files")
+                .and_then(Value::as_object)
+                .is_some_and(|f| !f.is_empty())
+                && let Some(name) = skill.get("name").and_then(Value::as_str)
+            {
+                keep_names.insert(name.to_string());
+            }
+        }
     }
     keep_names
 }

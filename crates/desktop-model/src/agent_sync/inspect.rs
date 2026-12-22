@@ -87,6 +87,8 @@ pub struct AgentPrivateInspectContext<'a> {
     pub managed_files_sha256: Option<&'a BTreeMap<String, String>>,
 
     pub full_takeover_rules_synced: bool,
+
+    pub rules_paths: Option<&'a [String]>,
 }
 
 fn normalize_rules_body(text: &str) -> String {
@@ -162,15 +164,23 @@ fn inspect_private_mcp_from_jsonc(raw: &str, out: &mut BTreeSet<String>) {
             }
         }
     }
+    if let Some(mcp_map) = val.get("mcp").and_then(Value::as_object) {
+        for (key, entry) in mcp_map {
+            if !key.eq_ignore_ascii_case("zenpie") && key != "servers" && entry.is_object() {
+                out.insert(key.clone());
+            }
+        }
+    }
 }
 
 fn inspect_private_mcp_from_toml(raw: &str, out: &mut BTreeSet<String>) {
     for line in raw.lines() {
         let t = line.trim();
-        if let Some(rest) = t
+        let rest = t
             .strip_prefix("[mcp_servers.")
-            .and_then(|s| s.strip_suffix(']'))
-        {
+            .or_else(|| t.strip_prefix("[mcp.servers."))
+            .and_then(|s| s.strip_suffix(']'));
+        if let Some(rest) = rest {
             let name = rest
                 .split('.')
                 .next()
@@ -276,6 +286,12 @@ pub fn inspect_agent_private_state_in_dirs_with_context(
     let mut private_mcps = BTreeSet::new();
     let skip_mcp_guessing = ctx.detect_private_mcp.is_some();
 
+    let declared_rules: Option<BTreeSet<&str>> = ctx
+        .rules_paths
+        .filter(|list| !list.is_empty())
+        .map(|list| list.iter().map(String::as_str).collect());
+    let mut inspected_rules = BTreeSet::new();
+
     for virt in &paths {
         if virt.starts_with("$WORKSPACE/") {
             continue;
@@ -289,7 +305,11 @@ pub fn inspect_agent_private_state_in_dirs_with_context(
                 && let Ok(entries) = std::fs::read_dir(&real_dir)
             {
                 for entry in entries.flatten() {
-                    if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                    let path = entry.path();
+                    let Ok(ft) = entry.file_type() else {
+                        continue;
+                    };
+                    if ft.is_symlink() || std::fs::read_link(&path).is_ok() || !ft.is_dir() {
                         continue;
                     }
                     let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -298,7 +318,7 @@ pub fn inspect_agent_private_state_in_dirs_with_context(
                     if name.starts_with('.') {
                         continue;
                     }
-                    let manifest = entry.path().join(SKILL_MANIFEST);
+                    let manifest = path.join(SKILL_MANIFEST);
                     let owned_by_plugin = std::fs::read_to_string(&manifest)
                         .ok()
                         .and_then(|t| zenpie_x::json::from_str::<Value>(&t).ok())
@@ -310,7 +330,7 @@ pub fn inspect_agent_private_state_in_dirs_with_context(
                         .unwrap_or(false);
                     if owned_by_plugin {
                         state.managed_skill_names.push(name);
-                    } else if std::fs::symlink_metadata(entry.path().join("SKILL.md"))
+                    } else if std::fs::symlink_metadata(path.join("SKILL.md"))
                         .is_ok_and(|meta| meta.is_file())
                     {
                         state.private_skill_names.push(name);
@@ -319,7 +339,12 @@ pub fn inspect_agent_private_state_in_dirs_with_context(
             }
             continue;
         }
-        if virt.ends_with(".md") || virt.ends_with(".rules") {
+        let is_active_rule = match &declared_rules {
+            Some(active) => active.contains(virt.as_str()),
+            None => super::is_rule_file_path(virt),
+        };
+        if is_active_rule {
+            inspected_rules.insert(virt.as_str());
             if let Some(real) = resolve_global_virtual_path(virt, home, os_config_dir)
                 && let Ok(doc) = std::fs::read_to_string(&real)
             {
@@ -340,6 +365,9 @@ pub fn inspect_agent_private_state_in_dirs_with_context(
             }
             continue;
         }
+        if declared_rules.is_some() && super::is_rule_file_path(virt) {
+            continue;
+        }
         if !skip_mcp_guessing
             && (virt.ends_with(".json") || virt.ends_with(".jsonc"))
             && let Some(real) = resolve_global_virtual_path(virt, home, os_config_dir)
@@ -352,6 +380,32 @@ pub fn inspect_agent_private_state_in_dirs_with_context(
             && let Ok(raw) = std::fs::read_to_string(&real)
         {
             inspect_private_mcp_from_toml(&raw, &mut private_mcps);
+        }
+    }
+
+    if let Some(active) = &declared_rules {
+        for virt in active {
+            if virt.starts_with("$WORKSPACE/") || inspected_rules.contains(virt) {
+                continue;
+            }
+            if let Some(real) = resolve_global_virtual_path(virt, home, os_config_dir)
+                && let Ok(doc) = std::fs::read_to_string(&real)
+            {
+                state.has_rules_file = true;
+                let recorded_sha = ctx
+                    .managed_files_sha256
+                    .and_then(|map| map.get(*virt))
+                    .map(String::as_str);
+                let (has_priv, has_managed) = inspect_rules_text(
+                    &doc,
+                    plugin_id,
+                    ctx.global_rules,
+                    recorded_sha,
+                    ctx.full_takeover_rules_synced,
+                );
+                state.has_private_rules |= has_priv;
+                state.has_managed_rules |= has_managed;
+            }
         }
     }
 
@@ -381,7 +435,8 @@ fn collect_skill_files_recursive(virt_prefix: &str, real_dir: &Path, out: &mut V
         let Ok(ft) = entry.file_type() else {
             continue;
         };
-        if ft.is_symlink() {
+        let path = entry.path();
+        if ft.is_symlink() || std::fs::read_link(&path).is_ok() {
             continue;
         }
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -392,7 +447,7 @@ fn collect_skill_files_recursive(virt_prefix: &str, real_dir: &Path, out: &mut V
         }
         let next_virt = format!("{virt_prefix}/{name}");
         if ft.is_dir() {
-            collect_skill_files_recursive(&next_virt, &entry.path(), out);
+            collect_skill_files_recursive(&next_virt, &path, out);
         } else if ft.is_file() {
             out.push(next_virt);
         }

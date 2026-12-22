@@ -15,7 +15,11 @@ use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, dot, hairline_h, info_pill, label, mono_chip, padded_page, page_header_bar,
     pointer_on_hover, scroll_column, section_heading, state_layer_hover, status_pill, subtle_pill,
-    tonal_section, weight,
+    surface_card, tonal_card, weight,
+};
+use crate::ui::update_dialog::{
+    ota_download_progress, ota_external_manager, ota_previous_version,
+    render_ota_external_manager_card, render_ota_progress_bar,
 };
 
 pub(super) const ZENPIE_REPO_URL: &str = "https://github.com/ZenAppDev/zenpie";
@@ -261,7 +265,7 @@ impl ShellView {
 
         let mut copy_version = false;
 
-        tonal_section(ui, &p).p(18.0).gap(10.0).show(|ui| {
+        surface_card(ui, &p).p(18.0).gap(10.0).show(|ui| {
             ui.row()
                 .w_fill()
                 .flex_wrap()
@@ -301,6 +305,19 @@ impl ShellView {
                                     if let Some(ref dv) = daemon_ver {
                                         subtle_pill(ui, &p, format!("服务 v{dv}"));
                                     }
+                                    if let Some(prev) = ota_previous_version(
+                                        self.live
+                                            .as_ref()
+                                            .and_then(|l| l.ota.as_ref())
+                                            .map(|o| &o.status)
+                                            .or(self.ota_disk_status.as_ref()),
+                                    ) {
+                                        subtle_pill(
+                                            ui,
+                                            &p,
+                                            format!("已从 v{} 升级", prev.trim_start_matches('v')),
+                                        );
+                                    }
                                     subtle_pill(ui, &p, &platform_tag);
                                 });
                                 label(
@@ -337,7 +354,7 @@ impl ShellView {
     fn about_ota_card(&mut self, ui: &mut Ui<'_>, about_state: &mut AboutUiState) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
-            tonal_section(ui, &p).p(20.0).gap(10.0).show(|ui| {
+            surface_card(ui, &p).p(20.0).gap(10.0).show(|ui| {
                 section_heading(ui, &p, IconName::Refresh, "软件更新", |ui| {
                     mono_chip(ui, &p, format!("v{}", env!("CARGO_PKG_VERSION")));
                 });
@@ -500,8 +517,15 @@ impl ShellView {
         let mut download_offer: Option<ReleaseOffer> = None;
         let mut restart_apply = false;
         let mut open_url: Option<String> = None;
+        let mut copy_mgr_cmd: Option<String> = None;
+        let ota_status = live
+            .ota
+            .as_ref()
+            .map(|o| &o.status)
+            .or(self.ota_disk_status.as_ref());
+        let ext_manager = ota_external_manager(ota_status);
 
-        tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
+        surface_card(ui, &p).p(20.0).gap(14.0).show(|ui| {
             section_heading(ui, &p, IconName::Refresh, "软件更新", |ui| {
                 if let Some((badge_st, badge_label)) = status_badge {
                     status_pill(ui, &p, badge_st, badge_label);
@@ -514,6 +538,15 @@ impl ShellView {
                 dot(ui, &p, st);
                 label(ui, type_scale::SUB, p.text_secondary, &state_text).w_fill();
             });
+
+            if let UpdateState::Downloading { version } = &ota_state {
+                let (done, total) = ota_download_progress(ota_status, version);
+                render_ota_progress_bar(ui, &p, done, total);
+            }
+
+            if let Some(mgr) = ext_manager {
+                copy_mgr_cmd = render_ota_external_manager_card(ui, &p, mgr);
+            }
 
             if auto_disabled {
                 label(
@@ -539,20 +572,7 @@ impl ShellView {
                 let target_url = notes_url
                     .or_else(|| parsed.full_changelog_url.clone())
                     .unwrap_or_else(|| release_tag_url(&ver));
-                let box_bg = if p.is_translucent() {
-                    c_alpha(p.surface_container_high, 0.78)
-                } else {
-                    c(p.surface_container_high)
-                };
-
-                ui.column()
-                    .w_fill()
-                    .p(14.0)
-                    .gap(10.0)
-                    .rounded(size::CARD_RADIUS)
-                    .bg(box_bg)
-                    .border(1.0, c_alpha(p.outline_variant(), 0.7))
-                    .show(|ui| {
+                tonal_card(ui, &p).p(14.0).gap(10.0).show(|ui| {
                         ui.row()
                             .w_fill()
                             .flex_wrap()
@@ -780,6 +800,10 @@ impl ShellView {
             let _ = live.tx.send(Command::OtaRestartAndApply);
             live.message = Some("正在重启并完成更新…".into());
         }
+        if let Some(cmd) = copy_mgr_cmd {
+            ui.copy_text(&cmd);
+            self.push_toast("已复制更新命令到剪贴板", false);
+        }
         if let Some(url) = open_url {
             open_external_url(&url);
         }
@@ -790,7 +814,7 @@ impl ShellView {
         let resolved = current_version_changelog();
         let mut open_releases = false;
 
-        tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
+        surface_card(ui, &p).p(20.0).gap(14.0).show(|ui| {
             section_heading(ui, &p, IconName::History, "当前版本更新内容", |ui| {
                 mono_chip(ui, &p, format!("v{}", resolved.matched_version));
                 if let Some(date) = &resolved.date {
@@ -933,7 +957,7 @@ impl ShellView {
             ),
         ];
 
-        tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
+        surface_card(ui, &p).p(20.0).gap(14.0).show(|ui| {
             section_heading(ui, &p, IconName::Globe, "项目地址与贡献者", |_| {});
 
             let link_cols = if ui.window_size().0 < 840.0 { 1 } else { 2 };

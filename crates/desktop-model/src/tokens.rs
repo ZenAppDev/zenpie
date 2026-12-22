@@ -11,9 +11,7 @@ pub use fonts::{
     type_scale,
 };
 
-use surfaces::{
-    SURFACE_GRAPHITE_DARK, SURFACE_GRAPHITE_LIGHT, compose_palette, surface_for_preset,
-};
+use surfaces::{SURFACE_GOOGLE_DARK, SURFACE_GOOGLE_LIGHT, compose_palette, surface_for_preset};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WindowBackdrop {
@@ -57,13 +55,13 @@ pub struct ShadowLayerSpec {
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreset {
     #[default]
-    GraphiteLight,
-
-    GraphiteDark,
-
     GoogleLight,
 
     GoogleDark,
+
+    GraphiteLight,
+
+    GraphiteDark,
 
     WarmPaper,
 
@@ -88,10 +86,10 @@ pub enum ThemePreset {
 
 impl ThemePreset {
     pub const ALL: &'static [Self] = &[
-        Self::GraphiteLight,
-        Self::GraphiteDark,
         Self::GoogleLight,
         Self::GoogleDark,
+        Self::GraphiteLight,
+        Self::GraphiteDark,
         Self::WarmPaper,
         Self::EspressoDark,
         Self::NordicFrost,
@@ -125,10 +123,10 @@ impl ThemePreset {
 
     pub fn parse(key: &str) -> Option<Self> {
         match key {
-            "graphite_light" | "light" => Some(Self::GraphiteLight),
-            "graphite_dark" | "dark" => Some(Self::GraphiteDark),
-            "google_light" => Some(Self::GoogleLight),
-            "google_dark" => Some(Self::GoogleDark),
+            "google_light" | "light" => Some(Self::GoogleLight),
+            "google_dark" | "dark" => Some(Self::GoogleDark),
+            "graphite_light" => Some(Self::GraphiteLight),
+            "graphite_dark" => Some(Self::GraphiteDark),
             "warm_paper" => Some(Self::WarmPaper),
             "espresso_dark" => Some(Self::EspressoDark),
             "nordic_frost" => Some(Self::NordicFrost),
@@ -244,8 +242,8 @@ impl ThemePreset {
         match self {
             Self::GraphiteLight => (0xF4F4F6, 0xFFFFFF, 0xE6E6EB),
             Self::GraphiteDark => (0x161618, 0x1E1E22, 0x34343C),
-            Self::GoogleLight => (0xF0F4F9, 0xFFFFFF, 0xD3E3FD),
-            Self::GoogleDark => (0x13161C, 0x1B1F27, 0x004A77),
+            Self::GoogleLight => (0xF0F4F9, 0xF8FAFD, 0xD3E3FD),
+            Self::GoogleDark => (0x13161C, 0x181C24, 0x0B3354),
             Self::WarmPaper => (0xEFECE4, 0xFBF9F4, 0xE6DFD1),
             Self::EspressoDark => (0x181512, 0x211D19, 0x45392F),
             Self::NordicFrost => (0xE6EDF5, 0xF9FBFD, 0xCFE0F5),
@@ -289,7 +287,7 @@ impl ThemePreset {
         } else {
             self.is_dark()
         };
-        Palette::resolve(self, AccentPreset::Graphite, dark).shell_gradient
+        Palette::resolve(self, AccentPreset::GoogleBlue, dark).shell_gradient
     }
 }
 
@@ -408,9 +406,9 @@ pub struct Palette {
     pub shell_gradient: Option<GradientSpec>,
 }
 
-pub const LIGHT: Palette = compose_palette(SURFACE_GRAPHITE_LIGHT, AccentPreset::Graphite);
+pub const LIGHT: Palette = compose_palette(SURFACE_GOOGLE_LIGHT, AccentPreset::GoogleBlue);
 
-pub const DARK: Palette = compose_palette(SURFACE_GRAPHITE_DARK, AccentPreset::Graphite);
+pub const DARK: Palette = compose_palette(SURFACE_GOOGLE_DARK, AccentPreset::GoogleBlue);
 
 impl Palette {
     pub const fn for_preset(preset: ThemePreset, accent: AccentPreset) -> Self {
@@ -528,8 +526,8 @@ impl ThemeMode {
 
     pub const fn default_preset(self) -> ThemePreset {
         match self {
-            ThemeMode::Light => ThemePreset::GraphiteLight,
-            ThemeMode::Dark => ThemePreset::GraphiteDark,
+            ThemeMode::Light => ThemePreset::GoogleLight,
+            ThemeMode::Dark => ThemePreset::GoogleDark,
         }
     }
 
@@ -546,31 +544,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn graphite_defaults_honor_adr_0008_and_concentric_geometry() {
-        assert_eq!(ThemePreset::default(), ThemePreset::GraphiteLight);
-        assert_eq!(AccentPreset::default(), AccentPreset::Graphite);
-        assert_eq!(ThemePreset::GraphiteLight.label(), "纯净石墨浅色");
-        assert_eq!(ThemePreset::GraphiteDark.label(), "纯净石墨深色");
-        assert_eq!(AccentPreset::Graphite.label(), "石墨中性");
+    fn google_defaults_and_concentric_geometry() {
+        assert_eq!(ThemePreset::default(), ThemePreset::GoogleLight);
+        assert_eq!(AccentPreset::default(), AccentPreset::GoogleBlue);
+        assert_eq!(ThemePreset::GoogleLight.label(), "纯净浅色");
+        assert_eq!(ThemePreset::GoogleDark.label(), "炭墨深色");
+        assert_eq!(AccentPreset::GoogleBlue.label(), "Google 蓝");
         assert_eq!(
-            ThemePreset::GraphiteLight.with_polarity(true),
-            ThemePreset::GraphiteDark
+            ThemePreset::GoogleLight.with_polarity(true),
+            ThemePreset::GoogleDark
         );
         assert_eq!(
-            ThemePreset::GraphiteDark.with_polarity(false),
-            ThemePreset::GraphiteLight
+            ThemePreset::GoogleDark.with_polarity(false),
+            ThemePreset::GoogleLight
         );
         assert_eq!(size::TRACK_RADIUS, 10.0);
         assert_eq!(size::CONTROL_RADIUS, 7.0);
         assert_eq!(size::COMPACT_TRACK_RADIUS, 8.0);
         assert_eq!(size::COMPACT_CONTROL_RADIUS, 5.0);
-        assert_eq!(size::CARD_RADIUS, 10.0);
+        assert_eq!(size::CARD_RADIUS, 12.0);
+        assert_eq!(size::DIALOG_RADIUS, 16.0);
         assert_eq!(size::SHEET_RADIUS, 16.0);
     }
 
     #[test]
-    fn graphite_light_and_dark_meet_wcag_aa_including_tertiary_and_semantic_pills() {
-        for (name, p) in [("GraphiteLight", LIGHT), ("GraphiteDark", DARK)] {
+    fn google_light_and_dark_meet_wcag_aa_including_tertiary_and_semantic_pills() {
+        for (name, p) in [("GoogleLight", LIGHT), ("GoogleDark", DARK)] {
             assert!(
                 contrast_ratio(p.text_primary, p.canvas) >= 13.0,
                 "{name} primary on canvas contrast too low"

@@ -316,23 +316,49 @@ pub struct AgentRulesSupport {
     pub workspace_path: Option<String>,
 }
 
-pub fn rules_support_from_manifest(plugins_dir: &Path, plugin_id: &str) -> AgentRulesSupport {
-    let paths = parse_manifest_agent_paths(plugins_dir, plugin_id);
+pub(crate) fn is_rule_file_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".md")
+        || lower.ends_with(".mdc")
+        || lower.ends_with(".rules")
+        || lower.ends_with(".goosehints")
+}
+
+pub fn rules_support_from_paths(paths: &[String]) -> AgentRulesSupport {
     let mut support = AgentRulesSupport::default();
     for path in paths {
-        let is_rule_file = path.ends_with(".md") || path.ends_with(".rules");
-        if !is_rule_file {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
             continue;
         }
-        if path.starts_with("$WORKSPACE/") {
+        if trimmed.starts_with("$WORKSPACE/") {
             if support.workspace_path.is_none() {
-                support.workspace_path = Some(path);
+                support.workspace_path = Some(trimmed.to_string());
             }
         } else if support.global_path.is_none() {
-            support.global_path = Some(path);
+            support.global_path = Some(trimmed.to_string());
         }
     }
     support
+}
+
+pub fn resolve_rules_support(
+    plugins_dir: &Path,
+    plugin_id: &str,
+    declared_rules_paths: &[String],
+) -> AgentRulesSupport {
+    if !declared_rules_paths.is_empty() {
+        return rules_support_from_paths(declared_rules_paths);
+    }
+    rules_support_from_manifest(plugins_dir, plugin_id)
+}
+
+pub fn rules_support_from_manifest(plugins_dir: &Path, plugin_id: &str) -> AgentRulesSupport {
+    let paths: Vec<String> = parse_manifest_agent_paths(plugins_dir, plugin_id)
+        .into_iter()
+        .filter(|path| is_rule_file_path(path))
+        .collect();
+    rules_support_from_paths(&paths)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

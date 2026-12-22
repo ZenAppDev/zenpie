@@ -96,8 +96,14 @@ impl TrayPopoverView {
                     if offset > 0 {
                         ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.65));
                     }
-                    let ctx_open = picker_agent.as_deref() == Some(agent.id.as_str());
-                    if let Some(ev) = Self::render_agent_row(ui, p, agent, ctx_open) {
+                    let supports_models = crate::agent_labels::capabilities_for(&agent.id)
+                        .supports_model_sync()
+                        && !agent.active_model.trim().is_empty();
+                    let ctx_open =
+                        supports_models && picker_agent.as_deref() == Some(agent.id.as_str());
+                    if let Some(ev) =
+                        Self::render_agent_row(ui, p, agent, supports_models, ctx_open)
+                    {
                         action = Some(ev);
                     }
                     if ctx_open && let Some(ev) = Self::render_agent_context_bar(ui, p, agent) {
@@ -179,20 +185,10 @@ impl TrayPopoverView {
         ui: &mut Ui<'_>,
         p: &Palette,
         agent: &TrayAgentItem,
+        supports_models: bool,
         ctx_open: bool,
     ) -> Option<AgentAction> {
         let hover_bg = state_layer_hover(p, false);
-        let badge_bg = c_alpha(
-            p.surface_container_high,
-            if p.is_dark() { 0.82 } else { 0.92 },
-        );
-        let ctx_active = ctx_open || agent.context_cap.is_some();
-        let ctx_hover = state_layer_hover(p, ctx_active);
-        let ctx_label = match (agent.context_cap, agent.global_context_cap) {
-            (Some(cap), _) => format_tray_context_cap(cap),
-            (None, Some(gcap)) => format_tray_context_cap(gcap),
-            (None, None) => "默认".to_string(),
-        };
         let mut action = None;
 
         ui.row()
@@ -243,59 +239,74 @@ impl TrayPopoverView {
                             });
                         });
 
-                        ui.row().max_w(164.0).min_w(0.0).items_center().show(|ui| {
-                            ui.text(&agent.active_model)
-                                .text_size(12.0)
-                                .font_weight(weight(500))
-                                .line_height(16.0)
-                                .text_color(c(p.text_secondary))
-                                .truncate();
-                        });
+                        if !agent.active_model.trim().is_empty() {
+                            ui.row().max_w(164.0).min_w(0.0).items_center().show(|ui| {
+                                ui.text(&agent.active_model)
+                                    .text_size(12.0)
+                                    .font_weight(weight(500))
+                                    .line_height(16.0)
+                                    .text_color(c(p.text_secondary))
+                                    .truncate();
+                            });
+                        }
                     });
                 pointer_on_hover(ui, &open_resp);
                 if open_resp.clicked() {
                     action = Some(AgentAction::OpenAgent(agent.id.clone()));
                 }
 
-                let (_, pill_resp) = ui
-                    .row()
-                    .h(22.0)
-                    .px(8.0)
-                    .rounded_full()
-                    .bg(if ctx_active {
-                        c(p.primary_container)
-                    } else {
-                        badge_bg
-                    })
-                    .hover(|s| s.bg(ctx_hover))
-                    .items_center()
-                    .gap(3.0)
-                    .show_with_response(|ui| {
-                        ui.text(&ctx_label)
-                            .text_size(11.0)
-                            .font_weight(weight(if ctx_active { 600 } else { 500 }))
-                            .tabular_nums(true)
+                if supports_models {
+                    let badge_bg = c_alpha(
+                        p.surface_container_high,
+                        if p.is_dark() { 0.82 } else { 0.92 },
+                    );
+                    let ctx_active = ctx_open || agent.context_cap.is_some();
+                    let ctx_hover = state_layer_hover(p, ctx_active);
+                    let ctx_label = match (agent.context_cap, agent.global_context_cap) {
+                        (Some(cap), _) => format_tray_context_cap(cap),
+                        (None, Some(gcap)) => format_tray_context_cap(gcap),
+                        (None, None) => "默认".to_string(),
+                    };
+                    let (_, pill_resp) = ui
+                        .row()
+                        .h(22.0)
+                        .px(8.0)
+                        .rounded_full()
+                        .bg(if ctx_active {
+                            c(p.primary_container)
+                        } else {
+                            badge_bg
+                        })
+                        .hover(|s| s.bg(ctx_hover))
+                        .items_center()
+                        .gap(3.0)
+                        .show_with_response(|ui| {
+                            ui.text(&ctx_label)
+                                .text_size(11.0)
+                                .font_weight(weight(if ctx_active { 600 } else { 500 }))
+                                .tabular_nums(true)
+                                .text_color(c(if ctx_active {
+                                    p.on_primary_container
+                                } else {
+                                    p.text_secondary
+                                }))
+                                .truncate();
+                            ui.icon(if ctx_open {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size(10.0)
                             .text_color(c(if ctx_active {
                                 p.on_primary_container
                             } else {
-                                p.text_secondary
-                            }))
-                            .truncate();
-                        ui.icon(if ctx_open {
-                            IconName::ChevronUp
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .size(10.0)
-                        .text_color(c(if ctx_active {
-                            p.on_primary_container
-                        } else {
-                            p.text_tertiary
-                        }));
-                    });
-                pointer_on_hover(ui, &pill_resp);
-                if pill_resp.clicked() {
-                    action = Some(AgentAction::ToggleCtxPicker(agent.id.clone()));
+                                p.text_tertiary
+                            }));
+                        });
+                    pointer_on_hover(ui, &pill_resp);
+                    if pill_resp.clicked() {
+                        action = Some(AgentAction::ToggleCtxPicker(agent.id.clone()));
+                    }
                 }
             });
 

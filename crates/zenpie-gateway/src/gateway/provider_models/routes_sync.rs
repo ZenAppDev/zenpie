@@ -77,9 +77,9 @@ pub(crate) fn normalize_provider_models(
             continue;
         }
         let name = obj
-            .get("name")
-            .or_else(|| obj.get("display_name"))
+            .get("display_name")
             .or_else(|| obj.get("displayName"))
+            .or_else(|| obj.get("name"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -116,7 +116,48 @@ pub(crate) fn normalize_provider_models(
                 output: l.get("output").and_then(Value::as_u64),
             }
         }));
-        let capabilities = obj.get("capabilities").cloned();
+        let mut capabilities = obj.get("capabilities").cloned();
+        let top_pricing = obj
+            .get("pricing")
+            .or_else(|| obj.get("cost"))
+            .and_then(zenpie_api::ModelPricing::from_json);
+        let cap_pricing = capabilities
+            .as_ref()
+            .and_then(|c| c.get("pricing").or_else(|| c.get("cost")))
+            .and_then(zenpie_api::ModelPricing::from_json);
+        let merged_pricing = match (top_pricing, cap_pricing) {
+            (Some(mut top), Some(cap)) => {
+                top.merge_fallback(&cap);
+                Some(if top.source.is_none() {
+                    top.with_source("provider")
+                } else {
+                    top
+                })
+            }
+            (Some(top), None) => Some(if top.source.is_none() {
+                top.with_source("provider")
+            } else {
+                top
+            }),
+            (None, Some(cap)) => Some(if cap.source.is_none() {
+                cap.with_source("provider")
+            } else {
+                cap
+            }),
+            (None, None) => None,
+        };
+        if let Some(pricing) = merged_pricing
+            && let Ok(pricing_val) = zenpie_x::json::to_value(&pricing)
+        {
+            match &mut capabilities {
+                Some(Value::Object(map)) => {
+                    map.insert("pricing".into(), pricing_val);
+                }
+                _ => {
+                    capabilities = Some(json!({ "pricing": pricing_val }));
+                }
+            }
+        }
         let preferred_api = obj
             .get("preferred_api")
             .and_then(Value::as_str)
@@ -488,10 +529,11 @@ pub(crate) fn apply_initial_catalog_policy(
     updated
 }
 
-pub(super) fn apply_visibility_and_configured_state(
+pub(super) fn apply_visibility_and_configured_state_with_anonymous(
     resp: &mut ProviderModelsResponse,
     cfg: &GatewayConfig,
     active_plugins: &BTreeSet<String>,
+    anonymous: &BTreeSet<(String, String)>,
 ) {
     resp.providers.retain_mut(|entry| {
         if entry.status == ProviderModelFetchStatus::Unconfigured {
@@ -499,9 +541,16 @@ pub(super) fn apply_visibility_and_configured_state(
             entry.enabled_count = 0;
             return true;
         }
+        let allows_anonymous =
+            anonymous.contains(&(entry.plugin_id.clone(), entry.provider_id.clone()));
         if !active_plugins.is_empty()
             && (!active_plugins.contains(&entry.plugin_id)
-                || !has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry)))
+                || !is_provider_configured(
+                    cfg,
+                    &entry.plugin_id,
+                    effective_entry_pool(entry),
+                    allows_anonymous,
+                ))
         {
             return false;
         }
@@ -838,6 +887,19 @@ pub(super) fn sync_routes_for_entries(
             sync_routes_with_router_id(cfg, Some(&router_id), entries, Some(active_plugins));
         Ok(added)
     })
+}
+
+pub(crate) fn allows_anonymous_auth(auth: &[String]) -> bool {
+    auth.iter().any(|a| a.trim().eq_ignore_ascii_case("none"))
+}
+
+pub(crate) fn is_provider_configured(
+    cfg: &zenpie_core::config::GatewayConfig,
+    plugin_id: &str,
+    pool: &str,
+    allows_anonymous: bool,
+) -> bool {
+    allows_anonymous || has_configured_key(cfg, plugin_id, pool)
 }
 
 pub(crate) fn has_configured_key(

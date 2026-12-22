@@ -340,11 +340,33 @@ impl fmt::Debug for WasmPlugin {
 pub struct CallOutput {
     pub value: Option<Value>,
     bodies: Arc<Mutex<BodyTable>>,
+    leased_keys: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl CallOutput {
     pub fn take_body(&self, handle: u32) -> Option<Body> {
         lock(&self.bodies).take(handle)
+    }
+
+    pub fn live_handles(&self) -> usize {
+        lock(&self.bodies).live()
+    }
+
+    pub fn leased_keys(&self) -> Vec<(String, String)> {
+        self.leased_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn last_leased_key(&self, pool_id: &str) -> Option<String> {
+        self.leased_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .rev()
+            .find(|(pool, _)| pool == pool_id)
+            .map(|(_, key_id)| key_id.clone())
     }
 
     pub fn into_result(self) -> Result<Value, PluginError> {
@@ -557,9 +579,11 @@ impl WasmPlugin {
             args
         };
         let bodies = Arc::new(Mutex::new(table));
+        let leased_keys = Arc::new(Mutex::new(Vec::new()));
         inst.store.data_mut().scope = Some(CallScope {
             ctx: inner_ctx,
             bodies: Arc::clone(&bodies),
+            leased_keys: Arc::clone(&leased_keys),
             returned: false,
         });
         let opts = CallOptions {
@@ -616,7 +640,11 @@ impl WasmPlugin {
             ),
             None => None,
         };
-        Ok(CallOutput { value, bodies })
+        Ok(CallOutput {
+            value,
+            bodies,
+            leased_keys,
+        })
     }
 
     pub fn handler(self: &Arc<Self>, slot: Slot) -> Option<Arc<dyn SlotHandler>> {

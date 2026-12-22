@@ -178,50 +178,53 @@ pub fn discover_shell_profiles_with(
     }
 
     if is_windows {
-        let pwsh_profile = home
-            .join("Documents")
-            .join("PowerShell")
-            .join("Microsoft.PowerShell_profile.ps1");
-        let winps_profile = home
-            .join("Documents")
-            .join("WindowsPowerShell")
-            .join("Microsoft.PowerShell_profile.ps1");
-        let pwsh_exists = pwsh_profile.is_file();
-        let winps_exists = winps_profile.is_file();
-        if pwsh_exists || winps_exists {
-            if pwsh_exists {
-                push_profile(
-                    &mut out,
-                    &mut seen,
-                    &home,
-                    ShellKind::PowerShell,
-                    pwsh_profile,
-                );
+        let mut docs_dirs: Vec<PathBuf> = vec![home.join("Documents")];
+        for var in ["OneDrive", "OneDriveCommercial", "OneDriveConsumer"] {
+            if let Some(raw) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+                let candidate = PathBuf::from(raw).join("Documents");
+                if path_within_home(&home, &candidate) && !docs_dirs.iter().any(|d| d == &candidate)
+                {
+                    docs_dirs.push(candidate);
+                }
             }
-            if winps_exists {
-                push_profile(
-                    &mut out,
-                    &mut seen,
-                    &home,
-                    ShellKind::PowerShell,
-                    winps_profile,
-                );
+        }
+        let default_onedrive_docs = home.join("OneDrive").join("Documents");
+        if default_onedrive_docs.is_dir() && !docs_dirs.iter().any(|d| d == &default_onedrive_docs)
+        {
+            docs_dirs.push(default_onedrive_docs);
+        }
+
+        let mut existing_profiles = Vec::new();
+        for docs in &docs_dirs {
+            for sub in ["PowerShell", "WindowsPowerShell"] {
+                let p = docs.join(sub).join("Microsoft.PowerShell_profile.ps1");
+                if p.is_file() {
+                    existing_profiles.push(p);
+                }
+            }
+        }
+        if !existing_profiles.is_empty() {
+            for p in existing_profiles {
+                push_profile(&mut out, &mut seen, &home, ShellKind::PowerShell, p);
             }
         } else {
-            push_profile(
-                &mut out,
-                &mut seen,
-                &home,
-                ShellKind::PowerShell,
-                pwsh_profile,
-            );
-            push_profile(
-                &mut out,
-                &mut seen,
-                &home,
-                ShellKind::PowerShell,
-                winps_profile,
-            );
+            let target_docs = docs_dirs
+                .iter()
+                .find(|d| d.join("PowerShell").is_dir() || d.join("WindowsPowerShell").is_dir())
+                .or_else(|| docs_dirs.iter().skip(1).find(|d| d.is_dir()))
+                .cloned()
+                .unwrap_or_else(|| home.join("Documents"));
+            for sub in ["PowerShell", "WindowsPowerShell"] {
+                push_profile(
+                    &mut out,
+                    &mut seen,
+                    &home,
+                    ShellKind::PowerShell,
+                    target_docs
+                        .join(sub)
+                        .join("Microsoft.PowerShell_profile.ps1"),
+                );
+            }
         }
         return out;
     }
@@ -683,20 +686,78 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+fn strip_env_prefix_ci<'a>(raw: &'a str, prefix: &str) -> Option<&'a str> {
+    let n = prefix.len();
+    if raw.len() >= n && raw.is_char_boundary(n) && raw[..n].eq_ignore_ascii_case(prefix) {
+        Some(&raw[n..])
+    } else {
+        None
+    }
+}
+
 fn expand_home_prefix(raw: &str, home: Option<&Path>) -> PathBuf {
-    if let Some(h) = home {
-        if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-            return h.join(rest);
+    let local_appdata = std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| h.join("AppData").join("Local")));
+    let appdata = std::env::var_os("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| h.join("AppData").join("Roaming")));
+
+    for (prefixes, base) in [
+        (
+            &[
+                "%LOCALAPPDATA%/",
+                "%LOCALAPPDATA%\\",
+                "$LOCALAPPDATA/",
+                "$LOCALAPPDATA\\",
+            ][..],
+            local_appdata.as_deref(),
+        ),
+        (
+            &["%APPDATA%/", "%APPDATA%\\", "$APPDATA/", "$APPDATA\\"][..],
+            appdata.as_deref(),
+        ),
+        (
+            &[
+                "~/",
+                "~\\",
+                "$HOME/",
+                "$HOME\\",
+                "%USERPROFILE%/",
+                "%USERPROFILE%\\",
+                "$USERPROFILE/",
+                "$USERPROFILE\\",
+            ][..],
+            home,
+        ),
+    ] {
+        if let Some(dir) = base {
+            for prefix in prefixes {
+                if let Some(rest) = strip_env_prefix_ci(raw, prefix) {
+                    return dir.join(rest);
+                }
+            }
         }
-        if let Some(rest) = raw
-            .strip_prefix("$HOME/")
-            .or_else(|| raw.strip_prefix("$HOME\\"))
-        {
-            return h.join(rest);
-        }
-        if raw == "~" || raw == "$HOME" {
-            return h.to_path_buf();
-        }
+    }
+    if let Some(h) = home
+        && (raw == "~"
+            || raw.eq_ignore_ascii_case("$HOME")
+            || raw.eq_ignore_ascii_case("%USERPROFILE%")
+            || raw.eq_ignore_ascii_case("$USERPROFILE"))
+    {
+        return h.to_path_buf();
+    }
+    if let Some(dir) = local_appdata
+        && (raw.eq_ignore_ascii_case("%LOCALAPPDATA%") || raw.eq_ignore_ascii_case("$LOCALAPPDATA"))
+    {
+        return dir;
+    }
+    if let Some(dir) = appdata
+        && (raw.eq_ignore_ascii_case("%APPDATA%") || raw.eq_ignore_ascii_case("$APPDATA"))
+    {
+        return dir;
     }
     PathBuf::from(raw)
 }
@@ -782,18 +843,30 @@ pub fn find_real_binary_with(
         }
     }
 
-    #[cfg(unix)]
-    {
-        let mut fallback_dirs = Vec::new();
-        if let Some(h) = home {
-            fallback_dirs.extend(crate::process::user_extra_bin_dirs(h));
+    let mut fallback_dirs = Vec::new();
+    if let Some(h) = home {
+        fallback_dirs.extend(crate::process::user_extra_bin_dirs(h));
+        #[cfg(windows)]
+        {
+            let appdata = std::env::var_os("APPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| h.join("AppData").join("Roaming"));
+            let local_appdata = std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| h.join("AppData").join("Local"));
+            fallback_dirs.push(appdata.join("npm"));
+            fallback_dirs.push(local_appdata.join("pnpm"));
+            fallback_dirs.push(local_appdata.join("Programs"));
+            fallback_dirs.push(h.join("scoop").join("shims"));
         }
-        fallback_dirs.extend(crate::process::system_extra_bin_dirs());
-        for dir in fallback_dirs {
-            for cand in candidate_files_in_dir(&dir, bin) {
-                if check_candidate(&cand) {
-                    return Some(cand);
-                }
+    }
+    fallback_dirs.extend(crate::process::system_extra_bin_dirs());
+    for dir in fallback_dirs {
+        for cand in candidate_files_in_dir(&dir, bin) {
+            if check_candidate(&cand) {
+                return Some(cand);
             }
         }
     }

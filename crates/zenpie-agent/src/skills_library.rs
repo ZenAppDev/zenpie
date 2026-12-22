@@ -204,7 +204,10 @@ impl LocalSettings {
     }
 
     #[cfg(test)]
-    pub(super) fn verify_installed(&self, id: &str) -> Result<BTreeMap<String, String>, HostError> {
+    pub(super) fn verify_installed(
+        &self,
+        id: &str,
+    ) -> Result<BTreeMap<String, Vec<u8>>, HostError> {
         let library = self.library()?;
         let installed = library
             .skills
@@ -431,7 +434,10 @@ impl LocalSettings {
         {
             return Err(err(format!("技能 {id} 已存在，请保留现有版本")));
         }
-        let review_bytes = zenpie_x::json::to_vec(&review.files).map_err(err)?.len();
+        let review_bytes: usize = review
+            .files
+            .values()
+            .fold(0usize, |acc, b| acc.saturating_add(b.len()));
         if review_bytes > MAX_BYTES - 32 * 1024 {
             return Err(err("单个技能内容超过 16 MiB 上限"));
         }
@@ -458,7 +464,7 @@ impl LocalSettings {
                     .prefix(".skill-")
                     .tempdir_in(&root)
                     .map_err(err)?;
-                for (name, text) in &review.files {
+                for (name, content) in &review.files {
                     let path = staged.path().join(name);
                     if let Some(parent) = path.parent() {
                         fs::create_dir_all(parent).map_err(err)?;
@@ -468,7 +474,7 @@ impl LocalSettings {
                         .create_new(true)
                         .open(path)
                         .map_err(err)?;
-                    file.write_all(text.as_bytes())
+                    file.write_all(content)
                         .and_then(|()| file.sync_all())
                         .map_err(err)?;
                 }
@@ -570,10 +576,13 @@ impl LocalSettings {
 
         let mut candidates: Vec<String> = Vec::new();
         if let Some(hint) = rel_path_hint {
-            let stripped = hint
-                .trim()
-                .trim_start_matches("./")
-                .trim_start_matches("skills/");
+            let mut stripped = hint.trim();
+            while let Some(rest) = stripped.strip_prefix("./") {
+                stripped = rest;
+            }
+            if let Some(rest) = stripped.strip_prefix("skills/") {
+                stripped = rest;
+            }
             if let Ok(norm) = normalize_skill_rel_path(stripped)
                 && norm != LOCAL_SKILLS_SUBDIR
             {
@@ -686,7 +695,10 @@ impl LocalSettings {
 
 pub(crate) fn valid_skill_id(id: &str) -> bool {
     !id.is_empty()
+        && id.len() <= 128
         && !id.starts_with('.')
+        && !id.ends_with('.')
+        && !id.contains("..")
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
@@ -772,7 +784,7 @@ fn remove_managed_skill_dir(root: &Path, rel_path: &str) -> Result<bool, HostErr
     Ok(true)
 }
 
-fn read_verified(root: &Path, source: &Metadata) -> Result<BTreeMap<String, String>, HostError> {
+fn read_verified(root: &Path, source: &Metadata) -> Result<BTreeMap<String, Vec<u8>>, HostError> {
     let mut remaining = MAX_BYTES;
     let mut files = BTreeMap::new();
     ensure_directory(root.parent().ok_or_else(|| err("受管技能缺少父目录"))?)?;
@@ -815,7 +827,7 @@ fn read_verified(root: &Path, source: &Metadata) -> Result<BTreeMap<String, Stri
             )));
         }
         remaining -= bytes.len();
-        files.insert(name.clone(), String::from_utf8(bytes).map_err(err)?);
+        files.insert(name.clone(), bytes);
     }
     Ok(files)
 }

@@ -201,6 +201,43 @@ pub struct Staged {
     pub state: InstallState,
 }
 
+impl Staged {
+    pub fn discard(plugins_dir: &Path, state_dir: &Path, id: &str, staged_dir: Option<&Path>) {
+        if let Some(dir) = staged_dir
+            && dir.exists()
+        {
+            let _ = zenpie_x::remove_dir_all_resilient(dir);
+        }
+        remove_staged_meta(state_dir, id);
+        super::cleanup_staging_dirs(plugins_dir, id);
+    }
+
+    pub fn cleanup_stale_staging_dirs(plugins_dir: &Path, max_age: Duration) -> usize {
+        let staging_root = plugins_dir.join(".staging");
+        let Ok(entries) = std::fs::read_dir(&staging_root) else {
+            return 0;
+        };
+        let now = std::time::SystemTime::now();
+        let mut removed = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let age = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|modified| now.duration_since(modified).ok())
+                .unwrap_or_default();
+            if age >= max_age && zenpie_x::remove_dir_all_resilient(&path).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+}
+
 const MAX_SHA256_SIDECAR_BYTES: u64 = 64 * 1024;
 
 pub async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, DiscoveryError> {

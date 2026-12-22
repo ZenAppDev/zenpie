@@ -484,7 +484,12 @@ pub async fn live_agent_rows(
             let (detected, binary_path) = detections.get(&p.id).cloned().unwrap_or((false, None));
             let sync_state = states.get(&p.id);
             let last_snapshot = sync_state.map(|s| s.last_snapshot_id.clone());
-            let rules_support = crate::agent_sync::rules_support_from_manifest(&plugins_dir, &p.id);
+            let capabilities = crate::agent_labels::capabilities_for(&p.id);
+            let rules_support = crate::agent_sync::resolve_rules_support(
+                &plugins_dir,
+                &p.id,
+                &capabilities.rules_paths,
+            );
             let policy = policies.get(&p.id).cloned().unwrap_or_default();
             let private_state = crate::agent_sync::inspect_agent_private_state_with_context(
                 &plugins_dir,
@@ -497,6 +502,8 @@ pub async fn live_agent_rows(
                         == crate::agent_sync::AgentOwnershipMode::FullTakeover
                         && policy.sync_rules
                         && last_snapshot.is_some(),
+                    rules_paths: (!capabilities.rules_paths.is_empty())
+                        .then_some(capabilities.rules_paths.as_slice()),
                 },
             );
             let launch_status =
@@ -513,6 +520,7 @@ pub async fn live_agent_rows(
                 private_state,
                 policy,
                 launch_status,
+                capabilities,
             }
         })
         .collect();
@@ -605,8 +613,13 @@ pub async fn remote_agent_rows(
             .get(&p.id)
             .map(policy_from_dto)
             .unwrap_or_default();
+        let capabilities = crate::agent_labels::capabilities_for(&p.id);
         rows.push(LiveAgentRow {
-            rules_support: crate::agent_sync::rules_support_from_manifest(&plugins_dir, &p.id),
+            rules_support: crate::agent_sync::resolve_rules_support(
+                &plugins_dir,
+                &p.id,
+                &capabilities.rules_paths,
+            ),
             private_state: crate::agent_sync::AgentPrivateState::default(),
             plugin_id: p.id,
             name: p.name,
@@ -617,10 +630,12 @@ pub async fn remote_agent_rows(
             last_snapshot: None,
             policy,
             launch_status: None,
+            capabilities,
         });
     }
     for (plugin_id, dto) in &policies_dto.policies {
         if seen.insert(plugin_id.clone()) {
+            let capabilities = crate::agent_labels::capabilities_for(plugin_id);
             rows.push(LiveAgentRow {
                 plugin_id: plugin_id.clone(),
                 name: plugin_id.clone(),
@@ -629,13 +644,15 @@ pub async fn remote_agent_rows(
                 detected: true,
                 binary_path: None,
                 last_snapshot: None,
-                rules_support: crate::agent_sync::rules_support_from_manifest(
+                rules_support: crate::agent_sync::resolve_rules_support(
                     &plugins_dir,
                     plugin_id,
+                    &capabilities.rules_paths,
                 ),
                 private_state: crate::agent_sync::AgentPrivateState::default(),
                 policy: policy_from_dto(dto),
                 launch_status: None,
+                capabilities,
             });
         }
     }
@@ -647,6 +664,7 @@ pub fn ota_snapshot(updater: &DesktopUpdater) -> OtaSnapshot {
     OtaSnapshot {
         prefs: updater.prefs().clone(),
         state: updater.state().clone(),
+        status: updater.status().clone(),
         topbar_hint: updater.topbar_hint(),
         auto_disabled: DesktopUpdater::auto_disabled(),
     }

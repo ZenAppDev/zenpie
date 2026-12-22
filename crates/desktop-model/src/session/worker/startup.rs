@@ -194,7 +194,6 @@ pub async fn wait_startup_retry_backoff_with_opener(
 pub fn drain_pending_shutdown_commands(
     config_dir: &Path,
     closing_for_tray: &mut bool,
-    updater: &mut Option<crate::updater::DesktopUpdater>,
     commands: &mut UnboundedReceiver<Command>,
 ) {
     while let Ok(cmd) = commands.try_recv() {
@@ -204,9 +203,6 @@ pub fn drain_pending_shutdown_commands(
             }
             Command::CloseForTray => {
                 *closing_for_tray = true;
-                if let Some(u) = updater.as_mut() {
-                    u.cancel_armed_background();
-                }
             }
             _ => {}
         }
@@ -220,7 +216,7 @@ mod tests {
     use crate::updater::DesktopUpdater;
 
     #[test]
-    fn drain_pending_shutdown_commands_persists_prefs_and_cancels_armed_helper() {
+    fn drain_pending_shutdown_commands_persists_prefs_and_marks_staged_without_helper() {
         let dir = tempfile::tempdir().expect("tempdir");
         let dirs = zenpie_x::dirs::Dirs::under(dir.path());
         dirs.ensure().expect("dirs");
@@ -258,24 +254,25 @@ mod tests {
         cfg.api_base = "https://shutdown-drain-test.invalid/repos/zenpie".into();
         let mut updater = DesktopUpdater::new_with_dirs(cfg, dirs.clone(), exe).expect("updater");
         updater
-            .arm_staged(zenpie_x::ota::PreparedUpdate {
+            .mark_staged(zenpie_x::ota::PreparedUpdate {
                 version: "99.0.0".into(),
                 manifest_path,
                 manifest,
             })
-            .expect("arm staged");
+            .expect("mark staged");
         let has_helper = || {
             std::fs::read_dir(&update_dir)
                 .expect("read update dir")
                 .filter_map(Result::ok)
                 .any(|e| {
                     let name = e.file_name().to_string_lossy().to_string();
-                    name != "manifest.json" && name != "zenpie.exe.pending"
+                    name != "manifest.json" && name != "zenpie.exe.pending" && name != "status.json"
                 })
         };
+        assert!(updater.is_ready());
         assert!(
-            has_helper(),
-            "armed helper artifact should exist before drain"
+            !has_helper(),
+            "mark_staged must not spawn or create eager helper artifacts"
         );
 
         let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -290,13 +287,7 @@ mod tests {
         drop(cmd_tx);
 
         let mut closing_for_tray = false;
-        let mut opt_updater = Some(updater);
-        drain_pending_shutdown_commands(
-            &dirs.config,
-            &mut closing_for_tray,
-            &mut opt_updater,
-            &mut cmd_rx,
-        );
+        drain_pending_shutdown_commands(&dirs.config, &mut closing_for_tray, &mut cmd_rx);
 
         assert!(closing_for_tray, "queued CloseForTray must be honored");
         let loaded = DesktopPrefs::load(&dirs.config).0;
@@ -304,9 +295,6 @@ mod tests {
             loaded.sidebar_collapsed,
             "queued SaveDesktopPrefs must persist"
         );
-        assert!(
-            !has_helper(),
-            "CloseForTray drain must cancel the armed background helper artifact"
-        );
+        assert!(!has_helper());
     }
 }

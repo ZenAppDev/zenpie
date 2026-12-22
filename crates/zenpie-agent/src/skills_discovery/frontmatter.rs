@@ -223,6 +223,83 @@ fn parse_block_scalar(
     Ok(out)
 }
 
+fn ends_with_unescaped_backslash(s: &str) -> bool {
+    let mut count = 0usize;
+    for b in s.as_bytes().iter().rev() {
+        if *b == b'\\' {
+            count += 1;
+        } else {
+            break;
+        }
+    }
+    count % 2 == 1
+}
+
+fn parse_multiline_quoted_yaml(
+    lines: &[&str],
+    idx: &mut usize,
+    val_head: &str,
+    quote: char,
+) -> Result<String, &'static str> {
+    let unclosed = if quote == '\'' {
+        "unclosed single-quoted scalar"
+    } else {
+        "unclosed double-quoted scalar"
+    };
+    let parse_one = |raw: &str| {
+        if quote == '\'' {
+            parse_single_quoted_yaml(raw)
+        } else {
+            parse_double_quoted_yaml(raw)
+        }
+    };
+    *idx += 1;
+    match parse_one(val_head) {
+        Ok(v) => return Ok(v),
+        Err(e) if e != unclosed => return Err(e),
+        Err(_) => {}
+    }
+    let mut buf = val_head.to_string();
+    let mut empty_lines = 0usize;
+    while *idx < lines.len() {
+        let line = lines[*idx];
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            empty_lines += 1;
+            *idx += 1;
+            continue;
+        }
+        if line.starts_with('\t') {
+            return Err("invalid tab indentation");
+        }
+        if !line.starts_with(' ') {
+            return Err(unclosed);
+        }
+        if quote == '"' && empty_lines == 0 && ends_with_unescaped_backslash(&buf) {
+            buf.pop();
+        } else if empty_lines > 0 {
+            for _ in 0..empty_lines {
+                if quote == '"' {
+                    buf.push_str("\\n");
+                } else {
+                    buf.push('\n');
+                }
+            }
+        } else {
+            buf.push(' ');
+        }
+        empty_lines = 0;
+        buf.push_str(trimmed);
+        *idx += 1;
+        match parse_one(&buf) {
+            Ok(v) => return Ok(v),
+            Err(e) if e != unclosed => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Err(unclosed)
+}
+
 fn parse_yaml_scalar(
     lines: &[&str],
     idx: &mut usize,
@@ -232,12 +309,10 @@ fn parse_yaml_scalar(
         return parse_block_scalar(lines, idx, val_head);
     }
     if val_head.starts_with('\'') {
-        *idx += 1;
-        return parse_single_quoted_yaml(val_head);
+        return parse_multiline_quoted_yaml(lines, idx, val_head, '\'');
     }
     if val_head.starts_with('"') {
-        *idx += 1;
-        return parse_double_quoted_yaml(val_head);
+        return parse_multiline_quoted_yaml(lines, idx, val_head, '"');
     }
     let first = strip_yaml_inline_comment(val_head);
     *idx += 1;
@@ -260,12 +335,10 @@ fn parse_yaml_scalar(
             break;
         }
         if parts.is_empty() && trimmed.starts_with('\'') {
-            *idx += 1;
-            return parse_single_quoted_yaml(trimmed);
+            return parse_multiline_quoted_yaml(lines, idx, trimmed, '\'');
         }
         if parts.is_empty() && trimmed.starts_with('"') {
-            *idx += 1;
-            return parse_double_quoted_yaml(trimmed);
+            return parse_multiline_quoted_yaml(lines, idx, trimmed, '"');
         }
         let clean = strip_yaml_inline_comment(trimmed);
         if !clean.is_empty() {
@@ -344,21 +417,18 @@ pub(crate) struct LenientFrontmatter {
     pub(crate) description: Option<String>,
 }
 
-fn extract_frontmatter_yaml(text: &str, trim_delimiter: bool) -> Result<Option<String>, HostError> {
-    let matches_delim = |line: &str| {
-        if trim_delimiter {
-            line.trim_end() == "---"
-        } else {
-            line == "---"
-        }
-    };
+fn extract_frontmatter_yaml(text: &str) -> Result<Option<String>, HostError> {
     let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if !lines.next().is_some_and(matches_delim) {
+    if !lines
+        .next()
+        .is_some_and(|line| line.trim_end_matches([' ', '\t']) == "---")
+    {
         return Ok(None);
     }
     let mut yaml = String::new();
     for line in lines {
-        if matches_delim(line) {
+        let trimmed = line.trim_end_matches([' ', '\t']);
+        if trimmed == "---" || trimmed == "..." {
             return Ok(Some(yaml));
         }
         if yaml.len() + line.len() >= 32 * 1024 {
@@ -373,7 +443,7 @@ fn extract_frontmatter_yaml(text: &str, trim_delimiter: bool) -> Result<Option<S
 pub(crate) fn parse_frontmatter_lenient(
     text: &str,
 ) -> Result<Option<LenientFrontmatter>, HostError> {
-    let Some(yaml) = extract_frontmatter_yaml(text, true)? else {
+    let Some(yaml) = extract_frontmatter_yaml(text)? else {
         return Ok(None);
     };
     let (name, description) = parse_frontmatter_fields(&yaml)
@@ -389,8 +459,8 @@ pub(crate) fn parse_frontmatter_lenient(
 }
 
 pub(super) fn frontmatter(text: &str) -> Result<Frontmatter, HostError> {
-    let yaml = extract_frontmatter_yaml(text, false)?
-        .ok_or_else(|| bad("SKILL.md 缺少 YAML frontmatter"))?;
+    let yaml =
+        extract_frontmatter_yaml(text)?.ok_or_else(|| bad("SKILL.md 缺少 YAML frontmatter"))?;
     let data = parse_frontmatter_yaml(&yaml)
         .map_err(|_| bad("SKILL.md frontmatter 的 name 或 description 无效"))?;
     if data.name.len() <= 64

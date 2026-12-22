@@ -7,16 +7,16 @@ use cpui::{Key, Ui};
 use cpui_icons::IconName;
 
 use super::gateway_quickstart::GatewayQuickStartState;
-use super::keys_zones::{PendingDeleteKey, outlined_card};
+use super::keys_zones::PendingDeleteKey;
 use super::sheets_keys::{KeysZonesRenderCtx, KeysZonesSheetsState, render_keys_zones_sheets};
 use super::{network_zone_text, normalize_http_url};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, drawer_header_bar, floating_page_drawer_sized, hairline_h, label, mask_account, mono_text,
+    ModalSize, c, hairline_h, label, mask_account, modal_header_bar, modal_window, mono_text,
     padded_page, page_header_bar, page_header_bar_with_title_slot, pointer_on_hover, scroll_column,
-    state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
+    state_layer_hover, status_pill, subtle_pill, surface_card, weight,
 };
 use crate::ui::motion::entrance;
 use crate::ui::protocol::{
@@ -122,7 +122,7 @@ impl ShellView {
                     |_| {},
                 );
                 scroll_column(ui).gap(16.0).show(|ui| {
-                    tonal_section(ui, &p).p(20.0).show(|ui| {
+                    surface_card(ui, &p).p(20.0).show(|ui| {
                         label(ui, type_scale::SUB, p.text_secondary, "正在连接本地服务…");
                     });
                 });
@@ -291,29 +291,32 @@ impl ShellView {
                 state.pending_delete_key = None;
             }
 
-            if protocol_drawer_open {
-                if allow_escape && !state.sheets.has_open_sheet() && ui.take_key(Key::Escape) {
-                    protocol_actions.push(ProtocolAction::CloseMatrixDrawer);
-                } else if let Some(live) = self.live.as_ref() {
-                    let installed = live
-                        .local_plugins
-                        .as_ref()
-                        .map(|lp| lp.installed.as_slice())
-                        .unwrap_or(&[]);
-                    let ext_plugins: Vec<_> = installed_protocol_plugins(installed)
-                        .into_iter()
-                        .cloned()
-                        .collect();
-                    let connected = live.overview.is_some() || live.snapshot_loaded;
-                    let engine_state = resolve_engine_state(&live.protocol, installed, connected);
-                    let matrix = ProtocolMatrixModel::from_capabilities(
-                        live.protocol.capabilities.as_ref(),
-                        live.protocol_catalog.as_ref(),
-                    );
-                    let cap_summary = format_capability_summary(&engine_state, &matrix);
-                    let progress = entrance(ui, "gateway-protocol-drawer", reduce_motion, 0.18);
-                    let out = floating_page_drawer_sized(ui, &p, 580.0, progress, |ui| {
-                        if drawer_header_bar(ui, &p, "协议转换引擎", Some(&cap_summary)).clicked()
+            if protocol_drawer_open && let Some(live) = self.live.as_ref() {
+                let installed = live
+                    .local_plugins
+                    .as_ref()
+                    .map(|lp| lp.installed.as_slice())
+                    .unwrap_or(&[]);
+                let ext_plugins: Vec<_> = installed_protocol_plugins(installed)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                let connected = live.overview.is_some() || live.snapshot_loaded;
+                let engine_state = resolve_engine_state(&live.protocol, installed, connected);
+                let matrix = ProtocolMatrixModel::from_capabilities(
+                    live.protocol.capabilities.as_ref(),
+                    live.protocol_catalog.as_ref(),
+                );
+                let cap_summary = format_capability_summary(&engine_state, &matrix);
+                let progress = entrance(ui, "gateway-protocol-drawer", reduce_motion, 0.16);
+                let modal = modal_window(
+                    ui,
+                    &p,
+                    ModalSize::Wide,
+                    progress,
+                    allow_escape && !state.sheets.has_open_sheet(),
+                    |ui| {
+                        if modal_header_bar(ui, &p, "协议转换引擎", Some(&cap_summary)).clicked()
                         {
                             protocol_actions.push(ProtocolAction::CloseMatrixDrawer);
                         }
@@ -329,10 +332,10 @@ impl ShellView {
                                 );
                             });
                         });
-                    });
-                    if out.outside_clicked {
-                        protocol_actions.push(ProtocolAction::CloseMatrixDrawer);
-                    }
+                    },
+                );
+                if modal.should_close() {
+                    protocol_actions.push(ProtocolAction::CloseMatrixDrawer);
                 }
             }
         });
@@ -380,7 +383,7 @@ impl ShellView {
             "—".into()
         };
 
-        outlined_card(ui, &p).show(|ui| {
+        surface_card(ui, &p).show(|ui| {
             ui.row()
                 .w_fill()
                 .px(18.0)

@@ -196,8 +196,12 @@ impl ShellView {
                                 if next.mode != AgentOwnershipMode::Private {
                                     next.mode = mode;
                                 }
-                                next.sync_models = sync_models;
-                                next.sync_mcp = sync_mcp;
+                                if r.capabilities.supports_model_sync() {
+                                    next.sync_models = sync_models;
+                                }
+                                if r.capabilities.supports_mcp {
+                                    next.sync_mcp = sync_mcp;
+                                }
                                 next.sync_skills = sync_skills;
                                 if r.rules_support.global_path.is_some() {
                                     next.sync_rules = sync_rules;
@@ -271,6 +275,10 @@ pub(super) fn agent_sync_fingerprint(live: &LiveMatrix, row: &LiveAgentRow) -> u
     row.active.hash(&mut h);
     row.detected.hash(&mut h);
     row.last_snapshot.hash(&mut h);
+    row.capabilities.model_support.as_str().hash(&mut h);
+    row.capabilities.supports_mcp.hash(&mut h);
+    row.capabilities.supports_reasoning_effort.hash(&mut h);
+    row.capabilities.rules_paths.hash(&mut h);
 
     match row.policy.mode {
         AgentOwnershipMode::Private => 0u8,

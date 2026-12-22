@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum AccentPreset {
     #[default]
-    Graphite,
-
     GoogleBlue,
+
+    Graphite,
 
     Ocean,
 
@@ -44,8 +44,8 @@ pub struct AccentRoles {
 
 impl AccentPreset {
     pub const ALL: &'static [Self] = &[
-        Self::Graphite,
         Self::GoogleBlue,
+        Self::Graphite,
         Self::Ocean,
         Self::Indigo,
         Self::Violet,
@@ -135,8 +135,8 @@ impl AccentPreset {
                 primary_hover: 0x2B7DE9,
                 primary_active: 0x1557B0,
                 on_primary: 0xFFFFFF,
-                primary_container: 0x004A77,
-                on_primary_container: 0xC2E7FF,
+                primary_container: 0x0B3354,
+                on_primary_container: 0xD2E8FF,
                 accent_text: 0x8AB4F8,
             },
             (Self::Ocean, false) => AccentRoles {

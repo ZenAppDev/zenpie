@@ -3,16 +3,16 @@ use std::collections::BTreeSet;
 
 use super::canonical_agent_id;
 use super::model_picker::{ModelPickerEntry, resolve_model_entry};
-use super::sheets::{model_option_meta_line, render_drawer_header};
+use super::sheets::model_option_meta_line;
 use super::{AgentUiAction, with_agents_ui};
 use crate::agent_sync::AgentSyncPolicy;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    bounded_scroll_box, c, floating_page_drawer, hairline_h, label, pointer_on_hover,
-    scroll_column, state_layer_hover, weight,
+    bounded_scroll_box, c, hairline_h, label, modal_footer_bar, modal_header_bar,
+    modal_window_sized, pointer_on_hover, scroll_column, state_layer_hover, weight,
 };
-use crate::ui::motion::slide_over_progress;
-use cpui::{Key, Ui};
+use crate::ui::motion::modal_progress;
+use cpui::Ui;
 use cpui_icons::IconName;
 
 #[derive(Clone)]
@@ -153,7 +153,7 @@ pub fn render_agent_model_list_sheet(
     actions: &mut Vec<AgentUiAction>,
 ) -> bool {
     let is_open = with_agents_ui(|s| s.model_list_sheet.is_some());
-    let progress = slide_over_progress(ui, "agent-model-list-sheet", is_open, reduce_motion);
+    let progress = modal_progress(ui, "agent-model-list-sheet", is_open, reduce_motion);
     if !is_open || progress <= 0.0 {
         return false;
     }
@@ -161,7 +161,7 @@ pub fn render_agent_model_list_sheet(
         return false;
     };
 
-    let mut close_sheet = allow_escape && ui.take_key(Key::Escape);
+    let mut close_sheet = false;
     let mut save_policy: Option<AgentSyncPolicy> = None;
     let title = format!("{} 的模型列表", state.agent_name);
     let subtitle = format!(
@@ -175,15 +175,15 @@ pub fn render_agent_model_list_sheet(
     );
     let indices = filtered_entries(&state);
 
-    let drawer = floating_page_drawer(ui, p, progress, |ui| {
-        if render_drawer_header(ui, p, &title, &subtitle) {
+    let modal = modal_window_sized(ui, p, 560.0, 640.0, progress, allow_escape, |ui| {
+        if modal_header_bar(ui, p, &title, Some(&subtitle)).clicked() {
             close_sheet = true;
         }
 
         scroll_column(ui)
             .px(20.0)
             .pt(16.0)
-            .pb(20.0)
+            .pb(16.0)
             .gap(12.0)
             .show(|ui| {
                 ui.column().w_fill().gap(8.0).show(|ui| {
@@ -333,55 +333,53 @@ pub fn render_agent_model_list_sheet(
                             }
                         });
                     });
-
-                hairline_h(ui, p);
-                ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
-                    if ui.button("取消").ghost().clicked() {
-                        close_sheet = true;
-                    }
-                    if ui.button("保存").primary().clicked() {
-                        let mut next = state.policy.clone();
-                        let mut hidden: Vec<String> = state
-                            .entries
-                            .iter()
-                            .filter(|entry| !state.shown.contains(&entry.id))
-                            .map(|entry| entry.id.clone())
-                            .collect();
-                        for old in &state.policy.hidden_models {
-                            if !state.entries.iter().any(|entry| entry.id == *old)
-                                && !hidden.contains(old)
-                            {
-                                hidden.push(old.clone());
-                            }
-                        }
-                        for entry in &state.entries {
-                            if in_use.as_deref() == Some(entry.id.as_str()) {
-                                hidden.retain(|id| id != &entry.id);
-                            }
-                        }
-                        next.hidden_models = hidden;
-                        next.picked_models = state.picked_only.then(|| {
-                            state
-                                .entries
-                                .iter()
-                                .filter(|entry| {
-                                    state.shown.contains(&entry.id)
-                                        || in_use.as_deref() == Some(entry.id.as_str())
-                                })
-                                .map(|entry| entry.id.clone())
-                                .collect()
-                        });
-                        if state.is_claude {
-                            next.tier_rows_hidden = state.tier_rows_hidden;
-                            next.yolo_mode = state.yolo_mode;
-                        }
-                        save_policy = Some(next);
-                        close_sheet = true;
-                    }
-                });
             });
+
+        modal_footer_bar(ui, p, |ui| {
+            if ui.button("取消").ghost().clicked() {
+                close_sheet = true;
+            }
+            if ui.button("保存").primary().clicked() {
+                let mut next = state.policy.clone();
+                let mut hidden: Vec<String> = state
+                    .entries
+                    .iter()
+                    .filter(|entry| !state.shown.contains(&entry.id))
+                    .map(|entry| entry.id.clone())
+                    .collect();
+                for old in &state.policy.hidden_models {
+                    if !state.entries.iter().any(|entry| entry.id == *old) && !hidden.contains(old)
+                    {
+                        hidden.push(old.clone());
+                    }
+                }
+                for entry in &state.entries {
+                    if in_use.as_deref() == Some(entry.id.as_str()) {
+                        hidden.retain(|id| id != &entry.id);
+                    }
+                }
+                next.hidden_models = hidden;
+                next.picked_models = state.picked_only.then(|| {
+                    state
+                        .entries
+                        .iter()
+                        .filter(|entry| {
+                            state.shown.contains(&entry.id)
+                                || in_use.as_deref() == Some(entry.id.as_str())
+                        })
+                        .map(|entry| entry.id.clone())
+                        .collect()
+                });
+                if state.is_claude {
+                    next.tier_rows_hidden = state.tier_rows_hidden;
+                    next.yolo_mode = state.yolo_mode;
+                }
+                save_policy = Some(next);
+                close_sheet = true;
+            }
+        });
     });
-    if drawer.outside_clicked {
+    if modal.should_close() {
         close_sheet = true;
     }
 

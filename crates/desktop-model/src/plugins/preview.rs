@@ -1,5 +1,8 @@
+use std::path::Path;
+
 use serde_json::Value;
-use zenpie_api::{ApplyUpdateResult, PluginUpdateDiff, PluginUpdateStatus};
+use zenpie_agent::LocalHost;
+use zenpie_api::{ApplyUpdateResult, PluginUpdateDiff, PluginUpdateStatus, paths};
 
 use super::{InstalledPluginRow, PluginCenter, PluginCenterError, PluginHost};
 
@@ -238,6 +241,17 @@ pub fn is_safe_batch_update_candidate(row: &InstalledPluginRow) -> bool {
     !row.pinned && matches!(row.update, Some(PluginUpdateStatus::UpdateAvailable { .. }))
 }
 
+pub fn is_safe_auto_update_candidate(data_dir: &Path, row: &InstalledPluginRow, now: u64) -> bool {
+    if row.pinned {
+        return false;
+    }
+    let Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) = row.update.as_ref() else {
+        return false;
+    };
+    LocalHost::is_official_installed(data_dir, &row.id, &row.source)
+        && !LocalHost::is_auto_update_suppressed(data_dir, &row.id, latest, now)
+}
+
 pub fn dialog_allows_safe_auto_update(dialog: &ApprovalDialogModel) -> bool {
     dialog.from_version.is_some()
         && !dialog.high_risk_amber
@@ -343,6 +357,22 @@ impl PluginCenter {
             .await
     }
 
+    pub async fn discard_staged(&self, id: &str, host: PluginHost) {
+        match host {
+            PluginHost::Gateway => {
+                let _ = self
+                    .admin
+                    .delete::<Value>(&paths::plugin_update_staged(id))
+                    .await;
+            }
+            PluginHost::Local => {
+                if let Some(agent) = &self.agent {
+                    agent.discard_staged(id);
+                }
+            }
+        }
+    }
+
     pub async fn confirm_and_apply_with_enable(
         &self,
         dialog: &ApprovalDialogModel,
@@ -352,50 +382,79 @@ impl PluginCenter {
         if confirmed_sha256 != dialog.new_combined_sha256 {
             return Err(PluginCenterError::ConfirmMismatch);
         }
-        match dialog.host {
+        let res = match dialog.host {
             PluginHost::Gateway => self
                 .admin
                 .update_apply_with_enable(&dialog.plugin_id, confirmed_sha256, enable)
                 .await
-                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
+                .map_err(|e| PluginCenterError::Gateway(e.to_string()))?,
             PluginHost::Local => {
                 let agent = self.local_agent()?;
                 let out = agent
                     .apply_staged(&dialog.plugin_id, confirmed_sha256)
                     .await
                     .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-                Ok(ApplyUpdateResult {
+                ApplyUpdateResult {
                     applied: out.applied,
                     id: Some(out.id),
                     version: Some(out.version),
                     rolled_back: out.rolled_back,
                     reason: out.reason,
-                })
+                }
             }
+        };
+        if res.applied {
+            LocalHost::clear_auto_update_suppression(&self.data_dir, &dialog.plugin_id);
         }
+        Ok(res)
     }
 
     pub async fn batch_update_unchanged(&self) -> Result<BatchUpdateOutcome, PluginCenterError> {
         let snap = self.snapshot(false).await?;
-        Ok(self.apply_safe_updates_for_rows(snap.installed).await)
+        Ok(self.apply_safe_updates_for_rows(snap.installed, true).await)
     }
 
     pub async fn batch_update_unchanged_local(
         &self,
     ) -> Result<BatchUpdateOutcome, PluginCenterError> {
+        self.batch_update_unchanged_local_with_mode(false).await
+    }
+
+    pub async fn batch_update_unchanged_local_with_mode(
+        &self,
+        manual: bool,
+    ) -> Result<BatchUpdateOutcome, PluginCenterError> {
         let local = self.local_snapshot().await?;
-        Ok(self.apply_safe_updates_for_rows(local.installed).await)
+        Ok(self
+            .apply_safe_updates_for_rows(local.installed, manual)
+            .await)
     }
 
     async fn apply_safe_updates_for_rows(
         &self,
         installed: Vec<InstalledPluginRow>,
+        manual: bool,
     ) -> BatchUpdateOutcome {
+        if let Some(agent) = &self.agent {
+            let _ = agent.cleanup_stale_staging_dirs();
+        }
+        let now = zenpie_x::now_unix_secs();
         let mut applied = Vec::new();
         let mut needs_individual_review = Vec::new();
         let mut failed = Vec::new();
+        let mut applied_local = false;
         for row in installed {
-            if !is_safe_batch_update_candidate(&row) {
+            let Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) = row.update.as_ref()
+            else {
+                continue;
+            };
+            let latest = latest.clone();
+            let eligible = if manual {
+                is_safe_batch_update_candidate(&row)
+            } else {
+                is_safe_auto_update_candidate(&self.data_dir, &row, now)
+            };
+            if !eligible {
                 continue;
             }
             let dialog = match self.preview_update(&row.id, row.host).await {
@@ -405,25 +464,73 @@ impl PluginCenter {
                         plugin = %row.id,
                         "safe plugin update preview failed, skipping plugin: {err}"
                     );
+                    LocalHost::record_auto_update_failure(&self.data_dir, &row.id, &latest, now);
                     failed.push((row.id, err.to_string()));
                     continue;
                 }
             };
             if !dialog_allows_safe_auto_update(&dialog) {
+                self.discard_staged(&row.id, row.host).await;
+                LocalHost::record_auto_update_manual_review(
+                    &self.data_dir,
+                    &row.id,
+                    &dialog.to_version,
+                );
                 needs_individual_review.push(dialog);
                 continue;
             }
             let sha = dialog.new_combined_sha256.clone();
-            match self.confirm_and_apply(&dialog, &sha).await {
-                Ok(res) => applied.push(res),
+            let apply_res = match dialog.host {
+                PluginHost::Gateway => self.confirm_and_apply(&dialog, &sha).await,
+                PluginHost::Local => match self.local_agent() {
+                    Ok(agent) => agent
+                        .apply_staged_in_batch(&dialog.plugin_id, &sha)
+                        .await
+                        .map(|out| ApplyUpdateResult {
+                            applied: out.applied,
+                            id: Some(out.id),
+                            version: Some(out.version),
+                            rolled_back: out.rolled_back,
+                            reason: out.reason,
+                        })
+                        .map_err(|e| PluginCenterError::Local(e.to_string())),
+                    Err(err) => Err(err),
+                },
+            };
+            match apply_res {
+                Ok(res) => {
+                    if res.applied {
+                        LocalHost::clear_auto_update_suppression(&self.data_dir, &row.id);
+                        if dialog.host == PluginHost::Local {
+                            applied_local = true;
+                        }
+                    } else {
+                        LocalHost::record_auto_update_failure(
+                            &self.data_dir,
+                            &row.id,
+                            &dialog.to_version,
+                            now,
+                        );
+                    }
+                    applied.push(res);
+                }
                 Err(err) => {
                     tracing::warn!(
                         plugin = %row.id,
                         "safe plugin update apply failed, skipping plugin: {err}"
                     );
+                    LocalHost::record_auto_update_failure(
+                        &self.data_dir,
+                        &row.id,
+                        &dialog.to_version,
+                        now,
+                    );
                     failed.push((row.id, err.to_string()));
                 }
             }
+        }
+        if applied_local && let Some(agent) = &self.agent {
+            agent.bump_local_plugins_rev();
         }
         BatchUpdateOutcome {
             applied,

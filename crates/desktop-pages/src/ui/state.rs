@@ -13,24 +13,60 @@ use super::ShellView;
 use crate::matrix::catalog::McpCuratedCatalogMeta;
 use crate::matrix::skills_catalog::SkillsCuratedCatalogMeta;
 use crate::pages::Status;
+use crate::plugins::LocalPluginsSnapshot;
 use crate::session::{self, Command, InstanceConnectionState, Update};
 use crate::tokens::size;
 pub(in crate::ui) use appearance::FontDownloadOutcome;
 use cpui::Ui;
-#[cfg(test)]
-use helpers::OTA_DOWNLOADING_MESSAGE;
 pub(in crate::ui) use helpers::{
-    ApprovalLoadingContext, ApprovalModalState, OTA_CHECKING_MESSAGE, PaletteAction, PaletteItem,
-    apply_ota_update, filter_palette_items, recover_startup_connection_status, row_key,
+    ApprovalLoadingContext, ApprovalModalState, OTA_CHECKING_MESSAGE, OTA_DOWNLOADING_MESSAGE,
+    PaletteAction, PaletteItem, apply_ota_update, filter_palette_items,
+    recover_startup_connection_status, row_key,
 };
 pub use helpers::{
     TOAST_AUTO_DISMISS, compact_host_port, format_bytes, format_synced_ago,
     pipeline_status_to_config,
 };
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zenpie_api::{NetworkConfigDto, ProviderModelsResponse, RouterConfigDto};
+
+type PluginFingerprint = Vec<(String, String, Option<String>, bool, bool)>;
+
+fn local_plugins_fingerprint(local: &LocalPluginsSnapshot) -> PluginFingerprint {
+    local
+        .installed
+        .iter()
+        .map(|row| {
+            (
+                row.id.clone(),
+                row.version.clone(),
+                row.sha256.clone(),
+                row.enabled,
+                row.active,
+            )
+        })
+        .collect()
+}
+
+fn clear_plugin_ui_and_meta_caches(live: &mut LiveMatrix) {
+    live.plugin_ui_cache.clear();
+    live.plugin_status_views.clear();
+    live.plugin_ui_loading.clear();
+    live.plugin_ui_errors.clear();
+    live.mcp_curated_meta = McpCuratedCatalogMeta::default();
+    live.mcp_curated_meta_plugin = None;
+    live.skills_curated_meta = SkillsCuratedCatalogMeta::default();
+    live.skills_curated_meta_plugin = None;
+    live.protocol_catalog = None;
+    live.protocol_snippets = None;
+    live.protocol_meta_plugin = None;
+    live.custom_provider_presets = None;
+    live.custom_provider_presets_plugin = None;
+    if let Ok(mut sent) = live.meta_requests_sent.lock() {
+        sent.clear();
+    }
+}
 
 impl ShellView {
     pub fn attach_waker(&mut self, waker: cpui::Waker) {
@@ -238,27 +274,12 @@ impl ShellView {
                     live.local_plugins = None;
                     live.storage = None;
                     live.sync = None;
-                    live.plugin_ui_cache.clear();
-                    live.plugin_status_views.clear();
-                    live.plugin_ui_loading.clear();
-                    live.plugin_ui_errors.clear();
+                    clear_plugin_ui_and_meta_caches(live);
                     live.plugin_action_results.clear();
                     live.plugin_action_latest.clear();
                     live.plugin_action_running.clear();
                     live.batch_updating_plugins = false;
                     live.updating_plugins.clear();
-                    live.mcp_curated_meta = McpCuratedCatalogMeta::default();
-                    live.mcp_curated_meta_plugin = None;
-                    live.skills_curated_meta = SkillsCuratedCatalogMeta::default();
-                    live.skills_curated_meta_plugin = None;
-                    live.protocol_catalog = None;
-                    live.protocol_snippets = None;
-                    live.protocol_meta_plugin = None;
-                    live.custom_provider_presets = None;
-                    live.custom_provider_presets_plugin = None;
-                    if let Ok(mut sent) = live.meta_requests_sent.lock() {
-                        sent.clear();
-                    }
                     live.approval = None;
                     live.pending_remove = None;
                     live.agent_rows.clear();
@@ -266,6 +287,7 @@ impl ShellView {
                     live.usage = usage_state::LiveUsageState::default();
                     crate::ui::agents::reset_agents_ui_for_workspace_switch();
                     self.clear_plugin_inspector();
+                    self.update_dialog_open = false;
                 }
                 if switched_to_remote {
                     self.expanded_groups
@@ -313,6 +335,9 @@ impl ShellView {
                 }
             }
             Update::Snapshot(caps, rows, agents, reflected_tools) => {
+                if live.snapshot_loaded && self.capabilities != caps {
+                    clear_plugin_ui_and_meta_caches(live);
+                }
                 self.capabilities = caps;
                 live.rows = rows;
                 live.agents = agents;
@@ -505,6 +530,9 @@ impl ShellView {
                 live.usage.summary = Some(sum);
                 live.usage_last_refreshed = Some(zenpie_x::now_unix_secs());
             }
+            Update::UsageBudget(budget) => {
+                live.usage.budget = budget;
+            }
             Update::FlowMetrics(fm) => live.usage.flow_metrics = Some(fm),
             Update::TraceDetail { request_id, result } => {
                 live.usage
@@ -529,6 +557,7 @@ impl ShellView {
                     self.ota_restarting = false;
                 }
                 apply_ota_update(&mut self.ota_hint, &mut live.message, &mut live.ota, ota);
+                self.refresh_ota_disk_status_now();
             }
             Update::QuitApp => {
                 self.pending_quit = true;
@@ -562,6 +591,12 @@ impl ShellView {
                 toast_event = Some((msg, false));
             }
             Update::LocalPlugins(local) => {
+                let changed = live.local_plugins.as_ref().is_some_and(|prev| {
+                    local_plugins_fingerprint(prev) != local_plugins_fingerprint(&local)
+                });
+                if changed {
+                    clear_plugin_ui_and_meta_caches(live);
+                }
                 crate::agent_labels::sync_from_local_plugins(&local);
                 live.local_plugins = Some(local);
             }
@@ -627,24 +662,7 @@ impl ShellView {
                 }
             }
             Update::Agents(rows) => {
-                let snaps: BTreeMap<String, String> = live
-                    .agent_rows
-                    .iter()
-                    .filter_map(|r| {
-                        r.last_snapshot
-                            .as_ref()
-                            .map(|s| (r.plugin_id.clone(), s.clone()))
-                    })
-                    .collect();
-                live.agent_rows = rows
-                    .into_iter()
-                    .map(|mut r| {
-                        if r.last_snapshot.is_none() {
-                            r.last_snapshot = snaps.get(&r.plugin_id).cloned();
-                        }
-                        r
-                    })
-                    .collect();
+                live.agent_rows = rows;
                 crate::agent_labels::sync_from_live_agent_rows(&live.agent_rows);
             }
             Update::GlobalRules(snap) => live.global_rules = snap,

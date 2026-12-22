@@ -435,12 +435,20 @@ impl HostKeyPools {
             .cloned()
     }
 
-    pub fn report_last_quota_exhausted(
+    pub fn report_key_outcome(
         &self,
         plugin_id: &str,
         pool_id: &str,
-        retry_after: Option<Duration>,
+        key_id: Option<&str>,
+        outcome: KeyOutcome,
     ) -> bool {
+        if let Some(kid) = key_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if self.entry(plugin_id, pool_id).is_none() {
+                return false;
+            }
+            self.report(plugin_id, pool_id, kid, outcome);
+            return true;
+        }
         let Some(entry) = self.entry(plugin_id, pool_id) else {
             return false;
         };
@@ -451,13 +459,22 @@ impl HostKeyPools {
         let Some(id) = last else {
             return false;
         };
-        self.report(
+        self.report(plugin_id, pool_id, &id.0.to_string(), outcome);
+        true
+    }
+
+    pub fn report_last_quota_exhausted(
+        &self,
+        plugin_id: &str,
+        pool_id: &str,
+        retry_after: Option<Duration>,
+    ) -> bool {
+        self.report_key_outcome(
             plugin_id,
             pool_id,
-            &id.0.to_string(),
+            None,
             KeyOutcome::QuotaExhausted(retry_after),
-        );
-        true
+        )
     }
 
     pub fn has_available_key(&self, plugin_id: &str, pool_id: &str) -> bool {

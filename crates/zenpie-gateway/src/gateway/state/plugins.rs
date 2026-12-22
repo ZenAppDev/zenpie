@@ -151,6 +151,7 @@ impl Shared {
             .collect();
         let mut keep = BTreeSet::new();
         let mut lifecycle_events: Vec<Value> = Vec::new();
+        let mut reloaded_ids: Vec<String> = Vec::new();
         let mut protocol_changed = false;
         for (id, rec) in &mut records {
             let Some(c) = rec.candidate.as_ref() else {
@@ -196,6 +197,9 @@ impl Shared {
                             let info = self.loader.loaded().into_iter().find(|l| &l.id == id);
                             let instantiated = info.as_ref().is_some_and(|l| l.instantiated);
                             if let Some(act) = action {
+                                if act == "reloaded" {
+                                    reloaded_ids.push(id.clone());
+                                }
                                 if slot_name == "protocol" {
                                     protocol_changed = true;
                                 }
@@ -307,7 +311,14 @@ impl Shared {
             self.protocol.invalidate_provider_endpoints();
         }
         if !lifecycle_events.is_empty() {
+            self.revision.fetch_add(1, Ordering::SeqCst);
+            self.discovery_generation.fetch_add(1, Ordering::SeqCst);
+            zenpie_host::discovery::UpdateSummaryCache::invalidate(&self.dirs.cache);
+            lock(&self.effort_clamp).clear();
             self.quota_cache.invalidate();
+            for pid in &reloaded_ids {
+                self.provider_models.invalidate_plugin(pid);
+            }
         }
         self.reconcile_inactive_provider_plugins(&BTreeSet::new(), &prev_active_providers);
 
@@ -526,6 +537,25 @@ impl Shared {
         self.refresh_plugins().await
     }
 
+    pub(crate) fn on_plugin_mutated(
+        &self,
+        id: &str,
+        binary_changed: bool,
+        event: &str,
+        data: Value,
+    ) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.discovery_generation.fetch_add(1, Ordering::SeqCst);
+        zenpie_host::discovery::UpdateSummaryCache::invalidate(&self.dirs.cache);
+        if binary_changed {
+            lock(&self.effort_clamp).clear();
+            self.quota_cache.invalidate();
+            self.protocol.invalidate_provider_endpoints();
+            self.provider_models.invalidate_plugin(id);
+        }
+        self.emit(event, data);
+    }
+
     pub async fn reload_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
         let _refresh_guard = self.refresh_lock.lock().await;
         let _ = self.guard.release(id);
@@ -549,8 +579,6 @@ impl Shared {
             .await
             .map_err(|e| GatewayError::Invalid(e.to_string()))?;
         self.protocol.invalidate_cache();
-        self.protocol.invalidate_provider_endpoints();
-        self.quota_cache.invalidate();
         if is_observer {
             self.pipeline.reconcile_observers(self).await;
         }
@@ -571,7 +599,7 @@ impl Shared {
             }),
             &[],
         );
-        self.emit("plugin.reloaded", json!({"id": id}));
+        self.on_plugin_mutated(id, true, "plugin.reloaded", json!({"id": id}));
         Ok(())
     }
 

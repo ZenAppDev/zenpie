@@ -417,9 +417,41 @@ impl SyncExecutor {
                 )?,
                 SyncOp::ManageOwnedFile { path, content } => {
                     let real = self.resolve(caps, path)?;
-                    let slot = work.slot(path, real)?;
-                    slot.after = content.clone();
-                    slot.after_sha256 = content.as_deref().map(inline_sha);
+                    if content.is_none() {
+                        if let Some((sha, len, is_binary)) =
+                            self.stat_cache.hash_file(&real, path)?
+                        {
+                            let before_text = if is_binary {
+                                None
+                            } else {
+                                read_text(&real, path)?
+                            };
+                            work.upsert(FileChange {
+                                path: path.clone(),
+                                real,
+                                before: before_text,
+                                after: None,
+                                before_sha256: Some(sha),
+                                after_sha256: None,
+                                before_bytes: len,
+                                after_bytes: 0,
+                                source_real: None,
+                                group: ChangeGroup::Config,
+                                is_binary,
+                            });
+                        } else if let Some(existing) =
+                            work.files.iter_mut().find(|f| f.real == real)
+                        {
+                            existing.after = None;
+                            existing.after_sha256 = None;
+                            existing.after_bytes = 0;
+                            existing.source_real = None;
+                        }
+                    } else {
+                        let slot = work.slot(path, real)?;
+                        slot.after = content.clone();
+                        slot.after_sha256 = content.as_deref().map(inline_sha);
+                    }
                 }
                 SyncOp::Keychain { .. } => {
                     let Some(change) = keychain_change(op) else {
@@ -527,16 +559,18 @@ impl SyncExecutor {
             }
         }
 
-        if !preview.keychain.is_empty() {
+        let keychain_store = if !preview.keychain.is_empty() {
             let store = self
                 .keychain
                 .as_ref()
                 .ok_or_else(|| SyncError::Unsupported("当前平台不支持系统钥匙串".into()))?;
             for change in &preview.keychain {
                 keychain::validate(change)?;
-                store.apply(change).map_err(SyncError::Io)?;
             }
-        }
+            Some(store)
+        } else {
+            None
+        };
 
         let mut created: Vec<PathBuf> = Vec::new();
         for c in preview.changes.iter().filter(|c| c.exists_after()) {
@@ -592,6 +626,33 @@ impl SyncExecutor {
                 }
             } else {
                 self.stat_cache.invalidate(&c.real);
+            }
+        }
+
+        if let Some(store) = keychain_store {
+            let mut written_keychain: Vec<&KeychainChange> = Vec::new();
+            for change in &preview.keychain {
+                if let Err(err) = store.apply(change) {
+                    for prev in written_keychain.iter().rev() {
+                        if prev.value.is_some() {
+                            let _ = store.apply(&KeychainChange {
+                                service: prev.service.clone(),
+                                account: prev.account.clone(),
+                                env_key: None,
+                                value: None,
+                                trusted_apps: Vec::new(),
+                            });
+                        }
+                    }
+                    for entry in snap.entries.iter().rev() {
+                        let _ = restore_entry(&snap_dir, entry);
+                        self.stat_cache.invalidate(&entry.real);
+                    }
+                    remove_empty_dirs(&created);
+                    let _ = std::fs::remove_dir_all(&snap_dir);
+                    return Err(SyncError::Io(err));
+                }
+                written_keychain.push(change);
             }
         }
 

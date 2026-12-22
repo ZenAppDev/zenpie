@@ -10,8 +10,7 @@ use crate::pages::Status;
 use crate::plugins::resolve_plugin_icon_svg;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    c, hairline_h, label, section_heading, state_layer_hover, status_pill, subtle_pill,
-    tonal_section,
+    hairline_h, label, section_heading, state_layer_hover, status_pill, subtle_pill, surface_card,
 };
 use crate::ui::state::LiveMatrix;
 use crate::ui::svg_icon::plugin_icon_badge;
@@ -149,12 +148,11 @@ pub(super) fn render_pipeline_observer_section(
                     probed_rows.push((display_name.to_string(), subtitle.clone()));
 
                     ui.key(("obs-card", idx, &obs.plugin_id), |ui| {
-                        tonal_section(ui, p)
+                        surface_card(ui, p)
                             .w_fill()
                             .min_w(0.0)
                             .p(16.0)
                             .gap(12.0)
-                            .border(1.0, c(p.hairline))
                             .hover(|s| s.bg(hover_bg))
                             .justify_between()
                             .show(|ui| {

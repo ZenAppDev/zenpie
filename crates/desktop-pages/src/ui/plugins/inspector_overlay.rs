@@ -1,5 +1,5 @@
 use crate::ui::components::ContainerDynExt;
-use cpui::{Key, Ui};
+use cpui::Ui;
 
 use super::inspector::{InspectorSyncInput, PluginInspectorState};
 use super::inspector_render::InspectorHostAction;
@@ -10,8 +10,8 @@ use crate::plugins::{InstalledPluginRow, resolve_installed_description};
 use crate::shell::{PageId, SettingsSection};
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
-use crate::ui::components::{floating_page_drawer, hairline_h, label};
-use crate::ui::motion::slide_over_progress;
+use crate::ui::components::{hairline_h, label, modal_window_sized};
+use crate::ui::motion::modal_progress;
 
 impl ShellView {
     pub(super) fn render_plugin_inspector_slide_over(
@@ -21,7 +21,7 @@ impl ShellView {
     ) {
         let p = *self.palette();
         let is_open = row.is_some();
-        let progress = slide_over_progress(
+        let progress = modal_progress(
             ui,
             "plugin-inspector-slide-over",
             is_open,
@@ -131,7 +131,12 @@ impl ShellView {
         let mut close_requested = false;
         let mut host_action: Option<InspectorHostAction> = None;
 
-        let drawer = floating_page_drawer(ui, &p, progress, |ui| {
+        let allow_escape = is_open
+            && !self.palette_open
+            && !self.remote_sheet_open
+            && !self.models_ui.key_sheets.has_open_sheet();
+
+        let modal = modal_window_sized(ui, &p, 580.0, 660.0, progress, allow_escape, |ui| {
             if let Some(insp) = inspector_slot.as_mut() {
                 host_action = insp.render_panel(self, ui, clock_offset);
             } else if let Some(title) = &closing_title {
@@ -141,7 +146,7 @@ impl ShellView {
                 hairline_h(ui, &p);
             }
         });
-        if is_open && drawer.outside_clicked {
+        if is_open && modal.should_close() {
             close_requested = true;
         }
 
@@ -154,15 +159,6 @@ impl ShellView {
         }
         if let Some((msg, is_error)) = pending_toast {
             self.push_toast(msg, is_error);
-        }
-
-        if is_open
-            && !self.palette_open
-            && !self.remote_sheet_open
-            && !self.models_ui.key_sheets.has_open_sheet()
-            && ui.take_key(Key::Escape)
-        {
-            close_requested = true;
         }
 
         if close_requested {

@@ -1,15 +1,16 @@
 use super::model_picker::ModelPickerEntry;
-use super::sheets::{model_option_meta_line, render_drawer_header};
+use super::sheets::model_option_meta_line;
 use super::{AgentUiAction, with_agents_ui};
 use crate::agent_sync::AgentSyncPolicy;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    bounded_scroll_box, c, floating_page_drawer, hairline_h, label, pointer_on_hover,
-    scroll_column, segmented_control, state_layer_hover, weight,
+    bounded_scroll_box, c, hairline_h, label, modal_footer_bar, modal_header_bar,
+    modal_window_sized, pointer_on_hover, scroll_column, segmented_control, state_layer_hover,
+    weight,
 };
-use crate::ui::motion::slide_over_progress;
-use cpui::{Key, Ui};
+use crate::ui::motion::modal_progress;
+use cpui::Ui;
 use cpui_icons::IconName;
 use std::collections::BTreeMap;
 
@@ -104,7 +105,7 @@ pub fn render_agent_tier_sheet(
     actions: &mut Vec<AgentUiAction>,
 ) -> bool {
     let is_open = with_agents_ui(|s| s.tier_sheet.is_some());
-    let progress = slide_over_progress(ui, "agent-tier-sheet", is_open, reduce_motion);
+    let progress = modal_progress(ui, "agent-tier-sheet", is_open, reduce_motion);
     if !is_open || progress <= 0.0 {
         return false;
     }
@@ -112,20 +113,20 @@ pub fn render_agent_tier_sheet(
         return false;
     };
 
-    let mut close_sheet = allow_escape && ui.take_key(Key::Escape);
+    let mut close_sheet = false;
     let mut save_policy: Option<AgentSyncPolicy> = None;
     let title = format!("选择 {} 档位模型", state.agent_name);
     let subtitle = "分别指定 Opus / Sonnet / Haiku 与子代理模型；未指定时跟随主模型。";
 
-    let drawer = floating_page_drawer(ui, p, progress, |ui| {
-        if render_drawer_header(ui, p, &title, subtitle) {
+    let modal = modal_window_sized(ui, p, 540.0, 620.0, progress, allow_escape, |ui| {
+        if modal_header_bar(ui, p, &title, Some(subtitle)).clicked() {
             close_sheet = true;
         }
 
         scroll_column(ui)
             .px(20.0)
             .pt(16.0)
-            .pb(20.0)
+            .pb(16.0)
             .gap(12.0)
             .show(|ui| {
                 let labels: Vec<&str> = TIER_MODELS.iter().map(|(_, t)| *t).collect();
@@ -255,27 +256,26 @@ pub fn render_agent_tier_sheet(
                             }
                         });
                     });
-
-                hairline_h(ui, p);
-                ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
-                    if ui.button("取消").ghost().clicked() {
-                        close_sheet = true;
-                    }
-                    if ui.button("保存").primary().clicked() {
-                        let mut next = state.policy.clone();
-                        next.tier_models = state
-                            .selected
-                            .iter()
-                            .filter(|(_, v)| !v.trim().is_empty())
-                            .map(|(k, v)| (k.clone(), v.clone()))
-                            .collect();
-                        save_policy = Some(next);
-                        close_sheet = true;
-                    }
-                });
             });
+
+        modal_footer_bar(ui, p, |ui| {
+            if ui.button("取消").ghost().clicked() {
+                close_sheet = true;
+            }
+            if ui.button("保存").primary().clicked() {
+                let mut next = state.policy.clone();
+                next.tier_models = state
+                    .selected
+                    .iter()
+                    .filter(|(_, v)| !v.trim().is_empty())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                save_policy = Some(next);
+                close_sheet = true;
+            }
+        });
     });
-    if drawer.outside_clicked {
+    if modal.should_close() {
         close_sheet = true;
     }
 

@@ -37,6 +37,35 @@ pub fn validate_storage_key(key: &str) -> Result<(), PluginError> {
     }
 }
 
+fn parse_cas_input(data: &[u8]) -> Result<(Option<u64>, bool, &[u8]), PluginError> {
+    if data.len() >= VOLATILE_CAS_MAGIC.len() && &data[..8] == VOLATILE_CAS_MAGIC {
+        if data.len() < 16 {
+            return Err(PluginError::invalid_input("存储 CAS 帧长度不足 16 字节"));
+        }
+        let mut ver_bytes = [0u8; 8];
+        ver_bytes.copy_from_slice(&data[8..16]);
+        Ok((Some(u64::from_le_bytes(ver_bytes)), true, &data[16..]))
+    } else {
+        Ok((None, false, data))
+    }
+}
+
+fn frame_cas(version: u64, payload: &[u8]) -> Vec<u8> {
+    let mut framed = Vec::with_capacity(16 + payload.len());
+    framed.extend_from_slice(VOLATILE_CAS_MAGIC);
+    framed.extend_from_slice(&version.to_le_bytes());
+    framed.extend_from_slice(payload);
+    framed
+}
+
+fn strip_legacy_cas_prefix(raw: &[u8]) -> &[u8] {
+    if raw.len() >= 16 && &raw[..8] == VOLATILE_CAS_MAGIC {
+        &raw[16..]
+    } else {
+        raw
+    }
+}
+
 #[derive(Debug, Default)]
 struct VolatileEntry {
     version: u64,
@@ -50,10 +79,17 @@ struct PluginVolatileStore {
     total_bytes: usize,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct PersistentEntry {
+    version: u64,
+    cas_framed: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct DirStorage {
     plugins_dir: PathBuf,
     volatile: Arc<Mutex<BTreeMap<String, PluginVolatileStore>>>,
+    persistent: Arc<Mutex<BTreeMap<(String, String), PersistentEntry>>>,
 }
 
 impl DirStorage {
@@ -61,6 +97,7 @@ impl DirStorage {
         Self {
             plugins_dir: plugins_dir.into(),
             volatile: Arc::new(Mutex::new(BTreeMap::new())),
+            persistent: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -76,30 +113,14 @@ impl DirStorage {
         let map = self.volatile.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = map.get(plugin_id)?.entries.get(key)?;
         if entry.cas_framed {
-            let mut framed = Vec::with_capacity(16 + entry.payload.len());
-            framed.extend_from_slice(VOLATILE_CAS_MAGIC);
-            framed.extend_from_slice(&entry.version.to_le_bytes());
-            framed.extend_from_slice(&entry.payload);
-            Some(framed)
+            Some(frame_cas(entry.version, &entry.payload))
         } else {
             Some(entry.payload.clone())
         }
     }
 
     fn write_volatile(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError> {
-        let (expected_ver, cas_framed, payload) =
-            if data.len() >= VOLATILE_CAS_MAGIC.len() && &data[..8] == VOLATILE_CAS_MAGIC {
-                if data.len() < 16 {
-                    return Err(PluginError::invalid_input(
-                        "易失存储 CAS 帧长度不足 16 字节",
-                    ));
-                }
-                let mut ver_bytes = [0u8; 8];
-                ver_bytes.copy_from_slice(&data[8..16]);
-                (Some(u64::from_le_bytes(ver_bytes)), true, &data[16..])
-            } else {
-                (None, false, data)
-            };
+        let (expected_ver, cas_framed, payload) = parse_cas_input(data)?;
 
         if payload.len() > MAX_VOLATILE_VALUE_BYTES {
             return Err(PluginError::new(
@@ -184,6 +205,67 @@ impl DirStorage {
             map.remove(plugin_id);
         }
     }
+
+    fn read_persistent(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError> {
+        let map = self
+            .persistent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let raw = match std::fs::read(self.path(plugin_id, key)) {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_err(&e)),
+        };
+        let payload = strip_legacy_cas_prefix(&raw);
+        let entry = map.get(&(plugin_id.to_string(), key.to_string())).copied();
+        if let Some(meta) = entry
+            && meta.cas_framed
+        {
+            Ok(Some(frame_cas(meta.version, payload)))
+        } else if payload.len() == raw.len() {
+            Ok(Some(raw))
+        } else {
+            Ok(Some(payload.to_vec()))
+        }
+    }
+
+    fn write_persistent(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError> {
+        let (expected_ver, cas_framed, payload) = parse_cas_input(data)?;
+        let mut map = self
+            .persistent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let map_key = (plugin_id.to_string(), key.to_string());
+        let actual_ver = map.get(&map_key).map_or(0, |e| e.version);
+        if let Some(expected) = expected_ver
+            && actual_ver != expected
+        {
+            return Err(PluginError::new(
+                ErrorCode::StateMismatch,
+                "持久化存储键并发版本冲突",
+            ));
+        }
+        zenpie_x::atomic_write(&self.path(plugin_id, key), payload).map_err(|e| io_err(&e))?;
+        let next_version = actual_ver.wrapping_add(1).max(1);
+        map.insert(
+            map_key,
+            PersistentEntry {
+                version: next_version,
+                cas_framed,
+            },
+        );
+        Ok(())
+    }
+
+    fn delete_persistent(&self, plugin_id: &str, key: &str) -> Result<(), PluginError> {
+        let mut map = self
+            .persistent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        zenpie_x::remove_if_exists(&self.path(plugin_id, key)).map_err(|e| io_err(&e))?;
+        map.remove(&(plugin_id.to_string(), key.to_string()));
+        Ok(())
+    }
 }
 
 pub(super) fn io_err(e: &std::io::Error) -> PluginError {
@@ -196,11 +278,7 @@ impl PluginStorage for DirStorage {
         if Self::is_volatile(key) {
             return Ok(self.read_volatile(plugin_id, key));
         }
-        match std::fs::read(self.path(plugin_id, key)) {
-            Ok(v) => Ok(Some(v)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(io_err(&e)),
-        }
+        self.read_persistent(plugin_id, key)
     }
 
     fn write(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError> {
@@ -208,7 +286,7 @@ impl PluginStorage for DirStorage {
         if Self::is_volatile(key) {
             return self.write_volatile(plugin_id, key, data);
         }
-        zenpie_x::atomic_write(&self.path(plugin_id, key), data).map_err(|e| io_err(&e))
+        self.write_persistent(plugin_id, key, data)
     }
 
     fn delete(&self, plugin_id: &str, key: &str) -> Result<(), PluginError> {
@@ -217,7 +295,7 @@ impl PluginStorage for DirStorage {
             self.delete_volatile(plugin_id, key);
             return Ok(());
         }
-        zenpie_x::remove_if_exists(&self.path(plugin_id, key)).map_err(|e| io_err(&e))
+        self.delete_persistent(plugin_id, key)
     }
 
     fn clear_volatile(&self, plugin_id: &str) {

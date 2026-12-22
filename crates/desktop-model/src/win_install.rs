@@ -378,21 +378,72 @@ pub enum SelfInstallOutcome {
     FallbackInPlace(String),
 }
 
-fn request_tray_quit_for_install(runtime: &std::path::Path) {
-    let runtime_dir = runtime.to_path_buf();
-    let _ = std::thread::Builder::new()
-        .name("zenpie-tray-quit-install".into())
-        .spawn(move || {
-            let ep = zenpie_x::ipc::Endpoint::for_named(&runtime_dir, "zenpie-tray");
-            if zenpie_x::ipc::call_blocking_ok(
-                &ep,
-                br#"{"cmd":"quit"}"#,
-                std::time::Duration::from_millis(500),
-            ) {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
-        })
-        .and_then(|h| h.join().map_err(|_| std::io::Error::other("join failed")));
+fn probe_exe_semver_blocking(exe: &Path) -> Option<zenpie_x::ota::SemVer> {
+    if !exe.is_file() {
+        return None;
+    }
+    let mut cmd = Command::new(exe);
+    zenpie_x::process::configure_no_window(&mut cmd);
+    let output = cmd
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let parsed = crate::daemonctl::parse_daemon_version_output(&raw)?;
+    zenpie_x::ota::SemVer::parse(&parsed)
+}
+
+fn should_upgrade_locked_install(current_exe: &Path, installed_exe: &Path) -> bool {
+    if files_identical_by_sha256(current_exe, installed_exe).unwrap_or(false) {
+        return false;
+    }
+    match (
+        probe_exe_semver_blocking(current_exe),
+        probe_exe_semver_blocking(installed_exe),
+    ) {
+        (Some(cur), Some(inst)) => cur >= inst,
+        _ => true,
+    }
+}
+
+fn quiesce_named_ipc_blocking(runtime: &Path, name: &str, timeout: std::time::Duration) {
+    let ep = zenpie_x::ipc::Endpoint::for_named(runtime, name);
+    let sent = zenpie_x::ipc::call_blocking_ok(
+        &ep,
+        br#"{"cmd":"quiesce_for_update"}"#,
+        std::time::Duration::from_millis(600),
+    ) || zenpie_x::ipc::call_blocking_ok(
+        &ep,
+        br#"{"cmd":"quit"}"#,
+        std::time::Duration::from_millis(600),
+    );
+    if !sent {
+        return;
+    }
+    let started = std::time::Instant::now();
+    while started.elapsed() < timeout {
+        if !zenpie_x::ipc::call_blocking_ok(
+            &ep,
+            br#"{"cmd":"ping"}"#,
+            std::time::Duration::from_millis(250),
+        ) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn wait_for_windows_image_unmapped(exe: &Path, timeout: std::time::Duration) {
+    let started = std::time::Instant::now();
+    while started.elapsed() < timeout && crate::daemonctl::is_windows_image_locked(exe) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 pub fn maybe_self_install<F>(
@@ -425,7 +476,9 @@ where
     };
 
     if report.outcome == CopyOutcome::Locked {
-        if signal_existing(&dirs.runtime) {
+        let mut signal = Some(signal_existing);
+        let should_upgrade = should_upgrade_locked_install(&ctx.current_exe, &report.exe_path);
+        if !should_upgrade && signal.take().is_some_and(|f| f(&dirs.runtime)) {
             let _ = ensure_windows_shortcuts(dirs);
             let _ = sync_autostart_if_enabled(&report.exe_path);
             return SelfInstallOutcome::FocusedExisting {
@@ -433,14 +486,32 @@ where
             };
         }
 
-        request_tray_quit_for_install(&dirs.runtime);
+        quiesce_named_ipc_blocking(
+            &dirs.runtime,
+            "zenpie-gui",
+            std::time::Duration::from_secs(5),
+        );
+        quiesce_named_ipc_blocking(
+            &dirs.runtime,
+            "zenpie-tray",
+            std::time::Duration::from_secs(5),
+        );
         let _ = crate::daemonctl::stop_local_daemon_blocking(
             &dirs.runtime,
             Some(&report.exe_path),
             std::time::Duration::from_secs(10),
         );
+        wait_for_windows_image_unmapped(&report.exe_path, std::time::Duration::from_secs(3));
         if let Ok(retried) = install_binary_into(&ctx.current_exe, &ctx.canonical_bin_dir) {
             report = retried;
+        }
+        if report.outcome == CopyOutcome::Locked && signal.take().is_some_and(|f| f(&dirs.runtime))
+        {
+            let _ = ensure_windows_shortcuts(dirs);
+            let _ = sync_autostart_if_enabled(&report.exe_path);
+            return SelfInstallOutcome::FocusedExisting {
+                installed_exe: report.exe_path,
+            };
         }
     }
 

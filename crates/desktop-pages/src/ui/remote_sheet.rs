@@ -1,5 +1,5 @@
 use crate::ui::components::ContainerDynExt;
-use cpui::{Color, Key, Place, Ui};
+use cpui::Ui;
 use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::NetworkZone;
@@ -13,9 +13,10 @@ use crate::session::{Command, ConnectRemoteRequest, RemoteProbeReport};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, c_alpha, hairline_h, info_pill, label, mono_text, pointer_on_hover, status_pill, weight,
+    c, c_alpha, label, modal_footer_bar, modal_header_bar, modal_window_sized, mono_text,
+    pointer_on_hover, scroll_column, status_pill, weight,
 };
-use crate::ui::motion::{motion_for, mount_gated_shimmer, overlay_shadow};
+use crate::ui::motion::{modal_progress, mount_gated_shimmer};
 
 #[derive(Debug)]
 pub(super) struct RemotePairingSheetState {
@@ -305,20 +306,16 @@ impl ShellView {
     }
 
     pub(super) fn remote_pairing_sheet_overlay(&mut self, ui: &mut Ui<'_>) {
-        let shown = ui.animate_with(
+        let shown = modal_progress(
+            ui,
             "remote-pairing-presence",
-            if self.remote_sheet_open { 1.0 } else { 0.0 },
-            motion_for(self.reduce_motion, 0.16),
+            self.remote_sheet_open,
+            self.reduce_motion,
         );
         if shown <= 0.01 {
             if !self.remote_sheet_open {
                 self.remote_sheet = None;
             }
-            return;
-        }
-
-        if self.remote_sheet_open && ui.take_key(Key::Escape) {
-            self.close_remote_pairing_sheet();
             return;
         }
 
@@ -344,80 +341,54 @@ impl ShellView {
                 _ => None,
             });
 
-        let scrim_alpha = if p.is_dark() { 0.50 } else { 0.24 } * shown;
-        let offset_y = 8.0 * (1.0 - shown);
-        let (sh_blur, sh_off, sh_col) = overlay_shadow(&p);
-
         let mut close_clicked = false;
         let mut paste_clicked = false;
         let mut probe_clicked = false;
         let mut submit_clicked = false;
 
-        let (_, scrim_resp) = ui
-            .overlay(Place::Fill)
-            .pt(64.0 + offset_y)
-            .bg(Color::hex(0x000000).alpha(scrim_alpha))
-            .items_center()
-            .show_with_response(|ui| {
+        let modal = modal_window_sized(
+            ui,
+            &p,
+            size::REMOTE_SHEET_W,
+            560.0,
+            shown,
+            !connect_busy,
+            |ui| {
+                if modal_header_bar(
+                    ui,
+                    &p,
+                    "连接远程服务器",
+                    Some("Docker / 云服务器 · 粘贴配对串或填写管理地址"),
+                )
+                .clicked()
+                {
+                    close_clicked = true;
+                }
 
-                let _ = ui
-                    .column()
-                    .w(size::REMOTE_SHEET_W)
-                    .p(18.0)
-                    .gap(14.0)
-                    .rounded(size::SHEET_RADIUS)
-                    .bg(c_alpha(p.elevated, p.elevated_alpha))
-                    .border(1.0, c(p.border_strong))
-                    .shadow(sh_blur, sh_off, sh_col)
-                    .opacity(shown)
-                    .show_with_response(|ui| {
-
+                scroll_column(ui).px(20.0).py(16.0).gap(14.0).show(|ui| {
+                    ui.column().w_fill().gap(5.0).show(|ui| {
                         ui.row()
                             .w_fill()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
-                            .gap(10.0)
+                            .gap(8.0)
                             .show(|ui| {
-                                ui.row().items_center().gap(8.0).show(|ui| {
-                                    info_pill(ui, &p, "Docker / 远程");
-                                    label(ui, (16.0, 600, 22.0), p.text_primary, "连接远程服务器");
-                                });
-                                if ui
-                                    .button("关闭")
-                                    .icon(IconName::Close)
-                                    .ghost()
-                                    .icon_only()
-                                    .tooltip("关闭")
-                                    .clicked()
-                                {
-                                    close_clicked = true;
-                                }
-                            });
-
-
-                        ui.column().w_fill().gap(5.0).show(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(8.0)
-                                .show(|ui| {
-                                    label(
+                                label(
+                                    ui,
+                                    type_scale::BODY,
+                                    p.text_primary,
+                                    "配对串或管理接口地址",
+                                )
+                                .font_weight(weight(600));
+                                if let Some(mask) = &state.extracted_admin_mask {
+                                    status_pill(
                                         ui,
-                                        type_scale::BODY,
-                                        p.text_primary,
-                                        "配对串或管理接口地址",
-                                    )
-                                    .font_weight(weight(600));
-                                    if let Some(mask) = &state.extracted_admin_mask {
-                                        status_pill(
-                                            ui,
-                                            &p,
-                                            Status::Ok,
-                                            format!("已隐藏配对密钥 {mask}"),
-                                        );
-                                    }
+                                        &p,
+                                        Status::Ok,
+                                        format!("已隐藏配对密钥 {mask}"),
+                                    );
+                                }
                                 });
 
                             ui.row().w_fill().items_center().gap(8.0).show(|ui| {
@@ -568,49 +539,50 @@ impl ShellView {
                             connect_err.as_deref(),
                         );
 
-                        hairline_h(ui, &p);
+                });
 
+                modal_footer_bar(ui, &p, |ui| {
+                    ui.row()
+                        .w_fill()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .show(|ui| {
+                            if ui
+                                .button(if probe_testing {
+                                    "正在测试…"
+                                } else {
+                                    "测试连接"
+                                })
+                                .outline()
+                                .disabled(probe_testing || connect_busy)
+                                .clicked()
+                            {
+                                probe_clicked = true;
+                            }
 
-                        ui.row()
-                            .w_fill()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(8.0)
-                            .show(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
+                                if ui.button("取消").ghost().clicked() {
+                                    close_clicked = true;
+                                }
                                 if ui
-                                    .button(if probe_testing {
-                                        "正在测试…"
+                                    .button(if connect_busy {
+                                        "正在连接…"
                                     } else {
-                                        "测试连接"
+                                        "保存并连接"
                                     })
-                                    .outline()
-                                    .disabled(probe_testing || connect_busy)
+                                    .primary()
+                                    .disabled(connect_busy)
                                     .clicked()
                                 {
-                                    probe_clicked = true;
+                                    submit_clicked = true;
                                 }
-
-                                ui.row().items_center().gap(8.0).show(|ui| {
-                                    if ui.button("取消").ghost().clicked() {
-                                        close_clicked = true;
-                                    }
-                                    if ui
-                                        .button(if connect_busy {
-                                            "正在连接…"
-                                        } else {
-                                            "保存并连接"
-                                        })
-                                        .primary()
-                                        .disabled(connect_busy)
-                                        .clicked()
-                                    {
-                                        submit_clicked = true;
-                                    }
-                                });
                             });
-                    });
-            });
+                        });
+                });
+            },
+        );
 
         if paste_clicked {
             let clip = ui.clipboard_text();
@@ -639,7 +611,7 @@ impl ShellView {
             let _ = sender.send(cmd);
         }
 
-        if close_clicked || scrim_resp.clicked() {
+        if close_clicked || (modal.should_close() && !connect_busy) {
             self.close_remote_pairing_sheet();
         }
     }

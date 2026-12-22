@@ -4,11 +4,11 @@ use crate::session::{Command, WorkspaceServerSummary, WorkspaceTarget};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, c_alpha, dot, drawer_header_bar, floating_page_drawer, hairline_h, label, mask_account,
-    mono_chip, mono_text, scroll_column, subtle_pill, weight,
+    ModalSize, c, c_alpha, dot, hairline_h, label, mask_account, modal_footer_bar,
+    modal_header_bar, modal_window, mono_chip, mono_text, scroll_column, subtle_pill, weight,
 };
-use crate::ui::motion::slide_over_progress;
-use cpui::{Key, Ui};
+use crate::ui::motion::modal_progress;
+use cpui::Ui;
 use std::collections::BTreeSet;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{PeerHealth, PeerInfo};
@@ -217,7 +217,7 @@ pub fn render_peer_sheet(
         reduce_motion,
         allow_escape,
     } = ctx;
-    let progress = slide_over_progress(ui, "settings-peer-form-drawer", state.open, reduce_motion);
+    let progress = modal_progress(ui, "settings-peer-form-drawer", state.open, reduce_motion);
     if !state.open || progress <= 0.0 {
         return None;
     }
@@ -256,8 +256,8 @@ pub fn render_peer_sheet(
     let mut submit_cmd: Option<Command> = None;
     let mut started_probe_id: Option<String> = None;
 
-    let drawer = floating_page_drawer(ui, p, progress, |ui| {
-        if drawer_header_bar(ui, p, title, subtitle_buf.as_deref()).clicked() {
+    let modal = modal_window(ui, p, ModalSize::Standard, progress, allow_escape, |ui| {
+        if modal_header_bar(ui, p, title, subtitle_buf.as_deref()).clicked() {
             close_now = true;
         }
         scroll_column(ui)
@@ -441,8 +441,8 @@ pub fn render_peer_sheet(
                 });
             });
 
-        hairline_h(ui, p);
         if is_edit {
+            hairline_h(ui, p);
             ui.row()
                 .w_fill()
                 .px(20.0)
@@ -483,32 +483,26 @@ pub fn render_peer_sheet(
                     });
                 });
         } else {
-            ui.row()
-                .w_fill()
-                .px(20.0)
-                .py(12.0)
-                .justify_end()
-                .gap(8.0)
-                .show(|ui| {
-                    if ui.button("取消").ghost().clicked() {
-                        close_now = true;
-                    }
-                    if ui.button("保存并连接").primary().clicked() {
-                        match state.build_command() {
-                            Ok(cmd) => {
-                                submit_cmd = Some(cmd);
-                                close_now = true;
-                            }
-                            Err(err) => {
-                                state.error = Some(err);
-                            }
+            modal_footer_bar(ui, p, |ui| {
+                if ui.button("取消").ghost().clicked() {
+                    close_now = true;
+                }
+                if ui.button("保存并连接").primary().clicked() {
+                    match state.build_command() {
+                        Ok(cmd) => {
+                            submit_cmd = Some(cmd);
+                            close_now = true;
+                        }
+                        Err(err) => {
+                            state.error = Some(err);
                         }
                     }
-                });
+                }
+            });
         }
     });
 
-    if drawer.outside_clicked || (allow_escape && ui.take_key(Key::Escape)) {
+    if modal.should_close() {
         close_now = true;
     }
     if let Some(cmd) = submit_cmd

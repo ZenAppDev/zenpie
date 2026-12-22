@@ -8,9 +8,13 @@ use axum::extract::{Path as UrlPath, Query, State};
 use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use zenpie_api::{CacheMode, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse};
+use zenpie_api::{
+    CacheMode, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse, RebindSourceResult,
+};
 use zenpie_host::TrustRecord;
-use zenpie_host::discovery::{self, InstallState, Source, Sources, UpdateDiff, UpdateStatus};
+use zenpie_host::discovery::{
+    self, InstallState, Source, Sources, Staged, UpdateDiff, UpdateStatus,
+};
 
 use super::{cleanup_staging_dirs, de, fresh_ttl_secs, read_manifest, remove_dir_all_resilient};
 use crate::gateway::admin::AdminError;
@@ -22,6 +26,15 @@ impl Shared {
         &self,
         id: &str,
         source: Option<&str>,
+    ) -> Result<UpdateDiff, GatewayError> {
+        self.preview_with_force(id, source, false).await
+    }
+
+    pub async fn preview_with_force(
+        &self,
+        id: &str,
+        source: Option<&str>,
+        force: bool,
     ) -> Result<UpdateDiff, GatewayError> {
         discovery::check_plugin_id(id).map_err(de)?;
         let (dir, current) = match discovery::find_installed_plugin_dir(&self.dirs.plugins(), id) {
@@ -53,7 +66,7 @@ impl Shared {
                 &self.dirs.cache,
                 zenpie_x::now_unix_secs(),
                 fresh_ttl_secs(),
-                true,
+                force,
             )
             .await
             .map_err(de)?;
@@ -246,11 +259,49 @@ impl Shared {
         })?;
         let _ = self.guard.release(id);
         self.refresh_plugins().await?;
-        self.emit(
+        self.on_plugin_mutated(
+            id,
+            true,
             "plugin.exclusive_switched",
             json!({"id": id, "displaced": displaced}),
         );
         Ok(json!({"ok": true, "active": id, "displaced": displaced}))
+    }
+
+    pub fn discard_staged(&self, id: &str) {
+        let dir = lock(&self.staged).remove(id).map(|s| s.dir);
+        Staged::discard(&self.dirs.plugins(), &self.dirs.state, id, dir.as_deref());
+    }
+
+    pub fn rebind_plugin_source(&self, id: &str) -> Result<String, GatewayError> {
+        let sources = self.sources()?;
+        let st = discovery::rebind_installed_to_registry(
+            &self.dirs.plugins(),
+            &self.dirs.data,
+            id,
+            &sources,
+        )
+        .map_err(de)?;
+        let label = st.source_label();
+        let source_id = st
+            .source_id
+            .unwrap_or_else(|| discovery::OFFICIAL_SOURCE_ID.to_string());
+        if let Some(rec) = lock(&self.plugins).get_mut(id) {
+            if let Some(cand) = rec.candidate.as_mut() {
+                cand.source = label.clone();
+            }
+            if rec.rejected_source.is_some() {
+                rec.rejected_source = Some(label);
+            }
+        }
+        InstallState::clear_auto_update_suppression(&self.dirs.data, id);
+        self.on_plugin_mutated(
+            id,
+            false,
+            "plugin.state_changed",
+            json!([{"id": id, "source": source_id}]),
+        );
+        Ok(source_id)
     }
 
     pub async fn remove_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
@@ -349,6 +400,9 @@ impl Shared {
         }
         remove_dir_all_resilient(&rollback).map_err(de)?;
         InstallState::remove(&self.dirs.data, id).map_err(de)?;
+        InstallState::clear_auto_update_suppression(&self.dirs.data, id);
+        self.provider_models
+            .set_plugin_anonymous_providers(id, BTreeSet::new());
         self.refresh_plugins().await?;
         if was_provider_or_routed {
             let removed = std::collections::BTreeSet::from([id.to_string()]);
@@ -357,7 +411,7 @@ impl Shared {
         if pipeline_changed {
             self.emit("pipeline.updated", json!({"removed": id}));
         }
-        self.emit("plugin.removed", json!({"id": id}));
+        self.on_plugin_mutated(id, true, "plugin.removed", json!({"id": id}));
         Ok(())
     }
 
@@ -437,7 +491,10 @@ impl Shared {
             let rolled = self.rollback_plugin(id).await?;
             return Ok(json!({"applied": false, "rolled_back": rolled, "reason": reason}));
         }
-        self.emit(
+        InstallState::clear_auto_update_suppression(&self.dirs.data, id);
+        self.on_plugin_mutated(
+            id,
+            true,
             "plugin.updated",
             json!({"id": id, "version": staged.manifest.version}),
         );
@@ -460,7 +517,13 @@ impl Shared {
         }
         self.save_ledger()?;
         self.refresh_plugins().await?;
-        self.emit("plugin.rolled_back", json!({"id": id, "version": version}));
+        InstallState::clear_auto_update_suppression(&self.dirs.data, id);
+        self.on_plugin_mutated(
+            id,
+            true,
+            "plugin.rolled_back",
+            json!({"id": id, "version": version}),
+        );
         Ok(version)
     }
 
@@ -492,7 +555,17 @@ impl Shared {
             }
         };
         st.pinned = pinned;
-        st.save(&self.dirs.data, id).map_err(de)
+        st.save(&self.dirs.data, id).map_err(de)?;
+        if let Some(rec) = lock(&self.plugins).get_mut(id) {
+            rec.pinned = pinned;
+        }
+        self.on_plugin_mutated(
+            id,
+            false,
+            "plugin.state_changed",
+            json!([{"id": id, "pinned": pinned}]),
+        );
+        Ok(())
     }
 
     pub async fn update_unchanged_perms(self: &Arc<Self>) -> Result<Value, GatewayError> {
@@ -502,12 +575,9 @@ impl Shared {
             let UpdateStatus::UpdateAvailable { id, .. } = u else {
                 continue;
             };
-            let diff = self.preview(&id, None).await?;
+            let diff = self.preview_with_force(&id, None, false).await?;
             if diff.requires_individual_confirmation {
-                if let Some(staged) = lock(&self.staged).remove(&id) {
-                    let _ = std::fs::remove_dir_all(&staged.dir);
-                }
-                discovery::remove_staged_meta(&self.dirs.state, &id);
+                self.discard_staged(&id);
                 needs_review.push(
                     json!({"id": id, "added": diff.added, "kind_escalated": diff.kind_escalated}),
                 );
@@ -539,9 +609,17 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
         .route(zenpie_api::paths::INSTALL, post(install_preview))
         .route("/api/v1/plugins/{id}/update/preview", post(update_preview))
         .route("/api/v1/plugins/{id}/update/apply", post(update_apply))
+        .route(
+            "/api/v1/plugins/{id}/update/staged",
+            axum::routing::delete(discard_staged_route),
+        )
         .route("/api/v1/plugins/{id}/rollback", post(rollback_route))
         .route("/api/v1/plugins/{id}/pin", post(pin_route))
         .route("/api/v1/plugins/{id}/unpin", post(unpin_route))
+        .route(
+            "/api/v1/plugins/{id}/rebind-source",
+            post(rebind_source_route),
+        )
         .route(
             "/api/v1/plugins/{id}/activate-exclusive",
             post(activate_exclusive_route),
@@ -687,6 +765,22 @@ async fn update_apply(
         s.apply_staged_with_options(&id, &r.expected_combined_sha256, r.enable)
             .await?,
     ))
+}
+
+async fn discard_staged_route(
+    State(s): State<Arc<Shared>>,
+    UrlPath(id): UrlPath<String>,
+) -> R<Value> {
+    s.discard_staged(&id);
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn rebind_source_route(
+    State(s): State<Arc<Shared>>,
+    UrlPath(id): UrlPath<String>,
+) -> R<RebindSourceResult> {
+    let source_id = s.rebind_plugin_source(&id)?;
+    Ok(Json(RebindSourceResult { source_id }))
 }
 
 async fn rollback_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {

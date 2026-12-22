@@ -13,7 +13,8 @@ use zenpie_x::{SingleFlight, now_unix_secs};
 
 use super::reasoning::sanitize_item_schema;
 use super::routes_sync::{
-    apply_visibility_and_configured_state, diff_model_ids, effective_entry_pool, has_configured_key,
+    apply_visibility_and_configured_state_with_anonymous, diff_model_ids, effective_entry_pool,
+    has_configured_key,
 };
 
 pub(crate) const PROVIDER_MODELS_TTL_SECS: u64 = 30 * 60;
@@ -55,6 +56,8 @@ struct CacheFile {
     entry_plugin_versions: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     catalog_plugin: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    anonymous_providers: Vec<(String, String)>,
 }
 
 #[derive(Debug, Default)]
@@ -62,6 +65,7 @@ struct StoreState {
     entries: BTreeMap<(String, String), ProviderModelsEntry>,
     entry_plugin_versions: BTreeMap<String, String>,
     catalog_plugin: Option<(String, String)>,
+    anonymous_providers: BTreeSet<(String, String)>,
 }
 
 fn entry_version_key(plugin_id: &str, provider_id: &str) -> String {
@@ -80,6 +84,7 @@ pub(crate) struct ProviderModelsStore {
     persist_lock: Mutex<()>,
     state: Mutex<StoreState>,
     snapshot_cache: ArcSwap<BTreeMap<(String, String), ProviderModelsEntry>>,
+    anonymous_cache: ArcSwap<BTreeSet<(String, String)>>,
     pub(super) flights: SingleFlight<RawModelsFetchResult>,
     pub(super) catalog_refresh_flight: SingleFlight<bool>,
 }
@@ -111,6 +116,7 @@ impl ProviderModelsStore {
         let mut entries = BTreeMap::new();
         let mut entry_plugin_versions = BTreeMap::new();
         let mut catalog_plugin = None;
+        let mut anonymous_providers = BTreeSet::new();
         if let Ok(raw) = std::fs::read(&cache_path)
             && let Ok(parsed) = zenpie_x::json::from_slice::<CacheFile>(&raw)
             && parsed.schema_version == CACHE_SCHEMA_VERSION
@@ -129,8 +135,14 @@ impl ProviderModelsStore {
             catalog_plugin = parsed
                 .catalog_plugin
                 .filter(|(pid, ver)| !pid.is_empty() && !ver.is_empty());
+            for (pid, prov) in parsed.anonymous_providers {
+                if !pid.is_empty() && !prov.is_empty() {
+                    anonymous_providers.insert((pid, prov));
+                }
+            }
         }
         let snapshot_cache = ArcSwap::from_pointee(entries.clone());
+        let anonymous_cache = ArcSwap::from_pointee(anonymous_providers.clone());
         Self {
             cache_path,
             ttl_secs,
@@ -139,8 +151,10 @@ impl ProviderModelsStore {
                 entries,
                 entry_plugin_versions,
                 catalog_plugin,
+                anonymous_providers,
             }),
             snapshot_cache,
+            anonymous_cache,
             flights: SingleFlight::default(),
             catalog_refresh_flight: SingleFlight::default(),
         }
@@ -156,9 +170,90 @@ impl ProviderModelsStore {
         state.entries.clear();
         state.entry_plugin_versions.clear();
         state.catalog_plugin = None;
+        state.anonymous_providers.clear();
         self.publish_snapshot(&state.entries);
+        self.publish_anonymous(&state.anonymous_providers);
         drop(state);
         let _ = zenpie_x::remove_if_exists(&self.cache_path);
+    }
+
+    pub(crate) fn set_plugin_anonymous_providers(
+        &self,
+        plugin_id: &str,
+        provider_ids: BTreeSet<String>,
+    ) {
+        let _persist = crate::gateway::lock(&self.persist_lock);
+        let snapshot = {
+            let mut state = self.lock_state();
+            let before = state.anonymous_providers.clone();
+            state
+                .anonymous_providers
+                .retain(|(pid, _)| pid != plugin_id);
+            for prov in provider_ids {
+                if !prov.is_empty() {
+                    state
+                        .anonymous_providers
+                        .insert((plugin_id.to_string(), prov));
+                }
+            }
+            if state.anonymous_providers == before {
+                None
+            } else {
+                self.publish_anonymous(&state.anonymous_providers);
+                Some(Self::build_cache_file(&state, now_unix_secs()))
+            }
+        };
+        if let Some(snapshot) = snapshot {
+            self.write_cache_file(&snapshot);
+        }
+    }
+
+    pub(crate) fn is_anonymous(&self, plugin_id: &str, provider_id: &str) -> bool {
+        self.anonymous_snapshot()
+            .contains(&(plugin_id.to_string(), provider_id.to_string()))
+    }
+
+    pub(crate) fn anonymous_snapshot(&self) -> Arc<BTreeSet<(String, String)>> {
+        self.anonymous_cache.load_full()
+    }
+
+    pub(crate) fn invalidate_plugin(&self, plugin_id: &str) {
+        let _persist = crate::gateway::lock(&self.persist_lock);
+        let snapshot = {
+            let mut state = self.lock_state();
+            let mut changed = false;
+            for ((pid, _), entry) in &mut state.entries {
+                if pid == plugin_id && (entry.fetched_at != 0 || !entry.stale) {
+                    entry.fetched_at = 0;
+                    entry.stale = true;
+                    changed = true;
+                }
+            }
+            let before_versions = state.entry_plugin_versions.len();
+            state
+                .entry_plugin_versions
+                .retain(|k, _| k.split_once('/').is_none_or(|(pid, _)| pid != plugin_id));
+            if state.entry_plugin_versions.len() != before_versions {
+                changed = true;
+            }
+            if state
+                .catalog_plugin
+                .as_ref()
+                .is_some_and(|(pid, _)| pid == plugin_id)
+            {
+                state.catalog_plugin = None;
+                changed = true;
+            }
+            if changed {
+                self.publish_snapshot(&state.entries);
+                Some(Self::build_cache_file(&state, now_unix_secs()))
+            } else {
+                None
+            }
+        };
+        if let Some(snapshot) = snapshot {
+            self.write_cache_file(&snapshot);
+        }
     }
 
     pub(super) fn next_refresh_delay(
@@ -167,12 +262,14 @@ impl ProviderModelsStore {
         active_plugins: &BTreeSet<String>,
         cfg: &GatewayConfig,
     ) -> Option<Duration> {
+        let anonymous = self.anonymous_snapshot();
         let configured_plugins: BTreeSet<&String> = active_plugins
             .iter()
             .filter(|pid| {
                 cfg.keypools
                     .get(*pid)
                     .is_some_and(|pools| pools.values().any(|p| !p.keys.is_empty()))
+                    || anonymous.iter().any(|(apid, _)| apid == *pid)
             })
             .collect();
         if configured_plugins.is_empty() {
@@ -183,7 +280,8 @@ impl ProviderModelsStore {
         let mut saw_any_entry = false;
         for entry in entries.values() {
             if !configured_plugins.contains(&entry.plugin_id)
-                || !has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry))
+                || !(has_configured_key(cfg, &entry.plugin_id, effective_entry_pool(entry))
+                    || self.is_anonymous(&entry.plugin_id, &entry.provider_id))
             {
                 continue;
             }
@@ -209,6 +307,10 @@ impl ProviderModelsStore {
         self.snapshot_cache.store(Arc::new(entries.clone()));
     }
 
+    fn publish_anonymous(&self, anonymous: &BTreeSet<(String, String)>) {
+        self.anonymous_cache.store(Arc::new(anonymous.clone()));
+    }
+
     fn build_cache_file(state: &StoreState, now: u64) -> CacheFile {
         CacheFile {
             schema_version: CACHE_SCHEMA_VERSION,
@@ -216,6 +318,7 @@ impl ProviderModelsStore {
             entries: state.entries.values().cloned().collect(),
             entry_plugin_versions: state.entry_plugin_versions.clone(),
             catalog_plugin: state.catalog_plugin.clone(),
+            anonymous_providers: state.anonymous_providers.iter().cloned().collect(),
         }
     }
 
@@ -254,7 +357,13 @@ impl ProviderModelsStore {
         active_plugins: &BTreeSet<String>,
     ) -> ProviderModelsResponse {
         let mut resp = self.snapshot(now);
-        apply_visibility_and_configured_state(&mut resp, cfg, active_plugins);
+        let anonymous = self.anonymous_snapshot();
+        apply_visibility_and_configured_state_with_anonymous(
+            &mut resp,
+            cfg,
+            active_plugins,
+            &anonymous,
+        );
         resp
     }
 
@@ -414,11 +523,11 @@ impl ProviderModelsStore {
                 && active_plugins.is_none_or(|active| {
                     active.is_empty()
                         || (active.contains(&entry.plugin_id)
-                            && has_configured_key(
+                            && (has_configured_key(
                                 cfg,
                                 &entry.plugin_id,
                                 effective_entry_pool(entry),
-                            ))
+                            ) || self.is_anonymous(&entry.plugin_id, &entry.provider_id)))
                 })
         };
         for entry in entries.values() {
@@ -518,6 +627,7 @@ impl ProviderModelsStore {
         let (evicted, snapshot) = {
             let mut state = self.lock_state();
             let before_versions = state.entry_plugin_versions.len();
+            let before_anon = state.anonymous_providers.len();
             let mut evicted = Vec::new();
             state.entries.retain(|(plugin_id, provider_id), _| {
                 let keep = active_plugins.contains(plugin_id);
@@ -530,12 +640,19 @@ impl ProviderModelsStore {
                 key.split_once('/')
                     .is_some_and(|(plugin_id, _)| active_plugins.contains(plugin_id))
             });
+            state
+                .anonymous_providers
+                .retain(|(plugin_id, _)| active_plugins.contains(plugin_id));
             let entries_changed = !evicted.is_empty();
             let versions_changed = state.entry_plugin_versions.len() != before_versions;
+            let anon_changed = state.anonymous_providers.len() != before_anon;
             if entries_changed {
                 self.publish_snapshot(&state.entries);
             }
-            let snapshot = (entries_changed || versions_changed)
+            if anon_changed {
+                self.publish_anonymous(&state.anonymous_providers);
+            }
+            let snapshot = (entries_changed || versions_changed || anon_changed)
                 .then(|| Self::build_cache_file(&state, now_unix_secs()));
             (evicted, snapshot)
         };
