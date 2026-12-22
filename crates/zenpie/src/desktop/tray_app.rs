@@ -137,6 +137,19 @@ impl App for TrayApp {
     }
 }
 
+fn ensure_default_autostart(dirs: &zenpie_x::dirs::Dirs, exe: &std::path::Path) {
+    let marker = dirs.config.join("tray-autostart-default-v1");
+    let cfg = zenpie_desktop::win_install::autostart_desktop_config(exe);
+    if marker.is_file() {
+        if zenpie_x::autostart::is_enabled(&cfg).unwrap_or(false) {
+            let _ = zenpie_x::autostart::enable(&cfg);
+        }
+        return;
+    }
+    let _ = zenpie_x::autostart::enable(&cfg);
+    let _ = zenpie_x::atomic_write(&marker, b"1");
+}
+
 pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
     if let Some(ref h) = home {
         super::apply_explicit_home_env(h);
@@ -201,6 +214,8 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
             tracing::warn!("启动时对齐本地服务版本未完成：{e}");
         }
     }
+
+    ensure_default_autostart(&dirs, &exe);
 
     let daemon_preexisting = probe_daemon_preexisting(&dirs.runtime);
     let prefs = DesktopPrefs::load(&dirs.config).0;
