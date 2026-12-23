@@ -2,20 +2,19 @@ pub use super::hub_drawer::open_external_url;
 pub use crate::federation::{normalize_http_url, zone_label as network_zone_text};
 use crate::tokens::Palette;
 use crate::ui::components::ContainerDynExt;
-use crate::ui::components::{c_alpha, mono_text};
+use crate::ui::components::{c, mono_text};
 use cpui::Ui;
 
 pub const DEFAULT_PROXY_TEST_URL: &str = "https://api.github.com";
 pub const ZENPIE_HOMEPAGE_URL: &str = "https://zenappdev.com/";
 
 pub fn truncating_mono_chip(ui: &mut Ui<'_>, p: &Palette, text: impl std::fmt::Display) {
-    let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
     ui.row()
         .min_w(0.0)
         .px(8.0)
         .py(2.0)
         .rounded(6.0)
-        .bg(c_alpha(p.surface_container_high, bg_alpha))
+        .bg(c(p.surface_container_high))
         .items_center()
         .show(|ui| {
             mono_text(ui, p.text_secondary, text).selectable();

@@ -455,11 +455,11 @@ pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
             let ctx = SyncPlanCtx {
                 cfg: &cfg,
                 key: key.as_ref(),
-                policy: CoreSyncConflictPolicy::Manual,
+                policy: cfg.conflict_policy,
                 ignore_errors: true,
             };
             let planned =
-                evaluate_plan(s, backend.as_ref(), &ctx, &mut state, remote_full, false).await?;
+                evaluate_plan(s, backend.as_ref(), &ctx, &mut state, remote_full, true).await?;
             let conflicts = planned.plan.conflicts.iter().map(conflict_to_api).collect();
             (
                 planned.plan.local_ahead,
@@ -468,16 +468,16 @@ pub(crate) async fn sync_status(s: &Shared) -> Result<SyncStatus, SyncError> {
                 conflicts,
             )
         } else {
-            (
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
+            let conflicts = if matches!(cfg.conflict_policy, CoreSyncConflictPolicy::Manual) {
                 state
                     .pending_conflicts
                     .iter()
                     .map(conflict_to_api)
-                    .collect(),
-            )
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (Vec::new(), Vec::new(), Vec::new(), conflicts)
         };
 
     Ok(SyncStatus {
@@ -623,7 +623,7 @@ pub(crate) async fn sync_fetch(s: &Shared) -> Result<SyncStatus, SyncError> {
     let ctx = SyncPlanCtx {
         cfg: &cfg,
         key: key.as_ref(),
-        policy: CoreSyncConflictPolicy::Manual,
+        policy: cfg.conflict_policy,
         ignore_errors: true,
     };
     let planned = fetch_and_plan(s, &backend, &ctx, token.as_deref(), &mut state).await?;

@@ -15,10 +15,24 @@ use std::collections::BTreeSet;
 use zenpie_api::{McpServerInfo, PeerHealth, ReflectedToolInfo};
 use zenpie_decl::{Assignment, LoadMode};
 
-pub const AGENT_COL_W: f32 = 108.0;
-pub const TABLE_LOAD_MODE_COL_W: f32 = 96.0;
-pub const TABLE_SWITCH_COL_W: f32 = 96.0;
+pub const TABLE_LOAD_MODE_COL_W: f32 = 84.0;
+pub const TABLE_SWITCH_COL_W: f32 = 72.0;
 pub const TABLE_ROW_PX: f32 = 20.0;
+
+pub fn responsive_agent_col_w(viewport_w: f32, agent_count: usize) -> f32 {
+    if agent_count == 0 {
+        return 104.0;
+    }
+    let reserved = 240.0
+        + 48.0
+        + 2.0 * TABLE_ROW_PX
+        + 180.0
+        + TABLE_LOAD_MODE_COL_W
+        + TABLE_SWITCH_COL_W
+        + 48.0;
+    let avail = (viewport_w - reserved).max(agent_count as f32 * 64.0);
+    (avail / agent_count as f32).floor().clamp(64.0, 104.0)
+}
 
 #[derive(Clone)]
 pub struct DisplayGridRow {
@@ -486,7 +500,7 @@ impl MatrixWorkbenchState {
                         p,
                         IconName::FileText,
                         "还没有纳入 ZenPie 共管的技能",
-                        "点击上方「审阅并纳管」在右侧抽屉中批量接管本机已有技能，或前往「技能市场」/ 点击「手动添加」导入 GitHub 仓库。",
+                        "点击上方「审阅并纳管」在弹窗中批量接管本机已有技能，或前往「技能市场」/ 点击「手动添加」导入 GitHub 仓库。",
                         |ui| {
                             ui.row().flex_wrap().items_center().gap(10.0).show(|ui| {
                                 let review_label = if ext_count > 0 {

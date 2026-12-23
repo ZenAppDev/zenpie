@@ -4,8 +4,8 @@ use cpui_icons::IconName;
 
 use super::ShellView;
 use super::components::{
-    c, c_alpha, dot, hairline_h, label, mono_chip, padded_page, page_header_bar, status_pill,
-    subtle_pill, surface_card,
+    c, dot, hairline_h, label, mono_chip, padded_page, page_header_bar, status_pill, subtle_pill,
+    surface_card,
 };
 use super::state::format_bytes;
 use crate::pages::Status;
@@ -239,10 +239,7 @@ impl ShellView {
                             .min_h(160.0)
                             .px(18.0)
                             .py(16.0)
-                            .bg(c_alpha(
-                                p.elevated,
-                                if p.is_translucent() { 0.72 } else { 1.0 },
-                            ))
+                            .bg(c(p.elevated))
                             .show(|ui| {
                                 ui.textarea(&mut state.draft)
                                     .w_fill()
@@ -345,7 +342,7 @@ impl ShellView {
 mod tests {
     use super::*;
     use crate::shell::PageId;
-    use crate::tokens::{AccentPreset, AppearanceMode, Palette, ThemeMode, ThemePreset, size};
+    use crate::tokens::{AppearanceMode, Palette, ThemeMode, ThemePreset, size};
     use crate::ui::theme_sync::{build_font_set, palette_to_cpui_theme};
 
     #[test]
@@ -367,20 +364,20 @@ mod tests {
         let fonts = build_font_set(None, None);
         for (preset, app_mode, mode) in [
             (
-                ThemePreset::GraphiteLight,
+                ThemePreset::GoogleBlue,
                 AppearanceMode::Light,
                 ThemeMode::Light,
             ),
             (
-                ThemePreset::GraphiteDark,
+                ThemePreset::GoogleBlue,
                 AppearanceMode::Dark,
                 ThemeMode::Dark,
             ),
         ] {
-            let pal = Palette::for_preset(preset, AccentPreset::Graphite);
+            let pal = Palette::resolve(preset, app_mode == AppearanceMode::Dark);
             let mut shell = ShellView::new(PageId::GlobalRules, mode, false)
                 .with_preview_live()
-                .with_preview_appearance(preset, app_mode, AccentPreset::Graphite, true);
+                .with_preview_appearance(preset, app_mode, true);
             let mut target = cpui::Offscreen::with_fonts(
                 size::DEFAULT_WINDOW.0,
                 size::DEFAULT_WINDOW.1,
@@ -402,16 +399,11 @@ mod tests {
             );
         }
 
-        let pal = Palette::for_preset(ThemePreset::GraphiteLight, AccentPreset::Graphite);
+        let pal = Palette::resolve(ThemePreset::GoogleBlue, false);
         let (mut live, _rx) = crate::ui::state::LiveMatrix::new_for_test();
         live.global_rules = crate::agent_sync::GlobalRulesSnapshot::default();
         let mut shell = ShellView::new(PageId::GlobalRules, ThemeMode::Light, false)
-            .with_preview_appearance(
-                ThemePreset::GraphiteLight,
-                AppearanceMode::Light,
-                AccentPreset::Graphite,
-                true,
-            );
+            .with_preview_appearance(ThemePreset::GoogleBlue, AppearanceMode::Light, true);
         shell.live = Some(live);
         let mut target = cpui::Offscreen::with_fonts(
             size::DEFAULT_WINDOW.0,

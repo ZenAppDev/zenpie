@@ -4,7 +4,7 @@ pub use desktop_widgets::ui::protocol::snippets::*;
 mod tests {
     use super::PROTOCOL_MATRIX_ROW_LABEL_W;
     use crate::shell::PageId;
-    use crate::tokens::{AccentPreset, AppearanceMode, MAX_TEXT_SCALE, ThemeMode, ThemePreset};
+    use crate::tokens::{AppearanceMode, MAX_TEXT_SCALE, ThemeMode, ThemePreset};
     use crate::ui::ShellView;
     use crate::ui::components::ContainerDynExt;
     use crate::ui::protocol::matrix_view::{
@@ -27,9 +27,8 @@ mod tests {
             fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
                 apply_theme_to_ui(
                     ui,
-                    ThemePreset::GraphiteLight,
+                    ThemePreset::GoogleBlue,
                     AppearanceMode::Light,
-                    AccentPreset::Graphite,
                     MAX_TEXT_SCALE,
                     false,
                 );

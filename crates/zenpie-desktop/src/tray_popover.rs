@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use cpui::{Bitmap, Color, Gradient, Key, Ui};
+use cpui::{Bitmap, Color, Key, Ui};
 use cpui_icons::IconName;
 
 use crate::prefs::DesktopPrefs;
@@ -117,14 +117,11 @@ pub fn fixed_popover_height(text_scale: f32) -> f32 {
         .clamp(POPOVER_MIN_HEIGHT, POPOVER_MAX_HEIGHT)
 }
 
-pub const fn popover_backdrop_for_os(palette: &Palette, is_windows: bool) -> WindowBackdrop {
+pub const fn popover_backdrop_for_os(_palette: &Palette, is_windows: bool) -> WindowBackdrop {
     if is_windows {
         WindowBackdrop::Transparent
     } else {
-        match palette.backdrop {
-            WindowBackdrop::Opaque => WindowBackdrop::Blurred,
-            other => other,
-        }
+        WindowBackdrop::Blurred
     }
 }
 
@@ -132,30 +129,13 @@ pub const fn popover_backdrop(palette: &Palette) -> WindowBackdrop {
     popover_backdrop_for_os(palette, cfg!(target_os = "windows"))
 }
 
-pub fn popup_surface_alpha(palette: &Palette, is_quick_menu: bool, is_windows: bool) -> f32 {
+pub fn popup_surface_alpha(_palette: &Palette, is_quick_menu: bool, is_windows: bool) -> f32 {
     if is_windows {
-        if palette.is_translucent() {
-            if is_quick_menu { 0.93 } else { 0.92 }
-        } else if is_quick_menu {
-            0.96
-        } else {
-            0.95
-        }
+        if is_quick_menu { 0.96 } else { 0.95 }
     } else if is_quick_menu {
-        if palette.is_translucent() { 0.82 } else { 0.90 }
-    } else if palette.is_translucent() {
-        if palette.is_dark() { 0.80 } else { 0.78 }
+        0.90
     } else {
         0.88
-    }
-}
-
-pub fn popup_gradient_alpha(base_alpha: f32, is_windows: bool) -> f32 {
-    let clamped = base_alpha.clamp(0.0, 1.0);
-    if is_windows {
-        clamped.max(0.92)
-    } else {
-        clamped
     }
 }
 
@@ -190,22 +170,6 @@ pub(super) fn status_dot_color(palette: &Palette, snap: &TraySnapshot) -> u32 {
     } else {
         palette.text_tertiary
     }
-}
-
-pub(super) fn popup_gradient(palette: &Palette, is_windows: bool) -> Option<Gradient> {
-    palette.shell_gradient.map(|grad| {
-        Gradient::linear(
-            grad.angle_deg,
-            c_alpha(
-                grad.start_rgb,
-                popup_gradient_alpha(grad.start_alpha, is_windows),
-            ),
-            c_alpha(
-                grad.end_rgb,
-                popup_gradient_alpha(grad.end_alpha, is_windows),
-            ),
-        )
-    })
 }
 
 pub(super) fn extract_win32_hwnd(ui: &Ui<'_>) -> isize {
@@ -555,9 +519,8 @@ impl TrayPopoverView {
         self.handle_tab_number_keys(ui, &snap);
 
         let is_windows = cfg!(target_os = "windows");
-        let frosted_alpha = popup_surface_alpha(&palette, false, is_windows);
-        let grad = popup_gradient(&palette, is_windows);
-        let solid_bg = c_alpha(palette.sidebar, frosted_alpha);
+        let surface_alpha = popup_surface_alpha(&palette, false, is_windows);
+        let solid_bg = c_alpha(palette.sidebar, surface_alpha);
         let border = popup_border_color(&palette, is_windows);
         let entrance = if self.popup.prefs.reduce_motion {
             1.0
@@ -583,8 +546,7 @@ impl TrayPopoverView {
             .border(1.0, border)
             .offset(0.0, 6.0 * (1.0 - entrance))
             .opacity(entrance)
-            .when_some(grad, |col, g| col.bg_gradient(g))
-            .when(grad.is_none(), |col| col.bg(solid_bg))
+            .bg(solid_bg)
             .show(|ui| {
                 self.render_header(ui, &palette, &snap);
                 self.render_tabs(ui, &palette, &snap);

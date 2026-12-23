@@ -25,9 +25,7 @@ mod platform {
     use zenpie_desktop::tokens::WindowBackdrop;
 
     const DWMSBT_DISABLE: u32 = 1;
-    const DWMSBT_MAINWINDOW: u32 = 2;
     const DWMSBT_TRANSIENTWINDOW: u32 = 3;
-    const DWMSBT_TABBEDWINDOW: u32 = 4;
     const DWMWCP_DONOTROUND: u32 = 1;
     const DWMWCP_ROUND: u32 = 2;
 
@@ -140,14 +138,9 @@ mod platform {
 
         let dwm_backdrop = match backdrop {
             WindowBackdrop::Opaque | WindowBackdrop::Transparent => DWMSBT_DISABLE,
-            WindowBackdrop::Mica => DWMSBT_MAINWINDOW,
-            WindowBackdrop::MicaAlt => DWMSBT_TABBEDWINDOW,
             WindowBackdrop::Blurred => DWMSBT_TRANSIENTWINDOW,
         };
-        if matches!(
-            backdrop,
-            WindowBackdrop::Mica | WindowBackdrop::MicaAlt | WindowBackdrop::Blurred
-        ) {
+        if matches!(backdrop, WindowBackdrop::Blurred) {
             let full = DwmMargins {
                 left: -1,
                 right: -1,
@@ -155,10 +148,7 @@ mod platform {
                 bottom: -1,
             };
             let _ = unsafe { DwmExtendFrameIntoClientArea(hwnd.0, &full) };
-        } else if matches!(
-            backdrop,
-            WindowBackdrop::Opaque | WindowBackdrop::Transparent
-        ) {
+        } else {
             let zero = DwmMargins {
                 left: 0,
                 right: 0,

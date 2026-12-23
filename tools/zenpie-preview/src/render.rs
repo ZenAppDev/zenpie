@@ -6,7 +6,7 @@ use cpui::{App, Bitmap, ClipboardImage, Context, Locale, Offscreen, Snapshot, Ui
 use serde::{Deserialize, Serialize};
 use zenpie_desktop::prefs::DesktopPrefs;
 use zenpie_desktop::shell::{PageId, SettingsSection};
-use zenpie_desktop::tokens::{AccentPreset, AppearanceMode, Palette, ThemeMode, ThemePreset, size};
+use zenpie_desktop::tokens::{AppearanceMode, Palette, ThemeMode, ThemePreset, size};
 use zenpie_desktop::tray::{
     POPOVER_WIDTH, PopoverAnchorEdge, QUICK_MENU_WIDTH, TraySnapshot, TrayStore,
 };
@@ -64,75 +64,63 @@ pub struct PreviewTheme {
     pub name: &'static str,
     pub preset: ThemePreset,
     pub appearance: AppearanceMode,
-    pub accent: AccentPreset,
 }
 
 impl PreviewTheme {
     pub const LIGHT: Self = Self {
         name: "light",
-        preset: ThemePreset::GoogleLight,
+        preset: ThemePreset::GoogleBlue,
         appearance: AppearanceMode::Light,
-        accent: AccentPreset::GoogleBlue,
     };
 
     pub const DARK: Self = Self {
         name: "dark",
-        preset: ThemePreset::GoogleDark,
+        preset: ThemePreset::GoogleBlue,
         appearance: AppearanceMode::Dark,
-        accent: AccentPreset::GoogleBlue,
     };
 
-    pub const GLASS_LIGHT: Self = Self {
-        name: "glass",
-        preset: ThemePreset::SakuraGlass,
+    pub const GREEN: Self = Self {
+        name: "green",
+        preset: ThemePreset::GoogleGreen,
         appearance: AppearanceMode::Light,
-        accent: AccentPreset::GoogleBlue,
     };
 
-    pub const GLASS_DARK: Self = Self {
-        name: "glass-dark",
-        preset: ThemePreset::FrostedObsidian,
-        appearance: AppearanceMode::Dark,
-        accent: AccentPreset::GoogleBlue,
+    pub const INDIGO: Self = Self {
+        name: "indigo",
+        preset: ThemePreset::GoogleIndigo,
+        appearance: AppearanceMode::Light,
     };
 
-    pub const CORE_PRESETS: &'static [Self] =
-        &[Self::LIGHT, Self::DARK, Self::GLASS_LIGHT, Self::GLASS_DARK];
+    pub const CORE_PRESETS: &'static [Self] = &[Self::LIGHT, Self::DARK, Self::GREEN, Self::INDIGO];
 
     pub fn parse(raw: &str) -> Result<Self> {
         let key = raw.trim().to_ascii_lowercase();
         match key.as_str() {
-            "light" => Ok(Self::LIGHT),
-            "dark" => Ok(Self::DARK),
-            "glass" | "glass-light" | "glass_light" | "sakura" => Ok(Self::GLASS_LIGHT),
-            "glass-dark" | "glass_dark" | "obsidian" => Ok(Self::GLASS_DARK),
+            "light" | "google-light" | "google_light" | "blue" | "google-blue" | "google_blue" => {
+                Ok(Self::LIGHT)
+            }
+            "dark" | "google-dark" | "google_dark" => Ok(Self::DARK),
+            "green" | "google-green" | "google_green" => Ok(Self::GREEN),
+            "indigo" | "google-indigo" | "google_indigo" => Ok(Self::INDIGO),
             other => {
                 let normalized = other.replace('-', "_");
                 let preset = ThemePreset::parse(&normalized).ok_or_else(|| {
                     PreviewError::InvalidDocument(format!(
-                        "未知主题 `{raw}`（支持 light / dark / glass / glass-dark 或 14 套 ThemePreset key，兼容 `-` 与 `_`）"
+                        "未知主题 `{raw}`（支持 light / dark / google_blue / google_green / google_indigo / google_neutral）"
                     ))
                 })?;
-                let appearance = if preset.is_dark() {
-                    AppearanceMode::Dark
-                } else {
-                    AppearanceMode::Light
-                };
                 Ok(Self {
                     name: preset.as_key(),
                     preset,
-                    appearance,
-                    accent: AccentPreset::GoogleBlue,
+                    appearance: AppearanceMode::Light,
                 })
             }
         }
     }
 
     pub fn palette(self) -> Palette {
-        let dark = self
-            .appearance
-            .resolve_dark(self.preset, self.preset.is_dark());
-        Palette::resolve(self.preset, self.accent, dark)
+        let dark = self.appearance.resolve_dark(false);
+        Palette::resolve(self.preset, dark)
     }
 
     pub fn mode(self) -> ThemeMode {
@@ -249,7 +237,6 @@ fn preview_prefs(theme: PreviewTheme) -> DesktopPrefs {
     DesktopPrefs {
         theme_preset: theme.preset,
         appearance_mode: theme.appearance,
-        accent: theme.accent,
         reduce_motion: true,
         ..DesktopPrefs::default()
     }
@@ -296,12 +283,7 @@ fn render_offscreen_app(
 pub fn render_desktop_page(req: &PageRenderRequest) -> Result<RenderedFrame> {
     let mut view = ShellView::new(req.page.clone(), req.theme.mode(), req.drawer)
         .with_preview_live()
-        .with_preview_appearance(
-            req.theme.preset,
-            req.theme.appearance,
-            req.theme.accent,
-            true,
-        );
+        .with_preview_appearance(req.theme.preset, req.theme.appearance, true);
     render_offscreen_app(
         req.width,
         req.height,

@@ -14,17 +14,75 @@ mod sync;
 
 pub(super) use super::hub_drawer::open_external_url;
 pub(super) use crate::federation::{normalize_http_url, zone_label as network_zone_text};
-use crate::shell::SettingsSection;
+use crate::shell::{PageId, SettingsSection};
 use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, c_alpha, label, padded_page, page_header_bar, scroll_column, tonal_section,
+    c, c_alpha, filter_chip, hairline_h, label, padded_page, page_header_bar, scroll_column,
+    tonal_section,
 };
 use cpui::Ui;
 use cpui_icons::IconName;
 pub(in crate::ui) use gateway::GatewayTab;
 
 impl ShellView {
+    pub(in crate::ui) fn render_settings_tab_bar(&mut self, ui: &mut Ui<'_>) {
+        let p = self.palette;
+        let is_remote = self.is_remote_workspace();
+        let tabs: [(PageId, &str); 7] = [
+            (PageId::Settings(SettingsSection::General), "系统与常规"),
+            (PageId::Settings(SettingsSection::Appearance), "外观与字体"),
+            (PageId::Settings(SettingsSection::Network), "网络与代理"),
+            (PageId::Settings(SettingsSection::Sync), "备份与同步"),
+            (
+                PageId::Settings(SettingsSection::RemoteServers),
+                "远程服务器",
+            ),
+            (PageId::Logs, "日志与存储"),
+            (PageId::Settings(SettingsSection::About), "关于"),
+        ];
+        let mut next_page: Option<PageId> = None;
+
+        ui.column().w_fill().bg(c(p.canvas)).show(|ui| {
+            ui.row()
+                .w_fill()
+                .px(size::CONTENT_PAD.1)
+                .py(12.0)
+                .flex_wrap()
+                .items_center()
+                .gap(8.0)
+                .show(|ui| {
+                    for (target, title) in tabs {
+                        let disabled = is_remote && target.is_local_only();
+                        let active = !disabled && self.page == target;
+                        if disabled {
+                            ui.row()
+                                .h(30.0)
+                                .px(12.0)
+                                .rounded(size::COMPACT_TRACK_RADIUS)
+                                .bg(c(p.surface_container))
+                                .opacity(0.5)
+                                .items_center()
+                                .gap(4.0)
+                                .show(|ui| {
+                                    ui.icon(IconName::Lock)
+                                        .size(11.0)
+                                        .text_color(c(p.text_tertiary));
+                                    label(ui, type_scale::SUB, p.text_tertiary, title);
+                                });
+                        } else if filter_chip(ui, &p, title, active).clicked() && !active {
+                            next_page = Some(target);
+                        }
+                    }
+                });
+            hairline_h(ui, &p);
+        });
+
+        if let Some(page) = next_page {
+            self.goto(page);
+        }
+    }
+
     pub(super) fn live_settings_section(&mut self, ui: &mut Ui<'_>, section: SettingsSection) {
         match section {
             SettingsSection::Appearance => {

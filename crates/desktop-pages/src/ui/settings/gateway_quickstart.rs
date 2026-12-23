@@ -13,7 +13,7 @@ use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, c_alpha, dot, empty_state_card, hairline_h, hairline_v, label, mono_text, pointer_on_hover,
+    c, c_alpha, dot, empty_state_card, hairline_h, label, mono_text, pointer_on_hover,
     segmented_control, state_layer_hover, status_pill, subtle_pill, weight,
 };
 use crate::ui::protocol::{
@@ -23,8 +23,6 @@ use crate::ui::protocol::{
     normalize_gateway_base_url, normalize_protocol_id, passthrough_list_protocols, protocol_spec,
     render_target_mapping_chip, resolve_engine_state, summarize_configured_provider_protocols,
 };
-
-const QUICKSTART_RAIL_W: f32 = 244.0;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct GatewayQuickStartState {
@@ -149,7 +147,6 @@ impl ShellView {
     ) {
         let p = self.palette;
         let (content_w, scale) = self.gateway_content_metrics(ui);
-        let wide_master_detail = content_w >= 860.0 * scale;
         let two_col_bottom = content_w >= 880.0 * scale;
 
         let Some(live) = self.live.as_ref() else {
@@ -204,7 +201,6 @@ impl ShellView {
             &p,
             UnifiedQuickstartCtx {
                 base_url: &normalized_base,
-                wide_master_detail,
                 engine_state: &engine_state,
                 matrix: &matrix,
                 catalog: catalog.as_ref(),
@@ -243,12 +239,11 @@ fn render_protocol_engine_strip(
     cap_summary: &str,
     actions: &mut Vec<ProtocolAction>,
 ) {
-    let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
     let is_disabled = matches!(state, ProtocolEngineState::ExternalDisabled { .. });
     let strip_bg = if is_disabled {
-        c_alpha(p.warn_soft, bg_alpha)
+        c(p.warn_soft)
     } else {
-        c_alpha(p.surface_container_low, bg_alpha)
+        c(p.surface_container_low)
     };
     let strip_border = if is_disabled {
         c_alpha(p.warn, 0.35)
@@ -307,7 +302,6 @@ fn render_protocol_engine_strip(
 
 struct UnifiedQuickstartCtx<'a> {
     base_url: &'a str,
-    wide_master_detail: bool,
     engine_state: &'a ProtocolEngineState,
     matrix: &'a ProtocolMatrixModel,
     catalog: Option<&'a ProtocolCatalogMeta>,
@@ -328,8 +322,7 @@ fn render_unified_quickstart_card(
     actions: &mut Vec<ProtocolAction>,
 ) {
     let has_any_endpoints = !ctx.chat_protos.is_empty() || !ctx.passthrough_protos.is_empty();
-    let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
-    let rail_bg = c_alpha(p.surface_container_low, bg_alpha);
+    let rail_bg = c(p.surface_container_low);
 
     outlined_card(ui, p).p(1.0).show(|ui| {
         if !has_any_endpoints {
@@ -339,201 +332,24 @@ fn render_unified_quickstart_card(
             return;
         }
 
-        if ctx.wide_master_detail {
-            ui.row().w_fill().items_stretch().show(|ui| {
-                ui.column()
-                    .w(QUICKSTART_RAIL_W)
-                    .rounded(size::CARD_RADIUS - 1.0)
-                    .bg(rail_bg)
-                    .p(12.0)
-                    .justify_between()
-                    .gap(10.0)
-                    .show(|ui| {
-                        render_endpoint_rail_lists(ui, p, &ctx, qs, actions);
-                        ui.column().w_fill().gap(10.0).show(|ui| {
-                            hairline_h(ui, p);
-                            if ui
-                                .button("复制接口根地址")
-                                .icon(IconName::Copy)
-                                .outline()
-                                .w_fill()
-                                .clicked()
-                            {
-                                ui.copy_text(ctx.base_url);
-                                qs.copied_hint = Some("已复制网关地址".into());
-                                actions.push(ProtocolAction::CopyNotice(
-                                    "已复制 AI 接口根地址".into(),
-                                ));
-                            }
-                        });
-                    });
-
-                hairline_v(ui, p);
-
-                ui.column()
-                    .w_fill()
-                    .min_w(0.0)
-                    .p(20.0)
-                    .gap(14.0)
-                    .show(|ui| {
-                        render_selected_endpoint_detail(ui, p, &ctx, qs, actions);
-                    });
+        ui.column()
+            .w_fill()
+            .bg(rail_bg)
+            .px(16.0)
+            .py(12.0)
+            .gap(8.0)
+            .show(|ui| {
+                render_compact_endpoint_picker(ui, p, &ctx, qs, actions);
             });
-        } else {
-            ui.column()
-                .w_fill()
-                .bg(rail_bg)
-                .px(16.0)
-                .py(12.0)
-                .gap(8.0)
-                .show(|ui| {
-                    render_compact_endpoint_picker(ui, p, &ctx, qs, actions);
-                });
-            hairline_h(ui, p);
-            ui.column()
-                .w_fill()
-                .min_w(0.0)
-                .p(16.0)
-                .gap(14.0)
-                .show(|ui| {
-                    render_selected_endpoint_detail(ui, p, &ctx, qs, actions);
-                });
-        }
-    });
-}
-
-fn render_endpoint_rail_lists(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    ctx: &UnifiedQuickstartCtx<'_>,
-    qs: &mut GatewayQuickStartState,
-    actions: &mut Vec<ProtocolAction>,
-) {
-    let hover_bg = state_layer_hover(p, false);
-    ui.column().w_fill().gap(4.0).show(|ui| {
-        if !ctx.chat_protos.is_empty() {
-            ui.row().w_fill().px(8.0).py(4.0).show(|ui| {
-                label(
-                    ui,
-                    type_scale::CAPTION,
-                    p.text_tertiary,
-                    format!("对话协议端点（{}）", ctx.chat_protos.len()),
-                )
-                .font_weight(weight(600));
+        hairline_h(ui, p);
+        ui.column()
+            .w_fill()
+            .min_w(0.0)
+            .p(16.0)
+            .gap(14.0)
+            .show(|ui| {
+                render_selected_endpoint_detail(ui, p, &ctx, qs, actions);
             });
-
-            for proto_id in ctx.chat_protos {
-                let spec = protocol_spec(proto_id, ctx.catalog, ctx.caps);
-                let is_sel = matches!(ctx.selected, SelectedEndpointKind::Chat(s) if s == proto_id);
-                let title_fg = if is_sel {
-                    p.on_primary_container
-                } else {
-                    p.text_primary
-                };
-                let sub_fg = if is_sel {
-                    p.on_primary_container
-                } else {
-                    p.text_tertiary
-                };
-                ui.key(proto_id, |ui| {
-                    let (_, resp) = ui
-                        .column()
-                        .w_fill()
-                        .px(10.0)
-                        .py(8.0)
-                        .gap(2.0)
-                        .rounded(size::COMPACT_TRACK_RADIUS)
-                        .when(is_sel, |d| d.bg(c(p.primary_container)))
-                        .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
-                        .show_with_response(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(6.0)
-                                .show(|ui| {
-                                    label(ui, type_scale::SUB, title_fg, &spec.label)
-                                        .font_weight(weight(if is_sel { 600 } else { 500 }))
-                                        .truncate();
-                                    dot(
-                                        ui,
-                                        p,
-                                        if ctx.engine_state.is_active() {
-                                            Status::Ok
-                                        } else {
-                                            Status::Idle
-                                        },
-                                    );
-                                });
-                            mono_text(ui, sub_fg, &spec.method_path).truncate();
-                        });
-                    pointer_on_hover(ui, &resp);
-                    if resp.clicked() {
-                        qs.copied_hint = None;
-                        actions.push(ProtocolAction::SelectProtocol(proto_id.clone()));
-                    }
-                });
-            }
-        }
-
-        if !ctx.passthrough_protos.is_empty() {
-            ui.column().w_fill().py(5.0).show(|ui| hairline_h(ui, p));
-            ui.row().w_fill().px(8.0).py(4.0).show(|ui| {
-                label(
-                    ui,
-                    type_scale::CAPTION,
-                    p.text_tertiary,
-                    format!("非对话直转接口（{}）", ctx.passthrough_protos.len()),
-                )
-                .font_weight(weight(600));
-            });
-
-            for proto_id in ctx.passthrough_protos {
-                let spec = protocol_spec(proto_id, ctx.catalog, ctx.caps);
-                let is_sel =
-                    matches!(ctx.selected, SelectedEndpointKind::Passthrough(s) if s == proto_id);
-                let title_fg = if is_sel {
-                    p.on_primary_container
-                } else {
-                    p.text_primary
-                };
-                let sub_fg = if is_sel {
-                    p.on_primary_container
-                } else {
-                    p.text_tertiary
-                };
-                ui.key(proto_id, |ui| {
-                    let (_, resp) = ui
-                        .column()
-                        .w_fill()
-                        .px(10.0)
-                        .py(7.0)
-                        .gap(2.0)
-                        .rounded(size::COMPACT_TRACK_RADIUS)
-                        .when(is_sel, |d| d.bg(c(p.primary_container)))
-                        .when(!is_sel, |d| d.hover(|h| h.bg(hover_bg)))
-                        .show_with_response(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(6.0)
-                                .show(|ui| {
-                                    label(ui, type_scale::SUB, title_fg, &spec.label)
-                                        .font_weight(weight(if is_sel { 600 } else { 500 }))
-                                        .truncate();
-                                    subtle_pill(ui, p, "直转");
-                                });
-                            mono_text(ui, sub_fg, &spec.method_path).truncate();
-                        });
-                    pointer_on_hover(ui, &resp);
-                    if resp.clicked() {
-                        qs.copied_hint = None;
-                        actions.push(ProtocolAction::SelectProtocol(proto_id.clone()));
-                    }
-                });
-            }
-        }
     });
 }
 

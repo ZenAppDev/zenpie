@@ -25,7 +25,7 @@ const LOCAL_SKILLS_PREFIX: &str = "local/skills/";
 const SKILL_MANAGED_MARKER: &str = ".zenpie-managed.json";
 const MAX_SKILL_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SKILLS_TOTAL_BYTES: usize = 16 * 1024 * 1024;
-const DESKTOP_PREFS_WHITELIST: &str = "theme_preset,appearance_mode,accent,ui_font,mono_font,text_scale,close_to_tray,reduce_motion,hide_accounts,sidebar_collapsed,plugin_section,installed_plugin_category,marketplace_plugin_category,last_page,last_scope,selections,filters,quota_provider_order,hidden_quota_providers";
+const DESKTOP_PREFS_WHITELIST: &str = "schema_version,theme_preset,appearance_mode,ui_font,mono_font,text_scale,close_to_tray,reduce_motion,hide_accounts,sidebar_collapsed,plugin_section,installed_plugin_category,marketplace_plugin_category,last_page,last_scope,selections,filters,quota_provider_order,hidden_quota_providers";
 
 fn read_json_file(path: &Path, label: &str) -> Result<Value, SyncError> {
     let raw = fs::read_to_string(path).map_err(|e| SyncError::Io(e.to_string()))?;

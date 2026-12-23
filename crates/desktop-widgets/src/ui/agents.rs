@@ -12,8 +12,6 @@ use std::sync::{LazyLock, Mutex};
 use tier_models::AgentTierSheetState;
 use zenpie_api::{ModelPolicyDto, WebSearchMode};
 
-pub const AGENT_RAIL_W: f32 = 260.0;
-
 pub const AGENT_CONTEXT_PRESETS: &[(&str, u64)] = crate::context_presets::TRAY_CONTEXT_PRESETS;
 
 pub const GLOBAL_CONTEXT_LIMIT_PRESETS: &[(&str, Option<u64>)] = &[
@@ -42,7 +40,8 @@ pub const AGENT_WEB_SEARCH_MODES: [(WebSearchMode, &str, &str); 4] = [
 
 #[derive(Default)]
 pub struct AgentsUiState {
-    pub selected_agent: Option<String>,
+    pub modal_agent: Option<String>,
+    pub filter_idx: usize,
     pub search_query: String,
     pub detail_tab: AgentDetailTab,
     pub custom_mcp_agents: BTreeMap<String, bool>,
@@ -79,6 +78,7 @@ pub enum AgentUiAction {
     Redetect,
     GotoDefaults,
     GotoTools,
+    CloseDetail,
     OpenPluginsMarketplace,
     OpenCorePlugins,
     EnablePlugin(String),

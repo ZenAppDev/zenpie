@@ -15,10 +15,11 @@ use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, c_alpha, empty_state_card, hairline_h, label, mono_text, padded_page, page_header_bar,
-    pointer_on_hover, scroll_column, section_divider, segmented_control, state_layer_hover,
-    status_pill, subtle_pill, surface_card, weight,
+    c, empty_state_card, hairline_h, label, modal_window_sized, mono_text, padded_page,
+    page_header_bar, pointer_on_hover, scroll_column, section_divider, segmented_control,
+    state_layer_hover, status_pill, subtle_pill, surface_card, weight,
 };
+use crate::ui::motion::modal_progress;
 use crate::ui::state::format_bytes;
 
 #[derive(Debug, Clone, Default)]
@@ -27,6 +28,7 @@ struct LogsWorkspaceState {
     storage_collapsed: bool,
     search: String,
     selected_log_file: Option<String>,
+    file_modal_open: bool,
     pending_tail_file: Option<String>,
     prev_live_tail_loading: bool,
     log_tail_content: String,
@@ -128,11 +130,7 @@ fn render_logs_storage_card(
     let total_label = storage
         .map(|s| format!("共 {}", format_bytes(storage_total_bytes(s))))
         .unwrap_or_else(|| "统计中…".into());
-    let tile_bg = if p.is_translucent() {
-        c_alpha(p.surface_container_high, 0.78)
-    } else {
-        c(p.surface_container_high)
-    };
+    let tile_bg = c(p.surface_container_high);
     let hover_bg = state_layer_hover(p, false);
 
     surface_card(ui, p).px(16.0).py(12.0).gap(10.0).show(|ui| {
@@ -371,16 +369,6 @@ impl ShellView {
                         state.mode = next_mode;
                         if next_mode == 1 {
                             actions.push(LogsAction::LoadLogFiles);
-                            if let Some(file) = state
-                                .selected_log_file
-                                .clone()
-                                .or_else(|| live.log_files.first().map(|f| f.name.clone()))
-                            {
-                                state.selected_log_file = Some(file.clone());
-                                state.pending_tail_file = Some(file.clone());
-                                state.log_tail_loading = true;
-                                actions.push(LogsAction::LoadLogTail(file));
-                            }
                         }
                     }
 
@@ -409,6 +397,7 @@ impl ShellView {
                     &live.log_files,
                     &mut state,
                     level_filter,
+                    self.reduce_motion(),
                     &mut actions,
                 );
             }
@@ -420,6 +409,7 @@ impl ShellView {
             .any(|act| matches!(act, LogsAction::ClearLogs))
         {
             state.selected_log_file = None;
+            state.file_modal_open = false;
             state.pending_tail_file = None;
             state.log_tail_content.clear();
             state.log_tail_loading = false;
@@ -592,141 +582,132 @@ fn render_file_browser(
     log_files: &[LogFileInfo],
     state: &mut LogsWorkspaceState,
     level_filter: usize,
+    reduce_motion: bool,
     actions: &mut Vec<LogsAction>,
 ) {
     let hover_bg = state_layer_hover(p, false);
     let _ = state.parsed_tail_lines(level_filter);
     let visible_lines = state.cached_tail_lines.clone();
 
-    ui.row().fill().gap(12.0).show(|ui| {
-
-        surface_card(ui, p)
-            .w(272.0)
-            .h_fill()
-            .overflow_hidden()
-            .show(|ui| {
-                ui.row()
-                    .w_fill()
-                    .px(14.0)
-                    .py(10.0)
-                    .items_center()
-                    .justify_between()
-                    .show(|ui| {
-                        label(ui, type_scale::SUB, p.text_secondary, "~/.zenpie/logs/");
-                        if ui
-                            .button("刷新日志文件")
-                            .icon(IconName::Refresh)
-                            .icon_only()
-                            .tooltip("刷新日志文件列表")
-                            .ghost()
-                            .clicked()
-                        {
-                            actions.push(LogsAction::LoadLogFiles);
-                        }
-                    });
-                hairline_h(ui, p);
-
-                scroll_column(ui).pb(12.0).show(|ui| {
-                    if log_files.is_empty() {
-                        ui.column().w_fill().p(16.0).show(|ui| {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "未发现本地日志文件，可点击右上角刷新或打开日志目录。",
-                            );
-                        });
-                    } else {
-                        for (idx, file) in log_files.iter().enumerate() {
-                            let selected =
-                                state.selected_log_file.as_deref() == Some(file.name.as_str());
-                            if idx > 0 {
-                                hairline_h(ui, p);
-                            }
-                            ui.key(("log-file", idx, &file.name), |ui| {
-                                let (_, resp) = ui
-                                    .column()
-                                    .w_fill()
-                                    .px(14.0)
-                                    .py(10.0)
-                                    .gap(3.0)
-                                    .when(selected, |d| d.bg(c(p.primary_container())))
-                                    .when(!selected, |d| d.hover(|s| s.bg(hover_bg)))
-                                    .show_with_response(|ui| {
-                                        mono_text(
-                                            ui,
-                                            if selected {
-                                                p.on_primary_container()
-                                            } else {
-                                                p.text_primary
-                                            },
-                                            &file.name,
-                                        )
-                                        .w_fill()
-                                        .truncate();
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            if selected {
-                                                p.on_primary_container()
-                                            } else {
-                                                p.text_secondary
-                                            },
-                                            format!(
-                                                "{} · {}",
-                                                format_bytes(file.size_bytes),
-                                                format_unix_secs_short(file.modified_at)
-                                            ),
-                                        )
-                                        .tabular_nums(true)
-                                        .truncate();
-                                    });
-                                pointer_on_hover(ui, &resp);
-                                ui.tooltip(&resp, &file.name);
-                                if resp.clicked() {
-                                    state.selected_log_file = Some(file.name.clone());
-                                    state.pending_tail_file = Some(file.name.clone());
-                                    state.log_tail_loading = true;
-                                    state.log_tail_content.clear();
-                                    state.copied_tail = false;
-                                    actions.push(LogsAction::LoadLogTail(file.name.clone()));
-                                }
-                            });
-                        }
+    scroll_column(ui).pb(24.0).show(|ui| {
+        surface_card(ui, p).w_fill().overflow_hidden().show(|ui| {
+            ui.row()
+                .w_fill()
+                .px(16.0)
+                .py(10.0)
+                .items_center()
+                .justify_between()
+                .show(|ui| {
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        format!("~/.zenpie/logs/（{} 个文件）", log_files.len()),
+                    );
+                    if ui
+                        .button("刷新日志文件")
+                        .icon(IconName::Refresh)
+                        .outline()
+                        .clicked()
+                    {
+                        actions.push(LogsAction::LoadLogFiles);
                     }
                 });
-            });
+            hairline_h(ui, p);
 
+            if log_files.is_empty() {
+                ui.column().w_fill().p(24.0).show(|ui| {
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "未发现本地日志文件，可点击右上角刷新或打开日志目录。",
+                    );
+                });
+            } else {
+                for (idx, file) in log_files.iter().enumerate() {
+                    if idx > 0 {
+                        hairline_h(ui, p);
+                    }
+                    ui.key(("log-file", idx, &file.name), |ui| {
+                        let (_, resp) = ui
+                            .row()
+                            .w_fill()
+                            .px(16.0)
+                            .py(12.0)
+                            .hover(|s| s.bg(hover_bg))
+                            .items_center()
+                            .justify_between()
+                            .gap(12.0)
+                            .show_with_response(|ui| {
+                                ui.row().min_w(0.0).items_center().gap(10.0).show(|ui| {
+                                    ui.icon(IconName::FileText)
+                                        .size(15.0)
+                                        .text_color(c(p.text_secondary));
+                                    mono_text(ui, p.text_primary, &file.name)
+                                        .font_weight(weight(500))
+                                        .truncate();
+                                });
+                                ui.row().items_center().gap(12.0).show(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        format!(
+                                            "{} · {}",
+                                            format_bytes(file.size_bytes),
+                                            format_unix_secs_short(file.modified_at)
+                                        ),
+                                    )
+                                    .tabular_nums(true);
+                                    ui.icon(IconName::ChevronRight)
+                                        .size(14.0)
+                                        .text_color(c(p.text_tertiary));
+                                });
+                            });
+                        pointer_on_hover(ui, &resp);
+                        ui.tooltip(&resp, &file.name);
+                        if resp.clicked() {
+                            state.selected_log_file = Some(file.name.clone());
+                            state.file_modal_open = true;
+                            state.pending_tail_file = Some(file.name.clone());
+                            state.log_tail_loading = true;
+                            state.log_tail_content.clear();
+                            state.copied_tail = false;
+                            actions.push(LogsAction::LoadLogTail(file.name.clone()));
+                        }
+                    });
+                }
+            }
+        });
+    });
 
-        surface_card(ui, p)
-            .fill()
-            .overflow_hidden()
-            .show(|ui| {
-                let selected_name = state.selected_log_file.clone();
+    if state.file_modal_open
+        && let Some(selected_name) = state.selected_log_file.clone()
+    {
+        let mut close_modal = false;
+        let progress = modal_progress(ui, "logs-file-viewer-modal", true, reduce_motion);
+        let modal = modal_window_sized(ui, p, 860.0, 700.0, progress, true, |ui| {
+            ui.column().fill().show(|ui| {
                 ui.row()
                     .w_fill()
-                    .px(16.0)
-                    .py(10.0)
+                    .px(20.0)
+                    .py(12.0)
                     .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
                     .show(|ui| {
                         ui.row()
-                            .w_fill()
-                            .min_w(180.0)
+                            .min_w(0.0)
                             .flex_wrap()
                             .items_center()
                             .gap(8.0)
                             .show(|ui| {
-                                mono_text(
-                                    ui,
-                                    p.text_primary,
-                                    selected_name
-                                        .as_deref()
-                                        .unwrap_or("请选择左侧日志文件"),
-                                );
-                                if !state.log_tail_loading && selected_name.is_some() {
+                                mono_text(ui, p.text_primary, &selected_name)
+                                    .font_weight(weight(600))
+                                    .truncate();
+                                if !state.log_tail_loading {
                                     label(
                                         ui,
                                         type_scale::SUB,
@@ -737,25 +718,28 @@ fn render_file_browser(
                             });
 
                         ui.row().items_center().gap(6.0).show(|ui| {
-                            if let Some(fname) = &selected_name
-                                && ui
-                                    .button(if state.log_tail_loading {
-                                        "读取中…"
-                                    } else {
-                                        "刷新"
-                                    })
-                                    .icon(IconName::Refresh)
-                                    .outline()
-                                    .disabled(state.log_tail_loading)
-                                    .clicked()
+                            if ui
+                                .button(if state.log_tail_loading {
+                                    "读取中…"
+                                } else {
+                                    "刷新"
+                                })
+                                .icon(IconName::Refresh)
+                                .outline()
+                                .disabled(state.log_tail_loading)
+                                .clicked()
                             {
-                                state.pending_tail_file = Some(fname.clone());
+                                state.pending_tail_file = Some(selected_name.clone());
                                 state.log_tail_loading = true;
-                                actions.push(LogsAction::LoadLogTail(fname.clone()));
+                                actions.push(LogsAction::LoadLogTail(selected_name.clone()));
                             }
                             if !state.log_tail_content.is_empty()
                                 && ui
-                                    .button(if state.copied_tail { "已复制" } else { "复制" })
+                                    .button(if state.copied_tail {
+                                        "已复制"
+                                    } else {
+                                        "复制"
+                                    })
                                     .icon(if state.copied_tail {
                                         IconName::Check
                                     } else {
@@ -767,115 +751,113 @@ fn render_file_browser(
                                 state.copied_tail = true;
                                 actions.push(LogsAction::CopyTail);
                             }
+                            if ui
+                                .button("关闭")
+                                .icon(IconName::Close)
+                                .icon_only()
+                                .ghost()
+                                .tooltip("关闭")
+                                .clicked()
+                            {
+                                close_modal = true;
+                            }
                         });
                     });
 
                 hairline_h(ui, p);
 
-                scroll_column(ui)
-                    .px(16.0)
-                    .py(12.0)
-                    .gap(4.0)
-                    .show(|ui| {
-                        if state.log_tail_loading {
-                            ui.row().items_center().gap(8.0).show(|ui| {
-                                ui.spinner().size(13.0);
-                                label(ui, type_scale::SUB, p.text_secondary, "正在读取日志尾部内容…");
-                            });
-                        } else if selected_name.is_none() {
+                scroll_column(ui).px(20.0).py(12.0).gap(4.0).show(|ui| {
+                    if state.log_tail_loading {
+                        ui.row().items_center().gap(8.0).show(|ui| {
+                            ui.spinner().size(13.0);
                             label(
                                 ui,
                                 type_scale::SUB,
                                 p.text_secondary,
-                                "点击左侧任意日志文件（如本地服务日志或桌面端日志）即可预览最近 300 行内容。",
+                                "正在读取日志尾部内容…",
                             );
-                        } else if visible_lines.is_empty() {
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                if state.log_tail_content.trim().is_empty() {
-                                    "该日志文件当前为空。"
-                                } else {
-                                    "没有符合当前级别或搜索关键词的日志行。"
-                                },
-                            );
-                        } else {
-                            let has_any_source = visible_lines.iter().any(|l| l.source.is_some());
-                            for (line_idx, line) in visible_lines.into_iter().enumerate() {
-                                let (badge_color, msg_color) = match line.level {
-                                    ParsedLogLevel::Error => (p.error, p.error),
-                                    ParsedLogLevel::Warn => (p.warn, p.warn),
-                                    ParsedLogLevel::Info => (p.accent_text(), p.text_primary),
-                                    ParsedLogLevel::Other => (p.text_tertiary(), p.text_primary),
-                                };
-                                ui.key(("log-tail-line", line_idx), |ui| {
-                                    if line.ts_hms.is_some()
-                                        || line.level_badge.is_some()
-                                        || line.source.is_some()
-                                    {
-                                        ui.row()
-                                            .w_fill()
-                                            .items_start()
-                                            .gap(8.0)
-                                            .show(|ui| {
+                        });
+                    } else if visible_lines.is_empty() {
+                        label(
+                            ui,
+                            type_scale::SUB,
+                            p.text_secondary,
+                            if state.log_tail_content.trim().is_empty() {
+                                "该日志文件当前为空。"
+                            } else {
+                                "没有符合当前级别或搜索关键词的日志行。"
+                            },
+                        );
+                    } else {
+                        let has_any_source = visible_lines.iter().any(|l| l.source.is_some());
+                        for (line_idx, line) in visible_lines.into_iter().enumerate() {
+                            let (badge_color, msg_color) = match line.level {
+                                ParsedLogLevel::Error => (p.error, p.error),
+                                ParsedLogLevel::Warn => (p.warn, p.warn),
+                                ParsedLogLevel::Info => (p.accent_text(), p.text_primary),
+                                ParsedLogLevel::Other => (p.text_tertiary(), p.text_primary),
+                            };
+                            ui.key(("log-tail-line", line_idx), |ui| {
+                                if line.ts_hms.is_some()
+                                    || line.level_badge.is_some()
+                                    || line.source.is_some()
+                                {
+                                    ui.row().w_fill().items_start().gap(8.0).show(|ui| {
+                                        ui.row().w(78.0).show(|ui| {
+                                            mono_text(
+                                                ui,
+                                                p.text_tertiary(),
+                                                line.ts_hms.as_deref().unwrap_or(""),
+                                            )
+                                            .tabular_nums(true);
+                                        });
 
-                                                ui.row().w(78.0).show(|ui| {
-                                                    mono_text(
-                                                        ui,
-                                                        p.text_tertiary(),
-                                                        line.ts_hms.as_deref().unwrap_or(""),
-                                                    )
-                                                    .tabular_nums(true);
-                                                });
+                                        ui.row().w(60.0).show(|ui| {
+                                            mono_text(
+                                                ui,
+                                                badge_color,
+                                                line.level_badge.as_deref().unwrap_or(""),
+                                            )
+                                            .font_weight(weight(600));
+                                        });
 
-                                                ui.row().w(60.0).show(|ui| {
-                                                    mono_text(
-                                                        ui,
-                                                        badge_color,
-                                                        line.level_badge.as_deref().unwrap_or(""),
-                                                    )
-                                                    .font_weight(weight(600));
-                                                });
-
-                                                if has_any_source {
-                                                    let src_txt =
-                                                        line.source.as_deref().unwrap_or("");
-                                                    let (_, src_resp) = ui
-                                                        .row()
-                                                        .w(156.0)
-                                                        .overflow_hidden()
-                                                        .show_with_response(|ui| {
-                                                            mono_text(
-                                                                ui,
-                                                                p.text_secondary,
-                                                                src_txt,
-                                                            )
-                                                            .w_fill()
-                                                            .truncate();
-                                                        });
-                                                    if !src_txt.is_empty() {
-                                                        ui.tooltip(&src_resp, src_txt);
-                                                    }
-                                                }
-
-                                                ui.column().w_fill().min_w(0.0).show(|ui| {
-                                                    mono_text(ui, msg_color, &line.message)
+                                        if has_any_source {
+                                            let src_txt = line.source.as_deref().unwrap_or("");
+                                            let (_, src_resp) = ui
+                                                .row()
+                                                .w(156.0)
+                                                .overflow_hidden()
+                                                .show_with_response(|ui| {
+                                                    mono_text(ui, p.text_secondary, src_txt)
                                                         .w_fill()
-                                                        .selectable();
+                                                        .truncate();
                                                 });
-                                            });
-                                    } else {
-                                        mono_text(ui, msg_color, &line.message)
-                                            .w_fill()
-                                            .selectable();
-                                    }
-                                });
-                            }
+                                            if !src_txt.is_empty() {
+                                                ui.tooltip(&src_resp, src_txt);
+                                            }
+                                        }
+
+                                        ui.column().w_fill().min_w(0.0).show(|ui| {
+                                            mono_text(ui, msg_color, &line.message)
+                                                .w_fill()
+                                                .selectable();
+                                        });
+                                    });
+                                } else {
+                                    mono_text(ui, msg_color, &line.message)
+                                        .w_fill()
+                                        .selectable();
+                                }
+                            });
                         }
-                    });
+                    }
+                });
             });
-    });
+        });
+        if close_modal || modal.should_close() {
+            state.file_modal_open = false;
+        }
+    }
 }
 
 #[cfg(test)]

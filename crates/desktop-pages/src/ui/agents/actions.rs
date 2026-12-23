@@ -30,6 +30,9 @@ impl ShellView {
             AgentUiAction::GotoTools => {
                 self.goto(PageId::Agents);
             }
+            AgentUiAction::CloseDetail => {
+                with_agents_ui(|s| s.modal_agent = None);
+            }
             AgentUiAction::OpenPluginsMarketplace => {
                 self.open_plugins(PluginSection::Marketplace, PluginCategory::Agent);
             }

@@ -118,6 +118,7 @@ mod tests {
         let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, false);
         shell.live = Some(live);
         shell.models_ui.selected_group = Some("peer::cloud-hk".into());
+        shell.models_ui.provider_modal_open = true;
 
         let mut off = Offscreen::new(1180.0, 760.0, 1.0).expect("offscreen");
         let mut ctx = Context::new(Theme::light());

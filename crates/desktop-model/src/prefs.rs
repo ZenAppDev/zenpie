@@ -5,13 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection};
 use crate::tokens::{
-    AccentPreset, AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset,
-    clamp_text_scale, size,
+    AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset, clamp_text_scale, size,
 };
 
 pub const DESKTOP_PREFS_FILE: &str = "desktop.json";
 
-pub const CURRENT_PREFS_SCHEMA: u32 = 1;
+pub const CURRENT_PREFS_SCHEMA: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowPrefs {
@@ -83,7 +82,7 @@ impl WindowPrefs {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DesktopPrefs {
-    #[serde(default = "current_schema")]
+    #[serde(default = "legacy_schema")]
     pub schema_version: u32,
 
     #[serde(default)]
@@ -91,9 +90,6 @@ pub struct DesktopPrefs {
 
     #[serde(default)]
     pub appearance_mode: AppearanceMode,
-
-    #[serde(default)]
-    pub accent: AccentPreset,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_font: Option<String>,
@@ -150,8 +146,8 @@ pub struct DesktopPrefs {
     pub hidden_quota_providers: Vec<String>,
 }
 
-fn current_schema() -> u32 {
-    CURRENT_PREFS_SCHEMA
+fn legacy_schema() -> u32 {
+    1
 }
 
 fn default_text_scale() -> f32 {
@@ -174,9 +170,8 @@ impl Default for DesktopPrefs {
     fn default() -> Self {
         Self {
             schema_version: CURRENT_PREFS_SCHEMA,
-            theme_preset: ThemePreset::GoogleLight,
+            theme_preset: ThemePreset::GoogleBlue,
             appearance_mode: AppearanceMode::Light,
-            accent: AccentPreset::GoogleBlue,
             ui_font: None,
             mono_font: None,
             text_scale: DEFAULT_TEXT_SCALE,
@@ -208,6 +203,9 @@ impl DesktopPrefs {
     }
 
     pub fn normalize(&mut self) {
+        if self.schema_version < CURRENT_PREFS_SCHEMA {
+            self.theme_preset = ThemePreset::GoogleBlue;
+        }
         self.schema_version = CURRENT_PREFS_SCHEMA;
         self.text_scale = clamp_text_scale(self.text_scale);
         self.ui_font = self
@@ -331,44 +329,25 @@ impl DesktopPrefs {
     pub fn theme_mode(&self) -> ThemeMode {
         match self.appearance_mode {
             AppearanceMode::Dark => ThemeMode::Dark,
-            AppearanceMode::Light => ThemeMode::Light,
-            AppearanceMode::System => {
-                if self.theme_preset.is_dark() {
-                    ThemeMode::Dark
-                } else {
-                    ThemeMode::Light
-                }
-            }
+            AppearanceMode::Light | AppearanceMode::System => ThemeMode::Light,
         }
     }
 
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
-        let dark = mode == ThemeMode::Dark;
-        self.theme_preset = self.theme_preset.with_polarity(dark);
         self.appearance_mode = mode.appearance_mode();
     }
 
     pub fn set_theme_preset(&mut self, preset: ThemePreset) {
         self.theme_preset = preset;
-        if let Some(mode) = preset.fixed_appearance_mode() {
-            self.appearance_mode = mode;
-        }
     }
 
     pub fn set_appearance_mode(&mut self, mode: AppearanceMode) {
         self.appearance_mode = mode;
-        match mode {
-            AppearanceMode::Light => self.theme_preset = self.theme_preset.with_polarity(false),
-            AppearanceMode::Dark => self.theme_preset = self.theme_preset.with_polarity(true),
-            AppearanceMode::System => {}
-        }
     }
 
     pub fn resolve_palette(&self, system_is_dark: bool) -> Palette {
-        let dark = self
-            .appearance_mode
-            .resolve_dark(self.theme_preset, system_is_dark);
-        Palette::resolve(self.theme_preset, self.accent, dark)
+        let dark = self.appearance_mode.resolve_dark(system_is_dark);
+        Palette::resolve(self.theme_preset, dark)
     }
 
     pub fn set_last_page(&mut self, page: &PageId) {
@@ -469,16 +448,14 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tmp");
         let mut prefs = DesktopPrefs::default();
         assert!(prefs.close_to_tray);
-        assert_eq!(prefs.theme_preset, ThemePreset::GoogleLight);
-        assert_eq!(prefs.accent, AccentPreset::GoogleBlue);
+        assert_eq!(prefs.theme_preset, ThemePreset::GoogleBlue);
         assert_eq!(prefs.plugin_section, PluginSection::Installed);
         assert_eq!(prefs.installed_plugin_category, PluginCategory::All);
         assert_eq!(prefs.marketplace_plugin_category, PluginCategory::All);
         assert_eq!(prefs.last_scope, "local");
         assert!((prefs.text_scale - 1.0).abs() < f32::EPSILON);
 
-        prefs.set_theme_preset(ThemePreset::AuroraGlass);
-        prefs.accent = AccentPreset::Indigo;
+        prefs.set_theme_preset(ThemePreset::GoogleIndigo);
         prefs.ui_font = Some("Inter".into());
         prefs.mono_font = Some("JetBrains Mono".into());
         prefs.text_scale = 1.15;
@@ -495,8 +472,7 @@ mod tests {
 
         let (loaded, quarantined) = DesktopPrefs::load(tmp.path());
         assert!(quarantined.is_none());
-        assert_eq!(loaded.theme_preset, ThemePreset::AuroraGlass);
-        assert_eq!(loaded.accent, AccentPreset::Indigo);
+        assert_eq!(loaded.theme_preset, ThemePreset::GoogleIndigo);
         assert_eq!(loaded.ui_font.as_deref(), Some("Inter"));
         assert_eq!(loaded.mono_font.as_deref(), Some("JetBrains Mono"));
         assert!((loaded.text_scale - 1.15).abs() < 0.001);
@@ -513,12 +489,22 @@ mod tests {
         assert_eq!(loaded.marketplace_plugin_category, PluginCategory::Tools);
         assert_eq!(loaded.last_scope, "node:home-nas");
 
+        std::fs::write(
+            tmp.path().join(DESKTOP_PREFS_FILE),
+            br#"{"schema_version":1,"theme_preset":"aurora_glass","accent":"indigo","appearance_mode":"dark"}"#,
+        )
+        .expect("legacy");
+        let (migrated, quarantined) = DesktopPrefs::load(tmp.path());
+        assert!(quarantined.is_none());
+        assert_eq!(migrated.schema_version, CURRENT_PREFS_SCHEMA);
+        assert_eq!(migrated.theme_preset, ThemePreset::GoogleBlue);
+        assert_eq!(migrated.appearance_mode, AppearanceMode::Dark);
+
         std::fs::write(tmp.path().join(DESKTOP_PREFS_FILE), b"{broken").expect("corrupt");
         let (fallback, backup) = DesktopPrefs::load(tmp.path());
         assert!(backup.expect("backup").is_file());
         assert_eq!(fallback.theme_mode(), ThemeMode::Light);
-        assert_eq!(fallback.theme_preset, ThemePreset::GoogleLight);
-        assert_eq!(fallback.accent, AccentPreset::GoogleBlue);
+        assert_eq!(fallback.theme_preset, ThemePreset::GoogleBlue);
         assert!(fallback.close_to_tray);
     }
 
@@ -564,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn gradient_and_graphite_presets_preserve_system_and_dark_polarity() {
+    fn google_palettes_and_appearance_mode_are_orthogonal() {
         let tmp = tempfile::tempdir().expect("tmp");
         let mut prefs = DesktopPrefs::default();
 
@@ -572,45 +558,23 @@ mod tests {
         assert!(!prefs.resolve_palette(false).is_dark());
         assert!(prefs.resolve_palette(true).is_dark());
 
-        prefs.set_theme_preset(ThemePreset::GraphiteDark);
-        assert_eq!(prefs.appearance_mode, AppearanceMode::Dark);
-        assert!(prefs.resolve_palette(false).is_dark());
-
-        prefs.set_theme_preset(ThemePreset::EspressoDark);
-        assert_eq!(prefs.appearance_mode, AppearanceMode::Dark);
-
-        for gradient in [
-            ThemePreset::AuroraGlass,
-            ThemePreset::MistGradient,
-            ThemePreset::SunsetGlass,
-            ThemePreset::SakuraGlass,
-        ] {
-            prefs.set_theme_preset(gradient);
-            assert_eq!(prefs.theme_preset, gradient);
-            assert_eq!(prefs.appearance_mode, AppearanceMode::Dark);
-            assert!(prefs.resolve_palette(false).is_dark());
+        for &preset in ThemePreset::ALL {
+            prefs.set_theme_preset(preset);
+            assert_eq!(prefs.theme_preset, preset);
+            assert_eq!(prefs.appearance_mode, AppearanceMode::System);
+            assert!(!prefs.resolve_palette(false).is_dark());
+            assert!(prefs.resolve_palette(true).is_dark());
         }
 
-        prefs.set_appearance_mode(AppearanceMode::System);
-        prefs.set_theme_preset(ThemePreset::SakuraGlass);
-        assert_eq!(prefs.appearance_mode, AppearanceMode::System);
-        assert!(prefs.resolve_palette(true).is_dark());
-        assert!(!prefs.resolve_palette(false).is_dark());
-
-        prefs.set_theme_preset(ThemePreset::WarmPaper);
-        assert_eq!(prefs.appearance_mode, AppearanceMode::Light);
         prefs.set_appearance_mode(AppearanceMode::Dark);
-        assert_eq!(prefs.theme_preset, ThemePreset::EspressoDark);
-
-        prefs.set_theme_preset(ThemePreset::SunsetGlass);
-        prefs.accent = AccentPreset::Terracotta;
+        prefs.set_theme_preset(ThemePreset::GoogleGreen);
+        assert!(prefs.resolve_palette(false).is_dark());
         prefs.save(tmp.path()).expect("save");
 
         let (loaded, quarantined) = DesktopPrefs::load(tmp.path());
         assert!(quarantined.is_none());
-        assert_eq!(loaded.theme_preset, ThemePreset::SunsetGlass);
+        assert_eq!(loaded.theme_preset, ThemePreset::GoogleGreen);
         assert_eq!(loaded.appearance_mode, AppearanceMode::Dark);
-        assert_eq!(loaded.accent, AccentPreset::Terracotta);
     }
 
     #[test]

@@ -77,11 +77,11 @@ impl ShellView {
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
-                            "当同一份配置在两台电脑同时修改时，选择自动保留较新版本或暂停由你决定",
+                            "升级配置格式或本机改动较新时自动覆盖服务器旧版本，不弹窗打断；仅在需要逐项比对时切换到手动模式",
                         )
                         .w_fill();
                     });
-                    let labels = ["自动保留较新版本", "暂停由我决定"];
+                    let labels = ["智能覆盖（推荐）", "暂停手动选择"];
                     if let Some(idx) = segmented_control(ui, &p, &labels, usize::from(is_manual)) {
                         let mut next = sync.config.clone();
                         next.conflict_policy = if idx == 1 {
@@ -115,7 +115,7 @@ impl ShellView {
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
-                            "拉取后会先提示确认变更，再写入本机 AI 工具配置",
+                            "同步后自动更新本机已接管的 AI 工具规则",
                         )
                         .w_fill();
                     });
@@ -146,7 +146,7 @@ impl ShellView {
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
-                            "同步主题、强调色、缩放、插件页分类、用量卡片排序与隐藏、列表筛选与选择状态、自动更新偏好，以及 AI 工具插件设置；自动忽略各台电脑不同的窗口尺寸与位置",
+                            "同步 Google 配色、深浅外观、缩放、插件页分类、用量卡片排序与隐藏、列表筛选与选择状态、自动更新偏好，以及 AI 工具插件设置；自动忽略各台电脑不同的窗口尺寸与位置",
                         )
                         .w_fill();
                     });

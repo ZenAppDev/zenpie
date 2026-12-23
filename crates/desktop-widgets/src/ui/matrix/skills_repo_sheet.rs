@@ -412,11 +412,7 @@ impl SkillsDirectoryState {
                         );
                     }
 
-                    let active_cols: Vec<_> = props
-                        .agent_columns
-                        .iter()
-                        .filter(|c| !c.stale_uninstalled)
-                        .collect();
+                    let active_cols: Vec<_> = props.agent_columns.iter().collect();
                     if !active_cols.is_empty() {
                         hairline_h(ui, p);
                         label(

@@ -111,7 +111,6 @@ impl DesktopApp {
             view = view.with_preview_appearance(
                 prefs.theme_preset,
                 prefs.appearance_mode,
-                prefs.accent,
                 prefs.reduce_motion,
             );
         }

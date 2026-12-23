@@ -106,7 +106,6 @@ fn nav_icon(page: &PageId, capabilities: &[CapabilityPlugin]) -> IconName {
 
 enum SidebarNavAction {
     Goto(PageId),
-    ToggleGroup(NavGroupId),
 }
 
 impl ShellView {
@@ -263,8 +262,6 @@ impl ShellView {
 
                         let pill_bg = if is_remote {
                             c(p.info_soft)
-                        } else if p.is_translucent() {
-                            c_alpha(p.surface_container_high, 0.76)
                         } else {
                             c(p.surface_container_high)
                         };
@@ -320,24 +317,23 @@ impl ShellView {
                         ws_trigger = Some(resp);
                     });
 
-                let search_bg = if p.is_translucent() {
-                    c_alpha(p.canvas, if p.is_dark() { 0.56 } else { 0.72 })
-                } else {
+                let search_bg = if p.is_dark() {
                     c(p.surface_container)
+                } else {
+                    c(p.surface_container_high)
                 };
                 let (_, cmd_resp) = ui
                     .row()
-                    .w(380.0)
+                    .w(420.0)
                     .min_w(200.0)
                     .max_w(size::COMMAND_BAR_W.1)
-                    .h(36.0)
-                    .px(14.0)
+                    .h(40.0)
+                    .px(16.0)
                     .gap(8.0)
                     .items_center()
                     .justify_between()
                     .rounded_full()
                     .bg(search_bg)
-                    .border(1.0, c_alpha(p.hairline, 0.85))
                     .hover(|s| s.bg(hover_bg))
                     .show_with_response(|ui| {
                         ui.row().w_fill().items_center().gap(8.0).show(|ui| {
@@ -564,20 +560,15 @@ impl ShellView {
         ui: &mut Ui<'_>,
         item: &NavItem,
         collapsed: bool,
-        is_child: bool,
         disabled: bool,
     ) -> Option<SidebarNavAction> {
         let p = *self.palette();
         let active = !disabled && item.page == self.page;
-        let show_icon = !is_child || collapsed;
-        let icon = show_icon.then(|| nav_icon(&item.page, &self.capabilities));
-        let nav_svg = if show_icon {
-            self.nav_plugin_id(&item.page)
-                .and_then(|pid| self.live.as_ref().and_then(|l| l.plugin_icon_svg(pid)))
-                .and_then(crate::ui::svg_icon::parse_svg_icon)
-        } else {
-            None
-        };
+        let icon = nav_icon(&item.page, &self.capabilities);
+        let nav_svg = self
+            .nav_plugin_id(&item.page)
+            .and_then(|pid| self.live.as_ref().and_then(|l| l.plugin_icon_svg(pid)))
+            .and_then(crate::ui::svg_icon::parse_svg_icon);
         let update_count = if item.page == PageId::Plugins {
             self.live
                 .as_ref()
@@ -591,8 +582,6 @@ impl ShellView {
             p.text_tertiary
         } else if active {
             p.on_primary_container
-        } else if is_child {
-            p.text_secondary
         } else {
             p.text_primary
         };
@@ -604,8 +593,7 @@ impl ShellView {
             p.text_secondary
         };
         let hover_bg = state_layer_hover(&p, active);
-        let row_h = if collapsed || is_child { 32.0 } else { 36.0 };
-        let mx = if collapsed || !is_child { 12.0 } else { 0.0 };
+        let row_h = if collapsed { 34.0 } else { 36.0 };
 
         let (_, resp) = if collapsed {
             ui.row()
@@ -621,11 +609,13 @@ impl ShellView {
                         .when(active, |r| r.bg(c(p.primary_container)))
                         .when(!active && !disabled, |r| r.hover(|s| s.bg(hover_bg)))
                         .show_with_response(|ui| {
-                            if let Some(fallback_icon) = icon {
+                            if item.page == PageId::Usage && nav_svg.is_none() {
+                                render_bar_chart_icon(ui, 16.0, icon_fg);
+                            } else {
                                 crate::ui::svg_icon::render_parsed_plugin_icon(
                                     ui,
                                     nav_svg.clone(),
-                                    fallback_icon,
+                                    icon,
                                     16.0,
                                     icon_fg,
                                 );
@@ -636,7 +626,7 @@ impl ShellView {
         } else {
             ui.row()
                 .w_fill()
-                .mx(mx)
+                .mx(12.0)
                 .min_h(row_h)
                 .px(14.0)
                 .py(4.0)
@@ -649,21 +639,18 @@ impl ShellView {
                 .when(!active && !disabled, |r| r.hover(|s| s.bg(hover_bg)))
                 .show_with_response(|ui| {
                     ui.row().min_w(0.0).items_center().gap(10.0).show(|ui| {
-                        if let Some(fallback_icon) = icon {
+                        if item.page == PageId::Usage && nav_svg.is_none() {
+                            render_bar_chart_icon(ui, 16.0, icon_fg);
+                        } else {
                             crate::ui::svg_icon::render_parsed_plugin_icon(
                                 ui,
                                 nav_svg.clone(),
-                                fallback_icon,
+                                icon,
                                 16.0,
                                 icon_fg,
                             );
                         }
-                        let scale = if is_child {
-                            type_scale::SUB
-                        } else {
-                            type_scale::BODY
-                        };
-                        label(ui, scale, fg, &item.label)
+                        label(ui, type_scale::BODY, fg, &item.label)
                             .font_weight(weight(if active { 600 } else { 500 }))
                             .truncate();
                     });
@@ -708,7 +695,7 @@ impl ShellView {
             .then(|| SidebarNavAction::Goto(item.page.clone()))
     }
 
-    fn render_nav_group_block(
+    fn render_nav_group_flat(
         &self,
         ui: &mut Ui<'_>,
         group: &NavGroup,
@@ -718,201 +705,93 @@ impl ShellView {
         let p = *self.palette();
         let group_disabled = is_remote
             && (group.id.is_local_only() || group.children.iter().all(|c| c.page.is_local_only()));
-        let has_active_child = !group_disabled && group.contains_page(&self.page);
-        let group_id = group.id;
-        let expanded = !group_disabled && self.expanded_groups.contains(&group_id);
-        let hover_bg = state_layer_hover(&p, has_active_child && collapsed);
 
-        if collapsed {
-            let fg = if group_disabled {
-                p.text_tertiary
-            } else if has_active_child {
+        if group.id == NavGroupId::Settings {
+            let active = group.contains_page(&self.page);
+            let fg = if active {
+                p.on_primary_container
+            } else {
+                p.text_primary
+            };
+            let icon_fg = if active {
                 p.on_primary_container
             } else {
                 p.text_secondary
             };
-            let (_, resp) = ui
-                .row()
-                .w_fill()
-                .justify_center()
-                .show_with_response_ret(|ui| {
-                    ui.row()
-                        .w(52.0)
-                        .h(32.0)
-                        .rounded_full()
-                        .center()
-                        .when(group_disabled, |r| r.opacity(0.58))
-                        .when(has_active_child, |r| r.bg(c(p.primary_container)))
-                        .when(!has_active_child && !group_disabled, |r| {
-                            r.hover(|s| s.bg(hover_bg))
-                        })
-                        .show_with_response(|ui| {
-                            render_nav_group_icon(ui, group_id, 16.0, fg);
-                        })
-                })
-                .0;
-            let tip = if group_disabled {
-                format!("{} · 仅限本地实例", group.label)
+            let hover_bg = state_layer_hover(&p, active);
+            let (_, resp) = if collapsed {
+                ui.row()
+                    .w_fill()
+                    .justify_center()
+                    .show_with_response_ret(|ui| {
+                        ui.row()
+                            .w(52.0)
+                            .h(34.0)
+                            .rounded_full()
+                            .center()
+                            .when(active, |r| r.bg(c(p.primary_container)))
+                            .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
+                            .show_with_response(|ui| {
+                                render_nav_group_icon(ui, group.id, 16.0, icon_fg);
+                            })
+                    })
+                    .0
             } else {
-                group.label.clone()
-            };
-            ui.tooltip_with(&resp, &tip)
-                .side(Side::Right)
-                .align(Align::Center);
-            if group_disabled {
-                if resp.hovered() {
-                    ui.set_cursor(CursorIcon::NotAllowed);
-                }
-                return None;
-            }
-            pointer_on_hover(ui, &resp);
-            return resp
-                .clicked()
-                .then(|| SidebarNavAction::Goto(group.default_page_for(is_remote)));
-        }
-
-        let parent_fg = if group_disabled {
-            p.text_tertiary
-        } else if has_active_child && !expanded {
-            p.on_primary_container
-        } else {
-            p.text_primary
-        };
-        let parent_icon_fg = if group_disabled {
-            p.text_tertiary
-        } else if has_active_child && !expanded {
-            p.on_primary_container
-        } else {
-            p.text_secondary
-        };
-
-        let mut clicked_header = false;
-        let mut child_action: Option<SidebarNavAction> = None;
-        ui.column().w_fill().gap(2.0).show(|ui| {
-            let (_, resp) = ui
-                .row()
-                .w_fill()
-                .mx(12.0)
-                .min_h(36.0)
-                .px(14.0)
-                .py(4.0)
-                .gap(8.0)
-                .rounded_full()
-                .items_center()
-                .justify_between()
-                .when(group_disabled, |r| r.opacity(0.58))
-                .when(has_active_child && !expanded, |r| {
-                    r.bg(c(p.primary_container))
-                })
-                .when(!(has_active_child && !expanded) && !group_disabled, |r| {
-                    r.hover(|s| s.bg(hover_bg))
-                })
-                .show_with_response(|ui| {
-                    ui.row().min_w(0.0).items_center().gap(10.0).show(|ui| {
-                        render_nav_group_icon(ui, group_id, 16.0, parent_icon_fg);
-                        label(ui, type_scale::BODY, parent_fg, &group.label)
-                            .font_weight(weight(if has_active_child { 600 } else { 500 }))
+                ui.row()
+                    .w_fill()
+                    .mx(12.0)
+                    .min_h(36.0)
+                    .px(14.0)
+                    .py(4.0)
+                    .gap(10.0)
+                    .rounded_full()
+                    .items_center()
+                    .when(active, |r| r.bg(c(p.primary_container)))
+                    .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
+                    .show_with_response(|ui| {
+                        render_nav_group_icon(ui, group.id, 16.0, icon_fg);
+                        label(ui, type_scale::BODY, fg, &group.label)
+                            .font_weight(weight(if active { 600 } else { 500 }))
                             .truncate();
-                    });
-                    if group_disabled {
-                        ui.icon(IconName::Lock)
-                            .size(12.5)
-                            .text_color(c(p.text_secondary));
-                    } else {
-                        ui.icon(if expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(13.0)
-                        .text_color(c(parent_icon_fg));
-                    }
-                });
-            if group_disabled {
-                ui.tooltip_with(&resp, "仅限本地实例")
+                    })
+            };
+            if collapsed {
+                ui.tooltip_with(&resp, &group.label)
                     .side(Side::Right)
                     .align(Align::Center);
-                if resp.hovered() {
-                    ui.set_cursor(CursorIcon::NotAllowed);
-                }
-            } else {
-                pointer_on_hover(ui, &resp);
-                if resp.clicked() {
-                    clicked_header = true;
-                }
             }
-
-            let turn = ui.animate_with(
-                ("nav-group-turn", group_id),
-                if expanded { 1.0 } else { 0.0 },
-                motion_for(self.reduce_motion, 0.18),
-            );
-            if expanded || turn > 0.01 {
-                let body_h = ui.local(("nav-group-body-h", group_id), || 0.0_f32);
-                let body = |ui: &mut Ui<'_>| {
-                    let mut child_action = None;
-                    let (_, resp) = ui
-                        .column()
-                        .w_fill()
-                        .pl(24.0)
-                        .pr(12.0)
-                        .py(2.0)
-                        .gap(2.0)
-                        .show_with_response(|ui| {
-                            for child in &group.children {
-                                let child_disabled =
-                                    group_disabled || (is_remote && child.page.is_local_only());
-                                let act = self.render_nav_leaf_pill(
-                                    ui,
-                                    child,
-                                    false,
-                                    true,
-                                    child_disabled,
-                                );
-                                if expanded && act.is_some() {
-                                    child_action = act;
-                                }
-                            }
-                        });
-                    (resp, child_action)
-                };
-                let (body_resp, act) = if turn < 1.0 {
-                    ui.column()
-                        .w_fill()
-                        .max_h((body_h * turn).max(0.0))
-                        .overflow_hidden()
-                        .opacity(turn)
-                        .show_with_response_ret(body)
-                        .0
+            pointer_on_hover(ui, &resp);
+            return resp.clicked().then(|| {
+                let target = if active {
+                    self.page.clone()
                 } else {
-                    body(ui)
+                    group.default_page_for(is_remote)
                 };
-                if let Some(act) = act {
-                    child_action = Some(act);
-                }
-                let measured = body_resp.rect().h;
-                if measured > 0.0 {
-                    ui.local_mut(
-                        ("nav-group-body-h", group_id),
-                        || 0.0_f32,
-                        |h| {
-                            *h = measured;
-                        },
-                    );
+                SidebarNavAction::Goto(target)
+            });
+        }
+
+        let mut action = None;
+        ui.column().w_fill().gap(2.0).show(|ui| {
+            if !collapsed {
+                ui.row().px(22.0).pt(8.0).pb(3.0).show(|ui| {
+                    ui.text(&group.label)
+                        .text_size(11.5)
+                        .font_medium()
+                        .line_height(16.0)
+                        .text_color(c(p.text_tertiary))
+                        .truncate();
+                });
+            }
+            for child in &group.children {
+                let child_disabled = group_disabled || (is_remote && child.page.is_local_only());
+                let act = self.render_nav_leaf_pill(ui, child, collapsed, child_disabled);
+                if act.is_some() {
+                    action = act;
                 }
             }
         });
-
-        if let Some(act) = child_action {
-            return Some(act);
-        }
-        if clicked_header {
-            if group_id == NavGroupId::Settings && !expanded {
-                return Some(SidebarNavAction::Goto(group.default_page_for(is_remote)));
-            }
-            return Some(SidebarNavAction::ToggleGroup(group_id));
-        }
-        None
+        action
     }
 
     pub(in crate::ui) fn sidebar(&mut self, ui: &mut Ui<'_>, effective_collapsed: bool) {
@@ -948,21 +827,20 @@ impl ShellView {
                     for node in self.nav.main_nodes() {
                         let sec = node.section();
                         if prev_section != Some(sec) {
-                            if prev_section.is_some() {
-                                if sec == NavSection::Extend {
-                                    ui.column()
-                                        .w_fill()
-                                        .px(if effective_collapsed { 12.0 } else { 14.0 })
-                                        .py(6.0)
-                                        .show(|ui| {
-                                            hairline_h(ui, &p);
-                                        });
-                                } else {
-                                    ui.row().h(4.0);
-                                }
+                            if prev_section.is_some() && sec == NavSection::Extend {
+                                ui.column()
+                                    .w_fill()
+                                    .px(if effective_collapsed { 12.0 } else { 14.0 })
+                                    .py(6.0)
+                                    .show(|ui| {
+                                        hairline_h(ui, &p);
+                                    });
                             }
-                            if !effective_collapsed && let Some(heading) = sec.heading() {
-                                ui.row().px(22.0).pt(2.0).pb(3.0).show(|ui| {
+                            if !effective_collapsed
+                                && matches!(node, NavNode::Item(_))
+                                && let Some(heading) = sec.heading()
+                            {
+                                ui.row().px(22.0).pt(6.0).pb(3.0).show(|ui| {
                                     ui.text(heading)
                                         .text_size(11.5)
                                         .font_medium()
@@ -978,10 +856,9 @@ impl ShellView {
                                 ui,
                                 item,
                                 effective_collapsed,
-                                false,
                                 is_remote && item.page.is_local_only(),
                             ),
-                            NavNode::Group(group) => self.render_nav_group_block(
+                            NavNode::Group(group) => self.render_nav_group_flat(
                                 ui,
                                 group,
                                 effective_collapsed,
@@ -1002,10 +879,9 @@ impl ShellView {
                                 ui,
                                 item,
                                 effective_collapsed,
-                                false,
                                 is_remote && item.page.is_local_only(),
                             ),
-                            NavNode::Group(group) => self.render_nav_group_block(
+                            NavNode::Group(group) => self.render_nav_group_flat(
                                 ui,
                                 group,
                                 effective_collapsed,
@@ -1031,11 +907,7 @@ impl ShellView {
                             InstanceConnectionState::Connecting => "正在连接…",
                             InstanceConnectionState::Running => "",
                         };
-                        let pill_bg = if p.is_translucent() {
-                            c_alpha(p.canvas, if p.is_dark() { 0.45 } else { 0.68 })
-                        } else {
-                            c(p.surface_container_high)
-                        };
+                        let pill_bg = c(p.surface_container_high);
                         let (_, resp) = ui
                             .row()
                             .w_fill()
@@ -1070,16 +942,9 @@ impl ShellView {
                 });
             });
 
-        if let Some(action) = nav_action {
-            match action {
-                SidebarNavAction::Goto(page) => {
-                    self.goto(page);
-                    self.drawer = false;
-                }
-                SidebarNavAction::ToggleGroup(group_id) => {
-                    self.toggle_nav_group(group_id);
-                }
-            }
+        if let Some(SidebarNavAction::Goto(page)) = nav_action {
+            self.goto(page);
+            self.drawer = false;
         }
         if goto_gateway {
             self.goto(PageId::Gateway);

@@ -180,6 +180,7 @@ impl ShellView {
                 }
                 if page == PageId::Providers {
                     self.models_ui.selected_group = Some(plugin_id.clone());
+                    self.models_ui.provider_modal_open = true;
                 }
                 if page == PageId::Agents
                     && let Some(live) = &mut self.live

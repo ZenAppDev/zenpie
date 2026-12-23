@@ -175,6 +175,7 @@ pub fn peer_model_matches_query(row: &RemotePeerModelRow, q_lower: &str) -> bool
 pub enum RemotePeerDetailAction {
     Probe(String),
     CopyModelId(String),
+    Close,
 }
 
 pub fn render_remote_peer_detail(
@@ -223,15 +224,27 @@ pub fn render_remote_peer_detail(
                     status_pill(ui, p, st, health_label);
                     label(ui, type_scale::SUB, status_fg, &peer.id);
                 });
-                if ui
-                    .button(if is_probing { "测试中…" } else { "测试连接" })
-                    .icon(IconName::Refresh)
-                    .outline()
-                    .loading(is_probing)
-                    .clicked()
-                {
-                    action = Some(RemotePeerDetailAction::Probe(peer.id.clone()));
-                }
+                ui.row().items_center().gap(8.0).show(|ui| {
+                    if ui
+                        .button(if is_probing { "测试中…" } else { "测试连接" })
+                        .icon(IconName::Refresh)
+                        .outline()
+                        .loading(is_probing)
+                        .clicked()
+                    {
+                        action = Some(RemotePeerDetailAction::Probe(peer.id.clone()));
+                    }
+                    if ui
+                        .button("关闭")
+                        .icon(IconName::Close)
+                        .icon_only()
+                        .ghost()
+                        .tooltip("关闭")
+                        .clicked()
+                    {
+                        action = Some(RemotePeerDetailAction::Close);
+                    }
+                });
             });
 
         tonal_section(ui, p).p(16.0).gap(10.0).show(|ui| {

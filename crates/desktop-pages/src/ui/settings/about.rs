@@ -712,11 +712,7 @@ impl ShellView {
                 });
 
             hairline_h(ui, &p);
-            let pref_tile_bg = if p.is_translucent() {
-                c_alpha(p.surface_container_high, 0.72)
-            } else {
-                c(p.surface_container_high)
-            };
+            let pref_tile_bg = c(p.surface_container_high);
             let pref_cols = if ui.window_size().0 < 920.0 { 1 } else { 2 };
             ui.grid_cols(pref_cols)
                 .w_fill()
@@ -911,11 +907,7 @@ impl ShellView {
     fn about_project_and_contributors_card(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let hover_bg = state_layer_hover(&p, false);
-        let tile_bg = if p.is_translucent() {
-            c_alpha(p.surface_container_high, 0.78)
-        } else {
-            c(p.surface_container_high)
-        };
+        let tile_bg = c(p.surface_container_high);
         let mut open_url: Option<&'static str> = None;
 
         let links: &[(IconName, &str, &str, &str)] = &[

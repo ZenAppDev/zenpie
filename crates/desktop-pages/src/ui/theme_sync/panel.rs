@@ -5,42 +5,14 @@ use cpui_icons::IconName;
 use super::font_scheme_preview_kind;
 use crate::pages::Status;
 use crate::tokens::{
-    AccentPreset, AppearanceMode, Palette, TEXT_SCALE_STEPS, ThemePreset, fonts, format_text_scale,
-    size, type_scale,
+    AppearanceMode, Palette, TEXT_SCALE_STEPS, ThemePreset, fonts, format_text_scale, size,
+    type_scale,
 };
 use crate::ui::components::{
-    c, c_alpha, gradient_from_spec, hairline_h, label, padded_page, page_header_bar,
-    pointer_on_hover, scroll_column, segmented_control, state_layer_hover, status_pill,
-    surface_card, weight,
+    c, c_alpha, hairline_h, label, padded_page, page_header_bar, pointer_on_hover, scroll_column,
+    segmented_control, state_layer_hover, status_pill, surface_card, weight,
 };
 use crate::ui::{ShellView, font_store};
-
-fn polarity_solid_presets(dark: bool) -> &'static [ThemePreset] {
-    if dark {
-        &[
-            ThemePreset::GoogleDark,
-            ThemePreset::GraphiteDark,
-            ThemePreset::EspressoDark,
-            ThemePreset::MidnightNord,
-            ThemePreset::FrostedObsidian,
-        ]
-    } else {
-        &[
-            ThemePreset::GoogleLight,
-            ThemePreset::GraphiteLight,
-            ThemePreset::WarmPaper,
-            ThemePreset::NordicFrost,
-            ThemePreset::FrostedLight,
-        ]
-    }
-}
-
-const GRADIENT_PRESETS: &[ThemePreset] = &[
-    ThemePreset::AuroraGlass,
-    ThemePreset::MistGradient,
-    ThemePreset::SunsetGlass,
-    ThemePreset::SakuraGlass,
-];
 
 fn render_theme_preset_card(
     ui: &mut Ui<'_>,
@@ -50,14 +22,13 @@ fn render_theme_preset_card(
     dark_preview: bool,
 ) -> bool {
     let (shell_rgb, canvas_rgb, pill_rgb) = preset.preview_colors(dark_preview);
-    let preview_grad = preset.preview_gradient(dark_preview);
     let hover_bg = state_layer_hover(p, active);
 
     let (_, resp) = ui
         .column()
         .w_fill()
-        .p(6.0)
-        .gap(4.0)
+        .p(8.0)
+        .gap(6.0)
         .rounded(size::CARD_RADIUS)
         .bg(c(if active {
             p.primary_container
@@ -69,16 +40,13 @@ fn render_theme_preset_card(
         .show_with_response(|ui| {
             ui.row()
                 .w_fill()
-                .h(30.0)
-                .rounded(6.0)
-                .p(3.0)
-                .gap(3.0)
+                .h(38.0)
+                .rounded(8.0)
+                .p(4.0)
+                .gap(4.0)
                 .items_center()
                 .border(1.0, c_alpha(p.hairline, 0.55))
-                .when_some(preview_grad, |r, grad| {
-                    r.bg_gradient(gradient_from_spec(grad))
-                })
-                .when(preview_grad.is_none(), |r| r.bg(c(shell_rgb)))
+                .bg(c(shell_rgb))
                 .show(|ui| {
                     ui.column()
                         .w(24.0)
@@ -158,7 +126,6 @@ fn render_theme_preset_card(
 struct AppearanceActions {
     picked_mode: Option<AppearanceMode>,
     picked_preset: Option<ThemePreset>,
-    picked_accent: Option<AccentPreset>,
     picked_scale: Option<f32>,
     picked_scheme: Option<fonts::FontScheme>,
     picked_ui_font: Option<Option<String>>,
@@ -203,7 +170,6 @@ impl ShellView {
         let mut act = AppearanceActions {
             picked_mode: None,
             picked_preset: None,
-            picked_accent: None,
             picked_scale: None,
             picked_scheme: None,
             picked_ui_font: None,
@@ -212,18 +178,6 @@ impl ShellView {
             reduce_motion: self.reduce_motion,
         };
 
-        let solid_presets = polarity_solid_presets(dark_preview);
-        let solid_group_label = match self.appearance_mode {
-            AppearanceMode::System => {
-                if dark_preview {
-                    "当前深色外观 · 经典与磨砂（5 · 跟随系统自动切换）"
-                } else {
-                    "当前浅色外观 · 经典与磨砂（5 · 跟随系统自动切换）"
-                }
-            }
-            AppearanceMode::Dark => "深色外观 · 经典与磨砂（5）",
-            AppearanceMode::Light => "浅色外观 · 经典与磨砂（5）",
-        };
         let active_ui_label = fonts::display_ui_font(self.ui_font.as_deref());
         let active_mono_label = fonts::display_mono_font(self.mono_font.as_deref());
         let active_ui_kind = self.active_ui_font_kind();
@@ -236,7 +190,7 @@ impl ShellView {
                 ui,
                 &p,
                 "外观与字体",
-                Some("主题风格、强调色、界面与等宽字体，所选方案实时生效"),
+                Some("Google 简洁配色、界面与等宽字体，所选方案实时生效"),
                 |ui| {
                     if customized
                         && ui
@@ -277,7 +231,7 @@ impl ShellView {
                         });
                 });
 
-                surface_card(ui, &p).p(13.0).gap(8.0).show(|ui| {
+                surface_card(ui, &p).p(16.0).gap(12.0).show(|ui| {
                     ui.row()
                         .w_fill()
                         .flex_wrap()
@@ -285,97 +239,27 @@ impl ShellView {
                         .justify_between()
                         .gap(12.0)
                         .show(|ui| {
-                            label(ui, type_scale::GROUP, p.text_primary, "外观与配色");
-
-                            ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
-                                label(ui, type_scale::SUB, p.text_secondary, "强调色：");
-                                for &acc in AccentPreset::ALL {
-                                    let active = self.accent == acc;
-                                    let (_, resp) = ui
-                                        .row()
-                                        .size(22.0, 22.0)
-                                        .rounded_full()
-                                        .bg(c(acc.swatch()))
-                                        .when(active, |r| r.border(2.0, c(p.text_primary)))
-                                        .center()
-                                        .show_with_response(|ui| {
-                                            if active {
-                                                ui.icon(IconName::Check)
-                                                    .size(11.0)
-                                                    .text_color(c(0xFFFFFF));
-                                            }
-                                        });
-                                    pointer_on_hover(ui, &resp);
-                                    if resp.clicked() {
-                                        act.picked_accent = Some(acc);
-                                    }
-                                }
-                                ui.row()
-                                    .ml(4.0)
-                                    .px(9.0)
-                                    .py(3.0)
-                                    .rounded_full()
-                                    .bg(c(p.surface_container_high))
-                                    .items_center()
-                                    .show(|ui| {
-                                        ui.text(self.accent.label())
-                                            .text_size(11.5)
-                                            .font_medium()
-                                            .line_height(15.0)
-                                            .text_color(c(p.text_secondary))
-                                            .truncate();
-                                    });
-                            });
+                            label(ui, type_scale::GROUP, p.text_primary, "Google 配色方案");
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_tertiary,
+                                "自动适配浅色、深色与跟随系统外观",
+                            );
                         });
 
-                    ui.column().w_fill().gap(6.0).show(|ui| {
-                        label(ui, type_scale::CAPTION, p.text_tertiary, solid_group_label);
-                        ui.grid_cols(5)
-                            .w_fill()
-                            .gap(10.0)
-                            .items_stretch()
-                            .show(|ui| {
-                                for &preset in solid_presets {
-                                    let active = self.theme_preset == preset;
-                                    if render_theme_preset_card(
-                                        ui,
-                                        &p,
-                                        preset,
-                                        active,
-                                        dark_preview,
-                                    ) {
-                                        act.picked_preset = Some(preset);
-                                    }
+                    ui.grid_cols(4)
+                        .w_fill()
+                        .gap(12.0)
+                        .items_stretch()
+                        .show(|ui| {
+                            for &preset in ThemePreset::ALL {
+                                let active = self.theme_preset == preset;
+                                if render_theme_preset_card(ui, &p, preset, active, dark_preview) {
+                                    act.picked_preset = Some(preset);
                                 }
-                            });
-                    });
-
-                    ui.column().w_fill().gap(6.0).show(|ui| {
-                        label(
-                            ui,
-                            type_scale::CAPTION,
-                            p.text_tertiary,
-                            "光影渐变（4 · 自动适配当前深浅色外观）",
-                        );
-                        ui.grid_cols(4)
-                            .w_fill()
-                            .gap(10.0)
-                            .items_stretch()
-                            .show(|ui| {
-                                for &preset in GRADIENT_PRESETS {
-                                    let active = self.theme_preset == preset;
-                                    if render_theme_preset_card(
-                                        ui,
-                                        &p,
-                                        preset,
-                                        active,
-                                        dark_preview,
-                                    ) {
-                                        act.picked_preset = Some(preset);
-                                    }
-                                }
-                            });
-                    });
+                            }
+                        });
                 });
 
                 surface_card(ui, &p).p(13.0).gap(9.0).show(|ui| {
@@ -475,9 +359,6 @@ impl ShellView {
         }
         if let Some(preset) = act.picked_preset {
             self.set_theme_preset(preset, ui);
-        }
-        if let Some(acc) = act.picked_accent {
-            self.set_accent(acc, ui);
         }
         if let Some(scale) = act.picked_scale {
             self.set_text_scale(scale, ui);

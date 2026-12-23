@@ -4,7 +4,7 @@ use zenpie_desktop::tokens::{clamp_text_scale, size};
 use zenpie_desktop::ui::{brand_icon_light, build_font_set, cpui_appearance, theme_pair_for};
 
 fn themed_options(title: &str, prefs: &DesktopPrefs) -> Options {
-    let (light, dark) = theme_pair_for(prefs.theme_preset, prefs.accent, prefs.reduce_motion);
+    let (light, dark) = theme_pair_for(prefs.theme_preset, prefs.reduce_motion);
     Options::new(title)
         .locale(Locale::zh_cn())
         .themes(light, dark)

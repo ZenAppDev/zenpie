@@ -370,7 +370,7 @@ pub fn render_sync_config_sheet(
                     "两边都改了同一个文件时",
                 );
                 let is_manual = matches!(state.conflict_policy, SyncConflictPolicy::Manual);
-                let labels = ["用较新的那份", "先问我"];
+                let labels = ["智能覆盖（推荐）", "暂停手动选择"];
                 if let Some(idx) = segmented_control(ui, p, &labels, usize::from(is_manual)) {
                     state.conflict_policy = if idx == 1 {
                         SyncConflictPolicy::Manual
