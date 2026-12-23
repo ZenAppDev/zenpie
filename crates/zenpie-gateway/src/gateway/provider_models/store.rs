@@ -6,7 +6,8 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use serde::{Deserialize, Serialize};
 use zenpie_api::{
-    ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry, ProviderModelsResponse,
+    ModelPricing, ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry,
+    ProviderModelsResponse,
 };
 use zenpie_core::config::GatewayConfig;
 use zenpie_x::{SingleFlight, now_unix_secs};
@@ -77,6 +78,8 @@ pub(super) type RawModelsFetchResult = (
     Result<Vec<ProviderModelItem>, (ProviderModelFetchStatus, String)>,
 );
 
+type CatalogPricingCache = BTreeMap<(String, String, String), (u64, Option<ModelPricing>)>;
+
 #[derive(Debug)]
 pub(crate) struct ProviderModelsStore {
     cache_path: PathBuf,
@@ -87,6 +90,7 @@ pub(crate) struct ProviderModelsStore {
     anonymous_cache: ArcSwap<BTreeSet<(String, String)>>,
     pub(super) flights: SingleFlight<RawModelsFetchResult>,
     pub(super) catalog_refresh_flight: SingleFlight<bool>,
+    pricing_lookup_cache: Mutex<CatalogPricingCache>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -157,6 +161,7 @@ impl ProviderModelsStore {
             anonymous_cache,
             flights: SingleFlight::default(),
             catalog_refresh_flight: SingleFlight::default(),
+            pricing_lookup_cache: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -173,6 +178,7 @@ impl ProviderModelsStore {
         state.anonymous_providers.clear();
         self.publish_snapshot(&state.entries);
         self.publish_anonymous(&state.anonymous_providers);
+        crate::gateway::lock(&self.pricing_lookup_cache).clear();
         drop(state);
         let _ = zenpie_x::remove_if_exists(&self.cache_path);
     }
@@ -487,6 +493,49 @@ impl ProviderModelsStore {
             entry.label.clone()
         };
         Some((label, item))
+    }
+
+    pub(crate) fn cached_catalog_pricing(
+        &self,
+        plugin_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        now: u64,
+    ) -> Option<Option<ModelPricing>> {
+        let key = (
+            plugin_id.trim().to_ascii_lowercase(),
+            provider_id.trim().to_ascii_lowercase(),
+            model_id.trim().to_ascii_lowercase(),
+        );
+        let cache = crate::gateway::lock(&self.pricing_lookup_cache);
+        cache
+            .get(&key)
+            .filter(|(exp, _)| *exp > now)
+            .map(|(_, p)| p.clone())
+    }
+
+    pub(crate) fn store_catalog_pricing(
+        &self,
+        plugin_id: &str,
+        provider_id: &str,
+        model_id: &str,
+        expires_at: u64,
+        pricing: Option<ModelPricing>,
+    ) {
+        let key = (
+            plugin_id.trim().to_ascii_lowercase(),
+            provider_id.trim().to_ascii_lowercase(),
+            model_id.trim().to_ascii_lowercase(),
+        );
+        let now = now_unix_secs();
+        let mut cache = crate::gateway::lock(&self.pricing_lookup_cache);
+        if cache.len() >= 4096 {
+            cache.retain(|_, (exp, _)| *exp > now);
+        }
+        if cache.len() >= 4096 {
+            cache.clear();
+        }
+        cache.insert(key, (expires_at, pricing));
     }
 
     #[cfg(test)]

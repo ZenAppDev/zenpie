@@ -350,6 +350,8 @@ pub fn preview_telemetry() -> PreviewTelemetry {
             ttft_ms: Some(210),
             input_tokens: Some(4_210),
             output_tokens: Some(680),
+            billed_cost_micros: 18_420,
+            list_cost_micros: 29_210,
             ..TraceRow::default()
         },
         TraceRow {
@@ -367,6 +369,8 @@ pub fn preview_telemetry() -> PreviewTelemetry {
             ttft_ms: Some(290),
             input_tokens: Some(8_120),
             output_tokens: Some(1_040),
+            billed_cost_micros: 0,
+            list_cost_micros: 12_860,
             ..TraceRow::default()
         },
         TraceRow {
@@ -385,6 +389,7 @@ pub fn preview_telemetry() -> PreviewTelemetry {
             ttft_ms: Some(140),
             input_tokens: Some(2_300),
             output_tokens: Some(410),
+            cost_unpriced: true,
             ..TraceRow::default()
         },
         TraceRow {
@@ -591,6 +596,7 @@ pub fn preview_usage_summary(now_ms: u64) -> UsageSummaryDto {
                 reasoning_tokens: (out * 34) / 100,
                 billed_cost_usd: billed,
                 list_cost_usd: list,
+                unpriced_requests: if idx == 3 { 2 } else { 0 },
             },
         )
         .collect();
@@ -796,6 +802,7 @@ pub fn preview_usage_summary(now_ms: u64) -> UsageSummaryDto {
         list_cost_usd: 6.18,
         cache_saved_usd: 2.84,
         estimated_cost_usd: 3.42,
+        unpriced_requests: 2,
         lifetime_requests: 4_820,
         lifetime_cost_usd: 48.60,
         lifetime_billed_cost_usd: 48.60,

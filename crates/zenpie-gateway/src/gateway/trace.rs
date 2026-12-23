@@ -423,7 +423,7 @@ pub(crate) fn build_phase_payload(
     Value::Object(obj)
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TraceTelemetry {
     pub(crate) total_ms: Option<u64>,
     pub(crate) ttft_ms: Option<u64>,
@@ -434,6 +434,7 @@ pub(crate) struct TraceTelemetry {
     pub(crate) cache_read_tokens: Option<u64>,
     pub(crate) cache_write_tokens: Option<u64>,
     pub(crate) cache_write_1h_tokens: Option<u64>,
+    pub(crate) reported_cost_usd: Option<f64>,
     pub(crate) served_model: Option<String>,
     pub(crate) reasoning_tokens: Option<u64>,
     pub(crate) reasoning_observed: bool,

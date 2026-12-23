@@ -62,6 +62,7 @@ pub(super) struct StreamTelemetryTracker {
     cache_read_tokens: Option<u64>,
     cache_write_tokens: Option<u64>,
     cache_write_1h_tokens: Option<u64>,
+    reported_cost_usd: Option<f64>,
     total_tokens: Option<u64>,
     served_model: Option<String>,
     reasoning_tokens: Option<u64>,
@@ -78,6 +79,17 @@ pub(super) struct StreamTelemetryTracker {
     pub(super) current_phase: Option<RequestPhase>,
     pub(super) active_tool: Option<String>,
     approx_output_bytes: u64,
+}
+
+fn pick_reported_cost(u: &Value) -> Option<f64> {
+    ["cost", "cost_usd"]
+        .iter()
+        .find_map(|k| {
+            let v = u.get(*k)?;
+            v.as_f64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+        })
+        .filter(|c| c.is_finite() && *c >= 0.0)
 }
 
 impl StreamTelemetryTracker {
@@ -117,6 +129,7 @@ impl StreamTelemetryTracker {
             cache_read_tokens: None,
             cache_write_tokens: None,
             cache_write_1h_tokens: None,
+            reported_cost_usd: None,
             total_tokens: None,
             served_model: None,
             reasoning_tokens: None,
@@ -477,6 +490,9 @@ impl StreamTelemetryTracker {
             if let Some(v) = eval_token_candidates(u, &spec.usage.total_tokens) {
                 merge_u64(&mut self.total_tokens, v, merge);
             }
+            if let Some(cost) = pick_reported_cost(u) {
+                self.reported_cost_usd = Some(cost);
+            }
         }
     }
 
@@ -548,6 +564,9 @@ impl StreamTelemetryTracker {
             let Some(u) = val.pointer(root).filter(|v| v.is_object()) else {
                 continue;
             };
+            if let Some(cost) = pick_reported_cost(u) {
+                self.reported_cost_usd = Some(cost);
+            }
             if let Some(v) = pick_u64_prefer_nonzero(&[
                 u.get("prompt_tokens").and_then(Value::as_u64),
                 u.get("input_tokens").and_then(Value::as_u64),
@@ -858,6 +877,7 @@ impl StreamTelemetryTracker {
             cache_read_tokens: self.cache_read_tokens,
             cache_write_tokens: self.cache_write_tokens,
             cache_write_1h_tokens: self.cache_write_1h_tokens,
+            reported_cost_usd: self.reported_cost_usd,
             served_model: self.served_model,
             reasoning_tokens: self.reasoning_tokens,
             reasoning_observed: self.reasoning_observed,

@@ -31,6 +31,9 @@ fn trace(instance: &str, via: &[&str], hops: Vec<TraceHop>) -> RequestTrace {
         cache_read_tokens: Some(200),
         cache_write_tokens: Some(50),
         cross_zone_fallback: false,
+        billed_cost_usd: 0.0,
+        list_cost_usd: 0.0,
+        has_pricing: None,
         actual_model: Some("code-model-wire".into()),
         served_model: Some("code-model-20260201".into()),
         reasoning_effort: Some("high".into()),
@@ -181,4 +184,28 @@ fn node_store_upsert_and_remove_refuse_to_wipe_corrupt_file() {
         std::fs::read_to_string(store.path()).expect("read intact"),
         "{corrupt json"
     );
+}
+
+#[test]
+fn trace_row_maps_plugin_cost_fields_and_unpriced_flag() {
+    let raw = serde_json::json!({
+        "request_id": "req_cost_map",
+        "instance_id": "inst-1",
+        "started_at_ms": 1_700_000_000_000u64,
+        "kind": "inference",
+        "status": 200,
+        "total_ms": 120,
+        "input_tokens": 1200,
+        "output_tokens": 300,
+        "billed_cost_usd": 0.0042,
+        "list_cost_usd": 0.0124,
+        "has_pricing": false
+    });
+    let entry: zenpie_api::RequestTrace = serde_json::from_value(raw).expect("parse");
+    assert_eq!(entry.billed_cost_usd, 0.0042);
+    assert_eq!(entry.has_pricing, Some(false));
+    let row = trace_row(&entry, &[]);
+    assert_eq!(row.billed_cost_micros, 4200);
+    assert_eq!(row.list_cost_micros, 12400);
+    assert!(row.cost_unpriced);
 }

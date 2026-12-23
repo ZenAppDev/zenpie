@@ -172,8 +172,11 @@ impl ShellView {
         };
 
         let has_cost = tel.billed_cost_usd > 0.0 || tel.list_cost_usd > 0.0;
+        let has_unpriced = tel.unpriced_requests > 0;
         let cost_val = if has_cost {
             format_usd(tel.billed_cost_usd)
+        } else if has_unpriced {
+            "未计价".into()
         } else {
             "$0.00".into()
         };
@@ -185,10 +188,22 @@ impl ShellView {
             )));
         } else if has_cost {
             cost_note_parts.push(KpiNotePart::new(format!("{range_lbl}实付估算")));
-        } else {
+        } else if !has_unpriced {
             cost_note_parts.push(KpiNotePart::new("按量 / 订阅费用估算"));
         }
-        let cost_st = if has_cost { Status::Ok } else { Status::Idle };
+        if has_unpriced {
+            cost_note_parts.push(KpiNotePart::new(format!(
+                "{} 次未计价",
+                tel.unpriced_requests
+            )));
+        }
+        let cost_st = if has_cost {
+            Status::Ok
+        } else if has_unpriced {
+            Status::Warn
+        } else {
+            Status::Idle
+        };
 
         let viewport_w = ui.window_size().0;
         let kpi_cols = compute_kpi_grid_cols(viewport_w, sidebar_pref_collapsed);

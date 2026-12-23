@@ -178,6 +178,12 @@ pub struct TraceRow {
     pub cross_zone_fallback: bool,
 
     pub linked: bool,
+
+    pub billed_cost_micros: u64,
+
+    pub list_cost_micros: u64,
+
+    pub cost_unpriced: bool,
 }
 
 fn hop_label(h: &TraceHop) -> String {
@@ -361,6 +367,9 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
         chain: parts.join(" → "),
         hops: entry.hops.clone(),
         cross_zone_fallback: entry.cross_zone_fallback,
+        billed_cost_micros: (entry.billed_cost_usd.max(0.0) * 1_000_000.0).round() as u64,
+        list_cost_micros: (entry.list_cost_usd.max(0.0) * 1_000_000.0).round() as u64,
+        cost_unpriced: entry.has_pricing == Some(false) && entry.kind != "mcp",
         linked: any_linked,
     }
 }

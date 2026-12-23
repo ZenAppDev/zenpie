@@ -10,6 +10,8 @@ mod telemetry;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_cost;
+#[cfg(test)]
 mod tests_reasoning;
 mod usage;
 
@@ -37,6 +39,10 @@ pub(crate) fn default_true() -> bool {
 
 pub(crate) fn is_false(v: &bool) -> bool {
     !*v
+}
+
+pub(crate) fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
 }
 
 pub(crate) fn one() -> u32 {

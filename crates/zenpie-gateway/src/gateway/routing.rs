@@ -421,6 +421,105 @@ pub(crate) fn resolve_effective_pricing_json(
         .and_then(|p| zenpie_x::json::to_value(&p).ok())
 }
 
+const CATALOG_PRICING_POS_TTL_SECS: u64 = 600;
+const CATALOG_PRICING_NEG_TTL_SECS: u64 = 60;
+
+pub(crate) async fn resolve_request_pricing(
+    s: &Shared,
+    cfg: &GatewayConfig,
+    plugin_id: &str,
+    provider_id: &str,
+    model_ids: &[&str],
+    base_pricing: Option<ModelPricing>,
+) -> Option<Value> {
+    let mut models: Vec<String> = Vec::new();
+    for raw in model_ids {
+        let m = raw.trim();
+        if !m.is_empty() && !models.iter().any(|x| x.eq_ignore_ascii_case(m)) && models.len() < 8 {
+            models.push(m.to_string());
+        }
+    }
+    let prov_key = provider_id.trim();
+    let prov_opt = if prov_key.is_empty() {
+        None
+    } else {
+        Some(prov_key)
+    };
+    let ov_model = models
+        .iter()
+        .find(|id| cfg.pricing_overrides.model_override(prov_opt, id).is_some())
+        .cloned()
+        .or_else(|| models.first().cloned());
+
+    let mut base = base_pricing.filter(|p| !p.is_empty());
+    if base.is_none() {
+        for id in &models {
+            if let Some((_, item)) = s.provider_models.find_model(plugin_id, provider_id, id)
+                && let Some(p) = item.pricing()
+            {
+                base = Some(p);
+                break;
+            }
+        }
+    }
+    if base.is_none() {
+        for id in &models {
+            if let Some(p) = lookup_fallback_model_pricing(s, cfg, id) {
+                base = Some(p);
+                break;
+            }
+        }
+    }
+    if base.is_none() && !prov_key.is_empty() && !models.is_empty() && !s.safe_mode {
+        let now = zenpie_x::now_unix_secs();
+        let mut missing: Vec<String> = Vec::new();
+        let mut hits: std::collections::BTreeMap<String, Option<ModelPricing>> =
+            std::collections::BTreeMap::new();
+        for id in &models {
+            if let Some(hit) =
+                s.provider_models
+                    .cached_catalog_pricing(plugin_id, provider_id, id, now)
+            {
+                hits.insert(id.clone(), hit);
+            } else if !missing.iter().any(|m| m.eq_ignore_ascii_case(id)) {
+                missing.push(id.clone());
+            }
+        }
+        if !missing.is_empty() {
+            let fetched =
+                crate::gateway::provider_models::query_catalog_pricing(s, prov_key, &missing).await;
+            for id in &missing {
+                let found = fetched
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(id))
+                    .map(|(_, v)| v.clone());
+                let ttl = if found.is_some() {
+                    CATALOG_PRICING_POS_TTL_SECS
+                } else {
+                    CATALOG_PRICING_NEG_TTL_SECS
+                };
+                s.provider_models.store_catalog_pricing(
+                    plugin_id,
+                    prov_key,
+                    id,
+                    now.saturating_add(ttl),
+                    found.clone(),
+                );
+                hits.insert(id.clone(), found);
+            }
+        }
+        for id in &models {
+            if let Some(Some(p)) = hits.get(id) {
+                base = Some(p.clone());
+                break;
+            }
+        }
+    }
+
+    let ov_key = ov_model?;
+    resolve_effective_pricing_json(cfg, prov_opt, &ov_key, base)
+}
+
 pub(crate) fn lookup_fallback_model_pricing(
     s: &Shared,
     cfg: &GatewayConfig,

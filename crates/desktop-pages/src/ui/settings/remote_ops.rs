@@ -5,8 +5,7 @@ use cpui_icons::IconName;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    c, hairline_h, label, mono_chip, mono_text, section_heading, segmented_control, subtle_pill,
-    tonal_section, weight,
+    c, hairline_h, label, mono_text, pointer_on_hover, segmented_control, surface_card, weight,
 };
 
 const REMOTE_OPS_STATE_KEY: &str = "settings-remote-ops-guide-state";
@@ -78,7 +77,6 @@ struct RemoteOpsGuideState {
 pub(super) struct OpsCommandItem {
     pub(super) id: &'static str,
     pub(super) title: &'static str,
-    pub(super) tag: &'static str,
     pub(super) summary: &'static str,
     pub(super) command: &'static str,
 }
@@ -94,35 +92,30 @@ const DOCKER_DEPLOY_COMMANDS: &[OpsCommandItem] = &[
     OpsCommandItem {
         id: "docker-run",
         title: "启动远程服务器容器",
-        tag: "首次部署",
         summary: "映射 AI 接口端口 3625 与管理接口端口 3626，并将配置与密钥持久化到 zenpie-data 卷（跨网部署可追加 -e ZENPIE_PUBLIC_HOST=<IP或域名>）。",
         command: "docker run -d --name zenpie --restart unless-stopped -p 3625:3625 -p 3626:3626 -v zenpie-data:/data ghcr.io/zenappdev/zenpie:latest",
     },
     OpsCommandItem {
         id: "docker-logs",
         title: "查看首次启动配对串与实时日志",
-        tag: "配对 / 日志",
         summary: "首次启动自动生成主密钥，并在日志中打印一次包含 zenpie://connect?... 的连接信息框；日常可用于跟踪运行日志。",
         command: "docker logs -f zenpie",
     },
     OpsCommandItem {
         id: "docker-status",
         title: "查看服务运行状态",
-        tag: "状态检查",
         summary: "输出实例 ID、版本号、监听端口、当前请求数与安全模式状态。",
         command: "docker exec zenpie zenpie status",
     },
     OpsCommandItem {
         id: "docker-restart",
         title: "重启远程服务容器",
-        tag: "重启",
         summary: "修改配置或处理异常后重启容器，/data 卷中的密钥与数据不受影响。",
         command: "docker restart zenpie",
     },
     OpsCommandItem {
         id: "docker-compose-upgrade",
         title: "升级镜像并重建（Docker Compose）",
-        tag: "升级",
         summary: "容器镜像默认禁用进程内自更新；使用 docker-compose.yml 部署时通过拉取最新镜像平滑升级。",
         command: "docker compose pull && docker compose up -d",
     },
@@ -132,35 +125,30 @@ const BINARY_DEPLOY_COMMANDS: &[OpsCommandItem] = &[
     OpsCommandItem {
         id: "bin-serve",
         title: "启动无头远程服务",
-        tag: "启动",
         summary: "监听 0.0.0.0:3625（AI 接口）与 0.0.0.0:3626（管理接口），首次空库启动自动生成主密钥并输出配对串（无头模式默认关闭本地 stdio MCP）。",
         command: "zenpie serve --headless --inference-addr 0.0.0.0:3625 --admin-addr 0.0.0.0:3626",
     },
     OpsCommandItem {
         id: "bin-status",
         title: "查看服务运行状态",
-        tag: "状态检查",
         summary: "经本机 IPC 查询实例 ID、版本号、监听端口、当前请求数与安全模式状态。",
         command: "zenpie status",
     },
     OpsCommandItem {
         id: "bin-stop",
         title: "优雅停止服务",
-        tag: "停服",
         summary: "等待当前在途请求完成后安全退出进程，避免中断正在生成的回答。",
         command: "zenpie stop",
     },
     OpsCommandItem {
         id: "bin-update",
         title: "检查并安装新版本",
-        tag: "升级",
         summary: "校验官方发布包并替换当前可执行文件；若交由 systemd 等服务管理器重启，可追加 --no-relaunch。",
         command: "zenpie update check && zenpie update apply --yes",
     },
     OpsCommandItem {
         id: "bin-update-auto",
         title: "查看或开关空闲自动更新",
-        tag: "自动更新",
         summary: "省略参数查看当前策略；追加 --on 开启网关空闲自动重启更新，追加 --off 关闭。",
         command: "zenpie update auto",
     },
@@ -170,35 +158,30 @@ const DOCKER_KEY_COMMANDS: &[OpsCommandItem] = &[
     OpsCommandItem {
         id: "docker-key-pair",
         title: "重新生成一键连接配对串",
-        tag: "推荐",
         summary: "同时签发新的管理密钥与 AI 调用密钥并输出 zenpie://connect?...；经 Caddy / Nginx 同域反代时可将 --url 改为 https://ai.example.com。",
         command: "docker exec zenpie zenpie key pair --url https://ai.example.com:3626 --label desktop",
     },
     OpsCommandItem {
         id: "docker-key-list",
         title: "列出全部管理密钥与 AI 调用密钥",
-        tag: "查询",
         summary: "查看已签发的管理密钥（adm_...）和 AI 调用密钥（key_...）ID 与备注；追加 --json 可用于脚本解析。",
         command: "docker exec zenpie zenpie key list",
     },
     OpsCommandItem {
         id: "docker-key-add",
         title: "签发新密钥（AI 调用 / 管理）",
-        tag: "签发",
         summary: "默认 --api 仅允许调用 /v1/* 与 /mcp；改为 --admin 可签发管理密钥（zpa_...），明文仅本次显示。",
         command: "docker exec zenpie zenpie key add --api --label laptop",
     },
     OpsCommandItem {
         id: "docker-key-rotate",
         title: "轮换指定密钥",
-        tag: "安全轮换",
         summary: "保留原备注与访问范围限制，签发新密钥并立即吊销旧密钥。",
         command: "docker exec zenpie zenpie key rotate <key-id>",
     },
     OpsCommandItem {
         id: "docker-key-remove",
         title: "吊销指定密钥",
-        tag: "吊销",
         summary: "立即吊销不再使用的管理密钥或 AI 调用密钥（服务运行中走 IPC，停服时自动回退离线修改）。",
         command: "docker exec zenpie zenpie key remove <key-id>",
     },
@@ -208,35 +191,30 @@ const BINARY_KEY_COMMANDS: &[OpsCommandItem] = &[
     OpsCommandItem {
         id: "bin-key-pair",
         title: "重新生成一键连接配对串",
-        tag: "推荐",
         summary: "同时签发新的管理密钥与 AI 调用密钥并输出 zenpie://connect?...；经 Caddy / Nginx 同域反代时可将 --url 改为 https://ai.example.com。",
         command: "zenpie key pair --url https://ai.example.com:3626 --label desktop",
     },
     OpsCommandItem {
         id: "bin-key-list",
         title: "列出全部管理密钥与 AI 调用密钥",
-        tag: "查询",
         summary: "查看已签发的管理密钥（adm_...）和 AI 调用密钥（key_...）ID 与备注；追加 --json 可用于脚本解析。",
         command: "zenpie key list",
     },
     OpsCommandItem {
         id: "bin-key-add",
         title: "签发新密钥（AI 调用 / 管理）",
-        tag: "签发",
         summary: "默认 --api 仅允许调用 /v1/* 与 /mcp；改为 --admin 可签发管理密钥（zpa_...），明文仅本次显示。",
         command: "zenpie key add --api --label laptop",
     },
     OpsCommandItem {
         id: "bin-key-rotate",
         title: "轮换指定密钥",
-        tag: "安全轮换",
         summary: "保留原备注与访问范围限制，签发新密钥并立即吊销旧密钥。",
         command: "zenpie key rotate <key-id>",
     },
     OpsCommandItem {
         id: "bin-key-remove",
         title: "吊销指定密钥",
-        tag: "吊销",
         summary: "立即吊销不再使用的管理密钥或 AI 调用密钥（服务运行中走 IPC，停服时自动回退离线修改）。",
         command: "zenpie key remove <key-id>",
     },
@@ -246,35 +224,30 @@ const DOCKER_RECOVERY_COMMANDS: &[OpsCommandItem] = &[
     OpsCommandItem {
         id: "docker-plugins-list",
         title: "查看已安装插件与启用状态",
-        tag: "插件",
         summary: "列出远程服务器上已安装的插件版本、槽位分类与运行状态。",
         command: "docker exec zenpie zenpie plugins list",
     },
     OpsCommandItem {
         id: "docker-plugins-update",
         title: "检查并更新常规插件",
-        tag: "插件更新",
         summary: "检查已安装插件的新版本，并一键更新无需新增权限的常规插件；涉及新权限的插件需核对 SHA-256 后确认。",
         command: "docker exec zenpie zenpie plugins check-updates && docker exec zenpie zenpie plugins update --yes-unchanged-perms",
     },
     OpsCommandItem {
         id: "docker-peers-list",
         title: "检查服务器已连接的转发节点",
-        tag: "连通性",
         summary: "列出该远程服务器已配置的下游转发节点与健康状态；单节点探活可执行 zenpie peers probe <id>。",
         command: "docker exec zenpie zenpie peers list",
     },
     OpsCommandItem {
         id: "docker-safemode-status",
         title: "查看安全模式与异常停用插件",
-        tag: "故障排查",
         summary: "服务若在 60 秒内多次非正常退出会自动进入安全模式；该命令可查看当前是否受限以及被隔离的插件。",
         command: "docker exec zenpie zenpie safe-mode --state-dir /data/state status",
     },
     OpsCommandItem {
         id: "docker-safemode-clear",
         title: "退出安全模式（或恢复单个插件）",
-        tag: "安全恢复",
         summary: "排查完成后清除安全模式标记并重启容器生效；若仅需恢复某个被隔离插件，将末尾 clear 改为 release <plugin-id>。",
         command: "docker exec zenpie zenpie safe-mode --state-dir /data/state clear",
     },
@@ -284,35 +257,30 @@ const BINARY_RECOVERY_COMMANDS: &[OpsCommandItem] = &[
     OpsCommandItem {
         id: "bin-plugins-list",
         title: "查看已安装插件与启用状态",
-        tag: "插件",
         summary: "列出远程服务器上已安装的插件版本、槽位分类与运行状态。",
         command: "zenpie plugins list",
     },
     OpsCommandItem {
         id: "bin-plugins-update",
         title: "检查并更新常规插件",
-        tag: "插件更新",
         summary: "检查已安装插件的新版本，并一键更新无需新增权限的常规插件；涉及新权限的插件需核对 SHA-256 后确认。",
         command: "zenpie plugins check-updates && zenpie plugins update --yes-unchanged-perms",
     },
     OpsCommandItem {
         id: "bin-peers-list",
         title: "检查服务器已连接的转发节点",
-        tag: "连通性",
         summary: "列出该远程服务器已配置的下游转发节点与健康状态；单节点探活可执行 zenpie peers probe <id>。",
         command: "zenpie peers list",
     },
     OpsCommandItem {
         id: "bin-safemode-status",
         title: "查看安全模式与异常停用插件",
-        tag: "故障排查",
         summary: "服务若在 60 秒内多次非正常退出会自动进入安全模式；如自定义了 --home，请将状态目录替换为对应 <home>/state。",
         command: "zenpie safe-mode --state-dir ~/.zenpie/state status",
     },
     OpsCommandItem {
         id: "bin-safemode-clear",
         title: "退出安全模式（或恢复单个插件）",
-        tag: "安全恢复",
         summary: "排查完成后清除安全模式标记并重启服务生效；若仅需恢复某个被隔离插件，将末尾 clear 改为 release <plugin-id>。",
         command: "zenpie safe-mode --state-dir ~/.zenpie/state clear",
     },
@@ -392,45 +360,84 @@ impl ShellView {
         );
         let mut copied_toast: Option<String> = None;
 
-        tonal_section(ui, &p).p(20.0).gap(14.0).show(|ui| {
-            section_heading(ui, &p, IconName::Terminal, "远程服务器运维指令", |ui| {
-                if let Some(idx) =
-                    segmented_control(ui, &p, &RemoteOpsMode::LABELS, state.mode.index())
-                {
-                    state.mode = RemoteOpsMode::from_index(idx);
-                    state.last_copied_id = None;
-                }
-            });
-
-            label(
-                ui,
-                type_scale::SUB,
-                p.text_secondary,
-                match state.mode {
-                    RemoteOpsMode::Docker => {
-                        "在远程 Linux 主机或 NAS 上管理 Docker 容器（默认容器名 zenpie，数据卷挂载至 /data）时可按需复制执行。"
-                    }
-                    RemoteOpsMode::Binary => {
-                        "在远程服务器终端直接运行 zenpie 可执行文件时可按需复制执行；自定义数据目录可附加 --home <目录>。"
-                    }
-                },
-            )
-            .w_fill();
-
+        surface_card(ui, &p).gap(0.0).show(|ui| {
             ui.row()
                 .w_fill()
-                .flex_wrap()
+                .px(20.0)
+                .py(14.0)
                 .items_center()
                 .justify_between()
-                .gap(10.0)
+                .gap(12.0)
                 .show(|ui| {
+                    ui.column().min_w(0.0).gap(3.0).show(|ui| {
+                        label(ui, type_scale::GROUP, p.text_primary, "部署与运维指令");
+                        label(
+                            ui,
+                            type_scale::CAPTION,
+                            p.text_tertiary,
+                            "AI 接口端口 3625 · 管理接口端口 3626",
+                        );
+                    });
                     if let Some(idx) =
-                        segmented_control(ui, &p, &RemoteOpsTab::LABELS, state.tab.index())
+                        segmented_control(ui, &p, &RemoteOpsMode::LABELS, state.mode.index())
                     {
-                        state.tab = RemoteOpsTab::from_index(idx);
+                        state.mode = RemoteOpsMode::from_index(idx);
+                        state.last_copied_id = None;
                     }
-                    subtle_pill(ui, &p, "AI 接口 :3625 · 管理接口 :3626");
                 });
+
+            hairline_h(ui, &p);
+
+            ui.row().w_fill().px(20.0).pt(10.0).pb(4.0).items_center().show(|ui| {
+                ui.row().items_center().gap(22.0).show(|ui| {
+                    for (idx, title) in RemoteOpsTab::LABELS.iter().enumerate() {
+                        let active = state.tab.index() == idx;
+                        let (_, resp) = ui
+                            .column()
+                            .pt(4.0)
+                            .gap(7.0)
+                            .items_center()
+                            .show_with_response(|ui| {
+                                label(
+                                    ui,
+                                    type_scale::SUB,
+                                    if active { p.accent_text } else { p.text_secondary },
+                                    *title,
+                                )
+                                .font_weight(weight(if active { 600 } else { 500 }));
+                                ui.row().w_fill().h(2.0).rounded(1.0).bg(c(if active {
+                                    p.accent
+                                } else {
+                                    p.elevated
+                                }));
+                            });
+                        pointer_on_hover(ui, &resp);
+                        if resp.clicked() && !active {
+                            state.tab = RemoteOpsTab::from_index(idx);
+                            state.last_copied_id = None;
+                        }
+                    }
+                });
+            });
+
+            hairline_h(ui, &p);
+
+            ui.column().w_fill().px(20.0).pt(12.0).pb(2.0).show(|ui| {
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_secondary,
+                    match state.mode {
+                        RemoteOpsMode::Docker => {
+                            "在远程 Linux 主机或 NAS 上管理 Docker 容器（默认容器名 zenpie，数据卷挂载至 /data）时可按需复制执行。"
+                        }
+                        RemoteOpsMode::Binary => {
+                            "在远程服务器终端直接运行 zenpie 可执行文件时可按需复制执行；自定义数据目录可附加 --home <目录>。"
+                        }
+                    },
+                )
+                .w_fill();
+            });
 
             if state.tab == RemoteOpsTab::EnvVars {
                 for item in env_vars() {
@@ -461,13 +468,15 @@ impl ShellView {
             }
 
             hairline_h(ui, &p);
-            label(
-                ui,
-                type_scale::CAPTION,
-                p.text_tertiary,
-                "提示：配对串中的密钥明文仅输出一次，请勿提交到公开仓库；公网暴露建议配合 Caddy / Nginx 反向代理开启 HTTPS，或经 Tailscale / WireGuard / SSH 隧道访问。",
-            )
-            .w_fill();
+            ui.column().w_fill().px(20.0).py(12.0).show(|ui| {
+                label(
+                    ui,
+                    type_scale::CAPTION,
+                    p.text_tertiary,
+                    "配对串中的密钥明文仅输出一次，请勿提交到公开仓库；公网暴露建议配合 HTTPS 反向代理或 Tailscale / SSH 隧道访问。",
+                )
+                .w_fill();
+            });
         });
 
         ui.local_mut(REMOTE_OPS_STATE_KEY, RemoteOpsGuideState::default, |slot| {
@@ -488,62 +497,42 @@ fn render_command_row(
 ) -> Option<String> {
     let mut copied_toast = None;
     ui.key(item.id, |ui| {
-        ui.column().w_fill().min_w(0.0).gap(8.0).show(|ui| {
-            ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
-                ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
-                    label(ui, type_scale::BODY, p.text_primary, item.title)
-                        .font_weight(weight(500));
-                    subtle_pill(ui, p, item.tag);
-                });
+        ui.column()
+            .w_fill()
+            .px(20.0)
+            .py(14.0)
+            .min_w(0.0)
+            .gap(6.0)
+            .show(|ui| {
+                label(ui, type_scale::BODY, p.text_primary, item.title).font_weight(weight(500));
                 label(ui, type_scale::SUB, p.text_secondary, item.summary).w_fill();
-            });
 
-            ui.row()
-                .w_fill()
-                .min_w(0.0)
-                .pl(12.0)
-                .pr(6.0)
-                .py(7.0)
-                .gap(8.0)
-                .items_start()
-                .justify_between()
-                .rounded(size::COMPACT_TRACK_RADIUS)
-                .bg(c(p.surface_container_low))
-                .border(1.0, c(p.hairline))
-                .show(|ui| {
-                    ui.row().w_fill().min_w(0.0).py(3.0).show(|ui| {
-                        mono_text(ui, p.text_primary, item.command)
-                            .w_fill()
-                            .selectable();
+                ui.row()
+                    .w_fill()
+                    .min_w(0.0)
+                    .mt(2.0)
+                    .pl(12.0)
+                    .pr(6.0)
+                    .py(6.0)
+                    .gap(10.0)
+                    .items_center()
+                    .justify_between()
+                    .rounded(size::COMPACT_TRACK_RADIUS)
+                    .bg(c(p.surface_container_low))
+                    .border(1.0, c(p.hairline))
+                    .show(|ui| {
+                        ui.column().w_fill().min_w(0.0).show(|ui| {
+                            mono_text(ui, p.text_primary, item.command)
+                                .w_fill()
+                                .selectable();
+                        });
+
+                        if render_copy_button(ui, recently_copied, "复制指令") {
+                            ui.copy_text(item.command);
+                            copied_toast = Some(format!("已复制「{}」指令", item.title));
+                        }
                     });
-
-                    let btn_label = if recently_copied {
-                        "已复制"
-                    } else {
-                        "复制"
-                    };
-                    let btn_icon = if recently_copied {
-                        IconName::Check
-                    } else {
-                        IconName::Copy
-                    };
-                    if ui
-                        .button(btn_label)
-                        .icon(btn_icon)
-                        .ghost()
-                        .icon_only()
-                        .tooltip(if recently_copied {
-                            "已复制"
-                        } else {
-                            "复制指令"
-                        })
-                        .clicked()
-                    {
-                        ui.copy_text(item.command);
-                        copied_toast = Some(format!("已复制「{}」指令", item.title));
-                    }
-                });
-        });
+            });
     });
     copied_toast
 }
@@ -558,47 +547,50 @@ fn render_env_row(
     ui.key(item.name, |ui| {
         ui.row()
             .w_fill()
+            .px(20.0)
+            .py(14.0)
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(12.0)
+            .gap(16.0)
             .show(|ui| {
-                ui.column().w_fill().min_w(220.0).gap(4.0).show(|ui| {
-                    ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
-                        mono_chip(ui, p, item.name);
+                ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                    ui.row().flex_wrap().items_center().gap(10.0).show(|ui| {
+                        mono_text(ui, p.text_primary, item.name).font_weight(weight(600));
                         mono_text(ui, p.text_tertiary, item.example).selectable();
                     });
                     label(ui, type_scale::SUB, p.text_secondary, item.description).w_fill();
                 });
 
-                let btn_label = if recently_copied {
-                    "已复制"
-                } else {
-                    "复制"
-                };
-                let btn_icon = if recently_copied {
-                    IconName::Check
-                } else {
-                    IconName::Copy
-                };
-                if ui
-                    .button(btn_label)
-                    .icon(btn_icon)
-                    .ghost()
-                    .icon_only()
-                    .tooltip(if recently_copied {
-                        "已复制"
-                    } else {
-                        "复制环境变量"
-                    })
-                    .clicked()
-                {
+                if render_copy_button(ui, recently_copied, "复制环境变量") {
                     ui.copy_text(item.example);
                     copied_toast = Some(format!("已复制环境变量 {}", item.name));
                 }
             });
     });
     copied_toast
+}
+
+fn render_copy_button(ui: &mut Ui<'_>, recently_copied: bool, tooltip: &str) -> bool {
+    let icon = if recently_copied {
+        IconName::Check
+    } else {
+        IconName::Copy
+    };
+    ui.button(if recently_copied {
+        "已复制"
+    } else {
+        "复制"
+    })
+    .icon(icon)
+    .ghost()
+    .icon_only()
+    .tooltip(if recently_copied {
+        "已复制"
+    } else {
+        tooltip
+    })
+    .clicked()
 }
 
 #[cfg(test)]

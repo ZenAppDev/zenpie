@@ -79,57 +79,27 @@ pub fn paint_scene(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) {
         align: CanvasAlign::Left,
         tabular: false,
     };
-    let left_header_x = layout
-        .agents
-        .first()
-        .map_or(layout.standby_agent_pill.0, |a| a.pill_bounds.0);
-    paint_canvas_label(
-        painter,
-        Vec2::new(left_header_x + 2.0, 14.0),
-        "AI 工具",
-        lane_label_style,
-    );
-    let right_header_x = layout
-        .providers
-        .first()
-        .map_or(layout.standby_provider_pill.2, |pr| pr.pill_bounds.2);
-    paint_canvas_label(
-        painter,
-        Vec2::new(right_header_x - 2.0, 14.0),
-        "模型供应商 / 工具",
-        CanvasLabelStyle {
-            align: CanvasAlign::Right,
-            ..lane_label_style
-        },
-    );
-
-    if is_standby {
-        let guide_dash = [4.5_f32, 5.5];
-        let guide_col = ink.alpha(if dark { 0.14 } else { 0.13 });
-        let left_port = Vec2::new(layout.standby_agent_pill.2, layout.hub_center.y);
-        let right_port = Vec2::new(layout.standby_provider_pill.0, layout.hub_center.y);
-        let in_guide = CubicBezier::agent_to_hub(left_port, layout.ingress);
-        let out_guide = CubicBezier::hub_to_provider(layout.egress, right_port);
-        paint_bezier_stroke(painter, in_guide, 1.2, guide_col, Some(&guide_dash));
-        paint_bezier_stroke(painter, out_guide, 1.2, guide_col, Some(&guide_dash));
-
+    if let Some(first_agent) = layout.agents.first() {
         paint_canvas_label(
             painter,
-            Vec2::new(
-                layout.hub_center.x,
-                (h - 14.0).max(layout.hub_center.y + layout.halo_radius + 16.0),
-            ),
-            "等待实时请求 · 发起对话或工具调用后实时呈现各阶段流转",
+            Vec2::new(first_agent.pill_bounds.0 + 2.0, 14.0),
+            "AI 工具",
+            lane_label_style,
+        );
+    }
+    if let Some(first_provider) = layout.providers.first() {
+        paint_canvas_label(
+            painter,
+            Vec2::new(first_provider.pill_bounds.2 - 2.0, 14.0),
+            "模型供应商 / 工具",
             CanvasLabelStyle {
-                mono: false,
-                size_px: 11.5,
-                weight: weight(400),
-                color: muted_ink.alpha(if dark { 0.78 } else { 0.76 }),
-                align: CanvasAlign::Center,
-                tabular: false,
+                align: CanvasAlign::Right,
+                ..lane_label_style
             },
         );
-    } else {
+    }
+
+    if !is_standby {
         paint_active_and_retained_conduits(scene, painter, &signal);
     }
 

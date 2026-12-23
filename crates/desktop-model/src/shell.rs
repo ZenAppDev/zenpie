@@ -405,6 +405,10 @@ impl NavGroupId {
         }
     }
 
+    pub const fn default_expanded(self) -> bool {
+        !matches!(self, Self::Settings)
+    }
+
     pub const fn is_local_only(self) -> bool {
         matches!(self, Self::Agents)
     }

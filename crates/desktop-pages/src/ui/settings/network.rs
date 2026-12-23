@@ -25,7 +25,10 @@ impl ShellView {
     pub(super) fn live_network_settings_page(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
         let Some(live) = self.live.as_ref() else {
-            padded_page(ui).gap(16.0).show(|ui| {
+            padded_page(ui)
+                .max_w(size::SETTINGS_MAX_W)
+                .gap(16.0)
+                .show(|ui| {
                 page_header_bar(
                     ui,
                     &p,
@@ -67,7 +70,10 @@ impl ShellView {
         let mut test_cmd: Option<PendingNetworkTest> = None;
         let mut table_actions = ProxyTableActions::default();
 
-        padded_page(ui).gap(16.0).show(|ui| {
+        padded_page(ui)
+            .max_w(size::SETTINGS_MAX_W)
+            .gap(16.0)
+            .show(|ui| {
             page_header_bar(
                 ui,
                 &p,

@@ -414,7 +414,8 @@ async fn proxy_inner(
             expect_stream,
         },
         final_resp,
-    );
+    )
+    .await;
     final_resp.into_axum()
 }
 

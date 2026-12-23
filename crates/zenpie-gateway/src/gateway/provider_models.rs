@@ -28,6 +28,7 @@ use zenpie_host::bus::CallContext;
 use zenpie_host::wasm::unwrap_result;
 use zenpie_x::now_unix_secs;
 
+pub(crate) use self::catalog_plugin::query_catalog_pricing;
 pub(crate) use self::reasoning::{
     EFFORT_ORDER, clamp_effort, is_canonical_effort, normalize_effort_list,
 };

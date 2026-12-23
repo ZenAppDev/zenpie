@@ -164,9 +164,6 @@ pub struct FlowLayout {
     pub egress: Vec2,
     pub agents: Vec<NodePosition>,
     pub providers: Vec<NodePosition>,
-
-    pub standby_agent_pill: (f32, f32, f32, f32),
-    pub standby_provider_pill: (f32, f32, f32, f32),
 }
 
 pub fn lane_y_positions(count: usize, height: f32, pill_h: f32) -> Vec<f32> {
@@ -253,28 +250,6 @@ impl FlowLayout {
             });
         }
 
-        let standby_w = (w * 0.19).clamp(132.0, 184.0).min(max_side_w);
-        let standby_h = 46.0_f32;
-        let standby_inset = (w * 0.075).clamp(20.0, 88.0);
-        let sa_left = standby_inset.min((ingress.x - standby_w - 48.0).max(12.0));
-        let sa_right = (sa_left + standby_w).min(ingress.x - 42.0);
-        let sp_right = (w - standby_inset)
-            .max(egress.x + standby_w + 48.0)
-            .min(w - 12.0);
-        let sp_left = (sp_right - standby_w).max(egress.x + 42.0);
-        let standby_agent_pill = (
-            sa_left,
-            hub_center.y - standby_h * 0.5,
-            sa_right,
-            hub_center.y + standby_h * 0.5,
-        );
-        let standby_provider_pill = (
-            sp_left,
-            hub_center.y - standby_h * 0.5,
-            sp_right,
-            hub_center.y + standby_h * 0.5,
-        );
-
         Self {
             width: w,
             height: h,
@@ -285,8 +260,6 @@ impl FlowLayout {
             egress,
             agents,
             providers,
-            standby_agent_pill,
-            standby_provider_pill,
         }
     }
 

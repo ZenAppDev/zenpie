@@ -335,17 +335,27 @@ pub fn render_trace_drawer(
         } else {
             d.estimated_cost_usd
         };
+        let unpriced = t.cost_unpriced || d.has_pricing == Some(false);
+        if unpriced {
+            return Some((
+                "未计价 · 未匹配到模型单价（可在用量插件设置中配置模型单价）".to_string(),
+                true,
+            ));
+        }
         if billed <= 0.0 && d.list_cost_usd <= 0.0 && d.cache_saved_usd <= 0.0 {
             return None;
         }
-        let mut parts = vec![format!("实付 {}", format_usd(billed))];
+        let mut parts = vec![format!("实付 {}", super::format_request_usd(billed))];
         if d.list_cost_usd > billed + 1e-6 {
-            parts.push(format!("标价 {}", format_usd(d.list_cost_usd)));
+            parts.push(format!(
+                "标价 {}",
+                super::format_request_usd(d.list_cost_usd)
+            ));
         }
         if d.cache_saved_usd > 1e-6 {
             parts.push(format!("缓存节省 {}", format_usd(d.cache_saved_usd)));
         }
-        Some(parts.join(" · "))
+        Some((parts.join(" · "), false))
     });
     let purpose_pill_text = detail_trace.map(|d| {
         match d
@@ -661,8 +671,8 @@ pub fn render_trace_drawer(
                         )
                         .w_fill()
                         .tabular_nums(true);
-                        if let Some(cost_line) = &cost_summary {
-                            label(ui, type_scale::SUB, p.ok, cost_line)
+                        if let Some((cost_line, cost_warn)) = &cost_summary {
+                            label(ui, type_scale::SUB, if *cost_warn { p.warn } else { p.ok }, cost_line)
                                 .w_fill()
                                 .tabular_nums(true);
                         }

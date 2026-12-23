@@ -225,21 +225,24 @@ impl ShellView {
         let p = self.palette;
         let mut about_state = ui.local("settings-about-ui-state", AboutUiState::default);
 
-        padded_page(ui).gap(16.0).show(|ui| {
-            page_header_bar(
-                ui,
-                &p,
-                "关于",
-                Some("查看当前版本信息、检查软件更新与新版本变更说明、浏览开源仓库与贡献者"),
-                |_| {},
-            );
-            scroll_column(ui).gap(16.0).show(|ui| {
-                self.about_identity_card(ui);
-                self.about_ota_card(ui, &mut about_state);
-                self.about_current_changelog_card(ui, &mut about_state);
-                self.about_project_and_contributors_card(ui);
+        padded_page(ui)
+            .max_w(size::SETTINGS_MAX_W)
+            .gap(16.0)
+            .show(|ui| {
+                page_header_bar(
+                    ui,
+                    &p,
+                    "关于",
+                    Some("查看当前版本信息、检查软件更新与新版本变更说明、浏览开源仓库与贡献者"),
+                    |_| {},
+                );
+                scroll_column(ui).gap(16.0).show(|ui| {
+                    self.about_identity_card(ui);
+                    self.about_ota_card(ui, &mut about_state);
+                    self.about_current_changelog_card(ui, &mut about_state);
+                    self.about_project_and_contributors_card(ui);
+                });
             });
-        });
 
         ui.local_mut("settings-about-ui-state", AboutUiState::default, |slot| {
             *slot = about_state;

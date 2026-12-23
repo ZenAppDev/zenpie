@@ -355,6 +355,8 @@ pub struct UsageTimePointDto {
     pub billed_cost_usd: f64,
     #[serde(default)]
     pub list_cost_usd: f64,
+    #[serde(default)]
+    pub unpriced_requests: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -397,6 +399,8 @@ pub struct UsageBucketDto {
     pub cache_saved_usd: f64,
     #[serde(default)]
     pub estimated_cost_usd: f64,
+    #[serde(default)]
+    pub unpriced_requests: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -465,6 +469,8 @@ pub struct UsageSummaryDto {
     pub cache_saved_usd: f64,
     #[serde(default)]
     pub estimated_cost_usd: f64,
+    #[serde(default)]
+    pub unpriced_requests: u64,
     #[serde(default)]
     pub lifetime_requests: u64,
     #[serde(default)]
@@ -609,6 +615,8 @@ pub struct UsageTraceSummaryDto {
     pub context_breakdown: Option<ContextBreakdownDto>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_preview: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_pricing: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
