@@ -317,13 +317,16 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/release/verify_assets.py dist "$VERSION" --target "$TARGET"
+          uploaded=""
           for attempt in 1 2 3; do
             if gh release upload "$TAG" dist/* --clobber; then
-              exit 0
+              uploaded=1
+              break
             fi
             sleep 10
           done
-          exit 1
+          [ "$uploaded" = "1" ]
+          gh release edit "$TAG" --draft=false
       - name: Cleanup macOS signing keychain
         if: always() && runner.os == 'macOS'
         run: python3 scripts/release/macos_sign.py cleanup
@@ -392,7 +395,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.release-plan.outputs.tag }}
@@ -400,7 +402,6 @@ jobs:
       PRERELEASE: ${{ needs.release-plan.outputs.prerelease }}
       SHA: ${{ needs.release-plan.outputs.sha }}
       PREVIOUS: ${{ needs.release-plan.outputs.prev_tag }}
-      PR_NUMBER: ${{ needs.release-plan.outputs.pr_number }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -416,7 +417,7 @@ jobs:
           if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
             gh release edit "$TAG" --title "ZenPie $TAG" --notes-file release-notes.md
           else
-            gh_args=(release create "$TAG" --verify-tag --title "ZenPie $TAG" --notes-file release-notes.md)
+            gh_args=(release create "$TAG" --verify-tag --draft --title "ZenPie $TAG" --notes-file release-notes.md)
             if [ "$PRERELEASE" = "true" ]; then
               gh_args+=(--prerelease)
             fi
@@ -424,8 +425,6 @@ jobs:
           fi
           if [ "$PRERELEASE" != "true" ]; then
             python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
-          elif [ -n "$PR_NUMBER" ]; then
-            gh pr comment "$PR_NUMBER" --body "已为当前分支发布预发布版本 **$TAG**：https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" || true
           fi
 
   release-image-tags:
@@ -518,6 +517,16 @@ jobs:
           [[ "$TEMP_REF" =~ ^ci/release-[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?-[0-9]+$ ]]
           if git ls-remote --exit-code --heads origin "$TEMP_REF" >/dev/null 2>&1; then
             git push origin --delete "$TEMP_REF"
+          fi
+      - name: Comment published prerelease link on PR
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-plan.outputs.tag }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft -q '.isDraft' 2>/dev/null || echo true)" = "false" ]; then
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "已为当前分支发布预发布版本 **$TAG**：https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" || true
           fi
       - name: Remove one-shot release:rc PR label
         if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository
