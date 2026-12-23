@@ -645,21 +645,32 @@ async fn prerelease_channel_tracks_rc_progression_and_graduates_to_stable() {
     let asset_rc1 = "zenpie-v0.0.4-rc.1-x86_64-pc-windows-msvc.zip";
     let asset_rc2 = "zenpie-v0.0.4-rc.2-x86_64-pc-windows-msvc.zip";
     let asset_004 = "zenpie-v0.0.4-x86_64-pc-windows-msvc.zip";
+    let graduated = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let graduated_srv = std::sync::Arc::clone(&graduated);
     let (base, _) = spawn_mock_http_server(move |path, _| {
         let dl_base = "http://downloads.local/ZenAppDev/zenpie";
-        if path.ends_with("/releases/latest") {
-            return (
-                200,
-                None,
-                make_release_json(dl_base, "v0.0.4", false, false, asset_004).to_string(),
-            );
-        }
         if path.ends_with("/releases?per_page=20") {
-            let payload = serde_json::json!([
-                make_release_json(dl_base, "v0.0.4-rc.2", false, true, asset_rc2),
-                make_release_json(dl_base, "v0.0.4-rc.1", false, true, asset_rc1),
-            ]);
-            return (200, None, payload.to_string());
+            let mut items = Vec::new();
+            if graduated_srv.load(Ordering::SeqCst) {
+                items.push(make_release_json(
+                    dl_base, "v0.0.4", false, false, asset_004,
+                ));
+            }
+            items.push(make_release_json(
+                dl_base,
+                "v0.0.4-rc.2",
+                false,
+                true,
+                asset_rc2,
+            ));
+            items.push(make_release_json(
+                dl_base,
+                "v0.0.4-rc.1",
+                false,
+                true,
+                asset_rc1,
+            ));
+            return (200, None, serde_json::Value::Array(items).to_string());
         }
         (404, None, "{}".into())
     })
@@ -681,6 +692,8 @@ async fn prerelease_channel_tracks_rc_progression_and_graduates_to_stable() {
     assert_eq!(offer_rc2.version, "0.0.4-rc.2");
     assert_eq!(offer_rc2.tag, "v0.0.4-rc.2");
     assert!(offer_rc2.is_prerelease);
+
+    graduated.store(true, Ordering::SeqCst);
 
     let mut cfg_stable =
         OtaConfig::official(AssetFamily::Zenpie, "0.0.4-rc.1").with_channel(UpdateChannel::Stable);
@@ -816,7 +829,6 @@ async fn cached_check_respects_ttl_etag_and_channel_isolation() {
     let saved: OtaLatestCache = crate::load_cache_json(&cache_path).expect("cache written");
     assert_eq!(saved.schema_version, OTA_CACHE_SCHEMA_VERSION);
     assert_eq!(saved.channel, UpdateChannel::Prerelease);
-    assert!(saved.is_list);
 
     let cached_again = check_latest_cached(&client, &cfg, &cache_path, false)
         .await
@@ -873,7 +885,7 @@ fn release_offer_parses_trimmed_body_and_manifest_defaults_missing_notes() {
 
     let mut rel = make_release_json(dl_base, "v0.0.9", false, false, asset);
     rel["body"] = serde_json::json!("  ## Highlights\n- Faster routing\n  ");
-    let parsed = parse_single_release(rel.to_string().as_bytes()).expect("parse");
+    let parsed: GithubRelease = crate::json::from_str(&rel.to_string()).expect("parse");
     let offer = release_to_offer(parsed, &cfg, &current)
         .expect("offer ok")
         .expect("has offer");
@@ -883,7 +895,7 @@ fn release_offer_parses_trimmed_body_and_manifest_defaults_missing_notes() {
     );
 
     rel["body"] = serde_json::json!("   \n\t  ");
-    let blank_parsed = parse_single_release(rel.to_string().as_bytes()).expect("parse blank");
+    let blank_parsed: GithubRelease = crate::json::from_str(&rel.to_string()).expect("parse blank");
     let blank_offer = release_to_offer(blank_parsed, &cfg, &current)
         .expect("blank offer ok")
         .expect("has blank offer");

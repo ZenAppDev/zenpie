@@ -484,7 +484,7 @@ pub fn validate_download_url(
 }
 
 pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 5 * 60;
-const OTA_CACHE_SCHEMA_VERSION: u32 = 2;
+const OTA_CACHE_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct OtaLatestCache {
@@ -500,8 +500,6 @@ struct OtaLatestCache {
     body: String,
     #[serde(default)]
     not_found: bool,
-    #[serde(default)]
-    is_list: bool,
 }
 
 fn release_eligible_version(release: &GithubRelease, cfg: &OtaConfig) -> Option<SemVer> {
@@ -528,10 +526,9 @@ fn release_to_offer(
         return Ok(None);
     }
 
-    let Some((triple, ext)) = target_spec(&cfg.os, &cfg.arch) else {
+    let Some(expected_name) = expected_asset_name(cfg, &latest) else {
         return Ok(None);
     };
-    let expected_name = format!("{}-v{latest}-{triple}.{ext}", cfg.family.prefix());
     let asset = release
         .assets
         .iter()
@@ -550,6 +547,7 @@ fn release_to_offer(
     )?;
 
     let checksum_url = format!("{}.sha256", asset.browser_download_url);
+    let is_zip = expected_name.ends_with(".zip");
     let is_prerelease = release.prerelease || latest.is_prerelease();
     let release_notes = release
         .body
@@ -563,9 +561,14 @@ fn release_to_offer(
         checksum_url,
         notes_url: release.html_url,
         release_notes,
-        is_zip: ext == "zip",
+        is_zip,
         is_prerelease,
     }))
+}
+
+fn expected_asset_name(cfg: &OtaConfig, ver: &SemVer) -> Option<String> {
+    let (triple, ext) = target_spec(&cfg.os, &cfg.arch)?;
+    Some(format!("{}-v{ver}-{triple}.{ext}", cfg.family.prefix()))
 }
 
 fn select_best_from_list(
@@ -579,6 +582,12 @@ fn select_best_from_list(
             continue;
         };
         if &ver <= current {
+            continue;
+        }
+        let Some(expected_name) = expected_asset_name(cfg, &ver) else {
+            continue;
+        };
+        if !r.assets.iter().any(|a| a.name == expected_name) {
             continue;
         }
         if best.as_ref().is_none_or(|(best_ver, _)| &ver > best_ver) {
@@ -601,11 +610,6 @@ fn parse_release_list_offer(
     select_best_from_list(releases, cfg, current)
 }
 
-fn parse_single_release(body: &[u8]) -> Result<GithubRelease, OtaError> {
-    crate::json::from_slice(body)
-        .map_err(|e| OtaError::Http(brief(&format!("解析 Release JSON 失败：{e}"))))
-}
-
 fn parse_cached_offer(
     cache: &OtaLatestCache,
     cfg: &OtaConfig,
@@ -614,12 +618,7 @@ fn parse_cached_offer(
     if cache.not_found {
         return Ok(None);
     }
-    if cache.is_list {
-        parse_release_list_offer(cache.body.as_bytes(), cfg, current)
-    } else {
-        let release = parse_single_release(cache.body.as_bytes())?;
-        release_to_offer(release, cfg, current)
-    }
+    parse_release_list_offer(cache.body.as_bytes(), cfg, current)
 }
 
 fn persist_ota_cache(cache_path: &Path, cache: &OtaLatestCache) {
@@ -636,12 +635,7 @@ pub async fn check_latest(
         .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))?;
 
     let api_base = cfg.api_base.trim_end_matches('/');
-    let use_list = cfg.channel.allows_prereleases();
-    let url = if use_list {
-        format!("{api_base}/releases?per_page=20")
-    } else {
-        format!("{api_base}/releases/latest")
-    };
+    let url = format!("{api_base}/releases?per_page=20");
     let resp = client
         .get(&url)
         .header("accept", "application/vnd.github+json")
@@ -662,12 +656,7 @@ pub async fn check_latest(
         .bytes()
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    if use_list {
-        parse_release_list_offer(&body, cfg, &current)
-    } else {
-        let release = parse_single_release(&body)?;
-        release_to_offer(release, cfg, &current)
-    }
+    parse_release_list_offer(&body, cfg, &current)
 }
 
 pub async fn check_latest_cached(
@@ -679,29 +668,20 @@ pub async fn check_latest_cached(
     let current = SemVer::parse(&cfg.current_version)
         .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))?;
     let now = crate::now_unix_secs();
-    let use_list = cfg.channel.allows_prereleases();
     let mut cache: OtaLatestCache = crate::load_cache_json(cache_path).unwrap_or_default();
-    if cache.schema_version < OTA_CACHE_SCHEMA_VERSION
-        || cache.channel != cfg.channel
-        || cache.is_list != use_list
-    {
+    if cache.schema_version < OTA_CACHE_SCHEMA_VERSION || cache.channel != cfg.channel {
         cache = OtaLatestCache::default();
     }
 
     let has_cached = cache.schema_version >= OTA_CACHE_SCHEMA_VERSION
         && cache.channel == cfg.channel
-        && cache.is_list == use_list
         && (cache.not_found || !cache.body.is_empty());
     if !force && has_cached && now.saturating_sub(cache.fetched_at) < OTA_CACHE_FRESH_TTL_SECS {
         return parse_cached_offer(&cache, cfg, &current);
     }
 
     let api_base = cfg.api_base.trim_end_matches('/');
-    let url = if use_list {
-        format!("{api_base}/releases?per_page=20")
-    } else {
-        format!("{api_base}/releases/latest")
-    };
+    let url = format!("{api_base}/releases?per_page=20");
     let mut req = client
         .get(&url)
         .header("accept", "application/vnd.github+json")
@@ -723,7 +703,6 @@ pub async fn check_latest_cached(
     if status == 304 && has_cached && !cache.body.is_empty() {
         cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
         cache.channel = cfg.channel;
-        cache.is_list = use_list;
         cache.fetched_at = now;
         persist_ota_cache(cache_path, &cache);
         return parse_cached_offer(&cache, cfg, &current);
@@ -732,7 +711,6 @@ pub async fn check_latest_cached(
         cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
         cache.channel = cfg.channel;
         cache.not_found = true;
-        cache.is_list = use_list;
         cache.body.clear();
         cache.etag = None;
         cache.fetched_at = now;
@@ -756,17 +734,11 @@ pub async fn check_latest_cached(
         .bytes()
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    let offer = if use_list {
-        parse_release_list_offer(&body, cfg, &current)?
-    } else {
-        let release = parse_single_release(&body)?;
-        release_to_offer(release, cfg, &current)?
-    };
+    let offer = parse_release_list_offer(&body, cfg, &current)?;
     cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
     cache.channel = cfg.channel;
     cache.etag = etag;
     cache.not_found = false;
-    cache.is_list = use_list;
     cache.body = String::from_utf8_lossy(&body).into_owned();
     cache.fetched_at = now;
     persist_ota_cache(cache_path, &cache);
