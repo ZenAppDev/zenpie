@@ -203,6 +203,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.release-plan.outputs.version }}
       PROFILE: dist
+      PYTHONUTF8: '1'
     defaults:
       run:
         shell: bash
