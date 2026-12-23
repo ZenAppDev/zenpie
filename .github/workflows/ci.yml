@@ -316,7 +316,7 @@ jobs:
           TAG: ${{ needs.release-plan.outputs.tag }}
         run: |
           set -euo pipefail
-          python3 scripts/release/verify_assets.py dist "$VERSION" --target "$TARGET"
+          python scripts/release/verify_assets.py dist "$VERSION" --target "$TARGET"
           uploaded=""
           for attempt in 1 2 3; do
             if gh release upload "$TAG" dist/* --clobber; then
