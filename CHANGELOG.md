@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
 ### Added
 
 - 模型费用精确统计与未计价提示：网关按用户覆盖价、本供应商价目、跨供应商模型表、models.dev 目录刊例（`tools-model-catalog` 新增 `model-catalog-pricing` 批量查价）逐级解析单价并优先采用上游自报 `usage.cost`，统一缓存分档与 1h 缓存写计价口径；用量插件支持 `model_prices` 自定义单价规则与价格瀑布兜底，新增 `has_pricing` / `unpriced_requests` 统计，请求列表、总览 KPI 与详情抽屉展示单次实付/刊例折算及未计价状态。
@@ -563,7 +565,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ZenAppDev/zenpie/compare/v0.1.9...v0.2.0
 [0.1.9]: https://github.com/ZenAppDev/zenpie/compare/v0.1.8...v0.1.9
 [0.1.7]: https://github.com/ZenAppDev/zenpie/compare/v0.1.6...v0.1.7
