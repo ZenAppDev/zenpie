@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.3-rc.2] - 2026-12-23
+
 ### Changed
 
 - 控制通道切换为同端口（`:3626`）WebSocket 多路复用（`GET /api/v1/ws`），二进制帧支持 1 字节原始/gzip 封包，并移除 0.2.2 之前的旧版回退路径；`AdminClient` 启用 HTTP/1.1 ALPN 升级与 `WsMux` 复用事件流，修复托管节点 `workspace_monitor` 旁路。
@@ -584,7 +586,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.3-rc.2...HEAD
+[0.2.3-rc.2]: https://github.com/ZenAppDev/zenpie/compare/v0.2.3-rc.1...v0.2.3-rc.2
 [0.2.2]: https://github.com/ZenAppDev/zenpie/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ZenAppDev/zenpie/compare/v0.1.9...v0.2.0
