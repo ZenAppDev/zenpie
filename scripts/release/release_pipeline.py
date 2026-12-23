@@ -10,9 +10,9 @@ from package import FAMILIES, TARGETS, package, write_sidecar
 from verify_assets import verify
 
 
-def expect_rejection(folder, version):
+def expect_rejection(folder, version, target=None):
     try:
-        verify(folder, version)
+        verify(folder, version, target)
     except ValueError:
         return
     raise AssertionError('发布检查放行了不完整或损坏的资产')
@@ -61,6 +61,17 @@ def main():
             verify(dist, version)
             image.write_bytes(b'different content')
             expect_rejection(dist, version)
+            for target in TARGETS:
+                part = root / f'part-{version}-{target}'
+                for family in FAMILIES:
+                    package(family, version, target, bins, part)
+                if target == 'aarch64-apple-darwin':
+                    expect_rejection(part, version, target)
+                    part_dmg = part / f'zenpie-v{version}-{target}.dmg'
+                    part_dmg.write_bytes(b'dmg fixture for single target')
+                    write_sidecar(str(part_dmg))
+                verify(part, version, target)
+                expect_rejection(part, version)
         if sys.platform == 'darwin':
             subprocess.run(['bash', SCRIPTS / 'make_dmg.sh', '--self-test'], env=env, check=True)
             subprocess.run(['bash', SCRIPTS / 'make_dmg.sh', '--self-test', '0.0.2-rc.1'], env=env, check=True)
