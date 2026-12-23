@@ -431,7 +431,9 @@ pub(crate) fn request_base_url(s: &Shared, headers: &HeaderMap) -> String {
     format!("{scheme}://{host}")
 }
 
-async fn list_reflected_tools(State(s): State<Arc<Shared>>) -> Json<ReflectedToolsResponse> {
+pub(crate) async fn list_reflected_tools(
+    State(s): State<Arc<Shared>>,
+) -> Json<ReflectedToolsResponse> {
     let available_media_models = available_media_models_for_caller(&s, None);
     let ctx = json!({
         "available_media_models": available_media_models,

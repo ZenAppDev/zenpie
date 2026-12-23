@@ -1,6 +1,10 @@
+mod bootstrap;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
+
+pub(crate) use self::bootstrap::{apply_bootstrap_dto, apply_monitor_dto};
 
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::LocalHost;
@@ -86,7 +90,7 @@ pub(super) fn set_active_usage_traces_query(query: Option<UsageTracesQuery>) {
         .unwrap_or_else(PoisonError::into_inner) = query;
 }
 
-fn active_usage_traces_query() -> Option<UsageTracesQuery> {
+pub(super) fn active_usage_traces_query() -> Option<UsageTracesQuery> {
     active_usage_traces_slot()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -223,6 +227,14 @@ pub async fn push_runtime_views(
     data_dir: &Path,
     tx: &UnboundedSender<Update>,
 ) {
+    let summary_query = active_usage_summary_query();
+    if let Ok(Some(dto)) = admin
+        .workspace_bootstrap(summary_query.range.as_deref(), summary_query.tz_offset_mins)
+        .await
+    {
+        let _ = apply_bootstrap_dto(admin, local_host, data_dir, dto, tx).await;
+        return;
+    }
     let (
         (pools_res, peers_res, logs_res, plugins_res, status_res, caps_res, pm_res),
         (
@@ -619,6 +631,14 @@ pub async fn push_monitor_views(
 ) -> Option<BTreeSet<String>> {
     let summary_query = active_usage_summary_query();
     let traces_query = active_usage_traces_query();
+    if traces_query.is_none()
+        && nodes.is_empty()
+        && let Ok(Some(dto)) = admin
+            .workspace_monitor(summary_query.range.as_deref(), summary_query.tz_offset_mins)
+            .await
+    {
+        return Some(apply_monitor_dto(local_host, dto, tx));
+    }
     let (
         pools,
         logs,

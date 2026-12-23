@@ -6,8 +6,10 @@ mod usage;
 pub use manager::{InstanceConfig, InstanceManager, NodeTrace};
 pub use sse::EventStream;
 
+use std::io::Read;
 use std::time::Duration;
 
+use flate2::read::GzDecoder;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -54,12 +56,26 @@ pub fn http_err(e: &reqwest::Error) -> ClientError {
 }
 
 pub fn build_http(timeout: Option<Duration>) -> Result<reqwest::Client, ClientError> {
-    let tls = zenpie_x::tls::client_config(true, &[], false)
+    build_http_client(timeout, false)
+}
+
+pub fn build_http_client(
+    timeout: Option<Duration>,
+    use_proxy: bool,
+) -> Result<reqwest::Client, ClientError> {
+    let tls = zenpie_x::tls::client_config_with_options(true, true, &[], false)
         .map_err(|e| ClientError::Http(e.to_string()))?;
     let mut b = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(5));
+        .connect_timeout(Duration::from_secs(5))
+        .tcp_keepalive(Some(Duration::from_secs(15)))
+        .pool_idle_timeout(Some(Duration::from_secs(90)))
+        .http2_keep_alive_interval(Some(Duration::from_secs(20)))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true);
+    if !use_proxy {
+        b = b.no_proxy();
+    }
     if let Some(t) = timeout {
         b = b.timeout(t);
     }
@@ -86,13 +102,22 @@ impl AdminClient {
     }
 
     pub fn with_shared_http(&self, base: impl Into<String>, admin_key: impl Into<String>) -> Self {
+        self.with_http_client(&self.http, base, admin_key)
+    }
+
+    pub fn with_http_client(
+        &self,
+        http: &reqwest::Client,
+        base: impl Into<String>,
+        admin_key: impl Into<String>,
+    ) -> Self {
         let mut base = base.into();
         let trimmed_len = base.trim_end_matches('/').len();
         base.truncate(trimmed_len);
         Self {
             base,
             admin_key: admin_key.into(),
-            http: self.http.clone(),
+            http: http.clone(),
         }
     }
 
@@ -100,15 +125,36 @@ impl AdminClient {
         &self.base
     }
 
-    async fn send_bytes(&self, req: reqwest::RequestBuilder) -> Result<Vec<u8>, ClientError> {
+    async fn send_bytes_with_timeout(
+        &self,
+        req: reqwest::RequestBuilder,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ClientError> {
         let resp = req
             .header(ADMIN_HEADER, &self.admin_key)
-            .timeout(Duration::from_secs(60))
+            .header("accept-encoding", "gzip")
+            .timeout(timeout)
             .send()
             .await
             .map_err(|e| http_err(&e))?;
         let status = resp.status().as_u16();
-        let bytes = resp.bytes().await.map_err(|e| http_err(&e))?;
+        let is_gzip = resp
+            .headers()
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
+        let raw_bytes = resp.bytes().await.map_err(|e| http_err(&e))?;
+        let bytes = if is_gzip {
+            let mut decoded = Vec::with_capacity(raw_bytes.len().saturating_mul(3));
+            let mut decoder = GzDecoder::new(&raw_bytes[..]);
+            if decoder.read_to_end(&mut decoded).is_ok() {
+                decoded
+            } else {
+                raw_bytes.to_vec()
+            }
+        } else {
+            raw_bytes.to_vec()
+        };
         if status >= 400 {
             let e: ApiError = zenpie_x::json::from_slice(&bytes).unwrap_or(ApiError {
                 code: "http_error".into(),
@@ -120,37 +166,45 @@ impl AdminClient {
                 message: e.message,
             });
         }
-        Ok(bytes.to_vec())
+        Ok(bytes)
     }
 
     async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ClientError> {
-        self.send_bytes(self.http.get(format!("{}{path}", self.base)))
-            .await
+        self.send_bytes_with_timeout(
+            self.http.get(format!("{}{path}", self.base)),
+            Duration::from_secs(15),
+        )
+        .await
     }
 
     async fn post_bytes(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>, ClientError> {
-        self.send_bytes(
+        self.send_bytes_with_timeout(
             self.http
                 .post(format!("{}{path}", self.base))
                 .header("content-type", "application/json")
                 .body(body),
+            Duration::from_secs(60),
         )
         .await
     }
 
     async fn put_bytes(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>, ClientError> {
-        self.send_bytes(
+        self.send_bytes_with_timeout(
             self.http
                 .put(format!("{}{path}", self.base))
                 .header("content-type", "application/json")
                 .body(body),
+            Duration::from_secs(60),
         )
         .await
     }
 
     async fn delete_bytes(&self, path: &str) -> Result<Vec<u8>, ClientError> {
-        self.send_bytes(self.http.delete(format!("{}{path}", self.base)))
-            .await
+        self.send_bytes_with_timeout(
+            self.http.delete(format!("{}{path}", self.base)),
+            Duration::from_secs(60),
+        )
+        .await
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
@@ -206,6 +260,60 @@ impl AdminClient {
 
     pub async fn status(&self) -> Result<Status, ClientError> {
         self.get(paths::STATUS).await
+    }
+
+    pub async fn workspace_bootstrap(
+        &self,
+        range: Option<&str>,
+        tz_offset_mins: Option<i32>,
+    ) -> Result<Option<zenpie_api::WorkspaceBootstrapDto>, ClientError> {
+        let mut params = Vec::new();
+        if let Some(r) = range.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("range={}", encode_query(r)));
+        }
+        if let Some(tz) = tz_offset_mins {
+            params.push(format!("tz_offset_mins={tz}"));
+        }
+        let path = if params.is_empty() {
+            paths::WORKSPACE_BOOTSTRAP.to_string()
+        } else {
+            format!("{}?{}", paths::WORKSPACE_BOOTSTRAP, params.join("&"))
+        };
+        match self.get(&path).await {
+            Ok(dto) => Ok(Some(dto)),
+            Err(ClientError::Api {
+                status: 404 | 405 | 501,
+                ..
+            }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub async fn workspace_monitor(
+        &self,
+        range: Option<&str>,
+        tz_offset_mins: Option<i32>,
+    ) -> Result<Option<zenpie_api::WorkspaceMonitorDto>, ClientError> {
+        let mut params = Vec::new();
+        if let Some(r) = range.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("range={}", encode_query(r)));
+        }
+        if let Some(tz) = tz_offset_mins {
+            params.push(format!("tz_offset_mins={tz}"));
+        }
+        let path = if params.is_empty() {
+            paths::WORKSPACE_MONITOR.to_string()
+        } else {
+            format!("{}?{}", paths::WORKSPACE_MONITOR, params.join("&"))
+        };
+        match self.get(&path).await {
+            Ok(dto) => Ok(Some(dto)),
+            Err(ClientError::Api {
+                status: 404 | 405 | 501,
+                ..
+            }) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn plugins(&self) -> Result<Vec<PluginInfo>, ClientError> {

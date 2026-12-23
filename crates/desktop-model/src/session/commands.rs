@@ -27,7 +27,7 @@ use super::views::{
     fetch_plugin_ui, live_agent_rows, push_runtime_views, snapshot, spawn_external_skills_scan,
 };
 use super::worker::WorkspaceRuntime;
-use super::{Command, Update, WorkspaceTarget};
+use super::{Command, InstanceConnectionState, Update, WorkspaceTarget};
 use crate::federation::DesktopNodeStore;
 use crate::plugins::{LocalPluginsSnapshot, dialog_allows_safe_auto_update};
 
@@ -222,19 +222,64 @@ pub async fn dispatch_command(
 ) -> CommandFlow {
     match cmd {
         Command::SelectWorkspaceScope(target) => {
-            if target != rt.active_workspace
-                && let Err(e) = rt.switch_workspace(target, true, tx).await
-            {
+            let needs_reconnect = if target == rt.active_workspace {
+                if let Some(id) = target.remote_id() {
+                    rt.stream.is_none() || rt.remote_health.get(id).is_some_and(|h| !h.online)
+                } else {
+                    rt.local_connection == InstanceConnectionState::Disconnected
+                        && !rt.local_daemon_stopped
+                }
+            } else {
+                true
+            };
+            if needs_reconnect && let Err(e) = rt.switch_workspace(target, true, tx).await {
                 let _ = tx.send(Update::Error(e));
             }
         }
         Command::RefreshWorkspaceServers => {
-            rt.managed_nodes = super::views::load_managed_nodes(rt.data_dir.clone()).await;
-            rt.refresh_local_health().await;
-            rt.refresh_local_peers().await;
-            rt.remote_health =
-                probe_all_managed_servers(&rt.managed_nodes, Some(&rt.local_admin)).await;
-            rt.emit_workspace_state(tx);
+            let data_dir = rt.data_dir.clone();
+            let local_admin = rt.local_admin.clone();
+            let local_stopped = rt.local_daemon_stopped;
+            let prev_version = rt.local_version.clone();
+            let prev_peers = rt.local_peers.clone();
+            let bg_tx = rt.bg_tx.clone();
+            tokio::spawn(async move {
+                let managed = super::views::load_managed_nodes(data_dir).await;
+                let ((local_conn, local_version), local_peers, remote_health) = tokio::join!(
+                    async {
+                        if local_stopped {
+                            return (InstanceConnectionState::Stopped, prev_version);
+                        }
+                        match tokio::time::timeout(
+                            std::time::Duration::from_secs(2),
+                            local_admin.status(),
+                        )
+                        .await
+                        {
+                            Ok(Ok(st)) => (
+                                InstanceConnectionState::from_safe_mode(st.safe_mode),
+                                Some(st.version),
+                            ),
+                            _ => (InstanceConnectionState::Disconnected, prev_version),
+                        }
+                    },
+                    async {
+                        if local_stopped {
+                            prev_peers
+                        } else {
+                            local_admin.peers().await.unwrap_or(prev_peers)
+                        }
+                    },
+                    probe_all_managed_servers(&managed, Some(&local_admin)),
+                );
+                let _ = bg_tx.send(super::worker::BgWorkerMsg::ServersRefreshed {
+                    managed,
+                    local_peers,
+                    local_conn,
+                    local_version,
+                    remote_health,
+                });
+            });
         }
         Command::ProbeManagedServer { id } => {
             handle_probe_managed_server(rt, id, tx).await;
@@ -587,6 +632,7 @@ pub async fn dispatch_command(
                 tx.clone(),
                 Arc::clone(&rt.quota_in_flight),
                 Arc::clone(&rt.last_quota_fetch),
+                (Arc::clone(&rt.workspace_gen), rt.current_gen()),
                 true,
                 true,
             );
@@ -597,6 +643,7 @@ pub async fn dispatch_command(
                 tx.clone(),
                 Arc::clone(&rt.quota_in_flight),
                 Arc::clone(&rt.last_quota_fetch),
+                (Arc::clone(&rt.workspace_gen), rt.current_gen()),
                 false,
                 false,
             );
@@ -604,11 +651,11 @@ pub async fn dispatch_command(
         Command::EnsureProviderModelsFresh => {
             spawn_ensure_provider_models_fresh(
                 rt.admin.clone(),
-                rt.active_local_host_arc(),
-                rt.data_dir.clone(),
                 tx.clone(),
                 Arc::clone(&rt.models_fresh_in_flight),
                 Arc::clone(&rt.last_models_fresh_check),
+                Arc::clone(&rt.workspace_gen),
+                rt.current_gen(),
             );
         }
         Command::SyncPlugins { force, mark_seen } => {

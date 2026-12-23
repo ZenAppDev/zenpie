@@ -124,7 +124,7 @@ fn is_valid_skills_rel_dir(rel: &str) -> bool {
     )
 }
 
-async fn get_agent_rules(State(s): State<Arc<Shared>>) -> AdminResult<AgentRulesDto> {
+pub(crate) async fn get_agent_rules(State(s): State<Arc<Shared>>) -> AdminResult<AgentRulesDto> {
     let path = s.dirs.global_agents_md_path();
     let _guard = io_guard();
     match fs::read_to_string(&path) {
@@ -156,7 +156,9 @@ async fn put_agent_rules(
     }))
 }
 
-async fn get_agent_policies(State(s): State<Arc<Shared>>) -> AdminResult<AgentPoliciesDto> {
+pub(crate) async fn get_agent_policies(
+    State(s): State<Arc<Shared>>,
+) -> AdminResult<AgentPoliciesDto> {
     let path = agent_policies_path(&s);
     let _guard = io_guard();
     let (dto, _) = zenpie_x::load_json_or_quarantine::<AgentPoliciesDto>(&path);

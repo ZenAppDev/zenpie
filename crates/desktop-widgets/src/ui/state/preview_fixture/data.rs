@@ -793,6 +793,7 @@ pub fn preview_usage_summary(now_ms: u64) -> UsageSummaryDto {
         cache_hit_rate_pct: Some(72.0),
         cache_hit_ratio: Some(0.72),
         avg_ttft_ms: Some(240),
+        avg_thinking_ms: Some(180),
         p50_ttft_ms: Some(195),
         avg_latency_ms: Some(1_180),
         p95_latency_ms: Some(3_420),

@@ -489,14 +489,63 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
             if cap <= 0 {
                 return Err(violation("body-read-chunk 的缓冲区容量必须为正"));
             }
-            suspend(
-                &mut c,
-                Op::ReadChunk {
-                    body: b as u32,
-                    ptr: p as u32,
-                    cap: cap as u32,
-                },
-            )
+            let body_handle = b as u32;
+            let cap_usize = cap as usize;
+            let fast = {
+                let table = c.data().bodies()?;
+                let mut guard = lock(&table);
+                let Some(mut stream) = guard.take(body_handle) else {
+                    drop(guard);
+                    let err = PluginError::invalid_input(format!("未知读句柄 {body_handle}"));
+                    return Ok(c.data_mut().put_err(&err));
+                };
+                let outcome = loop {
+                    match stream.try_next_chunk() {
+                        crate::wasm::body::TryNextChunk::Item(Ok(c)) if c.is_empty() => continue,
+                        other => break other,
+                    }
+                };
+                match outcome {
+                    crate::wasm::body::TryNextChunk::Item(Ok(mut chunk)) => {
+                        if chunk.len() > cap_usize {
+                            let rest = chunk.split_off(cap_usize);
+                            stream = stream.push_front(rest);
+                        }
+                        guard.put_back(body_handle, stream);
+                        Ok(Some(chunk))
+                    }
+                    crate::wasm::body::TryNextChunk::Item(Err(e)) => {
+                        guard.put_back(body_handle, stream);
+                        Err(e)
+                    }
+                    crate::wasm::body::TryNextChunk::Closed => {
+                        guard.put_back(body_handle, stream);
+                        Ok(None)
+                    }
+                    crate::wasm::body::TryNextChunk::Pending => {
+                        guard.put_back(body_handle, stream);
+                        drop(guard);
+                        return suspend(
+                            &mut c,
+                            Op::ReadChunk {
+                                body: body_handle,
+                                ptr: p as u32,
+                                cap: cap as u32,
+                            },
+                        );
+                    }
+                }
+            };
+            match fast {
+                Ok(None) => Ok(STATUS_NONE),
+                Err(e) => Ok(c.data_mut().put_err(&e)),
+                Ok(Some(chunk)) => {
+                    let mem = c.data().memory.ok_or_else(|| violation("缺少 memory"))?;
+                    mem.write(&mut c, p as usize, &chunk)
+                        .map_err(|e| violation(format!("body-read-chunk 越界写：{e}")))?;
+                    Ok(chunk.len() as i64)
+                }
+            }
         },
     )?;
 

@@ -597,6 +597,9 @@ impl Shared {
             .peers
             .get_or_build_client(&self.dirs, &self.config().net, &rec)?;
         let mut next = self.peers.runtime(id);
+        let prev_health = next.health;
+        let prev_error = next.last_error.clone();
+        let prev_instance_id = next.instance_id.clone();
         match fetch_peer_catalog(self.instance_id(), &client, &rec.inference_url, &secret).await {
             Ok((catalog, latency)) => {
                 if catalog.instance_id == self.instance_id() {
@@ -611,11 +614,16 @@ impl Shared {
                 next.last_error = None;
                 next.catalog = Some(Arc::new(catalog));
                 next.consecutive_failures = 0;
+                let state_changed = prev_health != next.health
+                    || prev_error != next.last_error
+                    || prev_instance_id != next.instance_id;
                 self.peers.set_runtime(id, next.clone());
-                self.emit(
-                    "peer.state_changed",
-                    json!({"id": id, "health": PeerHealth::Online, "latency_ms": latency}),
-                );
+                if state_changed {
+                    self.emit(
+                        "peer.state_changed",
+                        json!({"id": id, "health": PeerHealth::Online, "latency_ms": latency}),
+                    );
+                }
                 if catalog_changed {
                     self.emit("peer.catalog_changed", json!({"id": id}));
                 }
@@ -629,11 +637,14 @@ impl Shared {
                 next.health = health;
                 next.last_error = Some(err);
                 next.consecutive_failures = next.consecutive_failures.saturating_add(1);
+                let state_changed = prev_health != next.health || prev_error != next.last_error;
                 self.peers.set_runtime(id, next.clone());
-                self.emit(
-                    "peer.state_changed",
-                    json!({"id": id, "health": health, "error": next.last_error}),
-                );
+                if state_changed {
+                    self.emit(
+                        "peer.state_changed",
+                        json!({"id": id, "health": health, "error": next.last_error}),
+                    );
+                }
             }
         }
         Ok(to_peer_info(&rec, &next))

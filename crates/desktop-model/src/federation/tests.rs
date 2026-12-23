@@ -47,6 +47,7 @@ fn trace(instance: &str, via: &[&str], hops: Vec<TraceHop>) -> RequestTrace {
         web_search_mode: None,
         tools_offered: None,
         tool_calls: Vec::new(),
+        ..Default::default()
     }
 }
 

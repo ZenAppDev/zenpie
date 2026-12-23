@@ -1,3 +1,5 @@
+mod bootstrap;
+mod compression;
 mod config_routes;
 mod keys;
 pub(crate) mod provider_oauth;
@@ -105,6 +107,11 @@ async fn admin_root() -> Json<Value> {
 pub(crate) fn router(shared: Arc<Shared>) -> Router {
     let api = Router::new()
         .route(paths::STATUS, get(status))
+        .route(
+            paths::WORKSPACE_BOOTSTRAP,
+            get(bootstrap::workspace_bootstrap),
+        )
+        .route(paths::WORKSPACE_MONITOR, get(bootstrap::workspace_monitor))
         .route(paths::EVENTS, get(events))
         .route(paths::PLUGINS, get(plugins))
         .route("/api/v1/plugins/{id}/confirm", post(confirm))
@@ -193,6 +200,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .merge(super::mcp_servers::routes())
         .merge(super::tools_reflect::admin_routes())
         .merge(super::provider_models::admin_routes())
+        .route_layer(middleware::from_fn(compression::gzip_response))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             super::state::activity::track_admin_activity,

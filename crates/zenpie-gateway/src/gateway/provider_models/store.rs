@@ -79,6 +79,7 @@ pub(super) type RawModelsFetchResult = (
 );
 
 type CatalogPricingCache = BTreeMap<(String, String, String), (u64, Option<ModelPricing>)>;
+type BillingModeCache = (u64, BTreeMap<(String, String), zenpie_api::BillingMode>);
 
 #[derive(Debug)]
 pub(crate) struct ProviderModelsStore {
@@ -91,6 +92,7 @@ pub(crate) struct ProviderModelsStore {
     pub(super) flights: SingleFlight<RawModelsFetchResult>,
     pub(super) catalog_refresh_flight: SingleFlight<bool>,
     pricing_lookup_cache: Mutex<CatalogPricingCache>,
+    billing_mode_cache: Mutex<BillingModeCache>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -162,6 +164,7 @@ impl ProviderModelsStore {
             flights: SingleFlight::default(),
             catalog_refresh_flight: SingleFlight::default(),
             pricing_lookup_cache: Mutex::new(BTreeMap::new()),
+            billing_mode_cache: Mutex::new((0, BTreeMap::new())),
         }
     }
 
@@ -179,6 +182,7 @@ impl ProviderModelsStore {
         self.publish_snapshot(&state.entries);
         self.publish_anonymous(&state.anonymous_providers);
         crate::gateway::lock(&self.pricing_lookup_cache).clear();
+        crate::gateway::lock(&self.billing_mode_cache).1.clear();
         drop(state);
         let _ = zenpie_x::remove_if_exists(&self.cache_path);
     }
@@ -260,6 +264,42 @@ impl ProviderModelsStore {
         if let Some(snapshot) = snapshot {
             self.write_cache_file(&snapshot);
         }
+        crate::gateway::lock(&self.billing_mode_cache)
+            .1
+            .retain(|(pid, _), _| pid != plugin_id);
+    }
+
+    pub(crate) fn cached_billing_mode(
+        &self,
+        revision: u64,
+        plugin_id: &str,
+        provider_id: &str,
+    ) -> Option<zenpie_api::BillingMode> {
+        let cache = crate::gateway::lock(&self.billing_mode_cache);
+        if cache.0 != revision {
+            return None;
+        }
+        cache
+            .1
+            .get(&(plugin_id.to_string(), provider_id.to_string()))
+            .copied()
+    }
+
+    pub(crate) fn store_billing_mode(
+        &self,
+        revision: u64,
+        plugin_id: &str,
+        provider_id: &str,
+        mode: zenpie_api::BillingMode,
+    ) {
+        let mut cache = crate::gateway::lock(&self.billing_mode_cache);
+        if cache.0 != revision {
+            cache.0 = revision;
+            cache.1.clear();
+        }
+        cache
+            .1
+            .insert((plugin_id.to_string(), provider_id.to_string()), mode);
     }
 
     pub(super) fn next_refresh_delay(
@@ -469,6 +509,54 @@ impl ProviderModelsStore {
             .values()
             .find(|e| e.provider_id == trimmed)
             .map(|e| e.plugin_id.clone())
+    }
+
+    pub(crate) fn find_fallback_pricing(
+        &self,
+        cfg: &GatewayConfig,
+        active_plugins: &BTreeSet<String>,
+        model_id: &str,
+    ) -> Option<ModelPricing> {
+        let entries = self.snapshot_cache.load();
+        for entry in entries.values() {
+            if !active_plugins.is_empty() && !active_plugins.contains(&entry.plugin_id) {
+                continue;
+            }
+            if !cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, model_id) {
+                continue;
+            }
+            for item in &entry.models {
+                if item.id.eq_ignore_ascii_case(model_id)
+                    && let Some(p) = item.pricing()
+                {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn has_enabled_model(
+        &self,
+        cfg: &GatewayConfig,
+        active_plugins: &BTreeSet<String>,
+        model_id: &str,
+    ) -> bool {
+        let anonymous = self.anonymous_snapshot();
+        let entries = self.snapshot_cache.load();
+        entries.values().any(|entry| {
+            entry.status == ProviderModelFetchStatus::Ok
+                && (active_plugins.is_empty()
+                    || (active_plugins.contains(&entry.plugin_id)
+                        && (has_configured_key(
+                            cfg,
+                            &entry.plugin_id,
+                            effective_entry_pool(entry),
+                        ) || anonymous
+                            .contains(&(entry.plugin_id.clone(), entry.provider_id.clone())))))
+                && cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, model_id)
+                && entry.models.iter().any(|m| m.id == model_id)
+        })
     }
 
     pub(crate) fn find_model(

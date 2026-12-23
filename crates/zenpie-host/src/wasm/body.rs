@@ -197,8 +197,19 @@ impl BodyTable {
         self.bodies.len() + self.writers.len()
     }
 
-    pub(crate) fn active_writers(&self) -> Vec<mpsc::Sender<Result<Bytes, PluginError>>> {
-        self.writers.values().cloned().collect()
+    pub(crate) fn active_writers_compact(&self) -> ActiveWriters {
+        let mut iter = self.writers.values().cloned();
+        let Some(first) = iter.next() else {
+            return ActiveWriters::None;
+        };
+        let Some(second) = iter.next() else {
+            return ActiveWriters::One(first);
+        };
+        let mut list = Vec::with_capacity(self.writers.len());
+        list.push(first);
+        list.push(second);
+        list.extend(iter);
+        ActiveWriters::Many(list)
     }
 
     pub(crate) fn finish_all_writers(&mut self, err: &PluginError) {
@@ -218,6 +229,30 @@ impl BodyTable {
         if count > 0 {
             self.writers.clear();
             LIVE_BODY_HANDLES.fetch_sub(count, Ordering::Relaxed);
+        }
+    }
+}
+
+pub(crate) enum ActiveWriters {
+    None,
+    One(mpsc::Sender<Result<Bytes, PluginError>>),
+    Many(Vec<mpsc::Sender<Result<Bytes, PluginError>>>),
+}
+
+impl ActiveWriters {
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    pub(crate) async fn wait_all_closed(&self) {
+        match self {
+            Self::None => {}
+            Self::One(tx) => tx.closed().await,
+            Self::Many(list) => {
+                for tx in list {
+                    tx.closed().await;
+                }
+            }
         }
     }
 }

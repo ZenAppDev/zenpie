@@ -235,28 +235,43 @@ fn push_pointer_signal_key(out: &mut Vec<String>, ptr: &str) {
     }
 }
 
+fn push_when_signal_keys(out: &mut Vec<String>, when: &[(String, Vec<String>)]) {
+    for (ptr, vals) in when {
+        if vals.is_empty() {
+            push_pointer_signal_key(out, ptr);
+        } else {
+            for v in vals {
+                let q = format!("\"{v}\"");
+                if !out.contains(&q) {
+                    out.push(q);
+                }
+            }
+        }
+    }
+}
+
 impl TelemetrySpec {
     fn compile_signal_keys(&mut self) {
         let mut keys = Vec::new();
         for r in &self.finish_reason_rules {
+            push_when_signal_keys(&mut keys, &r.when);
             for p in &r.paths {
                 push_pointer_signal_key(&mut keys, p);
             }
         }
-        if !keys.iter().any(|k| k == "\"type\"") {
-            for marker in [
-                "\"message_stop\"",
-                "\"response.completed\"",
-                "\"response.incomplete\"",
-                "\"response.done\"",
-                "\"response.failed\"",
-            ] {
-                if !keys.iter().any(|k| k == marker) {
-                    keys.push(marker.to_string());
-                }
+        for marker in [
+            "\"message_stop\"",
+            "\"response.completed\"",
+            "\"response.incomplete\"",
+            "\"response.done\"",
+            "\"response.failed\"",
+        ] {
+            if !keys.iter().any(|k| k == marker) {
+                keys.push(marker.to_string());
             }
         }
         for r in &self.error_message_rules {
+            push_when_signal_keys(&mut keys, &r.when);
             for p in &r.paths {
                 push_pointer_signal_key(&mut keys, p);
             }
@@ -294,9 +309,7 @@ impl TelemetrySpec {
             for p in &r.name_paths {
                 push_pointer_signal_key(&mut keys, p);
             }
-            for (ptr, _) in &r.when {
-                push_pointer_signal_key(&mut keys, ptr);
-            }
+            push_when_signal_keys(&mut keys, &r.when);
             if let Some(tp) = &r.type_pointer {
                 push_pointer_signal_key(&mut keys, tp);
             }
@@ -320,15 +333,7 @@ impl TelemetrySpec {
                     if let Some(p) = object_path {
                         push_pointer_signal_key(&mut keys, p);
                     }
-                    for (ptr, vals) in item_when {
-                        push_pointer_signal_key(&mut keys, ptr);
-                        for v in vals {
-                            let q = format!("\"{v}\"");
-                            if !keys.contains(&q) {
-                                keys.push(q);
-                            }
-                        }
-                    }
+                    push_when_signal_keys(&mut keys, item_when);
                 }
                 WebSearchRule::GroundingOnce {
                     object_paths,
@@ -351,26 +356,22 @@ impl TelemetrySpec {
             .thinking_rules
             .iter()
             .chain(self.phase_rules.tool_calling_rules.iter())
+            .chain(self.reasoning_observed_rules.iter())
         {
-            for (ptr, vals) in r.when.iter().chain(r.item_when.iter()) {
-                push_pointer_signal_key(&mut keys, ptr);
-                for v in vals {
-                    let q = format!("\"{v}\"");
-                    if !keys.contains(&q) {
-                        keys.push(q);
-                    }
-                }
-            }
+            push_when_signal_keys(&mut keys, &r.when);
+            push_when_signal_keys(&mut keys, &r.item_when);
             for p in r
                 .any_non_empty_str
                 .iter()
                 .chain(r.any_non_null.iter())
                 .chain(r.any_non_empty_array.iter())
                 .chain(r.any_bool_true.iter())
+                .chain(r.any_bool_not_true.iter())
             {
                 push_pointer_signal_key(&mut keys, p);
             }
         }
+        keys.retain(|k| k != "\"type\"");
         self.post_ttft_signal_keys = keys;
     }
 }

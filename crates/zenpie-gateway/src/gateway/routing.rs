@@ -1,9 +1,7 @@
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use zenpie_api::{
-    BillingMode, ModelPricing, NetworkZone, RouteDecisionTrace, UsagePurpose, federation_headers,
-};
+use zenpie_api::{BillingMode, ModelPricing, RouteDecisionTrace, UsagePurpose, federation_headers};
 use zenpie_core::config::GatewayConfig;
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode};
@@ -188,7 +186,6 @@ pub(crate) struct PurposeSignal<'a> {
     pub(crate) subagent_hint: Option<&'a str>,
     pub(crate) protocol: &'a str,
     pub(crate) is_compact: bool,
-    pub(crate) has_web_search: bool,
     pub(crate) tools_offered: Option<u32>,
     pub(crate) request: &'a Value,
 }
@@ -347,54 +344,121 @@ pub(crate) fn classify_inference_purpose(
     if signal.subagent_hint.is_some_and(|s| !s.trim().is_empty()) {
         return (UsagePurpose::Subagent, tag);
     }
-    if signal.has_web_search {
-        return (UsagePurpose::WebSearch, tag);
-    }
-    let has_tools =
-        signal.tools_offered.unwrap_or(0) > 0 || request_has_tool_history(signal.request);
-    if !has_tools && let Some(aux) = infer_auxiliary_purpose(signal.request) {
-        return (aux, tag);
+    if let Some(aux) = infer_auxiliary_purpose(signal.request) {
+        let has_tools =
+            signal.tools_offered.unwrap_or(0) > 0 || request_has_tool_history(signal.request);
+        if !has_tools
+            || matches!(
+                aux,
+                UsagePurpose::Compaction
+                    | UsagePurpose::TitleGen
+                    | UsagePurpose::AgentSummary
+                    | UsagePurpose::AutoCheck
+                    | UsagePurpose::Suggestion
+            )
+        {
+            return (aux, tag);
+        }
     }
     if let Some(p) = key_purpose {
         return (p, tag);
     }
-    if has_tools {
-        return (UsagePurpose::ToolUse, tag);
-    }
     (UsagePurpose::Chat, tag)
+}
+
+fn runtime_provider_base_url(
+    cfg: &GatewayConfig,
+    plugin_id: &str,
+    provider_id: &str,
+) -> Option<String> {
+    let settings = cfg.settings(plugin_id, "default");
+    let pick_url = |obj: &Value| -> Option<String> {
+        ["base_url", "endpoint", "api_base", "url"]
+            .iter()
+            .find_map(|k| obj.get(*k).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(instances) = settings.get("instances").and_then(Value::as_array) {
+        for item in instances {
+            if item.get("id").and_then(Value::as_str) == Some(provider_id)
+                && let Some(u) = pick_url(item)
+            {
+                return Some(u);
+            }
+        }
+    }
+    if let Some(instances) = settings.get("instances").and_then(Value::as_object)
+        && let Some(item) = instances.get(provider_id)
+        && let Some(u) = pick_url(item)
+    {
+        return Some(u);
+    }
+    pick_url(&settings)
 }
 
 pub(crate) async fn resolve_provider_billing_mode(
     s: &Shared,
+    cfg: &GatewayConfig,
     plugin_id: &str,
     provider_id: &str,
+    pool_id: Option<&str>,
+    model_id: Option<&str>,
 ) -> BillingMode {
-    if plugin_id.is_empty() || !s.loader.has_slot(plugin_id, Slot::Provider) {
-        return BillingMode::Payg;
+    if let Some(override_mode) = cfg.pricing_overrides.provider_billing_mode(provider_id) {
+        return override_mode;
     }
-    let ctx = CallContext::host().with_budget(std::time::Duration::from_secs(3));
-    let Ok(raw) = s
-        .loader
-        .call_cached_metadata(plugin_id, &ctx, "provider", "list-providers", b"{}")
-        .await
-    else {
-        return BillingMode::Payg;
+    if model_id.is_some_and(|m| m.trim().to_ascii_lowercase().ends_with(":free")) {
+        return BillingMode::Free;
+    }
+    let rev = s.revision();
+    if let Some(cached) = s
+        .provider_models
+        .cached_billing_mode(rev, plugin_id, provider_id)
+    {
+        return cached;
+    }
+    let mode = if plugin_id.is_empty() || !s.loader.has_slot(plugin_id, Slot::Provider) {
+        BillingMode::Payg
+    } else {
+        let ctx = CallContext::host().with_budget(std::time::Duration::from_secs(3));
+        let Ok(raw) = s
+            .loader
+            .call_cached_metadata(plugin_id, &ctx, "provider", "list-providers", b"{}")
+            .await
+        else {
+            return BillingMode::Payg;
+        };
+        let Some(desc) = parse_provider_descriptors(&raw).into_iter().find(|d| {
+            d.id == provider_id
+                || d.aliases
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(provider_id))
+        }) else {
+            return BillingMode::Payg;
+        };
+        let runtime_url = runtime_provider_base_url(cfg, plugin_id, provider_id);
+        let eff_url = runtime_url.as_deref().or(desc.default_base_url.as_deref());
+        let resolved = BillingMode::from_provider_descriptor(
+            desc.plan.as_deref(),
+            desc.kind.as_deref(),
+            eff_url,
+        );
+        let effective_pool = pool_id.unwrap_or(provider_id);
+        if resolved == BillingMode::Payg
+            && desc.plan.is_none()
+            && s.keypools
+                .all_keys_match_prefix(plugin_id, effective_pool, "sk-cp-")
+        {
+            BillingMode::Subscription
+        } else {
+            resolved
+        }
     };
-    let Some(desc) = parse_provider_descriptors(&raw)
-        .into_iter()
-        .find(|d| d.id == provider_id)
-    else {
-        return BillingMode::Payg;
-    };
-    let is_local = desc
-        .kind
-        .as_deref()
-        .is_some_and(|k| k.eq_ignore_ascii_case("local"))
-        || desc
-            .default_base_url
-            .as_deref()
-            .is_some_and(|u| NetworkZone::infer_from_url(u) == NetworkZone::Local);
-    BillingMode::from_provider_plan(desc.plan.as_deref(), is_local)
+    s.provider_models
+        .store_billing_mode(rev, plugin_id, provider_id, mode);
+    mode
 }
 
 pub(crate) fn resolve_effective_pricing_json(
@@ -462,14 +526,6 @@ pub(crate) async fn resolve_request_pricing(
             }
         }
     }
-    if base.is_none() {
-        for id in &models {
-            if let Some(p) = lookup_fallback_model_pricing(s, cfg, id) {
-                base = Some(p);
-                break;
-            }
-        }
-    }
     if base.is_none() && !prov_key.is_empty() && !models.is_empty() && !s.safe_mode {
         let now = zenpie_x::now_unix_secs();
         let mut missing: Vec<String> = Vec::new();
@@ -515,6 +571,14 @@ pub(crate) async fn resolve_request_pricing(
             }
         }
     }
+    if base.is_none() {
+        for id in &models {
+            if let Some(p) = lookup_fallback_model_pricing(s, cfg, id) {
+                base = Some(p);
+                break;
+            }
+        }
+    }
 
     let ov_key = ov_model?;
     resolve_effective_pricing_json(cfg, prov_opt, &ov_key, base)
@@ -526,19 +590,8 @@ pub(crate) fn lookup_fallback_model_pricing(
     model_id: &str,
 ) -> Option<ModelPricing> {
     let active = crate::gateway::provider_models::active_provider_plugins(s);
-    let snap =
-        s.provider_models
-            .snapshot_for_active_plugins(zenpie_x::now_unix_secs(), cfg, &active);
-    for entry in snap.providers {
-        for item in entry.models {
-            if item.id.eq_ignore_ascii_case(model_id)
-                && let Some(p) = item.pricing()
-            {
-                return Some(p);
-            }
-        }
-    }
-    None
+    s.provider_models
+        .find_fallback_pricing(cfg, &active, model_id)
 }
 
 pub(crate) use super::pipeline::redact_static_secrets;

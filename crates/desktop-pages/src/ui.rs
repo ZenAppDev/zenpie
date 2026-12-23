@@ -18,6 +18,7 @@ mod settings;
 mod state;
 mod theme_sync;
 mod update_dialog;
+pub use desktop_widgets::ui::usage::format_timestamp_hms;
 mod usage;
 
 use std::collections::BTreeSet;
@@ -363,7 +364,6 @@ impl ShellView {
             self.waker_attached = true;
             self.attach_waker(ui.waker());
         }
-        self.poll_updates();
         if self.pending_quit {
             ui.waker().wake();
         }

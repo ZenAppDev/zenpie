@@ -256,8 +256,10 @@ pub(super) async fn build_mcp_event_meta(
     let actual_model = telemetry.and_then(ToolTelemetry::resolved_actual_model);
 
     let billing_mode = match (provider_plugin.as_deref(), provider_id) {
-        (Some(pid), Some(prov)) => resolve_provider_billing_mode(s, pid, prov).await,
-        _ => BillingMode::Payg,
+        (Some(pid), Some(prov)) => {
+            resolve_provider_billing_mode(s, &cfg, pid, prov, None, actual_model.as_deref()).await
+        }
+        _ => BillingMode::Free,
     };
     let base_pricing = match (
         provider_plugin.as_deref(),

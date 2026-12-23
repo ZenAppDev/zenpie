@@ -76,6 +76,7 @@ pub struct FlowCanvasView {
     pub hovered: Option<HoverTarget>,
     pub last_width: f32,
     pub cached_layout: Option<CachedFlowLayout>,
+    pub cached_snapshot: Option<(u64, FlowSnapshot)>,
 }
 
 impl Default for FlowCanvasView {
@@ -86,6 +87,7 @@ impl Default for FlowCanvasView {
             hovered: None,
             last_width: 0.0,
             cached_layout: None,
+            cached_snapshot: None,
         }
     }
 }
@@ -97,6 +99,7 @@ impl FlowCanvasView {
         self.hovered = None;
         self.last_width = 0.0;
         self.cached_layout = None;
+        self.cached_snapshot = None;
     }
 
     pub fn render(
@@ -123,7 +126,42 @@ impl FlowCanvasView {
         let halo_angle = self.engine.halo_angle_deg();
         let flights = self.engine.flights();
         let ripples = self.engine.ripples();
-        let snapshot = build_snapshot(live, flights, gateway_online, now_ms);
+        let snap_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            gateway_online.hash(&mut h);
+            (now_ms / 1_000).hash(&mut h);
+            live.traces.len().hash(&mut h);
+            if let Some(first) = live.traces.first() {
+                first.request_id.hash(&mut h);
+                first.total_ms.hash(&mut h);
+            }
+            live.keypools.len().hash(&mut h);
+            for kp in &live.keypools {
+                kp.pool.hash(&mut h);
+                kp.keys.len().hash(&mut h);
+            }
+            live.agents.len().hash(&mut h);
+            live.providers.len().hash(&mut h);
+            if let Some(fm) = live.usage.flow_metrics.as_ref() {
+                fm.requests_last_min.hash(&mut h);
+                fm.tok_per_sec.to_bits().hash(&mut h);
+            }
+            flights.len().hash(&mut h);
+            for f in flights {
+                f.request_id.hash(&mut h);
+                std::mem::discriminant(&f.phase).hash(&mut h);
+            }
+            h.finish()
+        };
+        let snapshot = if let Some((k, ref cached)) = self.cached_snapshot
+            && k == snap_key
+        {
+            cached
+        } else {
+            let built = build_snapshot(live, flights, gateway_online, now_ms);
+            &self.cached_snapshot.insert((snap_key, built)).1
+        };
 
         match cadence {
             AnimationCadence::ActiveLive | AnimationCadence::Exiting if !reduce_motion => {
@@ -146,7 +184,7 @@ impl FlowCanvasView {
             render_header_bar(
                 ui,
                 &palette,
-                &snapshot,
+                snapshot,
                 flights,
                 hovered,
                 active_live,
@@ -169,10 +207,10 @@ impl FlowCanvasView {
                             .aria_label("实时请求流拓扑画布")
                             .paint(|painter| {
                                 let (w, h) = painter.size();
-                                let layout = ensure_cached_layout(cached_layout, w, h, &snapshot);
+                                let layout = ensure_cached_layout(cached_layout, w, h, snapshot);
                                 let args = FlowSceneArgs {
                                     palette,
-                                    snapshot: &snapshot,
+                                    snapshot,
                                     layout,
                                     flights,
                                     ripples,
@@ -189,8 +227,7 @@ impl FlowCanvasView {
 
             if !snapshot.ticker.is_empty() {
                 hairline_h(ui, &palette);
-                clicked_trace =
-                    render_bottom_flow_strip(ui, &palette, &snapshot, flights, now_secs);
+                clicked_trace = render_bottom_flow_strip(ui, &palette, snapshot, flights, now_secs);
             }
         });
 
@@ -207,7 +244,7 @@ impl FlowCanvasView {
                 &mut self.cached_layout,
                 canvas_rect.w,
                 canvas_rect.h,
-                &snapshot,
+                snapshot,
             );
             layout.hit_test(local)
         } else {

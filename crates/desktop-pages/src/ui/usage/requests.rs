@@ -16,16 +16,18 @@ use crate::shell::{PluginCategory, PluginSection};
 use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
-    ModalSize, c, c_alpha, dot, empty_state_card, filter_chip, hairline_h, label, modal_window,
-    mono_text, padded_page, page_header_bar, pointer_on_hover, scroll_column, state_layer_hover,
-    status_pill, subtle_pill, surface_card, weight,
+    c, c_alpha, dot, empty_state_card, filter_chip, hairline_h, label, mono_text, padded_page,
+    page_header_bar, pointer_on_hover, scroll_column, state_layer_hover, status_pill, subtle_pill,
+    surface_card, weight,
 };
-use crate::ui::motion::modal_progress;
 use crate::ui::usage::context_card::ContextPreviewState;
-use crate::ui::usage::trace_drawer::TraceDrawerContext;
 
 fn format_scoped_filter_chip(key: &str, val: &str) -> String {
     match key {
+        "range" => format!(
+            "时间: {}",
+            super::overview::analytics::active_range_label(val)
+        ),
         "purpose" => format!("用途: {}", format_purpose_label(val)),
         "billing_mode" => format!("计费: {}", format_billing_mode_label(val)),
         "agent" => format!("Agent: {}", format_trace_agent(val)),
@@ -314,36 +316,29 @@ impl ShellView {
 
             if let Some(trace) = selected_trace {
                 let mut card_state = live.usage.context_card.clone();
-                let progress = modal_progress(ui, "requests-trace-modal", true, reduce_motion);
-                let modal = modal_window(
+                let outcome = super::render_selected_trace_modal(
                     ui,
                     &p,
-                    ModalSize::Detail,
-                    progress,
-                    allow_trace_escape,
-                    |ui| {
-                        super::trace_drawer::render_trace_drawer(
-                            ui,
-                            &p,
-                            trace,
-                            hide_accounts,
-                            Some(TraceDrawerContext {
-                                detail: live.usage.detail.as_ref(),
-                                detail_loading: live.usage.detail_loading,
-                                context_window: selected_context_window,
-                                supports_reasoning: selected_supports_reasoning,
-                                card_state: &mut card_state,
-                            }),
-                        )
+                    super::TraceModalInput {
+                        modal_key: "requests-trace-modal",
+                        trace,
+                        hide_accounts,
+                        reduce_motion,
+                        allow_escape: allow_trace_escape,
+                        detail: live.usage.detail.as_ref(),
+                        detail_loading: live.usage.detail_loading,
+                        context_window: selected_context_window,
+                        supports_reasoning: selected_supports_reasoning,
+                        card_state: &mut card_state,
                     },
                 );
-                if modal.inner.close_clicked || modal.should_close() {
+                if outcome.close {
                     next_selected = Some(None);
                 }
-                if let Some(id) = modal.inner.copy_request_id {
+                if let Some(id) = outcome.copy_request_id {
                     copy_req_id = Some(id);
                 }
-                if let Some(req) = modal.inner.fetch_preview {
+                if let Some(req) = outcome.fetch_preview {
                     fetch_preview = Some(req);
                 }
                 updated_card_state = Some(card_state);
@@ -625,6 +620,23 @@ fn render_request_compact_row(
 
                                 if let Some(badge) = &ws_badge {
                                     subtle_pill(ui, p, badge);
+                                }
+
+                                if let Some(bm) = t.billing_mode
+                                    && bm != zenpie_api::BillingMode::Payg
+                                {
+                                    subtle_pill(ui, p, format_billing_mode_label(bm.as_str()));
+                                }
+
+                                if let Some(purpose) = t.purpose
+                                    && !matches!(
+                                        purpose,
+                                        zenpie_api::UsagePurpose::Chat
+                                            | zenpie_api::UsagePurpose::ToolUse
+                                            | zenpie_api::UsagePurpose::McpTool
+                                    )
+                                {
+                                    subtle_pill(ui, p, format_purpose_label(purpose.as_str()));
                                 }
                             });
 

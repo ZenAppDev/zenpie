@@ -223,10 +223,10 @@ impl Instance {
                                     .data()
                                     .scope
                                     .as_ref()
-                                    .map(|s| lock(&s.bodies).active_writers())
-                                    .unwrap_or_default()
+                                    .map(|s| lock(&s.bodies).active_writers_compact())
+                                    .unwrap_or(crate::wasm::body::ActiveWriters::None)
                             } else {
-                                Vec::new()
+                                crate::wasm::body::ActiveWriters::None
                             };
                             let op_fut =
                                 tokio::time::timeout_at(limit, run_op(&mut self.store, other));
@@ -241,11 +241,7 @@ impl Instance {
                             } else if streaming && !streaming_writers.is_empty() {
                                 tokio::select! {
                                     biased;
-                                    () = async {
-                                        for tx in &streaming_writers {
-                                            tx.closed().await;
-                                        }
-                                    } => {
+                                    () = streaming_writers.wait_all_closed() => {
                                         return Err(CallError::Cancelled);
                                     }
                                     res = op_fut => res.map_err(|_| CallError::Timeout)??,

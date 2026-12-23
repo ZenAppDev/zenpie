@@ -294,7 +294,12 @@ impl ShellView {
         let logs_count = live.logs.len();
         let files_count = live.log_files.len();
 
-        let mut state = ui.local("logs-workspace-state", LogsWorkspaceState::default);
+        let state_slot = ui.local("logs-workspace-state", || {
+            std::sync::Arc::new(std::sync::Mutex::new(LogsWorkspaceState::default()))
+        });
+        let mut state = state_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.sync_from_live(
             &live.log_files,
             live.selected_log_file.as_deref(),
@@ -415,13 +420,6 @@ impl ShellView {
             state.log_tail_loading = false;
             state.copied_tail = false;
         }
-        ui.local_mut(
-            "logs-workspace-state",
-            LogsWorkspaceState::default,
-            |slot| {
-                *slot = state;
-            },
-        );
 
         if let Some(live) = &mut self.live {
             live.log_filter = level_filter;

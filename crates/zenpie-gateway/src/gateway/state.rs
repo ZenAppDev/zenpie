@@ -235,6 +235,14 @@ impl HttpTransport for LazyPrivateTransport {
     }
 }
 
+type UsagePluginCache = Option<(
+    u64,
+    u64,
+    Vec<String>,
+    Option<super::pipeline::usage_plugin::UsagePlugin>,
+    bool,
+)>;
+
 pub struct Shared {
     pub(crate) dirs: Dirs,
     pub(crate) instance_id: String,
@@ -257,6 +265,7 @@ pub struct Shared {
     pub(crate) inflight: Arc<super::trace::InFlightRegistry>,
     pub(crate) activity: Arc<activity::GatewayActivity>,
     pub(crate) pipeline: super::pipeline::PipelineManager,
+    pub(crate) usage_plugin_cache: RwLock<UsagePluginCache>,
     pub(crate) protocol: super::protocol::ProtocolManager,
     pub(crate) quota_cache: super::admin::ProviderQuotaCache,
     pub(crate) ledger: Mutex<TrustLedger>,
@@ -481,6 +490,7 @@ impl Shared {
             inflight: Arc::new(super::trace::InFlightRegistry::default()),
             activity: Arc::new(activity::GatewayActivity::new(started)),
             pipeline: super::pipeline::PipelineManager::default(),
+            usage_plugin_cache: RwLock::new(None),
             protocol: super::protocol::ProtocolManager::default(),
             quota_cache: super::admin::ProviderQuotaCache::default(),
             ledger: Mutex::new(ledger),

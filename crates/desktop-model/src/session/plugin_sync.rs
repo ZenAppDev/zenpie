@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -110,21 +110,21 @@ fn read_models_fresh_stamp(stamp: &ModelsFreshStamp) -> Option<Instant> {
 
 pub fn spawn_ensure_provider_models_fresh(
     admin: AdminClient,
-    active_host: Option<Arc<LocalHost>>,
-    data_dir: PathBuf,
     tx: UnboundedSender<Update>,
-    in_flight: Arc<AtomicBool>,
+    in_flight: Arc<AtomicU64>,
     stamp: ModelsFreshStamp,
+    workspace_gen: Arc<AtomicU64>,
+    expected_gen: u64,
 ) -> bool {
     let now = Instant::now();
     if !should_ensure_models_fresh(read_models_fresh_stamp(&stamp), now, MODEL_FRESH_THROTTLE) {
         return false;
     }
-    if in_flight.swap(true, Ordering::AcqRel) {
+    if in_flight.swap(expected_gen, Ordering::AcqRel) == expected_gen {
         return false;
     }
     tokio::spawn(async move {
-        let _guard = AtomicFlagGuard(in_flight);
+        let _guard = GenFlagGuard(in_flight, expected_gen);
         let req = RefreshProviderModelsRequest {
             plugin_id: None,
             provider_id: None,
@@ -132,9 +132,11 @@ pub fn spawn_ensure_provider_models_fresh(
         };
         match admin.ensure_provider_models_fresh(&req).await {
             Ok(resp) => {
+                if workspace_gen.load(Ordering::Acquire) != expected_gen {
+                    return;
+                }
                 mark_models_fresh_checked(&stamp, Instant::now());
                 let _ = tx.send(Update::ProviderModels(resp));
-                push_runtime_views(&admin, active_host.as_deref(), &data_dir, &tx).await;
             }
             Err(e) => {
                 tracing::debug!(error = %e, "background provider models SWR refresh failed");
@@ -144,11 +146,13 @@ pub fn spawn_ensure_provider_models_fresh(
     true
 }
 
-struct AtomicFlagGuard(Arc<AtomicBool>);
+struct GenFlagGuard(Arc<AtomicU64>, u64);
 
-impl Drop for AtomicFlagGuard {
+impl Drop for GenFlagGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        let _ = self
+            .0
+            .compare_exchange(self.1, 0, Ordering::AcqRel, Ordering::Acquire);
     }
 }
 

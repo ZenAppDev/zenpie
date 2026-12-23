@@ -51,10 +51,16 @@ impl EventStream {
                 }
                 continue;
             }
-            match self.resp.chunk().await {
-                Ok(Some(chunk)) => self.buf.extend_from_slice(&chunk),
-                Ok(None) => return None,
-                Err(e) => return Some(Err(http_err(&e))),
+            match tokio::time::timeout(std::time::Duration::from_secs(45), self.resp.chunk()).await
+            {
+                Ok(Ok(Some(chunk))) => self.buf.extend_from_slice(&chunk),
+                Ok(Ok(None)) => return None,
+                Ok(Err(e)) => return Some(Err(http_err(&e))),
+                Err(_) => {
+                    return Some(Err(ClientError::Http(
+                        "实时事件流心跳超时，正在自动重连".into(),
+                    )));
+                }
             }
         }
     }

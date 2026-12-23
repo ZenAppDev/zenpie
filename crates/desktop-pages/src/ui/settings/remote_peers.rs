@@ -390,9 +390,10 @@ impl ShellView {
                 }
             } else {
                 let offline = srv.online == Some(false);
-                let switch_btn = ui.button("切换").outline().disabled(offline);
+                let label = if offline { "重连" } else { "切换" };
+                let switch_btn = ui.button(label).outline();
                 let switch_btn = if offline {
-                    switch_btn.tooltip("服务器离线，无法切换工作区")
+                    switch_btn.tooltip("尝试重新连接并切换到该工作区")
                 } else {
                     switch_btn
                 };
