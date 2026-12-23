@@ -107,7 +107,7 @@ pub(super) fn is_unconfigured_provider_candidate(
 async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<LocalModelEntry> {
     let cfg = s.config();
     let active_plugins = active_provider_plugins(s);
-    let has_gateway_plugins = !s.plugin_infos().is_empty();
+    let has_gateway_plugins = s.has_any_plugins();
     let mut live_provider_plugins = active_plugins.clone();
     live_provider_plugins.extend(s.bus.active_multi(zenpie_host::Slot::Provider));
     let pm_snap = s.provider_models.snapshot_for_active_plugins(
@@ -609,16 +609,22 @@ fn build_federation_mcp_catalog(
         }
     }
 
+    let plugin_ids: Vec<String> = {
+        let mut ids: Vec<String> = s.active_slot_plugin_ids(zenpie_host::Slot::Tools);
+        ids.sort();
+        ids.dedup();
+        ids
+    };
     let plugin_labels: BTreeMap<String, String> = s
-        .plugin_infos()
+        .plugin_display_meta_map(&plugin_ids)
         .into_iter()
-        .map(|p| {
-            let lbl = if p.name.trim().is_empty() {
-                p.id.clone()
+        .map(|(id, (name, _))| {
+            let lbl = if name.trim().is_empty() {
+                id.clone()
             } else {
-                p.name.trim().to_string()
+                name.trim().to_string()
             };
-            (p.id, lbl)
+            (id, lbl)
         })
         .collect();
 

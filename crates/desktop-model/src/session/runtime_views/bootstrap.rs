@@ -105,8 +105,19 @@ pub(crate) async fn apply_bootstrap_dto(
     if !dto.provider_std_settings.is_null() {
         let _ = tx.send(Update::ProviderStdSettings(dto.provider_std_settings));
     }
+    let mut api_keys = dto.api_keys;
+    if local_host.is_some() {
+        let store = crate::agent_sync::AgentKeyStore::in_data_dir(data_dir);
+        if let Ok(pruned) =
+            crate::agent_sync::self_heal_duplicate_agent_api_keys(admin, &store, &api_keys).await
+            && pruned > 0
+            && let Ok(refreshed) = admin.api_keys().await
+        {
+            api_keys = refreshed;
+        }
+    }
     let _ = tx.send(Update::Peers(dto.peers.clone()));
-    let _ = tx.send(Update::ApiKeys(dto.api_keys.clone()));
+    let _ = tx.send(Update::ApiKeys(api_keys.clone()));
     let _ = tx.send(Update::AdminKeys(dto.admin_keys));
     let _ = tx.send(Update::ZoneProfiles(dto.zone_profiles));
     let _ = tx.send(Update::ModelPolicy(dto.model_policy.clone()));
@@ -159,7 +170,7 @@ pub(crate) async fn apply_bootstrap_dto(
             local_host,
             data_dir,
             inference_url: &inference_url,
-            api_keys: &dto.api_keys,
+            api_keys: &api_keys,
             peers: &dto.peers,
             provider_models: &dto.provider_models,
             router_settings: &router_settings,

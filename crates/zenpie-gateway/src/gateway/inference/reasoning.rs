@@ -860,7 +860,6 @@ mod tests {
         let raw_body = Bytes::from_static(
             br#"{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}]}"#,
         );
-        let req_val: Value = zenpie_x::json::from_slice(&raw_body).expect("json");
 
         let mut tb = TraceBuilder::new_at("inst_test", "inference", 1_000);
         tb.trace.agent = Some("tool_a".into());
@@ -875,7 +874,7 @@ mod tests {
             effective_agent: Some("tool_a"),
             headers: &headers,
             body: raw_body.clone(),
-            request: req_val.clone(),
+            request_meta: crate::gateway::inference::request_meta::InboundRequestMeta::default(),
             raw_body_model: Some("deepseek-v4.1-flash".into()),
             is_recursive_search: false,
             needs_synthetic_search_sanitize: false,
@@ -933,7 +932,7 @@ mod tests {
             effective_agent: Some("tool_a"),
             headers: &headers,
             body: raw_body,
-            request: req_val,
+            request_meta: crate::gateway::inference::request_meta::InboundRequestMeta::default(),
             raw_body_model: Some("deepseek-v4.1-flash".into()),
             is_recursive_search: false,
             needs_synthetic_search_sanitize: false,

@@ -71,9 +71,9 @@ pub(super) async fn can_emulate_web_search(s: &Shared, is_recursive_search: bool
         }
     }))
     .unwrap_or_default();
-    let Ok(raw) = s
+    let Ok(Value::Array(items)) = s
         .bus
-        .invoke(
+        .invoke_value(
             &s.mcp_call_ctx(CONTROL_BUDGET),
             Slot::Mcp,
             "discover-catalog",
@@ -81,9 +81,6 @@ pub(super) async fn can_emulate_web_search(s: &Shared, is_recursive_search: bool
         )
         .await
     else {
-        return false;
-    };
-    let Ok(Value::Array(items)) = zenpie_x::json::from_slice::<Value>(&raw) else {
         return false;
     };
     items.iter().any(|item| {
@@ -114,15 +111,13 @@ fn needs_same_protocol_prep(
     body: &[u8],
     needs_synthetic_search_sanitize: bool,
     has_effort: bool,
-    has_max_output: bool,
-    has_context_cap: bool,
+    needs_token_clamp: bool,
     ws_needs_rewrite: bool,
 ) -> bool {
     !is_passthrough
         && (needs_synthetic_search_sanitize
             || has_effort
-            || has_max_output
-            || has_context_cap
+            || needs_token_clamp
             || ws_needs_rewrite
             || super::contains_subslice(body, b"zp_sig:"))
 }
@@ -201,7 +196,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         fed,
         effective_agent,
         ref body,
-        ref request,
+        ref request_meta,
         ref raw_body_model,
         is_recursive_search,
         needs_synthetic_search_sanitize,
@@ -732,13 +727,20 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             ws_action.as_ref(),
             Some(web_search::ResolvedWebSearchAction::Native(q)) if !q.is_empty()
         );
+        let effective_output_cap = match (model_max_output, effective_context_cap) {
+            (Some(a), Some(b)) if a > 0 && b > 0 => Some(a.min(b)),
+            (Some(a), _) if a > 0 => Some(a),
+            (_, Some(b)) if b > 0 => Some(b),
+            _ => None,
+        };
+        let needs_token_clamp =
+            effective_output_cap.is_some_and(|cap| request_meta.needs_token_clamp(cap));
         let needs_protocol_prep = needs_same_protocol_prep(
             is_passthrough,
             body,
             needs_synthetic_search_sanitize,
             inject_effort.is_some(),
-            model_max_output.is_some(),
-            effective_context_cap.is_some(),
+            needs_token_clamp,
             ws_needs_rewrite,
         );
 
@@ -747,7 +749,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             if path_target.is_some() {
                 body.clone()
             } else {
-                rewrite_model_only_body(request, body, raw_body_model, eff_model)
+                rewrite_model_only_body(body, raw_body_model, eff_model)
             }
         } else {
             let mut prep_ctx = json!({
@@ -845,7 +847,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                     if path_target.is_some() {
                         body.clone()
                     } else {
-                        rewrite_model_only_body(request, body, raw_body_model, eff_model)
+                        rewrite_model_only_body(body, raw_body_model, eff_model)
                     }
                 }
             }
@@ -893,13 +895,13 @@ mod tests {
             br#"{"model":"claude-sonnet-4","messages":[{"role":"assistant","content":[{"type":"thinking","signature":"zp_sig:openai_responses:abc123"}]}]}"#;
 
         assert!(!needs_same_protocol_prep(
-            false, plain, false, false, false, false, false
+            false, plain, false, false, false, false
         ));
         assert!(needs_same_protocol_prep(
-            false, with_sig, false, false, false, false, false
+            false, with_sig, false, false, false, false
         ));
         assert!(!needs_same_protocol_prep(
-            true, with_sig, false, false, false, false, false
+            true, with_sig, false, false, false, false
         ));
     }
 
@@ -987,7 +989,7 @@ mod tests {
             effective_agent: Some("test-agent"),
             headers: &headers,
             body,
-            request: req_json,
+            request_meta: super::super::request_meta::InboundRequestMeta::default(),
             raw_body_model: Some("alias-model".into()),
             is_recursive_search: false,
             needs_synthetic_search_sanitize: false,

@@ -13,9 +13,7 @@ use axum::body::Bytes;
 use axum::http::HeaderMap;
 use base64::Engine as _;
 use serde_json::{Value, json};
-use zenpie_api::{
-    PluginState, ProtocolCapabilities, ProtocolEndpointSpec, ProtocolPair, ProtocolStatus,
-};
+use zenpie_api::{ProtocolCapabilities, ProtocolEndpointSpec, ProtocolPair, ProtocolStatus};
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, ExclusiveLease};
 use zenpie_host::wasm::{Body, CallOutput, unwrap_result};
@@ -144,13 +142,7 @@ fn normalize_capabilities(mut caps: ProtocolCapabilities) -> ProtocolCapabilitie
 }
 
 pub(crate) fn missing_protocol_plugin_message(s: &Shared, from: &str, to: &str) -> String {
-    if s.has_installed_slot(Slot::Protocol) {
-        let pid = s
-            .plugin_infos()
-            .into_iter()
-            .find(|info| info.slots.iter().any(|sl| sl.slot == "protocol"))
-            .map(|info| info.id)
-            .unwrap_or_else(|| "protocol".into());
+    if let Some(pid) = s.installed_slot_plugin_id(Slot::Protocol) {
         format!(
             "跨协议转换（{from} → {to}）需要启用协议转换插件：检测到已安装但未启用，请在「插件管理」中启用 {pid}，或改用同协议模型"
         )
@@ -225,15 +217,7 @@ impl ProtocolManager {
         if let Some(cached) = lock(&self.provider_meta).as_ref() {
             return cached.clone();
         }
-        let provider_ids: Vec<String> = s
-            .plugin_infos()
-            .into_iter()
-            .filter(|info| {
-                matches!(info.state, PluginState::Active { .. })
-                    && info.slots.iter().any(|sl| sl.slot == "provider")
-            })
-            .map(|info| info.id)
-            .collect();
+        let provider_ids = s.active_slot_plugin_ids(Slot::Provider);
         let mut endpoints = Vec::new();
         let mut quota_exhausted_markers = Vec::new();
         for plugin_id in provider_ids {
@@ -349,64 +333,83 @@ impl ProtocolManager {
             return Some(Arc::clone(cached));
         }
 
-        let lease = match s.bus.acquire_exclusive(Slot::Protocol).await {
-            Ok(l) => l,
-            Err(e) => {
-                tracing::warn!(error = %e, "获取 protocol 独占槽位租约失败");
-                return None;
-            }
-        };
-        let value = if let Some(plugin) = lease.wasm_plugin() {
-            let out = match plugin
-                .call(
+        let cached_value = if s.loader.has_slot(&active.plugin_id, Slot::Protocol) {
+            s.loader
+                .call_cached_metadata(
+                    &active.plugin_id,
                     &CallContext::host().with_budget(CAPS_BUDGET),
                     "protocol",
-                    "capabilities",
-                    b"{}".to_vec(),
-                )
-                .await
-            {
-                Ok(out) => out,
-                Err(e) => {
-                    tracing::warn!(plugin = %lease.plugin_id(), error = %e, "查询 protocol.capabilities 失败");
-                    return None;
-                }
-            };
-            match unwrap_result(out.value.unwrap_or(Value::Null)) {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::warn!(plugin = %lease.plugin_id(), error = %e.message, "protocol.capabilities 返回错误");
-                    return None;
-                }
-            }
-        } else {
-            let raw = match lease
-                .invoke(
-                    &CallContext::host().with_budget(CAPS_BUDGET),
                     "capabilities",
                     b"{}",
                 )
                 .await
-            {
-                Ok(bytes) => bytes,
+                .ok()
+        } else {
+            None
+        };
+        let (plugin_id, generation, value) = if let Some(v) = cached_value {
+            (active.plugin_id, active.generation, v)
+        } else {
+            let lease = match s.bus.acquire_exclusive(Slot::Protocol).await {
+                Ok(l) => l,
                 Err(e) => {
-                    tracing::warn!(plugin = %lease.plugin_id(), error = %e, "mock protocol.capabilities 失败");
+                    tracing::warn!(error = %e, "获取 protocol 独占槽位租约失败");
                     return None;
                 }
             };
-            zenpie_x::json::from_slice::<Value>(&raw).unwrap_or(Value::Null)
+            let v = if let Some(plugin) = lease.wasm_plugin() {
+                let out = match plugin
+                    .call(
+                        &CallContext::host().with_budget(CAPS_BUDGET),
+                        "protocol",
+                        "capabilities",
+                        b"{}".to_vec(),
+                    )
+                    .await
+                {
+                    Ok(out) => out,
+                    Err(e) => {
+                        tracing::warn!(plugin = %lease.plugin_id(), error = %e, "查询 protocol.capabilities 失败");
+                        return None;
+                    }
+                };
+                match unwrap_result(out.value.unwrap_or(Value::Null)) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        tracing::warn!(plugin = %lease.plugin_id(), error = %e.message, "protocol.capabilities 返回错误");
+                        return None;
+                    }
+                }
+            } else {
+                let raw = match lease
+                    .invoke(
+                        &CallContext::host().with_budget(CAPS_BUDGET),
+                        "capabilities",
+                        b"{}",
+                    )
+                    .await
+                {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        tracing::warn!(plugin = %lease.plugin_id(), error = %e, "mock protocol.capabilities 失败");
+                        return None;
+                    }
+                };
+                zenpie_x::json::from_slice::<Value>(&raw).unwrap_or(Value::Null)
+            };
+            (lease.plugin_id().to_string(), lease.generation(), v)
         };
         let telemetry_specs = parse_telemetry_specs(&value);
         let caps = match zenpie_x::json::from_value::<ProtocolCapabilities>(value) {
             Ok(c) => normalize_capabilities(c),
             Err(e) => {
-                tracing::warn!(plugin = %lease.plugin_id(), error = %e, "解析 protocol.capabilities JSON 失败");
+                tracing::warn!(plugin = %plugin_id, error = %e, "解析 protocol.capabilities JSON 失败");
                 return None;
             }
         };
         let entry = Arc::new(CachedCapabilities {
-            plugin_id: lease.plugin_id().to_string(),
-            generation: lease.generation(),
+            plugin_id,
+            generation,
             caps,
             telemetry_specs,
         });

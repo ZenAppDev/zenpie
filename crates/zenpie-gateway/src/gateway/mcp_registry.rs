@@ -584,7 +584,7 @@ async fn confirm(
     if !header_slots.is_empty() {
         s.emit("keypool.changed", json!({"plugin": plugin_id}));
     }
-    crate::gateway::mcp_servers::invalidate_mcp_catalog_cache();
+    s.invalidate_mcp_catalog_cache();
     let tool_count = if supports_registry && !enable_oauth {
         invoke_mcp_ui_action(
             &s,

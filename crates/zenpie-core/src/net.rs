@@ -189,6 +189,8 @@ fn build_http_client(
     let builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(config.connect_timeout)
+        .pool_idle_timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(4)
         .user_agent(&config.user_agent)
         .redirect(match config.max_redirects {
             0 => reqwest::redirect::Policy::none(),

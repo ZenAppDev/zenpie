@@ -15,6 +15,7 @@ mod tests_cost;
 mod tests_reasoning;
 mod usage;
 mod workspace;
+mod ws;
 
 use std::collections::BTreeMap;
 
@@ -29,6 +30,7 @@ pub use providers::*;
 pub use telemetry::*;
 pub use usage::*;
 pub use workspace::*;
+pub use ws::*;
 pub use zenpie_decl::{
     AGENT_LAUNCHERS_FILE, ActionSpec, ActionStyle, AgentLaunchSpec, AgentLauncherEntry,
     AgentLaunchersFile, Assignment, ConfigSchema, FieldKind, FieldSpec, LaunchSpecError, LoadMode,
@@ -78,6 +80,7 @@ pub mod paths {
     pub const WORKSPACE_BOOTSTRAP: &str = "/api/v1/workspace/bootstrap";
     pub const WORKSPACE_MONITOR: &str = "/api/v1/workspace/monitor";
     pub const EVENTS: &str = "/api/v1/events";
+    pub const WS: &str = "/api/v1/ws";
     pub const PLUGINS: &str = "/api/v1/plugins";
     pub const ADMIN_KEYS: &str = "/api/v1/admin-keys";
     pub const API_KEYS: &str = "/api/v1/api-keys";

@@ -574,6 +574,12 @@ impl ShellView {
                                 copy_command = Some(cmd);
                             }
                         } else {
+                            let offer_notes = |ver: &str| {
+                                ota_status
+                                    .and_then(|s| s.offer.as_ref())
+                                    .filter(|o| o.version == ver)
+                                    .and_then(|o| o.release_notes.as_deref())
+                            };
                             match &ota_state {
                                 UpdateState::Ready(prep) => {
                                     ui.row().w_fill().items_center().gap(8.0).show(|ui| {
@@ -589,11 +595,12 @@ impl ShellView {
                                         )
                                         .w_fill();
                                     });
-                                    render_compact_notes_preview(
-                                        ui,
-                                        &p,
-                                        prep.manifest.release_notes.as_deref(),
-                                    );
+                                    let ready_notes = prep
+                                        .manifest
+                                        .release_notes
+                                        .as_deref()
+                                        .or_else(|| offer_notes(&prep.version));
+                                    render_compact_notes_preview(ui, &p, ready_notes);
                                     ui.row().items_center().gap(8.0).show(|ui| {
                                         if ui
                                             .button(if ota_restarting {
@@ -625,6 +632,7 @@ impl ShellView {
                                         .w_fill();
                                     });
                                     render_ota_progress_bar(ui, &p, done, total);
+                                    render_compact_notes_preview(ui, &p, offer_notes(version));
                                     label(
                                         ui,
                                         type_scale::CAPTION,

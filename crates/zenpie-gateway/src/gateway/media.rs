@@ -447,29 +447,8 @@ fn resolve_provider_routing(
     raw_provider_id: Option<String>,
     raw_pool: Option<String>,
 ) -> (String, String) {
-    let snap = s.provider_models.snapshot(zenpie_x::now_unix_secs());
-    let provider_id = raw_provider_id.unwrap_or_else(|| {
-        snap.providers
-            .iter()
-            .find(|e| e.plugin_id == plugin_id && !e.provider_id.trim().is_empty())
-            .map(|e| e.provider_id.clone())
-            .unwrap_or_else(|| plugin_id.to_string())
-    });
-    let pool = raw_pool.unwrap_or_else(|| {
-        snap.providers
-            .iter()
-            .find(|e| e.plugin_id == plugin_id && e.provider_id == provider_id)
-            .map(|e| {
-                let p = e.pool.trim();
-                if p.is_empty() {
-                    e.provider_id.clone()
-                } else {
-                    p.to_string()
-                }
-            })
-            .unwrap_or_else(|| provider_id.clone())
-    });
-    (provider_id, pool)
+    s.provider_models
+        .resolve_provider_and_pool(plugin_id, raw_provider_id, raw_pool)
 }
 
 fn ensure_array_field<'a>(obj: &'a mut Map<String, Value>, key: &str) -> &'a mut Vec<Value> {

@@ -138,8 +138,8 @@ async fn probe_resolved_proxy(
         }
     }
 
-    let tls =
-        crate::tls::client_config(true, &[], false).map_err(|e| format!("TLS 初始化失败：{e}"))?;
+    let tls = crate::tls::client_config_with_options(true, true, &[], false)
+        .map_err(|e| format!("TLS 初始化失败：{e}"))?;
     let builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(Duration::from_secs(8))

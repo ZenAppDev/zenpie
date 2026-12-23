@@ -2,11 +2,13 @@ mod discovery_sync;
 pub mod manager;
 mod sse;
 mod usage;
+mod ws;
 
 pub use manager::{InstanceConfig, InstanceManager, NodeTrace};
 pub use sse::EventStream;
 
 use std::io::Read;
+use std::sync::Arc;
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
@@ -59,6 +61,10 @@ pub fn build_http(timeout: Option<Duration>) -> Result<reqwest::Client, ClientEr
     build_http_client(timeout, false)
 }
 
+pub fn build_ws_http_client(use_proxy: bool) -> Result<reqwest::Client, ClientError> {
+    ws::build_ws_http_client(use_proxy)
+}
+
 pub fn build_http_client(
     timeout: Option<Duration>,
     use_proxy: bool,
@@ -87,6 +93,8 @@ pub struct AdminClient {
     pub base: String,
     pub admin_key: String,
     pub http: reqwest::Client,
+    ws_http: reqwest::Client,
+    ws: Arc<ws::WsMux>,
 }
 
 impl AdminClient {
@@ -94,31 +102,57 @@ impl AdminClient {
         let mut base = base.into();
         let trimmed_len = base.trim_end_matches('/').len();
         base.truncate(trimmed_len);
+        let admin_key = admin_key.into();
+        let http = build_http(None)?;
+        let ws_http = build_ws_http_client(false)?;
+        let ws = Arc::new(ws::WsMux::new(&base, &admin_key, ws_http.clone()));
         Ok(Self {
             base,
-            admin_key: admin_key.into(),
-            http: build_http(None)?,
+            admin_key,
+            http,
+            ws_http,
+            ws,
         })
     }
 
     pub fn with_shared_http(&self, base: impl Into<String>, admin_key: impl Into<String>) -> Self {
-        self.with_http_client(&self.http, base, admin_key)
+        self.with_http_clients(&self.http, &self.ws_http, base, admin_key)
     }
 
-    pub fn with_http_client(
+    pub fn with_http_clients(
         &self,
         http: &reqwest::Client,
+        ws_http: &reqwest::Client,
         base: impl Into<String>,
         admin_key: impl Into<String>,
     ) -> Self {
         let mut base = base.into();
         let trimmed_len = base.trim_end_matches('/').len();
         base.truncate(trimmed_len);
+        let admin_key = admin_key.into();
+        let ws = Arc::new(ws::WsMux::new(&base, &admin_key, ws_http.clone()));
         Self {
             base,
-            admin_key: admin_key.into(),
+            admin_key,
             http: http.clone(),
+            ws_http: ws_http.clone(),
+            ws,
         }
+    }
+
+    pub async fn connect_ws(&self) -> Result<(), ClientError> {
+        match self.ws.connect().await {
+            Ok(()) | Err(ws::WsConnectError::Fallback) => Ok(()),
+            Err(ws::WsConnectError::Auth(e)) | Err(ws::WsConnectError::Transport(e)) => Err(e),
+        }
+    }
+
+    pub fn disconnect_ws(&self) {
+        self.ws.disconnect();
+    }
+
+    pub fn ws_http(&self) -> &reqwest::Client {
+        &self.ws_http
     }
 
     pub fn base(&self) -> &str {
@@ -170,41 +204,51 @@ impl AdminClient {
     }
 
     async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ClientError> {
-        self.send_bytes_with_timeout(
-            self.http.get(format!("{}{path}", self.base)),
-            Duration::from_secs(15),
-        )
-        .await
+        let timeout = Duration::from_secs(15);
+        if let Some(res) = self.ws.request("GET", path, Vec::new(), timeout).await {
+            return res;
+        }
+        self.send_bytes_with_timeout(self.http.get(format!("{}{path}", self.base)), timeout)
+            .await
     }
 
     async fn post_bytes(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>, ClientError> {
+        let timeout = Duration::from_secs(60);
+        if let Some(res) = self.ws.request("POST", path, body.clone(), timeout).await {
+            return res;
+        }
         self.send_bytes_with_timeout(
             self.http
                 .post(format!("{}{path}", self.base))
                 .header("content-type", "application/json")
                 .body(body),
-            Duration::from_secs(60),
+            timeout,
         )
         .await
     }
 
     async fn put_bytes(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>, ClientError> {
+        let timeout = Duration::from_secs(60);
+        if let Some(res) = self.ws.request("PUT", path, body.clone(), timeout).await {
+            return res;
+        }
         self.send_bytes_with_timeout(
             self.http
                 .put(format!("{}{path}", self.base))
                 .header("content-type", "application/json")
                 .body(body),
-            Duration::from_secs(60),
+            timeout,
         )
         .await
     }
 
     async fn delete_bytes(&self, path: &str) -> Result<Vec<u8>, ClientError> {
-        self.send_bytes_with_timeout(
-            self.http.delete(format!("{}{path}", self.base)),
-            Duration::from_secs(60),
-        )
-        .await
+        let timeout = Duration::from_secs(60);
+        if let Some(res) = self.ws.request("DELETE", path, Vec::new(), timeout).await {
+            return res;
+        }
+        self.send_bytes_with_timeout(self.http.delete(format!("{}{path}", self.base)), timeout)
+            .await
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
@@ -266,7 +310,7 @@ impl AdminClient {
         &self,
         range: Option<&str>,
         tz_offset_mins: Option<i32>,
-    ) -> Result<Option<zenpie_api::WorkspaceBootstrapDto>, ClientError> {
+    ) -> Result<zenpie_api::WorkspaceBootstrapDto, ClientError> {
         let mut params = Vec::new();
         if let Some(r) = range.map(str::trim).filter(|s| !s.is_empty()) {
             params.push(format!("range={}", encode_query(r)));
@@ -279,21 +323,14 @@ impl AdminClient {
         } else {
             format!("{}?{}", paths::WORKSPACE_BOOTSTRAP, params.join("&"))
         };
-        match self.get(&path).await {
-            Ok(dto) => Ok(Some(dto)),
-            Err(ClientError::Api {
-                status: 404 | 405 | 501,
-                ..
-            }) => Ok(None),
-            Err(e) => Err(e),
-        }
+        self.get(&path).await
     }
 
     pub async fn workspace_monitor(
         &self,
         range: Option<&str>,
         tz_offset_mins: Option<i32>,
-    ) -> Result<Option<zenpie_api::WorkspaceMonitorDto>, ClientError> {
+    ) -> Result<zenpie_api::WorkspaceMonitorDto, ClientError> {
         let mut params = Vec::new();
         if let Some(r) = range.map(str::trim).filter(|s| !s.is_empty()) {
             params.push(format!("range={}", encode_query(r)));
@@ -306,14 +343,7 @@ impl AdminClient {
         } else {
             format!("{}?{}", paths::WORKSPACE_MONITOR, params.join("&"))
         };
-        match self.get(&path).await {
-            Ok(dto) => Ok(Some(dto)),
-            Err(ClientError::Api {
-                status: 404 | 405 | 501,
-                ..
-            }) => Ok(None),
-            Err(e) => Err(e),
-        }
+        self.get(&path).await
     }
 
     pub async fn plugins(&self) -> Result<Vec<PluginInfo>, ClientError> {

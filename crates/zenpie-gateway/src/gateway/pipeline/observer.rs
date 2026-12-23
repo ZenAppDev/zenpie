@@ -178,6 +178,24 @@ impl PipelineManager {
         self.obs_targets.store(Arc::new(targets));
     }
 
+    pub(crate) fn has_observer_for(&self, event_type: &str) -> bool {
+        let targets_snap = self.obs_targets.load();
+        !targets_snap.is_empty() && targets_snap.iter().any(|t| t.events.contains(event_type))
+    }
+
+    pub(crate) fn emit_event_lazy(
+        &self,
+        shared: &Shared,
+        event_type: &str,
+        build: impl FnOnce() -> Value,
+        extra_secrets: &[&str],
+    ) {
+        if !self.has_observer_for(event_type) {
+            return;
+        }
+        self.emit_event(shared, event_type, build(), extra_secrets);
+    }
+
     pub(crate) fn emit_event(
         &self,
         shared: &Shared,

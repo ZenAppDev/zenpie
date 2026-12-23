@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -18,26 +19,80 @@ use crate::gateway::mcp_servers::oauth::{
     ensure_oauth_ready, mark_oauth_rejected_dead, parse_oauth_401_signal, try_refresh_after_401,
 };
 use crate::gateway::tools_reflect::{
-    ReflectedTool, available_media_models_for_caller, collect_plugin_tools,
+    ReflectedTool, active_tools_plugins, available_media_models_for_caller, collect_plugin_tools,
 };
 
 const CATALOG_CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_CATALOG_CACHE_ENTRIES: usize = 128;
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct McpCatalogKey {
+    mcp_epoch: u64,
+    provider_models_epoch: u64,
+    peers_epoch: u64,
+    mcp_plugin: Option<(String, u64)>,
+    tools_plugins: Vec<(String, u64)>,
+    local_ok: bool,
+    caller_key_id: Option<String>,
+    agent: Option<String>,
+    include_dynamic: bool,
+    include_peers: bool,
+    server_ids: Option<Vec<String>>,
+    skip_reflected_and_peers: bool,
+}
+
+#[derive(Debug)]
 struct CachedCatalog {
-    items: Vec<Value>,
+    entries: Arc<Vec<CatalogEntry>>,
     inserted_at: Instant,
 }
 
-static CATALOG_CACHE: LazyLock<Mutex<BTreeMap<String, CachedCatalog>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+#[derive(Debug, Default)]
+pub(crate) struct McpCatalogCache {
+    entries: BTreeMap<McpCatalogKey, CachedCatalog>,
+}
 
-fn invalidate_catalog_cache() {
-    crate::gateway::mcp_servers::invalidate_mcp_catalog_cache();
-    CATALOG_CACHE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+impl McpCatalogCache {
+    fn get(&mut self, key: &McpCatalogKey) -> Option<Arc<Vec<CatalogEntry>>> {
+        let hit = self.entries.get(key)?;
+        if hit.inserted_at.elapsed() < CATALOG_CACHE_TTL {
+            return Some(Arc::clone(&hit.entries));
+        }
+        self.entries.remove(key);
+        None
+    }
+
+    fn put(&mut self, key: McpCatalogKey, entries: Arc<Vec<CatalogEntry>>) {
+        let now = Instant::now();
+        self.entries
+            .retain(|_, v| now.duration_since(v.inserted_at) < CATALOG_CACHE_TTL);
+        if self.entries.len() >= MAX_CATALOG_CACHE_ENTRIES
+            && let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, v)| v.inserted_at)
+                .map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest_key);
+        }
+        self.entries.insert(
+            key,
+            CachedCatalog {
+                entries,
+                inserted_at: now,
+            },
+        );
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub(crate) fn purge_expired(&mut self) {
+        let now = Instant::now();
+        self.entries
+            .retain(|_, v| now.duration_since(v.inserted_at) < CATALOG_CACHE_TTL);
+    }
 }
 
 pub(super) fn server_id_from_tool_id(tool_id: &str) -> Option<&str> {
@@ -99,58 +154,39 @@ fn infer_target_mcp_server<'a>(target: &str, server_ids: &'a [String]) -> Option
         .map(String::as_str)
 }
 
-fn catalog_cache_key(s: &Shared, ctx: &Value) -> Option<String> {
-    let plugin_id = s.bus.active(Slot::Mcp)?.plugin_id;
-    let cfg = s.config();
-    let settings = cfg
-        .plugin_settings
-        .get(&plugin_id)
-        .and_then(|mods| mods.get("default"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let epoch = crate::gateway::mcp_servers::mcp_catalog_cache_epoch();
-    let raw = zenpie_x::json::to_vec(&json!({
-        "instance": s.instance_id(),
-        "state": s.dirs.state.to_string_lossy(),
-        "plugin": plugin_id,
-        "rev": s.revision(),
-        "epoch": epoch,
-        "settings": settings,
-        "ctx": ctx,
-    }))
-    .ok()?;
-    Some(zenpie_x::crypto::sha256_hex(&raw))
+struct CatalogScope<'a> {
+    caller: &'a Caller,
+    agent: Option<&'a str>,
+    local_ok: bool,
+    include_dynamic: bool,
+    include_peers: bool,
+    server_ids: Option<&'a [String]>,
+    skip_reflected_and_peers: bool,
 }
 
-fn cache_get(key: &str) -> Option<Vec<Value>> {
-    let mut map = CATALOG_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    let hit = map.get(key)?;
-    if hit.inserted_at.elapsed() < CATALOG_CACHE_TTL {
-        return Some(hit.items.clone());
+fn build_catalog_key(s: &Shared, scope: CatalogScope<'_>) -> McpCatalogKey {
+    let mut tools_map: BTreeMap<String, u64> = s
+        .bus
+        .active_multi_generations(Slot::Tools)
+        .into_iter()
+        .collect();
+    for id in active_tools_plugins(s) {
+        tools_map.entry(id).or_insert(0);
     }
-    map.remove(key);
-    None
-}
-
-fn cache_put(key: String, items: Vec<Value>) {
-    let mut map = CATALOG_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    let now = Instant::now();
-    map.retain(|_, v| now.duration_since(v.inserted_at) < CATALOG_CACHE_TTL);
-    if map.len() >= MAX_CATALOG_CACHE_ENTRIES
-        && let Some(oldest_key) = map
-            .iter()
-            .min_by_key(|(_, v)| v.inserted_at)
-            .map(|(k, _)| k.clone())
-    {
-        map.remove(&oldest_key);
+    McpCatalogKey {
+        mcp_epoch: s.mcp_cache_epoch.load(Ordering::Acquire),
+        provider_models_epoch: s.provider_models.epoch(),
+        peers_epoch: s.peers.epoch(),
+        mcp_plugin: s.bus.active(Slot::Mcp).map(|r| (r.plugin_id, r.generation)),
+        tools_plugins: tools_map.into_iter().collect(),
+        local_ok: scope.local_ok,
+        caller_key_id: Some(scope.caller.key_id.clone()),
+        agent: scope.agent.map(str::to_string),
+        include_dynamic: scope.include_dynamic,
+        include_peers: scope.include_peers,
+        server_ids: scope.server_ids.map(|ids| ids.to_vec()),
+        skip_reflected_and_peers: scope.skip_reflected_and_peers,
     }
-    map.insert(
-        key,
-        CachedCatalog {
-            items,
-            inserted_at: now,
-        },
-    );
 }
 
 fn parse_discover_response(bytes: &[u8]) -> (Vec<Value>, Vec<(String, Option<String>)>) {
@@ -200,12 +236,6 @@ async fn discover_catalog_with_oauth_retry(
     ctx_base: Value,
     server_id_hint: Option<&str>,
 ) -> Result<Vec<Value>, PluginError> {
-    if let Some(key) = catalog_cache_key(s, &ctx_base)
-        && let Some(cached) = cache_get(&key)
-    {
-        return Ok(cached);
-    }
-
     let mut ctx = ctx_base.clone();
     if let Some(obj) = ctx.as_object_mut() {
         obj.insert("now_unix_secs".into(), json!(zenpie_x::now_unix_secs()));
@@ -228,7 +258,7 @@ async fn discover_catalog_with_oauth_retry(
             }
         }
         if !refreshed_ids.is_empty() {
-            invalidate_catalog_cache();
+            s.invalidate_mcp_catalog_cache();
             let mut retry_ctx = ctx_base.clone();
             if let Some(obj) = retry_ctx.as_object_mut() {
                 obj.insert("server_ids".into(), json!(refreshed_ids));
@@ -269,9 +299,6 @@ async fn discover_catalog_with_oauth_retry(
         }
     }
 
-    if let Some(key) = catalog_cache_key(s, &ctx_base) {
-        cache_put(key, items.clone());
-    }
     Ok(items)
 }
 
@@ -386,10 +413,11 @@ pub(super) async fn local_mcp_catalog_scoped(
             .filter(|v| !v.is_null())
             .cloned()
             .or_else(|| verified_reflected.and_then(|r| r.annotations.clone()));
-        let schema = t
-            .get("input_schema")
-            .filter(|v| !v.is_null())
+        let schema = verified_reflected
+            .and_then(|r| r.input_schema.as_ref())
+            .filter(|s| super::has_populated_schema(s))
             .cloned()
+            .or_else(|| t.get("input_schema").filter(|v| !v.is_null()).cloned())
             .or_else(|| verified_reflected.and_then(|r| r.input_schema.clone()));
         let mut keywords: Vec<String> = t
             .get("keywords")
@@ -448,17 +476,32 @@ pub(super) async fn catalog_scoped(
     include_peers: bool,
     server_ids: Option<Vec<String>>,
     skip_reflected_and_peers: bool,
-) -> Result<Vec<CatalogEntry>, PluginError> {
+) -> Result<Arc<Vec<CatalogEntry>>, PluginError> {
     let cfg = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg.zone);
     let local_ok = caller.allows_zone_env(local_zone, cfg.env.as_deref());
+    let key = build_catalog_key(
+        s,
+        CatalogScope {
+            caller,
+            agent,
+            local_ok,
+            include_dynamic,
+            include_peers,
+            server_ids: server_ids.as_deref(),
+            skip_reflected_and_peers,
+        },
+    );
+    if let Some(cached) = crate::gateway::lock(&s.mcp_catalog_cache).get(&key) {
+        return Ok(cached);
+    }
     let (peers, index) = if include_peers && !skip_reflected_and_peers {
         peer_ctx(s, caller)
     } else {
         (json!([]), PeerToolIndex::new())
     };
     if !local_ok && index.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Arc::new(Vec::new()));
     }
     let entries = local_mcp_catalog_scoped(
         s,
@@ -470,25 +513,41 @@ pub(super) async fn catalog_scoped(
         skip_reflected_and_peers,
     )
     .await?;
-    Ok(entries
-        .into_iter()
-        .filter_map(|mut e| match e.peer.clone() {
-            None => local_ok.then_some(e),
-            Some(key) => match index.get(&key) {
-                Some((real_peer_id, schema)) => {
-                    e.peer = Some((real_peer_id.clone(), key.1));
-                    if e.schema.is_none() {
-                        e.schema = schema.clone().or_else(|| Some(json!({"type": "object"})));
+    let filtered: Arc<Vec<CatalogEntry>> = Arc::new(
+        entries
+            .into_iter()
+            .filter_map(|mut e| match e.peer.clone() {
+                None => local_ok.then_some(e),
+                Some(key) => match index.get(&key) {
+                    Some((real_peer_id, schema)) => {
+                        e.peer = Some((real_peer_id.clone(), key.1));
+                        if e.schema.is_none() {
+                            e.schema = schema.clone().or_else(|| Some(json!({"type": "object"})));
+                        }
+                        Some(e)
                     }
-                    Some(e)
-                }
-                None => {
-                    tracing::warn!(peer = %key.0, tool = %key.1, "mcp 插件回传了未下发的对等节点工具，已丢弃");
-                    None
-                }
-            },
-        })
-        .collect())
+                    None => {
+                        tracing::warn!(peer = %key.0, tool = %key.1, "mcp 插件回传了未下发的对等节点工具，已丢弃");
+                        None
+                    }
+                },
+            })
+            .collect(),
+    );
+    crate::gateway::lock(&s.mcp_catalog_cache).put(key, Arc::clone(&filtered));
+    Ok(filtered)
+}
+
+async fn resolve_from_catalog(
+    s: &Shared,
+    entries: &[CatalogEntry],
+    target: &str,
+) -> Option<CatalogEntry> {
+    if entries.iter().all(|e| !e.placeholder) {
+        return progressive_resolve(s, entries, target).await.cloned();
+    }
+    let filtered: Vec<CatalogEntry> = entries.iter().filter(|e| !e.placeholder).cloned().collect();
+    progressive_resolve(s, &filtered, target).await.cloned()
 }
 
 pub(super) async fn resolve_tool_entry_for_call(
@@ -501,7 +560,7 @@ pub(super) async fn resolve_tool_entry_for_call(
     if s.bus.active(Slot::Mcp).is_some() {
         let server_ids = configured_mcp_server_ids(s);
         if let Some(sid) = infer_target_mcp_server(target, &server_ids) {
-            let scoped: Vec<CatalogEntry> = catalog_scoped(
+            let scoped = catalog_scoped(
                 s,
                 caller,
                 agent,
@@ -510,15 +569,12 @@ pub(super) async fn resolve_tool_entry_for_call(
                 Some(vec![sid.to_string()]),
                 true,
             )
-            .await?
-            .into_iter()
-            .filter(|e| !e.placeholder)
-            .collect();
-            if let Some(found) = progressive_resolve(s, &scoped, target).await {
-                return Ok(Some(found.clone()));
+            .await?;
+            if let Some(found) = resolve_from_catalog(s, &scoped, target).await {
+                return Ok(Some(found));
             }
         } else {
-            let scoped: Vec<CatalogEntry> = catalog_scoped(
+            let scoped = catalog_scoped(
                 s,
                 caller,
                 agent,
@@ -527,22 +583,14 @@ pub(super) async fn resolve_tool_entry_for_call(
                 Some(Vec::new()),
                 false,
             )
-            .await?
-            .into_iter()
-            .filter(|e| !e.placeholder)
-            .collect();
-            if let Some(found) = progressive_resolve(s, &scoped, target).await {
-                return Ok(Some(found.clone()));
+            .await?;
+            if let Some(found) = resolve_from_catalog(s, &scoped, target).await {
+                return Ok(Some(found));
             }
         }
     }
-    let entries: Vec<CatalogEntry> =
-        catalog_scoped(s, caller, agent, true, include_peers, None, false)
-            .await?
-            .into_iter()
-            .filter(|e| !e.placeholder)
-            .collect();
-    Ok(progressive_resolve(s, &entries, target).await.cloned())
+    let entries = catalog_scoped(s, caller, agent, true, include_peers, None, false).await?;
+    Ok(resolve_from_catalog(s, &entries, target).await)
 }
 
 pub(super) async fn invoke_mcp_bus_with_oauth_retry(
@@ -567,7 +615,7 @@ pub(super) async fn invoke_mcp_bus_with_oauth_retry(
     if !try_refresh_after_401(s, &server_id, stale_hash.as_deref()).await {
         return Err(err);
     }
-    invalidate_catalog_cache();
+    s.invalidate_mcp_catalog_cache();
     let retry = s
         .bus
         .invoke(&s.mcp_call_ctx(CONTROL_BUDGET), Slot::Mcp, method, payload)

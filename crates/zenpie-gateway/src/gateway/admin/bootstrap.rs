@@ -41,12 +41,12 @@ pub(super) async fn workspace_bootstrap(
     Query(q): Query<WorkspaceQuery>,
 ) -> Json<WorkspaceBootstrapDto> {
     let mut status = s.status_snapshot();
+    let plugins = s.plugin_infos();
     status.skills_enabled = status.skills_enabled
-        || s.plugin_infos().iter().any(|p| {
+        || plugins.iter().any(|p| {
             matches!(p.state, PluginState::Active { .. })
                 && p.slots.iter().any(|sl| sl.slot == "skills")
         });
-    let plugins = s.plugin_infos();
     let active_mcp = active_slot_plugin_id(&plugins, "mcp");
     let active_router = active_slot_plugin_id(&plugins, "router")
         .or_else(|| s.bus.active(Slot::Router).map(|r| r.plugin_id));
@@ -197,11 +197,7 @@ pub(super) async fn workspace_monitor(
     Query(q): Query<WorkspaceQuery>,
 ) -> Json<WorkspaceMonitorDto> {
     let mut status = s.status_snapshot();
-    status.skills_enabled = status.skills_enabled
-        || s.plugin_infos().iter().any(|p| {
-            matches!(p.state, PluginState::Active { .. })
-                && p.slots.iter().any(|sl| sl.slot == "skills")
-        });
+    status.skills_enabled = status.skills_enabled || s.has_active_slot(Slot::Skills);
     let summary_query = UsageSummaryQuery {
         range: q.range.or_else(|| Some("today".into())),
         tz_offset_mins: q.tz_offset_mins,

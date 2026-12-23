@@ -15,12 +15,7 @@ pub(crate) fn effective_router_config(s: &Shared) -> zenpie_core::router::Router
             &cfg.settings(&active.plugin_id, "default"),
         );
     }
-    if let Some(pid) = s
-        .plugin_infos()
-        .into_iter()
-        .find(|info| info.slots.iter().any(|sl| sl.slot == "router"))
-        .map(|info| info.id)
-    {
+    if let Some(pid) = s.installed_slot_plugin_id(Slot::Router) {
         return zenpie_core::router::RouterConfig::from_legacy_value(
             &cfg.settings(&pid, "default"),
         );

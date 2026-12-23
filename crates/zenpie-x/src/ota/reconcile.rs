@@ -5,7 +5,8 @@ use super::archive::sha256_file;
 use super::locks::{OtaLock, OtaLockKind};
 use super::replace::{is_pid_alive, lock_path_for, remove_file_brief_retry};
 use super::status::{
-    BlockedVersions, OTA_BLOCKED_FILE, OTA_STATUS_FILE, OtaPhase, OtaStatus, PendingHealth,
+    BlockedVersions, InstalledReleaseNotes, OTA_BLOCKED_FILE, OTA_STATUS_FILE, OtaPhase, OtaStatus,
+    PendingHealth,
 };
 use super::{MAX_PENDING_ATTEMPTS, OtaError, PendingManifest, PendingUpdate, SemVer};
 
@@ -52,6 +53,27 @@ where
         let mut status = OtaStatus::load(data_dir);
         if status.previous_version.is_none() {
             status.previous_version = confirmed_prev;
+        }
+        let matching_offer = status
+            .offer
+            .as_ref()
+            .filter(|o| o.version == manifest.version);
+        let notes = manifest
+            .release_notes
+            .clone()
+            .or_else(|| matching_offer.and_then(|o| o.release_notes.clone()))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(release_notes) = notes {
+            let notes_url = manifest
+                .notes_url
+                .clone()
+                .or_else(|| matching_offer.and_then(|o| o.notes_url.clone()));
+            status.installed_release_notes = Some(InstalledReleaseNotes {
+                version: manifest.version.clone(),
+                release_notes,
+                notes_url,
+            });
         }
         status.phase = OtaPhase::UpToDate;
         status.offer = None;

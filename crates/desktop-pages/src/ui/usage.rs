@@ -1,6 +1,7 @@
 pub use desktop_widgets::ui::usage::*;
 
 mod logs;
+pub(in crate::ui) use logs::LogsWorkspaceState;
 mod overview;
 mod requests;
 #[cfg(test)]

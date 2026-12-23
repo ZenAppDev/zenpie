@@ -24,8 +24,8 @@ pub use self::progressive::{
 pub use self::skills::{SharedSkillsCatalog, resolve_skills_from_index_pure};
 
 use super::inspect::{
-    collect_private_skill_prune_files, default_os_config_dir, inspect_agent_private_state,
-    inspect_agent_private_state_in_dirs,
+    collect_private_skill_prune_files_from_state, default_os_config_dir,
+    inspect_agent_private_state, inspect_agent_private_state_in_dirs,
 };
 use super::keys::{AgentKeyStore, ensure_agent_api_key, peek_valid_agent_api_key};
 use super::launch::effective_agent_key_id;
@@ -797,30 +797,25 @@ async fn plan_agent_sync_inner<'a>(
             &resolved.dynamic_skills,
             identity.progressive_skills,
         );
-        let (remove_skills, prune_files) =
-            if let (Some(home), Some(os_cfg)) = (user_home, os_config_dir) {
-                let inspected =
-                    inspect_agent_private_state_in_dirs(&plugins_dir, plugin_id, home, os_cfg);
-                let stale: Vec<String> = inspected
-                    .managed_skill_names
-                    .into_iter()
-                    .filter(|name| !keep_names.contains(name))
-                    .collect();
-                let prune = if policy.mode == AgentOwnershipMode::FullTakeover {
-                    collect_private_skill_prune_files(
-                        &plugins_dir,
-                        plugin_id,
-                        home,
-                        os_cfg,
-                        &keep_names,
-                    )
-                } else {
-                    Vec::new()
-                };
-                (stale, prune)
+        let (remove_skills, prune_files) = if let (Some(home), Some(os_cfg)) =
+            (user_home, os_config_dir)
+        {
+            let inspected =
+                inspect_agent_private_state_in_dirs(&plugins_dir, plugin_id, home, os_cfg);
+            let prune = if policy.mode == AgentOwnershipMode::FullTakeover {
+                collect_private_skill_prune_files_from_state(&inspected, home, os_cfg, &keep_names)
             } else {
-                (Vec::new(), Vec::new())
+                Vec::new()
             };
+            let stale: Vec<String> = inspected
+                .managed_skill_names
+                .into_iter()
+                .filter(|name| !keep_names.contains(name))
+                .collect();
+            (stale, prune)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         (resolved, remove_skills, prune_files)
     } else {
         let remove_skills = match (user_home, os_config_dir) {

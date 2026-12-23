@@ -8,6 +8,8 @@ use std::time::Instant;
 use serde_json::Value;
 use zenpie_api::{RequestPhase, TraceToolCall};
 
+#[cfg(test)]
+pub(super) use self::eval::count_offered_tools;
 pub(in crate::gateway::inference) use self::eval::extract_served_model_from_bytes;
 use self::eval::{
     all_when_match, build_tool_dedup_key, eval_match_rule, eval_token_candidates,
@@ -16,7 +18,7 @@ use self::eval::{
     merge_u64, pick_u64_prefer_nonzero, starts_with_sse_prefix, trimmed_non_empty, visit_indexed,
     visit_nested,
 };
-pub(super) use self::eval::{count_offered_tools, summarize_error_text};
+pub(super) use self::eval::{count_offered_tools_meta, summarize_error_text};
 pub(super) use self::stream::{
     BillingUsageOverride, BillingUsageSlot, DispatchMeta, ServedModelSlot, StreamCompletionContext,
     build_inference_observer_event, tap_upstream_served_model, wrap_telemetry_body,

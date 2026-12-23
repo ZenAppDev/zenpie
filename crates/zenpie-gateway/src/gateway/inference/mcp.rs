@@ -20,6 +20,7 @@ mod telemetry;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use self::oauth_retry::McpCatalogCache;
 use oauth_retry::{
     catalog_scoped, invoke_mcp_bus_with_oauth_retry, local_mcp_catalog_scoped,
     resolve_tool_entry_for_call, server_id_from_tool_id,
@@ -89,7 +90,7 @@ async fn catalog(
     agent: Option<&str>,
     include_dynamic: bool,
     include_peers: bool,
-) -> Result<Vec<CatalogEntry>, PluginError> {
+) -> Result<Arc<Vec<CatalogEntry>>, PluginError> {
     catalog_scoped(
         s,
         caller,
@@ -102,14 +103,59 @@ async fn catalog(
     .await
 }
 
+pub(super) fn has_populated_schema(schema: &Value) -> bool {
+    let Some(obj) = schema.as_object() else {
+        return false;
+    };
+    obj.get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|p| !p.is_empty())
+        || ["anyOf", "oneOf", "allOf", "$defs", "definitions"]
+            .iter()
+            .any(|k| obj.contains_key(*k))
+}
+
+async fn resolve_tool_schemas(
+    s: &Shared,
+    caller: &Caller,
+    agent: Option<&str>,
+    entries: &[&CatalogEntry],
+) -> Vec<Value> {
+    let needs_media_models = entries.iter().any(|entry| {
+        entry.plugin_tool.is_some() && !entry.schema.as_ref().is_some_and(has_populated_schema)
+    });
+    let media_models =
+        needs_media_models.then(|| available_media_models_for_caller(s, Some(caller)));
+    let media_ref = media_models.as_deref();
+    futures_util::future::join_all(
+        entries
+            .iter()
+            .map(|entry| tool_schema(s, caller, agent, entry, media_ref)),
+    )
+    .await
+}
+
 async fn tool_schema(
     s: &Shared,
     caller: &Caller,
     agent: Option<&str>,
     entry: &CatalogEntry,
+    precomputed_media_models: Option<&[Value]>,
 ) -> Value {
+    if let Some(schema) = &entry.schema
+        && has_populated_schema(schema)
+    {
+        return schema.clone();
+    }
     if let Some((plugin_id, tool_name)) = &entry.plugin_tool {
-        let available_media_models = available_media_models_for_caller(s, Some(caller));
+        let owned_models;
+        let available_media_models = match precomputed_media_models {
+            Some(models) => models,
+            None => {
+                owned_models = available_media_models_for_caller(s, Some(caller));
+                &owned_models
+            }
+        };
         let payload = json!({
             "ctx": {
                 "agent": agent,
@@ -710,14 +756,20 @@ pub(super) async fn mcp(
         "ping" => rpc_ok(&id, json!({})),
         "tools/list" => match catalog(&s, &caller, agent, false, !fed.no_peer_forward).await {
             Ok(entries) => {
-                let mut tools = Vec::new();
+                let mut static_entries: Vec<&CatalogEntry> = Vec::new();
                 let mut dynamic_entries: Vec<&CatalogEntry> = Vec::new();
-                for e in &entries {
+                for e in entries.iter() {
                     match e.load_mode {
                         LoadMode::Dynamic => dynamic_entries.push(e),
-                        _ => tools.push(tool_json(e, tool_schema(&s, &caller, agent, e).await)),
+                        _ => static_entries.push(e),
                     }
                 }
+                let schemas = resolve_tool_schemas(&s, &caller, agent, &static_entries).await;
+                let mut tools: Vec<Value> = static_entries
+                    .into_iter()
+                    .zip(schemas)
+                    .map(|(e, schema)| tool_json(e, schema))
+                    .collect();
                 if !dynamic_entries.is_empty() {
                     tools.extend(progressive_meta_tools(&s, &dynamic_entries).await);
                 }
@@ -736,18 +788,31 @@ pub(super) async fn mcp(
                 match catalog(&s, &caller, agent, true, !fed.no_peer_forward).await {
                     Err(e) => rpc_err(&id, -32603, e.to_string()),
                     Ok(raw_entries) => {
-                        let entries: Vec<CatalogEntry> =
-                            raw_entries.into_iter().filter(|e| !e.placeholder).collect();
+                        let filtered: Vec<CatalogEntry>;
+                        let entries: &[CatalogEntry] = if raw_entries.iter().all(|e| !e.placeholder)
+                        {
+                            &raw_entries
+                        } else {
+                            filtered = raw_entries
+                                .iter()
+                                .filter(|e| !e.placeholder)
+                                .cloned()
+                                .collect();
+                            &filtered
+                        };
                         let q = args["query"].as_str().unwrap_or_default();
                         let dynamic_entries: Vec<&CatalogEntry> = entries
                             .iter()
                             .filter(|e| e.load_mode == LoadMode::Dynamic)
                             .collect();
                         let plan = progressive_find(&s, q, &dynamic_entries).await;
-                        let mut hits = Vec::with_capacity(plan.hits.len());
-                        for e in plan.hits {
-                            hits.push(tool_json(e, tool_schema(&s, &caller, agent, e).await));
-                        }
+                        let schemas = resolve_tool_schemas(&s, &caller, agent, &plan.hits).await;
+                        let hits: Vec<Value> = plan
+                            .hits
+                            .into_iter()
+                            .zip(schemas)
+                            .map(|(e, schema)| tool_json(e, schema))
+                            .collect();
                         let mut payload = json!({"tools": hits});
                         if !plan.more.is_empty() {
                             payload["more"] = Value::Array(plan.more);

@@ -1,3 +1,5 @@
+mod links;
+
 use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -14,8 +16,7 @@ use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, dot, hairline_h, info_pill, label, mono_chip, padded_page, page_header_bar,
-    pointer_on_hover, scroll_column, section_heading, state_layer_hover, status_pill, subtle_pill,
-    surface_card, tonal_card, weight,
+    scroll_column, section_heading, status_pill, subtle_pill, surface_card, tonal_card, weight,
 };
 use crate::ui::update_dialog::{
     ota_download_progress, ota_external_manager, ota_previous_version,
@@ -471,6 +472,16 @@ impl ShellView {
             ),
         };
 
+        let ota_status = live
+            .ota
+            .as_ref()
+            .map(|o| &o.status)
+            .or(self.ota_disk_status.as_ref());
+        let offer_for = |ver: &str| {
+            ota_status
+                .and_then(|s| s.offer.as_ref())
+                .filter(|o| o.version == ver)
+        };
         let incoming_release: Option<IncomingReleaseView> = match &ota_state {
             UpdateState::Available(offer) => Some(IncomingReleaseView {
                 version: offer.version.clone(),
@@ -484,12 +495,17 @@ impl ShellView {
                     .cached_update_notes
                     .as_ref()
                     .filter(|(v, _, _)| v == version);
+                let disk_offer = offer_for(version);
                 Some(IncomingReleaseView {
                     version: version.clone(),
                     is_prerelease: version.contains('-'),
                     is_ready: false,
-                    raw_notes: cached.and_then(|(_, n, _)| n.clone()),
-                    notes_url: cached.and_then(|(_, _, u)| u.clone()),
+                    raw_notes: cached
+                        .and_then(|(_, n, _)| n.clone())
+                        .or_else(|| disk_offer.and_then(|o| o.release_notes.clone())),
+                    notes_url: cached
+                        .and_then(|(_, _, u)| u.clone())
+                        .or_else(|| disk_offer.and_then(|o| o.notes_url.clone())),
                 })
             }
             UpdateState::Ready(prep) => {
@@ -497,6 +513,7 @@ impl ShellView {
                     .cached_update_notes
                     .as_ref()
                     .filter(|(v, _, _)| v == &prep.version);
+                let disk_offer = offer_for(&prep.version);
                 Some(IncomingReleaseView {
                     version: prep.version.clone(),
                     is_prerelease: prep.version.contains('-'),
@@ -505,28 +522,24 @@ impl ShellView {
                         .manifest
                         .release_notes
                         .clone()
-                        .or_else(|| cached.and_then(|(_, n, _)| n.clone())),
+                        .or_else(|| cached.and_then(|(_, n, _)| n.clone()))
+                        .or_else(|| disk_offer.and_then(|o| o.release_notes.clone())),
                     notes_url: prep
                         .manifest
                         .notes_url
                         .clone()
-                        .or_else(|| cached.and_then(|(_, _, u)| u.clone())),
+                        .or_else(|| cached.and_then(|(_, _, u)| u.clone()))
+                        .or_else(|| disk_offer.and_then(|o| o.notes_url.clone())),
                 })
             }
             _ => None,
         };
-
         let mut prefs_changed = false;
         let mut check_now = false;
         let mut download_offer: Option<ReleaseOffer> = None;
         let mut restart_apply = false;
         let mut open_url: Option<String> = None;
         let mut copy_mgr_cmd: Option<String> = None;
-        let ota_status = live
-            .ota
-            .as_ref()
-            .map(|o| &o.status)
-            .or(self.ota_disk_status.as_ref());
         let ext_manager = ota_external_manager(ota_status);
 
         surface_card(ui, &p).p(20.0).gap(14.0).show(|ui| {
@@ -812,23 +825,53 @@ impl ShellView {
     fn about_current_changelog_card(&mut self, ui: &mut Ui<'_>, about_state: &mut AboutUiState) {
         let p = self.palette;
         let resolved = current_version_changelog();
+        let installed_override = resolved
+            .fallback_notice
+            .is_some()
+            .then(|| {
+                let st = self
+                    .live
+                    .as_ref()
+                    .and_then(|l| l.ota.as_ref())
+                    .map(|o| &o.status)
+                    .or(self.ota_disk_status.as_ref())?;
+                let n = st
+                    .installed_release_notes
+                    .as_ref()
+                    .filter(|n| n.version.trim_start_matches('v') == env!("CARGO_PKG_VERSION"))?;
+                let parsed = parse_release_notes(&n.release_notes);
+                (!parsed.is_empty()).then_some(parsed)
+            })
+            .flatten();
+        let (matched_ver, matched_date, display_notes, notice_text) =
+            match installed_override.as_ref() {
+                Some(parsed) => (
+                    env!("CARGO_PKG_VERSION"),
+                    None,
+                    parsed,
+                    Some("当前运行预发布版本，以下为本次发布来自 GitHub Releases 的更新说明。"),
+                ),
+                None => (
+                    resolved.matched_version.as_str(),
+                    resolved.date.as_deref(),
+                    &resolved.notes,
+                    resolved.fallback_notice.as_deref(),
+                ),
+            };
         let mut open_releases = false;
 
         surface_card(ui, &p).p(20.0).gap(14.0).show(|ui| {
             section_heading(ui, &p, IconName::History, "当前版本更新内容", |ui| {
-                mono_chip(ui, &p, format!("v{}", resolved.matched_version));
-                if let Some(date) = &resolved.date {
+                mono_chip(ui, &p, format!("v{matched_ver}"));
+                if let Some(date) = matched_date {
                     subtle_pill(ui, &p, date);
                 }
             });
-
-            if let Some(notice) = &resolved.fallback_notice {
+            if let Some(notice) = notice_text {
                 label(ui, type_scale::SUB, p.text_secondary, notice).w_fill();
             }
-
             hairline_h(ui, &p);
-
-            if resolved.notes.is_empty() {
+            if display_notes.is_empty() {
                 label(
                     ui,
                     type_scale::SUB,
@@ -837,15 +880,11 @@ impl ShellView {
                 )
                 .w_fill();
             } else {
-                let limit = if about_state.current_notes_expanded {
-                    None
-                } else {
-                    Some(DEFAULT_CURRENT_PREVIEW_ITEMS)
-                };
-                render_notes_sections(ui, &p, &resolved.notes.sections, limit);
+                let limit =
+                    (!about_state.current_notes_expanded).then_some(DEFAULT_CURRENT_PREVIEW_ITEMS);
+                render_notes_sections(ui, &p, &display_notes.sections, limit);
             }
-
-            let total_cur = resolved.notes.total_items();
+            let total_cur = display_notes.total_items();
             ui.row()
                 .w_fill()
                 .flex_wrap()
@@ -905,184 +944,6 @@ impl ShellView {
 
         if open_releases {
             open_external_url(ZENPIE_RELEASES_URL);
-        }
-    }
-
-    fn about_project_and_contributors_card(&mut self, ui: &mut Ui<'_>) {
-        let p = self.palette;
-        let hover_bg = state_layer_hover(&p, false);
-        let tile_bg = c(p.surface_container_high);
-        let mut open_url: Option<&'static str> = None;
-
-        let links: &[(IconName, &str, &str, &str)] = &[
-            (
-                IconName::GitBranch,
-                "GitHub 项目仓库",
-                "github.com/ZenAppDev/zenpie",
-                ZENPIE_REPO_URL,
-            ),
-            (
-                IconName::Globe,
-                "官方网站",
-                "zenappdev.com",
-                ZENPIE_HOMEPAGE_URL,
-            ),
-            (
-                IconName::History,
-                "版本发布（Releases）",
-                "下载全平台安装包与完整变更日志",
-                ZENPIE_RELEASES_URL,
-            ),
-            (
-                IconName::Warning,
-                "问题反馈（Issues）",
-                "报告问题或提出新功能建议",
-                ZENPIE_ISSUES_URL,
-            ),
-            (
-                IconName::Modules,
-                "官方插件仓库",
-                "github.com/ZenAppDev/zenpie-plugins",
-                ZENPIE_PLUGINS_REPO_URL,
-            ),
-            (
-                IconName::FileText,
-                "使用文档与架构",
-                "查看快速开始、架构说明与插件开发指南",
-                ZENPIE_DOCS_URL,
-            ),
-        ];
-
-        surface_card(ui, &p).p(20.0).gap(14.0).show(|ui| {
-            section_heading(ui, &p, IconName::Globe, "项目地址与贡献者", |_| {});
-
-            let link_cols = if ui.window_size().0 < 840.0 { 1 } else { 2 };
-            ui.grid_cols(link_cols)
-                .w_fill()
-                .gap(10.0)
-                .items_stretch()
-                .show(|ui| {
-                    for &(icon, title, subtitle, url) in links {
-                        let (_, resp) = ui
-                            .row()
-                            .w_fill()
-                            .min_w(0.0)
-                            .px(14.0)
-                            .py(11.0)
-                            .gap(10.0)
-                            .rounded(size::CARD_RADIUS)
-                            .bg(tile_bg)
-                            .hover(|s| s.bg(hover_bg))
-                            .items_center()
-                            .justify_between()
-                            .show_with_response(|ui| {
-                                ui.row()
-                                    .w_fill()
-                                    .min_w(0.0)
-                                    .items_center()
-                                    .gap(10.0)
-                                    .show(|ui| {
-                                        ui.icon(icon).size(15.0).text_color(c(p.text_secondary));
-                                        ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
-                                            label(ui, type_scale::BODY, p.text_primary, title)
-                                                .font_weight(weight(500))
-                                                .truncate();
-                                            label(ui, type_scale::CAPTION, p.text_secondary, subtitle)
-                                                .truncate();
-                                        });
-                                    });
-                                ui.icon(IconName::ExternalLink)
-                                    .size(13.0)
-                                    .text_color(c(p.text_tertiary));
-                            });
-                        pointer_on_hover(ui, &resp);
-                        ui.tooltip(&resp, url);
-                        if resp.clicked() {
-                            open_url = Some(url);
-                        }
-                    }
-                });
-
-            hairline_h(ui, &p);
-
-            ui.row()
-                .w_fill()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .show(|ui| {
-                    ui.row().items_center().gap(8.0).show(|ui| {
-                        label(ui, type_scale::BODY, p.text_primary, "贡献者")
-                            .font_weight(weight(600));
-                        subtle_pill(ui, &p, format!("{} 位贡献者", CONTRIBUTORS.len()));
-                    });
-                    if ui
-                        .button("在 GitHub 查看全部")
-                        .icon(IconName::ExternalLink)
-                        .ghost()
-                        .clicked()
-                    {
-                        open_url = Some(ZENPIE_CONTRIBUTORS_URL);
-                    }
-                });
-
-            label(
-                ui,
-                type_scale::SUB,
-                p.text_secondary,
-                "感谢每一位参与 ZenPie 设计、代码、文档与测试的开源贡献者（点击可打开 GitHub 主页）。",
-            )
-            .w_fill();
-
-            ui.row()
-                .w_fill()
-                .flex_wrap()
-                .items_center()
-                .gap(8.0)
-                .show(|ui| {
-                    for &(handle, profile_url) in CONTRIBUTORS {
-                        let initial = handle
-                            .chars()
-                            .next()
-                            .map(|ch| ch.to_ascii_uppercase().to_string())
-                            .unwrap_or_else(|| "Z".into());
-                        let (_, resp) = ui
-                            .row()
-                            .px(10.0)
-                            .py(6.0)
-                            .gap(7.0)
-                            .rounded(size::TRACK_RADIUS)
-                            .bg(tile_bg)
-                            .hover(|s| s.bg(hover_bg))
-                            .items_center()
-                            .show_with_response(|ui| {
-                                ui.row()
-                                    .size(20.0, 20.0)
-                                    .rounded_full()
-                                    .bg(c(p.primary_container))
-                                    .center()
-                                    .show(|ui| {
-                                        ui.text(&initial)
-                                            .text_size(11.0)
-                                            .font_semibold()
-                                            .line_height(14.0)
-                                            .text_color(c(p.on_primary_container));
-                                    });
-                                label(ui, type_scale::SUB, p.text_primary, format!("@{handle}"))
-                                    .font_weight(weight(500));
-                            });
-                        pointer_on_hover(ui, &resp);
-                        ui.tooltip(&resp, profile_url);
-                        if resp.clicked() {
-                            open_url = Some(profile_url);
-                        }
-                    }
-                });
-        });
-
-        if let Some(url) = open_url {
-            open_external_url(url);
         }
     }
 }

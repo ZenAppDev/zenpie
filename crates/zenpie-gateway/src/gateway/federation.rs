@@ -96,11 +96,21 @@ impl PeerRuntime {
 
 #[derive(Debug, Default)]
 pub(crate) struct PeerManager {
+    epoch: std::sync::atomic::AtomicU64,
     states: Mutex<BTreeMap<String, PeerRuntime>>,
     clients: Mutex<BTreeMap<String, Arc<reqwest::Client>>>,
 }
 
 impl PeerManager {
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn bump_epoch(&self) {
+        self.epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
     fn lock_states(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, PeerRuntime>> {
         self.states.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -115,11 +125,13 @@ impl PeerManager {
 
     pub(crate) fn set_runtime(&self, id: &str, rt: PeerRuntime) {
         self.lock_states().insert(id.to_string(), rt);
+        self.bump_epoch();
     }
 
     pub(crate) fn remove(&self, id: &str) {
         self.lock_states().remove(id);
         self.lock_clients().remove(id);
+        self.bump_epoch();
     }
 
     pub(crate) fn get_or_build_client(

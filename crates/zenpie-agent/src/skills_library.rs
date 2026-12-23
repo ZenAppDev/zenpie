@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,7 +20,7 @@ pub const LOCAL_SKILLS_SUBDIR: &str = "local";
 const LOCK: &str = "skills-lock.json";
 const MODULE: &str = "default";
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Installed {
     plugin: String,
     initial_assignment: Assignment,
@@ -34,7 +35,7 @@ impl Installed {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Library {
     schema_version: u32,
     skills: BTreeMap<String, Installed>,
@@ -50,9 +51,17 @@ impl Default for Library {
 }
 
 #[derive(Debug)]
+struct CachedLibrary {
+    modified: Option<SystemTime>,
+    len: u64,
+    library: Arc<Library>,
+}
+
+#[derive(Debug)]
 pub(super) struct LocalSettings {
     pub(super) memory: MemorySettings,
     active_skills: Mutex<Option<String>>,
+    library_cache: Mutex<Option<CachedLibrary>>,
     data: PathBuf,
 }
 
@@ -166,6 +175,7 @@ impl LocalSettings {
         Self {
             memory: MemorySettings::default(),
             active_skills: Mutex::default(),
+            library_cache: Mutex::default(),
             data,
         }
     }
@@ -181,7 +191,14 @@ impl LocalSettings {
         self.data.join("skills")
     }
 
-    fn library(&self) -> Result<Library, HostError> {
+    fn invalidate_library_cache(&self) {
+        *self
+            .library_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn library_uncached(&self) -> Result<Library, HostError> {
         let lock = self.data.join(LOCK);
         let bytes = match fs::read(lock) {
             Ok(bytes) => bytes,
@@ -195,12 +212,59 @@ impl LocalSettings {
         Ok(library)
     }
 
+    fn library_cached(&self) -> Result<Arc<Library>, HostError> {
+        let lock = self.data.join(LOCK);
+        let meta = match fs::metadata(&lock) {
+            Ok(meta) => Some((meta.modified().ok(), meta.len())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(err(e)),
+        };
+        if let Some((modified, len)) = meta
+            && let Some(cached) = self
+                .library_cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+            && cached.modified == modified
+            && cached.len == len
+        {
+            return Ok(Arc::clone(&cached.library));
+        }
+        let Some((modified, len)) = meta else {
+            self.invalidate_library_cache();
+            return Ok(Arc::new(Library::default()));
+        };
+        let bytes = match fs::read(&lock) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.invalidate_library_cache();
+                return Ok(Arc::new(Library::default()));
+            }
+            Err(e) => return Err(err(e)),
+        };
+        let library: Library = zenpie_x::json::from_slice(&bytes).map_err(err)?;
+        if library.schema_version != 1 {
+            return Err(err("技能锁文件版本不受支持"));
+        }
+        let arc = Arc::new(library);
+        *self
+            .library_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(CachedLibrary {
+            modified,
+            len,
+            library: Arc::clone(&arc),
+        });
+        Ok(arc)
+    }
+
     pub(super) fn view(&self, plugin: &str, module: &str) -> Result<Value, HostError> {
         let value = self.memory.settings(plugin, module, None).map_err(err)?;
         if module != MODULE {
             return Ok(value);
         }
-        self.merge(value, self.library()?, plugin)
+        let library = self.library_cached()?;
+        self.merge(value, &library, plugin)
     }
 
     #[cfg(test)]
@@ -208,7 +272,7 @@ impl LocalSettings {
         &self,
         id: &str,
     ) -> Result<BTreeMap<String, Vec<u8>>, HostError> {
-        let library = self.library()?;
+        let library = self.library_cached()?;
         let installed = library
             .skills
             .get(id)
@@ -218,7 +282,7 @@ impl LocalSettings {
         read_verified(&dir, &installed.source)
     }
 
-    fn merge(&self, mut value: Value, library: Library, plugin: &str) -> Result<Value, HostError> {
+    fn merge(&self, mut value: Value, library: &Library, plugin: &str) -> Result<Value, HostError> {
         if let Some(arr) = value.get_mut("skills").and_then(Value::as_array_mut) {
             for entry in arr.iter_mut() {
                 let Some(id) = entry.get("id").and_then(Value::as_str).map(str::to_string) else {
@@ -243,14 +307,10 @@ impl LocalSettings {
             }
         }
 
-        for (id, installed) in library
-            .skills
-            .into_iter()
-            .filter(|(_, s)| s.plugin == plugin)
-        {
+        for (id, installed) in library.skills.iter().filter(|(_, s)| s.plugin == plugin) {
             let rel_path = installed.rel_path()?;
-            let source = installed.source;
-            if !portable_part(&id) || id != source.name {
+            let source = &installed.source;
+            if !portable_part(id) || id != &source.name {
                 return Err(err("技能锁文件包含非法 ID"));
             }
             let source_kind = source
@@ -281,11 +341,11 @@ impl LocalSettings {
                 "content_sha256": source.content_sha256,
             });
             let skills = list(&mut value, "skills")?;
-            skills.retain(|s| s["id"] != id);
+            skills.retain(|s| s["id"] != id.as_str());
             skills.push(skill);
             let assignments = list(&mut value, "assignments")?;
-            if !assignments.iter().any(|a| a["id"] == id) {
-                assignments.push(json!(installed.initial_assignment));
+            if !assignments.iter().any(|a| a["id"] == id.as_str()) {
+                assignments.push(json!(&installed.initial_assignment));
             }
         }
         Ok(value)
@@ -306,7 +366,7 @@ impl LocalSettings {
         let Some(skills) = obj.get_mut("skills").and_then(Value::as_array_mut) else {
             return Ok(false);
         };
-        let library = self.library()?;
+        let library = self.library_cached()?;
         let skills_root = self.skills_root();
         let before_snapshot = Value::Array(skills.clone());
 
@@ -417,7 +477,7 @@ impl LocalSettings {
             .open(root.join(".install.lock"))
             .map_err(err)?;
         install_lock.lock().map_err(err)?;
-        let mut library = self.library()?;
+        let mut library = self.library_uncached()?;
         let mem_current = self.memory.settings(plugin, MODULE, None).map_err(err)?;
         let local_conflict = root.join(LOCAL_SKILLS_SUBDIR).join(id).exists();
         if local_conflict
@@ -487,6 +547,7 @@ impl LocalSettings {
             Err(e) => return Err(err(e)),
         }
         zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
+        self.invalidate_library_cache();
         Ok(id.clone())
     }
 
@@ -509,7 +570,7 @@ impl LocalSettings {
             .map_err(err)?;
         install_lock.lock().map_err(err)?;
 
-        let mut library = self.library()?;
+        let mut library = self.library_uncached()?;
         let Some(matched_key) = library
             .skills
             .keys()
@@ -524,6 +585,7 @@ impl LocalSettings {
             .ok_or_else(|| err(format!("技能 {trimmed} 不存在")))?;
         let bytes = zenpie_x::json::to_vec_pretty(&library).map_err(err)?;
         zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
+        self.invalidate_library_cache();
 
         if let Ok(rel_path) = removed.rel_path() {
             let _ = remove_managed_skill_dir(&root, &rel_path);
@@ -558,7 +620,7 @@ impl LocalSettings {
         install_lock.lock().map_err(err)?;
 
         let mut deleted = false;
-        let mut library = self.library()?;
+        let mut library = self.library_uncached()?;
         if let Some(matched_key) = library
             .skills
             .keys()
@@ -568,6 +630,7 @@ impl LocalSettings {
         {
             let bytes = zenpie_x::json::to_vec_pretty(&library).map_err(err)?;
             zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
+            self.invalidate_library_cache();
             if let Ok(rel_path) = removed.rel_path() {
                 let _ = remove_managed_skill_dir(&root, &rel_path)?;
             }
@@ -614,7 +677,7 @@ impl LocalSettings {
         {
             candidates.push(norm);
         }
-        if let Ok(library) = self.library()
+        if let Ok(library) = self.library_cached()
             && let Some(entry) = library
                 .skills
                 .iter()
@@ -661,7 +724,7 @@ impl LocalSettings {
     }
 
     pub(crate) fn is_remote_locked(&self, id: &str) -> Result<bool, HostError> {
-        let library = self.library()?;
+        let library = self.library_cached()?;
         Ok(library
             .skills
             .keys()
@@ -673,7 +736,7 @@ impl LocalSettings {
         plugin: &str,
     ) -> Result<std::collections::BTreeSet<String>, HostError> {
         let mut ids = std::collections::BTreeSet::new();
-        let library = self.library()?;
+        let library = self.library_cached()?;
         for key in library.skills.keys() {
             ids.insert(key.to_ascii_lowercase());
         }

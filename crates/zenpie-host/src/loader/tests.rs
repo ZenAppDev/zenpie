@@ -147,14 +147,14 @@ fn mcp_wasm(payload: &str) -> Vec<u8> {
 #[test]
 fn runtime_config_defaults_tighten_idle_reclaim_and_pool_cap() {
     let cfg = RuntimeConfig::default();
-    assert_eq!(cfg.default_idle_reclaim, Duration::from_secs(60));
+    assert_eq!(cfg.default_idle_reclaim, Duration::from_secs(30));
     assert_eq!(cfg.default_idle_reclaim, DEFAULT_IDLE_RECLAIM);
     assert_eq!(cfg.max_pooled_instance_memory_bytes, 4 * 1024 * 1024);
     assert_eq!(
         cfg.max_pooled_instance_memory_bytes,
         MAX_POOLED_INSTANCE_MEMORY_BYTES
     );
-    assert_eq!(cfg.lazy_module_evict_after, Duration::from_secs(300));
+    assert_eq!(cfg.lazy_module_evict_after, Duration::from_secs(120));
     assert_eq!(cfg.lazy_module_evict_after, DEFAULT_LAZY_MODULE_EVICT_AFTER);
 }
 
@@ -478,22 +478,25 @@ async fn cold_eviction_releases_long_idle_lazy_module_and_recompiles_on_next_cal
     assert_eq!(reclaimed_step1, 2, "both plugins reclaim 1 idle instance");
     assert!(
         weak_lazy.is_alive(),
-        "module stays warm before 300s cold threshold"
+        "module stays warm before 120s cold threshold"
     );
     assert!(weak_eager.is_alive());
 
     tokio::time::advance(Duration::from_secs(240)).await;
     let reclaimed_step2 = loader.reclaim_idle();
-    assert_eq!(reclaimed_step2, 1, "only lazy plugin cold-evicted");
+    assert_eq!(
+        reclaimed_step2, 2,
+        "both lazy and eager plugins cold-evicted"
+    );
     assert!(
         !weak_lazy.is_alive(),
         "cold-evicted lazy WasmModule must drop all strong refs"
     );
     assert!(
-        weak_eager.is_alive(),
-        "eager plugin must never be cold-evicted"
+        !weak_eager.is_alive(),
+        "cold-evicted eager WasmModule must drop all strong refs"
     );
-    assert_eq!(loader.cached_modules(), 1);
+    assert_eq!(loader.cached_modules(), 0);
     assert!(!bus.active(Slot::Mcp).expect("mcp route").instantiated);
 
     let res2 = bus
@@ -505,6 +508,22 @@ async fn cold_eviction_releases_long_idle_lazy_module_and_recompiles_on_next_cal
         json!({"tools": ["demo"]})
     );
     assert!(bus.active(Slot::Mcp).expect("mcp route").instantiated);
+    assert_eq!(loader.cached_modules(), 1);
+
+    let res3 = bus
+        .invoke_multi(
+            &CallContext::host(),
+            Slot::Provider,
+            "provider-eager",
+            "list-providers",
+            b"{}",
+        )
+        .await
+        .expect("re-invoke eager after cold eviction");
+    assert_eq!(
+        zenpie_x::json::from_slice::<Value>(&res3).expect("json"),
+        json!([{"id": "e"}])
+    );
     assert_eq!(loader.cached_modules(), 2);
 }
 
@@ -637,6 +656,9 @@ async fn reclaim_activity_notifies_after_insert_and_skips_active_lazy_calls() {
 
     tokio::time::advance(Duration::from_secs(3)).await;
     assert_eq!(loader.reclaim_idle(), 1);
+    assert!(loader.next_reclaim_delay().is_some());
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert_eq!(loader.reclaim_idle(), 1);
     assert!(loader.next_reclaim_delay().is_none());
 
     let l2 = Arc::clone(&loader);
@@ -654,6 +676,9 @@ async fn reclaim_activity_notifies_after_insert_and_skips_active_lazy_calls() {
         delay_after_reload.is_some(),
         "reclaimer must observe non-None delay immediately upon reload wakeup"
     );
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert_eq!(loader.reclaim_idle(), 1);
+    assert!(loader.next_reclaim_delay().is_some());
     tokio::time::advance(Duration::from_secs(3)).await;
     assert_eq!(loader.reclaim_idle(), 1);
     assert!(loader.next_reclaim_delay().is_none());

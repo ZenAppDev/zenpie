@@ -77,7 +77,7 @@ pub(crate) enum Op {
         method: String,
         payload: Vec<u8>,
     },
-    Return(Vec<u8>),
+    Return(Value),
 }
 
 pub(crate) struct HostState {
@@ -150,14 +150,6 @@ pub(crate) fn read_mem_slice<'a>(
     mem.data(caller)
         .get(start..end)
         .ok_or_else(|| violation("越界读：超出线性内存范围"))
-}
-
-pub(crate) fn read_mem(
-    caller: &Caller<'_, HostState>,
-    ptr: i32,
-    len: i32,
-) -> Result<Vec<u8>, Error> {
-    Ok(read_mem_slice(caller, ptr, len)?.to_vec())
 }
 
 fn read_json(caller: &Caller<'_, HostState>, ptr: i32, len: i32) -> Result<Value, Error> {
@@ -385,7 +377,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         HOST_MODULE,
         "mcp-stdio-call",
         |mut c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i64, Error> {
-            let args = read_json(&c, p, n)?;
+            let mut args = read_json(&c, p, n)?;
             if !c.data().env.is_mcp || !c.data().env.caps.mcp_stdio {
                 let err = PluginError::capability_denied(
                     "仅声明 capabilities.mcp_stdio = true 的 mcp 槽位可调用 stdio MCP",
@@ -396,7 +388,11 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
                 let err = unsupported("stdio MCP（远程无头需显式 --allow-stdio-mcp）");
                 return Ok(c.data_mut().put_json(&err_env(&err)));
             }
-            let req = match StdioRequest::parse(field(&args, "req")?) {
+            let req_val = args
+                .as_object_mut()
+                .and_then(|o| o.remove("req"))
+                .ok_or_else(|| violation("缺少参数 `req`"))?;
+            let req = match StdioRequest::parse(req_val) {
                 Ok(req) => req,
                 Err(err) => return Ok(c.data_mut().put_json(&err_env(&err))),
             };
@@ -743,8 +739,8 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         ABI_MODULE,
         "return",
         |mut c: Caller<'_, HostState>, p: i32, n: i32| -> Result<(), Error> {
-            let bytes = read_mem(&c, p, n)?;
-            zenpie_x::json::from_slice::<Value>(&bytes)
+            let slice = read_mem_slice(&c, p, n)?;
+            let value: Value = zenpie_x::json::from_slice(slice)
                 .map_err(|e| violation(format!("return 载荷不是合法 JSON：{e}")))?;
             let scope = c
                 .data_mut()
@@ -755,7 +751,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
                 return Err(violation("同一次导出调用内第二次调用 return"));
             }
             scope.returned = true;
-            c.data_mut().pending = Some(Op::Return(bytes));
+            c.data_mut().pending = Some(Op::Return(value));
             Err(Error::host(Suspend))
         },
     )?;

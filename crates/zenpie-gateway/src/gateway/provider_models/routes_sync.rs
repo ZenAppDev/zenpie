@@ -384,9 +384,8 @@ pub(crate) fn effective_entry_pool(entry: &ProviderModelsEntry) -> &str {
 }
 
 pub(crate) fn active_provider_plugins(s: &Shared) -> BTreeSet<String> {
-    s.active_slot_plugin_infos("provider")
+    s.active_slot_plugin_ids(zenpie_host::Slot::Provider)
         .into_iter()
-        .map(|info| info.id)
         .collect()
 }
 
@@ -396,11 +395,7 @@ pub(crate) fn protected_provider_plugins(
     extra_removed: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     let mut protected = active_provider_plugins(s);
-    for info in s.plugin_infos() {
-        if info.enabled && info.slots.iter().any(|sl| sl.slot == "provider") {
-            protected.insert(info.id);
-        }
-    }
+    protected.extend(s.enabled_slot_plugin_ids(zenpie_host::Slot::Provider));
     protected.extend(cfg.active_plugins.iter().cloned());
     for removed in extra_removed {
         protected.remove(removed);

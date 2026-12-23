@@ -2,18 +2,7 @@ mod config;
 pub(super) mod oauth;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-
-static MCP_CATALOG_CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
-
-pub(super) fn invalidate_mcp_catalog_cache() {
-    MCP_CATALOG_CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
-}
-
-pub(super) fn mcp_catalog_cache_epoch() -> u64 {
-    MCP_CATALOG_CACHE_EPOCH.load(Ordering::Acquire)
-}
 
 use crate::gateway::Json;
 use axum::Router;
@@ -23,7 +12,7 @@ use axum::routing::{get, post, put};
 use reqwest::Url;
 use serde_json::{Value, json};
 use zenpie_api::{
-    AddMcpServerRequest, McpServerInfo, McpServerTestResult, McpServerToolInfo, PluginState,
+    AddMcpServerRequest, McpServerInfo, McpServerTestResult, McpServerToolInfo,
     UpdateMcpServerRequest, paths,
 };
 use zenpie_core::config::GatewayConfig;
@@ -129,14 +118,10 @@ pub(super) fn validate_mcp_url(
 }
 
 pub(super) fn active_mcp_plugin_id(s: &Shared) -> Option<String> {
-    s.plugin_infos()
-        .into_iter()
-        .find(|p| {
-            matches!(p.state, PluginState::Active { .. })
-                && p.slots.iter().any(|slot| slot.slot == "mcp")
-        })
-        .map(|p| p.id)
-        .or_else(|| s.bus.active(Slot::Mcp).map(|r| r.plugin_id))
+    s.bus
+        .active(Slot::Mcp)
+        .map(|r| r.plugin_id)
+        .or_else(|| s.active_slot_plugin_id(Slot::Mcp))
 }
 
 pub(super) fn resolve_mcp_plugin_id(
@@ -144,11 +129,8 @@ pub(super) fn resolve_mcp_plugin_id(
     requested: Option<&str>,
 ) -> Result<String, AdminError> {
     if let Some(id) = requested.map(str::trim).filter(|id| !id.is_empty()) {
-        let active = s.plugin_infos().iter().any(|p| {
-            p.id == id
-                && matches!(p.state, PluginState::Active { .. })
-                && p.slots.iter().any(|slot| slot.slot == "mcp")
-        }) || s.bus.active(Slot::Mcp).is_some_and(|r| r.plugin_id == id);
+        let active = s.bus.active(Slot::Mcp).is_some_and(|r| r.plugin_id == id)
+            || s.is_plugin_active_for_slot(id, Slot::Mcp);
         if active {
             return Ok(id.to_string());
         }
@@ -159,15 +141,7 @@ pub(super) fn resolve_mcp_plugin_id(
 }
 
 pub(super) fn find_mcp_plugin_id_readonly(s: &Shared, cfg: &GatewayConfig) -> Option<String> {
-    if let Some(active) = s
-        .plugin_infos()
-        .into_iter()
-        .find(|p| {
-            matches!(p.state, PluginState::Active { .. })
-                && p.slots.iter().any(|slot| slot.slot == "mcp")
-        })
-        .map(|p| p.id)
-    {
+    if let Some(active) = active_mcp_plugin_id(s) {
         return Some(active);
     }
     let has_servers_setting = |pid: &str| -> bool {
@@ -394,7 +368,7 @@ async fn add_server(
         json!({"id": plugin_id, "module": MODULE}),
     );
     s.emit("keypool.changed", json!({"plugin": plugin_id}));
-    invalidate_mcp_catalog_cache();
+    s.invalidate_mcp_catalog_cache();
 
     let cfg = s.config();
     let settings = cfg.settings(&plugin_id, MODULE);
@@ -517,7 +491,7 @@ async fn update_server(
     if req.auth_headers.is_some() || req.env.is_some() || req.oauth.is_some() {
         s.emit("keypool.changed", json!({"plugin": plugin_id}));
     }
-    invalidate_mcp_catalog_cache();
+    s.invalidate_mcp_catalog_cache();
 
     let cfg = s.config();
     let settings = cfg.settings(&plugin_id, MODULE);
@@ -596,7 +570,7 @@ async fn delete_server(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> 
         json!({"id": plugin_id, "module": MODULE}),
     );
     s.emit("keypool.changed", json!({"plugin": plugin_id}));
-    invalidate_mcp_catalog_cache();
+    s.invalidate_mcp_catalog_cache();
     Ok(Json(json!({"ok": true, "id": id})))
 }
 

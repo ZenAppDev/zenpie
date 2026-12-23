@@ -67,6 +67,10 @@ pub(in crate::gateway::inference) struct DispatchMeta {
     pub(in crate::gateway::inference) preview_sections: Option<Value>,
     pub(in crate::gateway::inference) upstream_served_model: Option<ServedModelSlot>,
     pub(in crate::gateway::inference) billing_usage_override: Option<BillingUsageSlot>,
+    pub(in crate::gateway::inference) stream_failure_outcome: Option<(
+        crate::gateway::inference::route_resolve::RouteCandidate,
+        crate::gateway::inference::route_resolve::OutcomeSession,
+    )>,
 }
 
 impl Default for DispatchMeta {
@@ -106,6 +110,7 @@ impl Default for DispatchMeta {
             preview_sections: None,
             upstream_served_model: None,
             billing_usage_override: None,
+            stream_failure_outcome: None,
         }
     }
 }
@@ -634,12 +639,13 @@ fn cancel_stage_detail(tracker: &StreamTelemetryTracker) -> String {
 async fn finalize_telemetry_completion(
     s: &Arc<Shared>,
     status: u16,
-    stream_err: bool,
+    stream_err_code: Option<String>,
     client_dropped: bool,
     tracker: StreamTelemetryTracker,
     completion: StreamCompletionContext,
     #[cfg(test)] test_event_tx: Option<tokio::sync::oneshot::Sender<(&'static str, Value)>>,
 ) {
+    let stream_err = stream_err_code.is_some();
     let StreamCompletionContext {
         guard,
         mut trace,
@@ -649,6 +655,25 @@ async fn finalize_telemetry_completion(
         inbound_protocol,
         ..
     } = completion;
+    if let Some(code_str) = stream_err_code.as_deref()
+        && let Some((candidate, outcome_session)) = dmeta.stream_failure_outcome.take()
+    {
+        crate::gateway::inference::route_resolve::report_outcome(
+            s,
+            &candidate,
+            &outcome_session,
+            crate::gateway::inference::route_resolve::OutcomeArgs {
+                ok: false,
+                detail: "stream_interrupted",
+                status: None,
+                error_code: Some(code_str),
+                affinity_break: true,
+                failover_rebind: false,
+                clear_affinity: true,
+            },
+        )
+        .await;
+    }
     let cancel_detail = cancel_stage_detail(&tracker);
     let final_tel = tracker.finish();
     dmeta.first_text_ms = final_tel.first_text_ms;
@@ -730,6 +755,19 @@ async fn finalize_telemetry_completion(
     } else {
         "request.failed"
     };
+    let need_event = s.pipeline.has_observer_for(ev_type) || {
+        #[cfg(test)]
+        {
+            test_event_tx.is_some()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    };
+    if !need_event {
+        return;
+    }
     resolve_completion_pricing(s, &trace, &mut dmeta).await;
     let cost = compute_inference_cost(&trace, &dmeta);
     trace.purpose = Some(dmeta.purpose);
@@ -791,7 +829,7 @@ async fn wrap_telemetry_body_inner(
         finalize_telemetry_completion(
             &s,
             status,
-            false,
+            None,
             false,
             tracker,
             completion,
@@ -814,7 +852,7 @@ async fn wrap_telemetry_body_inner(
             req_t0,
         )
         .with_expect_stream(completion.expect_stream);
-        let mut stream_err = false;
+        let mut stream_err_code: Option<String> = None;
         let mut client_dropped = false;
         let mut delivered_completion = false;
         loop {
@@ -829,8 +867,8 @@ async fn wrap_telemetry_body_inner(
                     }
                     match inner_body.try_next_chunk() {
                         TryNextChunk::Closed => break,
-                        TryNextChunk::Item(Err(_)) => {
-                            stream_err = true;
+                        TryNextChunk::Item(Err(e)) => {
+                            stream_err_code = Some(e.code.as_wit().to_string());
                             break;
                         }
                         TryNextChunk::Pending | TryNextChunk::Item(Ok(_)) => {
@@ -883,7 +921,7 @@ async fn wrap_telemetry_body_inner(
                     }
                 }
                 Err(e) => {
-                    stream_err = true;
+                    stream_err_code = Some(e.code.as_wit().to_string());
                     let _ = tx.send(Err(e)).await;
                     break;
                 }
@@ -894,7 +932,7 @@ async fn wrap_telemetry_body_inner(
         finalize_telemetry_completion(
             &s,
             status,
-            stream_err,
+            stream_err_code,
             client_dropped,
             tracker,
             completion,

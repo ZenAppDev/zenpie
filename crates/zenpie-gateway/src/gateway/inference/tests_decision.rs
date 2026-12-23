@@ -230,7 +230,6 @@ async fn two_step_router_reentry_stops_at_max_two_calls() {
     let (cands, decision) = resolve_route_candidates(
         &shared,
         RouteQuery {
-            request: &req,
             body: &empty_body,
             url: "/v1/chat/completions",
             protocol: &oai,
@@ -627,11 +626,6 @@ async fn passthrough_router_ignores_need_prompt_digest_without_reentry() {
         )
         .expect("activate");
 
-    let req = json!({
-        "model": "jev-v1",
-        "state": {"task": "classify"},
-        "questions": [{"id": "q1", "options": ["a", "b"]}]
-    });
     let headers = HeaderMap::new();
     for proto_id in ["embeddings", "rerank", "systemone", "images", "videos"] {
         let proto = InboundProtocol::from_id(proto_id);
@@ -641,7 +635,6 @@ async fn passthrough_router_ignores_need_prompt_digest_without_reentry() {
         let (cands, decision) = resolve_route_candidates(
             &shared,
             RouteQuery {
-                request: &req,
                 body: &empty_body,
                 url: "/v1/systemone",
                 protocol: &proto,

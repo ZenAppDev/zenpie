@@ -132,6 +132,7 @@ pub struct ShellView {
     flow_canvas_state: flow_canvas::FlowCanvasView,
     models_ui: models::ModelsWindowState,
     matrix_search: matrix::MatrixSearchStore,
+    logs_workspace: Option<usage::LogsWorkspaceState>,
     quota_key_modal: Option<key_sheet::PoolKeyModalState>,
     gateway_tab: settings::GatewayTab,
     oobe_selected: BTreeSet<String>,
@@ -236,6 +237,7 @@ impl ShellView {
             flow_canvas_state: flow_canvas::FlowCanvasView::default(),
             models_ui: models::ModelsWindowState::default(),
             matrix_search: matrix::MatrixSearchStore::default(),
+            logs_workspace: None,
             quota_key_modal: None,
             gateway_tab: settings::GatewayTab::default(),
             oobe_selected: oobe::default_oobe_selection(),
@@ -276,6 +278,14 @@ impl ShellView {
         }
         if self.page != PageId::Overview {
             self.flow_canvas_state.reset();
+        }
+        if self.page != PageId::Logs {
+            self.logs_workspace = None;
+            if let Some(live) = &mut self.live {
+                live.log_tail_content = String::new();
+                live.selected_log_file = None;
+                live.log_tail_loading = false;
+            }
         }
         self.models_ui.key_sheets.clear_all();
     }

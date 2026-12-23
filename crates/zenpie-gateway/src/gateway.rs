@@ -473,6 +473,9 @@ async fn start_inner(
                 idle_purged = false;
             } else if !idle_purged {
                 s.loader.reclaim_idle();
+                s.provider_models.purge_idle_caches();
+                s.purge_idle_mcp_catalog_cache();
+                s.plugin_transport.purge_idle_clients();
                 collect_allocator_memory();
                 idle_purged = true;
                 continue;

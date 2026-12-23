@@ -87,11 +87,7 @@ impl ReflectedTool {
 }
 
 pub(crate) fn active_tools_plugins(s: &Shared) -> Vec<String> {
-    let mut ids: Vec<String> = s
-        .active_slot_plugin_infos("tools")
-        .into_iter()
-        .map(|info| info.id)
-        .collect();
+    let mut ids = s.active_slot_plugin_ids(Slot::Tools);
     ids.sort();
     ids.dedup();
     ids
@@ -303,11 +299,7 @@ pub(crate) async fn collect_plugin_tools(s: &Shared, caller_ctx: &Value) -> Vec<
     if plugin_ids.is_empty() {
         return Vec::new();
     }
-    let meta_map: std::collections::BTreeMap<String, (String, String)> = s
-        .plugin_infos()
-        .into_iter()
-        .map(|p| (p.id, (p.name, p.description)))
-        .collect();
+    let meta_map = s.plugin_display_meta_map(&plugin_ids);
     let stable_ctx = strip_volatile_discovery_fields(caller_ctx);
     let payload = zenpie_x::json::to_vec(&json!({ "ctx": stable_ctx })).unwrap_or_default();
     let futs = plugin_ids.into_iter().map(|plugin_id| {

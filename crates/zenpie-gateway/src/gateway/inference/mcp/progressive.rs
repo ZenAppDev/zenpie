@@ -441,8 +441,16 @@ pub(super) async fn progressive_resolve<'a>(
     entries: &'a [CatalogEntry],
     requested: &str,
 ) -> Option<&'a CatalogEntry> {
-    if entries.is_empty() || requested.trim().is_empty() {
+    let trimmed = requested.trim();
+    if entries.is_empty() || trimmed.is_empty() {
         return None;
+    }
+    if let Some(exact) = entries
+        .iter()
+        .find(|e| e.name == trimmed)
+        .or_else(|| entries.iter().find(|e| e.id == trimmed))
+    {
+        return Some(exact);
     }
     if let Some(resp) = invoke_mcp_progressive_action(
         s,

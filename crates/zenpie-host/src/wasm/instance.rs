@@ -53,7 +53,13 @@ impl CallError {
     }
 }
 
-pub(crate) type EarlyTx = oneshot::Sender<Result<Option<Vec<u8>>, CallError>>;
+#[derive(Debug)]
+pub(crate) enum ReturnPayload {
+    Json(Value),
+    Bytes(Vec<u8>),
+}
+
+pub(crate) type EarlyTx = oneshot::Sender<Result<Option<ReturnPayload>, CallError>>;
 
 pub(crate) struct Instance {
     pub(crate) store: Store<HostState>,
@@ -170,7 +176,7 @@ impl Instance {
         args: &[u8],
         opts: CallOptions,
         early: &mut Option<EarlyTx>,
-    ) -> Result<Option<Vec<u8>>, CallError> {
+    ) -> Result<Option<ReturnPayload>, CallError> {
         let func: Func = self
             .instance
             .get_func(&self.store, export)
@@ -204,9 +210,9 @@ impl Instance {
                         .ok_or_else(|| Self::trap("挂起但没有待办操作"))?;
                     let mut resume_buf = [Val::I64(0)];
                     let inputs: &[Val] = match op {
-                        Op::Return(bytes) => {
+                        Op::Return(value) => {
                             if let Some(tx) = early.take() {
-                                let _ = tx.send(Ok(Some(bytes)));
+                                let _ = tx.send(Ok(Some(ReturnPayload::Json(value))));
                             }
                             streaming = true;
                             last_progress = Instant::now();
@@ -293,7 +299,8 @@ impl Instance {
         if packed == 0 {
             return Ok(None);
         }
-        self.take_return(packed).map(Some)
+        self.take_return(packed)
+            .map(|b| Some(ReturnPayload::Bytes(b)))
     }
 }
 
@@ -415,13 +422,8 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
                 .as_ref()
                 .map(|s| s.ctx.clone())
                 .ok_or_else(|| CallError::Trap("缺少调用作用域".into()))?;
-            let envelope = match bus.invoke_raw(&ctx, &slot, &method, &payload).await {
-                Ok(bytes) => match zenpie_x::json::from_slice::<Value>(&bytes) {
-                    Ok(v) => json!({ "ok": v }),
-                    Err(_) => {
-                        json!({"err": PluginError::internal("总线返回的不是合法 JSON").to_wire()})
-                    }
-                },
+            let envelope = match bus.invoke_raw_value(&ctx, &slot, &method, &payload).await {
+                Ok(v) => json!({ "ok": v }),
                 Err(e) => json!({"err": e.into_plugin_error().to_wire()}),
             };
             Ok(store.data_mut().put_json(&envelope))

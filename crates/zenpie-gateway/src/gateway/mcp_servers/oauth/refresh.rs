@@ -221,7 +221,7 @@ async fn refresh_server_single_flight(
                 );
                 return false;
             }
-            crate::gateway::mcp_servers::invalidate_mcp_catalog_cache();
+            s.invalidate_mcp_catalog_cache();
             true
         }
         Some("retry_later") => {
@@ -294,22 +294,40 @@ pub(crate) async fn ensure_oauth_ready(s: &Shared, server_id: Option<&str>) {
     let Some(plugin_id) = active_mcp_plugin_id(s) else {
         return;
     };
-    let now = now_unix_secs(s);
-    let settings = s.config().settings(&plugin_id, MODULE);
-    let candidates: Vec<String> = match server_id {
-        Some(sid) => find_server_record(&settings, sid)
-            .filter(|rec| needs_proactive_refresh(rec, now))
-            .map(|_| vec![sid.to_string()])
-            .unwrap_or_default(),
-        None => settings
-            .get("servers")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|rec| needs_proactive_refresh(rec, now))
-            .filter_map(|rec| rec.get("id").and_then(Value::as_str).map(str::to_string))
-            .collect(),
+    let cfg = s.config();
+    let Some(servers) = cfg
+        .plugin_settings
+        .get(&plugin_id)
+        .and_then(|m| m.get(MODULE))
+        .and_then(|v| v.get("servers"))
+        .and_then(Value::as_array)
+    else {
+        return;
     };
+    if !servers
+        .iter()
+        .any(|rec| rec.get("oauth").is_some_and(Value::is_object))
+    {
+        return;
+    }
+    let now = now_unix_secs(s);
+    if let Some(sid) = server_id {
+        let need = servers
+            .iter()
+            .find(|rec| rec.get("id").and_then(Value::as_str) == Some(sid))
+            .is_some_and(|rec| needs_proactive_refresh(rec, now));
+        drop(cfg);
+        if need {
+            let _ = refresh_server_single_flight(s, &plugin_id, sid, None, false).await;
+        }
+        return;
+    }
+    let candidates: Vec<String> = servers
+        .iter()
+        .filter(|rec| needs_proactive_refresh(rec, now))
+        .filter_map(|rec| rec.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    drop(cfg);
     for sid in candidates {
         let _ = refresh_server_single_flight(s, &plugin_id, &sid, None, false).await;
     }
