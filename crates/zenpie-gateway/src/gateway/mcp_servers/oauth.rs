@@ -805,7 +805,7 @@ async fn oauth_finish(
                 },
             )?;
             lock(&s.mcp_oauth_flows).remove(&plugin_id, &id, auth_id);
-            crate::gateway::mcp_servers::invalidate_mcp_catalog_cache();
+            s.invalidate_mcp_catalog_cache();
             let server = hydrate_server_info(&s, &plugin_id, &id)?;
             Ok(Json(McpOAuthFinishResponse {
                 status: "ok".into(),
@@ -856,7 +856,7 @@ async fn oauth_logout(
         json!({"id": plugin_id, "module": MODULE}),
     );
     s.emit("keypool.changed", json!({"plugin": plugin_id}));
-    crate::gateway::mcp_servers::invalidate_mcp_catalog_cache();
+    s.invalidate_mcp_catalog_cache();
 
     let server = hydrate_server_info(&s, &plugin_id, &id).ok();
     Ok(Json(McpOAuthLogoutResponse {

@@ -434,11 +434,7 @@ pub(super) fn interpret_quota_value(
 }
 
 fn active_provider_plugins(s: &Shared) -> Vec<(String, String)> {
-    let mut list: Vec<(String, String)> = s
-        .active_slot_plugin_infos("provider")
-        .into_iter()
-        .map(|info| (info.id, info.name))
-        .collect();
+    let mut list = s.active_slot_plugin_id_names(zenpie_host::Slot::Provider);
     list.sort_by(|a, b| a.0.cmp(&b.0));
     list
 }

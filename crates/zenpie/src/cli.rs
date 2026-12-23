@@ -370,11 +370,26 @@ pub(super) fn dirs(home: Option<&PathBuf>) -> Result<zenpie_x::dirs::Dirs, Strin
 
 #[expect(
     unsafe_code,
-    reason = "Invokes linked mimalloc mi_collect to reclaim freed allocator arenas in zenpie serve and tray-idle GUI"
+    reason = "Invokes linked mimalloc APIs to configure purging and reclaim freed allocator arenas"
 )]
 pub(crate) mod process_memory {
+    use std::ffi::{c_int, c_long};
+
+    const MI_OPTION_PURGE_DECOMMITS: c_int = 5;
+    const MI_OPTION_PURGE_DELAY: c_int = 15;
+    const MI_OPTION_ARENA_PURGE_MULT: c_int = 24;
+
     unsafe extern "C" {
         fn mi_collect(force: bool);
+        fn mi_option_set(option: c_int, value: c_long);
+    }
+
+    pub(crate) fn configure_allocator() {
+        unsafe {
+            mi_option_set(MI_OPTION_PURGE_DECOMMITS, 1);
+            mi_option_set(MI_OPTION_PURGE_DELAY, 50);
+            mi_option_set(MI_OPTION_ARENA_PURGE_MULT, 2);
+        }
     }
 
     pub(crate) fn collect_allocator_force(force: bool) {

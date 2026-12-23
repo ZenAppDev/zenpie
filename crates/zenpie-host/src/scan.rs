@@ -58,10 +58,10 @@ pub fn combine_sha256(files: &BTreeMap<String, Vec<u8>>) -> String {
 }
 
 pub fn digest_dir(path: &Path, manifest: &Manifest) -> Result<String, ScanError> {
-    let mut files = BTreeMap::new();
-    read_regular_file(&path.join("plugin.toml"), "plugin.toml", &mut files)?;
+    let mut paths: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
+    record_regular_file(&path.join("plugin.toml"), "plugin.toml", &mut paths)?;
     for entry in manifest.entry_files() {
-        read_regular_file(&path.join(entry), entry, &mut files)?;
+        record_regular_file(&path.join(entry), entry, &mut paths)?;
     }
 
     let assets = path.join("assets");
@@ -71,7 +71,9 @@ pub fn digest_dir(path: &Path, manifest: &Manifest) -> Result<String, ScanError>
                 path: assets.display().to_string(),
             });
         }
-        Ok(meta) if meta.is_dir() => collect_dir(&assets, "assets", &mut files)?,
+        Ok(meta) if meta.is_dir() => walk_regular_files(&assets, "assets", &mut |abs, child| {
+            record_regular_file(abs, child, &mut paths)
+        })?,
         Ok(_) => {
             return Err(ScanError::Io {
                 path: assets.display().to_string(),
@@ -81,20 +83,29 @@ pub fn digest_dir(path: &Path, manifest: &Manifest) -> Result<String, ScanError>
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(io_error(&assets, &e)),
     }
-    Ok(combine_sha256(&files))
-}
-
-fn io_error(path: &Path, err: &std::io::Error) -> ScanError {
-    ScanError::Io {
-        path: path.display().to_string(),
-        reason: err.to_string(),
+    let mut hasher = Sha256Hasher::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    for (rel, abs) in paths {
+        let meta = std::fs::metadata(&abs).map_err(|e| io_error(&abs, &e))?;
+        hasher.update((rel.len() as u64).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        hasher.update(meta.len().to_le_bytes());
+        let mut file = std::fs::File::open(&abs).map_err(|e| io_error(&abs, &e))?;
+        loop {
+            let n = std::io::Read::read(&mut file, &mut buf).map_err(|e| io_error(&abs, &e))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
     }
+    Ok(hasher.finalize_hex())
 }
 
-fn read_regular_file(
+fn record_regular_file(
     abs: &Path,
     rel: &str,
-    files: &mut BTreeMap<String, Vec<u8>>,
+    files: &mut BTreeMap<String, std::path::PathBuf>,
 ) -> Result<(), ScanError> {
     let meta = std::fs::symlink_metadata(abs).map_err(|e| io_error(abs, &e))?;
     if meta.file_type().is_symlink() {
@@ -108,9 +119,15 @@ fn read_regular_file(
             reason: "不是普通文件".to_string(),
         });
     }
-    let bytes = std::fs::read(abs).map_err(|e| io_error(abs, &e))?;
-    files.insert(rel.to_string(), bytes);
+    files.insert(rel.to_string(), abs.to_path_buf());
     Ok(())
+}
+
+fn io_error(path: &Path, err: &std::io::Error) -> ScanError {
+    ScanError::Io {
+        path: path.display().to_string(),
+        reason: err.to_string(),
+    }
 }
 
 fn walk_regular_files(
@@ -142,16 +159,6 @@ fn walk_regular_files(
         }
     }
     Ok(())
-}
-
-fn collect_dir(
-    dir: &Path,
-    rel: &str,
-    files: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<(), ScanError> {
-    walk_regular_files(dir, rel, &mut |abs, child| {
-        read_regular_file(abs, child, files)
-    })
 }
 
 pub fn scan_dir(path: &Path, policy: &HostPolicy) -> Result<PluginDir, ScanError> {

@@ -4,8 +4,9 @@ mod dispatch;
 mod dispatch_peer;
 mod dispatch_provider;
 mod dispatch_provider_prep;
-mod mcp;
+pub(super) mod mcp;
 mod reasoning;
+mod request_meta;
 mod route_resolve;
 mod telemetry;
 #[cfg(test)]
@@ -41,7 +42,6 @@ pub(super) fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 pub(super) fn rewrite_model_only_body(
-    request: &Value,
     raw_body: &Bytes,
     raw_body_model: Option<&str>,
     eff_model: &str,
@@ -49,15 +49,7 @@ pub(super) fn rewrite_model_only_body(
     if raw_body_model == Some(eff_model) {
         return raw_body.clone();
     }
-    let mut candidate_req = if request.is_object() {
-        request.clone()
-    } else if let Ok(v @ Value::Object(_)) = zenpie_x::json::from_slice::<Value>(raw_body) {
-        v
-    } else {
-        return raw_body.clone();
-    };
-    candidate_req["model"] = Value::String(eff_model.to_string());
-    Bytes::from(zenpie_x::json::to_vec(&candidate_req).unwrap_or_else(|_| raw_body.to_vec()))
+    request_meta::splice_top_level_model(raw_body, eff_model)
 }
 use crate::gateway::Json;
 use axum::Router;

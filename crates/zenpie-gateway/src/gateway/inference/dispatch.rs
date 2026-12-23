@@ -40,7 +40,7 @@ use crate::gateway::pipeline::{
 use crate::gateway::protocol::{normalize_protocol, same_protocol};
 use crate::gateway::provider_models::active_provider_plugins;
 use crate::gateway::routing::{
-    PurposeSignal, classify_inference_purpose, extract_route_features, passthrough_route_features,
+    classify_inference_purpose_meta, extract_route_features_meta, passthrough_route_features,
 };
 use crate::gateway::trace::{InFlightGuard, TraceBuilder};
 
@@ -110,7 +110,7 @@ async fn proxy_inner(
     tb.trace.via = fed.via.clone();
     tb.trace.agent = effective_agent.clone();
 
-    let mut pre_parsed_request: Option<Value> = None;
+    let mut pre_parsed_request: Option<super::request_meta::InboundRequestMeta> = None;
     let orig_model = match path_target {
         Some(g) => Some(g.model.clone()),
         None if protocol.is_passthrough() && is_multipart_content_type(&headers) => {
@@ -121,13 +121,13 @@ async fn proxy_inner(
                 .ok()
                 .and_then(|env| env.model.map(std::borrow::Cow::into_owned))
         }
-        None => match zenpie_x::json::from_slice::<Value>(&body) {
-            Ok(v @ Value::Object(_)) => {
-                let m = v.get("model").and_then(Value::as_str).map(str::to_string);
-                pre_parsed_request = Some(v);
+        None => match super::request_meta::parse_inbound_request_meta(&body) {
+            Ok(meta) => {
+                let m = meta.model.clone();
+                pre_parsed_request = Some(meta);
                 m
             }
-            _ => None,
+            Err(_) => None,
         },
     };
 
@@ -182,15 +182,17 @@ async fn proxy_inner(
         });
     }
 
-    s.pipeline.emit_event(
+    s.pipeline.emit_event_lazy(
         &s,
         "request.started",
-        json!({
-            "request_id": fed.request_id,
-            "surface": "inference",
-            "agent_id": effective_agent,
-            "model": orig_model,
-        }),
+        || {
+            json!({
+                "request_id": fed.request_id,
+                "surface": "inference",
+                "agent_id": effective_agent,
+                "model": orig_model,
+            })
+        },
         &extra_secrets,
     );
 
@@ -372,16 +374,21 @@ async fn proxy_inner(
 
     if status >= 400 {
         guard.complete(false, status, elapsed, s.now_ms());
-        let ev = build_inference_observer_event(
-            &init_trace,
-            &dmeta,
-            protocol.as_str(),
-            &mw_trace_ids,
-            status,
-            false,
+        s.pipeline.emit_event_lazy(
+            &s,
+            "request.failed",
+            || {
+                build_inference_observer_event(
+                    &init_trace,
+                    &dmeta,
+                    protocol.as_str(),
+                    &mw_trace_ids,
+                    status,
+                    false,
+                )
+            },
+            &extra_secrets,
         );
-        s.pipeline
-            .emit_event(&s, "request.failed", ev, &extra_secrets);
         return final_resp.into_axum();
     }
 
@@ -477,7 +484,7 @@ pub(super) struct ProxyDispatchArgs<'a> {
     pub(super) path_target: Option<&'a PathModelTarget>,
     pub(super) mw_rewrote_request: bool,
     pub(super) orig_model: Option<&'a str>,
-    pub(super) pre_parsed_request: Option<Value>,
+    pub(super) pre_parsed_request: Option<super::request_meta::InboundRequestMeta>,
     pub(super) tb: &'a mut TraceBuilder,
 }
 
@@ -503,7 +510,7 @@ pub(super) struct DispatchState<'a> {
     pub(super) effective_agent: Option<&'a str>,
     pub(super) headers: &'a HeaderMap,
     pub(super) body: Bytes,
-    pub(super) request: Value,
+    pub(super) request_meta: super::request_meta::InboundRequestMeta,
     pub(super) raw_body_model: Option<String>,
     pub(super) is_recursive_search: bool,
     pub(super) needs_synthetic_search_sanitize: bool,
@@ -565,9 +572,13 @@ async fn proxy_dispatch_with_guard(
         ..DispatchMeta::default()
     };
 
-    let (request, raw_body_model_owned, envelope_stream) =
+    let (request_meta, raw_body_model_owned, envelope_stream) =
         if is_passthrough && is_multipart_content_type(headers) {
-            (Value::Null, extract_multipart_model(headers, body), false)
+            (
+                super::request_meta::InboundRequestMeta::default(),
+                extract_multipart_model(headers, body),
+                false,
+            )
         } else if is_passthrough {
             let Ok(env) = zenpie_x::json::from_slice::<InboundEnvelope<'_>>(body) else {
                 return (
@@ -581,16 +592,16 @@ async fn proxy_dispatch_with_guard(
                 );
             };
             (
-                Value::Null,
+                super::request_meta::InboundRequestMeta::default(),
                 env.model.map(std::borrow::Cow::into_owned),
                 false,
             )
         } else {
-            let req_val: Value = match pre_parsed_request {
-                Some(v @ Value::Object(_)) => v,
-                _ => match zenpie_x::json::from_slice(body) {
-                    Ok(v @ Value::Object(_)) => v,
-                    _ => {
+            let meta = match pre_parsed_request {
+                Some(m) => m,
+                None => match super::request_meta::parse_inbound_request_meta(body) {
+                    Ok(m) => m,
+                    Err(_) => {
                         return (
                             pipeline_error_for(
                                 protocol,
@@ -603,15 +614,9 @@ async fn proxy_dispatch_with_guard(
                     }
                 },
             };
-            let raw_model = req_val
-                .get("model")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let stream_flag = req_val
-                .get("stream")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            (req_val, raw_model, stream_flag)
+            let raw_model = meta.model.clone();
+            let stream_flag = meta.stream;
+            (meta, raw_model, stream_flag)
         };
     let is_recursive_search = headers.get(federation_headers::SEARCHING).is_some();
     let needs_synthetic_search_sanitize =
@@ -683,14 +688,17 @@ async fn proxy_dispatch_with_guard(
         && has_router_plugin
         && s.bus.active(Slot::Protocol).is_some()
         && router_needs_message_features(&cfg_snapshot.router, &model);
-    let need_param_inspect = !is_passthrough
-        && (body_mentions_reasoning(body, &compiled_table.reasoning_markers)
-            || web_search::body_mentions_web_search(body, &compiled_table.web_search_markers));
-    let want_context = !is_passthrough
-        && s.bus.active(Slot::Protocol).is_some()
-        && crate::gateway::pipeline::usage_plugin::has_active_observer(&s);
-    let want_preview = want_context
-        && crate::gateway::pipeline::usage_plugin::should_include_prompt_preview(&s).await;
+    let body_has_reasoning =
+        !is_passthrough && body_mentions_reasoning(body, &compiled_table.reasoning_markers);
+    let need_param_inspect = body_has_reasoning
+        || (!is_passthrough
+            && web_search::body_mentions_web_search(body, &compiled_table.web_search_markers));
+    let (want_context, want_preview) = if !is_passthrough && s.bus.active(Slot::Protocol).is_some()
+    {
+        crate::gateway::pipeline::usage_plugin::context_capture_flags(&s).await
+    } else {
+        (false, false)
+    };
     let inspect_ctx = CallContext::host().with_budget(fed.budget);
     let inspection = if need_param_inspect || need_routing_inspect || want_context {
         inspect_inbound(
@@ -710,9 +718,10 @@ async fn proxy_dispatch_with_guard(
         super::reasoning::InboundInspection::default()
     };
     let inbound_effort = inspection.reasoning_effort.or_else(|| {
-        (!is_passthrough)
-            .then(|| super::reasoning::extract_fallback_inbound_effort(&request))
+        body_has_reasoning
+            .then(|| zenpie_x::json::from_slice::<Value>(body).ok())
             .flatten()
+            .and_then(|v| super::reasoning::extract_fallback_inbound_effort(&v))
     });
     let inbound_web_search = inspection.web_search;
     let inbound_context_breakdown = inspection.context_breakdown;
@@ -726,7 +735,12 @@ async fn proxy_dispatch_with_guard(
     tb.trace.tools_offered = if is_passthrough {
         None
     } else {
-        super::telemetry::count_offered_tools(protocol, telemetry_spec.as_deref(), &request)
+        super::telemetry::count_offered_tools_meta(
+            protocol,
+            telemetry_spec.as_deref(),
+            &request_meta,
+            body,
+        )
     };
     let protocol_str = protocol.as_str();
     let translatable_protocols = if is_passthrough {
@@ -741,33 +755,29 @@ async fn proxy_dispatch_with_guard(
         .map(|k| k.label.trim().to_string())
         .filter(|s| !s.is_empty());
     let key_purpose = key_record.and_then(|k| k.purpose.clone());
-    let service_tier = request
-        .get("service_tier")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let service_tier = request_meta.service_tier.clone();
     let route_now_ms = s.now_ms();
     let features = if is_passthrough {
         passthrough_route_features(headers, &caller.key_id, &model)
     } else {
-        extract_route_features(
+        extract_route_features_meta(
             inspection.routing_features.as_ref(),
-            &request,
+            request_meta.prompt_cache_key.as_deref(),
+            request_meta.metadata_session_id.as_deref(),
             headers,
             &caller.key_id,
             &model,
         )
     };
-    let (initial_purpose, purpose_tag) = classify_inference_purpose(&PurposeSignal {
-        purpose_hint: fed.purpose_hint.as_deref(),
-        key_purpose: key_purpose.as_deref(),
-        subagent_hint: fed.subagent_hint.as_deref(),
-        protocol: protocol_str,
-        is_compact: features.is_compact,
-        tools_offered: tb.trace.tools_offered,
-        request: &request,
-    });
+    let (initial_purpose, purpose_tag) = classify_inference_purpose_meta(
+        fed.purpose_hint.as_deref(),
+        key_purpose.as_deref(),
+        fed.subagent_hint.as_deref(),
+        protocol_str,
+        features.is_compact,
+        request_meta.request_max_tokens(),
+        &request_meta.prompt_snippet,
+    );
     let auxiliary_request = initial_purpose.is_auxiliary();
     let base_session_id = Some(features.session_key.clone());
     let asked_effort_for_meta = inbound_effort.clone();
@@ -792,7 +802,6 @@ async fn proxy_dispatch_with_guard(
         resolve_route_candidates(
             &s,
             RouteQuery {
-                request: &request,
                 body,
                 url: path,
                 protocol,
@@ -848,7 +857,6 @@ async fn proxy_dispatch_with_guard(
             let (default_cands, default_trace) = resolve_route_candidates(
                 &s,
                 RouteQuery {
-                    request: &request,
                     body,
                     url: path,
                     protocol,
@@ -889,13 +897,7 @@ async fn proxy_dispatch_with_guard(
         if !has_router_plugin {
             let has_router_rules = cfg_snapshot.router.routes.iter().any(|r| r.name == model)
                 || cfg_snapshot.router.aliases.contains_key(&model);
-            let installed_router_id = s.has_installed_slot(Slot::Router).then(|| {
-                s.plugin_infos()
-                    .into_iter()
-                    .find(|info| info.slots.iter().any(|sl| sl.slot == "router"))
-                    .map(|info| info.id)
-                    .unwrap_or_else(|| "router".into())
-            });
+            let installed_router_id = s.installed_slot_plugin_id(Slot::Router);
             if has_router_rules {
                 let msg = if let Some(pid) = installed_router_id {
                     format!(
@@ -989,7 +991,7 @@ async fn proxy_dispatch_with_guard(
         effective_agent,
         headers,
         body: body.clone(),
-        request,
+        request_meta,
         raw_body_model: raw_body_model_owned,
         is_recursive_search,
         needs_synthetic_search_sanitize,

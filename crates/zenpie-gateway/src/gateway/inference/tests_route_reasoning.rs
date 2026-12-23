@@ -797,7 +797,6 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
     let raw_body = Bytes::from_static(
         br#"{"model":"my-bounded-route","messages":[{"role":"user","content":"hi"}]}"#,
     );
-    let req_val: Value = zenpie_x::json::from_slice(&raw_body).expect("json");
 
     let mut tb = TraceBuilder::new_at("inst_test", "inference", 1_000);
     let mut state = DispatchState {
@@ -810,7 +809,7 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
         effective_agent: Some("agent_a"),
         headers: &headers,
         body: raw_body.clone(),
-        request: req_val.clone(),
+        request_meta: super::request_meta::InboundRequestMeta::default(),
         raw_body_model: Some("my-bounded-route".into()),
         is_recursive_search: false,
         needs_synthetic_search_sanitize: false,
@@ -871,7 +870,7 @@ async fn route_reasoning_efforts_enforced_in_provider_and_peer_dispatch() {
         effective_agent: Some("agent_a"),
         headers: &headers,
         body: raw_body,
-        request: req_val,
+        request_meta: super::request_meta::InboundRequestMeta::default(),
         raw_body_model: Some("my-bounded-route".into()),
         is_recursive_search: false,
         needs_synthetic_search_sanitize: false,

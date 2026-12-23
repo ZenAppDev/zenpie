@@ -454,6 +454,31 @@ fn collect_skill_files_recursive(virt_prefix: &str, real_dir: &Path, out: &mut V
     }
 }
 
+pub fn collect_private_skill_prune_files_from_state(
+    private_state: &AgentPrivateState,
+    home: &Path,
+    os_config_dir: &Path,
+    keep_skill_names: &BTreeSet<String>,
+) -> Vec<String> {
+    let Some(skills_virt) = private_state.skills_dir.as_deref() else {
+        return Vec::new();
+    };
+    let Some(skills_real) = resolve_global_virtual_path(skills_virt, home, os_config_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for dir_name in &private_state.private_skill_names {
+        if keep_skill_names.contains(dir_name) {
+            continue;
+        }
+        let sub_virt = format!("{}/{dir_name}", skills_virt.trim_end_matches('/'));
+        collect_skill_files_recursive(&sub_virt, &skills_real.join(dir_name), &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 pub fn collect_private_skill_prune_files(
     plugins_dir: &Path,
     plugin_id: &str,
@@ -463,23 +488,12 @@ pub fn collect_private_skill_prune_files(
 ) -> Vec<String> {
     let private_state =
         inspect_agent_private_state_in_dirs(plugins_dir, plugin_id, home, os_config_dir);
-    let Some(skills_virt) = private_state.skills_dir else {
-        return Vec::new();
-    };
-    let Some(skills_real) = resolve_global_virtual_path(&skills_virt, home, os_config_dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for dir_name in private_state.private_skill_names {
-        if keep_skill_names.contains(&dir_name) {
-            continue;
-        }
-        let sub_virt = format!("{}/{dir_name}", skills_virt.trim_end_matches('/'));
-        collect_skill_files_recursive(&sub_virt, &skills_real.join(&dir_name), &mut out);
-    }
-    out.sort();
-    out.dedup();
-    out
+    collect_private_skill_prune_files_from_state(
+        &private_state,
+        home,
+        os_config_dir,
+        keep_skill_names,
+    )
 }
 
 #[cfg(test)]

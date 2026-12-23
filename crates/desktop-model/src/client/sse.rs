@@ -1,9 +1,16 @@
+use tokio::sync::mpsc;
 use zenpie_api::{ADMIN_HEADER, Event, paths};
 
+use super::ws::WsConnectError;
 use super::{AdminClient, ClientError, http_err};
 
 impl AdminClient {
     pub async fn events(&self) -> Result<EventStream, ClientError> {
+        match self.ws.subscribe_events().await {
+            Ok(rx) => return Ok(EventStream::Ws(rx)),
+            Err(WsConnectError::Fallback) => {}
+            Err(WsConnectError::Auth(e)) | Err(WsConnectError::Transport(e)) => return Err(e),
+        }
         let resp = self
             .http
             .get(format!("{}{}", self.base, paths::EVENTS))
@@ -19,7 +26,7 @@ impl AdminClient {
                 message: "无法订阅事件流".into(),
             });
         }
-        Ok(EventStream {
+        Ok(EventStream::Sse {
             resp,
             buf: Vec::new(),
         })
@@ -27,41 +34,42 @@ impl AdminClient {
 }
 
 #[derive(Debug)]
-pub struct EventStream {
-    resp: reqwest::Response,
-    buf: Vec<u8>,
+pub enum EventStream {
+    Ws(mpsc::UnboundedReceiver<Result<Event, ClientError>>),
+    Sse {
+        resp: reqwest::Response,
+        buf: Vec<u8>,
+    },
 }
 
 impl EventStream {
     pub async fn next(&mut self) -> Option<Result<Event, ClientError>> {
-        loop {
-            if let Some(pos) = find_frame_end(&self.buf) {
-                let ev = parse_frame(&self.buf[..pos]);
-                let mut skip = pos;
-                while self
-                    .buf
-                    .get(skip)
-                    .is_some_and(|b| *b == b'\n' || *b == b'\r')
-                {
-                    skip += 1;
+        match self {
+            EventStream::Ws(rx) => rx.recv().await,
+            EventStream::Sse { resp, buf } => loop {
+                if let Some(pos) = find_frame_end(buf) {
+                    let ev = parse_frame(&buf[..pos]);
+                    let mut skip = pos;
+                    while buf.get(skip).is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                        skip += 1;
+                    }
+                    buf.drain(..skip);
+                    if let Some(ev) = ev {
+                        return Some(ev);
+                    }
+                    continue;
                 }
-                self.buf.drain(..skip);
-                if let Some(ev) = ev {
-                    return Some(ev);
+                match tokio::time::timeout(std::time::Duration::from_secs(45), resp.chunk()).await {
+                    Ok(Ok(Some(chunk))) => buf.extend_from_slice(&chunk),
+                    Ok(Ok(None)) => return None,
+                    Ok(Err(e)) => return Some(Err(http_err(&e))),
+                    Err(_) => {
+                        return Some(Err(ClientError::Http(
+                            "实时事件流心跳超时，正在自动重连".into(),
+                        )));
+                    }
                 }
-                continue;
-            }
-            match tokio::time::timeout(std::time::Duration::from_secs(45), self.resp.chunk()).await
-            {
-                Ok(Ok(Some(chunk))) => self.buf.extend_from_slice(&chunk),
-                Ok(Ok(None)) => return None,
-                Ok(Err(e)) => return Some(Err(http_err(&e))),
-                Err(_) => {
-                    return Some(Err(ClientError::Http(
-                        "实时事件流心跳超时，正在自动重连".into(),
-                    )));
-                }
-            }
+            },
         }
     }
 }

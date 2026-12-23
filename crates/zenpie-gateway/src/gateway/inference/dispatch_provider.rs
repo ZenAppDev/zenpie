@@ -12,11 +12,10 @@ use super::dispatch::{BillingUsageSlot, CandidateStep, DispatchMeta, DispatchSta
 use super::dispatch_provider_prep::{PreparedProviderCall, prepare_provider_candidate_with_guard};
 use super::reasoning::{effective_effort_pool, effort_clamp_put, parse_effort_refusal_accepted};
 use super::route_resolve::{
-    OutcomeArgs, OutcomeSession, RouteCandidate, ms_since, provider_hop, report_outcome, retryable,
+    OutcomeArgs, RouteCandidate, ms_since, provider_hop, report_outcome, retryable,
 };
 use super::telemetry::{ServedModelSlot, tap_upstream_served_model};
 use super::web_search;
-use crate::gateway::Shared;
 use crate::gateway::pipeline::{DROP_RESPONSE_HEADERS, PipelineResponse, iter_wire_headers};
 use crate::gateway::protocol::attach_warning_header;
 use crate::gateway::provider_models::clamp_effort;
@@ -51,63 +50,6 @@ fn parse_retry_after_header(headers: &[Value]) -> Option<Duration> {
         }
     }
     None
-}
-
-fn wrap_stream_with_failure_outcome(
-    body: Body,
-    s: &Arc<Shared>,
-    candidate: &RouteCandidate,
-    outcome_session: &OutcomeSession,
-    should_wrap: bool,
-) -> Body {
-    if !should_wrap || outcome_session.session_key.is_empty() {
-        return body;
-    }
-    let (tx, wrapped) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
-    let shared_stream = Arc::clone(s);
-    let cand_stream = candidate.clone();
-    let sess_stream = outcome_session.clone();
-    tokio::spawn(async move {
-        let mut body = body;
-        loop {
-            let item = tokio::select! {
-                biased;
-                () = tx.closed() => return,
-                next = body.next_chunk() => match next {
-                    Some(item) => item,
-                    None => return,
-                },
-            };
-            match item {
-                Ok(chunk) => {
-                    if tx.send(Ok(chunk)).await.is_err() {
-                        return;
-                    }
-                }
-                Err(e) => {
-                    let code_str = e.code.as_wit().to_string();
-                    let _ = tx.send(Err(e)).await;
-                    report_outcome(
-                        &shared_stream,
-                        &cand_stream,
-                        &sess_stream,
-                        OutcomeArgs {
-                            ok: false,
-                            detail: "stream_interrupted",
-                            status: None,
-                            error_code: Some(&code_str),
-                            affinity_break: true,
-                            failover_rebind: false,
-                            clear_affinity: true,
-                        },
-                    )
-                    .await;
-                    return;
-                }
-            }
-        }
-    });
-    wrapped
 }
 
 pub(super) async fn dispatch_provider_candidate(
@@ -247,21 +189,45 @@ pub(super) async fn dispatch_provider_candidate(
                     translated: needs_translation,
                     ..provider_hop(candidate, if is_ok { "ok" } else { "failed" }, None)
                 });
-                report_outcome(
-                    s,
-                    candidate,
-                    outcome_session,
-                    OutcomeArgs {
-                        ok: is_ok,
-                        detail: &format!("status {status_code}"),
-                        status: Some(status_code),
-                        error_code: None,
-                        affinity_break: aff_break,
-                        failover_rebind: is_ok && *had_target_failure,
-                        clear_affinity: aff_break,
-                    },
-                )
-                .await;
+                let emulated_rebind = is_ok && *had_target_failure;
+                if is_ok && !emulated_rebind {
+                    let s_bg = Arc::clone(s);
+                    let cand_bg = candidate.clone();
+                    let sess_bg = outcome_session.clone();
+                    tokio::spawn(async move {
+                        report_outcome(
+                            &s_bg,
+                            &cand_bg,
+                            &sess_bg,
+                            OutcomeArgs {
+                                ok: true,
+                                detail: &format!("status {status_code}"),
+                                status: Some(status_code),
+                                error_code: None,
+                                affinity_break: false,
+                                failover_rebind: false,
+                                clear_affinity: false,
+                            },
+                        )
+                        .await;
+                    });
+                } else {
+                    report_outcome(
+                        s,
+                        candidate,
+                        outcome_session,
+                        OutcomeArgs {
+                            ok: is_ok,
+                            detail: &format!("status {status_code}"),
+                            status: Some(status_code),
+                            error_code: None,
+                            affinity_break: aff_break,
+                            failover_rebind: emulated_rebind,
+                            clear_affinity: aff_break,
+                        },
+                    )
+                    .await;
+                }
                 return CandidateStep::done(
                     emulated_resp,
                     DispatchMeta {
@@ -775,28 +741,53 @@ pub(super) async fn dispatch_provider_candidate(
                 if let Some(h) = tr.hold_output {
                     hold.push(h);
                 }
-                report_outcome(
-                    s,
-                    candidate,
-                    outcome_session,
-                    OutcomeArgs {
-                        ok: tr_ok,
-                        detail: &format!("status {}", tr.status),
-                        status: Some(tr.status),
-                        error_code: None,
-                        affinity_break: tr_aff_break,
-                        failover_rebind: tr_ok && *had_target_failure,
-                        clear_affinity: tr_aff_break,
-                    },
-                )
-                .await;
-                let body_for_pipeline =
-                    wrap_stream_with_failure_outcome(tr.body, s, candidate, outcome_session, tr_ok);
+                let tr_rebind = tr_ok && *had_target_failure;
+                if tr_ok && !tr_rebind {
+                    let s_bg = Arc::clone(s);
+                    let cand_bg = candidate.clone();
+                    let sess_bg = outcome_session.clone();
+                    let st = tr.status;
+                    tokio::spawn(async move {
+                        report_outcome(
+                            &s_bg,
+                            &cand_bg,
+                            &sess_bg,
+                            OutcomeArgs {
+                                ok: true,
+                                detail: &format!("status {st}"),
+                                status: Some(st),
+                                error_code: None,
+                                affinity_break: false,
+                                failover_rebind: false,
+                                clear_affinity: false,
+                            },
+                        )
+                        .await;
+                    });
+                } else {
+                    report_outcome(
+                        s,
+                        candidate,
+                        outcome_session,
+                        OutcomeArgs {
+                            ok: tr_ok,
+                            detail: &format!("status {}", tr.status),
+                            status: Some(tr.status),
+                            error_code: None,
+                            affinity_break: tr_aff_break,
+                            failover_rebind: tr_rebind,
+                            clear_affinity: tr_aff_break,
+                        },
+                    )
+                    .await;
+                }
+                let stream_failure_outcome = (tr_ok && !outcome_session.session_key.is_empty())
+                    .then(|| (candidate.clone(), outcome_session.clone()));
                 return CandidateStep::done(
                     PipelineResponse {
                         status: StatusCode::from_u16(tr.status).unwrap_or(StatusCode::BAD_GATEWAY),
                         headers: tr.headers,
-                        body: body_for_pipeline,
+                        body: tr.body,
                         hold,
                         leases: tr.hold_lease.into_iter().collect(),
                     },
@@ -813,6 +804,7 @@ pub(super) async fn dispatch_provider_candidate(
                         upstream_protocol: Some(target_protocol),
                         translated: true,
                         stream,
+                        stream_failure_outcome,
                         pricing: model_pricing.clone(),
                         context_window: effective_context_cap,
                         upstream_served_model: Some(upstream_served_model),
@@ -871,21 +863,44 @@ pub(super) async fn dispatch_provider_candidate(
         latency_ms: ms_since(t0),
         ..provider_hop(candidate, if is_ok { "ok" } else { "failed" }, None)
     });
-    report_outcome(
-        s,
-        candidate,
-        outcome_session,
-        OutcomeArgs {
-            ok: is_ok,
-            detail: &format!("status {status}"),
-            status: Some(status),
-            error_code: None,
-            affinity_break: aff_break,
-            failover_rebind: rebind,
-            clear_affinity: clear,
-        },
-    )
-    .await;
+    if is_ok && !rebind {
+        let s_bg = Arc::clone(s);
+        let cand_bg = candidate.clone();
+        let sess_bg = outcome_session.clone();
+        tokio::spawn(async move {
+            report_outcome(
+                &s_bg,
+                &cand_bg,
+                &sess_bg,
+                OutcomeArgs {
+                    ok: true,
+                    detail: &format!("status {status}"),
+                    status: Some(status),
+                    error_code: None,
+                    affinity_break: false,
+                    failover_rebind: false,
+                    clear_affinity: false,
+                },
+            )
+            .await;
+        });
+    } else {
+        report_outcome(
+            s,
+            candidate,
+            outcome_session,
+            OutcomeArgs {
+                ok: is_ok,
+                detail: &format!("status {status}"),
+                status: Some(status),
+                error_code: None,
+                affinity_break: aff_break,
+                failover_rebind: rebind,
+                clear_affinity: clear,
+            },
+        )
+        .await;
+    }
     let mut resp_headers = crate::gateway::pipeline::decode_wire_headers_filtered(
         Some(&Value::Array(upstream_headers_wire)),
         DROP_RESPONSE_HEADERS,
@@ -896,13 +911,13 @@ pub(super) async fn dispatch_provider_candidate(
             HeaderValue::from_static("true"),
         );
     }
-    let body_for_pipeline =
-        wrap_stream_with_failure_outcome(upstream, s, candidate, outcome_session, is_ok);
+    let stream_failure_outcome = (is_ok && !outcome_session.session_key.is_empty())
+        .then(|| (candidate.clone(), outcome_session.clone()));
     CandidateStep::done(
         PipelineResponse {
             status: StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
             headers: resp_headers,
-            body: body_for_pipeline,
+            body: upstream,
             hold: vec![out],
             leases: Vec::new(),
         },
@@ -921,6 +936,7 @@ pub(super) async fn dispatch_provider_candidate(
             stream,
             pricing: model_pricing,
             context_window: effective_context_cap,
+            stream_failure_outcome,
             ..DispatchMeta::default()
         },
     )

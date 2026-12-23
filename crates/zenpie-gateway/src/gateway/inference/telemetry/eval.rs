@@ -6,6 +6,38 @@ use crate::gateway::inference::InboundProtocol;
 use crate::gateway::pipeline::redact_observer_text;
 use crate::gateway::protocol::{JsonMatchRule, MergeMode, TelemetrySpec, TokenExpr, ToolCallRule};
 
+pub(in crate::gateway::inference) fn count_offered_tools_meta(
+    protocol: &InboundProtocol,
+    spec: Option<&TelemetrySpec>,
+    meta: &crate::gateway::inference::request_meta::InboundRequestMeta,
+    raw_body: &[u8],
+) -> Option<u32> {
+    if protocol.is_passthrough() {
+        return None;
+    }
+    let Some(rule) = spec.and_then(|s| s.tools_offered.as_ref()) else {
+        return (meta.tools_len > 0).then(|| meta.tools_len.min(u32::MAX as usize) as u32);
+    };
+    if rule.array_path == "/tools" {
+        let total = if rule.nested_array_paths.is_empty() {
+            meta.tools_len
+        } else if rule
+            .nested_array_paths
+            .iter()
+            .all(|p| p == "/functionDeclarations" || p == "/function_declarations")
+            && rule.count_non_empty_object_fallback
+        {
+            meta.gemini_tools_count
+        } else {
+            let v: Value = zenpie_x::json::from_slice(raw_body).ok()?;
+            return count_offered_tools(protocol, spec, &v);
+        };
+        return (total > 0).then(|| total.min(u32::MAX as usize) as u32);
+    }
+    let v: Value = zenpie_x::json::from_slice(raw_body).ok()?;
+    count_offered_tools(protocol, spec, &v)
+}
+
 pub(in crate::gateway::inference) fn count_offered_tools(
     protocol: &InboundProtocol,
     spec: Option<&TelemetrySpec>,

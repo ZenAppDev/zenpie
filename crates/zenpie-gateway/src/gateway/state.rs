@@ -1,4 +1,5 @@
 pub(crate) mod activity;
+mod plugin_queries;
 mod plugins;
 mod router_settings;
 
@@ -286,6 +287,9 @@ pub struct Shared {
     pub(crate) effort_clamp: Mutex<BTreeMap<(String, String), Vec<String>>>,
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
     pub(crate) discovery_generation: AtomicU64,
+    pub(crate) mcp_cache_epoch: AtomicU64,
+    pub(crate) mcp_catalog_cache: Mutex<super::inference::mcp::McpCatalogCache>,
+    pub(crate) remote_agent_io_lock: RwLock<()>,
     pub(crate) mcp_preview_cache: Mutex<VecDeque<zenpie_api::mcp_registry::Preview>>,
     pub(crate) mcp_oauth_flows: Mutex<super::mcp_servers::PendingMcpOAuthFlows>,
     pub(crate) mcp_oauth_refresh_locks: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -513,6 +517,9 @@ impl Shared {
             effort_clamp: Mutex::new(BTreeMap::new()),
             sync_coord: Arc::new(IndexSyncCoordinator::default()),
             discovery_generation: AtomicU64::new(1),
+            mcp_cache_epoch: AtomicU64::new(0),
+            mcp_catalog_cache: Mutex::new(super::inference::mcp::McpCatalogCache::default()),
+            remote_agent_io_lock: RwLock::new(()),
             keypool_health_dirty,
             staged: Mutex::new(staged),
             clock: OffsetClock::default(),
@@ -526,20 +533,28 @@ impl Shared {
                 }
             }));
             let weak_phase = Arc::downgrade(&shared);
-            shared.inflight.set_emit_sink(Arc::new(move |payload| {
-                if let Some(s) = weak_phase.upgrade() {
-                    let is_terminal = matches!(
-                        payload.get("phase").and_then(Value::as_str),
-                        Some("completed" | "cancelled" | "failed")
-                    );
-                    if s.has_event_subscribers() {
-                        s.emit("request.phase", payload);
+            let weak_pred = Arc::downgrade(&shared);
+            shared.inflight.set_emit_sink_when(
+                Arc::new(move |payload| {
+                    if let Some(s) = weak_phase.upgrade() {
+                        let is_terminal = matches!(
+                            payload.get("phase").and_then(Value::as_str),
+                            Some("completed" | "cancelled" | "failed")
+                        );
+                        if s.has_event_subscribers() {
+                            s.emit("request.phase", payload);
+                        }
+                        if is_terminal {
+                            s.notify_monitor("trace");
+                        }
                     }
-                    if is_terminal {
-                        s.notify_monitor("trace");
-                    }
-                }
-            }));
+                }),
+                Arc::new(move || {
+                    weak_pred
+                        .upgrade()
+                        .is_some_and(|s| s.has_event_subscribers())
+                }),
+            );
         }
         let weak = Arc::downgrade(&shared);
         shared
@@ -548,28 +563,33 @@ impl Shared {
                 let Some(s) = weak.upgrade() else {
                     return;
                 };
+                if !matches!(outcome, KeyOutcome::Ok) {
+                    s.bump_mcp_cache_epoch();
+                }
                 s.notify_monitor("keypool");
-                let (outcome_str, cooldown_ms) = match outcome {
-                    KeyOutcome::Ok => ("ok", None),
-                    KeyOutcome::RateLimited(d) => {
-                        ("rate_limited", d.map(|dur| dur.as_millis() as u64))
-                    }
-                    KeyOutcome::QuotaExhausted(d) => {
-                        ("quota_exhausted", d.map(|dur| dur.as_millis() as u64))
-                    }
-                    KeyOutcome::TransientError => ("transient_error", None),
-                    KeyOutcome::Unauthorized => ("unauthorized", None),
-                };
-                s.pipeline.emit_event(
+                s.pipeline.emit_event_lazy(
                     &s,
                     "keypool.outcome",
-                    json!({
-                        "plugin_id": plugin_id,
-                        "pool_id": pool_id,
-                        "key_id": key_id,
-                        "outcome": outcome_str,
-                        "cooldown_ms": cooldown_ms,
-                    }),
+                    || {
+                        let (outcome_str, cooldown_ms) = match outcome {
+                            KeyOutcome::Ok => ("ok", None),
+                            KeyOutcome::RateLimited(d) => {
+                                ("rate_limited", d.map(|dur| dur.as_millis() as u64))
+                            }
+                            KeyOutcome::QuotaExhausted(d) => {
+                                ("quota_exhausted", d.map(|dur| dur.as_millis() as u64))
+                            }
+                            KeyOutcome::TransientError => ("transient_error", None),
+                            KeyOutcome::Unauthorized => ("unauthorized", None),
+                        };
+                        json!({
+                            "plugin_id": plugin_id,
+                            "pool_id": pool_id,
+                            "key_id": key_id,
+                            "outcome": outcome_str,
+                            "cooldown_ms": cooldown_ms,
+                        })
+                    },
                     &[],
                 );
             }));
@@ -642,6 +662,19 @@ impl Shared {
         }
     }
 
+    pub(crate) fn bump_mcp_cache_epoch(&self) {
+        self.mcp_cache_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn invalidate_mcp_catalog_cache(&self) {
+        self.bump_mcp_cache_epoch();
+        lock(&self.mcp_catalog_cache).clear();
+    }
+
+    pub(crate) fn purge_idle_mcp_catalog_cache(&self) {
+        lock(&self.mcp_catalog_cache).purge_expired();
+    }
+
     fn persist_config(&self, next: GatewayConfig) -> Result<(), GatewayError> {
         next.save(&self.dirs.data.join("gateway.json"))
             .map_err(|e| GatewayError::Config(e.to_string()))?;
@@ -654,13 +687,18 @@ impl Shared {
         what: &str,
         f: impl FnOnce(&mut GatewayConfig) -> Result<T, GatewayError>,
     ) -> Result<T, GatewayError> {
-        let out = {
+        let (out, mcp_dirty) = {
             let _guard = lock(&self.config_write_lock);
-            let mut next = (**self.config.load()).clone();
+            let prev = self.config.load();
+            let mut next = (**prev).clone();
             let out = f(&mut next)?;
+            let mcp_dirty = mcp_config_changed(&prev, &next);
             self.persist_config(next)?;
-            out
+            (out, mcp_dirty)
         };
+        if mcp_dirty {
+            self.bump_mcp_cache_epoch();
+        }
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.emit("config.changed", json!({ "what": what }));
         Ok(out)
@@ -671,15 +709,20 @@ impl Shared {
         what: &str,
         f: impl FnOnce(&mut GatewayConfig) -> Result<Option<T>, GatewayError>,
     ) -> Result<Option<T>, GatewayError> {
-        let out = {
+        let (out, mcp_dirty) = {
             let _guard = lock(&self.config_write_lock);
-            let mut next = (**self.config.load()).clone();
+            let prev = self.config.load();
+            let mut next = (**prev).clone();
             let Some(out) = f(&mut next)? else {
                 return Ok(None);
             };
+            let mcp_dirty = mcp_config_changed(&prev, &next);
             self.persist_config(next)?;
-            out
+            (out, mcp_dirty)
         };
+        if mcp_dirty {
+            self.bump_mcp_cache_epoch();
+        }
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.emit("config.changed", json!({ "what": what }));
         Ok(Some(out))
@@ -768,14 +811,6 @@ impl Shared {
             }),
         );
         Ok(normalized)
-    }
-
-    pub(crate) fn has_installed_slot(&self, slot: Slot) -> bool {
-        lock(&self.plugins).values().any(|rec| {
-            rec.candidate
-                .as_ref()
-                .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == slot))
-        })
     }
 
     pub(crate) fn slot_enabled(&self, slot: Slot) -> bool {
@@ -959,6 +994,18 @@ impl Shared {
         )
         .map_err(|e| GatewayError::Config(e.to_string()))
     }
+}
+
+fn mcp_config_changed(prev: &GatewayConfig, next: &GatewayConfig) -> bool {
+    prev.plugin_settings != next.plugin_settings
+        || prev.active_plugins != next.active_plugins
+        || prev.peers != next.peers
+        || prev.granted_hosts != next.granted_hosts
+        || prev.zone != next.zone
+        || prev.env != next.env
+        || prev.api_keys != next.api_keys
+        || prev.model_visibility != next.model_visibility
+        || prev.zone_profiles != next.zone_profiles
 }
 
 #[cfg(test)]

@@ -20,6 +20,19 @@ pub trait SlotHandler: Send + Sync {
         payload: &'a [u8],
     ) -> BoxFuture<'a, Result<Vec<u8>, BusError>>;
 
+    fn invoke_value<'a>(
+        &'a self,
+        ctx: &'a CallContext,
+        method: &'a str,
+        payload: &'a [u8],
+    ) -> BoxFuture<'a, Result<serde_json::Value, BusError>> {
+        Box::pin(async move {
+            let bytes = self.invoke(ctx, method, payload).await?;
+            zenpie_x::json::from_slice(&bytes)
+                .map_err(|_| BusError::Plugin(PluginError::internal("总线返回的不是合法 JSON")))
+        })
+    }
+
     fn wasm_plugin(&self) -> Option<Arc<crate::wasm::WasmPlugin>> {
         None
     }

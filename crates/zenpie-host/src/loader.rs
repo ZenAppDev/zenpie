@@ -903,11 +903,7 @@ impl Loader {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .filter(|(_, l)| {
-                l.manifest.kind == PluginKind::Wasm
-                    && l.manifest.activation == Activation::Lazy
-                    && l.cell.initialized()
-            })
+            .filter(|(_, l)| l.manifest.kind == PluginKind::Wasm && l.cell.initialized())
             .map(|(id, l)| ColdEvictCandidate {
                 id: id.clone(),
                 dir: l.dir.clone(),
@@ -987,10 +983,8 @@ impl Loader {
                 Some(p.idle_reclaim().saturating_sub(oldest_idle))
             } else if p.active_calls() > 0 {
                 None
-            } else if loaded.manifest.activation == Activation::Lazy {
-                Some(cold_after.saturating_sub(p.idle_since_last_use()))
             } else {
-                None
+                Some(cold_after.saturating_sub(p.idle_since_last_use()))
             };
             if let Some(d) = delay {
                 earliest = Some(earliest.map_or(d, |cur| cur.min(d)));

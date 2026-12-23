@@ -272,6 +272,7 @@ fn parse_agent_fast_path(
 }
 
 fn main() -> ExitCode {
+    cli::process_memory::configure_allocator();
     match zenpie_x::ota::replace::parse_apply_args_os(std::env::args_os()) {
         Ok(Some(apply)) => {
             #[cfg(windows)]

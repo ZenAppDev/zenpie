@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use zenpie_agent::{LocalHost, SKILL_MANIFEST, SkillRefTable};
@@ -18,7 +19,7 @@ const FRONTMATTER_HEAD_BYTES: usize = 8 * 1024;
 pub struct ResolvedAgentSkills {
     pub skills: Vec<Value>,
     pub dynamic_skills: Vec<Value>,
-    pub refs: SkillRefTable,
+    pub refs: Arc<SkillRefTable>,
 }
 
 #[derive(Debug, Clone)]
@@ -43,7 +44,7 @@ enum CatalogMode {
     SettingsFastPath {
         entries: Vec<CatalogSkillEntry>,
         assignments: Vec<Assignment>,
-        refs: SkillRefTable,
+        refs: Arc<SkillRefTable>,
         skills_root: PathBuf,
     },
     PluginFallback {
@@ -160,7 +161,7 @@ impl SharedSkillsCatalog {
             mode: CatalogMode::SettingsFastPath {
                 entries,
                 assignments,
-                refs,
+                refs: Arc::new(refs),
                 skills_root: skills_root.to_path_buf(),
             },
         }
@@ -227,7 +228,7 @@ impl SharedSkillsCatalog {
 fn resolve_settings_fast_path(
     entries: &[CatalogSkillEntry],
     assignments: &[Assignment],
-    refs: &SkillRefTable,
+    refs: &Arc<SkillRefTable>,
     skills_root: &Path,
     agent_id: &str,
 ) -> (ResolvedAgentSkills, Vec<(usize, String)>) {
@@ -295,7 +296,7 @@ fn resolve_settings_fast_path(
         ResolvedAgentSkills {
             skills,
             dynamic_skills,
-            refs: refs.clone(),
+            refs: Arc::clone(refs),
         },
         fallback_candidates,
     )
@@ -454,7 +455,7 @@ pub fn resolve_skills_from_index_pure(index: &Value, skills_root: &Path) -> Reso
     ResolvedAgentSkills {
         skills,
         dynamic_skills,
-        refs,
+        refs: Arc::new(refs),
     }
 }
 

@@ -188,6 +188,22 @@ impl SlotBus {
             .unwrap_or_default()
     }
 
+    pub fn active_multi_generations(&self, slot: Slot) -> Vec<(String, u64)> {
+        let multi = self
+            .multi_routes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        multi
+            .get(&slot)
+            .map(|by_plugin| {
+                by_plugin
+                    .iter()
+                    .map(|(id, route)| (id.clone(), route.generation))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn entities(&self) -> &EntityRegistry {
         &self.entities
     }
@@ -221,19 +237,114 @@ impl SlotBus {
         method: &str,
         payload: &[u8],
     ) -> Result<Vec<u8>, BusError> {
-        if let Some((slot_name, plugin_id)) = slot.split_once(':') {
-            let parsed =
-                Slot::parse(slot_name).ok_or_else(|| BusError::UnknownSlot(slot.to_string()))?;
-            let target_id = plugin_id.trim();
-            if target_id.is_empty() || parsed.cardinality() != Cardinality::Multi {
-                return Err(BusError::UnknownSlot(slot.to_string()));
-            }
+        let (parsed, target_id) = parse_raw_slot(slot)?;
+        if let Some(id) = target_id {
+            return self.invoke_multi(ctx, parsed, id, method, payload).await;
+        }
+        self.invoke(ctx, parsed, method, payload).await
+    }
+
+    pub async fn invoke_raw_value(
+        &self,
+        ctx: &CallContext,
+        slot: &str,
+        method: &str,
+        payload: &[u8],
+    ) -> Result<serde_json::Value, BusError> {
+        let (parsed, target_id) = parse_raw_slot(slot)?;
+        if let Some(id) = target_id {
             return self
-                .invoke_multi(ctx, parsed, target_id, method, payload)
+                .invoke_multi_value(ctx, parsed, id, method, payload)
                 .await;
         }
-        let slot = Slot::parse(slot).ok_or_else(|| BusError::UnknownSlot(slot.to_string()))?;
-        self.invoke(ctx, slot, method, payload).await
+        self.invoke_value(ctx, parsed, method, payload).await
+    }
+
+    pub async fn invoke_multi_value(
+        &self,
+        ctx: &CallContext,
+        slot: Slot,
+        plugin_id: &str,
+        method: &str,
+        payload: &[u8],
+    ) -> Result<serde_json::Value, BusError> {
+        self.check_grant(ctx, slot)?;
+        if slot.cardinality() != Cardinality::Multi {
+            return Err(BusError::UnknownSlot(format!(
+                "{}:{plugin_id}",
+                slot.as_str()
+            )));
+        }
+        let (route, _guard) = {
+            let multi = self
+                .multi_routes
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(route) = multi
+                .get(&slot)
+                .and_then(|by_plugin| by_plugin.get(plugin_id))
+                .cloned()
+            else {
+                return Err(BusError::PluginNotActive {
+                    slot,
+                    plugin_id: plugin_id.to_string(),
+                });
+            };
+            let guard = route.enter();
+            (route, guard)
+        };
+        self.dispatch_route_value(ctx, route, method, payload).await
+    }
+
+    pub async fn invoke_value(
+        &self,
+        ctx: &CallContext,
+        slot: Slot,
+        method: &str,
+        payload: &[u8],
+    ) -> Result<serde_json::Value, BusError> {
+        self.check_grant(ctx, slot)?;
+        let cell = self.route_cell(slot)?;
+        let (route, _guard) = loop {
+            let Some(route) = cell.load_full() else {
+                return Err(BusError::NoActivePlugin(slot));
+            };
+            let guard = route.enter();
+            let current = cell.load();
+            if Option::as_ref(&*current).is_some_and(|cur| Arc::ptr_eq(cur, &route)) {
+                break (route, guard);
+            }
+        };
+        self.dispatch_route_value(ctx, route, method, payload).await
+    }
+
+    async fn dispatch_route_value(
+        &self,
+        ctx: &CallContext,
+        route: Arc<Route>,
+        method: &str,
+        payload: &[u8],
+    ) -> Result<serde_json::Value, BusError> {
+        if ctx.chain().iter().any(|id| *id == route.plugin_id) {
+            let mut path = ctx.chain().to_vec();
+            path.push(route.plugin_id.clone());
+            return Err(BusError::CycleDetected { path });
+        }
+        if ctx.hops() >= self.max_hops {
+            return Err(BusError::MaxHopsExceeded { max: self.max_hops });
+        }
+        let child = ctx.enter(&route.plugin_id);
+        let call = async {
+            let handler = route.handler().await?;
+            handler.invoke_value(&child, method, payload).await
+        };
+        match child.deadline() {
+            None => call.await,
+            Some(deadline) if deadline <= Instant::now() => Err(BusError::Timeout),
+            Some(deadline) => tokio::time::timeout_at(deadline, call)
+                .await
+                .unwrap_or(Err(BusError::Timeout)),
+        }
     }
 
     pub async fn invoke_multi(
@@ -385,4 +496,18 @@ impl SlotBus {
             })
         }
     }
+}
+
+fn parse_raw_slot(slot: &str) -> Result<(Slot, Option<&str>), BusError> {
+    if let Some((slot_name, plugin_id)) = slot.split_once(':') {
+        let parsed =
+            Slot::parse(slot_name).ok_or_else(|| BusError::UnknownSlot(slot.to_string()))?;
+        let target_id = plugin_id.trim();
+        if target_id.is_empty() || parsed.cardinality() != Cardinality::Multi {
+            return Err(BusError::UnknownSlot(slot.to_string()));
+        }
+        return Ok((parsed, Some(target_id)));
+    }
+    let parsed = Slot::parse(slot).ok_or_else(|| BusError::UnknownSlot(slot.to_string()))?;
+    Ok((parsed, None))
 }

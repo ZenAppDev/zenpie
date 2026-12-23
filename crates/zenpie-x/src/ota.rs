@@ -30,9 +30,9 @@ pub use reconcile::{
 };
 pub use stage::{download_and_stage, download_and_stage_with_progress};
 pub use status::{
-    BlockedVersionEntry, BlockedVersions, OTA_BLOCKED_FILE, OTA_PENDING_HEALTH_FILE,
-    OTA_STATUS_FILE, OtaMachine, OtaPhase, OtaStatus, PendingHealth, STALE_DOWNLOAD_GRACE_SECS,
-    STARTUP_HEALTH_TIMEOUT_SECS,
+    BlockedVersionEntry, BlockedVersions, InstalledReleaseNotes, OTA_BLOCKED_FILE,
+    OTA_PENDING_HEALTH_FILE, OTA_STATUS_FILE, OtaMachine, OtaPhase, OtaStatus, PendingHealth,
+    STALE_DOWNLOAD_GRACE_SECS, STARTUP_HEALTH_TIMEOUT_SECS,
 };
 
 pub const DEFAULT_API_BASE: &str = "https://api.github.com/repos/ZenAppDev/zenpie";
@@ -406,11 +406,13 @@ pub fn http_client_with_network_config(
         extra_pems.push(bytes);
     }
     let pem_slices: Vec<&[u8]> = extra_pems.iter().map(Vec::as_slice).collect();
-    let tls = crate::tls::client_config(true, &pem_slices, false)
+    let tls = crate::tls::client_config_with_options(true, true, &pem_slices, false)
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
     let builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(Duration::from_secs(10))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(2)
         .user_agent(format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")));
     let resolved = network_cfg.resolve_for_scope(crate::proxy::ProxyScope::OtaUpdate);
     let (builder, _) = crate::proxy::try_apply_proxy_to_reqwest(builder, &resolved)

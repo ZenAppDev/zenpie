@@ -122,6 +122,13 @@ impl ReqwestTransport {
             .len()
     }
 
+    pub fn purge_idle_clients(&self) {
+        self.pool
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
     pub fn client_for_proxy(
         &self,
         resolved: &zenpie_x::proxy::ResolvedProxy,

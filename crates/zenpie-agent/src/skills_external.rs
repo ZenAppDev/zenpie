@@ -14,11 +14,11 @@ use crate::HostError;
 use crate::skills_discovery::frontmatter::parse_frontmatter_lenient;
 use crate::skills_discovery::{MAX_BYTES, MAX_FILES, portable_part};
 use crate::skills_library::{LOCAL_SKILLS_SUBDIR, valid_skill_id};
-use crate::sync::{
-    DYNAMIC_SKILLS_ROUTER_NAME, SKILL_MANIFEST, is_dir_tree_empty, prune_empty_dir_tree,
-};
+use crate::sync::{DYNAMIC_SKILLS_ROUTER_NAME, SKILL_MANIFEST, prune_empty_dir_tree};
 
 const PREVIEW_MAX_BYTES: usize = 8 * 1024;
+const SKILL_MD_HEADER_MAX_BYTES: usize = 48 * 1024;
+const MAX_EMPTY_DIR_DEPTH: usize = 16;
 const MAX_RETURNED_WARNINGS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,53 +305,119 @@ fn is_link_entry(path: &Path, lmeta: &fs::Metadata) -> (bool, Option<String>) {
     (is_symlink, link_target)
 }
 
-fn count_regular_files_walk(
+fn inspect_skill_dir_walk(
     dir: &Path,
+    depth: usize,
+    count_files: bool,
     visited: &mut BTreeSet<PathBuf>,
+    is_empty: &mut bool,
     count: &mut usize,
     bytes: &mut u64,
 ) {
-    if *count >= MAX_FILES || *bytes >= MAX_BYTES as u64 {
+    let want_count = count_files && *count < MAX_FILES && *bytes < MAX_BYTES as u64;
+    let want_empty = *is_empty;
+    if !want_empty && !want_count {
         return;
     }
     let Ok(rd) = fs::read_dir(dir) else {
+        *is_empty = false;
         return;
     };
-    for entry in rd.flatten() {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if name_str == ".git" || name_str == SKILL_MANIFEST {
-            continue;
-        }
-        let path = entry.path();
-        let Ok(meta) = fs::metadata(&path) else {
+    for entry in rd {
+        let Ok(entry) = entry else {
+            *is_empty = false;
             continue;
         };
-        if meta.is_dir() {
-            let canon = canonical_or_self(&path);
-            if visited.insert(canon.clone()) {
-                count_regular_files_walk(&path, visited, count, bytes);
-                visited.remove(&canon);
+        let path = entry.path();
+        let Ok(lmeta) = fs::symlink_metadata(&path) else {
+            *is_empty = false;
+            continue;
+        };
+        let is_link = lmeta.file_type().is_symlink() || fs::read_link(&path).is_ok();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        let skip_count = name_str == ".git" || name_str == SKILL_MANIFEST;
+        let entry_count = want_count && !skip_count;
+
+        if is_link {
+            *is_empty = false;
+            if entry_count && let Ok(meta) = fs::metadata(&path) {
+                if meta.is_dir() {
+                    let canon = canonical_or_self(&path);
+                    if visited.insert(canon.clone()) {
+                        inspect_skill_dir_walk(
+                            &path,
+                            depth + 1,
+                            true,
+                            visited,
+                            is_empty,
+                            count,
+                            bytes,
+                        );
+                        visited.remove(&canon);
+                    }
+                } else if meta.is_file() {
+                    *count = count.saturating_add(1);
+                    *bytes = bytes.saturating_add(meta.len());
+                }
             }
-        } else if meta.is_file() {
-            *count = count.saturating_add(1);
-            *bytes = bytes.saturating_add(meta.len());
-        }
-        if *count >= MAX_FILES || *bytes >= MAX_BYTES as u64 {
-            return;
+        } else if lmeta.is_dir() {
+            if *is_empty && depth >= MAX_EMPTY_DIR_DEPTH {
+                *is_empty = false;
+            }
+            let recurse_empty = *is_empty && depth < MAX_EMPTY_DIR_DEPTH;
+            let recurse_count = entry_count && *count < MAX_FILES && *bytes < MAX_BYTES as u64;
+            if recurse_empty || recurse_count {
+                let canon = canonical_or_self(&path);
+                if visited.insert(canon.clone()) {
+                    inspect_skill_dir_walk(
+                        &path,
+                        depth + 1,
+                        entry_count,
+                        visited,
+                        is_empty,
+                        count,
+                        bytes,
+                    );
+                    visited.remove(&canon);
+                }
+            }
+        } else if lmeta.is_file() {
+            *is_empty = false;
+            if entry_count {
+                *count = count.saturating_add(1);
+                *bytes = bytes.saturating_add(lmeta.len());
+            }
+        } else {
+            *is_empty = false;
         }
     }
 }
 
-fn count_regular_files_bounded(dir: &Path) -> (usize, u64) {
+fn inspect_skill_dir_bounded(dir: &Path) -> (bool, usize, u64) {
+    let mut is_empty = true;
     let mut count = 0usize;
     let mut bytes = 0u64;
     let mut visited = BTreeSet::new();
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return (false, 0, 0);
+    };
+    if meta.file_type().is_symlink() || fs::read_link(dir).is_ok() || !meta.is_dir() {
+        return (false, 0, 0);
+    }
     if let Ok(canon) = fs::canonicalize(dir) {
         visited.insert(canon);
     }
-    count_regular_files_walk(dir, &mut visited, &mut count, &mut bytes);
-    (count, bytes)
+    inspect_skill_dir_walk(
+        dir,
+        0,
+        true,
+        &mut visited,
+        &mut is_empty,
+        &mut count,
+        &mut bytes,
+    );
+    (is_empty, count, bytes)
 }
 
 fn prune_stale_adopt_staging_dirs(local_root: &Path) {
@@ -400,6 +466,38 @@ fn read_bounded_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, HostError
         )));
     }
     Ok(buf)
+}
+
+fn read_skill_md_header(path: &Path) -> Result<String, HostError> {
+    let meta = fs::metadata(path).map_err(|e| err(format!("无法读取 {}: {e}", path.display())))?;
+    if !meta.is_file() {
+        return Err(err(format!("文件 {} 不是普通文件", path.display())));
+    }
+    let file_len = meta.len();
+    if file_len > MAX_BYTES as u64 {
+        return Err(err(format!(
+            "文件 {} 超过 {} 字节上限",
+            path.display(),
+            MAX_BYTES
+        )));
+    }
+    let limit = (SKILL_MD_HEADER_MAX_BYTES as u64).min(file_len);
+    let mut buf = Vec::with_capacity(usize::try_from(limit).unwrap_or(0));
+    File::open(path)
+        .map_err(|e| err(format!("无法读取 {}: {e}", path.display())))?
+        .take(SKILL_MD_HEADER_MAX_BYTES as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| err(format!("读取 {} 失败: {e}", path.display())))?;
+    if file_len <= SKILL_MD_HEADER_MAX_BYTES as u64 {
+        return String::from_utf8(buf).map_err(|_| err("SKILL.md 不是有效的 UTF-8 文本"));
+    }
+    match std::str::from_utf8(&buf) {
+        Ok(valid) => Ok(valid.to_string()),
+        Err(e) if e.error_len().is_none() => {
+            Ok(String::from_utf8_lossy(&buf[..e.valid_up_to()]).into_owned())
+        }
+        Err(_) => Err(err("SKILL.md 不是有效的 UTF-8 文本")),
+    }
 }
 
 fn status_rank(status: &ExternalSkillStatus) -> u8 {
@@ -519,25 +617,6 @@ pub fn scan_external_skills_with_roots(
                 continue;
             }
 
-            let empty_check_path = if is_symlink {
-                canonical_or_self(&entry_path)
-            } else {
-                entry_path.clone()
-            };
-            if is_dir_tree_empty(&empty_check_path) {
-                if !is_symlink && raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME) {
-                    prune_empty_dir_tree(&entry_path);
-                }
-                continue;
-            }
-            if !root.is_local_pool
-                && !is_symlink
-                && raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME)
-                && !entry_path.join("SKILL.md").exists()
-            {
-                continue;
-            }
-
             let canonical = canonical_or_self(&entry_path);
             if let Some(existing) = merged.get_mut(&canonical) {
                 if !existing.origins.iter().any(|o| o.path == origin.path) {
@@ -554,57 +633,62 @@ pub fn scan_external_skills_with_roots(
                 continue;
             }
 
-            let (file_count, total_bytes) = count_regular_files_bounded(&entry_path);
+            let walk_root = if is_symlink { &canonical } else { &entry_path };
+            let (is_empty, file_count, total_bytes) = inspect_skill_dir_bounded(walk_root);
+            if is_empty {
+                if !is_symlink && raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME) {
+                    prune_empty_dir_tree(&entry_path);
+                }
+                continue;
+            }
+            if !root.is_local_pool
+                && !is_symlink
+                && raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME)
+                && !entry_path.join("SKILL.md").exists()
+            {
+                continue;
+            }
+
             let skill_md_path = entry_path.join("SKILL.md");
             let skill_md_meta = fs::metadata(&skill_md_path);
             let (name, description, status, skill_md_preview) = match skill_md_meta {
-                Ok(m) if m.is_file() => match read_bounded_file(&skill_md_path, MAX_BYTES) {
-                    Ok(bytes) => match String::from_utf8(bytes) {
-                        Ok(text) => {
-                            if text.trim().is_empty() {
-                                (
+                Ok(m) if m.is_file() => match read_skill_md_header(&skill_md_path) {
+                    Ok(text) => {
+                        if text.trim().is_empty() {
+                            (
+                                id.clone(),
+                                String::new(),
+                                ExternalSkillStatus::InvalidSkill {
+                                    reason: "SKILL.md 内容为空".into(),
+                                },
+                                None,
+                            )
+                        } else {
+                            let preview = Some(truncate_utf8(&text, PREVIEW_MAX_BYTES));
+                            match parse_frontmatter_lenient(&text) {
+                                Ok(Some(fm)) => (
+                                    fm.name.unwrap_or_else(|| id.clone()),
+                                    fm.description.unwrap_or_default(),
+                                    ExternalSkillStatus::Unmanaged,
+                                    preview,
+                                ),
+                                Ok(None) => (
+                                    id.clone(),
+                                    String::new(),
+                                    ExternalSkillStatus::Unmanaged,
+                                    preview,
+                                ),
+                                Err(e) => (
                                     id.clone(),
                                     String::new(),
                                     ExternalSkillStatus::InvalidSkill {
-                                        reason: "SKILL.md 内容为空".into(),
+                                        reason: e.to_string(),
                                     },
-                                    None,
-                                )
-                            } else {
-                                let preview = Some(truncate_utf8(&text, PREVIEW_MAX_BYTES));
-                                match parse_frontmatter_lenient(&text) {
-                                    Ok(Some(fm)) => (
-                                        fm.name.unwrap_or_else(|| id.clone()),
-                                        fm.description.unwrap_or_default(),
-                                        ExternalSkillStatus::Unmanaged,
-                                        preview,
-                                    ),
-                                    Ok(None) => (
-                                        id.clone(),
-                                        String::new(),
-                                        ExternalSkillStatus::Unmanaged,
-                                        preview,
-                                    ),
-                                    Err(e) => (
-                                        id.clone(),
-                                        String::new(),
-                                        ExternalSkillStatus::InvalidSkill {
-                                            reason: e.to_string(),
-                                        },
-                                        preview,
-                                    ),
-                                }
+                                    preview,
+                                ),
                             }
                         }
-                        Err(_) => (
-                            id.clone(),
-                            String::new(),
-                            ExternalSkillStatus::InvalidSkill {
-                                reason: "SKILL.md 不是有效的 UTF-8 文本".into(),
-                            },
-                            None,
-                        ),
-                    },
+                    }
                     Err(e) => (
                         id.clone(),
                         String::new(),
@@ -700,16 +784,7 @@ pub fn remove_broken_external_link_under_roots(
 
 fn is_valid_skill_dir(dir: &Path) -> bool {
     let skill_md_path = dir.join("SKILL.md");
-    let Ok(meta) = fs::metadata(&skill_md_path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    let Ok(bytes) = read_bounded_file(&skill_md_path, MAX_BYTES) else {
-        return false;
-    };
-    let Ok(text) = String::from_utf8(bytes) else {
+    let Ok(text) = read_skill_md_header(&skill_md_path) else {
         return false;
     };
     if text.trim().is_empty() {

@@ -134,7 +134,6 @@ pub(crate) async fn refresh_models(
     }
     let mut aggregator_map: BTreeMap<(String, String), Option<bool>> = BTreeMap::new();
     let mut tasks = Vec::new();
-    let mut has_configured_provider = false;
     for item in listed.into_iter().flatten() {
         let (plugin_id, descriptors) = item;
         let anonymous_ids: BTreeSet<String> = descriptors
@@ -166,9 +165,6 @@ pub(crate) async fn refresh_models(
             if !configured && !explicit_target {
                 store.remove_entry(&plugin_id, &desc.id);
                 continue;
-            }
-            if configured {
-                has_configured_provider = true;
             }
             let current_version = plugin_versions.get(&plugin_id).map(String::as_str);
             if !filter.force
@@ -253,7 +249,7 @@ pub(crate) async fn refresh_models(
         }
     }
 
-    let should_refresh_catalog = filter.force || has_configured_provider;
+    let should_refresh_catalog = filter.force || !tasks.is_empty();
     let (mut fetched, mut catalog_refreshed) =
         tokio::join!(futures_util::future::join_all(tasks), async {
             if should_refresh_catalog {

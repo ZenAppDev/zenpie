@@ -142,18 +142,15 @@ pub(super) async fn ask_router(s: &Shared, ctx: Value) -> Result<Value, PluginEr
         ));
     }
     let payload = zenpie_x::json::to_vec(&json!({"route-ctx": ctx})).unwrap_or_default();
-    let out = s
-        .bus
-        .invoke(
+    s.bus
+        .invoke_value(
             &CallContext::host().with_budget(CONTROL_BUDGET),
             Slot::Router,
             "select-candidates",
             &payload,
         )
         .await
-        .map_err(|e| e.into_plugin_error())?;
-    zenpie_x::json::from_slice(&out)
-        .map_err(|e| PluginError::internal(format!("router 返回值不是 JSON：{e}")))
+        .map_err(|e| e.into_plugin_error())
 }
 
 pub(super) fn resolve_preferred_target_protocol(
@@ -262,11 +259,11 @@ pub(super) fn resolve_provider_qualified_candidates(
     vec![RouteCandidate {
         id: None,
         target: "provider".into(),
-        plugin: entry.plugin_id,
-        provider: entry.provider_id,
+        plugin: entry.plugin_id.clone(),
+        provider: entry.provider_id.clone(),
         peer_id: None,
         model: Some(item.id),
-        pool: (!entry.pool.is_empty()).then_some(entry.pool),
+        pool: (!entry.pool.is_empty()).then_some(entry.pool.clone()),
         protocol: Some(target_proto),
         allow_protocol_translation: allow_tx,
     }]
@@ -310,7 +307,6 @@ pub(super) fn resolve_direct_model_candidates(
 }
 
 pub(super) struct RouteQuery<'a> {
-    pub(super) request: &'a Value,
     pub(super) body: &'a Bytes,
     pub(super) url: &'a str,
     pub(super) protocol: &'a InboundProtocol,
@@ -329,7 +325,6 @@ pub(super) async fn resolve_route_candidates(
     q: RouteQuery<'_>,
 ) -> (Vec<RouteCandidate>, Option<RouteDecisionTrace>) {
     let RouteQuery {
-        request,
         body,
         url,
         protocol,
@@ -419,7 +414,8 @@ pub(super) async fn resolve_route_candidates(
                         .unwrap_or(false);
                 finalize_prompt_digest(first, last, input_chars, stripped, &s.keypools)
             } else {
-                build_prompt_digest(request, &s.keypools)
+                let parsed = zenpie_x::json::from_slice::<Value>(body).unwrap_or(Value::Null);
+                build_prompt_digest(&parsed, &s.keypools)
             };
             route_ctx["prompt_digest"] = zenpie_x::json::to_value(&digest).unwrap_or(Value::Null);
             let Ok(step2) = ask_router(s, route_ctx).await else {
@@ -602,7 +598,7 @@ pub(super) async fn report_outcome(
     };
     let _ = s
         .bus
-        .invoke(
+        .invoke_value(
             &CallContext::host().with_budget(Duration::from_secs(5)),
             Slot::Router,
             "on-outcome",
@@ -629,7 +625,7 @@ pub(super) async fn report_clear_affinity(s: &Shared, session: &OutcomeSession, 
     }});
     let _ = s
         .bus
-        .invoke(
+        .invoke_value(
             &CallContext::host().with_budget(Duration::from_secs(5)),
             Slot::Router,
             "on-outcome",

@@ -177,6 +177,11 @@ impl DirStorage {
             entry.cas_framed = cas_framed;
             entry.payload.clear();
             entry.payload.extend_from_slice(payload);
+            if entry.payload.capacity() > entry.payload.len().saturating_mul(4)
+                && entry.payload.capacity() > 4096
+            {
+                entry.payload.shrink_to(entry.payload.len().max(4096));
+            }
         } else {
             store.entries.insert(
                 key.to_string(),

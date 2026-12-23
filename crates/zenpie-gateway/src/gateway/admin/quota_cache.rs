@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 use zenpie_api::{
-    PROVIDER_QUOTA_TTL_SECS, PluginState, ProviderQuotaEntry, ProviderQuotaResponse,
-    ProviderQuotaStatus,
+    PROVIDER_QUOTA_TTL_SECS, ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaStatus,
 };
 use zenpie_x::{SingleFlight, now_unix_secs};
 
@@ -312,14 +311,13 @@ impl ProviderQuotaCache {
 
 fn has_configured_active_provider(s: &Shared) -> bool {
     let cfg = s.config();
-    s.plugin_infos().into_iter().any(|info| {
-        matches!(info.state, PluginState::Active { .. })
-            && info.slots.iter().any(|sl| sl.slot == "provider")
-            && cfg
-                .keypools
-                .get(&info.id)
+    s.active_slot_plugin_ids(zenpie_host::Slot::Provider)
+        .into_iter()
+        .any(|id| {
+            cfg.keypools
+                .get(&id)
                 .is_some_and(|pools| pools.values().any(|pool| !pool.keys.is_empty()))
-    })
+        })
 }
 
 pub(crate) async fn background_quota_refresh_loop(s: Arc<Shared>) {

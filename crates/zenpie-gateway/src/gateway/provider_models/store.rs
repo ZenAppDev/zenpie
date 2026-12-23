@@ -63,7 +63,7 @@ struct CacheFile {
 
 #[derive(Debug, Default)]
 struct StoreState {
-    entries: BTreeMap<(String, String), ProviderModelsEntry>,
+    entries: BTreeMap<(String, String), Arc<ProviderModelsEntry>>,
     entry_plugin_versions: BTreeMap<String, String>,
     catalog_plugin: Option<(String, String)>,
     anonymous_providers: BTreeSet<(String, String)>,
@@ -85,9 +85,10 @@ type BillingModeCache = (u64, BTreeMap<(String, String), zenpie_api::BillingMode
 pub(crate) struct ProviderModelsStore {
     cache_path: PathBuf,
     ttl_secs: u64,
+    epoch: std::sync::atomic::AtomicU64,
     persist_lock: Mutex<()>,
     state: Mutex<StoreState>,
-    snapshot_cache: ArcSwap<BTreeMap<(String, String), ProviderModelsEntry>>,
+    snapshot_cache: ArcSwap<BTreeMap<(String, String), Arc<ProviderModelsEntry>>>,
     anonymous_cache: ArcSwap<BTreeSet<(String, String)>>,
     pub(super) flights: SingleFlight<RawModelsFetchResult>,
     pub(super) catalog_refresh_flight: SingleFlight<bool>,
@@ -130,7 +131,10 @@ impl ProviderModelsStore {
             for mut entry in parsed.entries {
                 if !entry.plugin_id.is_empty() && !entry.provider_id.is_empty() {
                     sanitize_entry(&mut entry);
-                    entries.insert((entry.plugin_id.clone(), entry.provider_id.clone()), entry);
+                    entries.insert(
+                        (entry.plugin_id.clone(), entry.provider_id.clone()),
+                        Arc::new(entry),
+                    );
                 }
             }
             for (k, v) in parsed.entry_plugin_versions {
@@ -152,6 +156,7 @@ impl ProviderModelsStore {
         Self {
             cache_path,
             ttl_secs,
+            epoch: std::sync::atomic::AtomicU64::new(0),
             persist_lock: Mutex::new(()),
             state: Mutex::new(StoreState {
                 entries,
@@ -166,6 +171,45 @@ impl ProviderModelsStore {
             pricing_lookup_cache: Mutex::new(BTreeMap::new()),
             billing_mode_cache: Mutex::new((0, BTreeMap::new())),
         }
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn purge_idle_caches(&self) {
+        let now = now_unix_secs();
+        crate::gateway::lock(&self.pricing_lookup_cache).retain(|_, (exp, _)| *exp > now);
+    }
+
+    pub(crate) fn resolve_provider_and_pool(
+        &self,
+        plugin_id: &str,
+        raw_provider_id: Option<String>,
+        raw_pool: Option<String>,
+    ) -> (String, String) {
+        let entries = self.snapshot_cache.load();
+        let provider_id = raw_provider_id.unwrap_or_else(|| {
+            entries
+                .values()
+                .find(|e| e.plugin_id == plugin_id && !e.provider_id.trim().is_empty())
+                .map(|e| e.provider_id.clone())
+                .unwrap_or_else(|| plugin_id.to_string())
+        });
+        let pool = raw_pool.unwrap_or_else(|| {
+            entries
+                .get(&(plugin_id.to_string(), provider_id.clone()))
+                .map(|e| {
+                    let p = e.pool.trim();
+                    if p.is_empty() {
+                        e.provider_id.clone()
+                    } else {
+                        p.to_string()
+                    }
+                })
+                .unwrap_or_else(|| provider_id.clone())
+        });
+        (provider_id, pool)
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, StoreState> {
@@ -232,8 +276,9 @@ impl ProviderModelsStore {
         let snapshot = {
             let mut state = self.lock_state();
             let mut changed = false;
-            for ((pid, _), entry) in &mut state.entries {
-                if pid == plugin_id && (entry.fetched_at != 0 || !entry.stale) {
+            for ((pid, _), entry_arc) in &mut state.entries {
+                if pid == plugin_id && (entry_arc.fetched_at != 0 || !entry_arc.stale) {
+                    let entry = Arc::make_mut(entry_arc);
                     entry.fetched_at = 0;
                     entry.stale = true;
                     changed = true;
@@ -349,11 +394,15 @@ impl ProviderModelsStore {
         earliest
     }
 
-    fn publish_snapshot(&self, entries: &BTreeMap<(String, String), ProviderModelsEntry>) {
+    fn publish_snapshot(&self, entries: &BTreeMap<(String, String), Arc<ProviderModelsEntry>>) {
+        self.epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         self.snapshot_cache.store(Arc::new(entries.clone()));
     }
 
     fn publish_anonymous(&self, anonymous: &BTreeSet<(String, String)>) {
+        self.epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         self.anonymous_cache.store(Arc::new(anonymous.clone()));
     }
 
@@ -361,7 +410,7 @@ impl ProviderModelsStore {
         CacheFile {
             schema_version: CACHE_SCHEMA_VERSION,
             updated_at: now,
-            entries: state.entries.values().cloned().collect(),
+            entries: state.entries.values().map(|e| (**e).clone()).collect(),
             entry_plugin_versions: state.entry_plugin_versions.clone(),
             catalog_plugin: state.catalog_plugin.clone(),
             anonymous_providers: state.anonymous_providers.iter().cloned().collect(),
@@ -369,7 +418,7 @@ impl ProviderModelsStore {
     }
 
     fn write_cache_file(&self, snapshot: &CacheFile) {
-        if let Ok(bytes) = zenpie_x::json::to_vec_pretty(snapshot) {
+        if let Ok(bytes) = zenpie_x::json::to_vec(snapshot) {
             let _ = zenpie_x::atomic_write(&self.cache_path, &bytes);
         }
     }
@@ -379,13 +428,13 @@ impl ProviderModelsStore {
         let mut updated_at = 0u64;
         let providers: Vec<ProviderModelsEntry> = entries
             .values()
-            .cloned()
-            .map(|mut e| {
-                updated_at = updated_at.max(e.fetched_at);
-                e.stale = e.status == ProviderModelFetchStatus::Error
-                    || e.fetched_at == 0
-                    || now.saturating_sub(e.fetched_at) >= self.ttl_secs;
-                e
+            .map(|e| {
+                let mut cloned = (**e).clone();
+                updated_at = updated_at.max(cloned.fetched_at);
+                cloned.stale = cloned.status == ProviderModelFetchStatus::Error
+                    || cloned.fetched_at == 0
+                    || now.saturating_sub(cloned.fetched_at) >= self.ttl_secs;
+                cloned
             })
             .collect();
         ProviderModelsResponse {
@@ -402,8 +451,36 @@ impl ProviderModelsStore {
         cfg: &GatewayConfig,
         active_plugins: &BTreeSet<String>,
     ) -> ProviderModelsResponse {
-        let mut resp = self.snapshot(now);
+        let entries = self.snapshot_cache.load();
         let anonymous = self.anonymous_snapshot();
+        let mut updated_at = 0u64;
+        let mut providers = Vec::new();
+        for entry in entries.values() {
+            updated_at = updated_at.max(entry.fetched_at);
+            if entry.status != ProviderModelFetchStatus::Unconfigured
+                && !active_plugins.is_empty()
+                && (!active_plugins.contains(&entry.plugin_id)
+                    || !super::is_provider_configured(
+                        cfg,
+                        &entry.plugin_id,
+                        effective_entry_pool(entry),
+                        anonymous.contains(&(entry.plugin_id.clone(), entry.provider_id.clone())),
+                    ))
+            {
+                continue;
+            }
+            let mut cloned = (**entry).clone();
+            cloned.stale = cloned.status == ProviderModelFetchStatus::Error
+                || cloned.fetched_at == 0
+                || now.saturating_sub(cloned.fetched_at) >= self.ttl_secs;
+            providers.push(cloned);
+        }
+        let mut resp = ProviderModelsResponse {
+            ttl_secs: self.ttl_secs,
+            updated_at,
+            providers,
+            routes_added: Vec::new(),
+        };
         apply_visibility_and_configured_state_with_anonymous(
             &mut resp,
             cfg,
@@ -450,7 +527,7 @@ impl ProviderModelsStore {
                     && !e.models.is_empty()
                     && !skip_keys.contains(&(e.plugin_id.clone(), e.provider_id.clone()))
             })
-            .cloned()
+            .map(|e| (**e).clone())
             .collect()
     }
 
@@ -467,13 +544,14 @@ impl ProviderModelsStore {
             let mut state = self.lock_state();
             let mut changed_entries = Vec::new();
             for (plugin_id, provider_id, models) in updated {
-                if let Some(entry) = state.entries.get_mut(&(plugin_id, provider_id)) {
+                if let Some(entry_arc) = state.entries.get_mut(&(plugin_id, provider_id)) {
                     let mut next = models;
-                    let entry_protocols = entry.protocols.clone();
+                    let entry_protocols = entry_arc.protocols.clone();
                     for m in &mut next {
                         sanitize_item_schema(m, &entry_protocols);
                     }
-                    if entry.models != next {
+                    if entry_arc.models != next {
+                        let entry = Arc::make_mut(entry_arc);
                         entry.enabled_count = next.iter().filter(|m| m.enabled).count();
                         entry.models = next;
                         changed_entries.push((
@@ -631,7 +709,7 @@ impl ProviderModelsStore {
         &self,
         cfg: &GatewayConfig,
         requested: &str,
-    ) -> Option<(ProviderModelsEntry, ProviderModelItem)> {
+    ) -> Option<(Arc<ProviderModelsEntry>, ProviderModelItem)> {
         self.find_by_provider_qualified_inner(cfg, None, requested)
     }
 
@@ -640,7 +718,7 @@ impl ProviderModelsStore {
         cfg: &GatewayConfig,
         active_plugins: &BTreeSet<String>,
         requested: &str,
-    ) -> Option<(ProviderModelsEntry, ProviderModelItem)> {
+    ) -> Option<(Arc<ProviderModelsEntry>, ProviderModelItem)> {
         self.find_by_provider_qualified_inner(cfg, Some(active_plugins), requested)
     }
 
@@ -649,7 +727,7 @@ impl ProviderModelsStore {
         cfg: &GatewayConfig,
         active_plugins: Option<&BTreeSet<String>>,
         requested: &str,
-    ) -> Option<(ProviderModelsEntry, ProviderModelItem)> {
+    ) -> Option<(Arc<ProviderModelsEntry>, ProviderModelItem)> {
         let (first, rest) = requested.trim().split_once('/')?;
         if first.is_empty() || rest.is_empty() {
             return None;
@@ -675,7 +753,7 @@ impl ProviderModelsStore {
                 && let Some(model) = entry.models.iter().find(|m| m.id == rest)
                 && cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &model.id)
             {
-                return Some((entry.clone(), model.clone()));
+                return Some((Arc::clone(entry), model.clone()));
             }
         }
         if let Some((provider_id, model_id)) = rest.split_once('/')
@@ -686,7 +764,7 @@ impl ProviderModelsStore {
             && let Some(model) = entry.models.iter().find(|m| m.id == model_id)
             && cfg.is_model_enabled(&entry.plugin_id, &entry.provider_id, &model.id)
         {
-            return Some((entry.clone(), model.clone()));
+            return Some((Arc::clone(entry), model.clone()));
         }
         None
     }
@@ -953,7 +1031,8 @@ impl ProviderModelsStore {
                 }
             };
             sanitize_entry(&mut entry);
-            state.entries.insert(key, entry.clone());
+            let stored = Arc::new(entry.clone());
+            state.entries.insert(key, stored);
             if succeeded && let Some(ver) = plugin_version.map(str::trim).filter(|v| !v.is_empty())
             {
                 state.entry_plugin_versions.insert(
@@ -971,81 +1050,4 @@ impl ProviderModelsStore {
 }
 
 #[cfg(test)]
-mod tests {
-    use zenpie_core::config::NewPoolKey;
-    use zenpie_core::crypto::MasterKey;
-
-    use super::*;
-
-    fn configured_cfg(plugin_id: &str, pool: &str) -> GatewayConfig {
-        let key = MasterKey::from_bytes([9u8; 32]);
-        let mut cfg = GatewayConfig::default();
-        cfg.add_pool_key(
-            &key,
-            plugin_id,
-            pool,
-            NewPoolKey {
-                label: "k1",
-                secret: "sk-test-0001",
-                weight: 1,
-                priority: 0,
-            },
-        )
-        .expect("add key");
-        cfg
-    }
-
-    #[test]
-    fn next_refresh_delay_backs_off_non_ok_and_stale_entries_without_1hz_spin() {
-        let tmp = tempfile::tempdir().expect("tmp");
-        let store = ProviderModelsStore::open_with_ttl(tmp.path(), 900);
-        let active = BTreeSet::from(["provider-alpha".to_string()]);
-        let cfg = configured_cfg("provider-alpha", "alpha");
-
-        assert_eq!(
-            store.next_refresh_delay(1_000, &active, &GatewayConfig::default()),
-            None
-        );
-
-        let meta = ProviderMeta {
-            plugin_id: "provider-alpha",
-            provider_id: "alpha",
-            label: "Alpha",
-            pool: "alpha",
-            protocols: &[],
-        };
-        store.record_result(
-            meta,
-            Ok(vec![ProviderModelItem {
-                id: "m1".into(),
-                enabled: true,
-                ..Default::default()
-            }]),
-            10,
-            1_000,
-        );
-
-        assert_eq!(
-            store.next_refresh_delay(1_100, &active, &cfg),
-            Some(Duration::from_secs(800))
-        );
-
-        assert_eq!(
-            store.next_refresh_delay(2_000, &active, &cfg),
-            Some(AUTO_REFRESH_POLL_INTERVAL)
-        );
-
-        for status in [
-            ProviderModelFetchStatus::Unconfigured,
-            ProviderModelFetchStatus::Unsupported,
-            ProviderModelFetchStatus::Error,
-        ] {
-            store.record_result(meta, Err((status, "auth failed".into())), 5, 2_000);
-            assert_eq!(
-                store.next_refresh_delay(2_000, &active, &cfg),
-                Some(AUTO_REFRESH_POLL_INTERVAL),
-                "status {status:?} must back off instead of 1 Hz spin"
-            );
-        }
-    }
-}
+mod tests;

@@ -150,6 +150,17 @@ fn observer_candidates(s: &Shared) -> Vec<String> {
     if cfg.pipeline.observers.is_empty() {
         return ids.into_iter().collect();
     }
+    if cfg.pipeline.observers.len() <= 8 {
+        return ids
+            .into_iter()
+            .filter(|id| {
+                cfg.pipeline
+                    .observers
+                    .iter()
+                    .any(|o| o.enabled && o.plugin_id == *id)
+            })
+            .collect();
+    }
     let enabled_ids: BTreeSet<String> = cfg
         .pipeline
         .observers
@@ -181,8 +192,15 @@ async fn invoke_usage_action(
 }
 
 async fn resolve_cached_usage_plugin(s: &Shared) -> (Option<UsagePlugin>, bool) {
-    use std::sync::atomic::Ordering;
     let candidates = observer_candidates(s);
+    resolve_cached_usage_plugin_with_candidates(s, candidates).await
+}
+
+async fn resolve_cached_usage_plugin_with_candidates(
+    s: &Shared,
+    candidates: Vec<String>,
+) -> (Option<UsagePlugin>, bool) {
+    use std::sync::atomic::Ordering;
     if candidates.is_empty() {
         return (None, false);
     }
@@ -202,7 +220,6 @@ async fn resolve_cached_usage_plugin(s: &Shared) -> (Option<UsagePlugin>, bool) 
         }
     }
     let mut found: Option<UsagePlugin> = None;
-    let infos = s.plugin_infos();
     let probe_payload = zenpie_x::json::to_vec(&json!({
         "module": "default",
         "call": { "action": "usage-recorder-info" },
@@ -240,12 +257,10 @@ async fn resolve_cached_usage_plugin(s: &Shared) -> (Option<UsagePlugin>, bool) 
             }
         };
 
-        let manifest_name = infos
-            .iter()
-            .find(|i| i.id == *plugin_id)
-            .map(|i| i.name.as_str())
-            .unwrap_or(plugin_id.as_str());
-        if let Some(plugin) = parse_usage_plugin_descriptor(plugin_id, manifest_name, &val) {
+        let manifest_name = s
+            .plugin_name(plugin_id)
+            .unwrap_or_else(|| plugin_id.clone());
+        if let Some(plugin) = parse_usage_plugin_descriptor(plugin_id, &manifest_name, &val) {
             found = Some(plugin);
             break;
         }
@@ -273,8 +288,13 @@ pub(crate) async fn discover_usage_plugin(s: &Shared) -> Option<UsagePlugin> {
     resolve_cached_usage_plugin(s).await.0
 }
 
-pub(crate) fn has_active_observer(s: &Shared) -> bool {
-    !observer_candidates(s).is_empty()
+pub(crate) async fn context_capture_flags(s: &Shared) -> (bool, bool) {
+    let candidates = observer_candidates(s);
+    if candidates.is_empty() {
+        return (false, false);
+    }
+    let (_, capture) = resolve_cached_usage_plugin_with_candidates(s, candidates).await;
+    (true, capture)
 }
 
 pub(crate) async fn should_include_prompt_preview(s: &Shared) -> bool {

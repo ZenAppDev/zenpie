@@ -131,7 +131,7 @@ pub async fn try_http_admin_shutdown(
         format!("http://{}", addr.trim_end_matches('/'))
     };
     let url = format!("{base}{shutdown_path}");
-    let Ok(tls) = crate::tls::client_config(true, &[], false) else {
+    let Ok(tls) = crate::tls::client_config_with_options(true, true, &[], false) else {
         return false;
     };
     let Ok(client) = reqwest::Client::builder()

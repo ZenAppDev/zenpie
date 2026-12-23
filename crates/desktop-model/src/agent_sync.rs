@@ -28,8 +28,8 @@ pub use self::baseline::{
 use self::inspect::parse_manifest_agent_paths;
 pub use self::inspect::{
     AgentPrivateInspectContext, AgentPrivateState, collect_private_skill_prune_files,
-    inspect_agent_private_state, inspect_agent_private_state_in_dirs,
-    inspect_agent_private_state_in_dirs_with_context,
+    collect_private_skill_prune_files_from_state, inspect_agent_private_state,
+    inspect_agent_private_state_in_dirs, inspect_agent_private_state_in_dirs_with_context,
     inspect_agent_private_state_in_dirs_with_detect, inspect_agent_private_state_with_context,
     inspect_agent_private_state_with_detect, parse_detect_private_mcp_servers,
 };

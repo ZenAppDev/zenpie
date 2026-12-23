@@ -66,7 +66,6 @@ pub(super) async fn dispatch_peer_candidate(
         effective_agent,
         headers,
         ref body,
-        ref request,
         ref raw_body_model,
         is_recursive_search,
         ref inbound_effort,
@@ -485,7 +484,7 @@ pub(super) async fn dispatch_peer_candidate(
                 }
                 None => (
                     path.to_string(),
-                    rewrite_model_only_body(request, body, raw_body_model, eff_model),
+                    rewrite_model_only_body(body, raw_body_model, eff_model),
                 ),
             };
             let peer_body = if let Some(ref eff) = peer_inject_effort {
@@ -695,21 +694,45 @@ pub(super) async fn dispatch_peer_candidate(
             let aff_break = !is_ok && should_break_affinity(Some(status.as_u16()), None);
             let clear = aff_break;
             let rebind = is_ok && *had_target_failure;
-            report_outcome(
-                s,
-                candidate,
-                outcome_session,
-                OutcomeArgs {
-                    ok: is_ok,
-                    detail: &format!("peer {}", status.as_u16()),
-                    status: Some(status.as_u16()),
-                    error_code: None,
-                    affinity_break: aff_break,
-                    failover_rebind: rebind,
-                    clear_affinity: clear,
-                },
-            )
-            .await;
+            if is_ok && !rebind {
+                let s_bg = Arc::clone(s);
+                let cand_bg = candidate.clone();
+                let sess_bg = outcome_session.clone();
+                let st = status.as_u16();
+                tokio::spawn(async move {
+                    report_outcome(
+                        &s_bg,
+                        &cand_bg,
+                        &sess_bg,
+                        OutcomeArgs {
+                            ok: true,
+                            detail: &format!("peer {st}"),
+                            status: Some(st),
+                            error_code: None,
+                            affinity_break: false,
+                            failover_rebind: false,
+                            clear_affinity: false,
+                        },
+                    )
+                    .await;
+                });
+            } else {
+                report_outcome(
+                    s,
+                    candidate,
+                    outcome_session,
+                    OutcomeArgs {
+                        ok: is_ok,
+                        detail: &format!("peer {}", status.as_u16()),
+                        status: Some(status.as_u16()),
+                        error_code: None,
+                        affinity_break: aff_break,
+                        failover_rebind: rebind,
+                        clear_affinity: clear,
+                    },
+                )
+                .await;
+            }
             let mut out_headers = HeaderMap::new();
             for (k, v) in resp.headers() {
                 if DROP_RESPONSE_HEADERS

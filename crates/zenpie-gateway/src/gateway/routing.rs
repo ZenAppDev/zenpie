@@ -125,6 +125,33 @@ fn generic_header_session(headers: &HeaderMap) -> Option<String> {
     })
 }
 
+pub(crate) fn extract_route_features_meta(
+    inbound: Option<&InboundRoutingFeatures>,
+    prompt_cache_key: Option<&str>,
+    metadata_session_id: Option<&str>,
+    headers: &HeaderMap,
+    caller_key_id: &str,
+    requested_model: &str,
+) -> RouteFeatures {
+    let raw_session_id = inbound
+        .map(|inb| inb.raw_session_id.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| prompt_cache_key.map(str::to_string))
+        .or_else(|| metadata_session_id.map(str::to_string))
+        .or_else(|| generic_header_session(headers))
+        .unwrap_or_else(|| "default".to_string());
+    let session_key = build_session_key(caller_key_id, requested_model, &raw_session_id);
+    RouteFeatures {
+        raw_session_id,
+        session_key,
+        first_user_hash: inbound.map_or_else(String::new, |inb| inb.first_user_hash.clone()),
+        has_images: inbound.is_some_and(|inb| inb.has_images),
+        is_compact: inbound.is_some_and(|inb| inb.is_compact),
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn extract_route_features(
     inbound: Option<&InboundRoutingFeatures>,
     request: &Value,
@@ -180,16 +207,6 @@ pub(crate) fn passthrough_route_features(
     }
 }
 
-pub(crate) struct PurposeSignal<'a> {
-    pub(crate) purpose_hint: Option<&'a str>,
-    pub(crate) key_purpose: Option<&'a str>,
-    pub(crate) subagent_hint: Option<&'a str>,
-    pub(crate) protocol: &'a str,
-    pub(crate) is_compact: bool,
-    pub(crate) tools_offered: Option<u32>,
-    pub(crate) request: &'a Value,
-}
-
 fn parse_purpose_hint(raw: &str) -> (Option<UsagePurpose>, Option<String>) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -207,47 +224,7 @@ fn parse_purpose_hint(raw: &str) -> (Option<UsagePurpose>, Option<String>) {
     (None, Some(trimmed.to_string()))
 }
 
-fn request_max_tokens(request: &Value) -> Option<u64> {
-    request
-        .get("max_tokens")
-        .or_else(|| request.get("max_output_tokens"))
-        .or_else(|| request.get("max_completion_tokens"))
-        .or_else(|| request.pointer("/generationConfig/maxOutputTokens"))
-        .and_then(Value::as_u64)
-}
-
-fn extract_prompt_snippet(request: &Value) -> String {
-    let mut parts = Vec::new();
-    if let Some(sys) = request.get("system") {
-        if let Some(t) = extract_generic_text(Some(sys)) {
-            parts.push(t);
-        }
-    } else if let Some(inst) = request.get("instructions").and_then(Value::as_str)
-        && !inst.is_empty()
-    {
-        parts.push(inst.to_string());
-    }
-    if let Some(msgs) = request.get("messages").and_then(Value::as_array) {
-        for msg in msgs.iter().take(2) {
-            if let Some(t) = extract_generic_text(msg.get("content")) {
-                parts.push(t);
-            }
-        }
-    }
-    let joined = parts.join("\n");
-    let mut end = joined.len().min(512);
-    while end > 0 && !joined.is_char_boundary(end) {
-        end -= 1;
-    }
-    joined[..end].to_ascii_lowercase()
-}
-
-fn infer_auxiliary_purpose(request: &Value) -> Option<UsagePurpose> {
-    if !request.is_object() {
-        return None;
-    }
-    let max_tok = request_max_tokens(request);
-    let snippet = extract_prompt_snippet(request);
+fn infer_auxiliary_purpose_parts(max_tok: Option<u64>, snippet: &str) -> Option<UsagePurpose> {
     if snippet.is_empty() {
         return None;
     }
@@ -287,80 +264,39 @@ fn infer_auxiliary_purpose(request: &Value) -> Option<UsagePurpose> {
     None
 }
 
-fn request_has_tool_history(request: &Value) -> bool {
-    request
-        .get("messages")
-        .and_then(Value::as_array)
-        .is_some_and(|msgs| {
-            msgs.iter().any(|m| {
-                m.get("role").and_then(Value::as_str) == Some("tool")
-                    || m.get("tool_calls")
-                        .and_then(Value::as_array)
-                        .is_some_and(|a| !a.is_empty())
-                    || m.get("content")
-                        .and_then(Value::as_array)
-                        .is_some_and(|blocks| {
-                            blocks.iter().any(|b| {
-                                matches!(
-                                    b.get("type").and_then(Value::as_str),
-                                    Some("tool_use" | "tool_result")
-                                )
-                            })
-                        })
-            })
-        })
-}
-
-pub(crate) fn classify_inference_purpose(
-    signal: &PurposeSignal<'_>,
+pub(crate) fn classify_inference_purpose_meta(
+    purpose_hint: Option<&str>,
+    key_purpose: Option<&str>,
+    subagent_hint: Option<&str>,
+    protocol: &str,
+    is_compact: bool,
+    max_tok: Option<u64>,
+    snippet: &str,
 ) -> (UsagePurpose, Option<String>) {
-    let (hdr_purpose, hdr_tag) = signal
-        .purpose_hint
-        .map(parse_purpose_hint)
-        .unwrap_or((None, None));
-    let (key_purpose, key_tag) = signal
-        .key_purpose
-        .map(parse_purpose_hint)
-        .unwrap_or((None, None));
+    let (hdr_purpose, hdr_tag) = purpose_hint.map(parse_purpose_hint).unwrap_or((None, None));
+    let (kp, key_tag) = key_purpose.map(parse_purpose_hint).unwrap_or((None, None));
     let tag = hdr_tag.or(key_tag);
-
     if let Some(p) = hdr_purpose {
         return (p, tag);
     }
-
-    let proto_purpose = match signal.protocol {
+    if let Some(p) = match protocol {
         "embeddings" => Some(UsagePurpose::Embedding),
         "rerank" => Some(UsagePurpose::Rerank),
         "images" | "videos" => Some(UsagePurpose::MediaGen),
         _ => None,
-    };
-    if let Some(p) = proto_purpose {
+    } {
         return (p, tag);
     }
-
-    if signal.is_compact {
+    if is_compact {
         return (UsagePurpose::Compaction, tag);
     }
-    if signal.subagent_hint.is_some_and(|s| !s.trim().is_empty()) {
+    if subagent_hint.is_some_and(|s| !s.trim().is_empty()) {
         return (UsagePurpose::Subagent, tag);
     }
-    if let Some(aux) = infer_auxiliary_purpose(signal.request) {
-        let has_tools =
-            signal.tools_offered.unwrap_or(0) > 0 || request_has_tool_history(signal.request);
-        if !has_tools
-            || matches!(
-                aux,
-                UsagePurpose::Compaction
-                    | UsagePurpose::TitleGen
-                    | UsagePurpose::AgentSummary
-                    | UsagePurpose::AutoCheck
-                    | UsagePurpose::Suggestion
-            )
-        {
-            return (aux, tag);
-        }
+    if let Some(aux) = infer_auxiliary_purpose_parts(max_tok, snippet) {
+        return (aux, tag);
     }
-    if let Some(p) = key_purpose {
+    if let Some(p) = kp {
         return (p, tag);
     }
     (UsagePurpose::Chat, tag)

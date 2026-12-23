@@ -7,6 +7,7 @@ mod providers;
 mod quota_cache;
 #[cfg(test)]
 mod tests;
+mod ws;
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -105,14 +106,13 @@ async fn admin_root() -> Json<Value> {
 }
 
 pub(crate) fn router(shared: Arc<Shared>) -> Router {
-    let api = Router::new()
+    let api_rpc = Router::new()
         .route(paths::STATUS, get(status))
         .route(
             paths::WORKSPACE_BOOTSTRAP,
             get(bootstrap::workspace_bootstrap),
         )
         .route(paths::WORKSPACE_MONITOR, get(bootstrap::workspace_monitor))
-        .route(paths::EVENTS, get(events))
         .route(paths::PLUGINS, get(plugins))
         .route("/api/v1/plugins/{id}/confirm", post(confirm))
         .route("/api/v1/plugins/{id}/enable", post(enable))
@@ -200,11 +200,27 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .merge(super::mcp_servers::routes())
         .merge(super::tools_reflect::admin_routes())
         .merge(super::provider_models::admin_routes())
-        .route_layer(middleware::from_fn(compression::gzip_response))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             super::state::activity::track_admin_activity,
         ))
+        .with_state(Arc::clone(&shared));
+    let ws_route = Router::new()
+        .route(paths::WS, get(ws::upgrade))
+        .with_state(ws::WsState {
+            shared: Arc::clone(&shared),
+            rpc_router: api_rpc.clone(),
+        })
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&shared),
+            require_admin,
+        ));
+    let http_events = Router::new()
+        .route(paths::EVENTS, get(events))
+        .with_state(Arc::clone(&shared));
+    let http_api = api_rpc
+        .merge(http_events)
+        .route_layer(middleware::from_fn(compression::gzip_response))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             require_admin,
@@ -212,8 +228,17 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/", get(admin_root))
         .route(paths::HEALTHZ, get(|| async { Json(json!({"ok": true})) }))
-        .merge(api)
-        .with_state(shared)
+        .merge(ws_route)
+        .merge(http_api)
+}
+
+pub(super) fn admin_key_hash_valid(shared: &Shared, key_hash: &str) -> bool {
+    shared
+        .config
+        .load()
+        .admin_keys
+        .iter()
+        .any(|r| verify_secret_hash(key_hash, &r.sha256))
 }
 
 async fn require_admin(State(shared): State<Arc<Shared>>, req: Request, next: Next) -> Response {
@@ -224,12 +249,7 @@ async fn require_admin(State(shared): State<Arc<Shared>>, req: Request, next: Ne
         .map(str::to_string);
     let ok = presented.is_some_and(|k| {
         let actual_hash = hash_secret(&k);
-        shared
-            .config
-            .load()
-            .admin_keys
-            .iter()
-            .any(|r| verify_secret_hash(&actual_hash, &r.sha256))
+        admin_key_hash_valid(&shared, &actual_hash)
     });
     if ok {
         next.run(req).await
@@ -270,7 +290,14 @@ async fn status(State(s): State<Arc<Shared>>) -> Json<Status> {
     Json(s.status_snapshot())
 }
 
-struct SseClientGuard(Arc<Shared>);
+pub(super) struct SseClientGuard(Arc<Shared>);
+
+impl SseClientGuard {
+    pub(super) fn acquire(shared: &Arc<Shared>) -> Self {
+        shared.sse_clients.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(shared))
+    }
+}
 
 impl Drop for SseClientGuard {
     fn drop(&mut self) {
@@ -281,8 +308,7 @@ impl Drop for SseClientGuard {
 async fn events(
     State(s): State<Arc<Shared>>,
 ) -> Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>> {
-    s.sse_clients.fetch_add(1, Ordering::AcqRel);
-    let client_guard = SseClientGuard(Arc::clone(&s));
+    let client_guard = SseClientGuard::acquire(&s);
     let rx = s.events.subscribe();
     let hello = zenpie_api::Event {
         event: "hello".into(),
@@ -410,10 +436,7 @@ async fn put_settings(
     }
     let is_active_router = match s.bus.active(zenpie_host::Slot::Router) {
         Some(r) => r.plugin_id == id,
-        None => s
-            .plugin_infos()
-            .into_iter()
-            .any(|info| info.id == id && info.slots.iter().any(|sl| sl.slot == "router")),
+        None => s.plugin_has_slot(&id, zenpie_host::Slot::Router),
     };
     s.mutate_config("plugin.settings", |cfg| {
         if module == "default"

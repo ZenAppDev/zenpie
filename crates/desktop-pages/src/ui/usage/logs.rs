@@ -23,7 +23,7 @@ use crate::ui::motion::modal_progress;
 use crate::ui::state::format_bytes;
 
 #[derive(Debug, Clone, Default)]
-struct LogsWorkspaceState {
+pub(in crate::ui) struct LogsWorkspaceState {
     mode: usize,
     storage_collapsed: bool,
     search: String,
@@ -294,12 +294,10 @@ impl ShellView {
         let logs_count = live.logs.len();
         let files_count = live.log_files.len();
 
-        let state_slot = ui.local("logs-workspace-state", || {
-            std::sync::Arc::new(std::sync::Mutex::new(LogsWorkspaceState::default()))
-        });
-        let mut state = state_slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let reduce_motion = self.reduce_motion();
+        let state = self
+            .logs_workspace
+            .get_or_insert_with(LogsWorkspaceState::default);
         state.sync_from_live(
             &live.log_files,
             live.selected_log_file.as_deref(),
@@ -400,9 +398,9 @@ impl ShellView {
                     ui,
                     &p,
                     &live.log_files,
-                    &mut state,
+                    state,
                     level_filter,
-                    self.reduce_motion(),
+                    reduce_motion,
                     &mut actions,
                 );
             }

@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 控制通道切换为同端口（`:3626`）WebSocket 多路复用（`GET /api/v1/ws`），二进制帧支持 1 字节原始/gzip 封包，并移除 0.2.2 之前的旧版回退路径；`AdminClient` 启用 HTTP/1.1 ALPN 升级与 `WsMux` 复用事件流，修复托管节点 `workspace_monitor` 旁路。
+- 优化推理单条消息热路径：新增 `InboundRequestMeta` 单遍元数据解析与字节级 `splice_top_level_model`，按需延迟解析完整 JSON；`zenpie-host` 增加快路径字节拼接与 `invoke_value` / `parse_raw_slot` 减少重复编解码；成功路径 `report_outcome` 改为异步上报，流中断上报合并入完成收尾，无活跃观察者时跳过计价与事件负载构建。
+- 优化 MCP 与 Skills 性能及内存：实例级 `McpCatalogCache` 以 `Arc<Vec<CatalogEntry>>` 缓存目录并按 `mcp`/`provider_models`/`peers`/`Slot::Tools` 代次精确失效，`progressive_resolve` 在宿主侧优先精确匹配 `name`/`id`；`tool_schema` 优先复用已填充 schema 并通过 `join_all` 并发拉取未缓存 schema；`mcp_stdio` 改用所有权 `StdioRequest` 与缓冲区收缩；`remote_agent` 阻塞文件 IO 迁入 `spawn_blocking` + `RwLock` 并限制目录遍历深度/条目数；`skills_external` 改用 48 KiB 有界头部读取、规范路径提前去重与单遍扫描；`skills_library` 按 `(mtime, len)` 缓存 `Arc<Library>`；桌面端 `agent_sync` 在 `FullTakeover` 下复用单次巡检结果并以 `Arc<SkillRefTable>` 共享引用表。
+- 优化网关与桌面端常驻内存：`zenpie` 主进程配置 `mimalloc` 主动回收（`purge_decommits=1`、`purge_delay=50`、`arena_purge_mult=2`）；`wasmi` 收紧 `DEFAULT_IDLE_RECLAIM`（30s）、`DEFAULT_LAZY_MODULE_EVICT_AFTER`（120s）、`MAX_IDLE_INSTANCES`（2）、缓存栈（1）与最大栈高（256 KiB），并支持对包括 `Activation::Eager` 在内的全部空闲 Wasm 插件执行冷驱逐与按需懒唤醒；`ProviderModelsStore` 改为 `Arc<ProviderModelsEntry>` 共享并写出紧凑 JSON，`media` 复用统一解析入口；`protocol.capabilities` 优先走元数据缓存，启动时按需跳过无任务目录刷新；HTTP 客户端收紧空闲连接池并接入空闲回收循环；`DirStorage` 易失缓冲按需收缩，`scan.rs` 改为 64 KiB 流式摘要；OTA、`proxy/client.rs` 与 `daemon.rs` 统一复用 `FULL_ROOTS`；桌面端离开日志页时释放 `LogsWorkspaceState` 与尾部内容缓冲。
+
+### Fixed
+
+- 修复预发布 / 测试版（RC）更新日志缺失：`OtaStatus` 新增 `installed_release_notes` 在升级对账清理 `offer` 时保留已安装版本的远程发布说明；更新弹窗在 `Downloading`/`Ready` 状态回退读取 `offer.release_notes`，关于页在内置 `CHANGELOG.md` 命中回退提示时展示已保存的远程发布说明；CI 工作流 `release-build` 改为依赖 `[release-plan, release-tag]`，确保构建与上传资产前已附着 `release-notes.md`。
+
 ## [0.2.2] - 2026-12-23
 
 ### Changed

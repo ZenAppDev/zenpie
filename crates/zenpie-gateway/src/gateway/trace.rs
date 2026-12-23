@@ -28,8 +28,12 @@ struct PhaseUpdate<'a> {
 }
 
 type PhaseEmitSink = Arc<dyn Fn(Value) + Send + Sync>;
+type PhaseEmitPredicate = Arc<dyn Fn() -> bool + Send + Sync>;
 
-struct PhaseSinkBox(PhaseEmitSink);
+struct PhaseSinkBox {
+    sink: PhaseEmitSink,
+    should_emit: Option<PhaseEmitPredicate>,
+}
 
 #[derive(Default)]
 pub(crate) struct InFlightRegistry {
@@ -49,17 +53,31 @@ impl std::fmt::Debug for InFlightRegistry {
 use super::lock as lock_unpoison;
 
 impl InFlightRegistry {
+    #[cfg(test)]
     pub(crate) fn set_emit_sink(&self, sink: PhaseEmitSink) {
-        self.emit_sink.store(Some(Arc::new(PhaseSinkBox(sink))));
+        self.emit_sink.store(Some(Arc::new(PhaseSinkBox {
+            sink,
+            should_emit: None,
+        })));
     }
 
-    fn has_sink(&self) -> bool {
-        self.emit_sink.load().is_some()
+    pub(crate) fn set_emit_sink_when(&self, sink: PhaseEmitSink, should_emit: PhaseEmitPredicate) {
+        self.emit_sink.store(Some(Arc::new(PhaseSinkBox {
+            sink,
+            should_emit: Some(should_emit),
+        })));
+    }
+
+    fn should_emit(&self) -> bool {
+        let Some(entry) = self.emit_sink.load_full() else {
+            return false;
+        };
+        entry.should_emit.as_ref().is_none_or(|pred| pred())
     }
 
     fn emit(&self, payload: Value) {
-        if let Some(sink) = self.emit_sink.load_full() {
-            (sink.0)(payload);
+        if let Some(entry) = self.emit_sink.load_full() {
+            (entry.sink)(payload);
         }
     }
 
@@ -79,7 +97,7 @@ impl InFlightRegistry {
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let request_id = req.request_id.clone();
         let payload = self
-            .has_sink()
+            .should_emit()
             .then(|| build_phase_payload(&req, None, None, now_ms));
         {
             let mut map = lock_unpoison(&self.entries);
@@ -148,7 +166,7 @@ impl InFlightRegistry {
                 return;
             }
             entry.last_emit_ms = now_ms;
-            self.has_sink()
+            self.should_emit()
                 .then(|| build_phase_payload(&entry.req, None, None, now_ms))
         };
         if let Some(payload) = payload {
@@ -209,7 +227,7 @@ impl InFlightRegistry {
                 return;
             }
             entry.last_emit_ms = now_ms;
-            self.has_sink()
+            self.should_emit()
                 .then(|| build_phase_payload(&entry.req, None, None, now_ms))
         };
         if let Some(payload) = payload {
@@ -236,7 +254,7 @@ impl InFlightRegistry {
             };
             entry
         };
-        if !self.has_sink() {
+        if !self.should_emit() {
             return;
         }
         entry.req.phase = if ok {
@@ -265,9 +283,12 @@ impl InFlightRegistry {
                 .filter(|(_, e)| now.saturating_duration_since(e.registered_at) > max_age)
                 .map(|(k, _)| k.clone())
                 .collect();
-            let mut swept = Vec::with_capacity(stale_keys.len());
+            let emit_swept = self.should_emit();
+            let mut swept = Vec::with_capacity(if emit_swept { stale_keys.len() } else { 0 });
             for key in stale_keys {
-                if let Some(mut entry) = map.remove(&key) {
+                if let Some(mut entry) = map.remove(&key)
+                    && emit_swept
+                {
                     let total_ms = now_ms.saturating_sub(entry.req.started_at_ms);
                     entry.req.phase = RequestPhase::Failed;
                     entry.req.phase_since_ms = now_ms;

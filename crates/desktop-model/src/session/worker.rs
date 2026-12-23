@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::client::{AdminClient, ClientError, EventStream, build_http_client};
+use crate::client::{
+    AdminClient, ClientError, EventStream, build_http_client, build_ws_http_client,
+};
 pub(in crate::session) use switch::BgWorkerMsg;
 use switch::{FullRefreshParams, SwitchJobParams, spawn_full_refresh, spawn_switch_bootstrap};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -136,6 +138,7 @@ pub struct WorkspaceRuntime {
     pub ctl: Option<DaemonCtl>,
     pub local_admin: AdminClient,
     pub remote_http: reqwest::Client,
+    pub remote_ws_http: reqwest::Client,
     pub local_inference_url: String,
     pub local_daemon_stopped: bool,
     pub local_connection: InstanceConnectionState,
@@ -328,8 +331,9 @@ impl WorkspaceRuntime {
                         .map_err(|e| format!("服务器地址格式不正确：{e}"))?;
                 let inf_url =
                     resolve_reachable_inference_url(&normalized_admin, &record.inference_url);
-                let client = self.local_admin.with_http_client(
+                let client = self.local_admin.with_http_clients(
                     &self.remote_http,
+                    &self.remote_ws_http,
                     normalized_admin,
                     admin_key,
                 );
@@ -357,6 +361,7 @@ impl WorkspaceRuntime {
         self.stream = None;
         self.sse_reconnect_at = None;
 
+        self.admin.disconnect_ws();
         self.active_workspace = target.clone();
         self.admin = next_admin.clone();
         self.inference_url = next_inf_url;
@@ -384,7 +389,6 @@ impl WorkspaceRuntime {
             plugins: self.plugins.clone(),
             config_dir: self.config_dir.clone(),
             data_dir: self.data_dir.clone(),
-            logs_dir: self.dirs.logs.clone(),
             managed_nodes: self.managed_nodes.clone(),
             tx: tx.clone(),
             bg_tx: self.bg_tx.clone(),
@@ -515,6 +519,8 @@ pub async fn run(
     let (ota_bg_tx, mut ota_bg_rx) = unbounded_channel::<OtaBgEvent>();
     let (bg_tx, mut bg_rx) = unbounded_channel::<BgWorkerMsg>();
     let remote_http = build_http_client(None, true).unwrap_or_else(|_| local_admin.http.clone());
+    let remote_ws_http =
+        build_ws_http_client(true).unwrap_or_else(|_| local_admin.ws_http().clone());
     let workspace_gen = Arc::new(AtomicU64::new(1));
     let last_applied_revision = Arc::new(AtomicU64::new(0));
 
@@ -528,6 +534,7 @@ pub async fn run(
         ctl: Some(ctl),
         local_admin: local_admin.clone(),
         remote_http,
+        remote_ws_http,
         local_inference_url: local_inference_url.clone(),
         local_daemon_stopped: false,
         local_connection: initial_local_connection,
@@ -582,6 +589,7 @@ pub async fn run(
     if let Ok(s) = snapshot(&rt.admin, Some(&rt.host), &rt.matrix).await {
         let _ = tx.send(s);
     }
+    let _ = rt.admin.connect_ws().await;
     spawn_external_skills_scan(&rt.host, tx);
     push_plugins_local(&rt.plugins, false, tx).await;
     push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;

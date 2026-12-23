@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use crate::gateway::Json;
 use axum::Router;
@@ -24,14 +24,41 @@ use super::admin::{AdminError, AdminResult};
 const MAX_SKILL_FILES: usize = 128;
 const MAX_SKILL_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SKILL_BUNDLE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SKILL_WALK_DEPTH: usize = 16;
+const MAX_SKILL_WALK_ENTRIES: usize = 1024;
 
-static REMOTE_AGENT_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+async fn run_io_read<T, F>(s: &Arc<Shared>, f: F) -> AdminResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Shared) -> AdminResult<T> + Send + 'static,
+{
+    let s = Arc::clone(s);
+    tokio::task::spawn_blocking(move || {
+        let _guard = s
+            .remote_agent_io_lock
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        f(&s)
+    })
+    .await
+    .map_err(|e| internal_err(format!("执行后台 IO 任务失败：{e}")))?
+}
 
-fn io_guard() -> std::sync::MutexGuard<'static, ()> {
-    REMOTE_AGENT_IO_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+async fn run_io_write<T, F>(s: &Arc<Shared>, f: F) -> AdminResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Shared) -> AdminResult<T> + Send + 'static,
+{
+    let s = Arc::clone(s);
+    tokio::task::spawn_blocking(move || {
+        let _guard = s
+            .remote_agent_io_lock
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        f(&s)
+    })
+    .await
+    .map_err(|e| internal_err(format!("执行后台 IO 任务失败：{e}")))?
 }
 
 pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
@@ -125,19 +152,21 @@ fn is_valid_skills_rel_dir(rel: &str) -> bool {
 }
 
 pub(crate) async fn get_agent_rules(State(s): State<Arc<Shared>>) -> AdminResult<AgentRulesDto> {
-    let path = s.dirs.global_agents_md_path();
-    let _guard = io_guard();
-    match fs::read_to_string(&path) {
-        Ok(content) => Ok(Json(AgentRulesDto {
-            exists: true,
-            content,
-        })),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Json(AgentRulesDto {
-            exists: false,
-            content: String::new(),
-        })),
-        Err(e) => Err(internal_err(format!("读取 AGENTS.md 失败：{e}"))),
-    }
+    run_io_read(&s, |s| {
+        let path = s.dirs.global_agents_md_path();
+        match fs::read_to_string(&path) {
+            Ok(content) => Ok(Json(AgentRulesDto {
+                exists: true,
+                content,
+            })),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Json(AgentRulesDto {
+                exists: false,
+                content: String::new(),
+            })),
+            Err(e) => Err(internal_err(format!("读取 AGENTS.md 失败：{e}"))),
+        }
+    })
+    .await
 }
 
 async fn put_agent_rules(
@@ -145,24 +174,30 @@ async fn put_agent_rules(
     Json(req): Json<AgentRulesDto>,
 ) -> AdminResult<AgentRulesDto> {
     let normalized = String::from_utf8_lossy(&normalize_lf(&req.content)).into_owned();
-    let path = s.dirs.global_agents_md_path();
-    let _guard = io_guard();
-    atomic_write(&path, normalized.as_bytes())
-        .map_err(|e| internal_err(format!("保存 AGENTS.md 失败：{e}")))?;
-    s.emit("agent_rules.updated", json!({"bytes": normalized.len()}));
-    Ok(Json(AgentRulesDto {
-        exists: true,
-        content: normalized,
-    }))
+    let bytes_len = normalized.len();
+    let saved = run_io_write(&s, move |s| {
+        let path = s.dirs.global_agents_md_path();
+        atomic_write(&path, normalized.as_bytes())
+            .map_err(|e| internal_err(format!("保存 AGENTS.md 失败：{e}")))?;
+        Ok(Json(AgentRulesDto {
+            exists: true,
+            content: normalized,
+        }))
+    })
+    .await?;
+    s.emit("agent_rules.updated", json!({"bytes": bytes_len}));
+    Ok(saved)
 }
 
 pub(crate) async fn get_agent_policies(
     State(s): State<Arc<Shared>>,
 ) -> AdminResult<AgentPoliciesDto> {
-    let path = agent_policies_path(&s);
-    let _guard = io_guard();
-    let (dto, _) = zenpie_x::load_json_or_quarantine::<AgentPoliciesDto>(&path);
-    Ok(Json(dto))
+    run_io_read(&s, |s| {
+        let path = agent_policies_path(s);
+        let (dto, _) = zenpie_x::load_json_or_quarantine::<AgentPoliciesDto>(&path);
+        Ok(Json(dto))
+    })
+    .await
 }
 
 async fn put_agent_policies(
@@ -183,15 +218,16 @@ async fn put_agent_policies(
     }
     let val = zenpie_x::json::to_value(&req)
         .map_err(|e| bad_req(format!("序列化 agent-sync-policies.json 失败：{e}")))?;
-    let path = agent_policies_path(&s);
-    let _guard = io_guard();
-    atomic_write(&path, &canonical_json_bytes(&val))
-        .map_err(|e| internal_err(format!("保存 agent-sync-policies.json 失败：{e}")))?;
-    s.emit(
-        "agent_policies.updated",
-        json!({"count": req.policies.len()}),
-    );
-    Ok(Json(req))
+    let count = req.policies.len();
+    let saved = run_io_write(&s, move |s| {
+        let path = agent_policies_path(s);
+        atomic_write(&path, &canonical_json_bytes(&val))
+            .map_err(|e| internal_err(format!("保存 agent-sync-policies.json 失败：{e}")))?;
+        Ok(Json(req))
+    })
+    .await?;
+    s.emit("agent_policies.updated", json!({"count": count}));
+    Ok(saved)
 }
 
 pub(crate) fn read_agent_settings_map(
@@ -212,28 +248,37 @@ fn dir_stats_bounded(dir: &Path) -> (usize, usize) {
     if !dir.is_dir() {
         return (0, 0);
     }
-    let mut stack = vec![dir.to_path_buf()];
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
     let mut files = 0usize;
     let mut bytes = 0usize;
-    while let Some(cur) = stack.pop() {
+    while let Some((cur, depth)) = stack.pop() {
         let Ok(entries) = fs::read_dir(&cur) else {
             continue;
         };
         for entry in entries.flatten() {
-            let p = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&p) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
+            if visited >= MAX_SKILL_WALK_ENTRIES {
+                return (files, bytes);
+            }
+            visited += 1;
+            let name = entry.file_name();
+            if name == ".zenpie-managed.json" || name == ".git" {
                 continue;
             }
-            if meta.file_type().is_dir() {
-                stack.push(p);
-            } else if meta.file_type().is_file() {
-                let name = entry.file_name();
-                if name == ".zenpie-managed.json" || name == ".git" {
-                    continue;
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                if depth < MAX_SKILL_WALK_DEPTH {
+                    stack.push((entry.path(), depth + 1));
                 }
+            } else if ft.is_file() {
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
                 files += 1;
                 bytes = bytes.saturating_add(usize::try_from(meta.len()).unwrap_or(usize::MAX));
             }
@@ -242,13 +287,19 @@ fn dir_stats_bounded(dir: &Path) -> (usize, usize) {
     (files, bytes)
 }
 
-pub(crate) fn resolve_skills_plugin_id(
+fn read_skills_lock(s: &Shared) -> Option<Value> {
+    let raw = fs::read_to_string(skills_lock_path(s)).ok()?;
+    zenpie_x::json::from_str::<Value>(&raw).ok()
+}
+
+fn resolve_skills_plugin_id_with_lock(
     s: &Shared,
     settings_map: &serde_json::Map<String, Value>,
+    lock_val: Option<&Value>,
 ) -> Option<String> {
-    if let Ok(raw) = fs::read_to_string(skills_lock_path(s))
-        && let Ok(val) = zenpie_x::json::from_str::<Value>(&raw)
-        && let Some(skills_obj) = val.get("skills").and_then(Value::as_object)
+    if let Some(skills_obj) = lock_val
+        .and_then(|v| v.get("skills"))
+        .and_then(Value::as_object)
         && let Some(pid) = skills_obj.values().find_map(|entry| {
             entry
                 .get("plugin")
@@ -275,6 +326,14 @@ pub(crate) fn resolve_skills_plugin_id(
         .map(|p| p.manifest.id)
 }
 
+pub(crate) fn resolve_skills_plugin_id(
+    s: &Shared,
+    settings_map: &serde_json::Map<String, Value>,
+) -> Option<String> {
+    let lock_val = read_skills_lock(s);
+    resolve_skills_plugin_id_with_lock(s, settings_map, lock_val.as_ref())
+}
+
 pub(crate) fn resolve_skills_plugin_id_from_disk(s: &Shared) -> Option<String> {
     let settings_map = read_agent_settings_map(s).unwrap_or_default();
     resolve_skills_plugin_id(s, &settings_map)
@@ -282,7 +341,8 @@ pub(crate) fn resolve_skills_plugin_id_from_disk(s: &Shared) -> Option<String> {
 
 fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse, AdminError> {
     let settings_map = read_agent_settings_map(s)?;
-    let resolved_pid = resolve_skills_plugin_id(s, &settings_map);
+    let lock_val = read_skills_lock(s);
+    let resolved_pid = resolve_skills_plugin_id_with_lock(s, &settings_map, lock_val.as_ref());
     let hub_default = resolved_pid
         .as_deref()
         .and_then(|pid| settings_map.get(pid))
@@ -334,12 +394,13 @@ fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse, AdminErro
         }
     }
 
-    if let Ok(raw) = fs::read_to_string(skills_lock_path(s))
-        && let Ok(val) = zenpie_x::json::from_str::<Value>(&raw)
-        && let Some(skills_obj) = val.get("skills").and_then(Value::as_object)
+    if let Some(skills_obj) = lock_val
+        .as_ref()
+        .and_then(|v| v.get("skills"))
+        .and_then(Value::as_object)
     {
         for (id, entry) in skills_obj {
-            if !is_valid_skill_id(id) {
+            if !is_valid_skill_id(id) || by_id.contains_key(id) {
                 continue;
             }
             let path = entry
@@ -349,9 +410,9 @@ fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse, AdminErro
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("remote/{id}"));
             let (file_count, total_bytes) = dir_stats_bounded(&skills_root_dir(s).join(&path));
-            by_id
-                .entry(id.clone())
-                .or_insert_with(|| RemoteSkillSummary {
+            by_id.insert(
+                id.clone(),
+                RemoteSkillSummary {
                     id: id.clone(),
                     name: entry
                         .get("name")
@@ -366,7 +427,8 @@ fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse, AdminErro
                     path,
                     file_count,
                     total_bytes,
-                });
+                },
+            );
         }
     }
 
@@ -382,19 +444,22 @@ fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse, AdminErro
             let Some(id) = entry.file_name().to_str().map(str::to_string) else {
                 continue;
             };
-            if !is_valid_skill_id(&id) || !p.join("SKILL.md").is_file() {
+            if !is_valid_skill_id(&id) || by_id.contains_key(&id) || !p.join("SKILL.md").is_file() {
                 continue;
             }
             let (file_count, total_bytes) = dir_stats_bounded(&p);
-            by_id.entry(id.clone()).or_insert(RemoteSkillSummary {
-                id: id.clone(),
-                name: id.clone(),
-                summary: None,
-                origin: "local".into(),
-                path: format!("local/{id}"),
-                file_count,
-                total_bytes,
-            });
+            by_id.insert(
+                id.clone(),
+                RemoteSkillSummary {
+                    id: id.clone(),
+                    name: id.clone(),
+                    summary: None,
+                    origin: "local".into(),
+                    path: format!("local/{id}"),
+                    file_count,
+                    total_bytes,
+                },
+            );
         }
     }
 
@@ -433,9 +498,47 @@ fn write_hub_default(
         .map_err(|e| internal_err(format!("保存 agent-settings.json 失败：{e}")))
 }
 
+fn target_skill_candidate_rel_dirs(s: &Shared, id: &str) -> Vec<String> {
+    let mut candidate_rel_dirs: Vec<String> = Vec::new();
+    let lock_val = read_skills_lock(s);
+    if let Ok(settings_map) = read_agent_settings_map(s)
+        && let Some(pid) = resolve_skills_plugin_id_with_lock(s, &settings_map, lock_val.as_ref())
+        && let Some(arr) = settings_map
+            .get(&pid)
+            .and_then(|v| v.get("default"))
+            .and_then(|d| d.get("skills"))
+            .and_then(Value::as_array)
+        && let Some(rel) = arr
+            .iter()
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+            .and_then(|item| item.get("path").and_then(Value::as_str))
+            .filter(|p| is_valid_skills_rel_dir(p))
+    {
+        candidate_rel_dirs.push(rel.to_string());
+    }
+    if let Some(rel) = lock_val
+        .as_ref()
+        .and_then(|v| v.get("skills"))
+        .and_then(Value::as_object)
+        .and_then(|obj| obj.get(id))
+        .and_then(|entry| entry.get("path").and_then(Value::as_str))
+        .filter(|p| is_valid_skills_rel_dir(p))
+    {
+        let rel = rel.to_string();
+        if !candidate_rel_dirs.contains(&rel) {
+            candidate_rel_dirs.push(rel);
+        }
+    }
+    for fallback in [format!("local/{id}"), format!("remote/{id}")] {
+        if !candidate_rel_dirs.contains(&fallback) {
+            candidate_rel_dirs.push(fallback);
+        }
+    }
+    candidate_rel_dirs
+}
+
 async fn list_skills(State(s): State<Arc<Shared>>) -> AdminResult<RemoteSkillsResponse> {
-    let _guard = io_guard();
-    Ok(Json(collect_skills_snapshot(&s)?))
+    run_io_read(&s, |s| Ok(Json(collect_skills_snapshot(s)?))).await
 }
 
 async fn get_skill_markdown(
@@ -445,50 +548,39 @@ async fn get_skill_markdown(
     if !is_valid_skill_id(&id) {
         return Err(bad_req(format!("非法的技能 ID `{id}`")));
     }
-    let _guard = io_guard();
-    let root = skills_root_dir(&s);
-    let mut candidate_rel_dirs: Vec<String> = Vec::new();
-    if let Ok(snap) = collect_skills_snapshot(&s)
-        && let Some(found) = snap.skills.into_iter().find(|item| item.id == id)
-        && is_valid_skills_rel_dir(&found.path)
-    {
-        candidate_rel_dirs.push(found.path);
-    }
-    for fallback in [format!("local/{id}"), format!("remote/{id}")] {
-        if !candidate_rel_dirs.contains(&fallback) {
-            candidate_rel_dirs.push(fallback);
+    run_io_read(&s, move |s| {
+        let root = skills_root_dir(s);
+        for rel in target_skill_candidate_rel_dirs(s, &id) {
+            let dir = root.join(&rel);
+            let Ok(dir_meta) = fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+                continue;
+            }
+            let md_path = dir.join("SKILL.md");
+            let Ok(file_meta) = fs::symlink_metadata(&md_path) else {
+                continue;
+            };
+            if file_meta.file_type().is_symlink() || !file_meta.file_type().is_file() {
+                continue;
+            }
+            if usize::try_from(file_meta.len()).unwrap_or(usize::MAX) > MAX_SKILL_FILE_BYTES {
+                return Err(bad_req("技能 SKILL.md 文件超出大小上限"));
+            }
+            let raw = fs::read_to_string(&md_path)
+                .map_err(|e| internal_err(format!("读取技能 SKILL.md 失败：{e}")))?;
+            let content = String::from_utf8_lossy(&normalize_lf(&raw)).into_owned();
+            return Ok(Json(RemoteSkillMarkdownResponse { id, content }));
         }
-    }
 
-    for rel in candidate_rel_dirs {
-        let dir = root.join(&rel);
-        let Ok(dir_meta) = fs::symlink_metadata(&dir) else {
-            continue;
-        };
-        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
-            continue;
-        }
-        let md_path = dir.join("SKILL.md");
-        let Ok(file_meta) = fs::symlink_metadata(&md_path) else {
-            continue;
-        };
-        if file_meta.file_type().is_symlink() || !file_meta.file_type().is_file() {
-            continue;
-        }
-        if usize::try_from(file_meta.len()).unwrap_or(usize::MAX) > MAX_SKILL_FILE_BYTES {
-            return Err(bad_req("技能 SKILL.md 文件超出大小上限"));
-        }
-        let raw = fs::read_to_string(&md_path)
-            .map_err(|e| internal_err(format!("读取技能 SKILL.md 失败：{e}")))?;
-        let content = String::from_utf8_lossy(&normalize_lf(&raw)).into_owned();
-        return Ok(Json(RemoteSkillMarkdownResponse { id, content }));
-    }
-
-    Err(AdminError::new(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        format!("未找到技能 `{id}` 的 SKILL.md 文件"),
-    ))
+        Err(AdminError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!("未找到技能 `{id}` 的 SKILL.md 文件"),
+        ))
+    })
+    .await
 }
 
 async fn put_skill_assignments(
@@ -506,12 +598,15 @@ async fn put_skill_assignments(
     }
     let val = zenpie_x::json::to_value(&req.assignments)
         .map_err(|e| bad_req(format!("序列化分配矩阵失败：{e}")))?;
-    let _guard = io_guard();
-    write_hub_default(&s, |def| {
-        def.insert("assignments".into(), val.clone());
-    })?;
+    let snap = run_io_write(&s, move |s| {
+        write_hub_default(s, |def| {
+            def.insert("assignments".into(), val.clone());
+        })?;
+        Ok(Json(collect_skills_snapshot(s)?))
+    })
+    .await?;
     s.emit("skills.updated", json!({"what": "assignments"}));
-    Ok(Json(collect_skills_snapshot(&s)?))
+    Ok(snap)
 }
 
 async fn install_skill(
@@ -546,68 +641,75 @@ async fn install_skill(
         prepared.push((rel.clone(), bytes));
     }
 
-    let _guard = io_guard();
-    let skill_dir = skills_local_dir(&s).join(&req.id);
-    if skill_dir.exists() {
-        let meta = fs::symlink_metadata(&skill_dir)
-            .map_err(|e| internal_err(format!("检查技能目录失败：{e}")))?;
-        if meta.file_type().is_symlink() {
-            return Err(bad_req("目标技能目录不得为符号链接"));
+    let skill_id = req.id.clone();
+    let snap = run_io_write(&s, move |s| {
+        let skill_dir = skills_local_dir(s).join(&req.id);
+        if skill_dir.exists() {
+            let meta = fs::symlink_metadata(&skill_dir)
+                .map_err(|e| internal_err(format!("检查技能目录失败：{e}")))?;
+            if meta.file_type().is_symlink() {
+                return Err(bad_req("目标技能目录不得为符号链接"));
+            }
+            fs::remove_dir_all(&skill_dir)
+                .map_err(|e| internal_err(format!("清理旧技能目录失败：{e}")))?;
         }
-        fs::remove_dir_all(&skill_dir)
-            .map_err(|e| internal_err(format!("清理旧技能目录失败：{e}")))?;
-    }
-    for (rel, bytes) in prepared {
-        let mut dest = skill_dir.clone();
-        for seg in rel.split('/') {
-            dest.push(seg);
+        for (rel, bytes) in prepared {
+            let mut dest = skill_dir.clone();
+            for seg in rel.split('/') {
+                dest.push(seg);
+            }
+            atomic_write(&dest, &bytes)
+                .map_err(|e| internal_err(format!("写入技能文件 `{rel}` 失败：{e}")))?;
         }
-        atomic_write(&dest, &bytes)
-            .map_err(|e| internal_err(format!("写入技能文件 `{rel}` 失败：{e}")))?;
-    }
 
-    let display_name = req
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .unwrap_or(&req.id)
-        .to_string();
-    let skill_meta = json!({
-        "id": req.id,
-        "name": display_name,
-        "summary": req.summary,
-        "origin": "local",
-        "path": format!("local/{}", req.id),
-    });
-    let assignment = json!(Assignment {
-        id: req.id.clone(),
-        label: display_name,
-        enabled: true,
-        targets: req.targets,
-        load_mode: req.load_mode,
-    });
+        let display_name = req
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(&req.id)
+            .to_string();
+        let skill_meta = json!({
+            "id": req.id,
+            "name": display_name,
+            "summary": req.summary,
+            "origin": "local",
+            "path": format!("local/{}", req.id),
+        });
+        let assignment = json!(Assignment {
+            id: req.id.clone(),
+            label: display_name,
+            enabled: true,
+            targets: req.targets,
+            load_mode: req.load_mode,
+        });
 
-    write_hub_default(&s, |def| {
-        let skills_arr = def
-            .entry("skills".to_string())
-            .or_insert_with(|| json!([]))
-            .as_array_mut();
-        if let Some(arr) = skills_arr {
-            arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(req.id.as_str()));
-            arr.push(skill_meta.clone());
-        }
-        let assign_arr = def
-            .entry("assignments".to_string())
-            .or_insert_with(|| json!([]))
-            .as_array_mut();
-        if let Some(arr) = assign_arr {
-            arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(req.id.as_str()));
-            arr.push(assignment.clone());
-        }
-    })?;
-    s.emit("skills.updated", json!({"what": "installed", "id": req.id}));
-    Ok(Json(collect_skills_snapshot(&s)?))
+        write_hub_default(s, |def| {
+            let skills_arr = def
+                .entry("skills".to_string())
+                .or_insert_with(|| json!([]))
+                .as_array_mut();
+            if let Some(arr) = skills_arr {
+                arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(req.id.as_str()));
+                arr.push(skill_meta.clone());
+            }
+            let assign_arr = def
+                .entry("assignments".to_string())
+                .or_insert_with(|| json!([]))
+                .as_array_mut();
+            if let Some(arr) = assign_arr {
+                arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(req.id.as_str()));
+                arr.push(assignment.clone());
+            }
+        })?;
+        Ok(Json(collect_skills_snapshot(s)?))
+    })
+    .await?;
+    s.emit(
+        "skills.updated",
+        json!({"what": "installed", "id": skill_id}),
+    );
+    Ok(snap)
 }
 
 async fn delete_skill(
@@ -617,50 +719,54 @@ async fn delete_skill(
     if !is_valid_skill_id(&id) {
         return Err(bad_req(format!("非法的技能 ID `{id}`")));
     }
-    let _guard = io_guard();
-    let local_dir = skills_local_dir(&s).join(&id);
-    if local_dir.exists() {
-        let meta = fs::symlink_metadata(&local_dir)
-            .map_err(|e| internal_err(format!("检查技能目录失败：{e}")))?;
-        if !meta.file_type().is_symlink() && meta.file_type().is_dir() {
-            fs::remove_dir_all(&local_dir)
-                .map_err(|e| internal_err(format!("删除技能目录失败：{e}")))?;
-        }
-    }
-
-    let lock_path = skills_lock_path(&s);
-    if let Ok(raw) = fs::read_to_string(&lock_path)
-        && let Ok(mut lock_val) = zenpie_x::json::from_str::<Value>(&raw)
-        && let Some(skills_obj) = lock_val.get_mut("skills").and_then(Value::as_object_mut)
-        && let Some(removed) = skills_obj.remove(&id)
-    {
-        if let Some(rel) = removed
-            .get("path")
-            .and_then(Value::as_str)
-            .filter(|p| is_valid_skills_rel_dir(p))
-        {
-            let target = skills_root_dir(&s).join(rel);
-            if target.exists()
-                && fs::symlink_metadata(&target).is_ok_and(|m| !m.file_type().is_symlink())
-            {
-                let _ = fs::remove_dir_all(&target);
+    let skill_id = id.clone();
+    let snap = run_io_write(&s, move |s| {
+        let local_dir = skills_local_dir(s).join(&id);
+        if local_dir.exists() {
+            let meta = fs::symlink_metadata(&local_dir)
+                .map_err(|e| internal_err(format!("检查技能目录失败：{e}")))?;
+            if !meta.file_type().is_symlink() && meta.file_type().is_dir() {
+                fs::remove_dir_all(&local_dir)
+                    .map_err(|e| internal_err(format!("删除技能目录失败：{e}")))?;
             }
         }
-        if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&lock_val) {
-            let _ = atomic_write_restricted(&lock_path, &bytes);
-        }
-    }
 
-    write_hub_default(&s, |def| {
-        if let Some(arr) = def.get_mut("skills").and_then(Value::as_array_mut) {
-            arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+        let lock_path = skills_lock_path(s);
+        if let Ok(raw) = fs::read_to_string(&lock_path)
+            && let Ok(mut lock_val) = zenpie_x::json::from_str::<Value>(&raw)
+            && let Some(skills_obj) = lock_val.get_mut("skills").and_then(Value::as_object_mut)
+            && let Some(removed) = skills_obj.remove(&id)
+        {
+            if let Some(rel) = removed
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|p| is_valid_skills_rel_dir(p))
+            {
+                let target = skills_root_dir(s).join(rel);
+                if target.exists()
+                    && fs::symlink_metadata(&target).is_ok_and(|m| !m.file_type().is_symlink())
+                {
+                    let _ = fs::remove_dir_all(&target);
+                }
+            }
+            if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&lock_val) {
+                let _ = atomic_write_restricted(&lock_path, &bytes);
+            }
         }
-        if let Some(arr) = def.get_mut("assignments").and_then(Value::as_array_mut) {
-            arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
-        }
-    })?;
-    s.emit("skills.updated", json!({"what": "deleted", "id": id}));
-    Ok(Json(collect_skills_snapshot(&s)?))
+
+        write_hub_default(s, |def| {
+            if let Some(arr) = def.get_mut("skills").and_then(Value::as_array_mut) {
+                arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            }
+            if let Some(arr) = def.get_mut("assignments").and_then(Value::as_array_mut) {
+                arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            }
+        })?;
+        Ok(Json(collect_skills_snapshot(s)?))
+    })
+    .await?;
+    s.emit("skills.updated", json!({"what": "deleted", "id": skill_id}));
+    Ok(snap)
 }
 
 #[cfg(test)]

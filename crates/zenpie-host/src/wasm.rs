@@ -37,9 +37,10 @@ use instance::Instance;
 
 const WASM_PAGE: u64 = 64 * 1024;
 
-pub const DEFAULT_IDLE_RECLAIM: Duration = Duration::from_secs(60);
+pub const DEFAULT_IDLE_RECLAIM: Duration = Duration::from_secs(30);
 pub const MAX_POOLED_INSTANCE_MEMORY_BYTES: usize = 4 * 1024 * 1024;
-pub const DEFAULT_LAZY_MODULE_EVICT_AFTER: Duration = Duration::from_secs(300);
+pub const DEFAULT_LAZY_MODULE_EVICT_AFTER: Duration = Duration::from_secs(120);
+const MAX_IDLE_INSTANCES: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeConfig {
@@ -123,6 +124,8 @@ impl WasmRuntime {
         let mut c = Config::default();
         c.consume_fuel(true)
             .compilation_mode(CompilationMode::LazyTranslation)
+            .set_max_cached_stacks(1)
+            .set_max_stack_height(256 * 1024)
             .fuel_cost(CustomFuelCosts {
                 bytes_copied_per_fuel: 64,
                 fuel_per_bytes_translated: 0,
@@ -495,13 +498,16 @@ impl WasmPlugin {
             drop(instance);
             return;
         }
-        self.pool
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Idle {
-                instance,
-                since: Instant::now(),
-            });
+        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        if pool.len() >= MAX_IDLE_INSTANCES {
+            drop(pool);
+            drop(instance);
+            return;
+        }
+        pool.push(Idle {
+            instance,
+            since: Instant::now(),
+        });
     }
 
     fn checkout(&self) -> Result<Instance, CallError> {
@@ -634,7 +640,8 @@ impl WasmPlugin {
             .await
             .map_err(|_| CallError::Trap("驱动任务意外结束".into()))??;
         let value = match value {
-            Some(bytes) => Some(
+            Some(instance::ReturnPayload::Json(v)) => Some(v),
+            Some(instance::ReturnPayload::Bytes(bytes)) => Some(
                 zenpie_x::json::from_slice(&bytes)
                     .map_err(|e| CallError::Trap(format!("返回值不是合法 JSON：{e}")))?,
             ),
@@ -692,6 +699,39 @@ impl SlotHandler for WasmSlotHandler {
                 .map_err(|e| BusError::Plugin(e.into_plugin_error()))?;
             let value = out.into_result().map_err(BusError::Plugin)?;
             Ok(zenpie_x::json::to_vec(&value).unwrap_or_default())
+        })
+    }
+
+    fn invoke_value<'a>(
+        &'a self,
+        ctx: &'a CallContext,
+        method: &'a str,
+        payload: &'a [u8],
+    ) -> BoxFuture<'a, Result<Value, BusError>> {
+        Box::pin(async move {
+            if !self.interface.functions.contains(&method) {
+                return Err(BusError::Plugin(PluginError::new(
+                    ErrorCode::Unsupported,
+                    format!("接口 `{}` 没有方法 `{method}`", self.interface.name),
+                )));
+            }
+            if self.interface.name == core::PROVIDER.name && method == "call" {
+                let bytes = invoke_provider_call_over_bus(&self.plugin, ctx, payload).await?;
+                return zenpie_x::json::from_slice(&bytes).map_err(|_| {
+                    BusError::Plugin(PluginError::internal("总线返回的不是合法 JSON"))
+                });
+            }
+            let args = if payload.is_empty() {
+                b"{}".to_vec()
+            } else {
+                payload.to_vec()
+            };
+            let out = self
+                .plugin
+                .call(ctx, self.interface.name, method, args)
+                .await
+                .map_err(|e| BusError::Plugin(e.into_plugin_error()))?;
+            out.into_result().map_err(BusError::Plugin)
         })
     }
 
@@ -806,7 +846,25 @@ async fn invoke_provider_call_over_bus(
     Ok(zenpie_x::json::to_vec(&value).unwrap_or_default())
 }
 
-fn inject_provider_now(args: Vec<u8>) -> Vec<u8> {
+fn inject_provider_now(mut args: Vec<u8>) -> Vec<u8> {
+    let trimmed = args.trim_ascii();
+    if trimmed.first() == Some(&b'{')
+        && trimmed.last() == Some(&b'}')
+        && !trimmed.windows(15).any(|w| w == br#""now-unix-secs""#)
+        && let Some(close) = args.iter().rposition(|&b| b == b'}')
+    {
+        let inner = args[..close].trim_ascii();
+        let is_empty = inner.last() == Some(&b'{');
+        let now = zenpie_x::now_unix_secs();
+        let suffix = if is_empty {
+            format!(r#""now-unix-secs":{now}}}"#)
+        } else {
+            format!(r#","now-unix-secs":{now}}}"#)
+        };
+        args.truncate(close);
+        args.extend_from_slice(suffix.as_bytes());
+        return args;
+    }
     let Ok(mut value) = zenpie_x::json::from_slice::<Value>(&args) else {
         return args;
     };

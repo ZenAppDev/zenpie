@@ -154,6 +154,22 @@ pub fn client_config_with_options(
     client_config_with_roots(roots)
 }
 
+pub fn client_config_http1_with_options(
+    include_webpki_roots: bool,
+    include_native_roots: bool,
+    extra_roots_pem: &[&[u8]],
+    require_non_empty_pem: bool,
+) -> Result<rustls::ClientConfig, TlsError> {
+    let mut tls = client_config_with_options(
+        include_webpki_roots,
+        include_native_roots,
+        extra_roots_pem,
+        require_non_empty_pem,
+    )?;
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(tls)
+}
+
 pub fn client_config(
     include_webpki_roots: bool,
     extra_roots_pem: &[&[u8]],
