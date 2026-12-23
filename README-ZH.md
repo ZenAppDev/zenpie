@@ -33,7 +33,7 @@
 | --- | --- | --- |
 | **macOS**（Apple 芯片） | `zenpie-v<ver>-aarch64-apple-darwin.dmg`<br>`zenpie-v<ver>-aarch64-apple-darwin.tar.gz` | **桌面端 + 命令行。** 把 `ZenPie.app` 拖进「应用程序」再打开，它会自动设好 `ZENPIE_GUI=1`。也可以在终端运行 `./zenpie --gui` 或 `./zenpie serve`。 |
 | **Windows**（x64 或 ARM64） | `zenpie-v<ver>-*-pc-windows-msvc.zip` | **桌面端 + 命令行。** 解压后双击 `zenpie.exe`，或运行 `.\zenpie.exe --gui`。发布版首次打开会自动安装到 `%USERPROFILE%\.zenpie\bin\zenpie.exe`，并创建桌面与开始菜单快捷方式。设置 `ZENPIE_NO_INSTALL=1` 可开启便携模式。 |
-| **Linux**（x64 或 ARM64） | `zenpie-v<ver>-*-unknown-linux-musl.tar.gz`<br>`ghcr.io/zenappdev/zenpie:latest`<br>`ghcr.io/zenappdev/zenpie:v<ver>` | **无头服务器 + 命令行。** 解压静态 musl 归档后运行 `./zenpie serve --headless`（支持空闲自动更新，或在服务管理器下运行 `./zenpie update apply --yes --no-relaunch`），或直接用 Docker 运行，不需要 X11 或 Wayland。用 `zenpie://connect?...` 配对码连到 Windows 或 macOS 桌面端。 |
+| **Linux**（x64 或 ARM64） | `zenpie-v<ver>-*-unknown-linux-musl.tar.gz`<br>`ghcr.io/zenappdev/zenpie:latest`<br>`ghcr.io/zenappdev/zenpie:v<ver>` | **无头服务器 + 命令行。** 解压静态 musl 归档后运行 `./zenpie serve --headless`（支持 `./zenpie update apply --yes` 与空闲自动更新），或直接用 Docker 运行，不需要 X11 或 Wayland。用 `zenpie://connect?...` 配对码连到 Windows 或 macOS 桌面端。 |
 
 ### 接入第一款 AI 工具
 

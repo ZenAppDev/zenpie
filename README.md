@@ -33,7 +33,7 @@
 | --- | --- | --- |
 | **macOS** (Apple Silicon) | `zenpie-v<ver>-aarch64-apple-darwin.dmg`<br>`zenpie-v<ver>-aarch64-apple-darwin.tar.gz` | **Desktop app and CLI.** Drag `ZenPie.app` into Applications and open it (sets `ZENPIE_GUI=1` automatically). In a terminal, run `./zenpie --gui` or `./zenpie serve`. |
 | **Windows** (x64 or ARM64) | `zenpie-v<ver>-*-pc-windows-msvc.zip` | **Desktop app and CLI.** Extract the ZIP and double-click `zenpie.exe`, or run `.\zenpie.exe --gui`. On first launch, a release build installs itself to `%USERPROFILE%\.zenpie\bin\zenpie.exe` and creates Desktop and Start Menu shortcuts. Set `ZENPIE_NO_INSTALL=1` for portable mode. |
-| **Linux** (x64 or ARM64) | `zenpie-v<ver>-*-unknown-linux-musl.tar.gz`<br>`ghcr.io/zenappdev/zenpie:latest`<br>`ghcr.io/zenappdev/zenpie:v<ver>` | **Headless server and CLI.** Extract the static musl archive and run `./zenpie serve --headless` (supports `./zenpie update apply --yes --no-relaunch` under a service manager or idle auto-updates), or run the Docker image without X11 or Wayland. Pair it with the desktop app on Windows or macOS using a `zenpie://connect?...` pairing URI. |
+| **Linux** (x64 or ARM64) | `zenpie-v<ver>-*-unknown-linux-musl.tar.gz`<br>`ghcr.io/zenappdev/zenpie:latest`<br>`ghcr.io/zenappdev/zenpie:v<ver>` | **Headless server and CLI.** Extract the static musl archive and run `./zenpie serve --headless` (supports `./zenpie update apply --yes` and idle auto-updates), or run the Docker image without X11 or Wayland. Pair it with the desktop app on Windows or macOS using a `zenpie://connect?...` pairing URI. |
 
 ### Connect your first AI coding tool
 

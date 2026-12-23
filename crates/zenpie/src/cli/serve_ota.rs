@@ -571,19 +571,7 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
                         relaunch_args.push(h.to_string_lossy().into_owned());
                     }
                 } else if let Some(prev) = prev_daemon {
-                    if let Some(h) = home {
-                        relaunch_args.push("--home".to_string());
-                        relaunch_args.push(h.to_string_lossy().into_owned());
-                    }
-                    relaunch_args.push("serve".to_string());
-                    if let Some(addr) = prev.inference_addr {
-                        relaunch_args.push("--inference-addr".to_string());
-                        relaunch_args.push(addr);
-                    }
-                    if let Some(addr) = prev.admin_addr {
-                        relaunch_args.push("--admin-addr".to_string());
-                        relaunch_args.push(addr);
-                    }
+                    relaunch_args = build_daemon_relaunch_args(home, &prev);
                 }
                 prepared.manifest.relaunch_args = relaunch_args;
                 if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&prepared.manifest)
@@ -657,15 +645,68 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
     }
 }
 
-struct RunningDaemonAddresses {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RunningDaemonLaunchConfig {
     inference_addr: Option<String>,
     admin_addr: Option<String>,
+    headless: bool,
+    allow_stdio_mcp: bool,
+}
+
+fn parse_running_daemon_launch(status: &serde_json::Value) -> RunningDaemonLaunchConfig {
+    RunningDaemonLaunchConfig {
+        inference_addr: status
+            .get("inference_addr")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        admin_addr: status
+            .get("admin_addr")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        headless: status
+            .get("headless")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        allow_stdio_mcp: status
+            .get("allow_stdio_mcp")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    }
+}
+
+fn build_daemon_relaunch_args(
+    home: Option<&PathBuf>,
+    prev: &RunningDaemonLaunchConfig,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(h) = home {
+        args.push("--home".to_string());
+        args.push(h.to_string_lossy().into_owned());
+    }
+    args.push("serve".to_string());
+    if prev.headless {
+        args.push("--headless".to_string());
+        if prev.allow_stdio_mcp {
+            args.push("--allow-stdio-mcp".to_string());
+        }
+    }
+    if let Some(addr) = prev.inference_addr.as_deref() {
+        args.push("--inference-addr".to_string());
+        args.push(addr.to_string());
+    }
+    if let Some(addr) = prev.admin_addr.as_deref() {
+        args.push("--admin-addr".to_string());
+        args.push(addr.to_string());
+    }
+    args
 }
 
 fn stop_running_daemon_and_wait(
     home: Option<&PathBuf>,
     deadline: Duration,
-) -> Option<RunningDaemonAddresses> {
+) -> Option<RunningDaemonLaunchConfig> {
     let d = dirs(home).ok()?;
     stop_daemon_at_runtime(&d.runtime, deadline)
 }
@@ -673,7 +714,7 @@ fn stop_running_daemon_and_wait(
 fn stop_daemon_at_runtime(
     runtime_dir: &Path,
     deadline: Duration,
-) -> Option<RunningDaemonAddresses> {
+) -> Option<RunningDaemonLaunchConfig> {
     let primary_ep = zenpie_x::ipc::Endpoint::for_runtime(runtime_dir);
     let legacy_ep = zenpie_x::ipc::Endpoint::for_legacy_runtime(runtime_dir);
     let rt = runtime();
@@ -696,18 +737,7 @@ fn stop_daemon_at_runtime(
     };
     let status_val: serde_json::Value = zenpie_x::json::from_slice(&status_raw).ok()?;
     let status = status_val.get("ok")?;
-    let addrs = RunningDaemonAddresses {
-        inference_addr: status
-            .get("inference_addr")
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
-        admin_addr: status
-            .get("admin_addr")
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
-    };
+    let launch = parse_running_daemon_launch(status);
     let prev_pid = zenpie_x::daemon::extract_status_pid(status);
     let loopback_addrs = zenpie_x::daemon::extract_status_addrs(status);
     let ipc_stop_ok = rt
@@ -720,11 +750,11 @@ fn stop_daemon_at_runtime(
     if !ipc_stop_ok {
         let _ = rt.block_on(try_http_shutdown_at_runtime(
             runtime_dir,
-            addrs.admin_addr.as_deref(),
+            launch.admin_addr.as_deref(),
         ));
     }
 
-    let admin_addr_for_wait = addrs.admin_addr.clone();
+    let admin_addr_for_wait = launch.admin_addr.clone();
     let runtime_dir_buf = runtime_dir.to_path_buf();
     rt.block_on(async move {
         let started = tokio::time::Instant::now();
@@ -768,7 +798,7 @@ fn stop_daemon_at_runtime(
         endpoint.cleanup_stale_socket().await;
     });
     rt.shutdown_timeout(Duration::from_secs(2));
-    Some(addrs)
+    Some(launch)
 }
 
 async fn try_http_shutdown_at_runtime(runtime_dir: &Path, admin_addr: Option<&str>) -> bool {
@@ -863,4 +893,71 @@ pub(crate) fn drain_daemon_for_manifest(manifest_path: &Path) {
         return;
     };
     let _ = stop_daemon_at_runtime(&runtime_dir, Duration::from_secs(15));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_daemon_relaunch_args_preserves_headless_and_stdio_flags() {
+        let status = serde_json::json!({
+            "inference_addr": "0.0.0.0:3625",
+            "admin_addr": "0.0.0.0:3626",
+            "headless": true,
+            "allow_stdio_mcp": false,
+        });
+        let parsed = parse_running_daemon_launch(&status);
+        let home = PathBuf::from("/data/zenpie");
+        let args = build_daemon_relaunch_args(Some(&home), &parsed);
+        assert_eq!(
+            args,
+            vec![
+                "--home",
+                "/data/zenpie",
+                "serve",
+                "--headless",
+                "--inference-addr",
+                "0.0.0.0:3625",
+                "--admin-addr",
+                "0.0.0.0:3626",
+            ]
+        );
+
+        let with_stdio = parse_running_daemon_launch(&serde_json::json!({
+            "inference_addr": "0.0.0.0:3625",
+            "admin_addr": "0.0.0.0:3626",
+            "headless": true,
+            "allow_stdio_mcp": true,
+        }));
+        let stdio_args = build_daemon_relaunch_args(None, &with_stdio);
+        assert_eq!(
+            stdio_args,
+            vec![
+                "serve",
+                "--headless",
+                "--allow-stdio-mcp",
+                "--inference-addr",
+                "0.0.0.0:3625",
+                "--admin-addr",
+                "0.0.0.0:3626",
+            ]
+        );
+
+        let standard = parse_running_daemon_launch(&serde_json::json!({
+            "inference_addr": "127.0.0.1:3625",
+            "admin_addr": "127.0.0.1:3626",
+        }));
+        let standard_args = build_daemon_relaunch_args(None, &standard);
+        assert_eq!(
+            standard_args,
+            vec![
+                "serve",
+                "--inference-addr",
+                "127.0.0.1:3625",
+                "--admin-addr",
+                "127.0.0.1:3626",
+            ]
+        );
+    }
 }
