@@ -28,8 +28,12 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
         match cmd {
             "status" => {
                 let mut val = zenpie_x::json::to_value(s.status_snapshot()).unwrap_or(Value::Null);
+                let headless = !s.host_policy.allow_dylib_plugins;
+                let stdio_mcp = s.allow_stdio_mcp;
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("pid".into(), json!(std::process::id()));
+                    obj.insert("headless".into(), json!(headless));
+                    obj.insert("allow_stdio_mcp".into(), json!(stdio_mcp));
                 }
                 Ok(val)
             }
@@ -377,6 +381,14 @@ mod tests {
     use zenpie_x::dirs::Dirs;
 
     fn make_shared(http_policy: HttpPolicy) -> (tempfile::TempDir, Arc<Shared>) {
+        make_shared_with(http_policy, HostPolicy::default(), true)
+    }
+
+    fn make_shared_with(
+        http_policy: HttpPolicy,
+        host_policy: HostPolicy,
+        allow_stdio_mcp: bool,
+    ) -> (tempfile::TempDir, Arc<Shared>) {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dirs = Dirs::under(tmp.path());
         dirs.ensure().expect("ensure dirs");
@@ -387,9 +399,9 @@ mod tests {
             instance_id: "inst_test".into(),
             key,
             config: GatewayConfig::default(),
-            host_policy: HostPolicy::default(),
+            host_policy,
             http_policy,
-            allow_stdio_mcp: true,
+            allow_stdio_mcp,
             guard,
             safe_mode: false,
         })
@@ -497,5 +509,24 @@ mod tests {
         assert_eq!(arr_after[0]["label"], "cursor-dev");
         assert_eq!(arr_after[0]["agent"], "cursor");
         assert_eq!(arr_after[0]["models"], json!(["gpt-5"]));
+    }
+
+    #[tokio::test]
+    async fn status_reports_headless_and_allow_stdio_mcp_flags() {
+        let (_tmp1, default_shared) = make_shared(HttpPolicy::default());
+        let req = zenpie_x::json::to_vec(&json!({"cmd": "status"})).expect("json");
+        let default_raw = handle(Arc::clone(&default_shared), req.clone()).await;
+        let default_resp: Value = zenpie_x::json::from_slice(&default_raw).expect("resp");
+        let ok = &default_resp["ok"];
+        assert_eq!(ok["headless"], json!(false));
+        assert_eq!(ok["allow_stdio_mcp"], json!(true));
+
+        let policy = HostPolicy::headless();
+        let (_tmp2, headless_shared) = make_shared_with(HttpPolicy::default(), policy, false);
+        let headless_raw = handle(Arc::clone(&headless_shared), req).await;
+        let headless_resp: Value = zenpie_x::json::from_slice(&headless_raw).expect("resp");
+        let ok = &headless_resp["ok"];
+        assert_eq!(ok["headless"], json!(true));
+        assert_eq!(ok["allow_stdio_mcp"], json!(false));
     }
 }

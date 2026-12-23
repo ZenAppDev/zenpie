@@ -10,7 +10,7 @@ use archive::{extract_verified_binaries, parse_checksum_sidecar};
 use replace::{apply_manifest_atomic, lock_path_for};
 
 #[test]
-fn target_spec_supports_macos_windows_and_skips_linux_native() {
+fn target_spec_supports_macos_windows_and_linux_musl() {
     assert_eq!(
         target_spec("macos", "aarch64"),
         Some(("aarch64-apple-darwin", "tar.gz"))
@@ -23,8 +23,15 @@ fn target_spec_supports_macos_windows_and_skips_linux_native() {
         target_spec("windows", "aarch64"),
         Some(("aarch64-pc-windows-msvc", "zip"))
     );
-    assert_eq!(target_spec("linux", "x86_64"), None);
-    assert_eq!(target_spec("linux", "aarch64"), None);
+    assert_eq!(
+        target_spec("linux", "x86_64"),
+        Some(("x86_64-unknown-linux-musl", "tar.gz"))
+    );
+    assert_eq!(
+        target_spec("linux", "aarch64"),
+        Some(("aarch64-unknown-linux-musl", "tar.gz"))
+    );
+    assert_eq!(target_spec("linux", "arm"), None);
     assert_eq!(target_spec("macos", "x86_64"), None);
 }
 
@@ -906,4 +913,33 @@ fn release_offer_parses_trimmed_body_and_manifest_defaults_missing_notes() {
             .expect("legacy manifest deserializes");
     assert_eq!(legacy_manifest.release_notes, None);
     assert_eq!(legacy_manifest.notes_url, None);
+}
+
+#[test]
+fn linux_musl_selects_tar_gz_asset_and_skips_incomplete_release() {
+    let dl_base = "https://github.com/ZenAppDev/zenpie";
+    let linux_asset = "zenpie-v0.3.0-aarch64-unknown-linux-musl.tar.gz";
+    let win_only_asset = "zenpie-v0.3.1-x86_64-pc-windows-msvc.zip";
+    let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.2.2");
+    cfg.os = "linux".into();
+    cfg.arch = "aarch64".into();
+    let current = SemVer::parse("0.2.2").expect("semver");
+
+    let rel_win_raw = make_release_json(dl_base, "v0.3.1", false, false, win_only_asset);
+    let rel_linux_raw = make_release_json(dl_base, "v0.3.0", false, false, linux_asset);
+    let rel_win: GithubRelease =
+        crate::json::from_str(&rel_win_raw.to_string()).expect("parse v0.3.1");
+    let rel_linux: GithubRelease =
+        crate::json::from_str(&rel_linux_raw.to_string()).expect("parse v0.3.0");
+
+    let offer = select_best_from_list(vec![rel_win, rel_linux], &cfg, &current)
+        .expect("select ok")
+        .expect("linux musl offer");
+    let expected_dl = format!("{dl_base}/releases/download/v0.3.0/{linux_asset}");
+    let expected_sha = format!("{expected_dl}.sha256");
+    assert_eq!(offer.version, "0.3.0");
+    assert_eq!(offer.asset_name, linux_asset);
+    assert!(!offer.is_zip);
+    assert_eq!(offer.download_url, expected_dl);
+    assert_eq!(offer.checksum_url, expected_sha);
 }

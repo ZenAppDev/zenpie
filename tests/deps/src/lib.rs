@@ -79,6 +79,8 @@ pub const GATEWAY_ROOTS: &[&str] = &["zenpie-gateway", "zenpie-host", "zenpie-co
 pub const PLATFORMS: &[(&str, &str)] = &[
     ("aarch64-apple-darwin", "macos"),
     ("x86_64-unknown-linux-gnu", "linux"),
+    ("x86_64-unknown-linux-musl", "linux"),
+    ("aarch64-unknown-linux-musl", "linux"),
     ("x86_64-pc-windows-msvc", "windows"),
 ];
 

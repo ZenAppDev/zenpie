@@ -7,7 +7,7 @@
   <p>
     <a href="https://zenappdev.com/"><img alt="官方网站" src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-zenappdev.com-1C1C21?style=for-the-badge"></a>
     <a href="https://github.com/ZenAppDev/zenpie/releases"><img alt="下载 ZenPie" src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%20ZenPie-2563EB?style=for-the-badge"></a>
-    <br><sub>Windows · macOS · Linux（Docker 镜像）</sub>
+    <br><sub>Windows · macOS · Linux</sub>
   </p>
   <p>
     <a href="https://zenappdev.com/">官方网站</a> ·
@@ -25,7 +25,7 @@
 
 **Windows** 与 **macOS** 只提供一个 `zenpie` 程序，按三种独立进程模式运行：`zenpie serve` 纯无头后台运行网关与插件；`zenpie --tray` 常驻系统托盘图标与按需浮窗（macOS 仅菜单栏图标，不占 Dock）；`zenpie --gui` 运行主界面并连接本地网关，关闭窗口即保存当前页与窗口位置并退出主界面进程，释放内存与显存，托盘和网关继续在后台常驻。
 
-**Linux** 提供官方多架构 Docker 镜像 `ghcr.io/zenappdev/zenpie`，支持 `linux/amd64` 与 `linux/arm64`。
+**Linux** 同时提供静态链接的 musl 无头单二进制归档（`x86_64-unknown-linux-musl` 与 `aarch64-unknown-linux-musl`，包含命令行与 `zenpie serve`，无 X11/Wayland 与 glibc 版本依赖）以及官方多架构 Docker 镜像 `ghcr.io/zenappdev/zenpie`（支持 `linux/amd64` 与 `linux/arm64`）。
 
 [官方网站](https://zenappdev.com/) · [GitHub 发布页](https://github.com/ZenAppDev/zenpie/releases)
 
@@ -33,7 +33,7 @@
 | --- | --- | --- |
 | **macOS**（Apple 芯片） | `zenpie-v<ver>-aarch64-apple-darwin.dmg`<br>`zenpie-v<ver>-aarch64-apple-darwin.tar.gz` | **桌面端 + 命令行。** 把 `ZenPie.app` 拖进「应用程序」再打开，它会自动设好 `ZENPIE_GUI=1`。也可以在终端运行 `./zenpie --gui` 或 `./zenpie serve`。 |
 | **Windows**（x64 或 ARM64） | `zenpie-v<ver>-*-pc-windows-msvc.zip` | **桌面端 + 命令行。** 解压后双击 `zenpie.exe`，或运行 `.\zenpie.exe --gui`。发布版首次打开会自动安装到 `%USERPROFILE%\.zenpie\bin\zenpie.exe`，并创建桌面与开始菜单快捷方式。设置 `ZENPIE_NO_INSTALL=1` 可开启便携模式。 |
-| **Linux**（x64 或 ARM64） | `ghcr.io/zenappdev/zenpie:latest`<br>`ghcr.io/zenappdev/zenpie:v<ver>` | **无头 Docker 服务器。** 直接用 Docker 运行，不需要 X11 或 Wayland。用 `zenpie://connect?...` 配对码连到 Windows 或 macOS 桌面端。 |
+| **Linux**（x64 或 ARM64） | `zenpie-v<ver>-*-unknown-linux-musl.tar.gz`<br>`ghcr.io/zenappdev/zenpie:latest`<br>`ghcr.io/zenappdev/zenpie:v<ver>` | **无头服务器 + 命令行。** 解压静态 musl 归档后运行 `./zenpie serve --headless`（支持 `./zenpie update apply --yes` 与空闲自动更新），或直接用 Docker 运行，不需要 X11 或 Wayland。用 `zenpie://connect?...` 配对码连到 Windows 或 macOS 桌面端。 |
 
 ### 接入第一款 AI 工具
 
@@ -77,7 +77,7 @@ zenpie key rotate <key-id>
 
 ### 石墨工作台、实时观测、多代理分流与加密同步
 
-- **安静的石墨界面、实时观测、多代理分流与空闲自动更新。** 默认提供石墨浅色与石墨深色两套配色，并内置多套通过 WCAG AA 对比度校验的主题，支持按需下载开源字体与低占用系统托盘驻留。总览页实时呈现请求的执行阶段（连接、思考、调用工具、回答），完成或客户端取消时顺滑退出且空闲零占用。装上可选的用量统计观察者插件后，可查看响应式额度与指标卡片、请求模型与实际返回模型不一致提醒，以及 `580px` 请求详情抽屉（含 8 分区面积图、全宽 20×10 华夫格与按需脱敏提示词预览）；在托盘浮窗里点任意请求可直达详情。在「设置 → 网络与代理」中可维护多个命名代理网关，按系统功能、模型供应商和 AI 工具分别配置分流策略。Windows 与 macOS 支持经四重校验的单二进制空闲自动更新：检测到新版本后后台预下载，在网关连续空闲 60 秒且无在途请求或未保存编辑时静默重启生效（可在「设置 → 关于」或 `zenpie update auto` 开关，Linux Docker 镜像默认禁用）。
+- **安静的石墨界面、实时观测、多代理分流与空闲自动更新。** 默认提供石墨浅色与石墨深色两套配色，并内置多套通过 WCAG AA 对比度校验的主题，支持按需下载开源字体与低占用系统托盘驻留。总览页实时呈现请求的执行阶段（连接、思考、调用工具、回答），完成或客户端取消时顺滑退出且空闲零占用。装上可选的用量统计观察者插件后，可查看响应式额度与指标卡片、请求模型与实际返回模型不一致提醒，以及 `580px` 请求详情抽屉（含 8 分区面积图、全宽 20×10 华夫格与按需脱敏提示词预览）；在托盘浮窗里点任意请求可直达详情。在「设置 → 网络与代理」中可维护多个命名代理网关，按系统功能、模型供应商和 AI 工具分别配置分流策略。Windows、macOS 与原生 Linux 二进制均支持经四重校验的单二进制空闲自动更新：检测到新版本后后台预下载，在网关连续空闲 60 秒且无在途请求或未保存编辑时静默重启生效（可在「设置 → 关于」或 `zenpie update auto` 开关，Docker 镜像默认通过 `ZENPIE_NO_UPDATE=1` 禁用）。
 - **用自己的私有 GitHub 仓库全量同步多台电脑。** 你的路由、别名、模型与上下文策略、联网搜索策略、供应商与模型可见性、密钥池拓扑、MCP 配置、中间件与观察者管线、协议配置、期望插件清单、配置方案、全局规则（`AGENTS.md`）、技能清单、本机自建技能、AI 工具同步策略、桌面外观偏好以及可选的远程服务器列表，都会统一同步到你自己的私有仓库。开启凭据同步后，供应商 API 密钥（以及可选的远程服务器密钥）会由独立的 256 位 `SyncKey` 在宿主机端到端加密（`AES-256-GCM` + `HKDF-SHA256`，`enc:sync:v1:`）并写入 `secrets/secrets.enc.json` 一并上传，另一台电脑拉取后再用本机 `MasterKey` 重新封装保存。仅本机主密钥、同步恢复口令、上传令牌、本机网关访问密钥、每款 AI 工具的自动接入密钥、权限信任账本、本机代理配置（`config/network.toml`）、插件二进制、缓存、日志、窗口坐标和原生 AI 工具配置文件留在本地不上传。传输与三方合并规划由 `tools-git-sync` Wasm 插件经 HTTPS 直连 `api.github.com` 完成，有冲突先预览再决定，无需安装系统 `git` 或注册第三方云账号。
 
 ## 总体架构

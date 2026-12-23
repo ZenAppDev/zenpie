@@ -260,6 +260,8 @@ pub fn target_spec(os: &str, arch: &str) -> Option<(&'static str, &'static str)>
         ("macos", "aarch64") => Some(("aarch64-apple-darwin", "tar.gz")),
         ("windows", "x86_64") => Some(("x86_64-pc-windows-msvc", "zip")),
         ("windows", "aarch64") => Some(("aarch64-pc-windows-msvc", "zip")),
+        ("linux", "x86_64") => Some(("x86_64-unknown-linux-musl", "tar.gz")),
+        ("linux", "aarch64") => Some(("aarch64-unknown-linux-musl", "tar.gz")),
         _ => None,
     }
 }
