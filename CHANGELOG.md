@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-23
+
 ### Changed
 
 - 重构计费模式、费用归因与多维用量明细：扩展 `BillingMode::parse` 并新增 `BillingMode::from_provider_descriptor`，将 `coding` / `agent_plan` / `step_plan` / `builder` / `personal` / `nexus` 等套餐归类为 `subscription`，将 `local` / 回环地址 / `ollama` 归类为 `local`，并支持按 KeyPool `sk-cp-` 前缀识别订阅套餐；推理请求默认归类为 `Chat`，仅在实际发生工具调用或联网搜索后升级为 `ToolUse` / `WebSearch`，同时在携带工具定义时保留压缩、标题、摘要、自动检查与建议等辅助用途识别；`RequestTrace` 新增可选字段 `cache_saved_usd`、`purpose`、`purpose_tag`、`billing_mode`、`route_name`、`provider`、`key_label`、`cache_write_1h_tokens`、`first_text_ms`、`generation_ms`；`UsageSummaryDto` 新增 `avg_thinking_ms`，`UsageTracesQuery` 新增 `range` / `now_ms` / `day_start_ms` / `tz_offset_mins` 筛选；同步升级 `observer-usage`（0.2.2，含账本 v2→v3 自动迁移）与 `observer-budget`（0.1.1），修复桌面端 KPI 卡片、明细表阈值与展开/收起、费用趋势图图例、请求行标签及下钻筛选。
@@ -571,7 +573,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/ZenAppDev/zenpie/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ZenAppDev/zenpie/compare/v0.1.9...v0.2.0
 [0.1.9]: https://github.com/ZenAppDev/zenpie/compare/v0.1.8...v0.1.9
