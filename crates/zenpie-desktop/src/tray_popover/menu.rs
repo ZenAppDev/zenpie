@@ -15,7 +15,7 @@ use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, wei
 
 use super::{
     PopoverDismissCallback, PopoverEventCallback, PopupWindowController, popup_border_color,
-    popup_gradient, popup_surface_alpha, status_dot_color,
+    popup_surface_alpha, status_dot_color,
 };
 
 pub fn desired_quick_menu_height(text_scale: f32) -> f32 {
@@ -115,9 +115,8 @@ impl TrayMenuView {
         let dot_color = status_dot_color(&p, &snap);
 
         let is_windows = cfg!(target_os = "windows");
-        let frosted_alpha = popup_surface_alpha(&p, true, is_windows);
-        let grad = popup_gradient(&p, is_windows);
-        let solid_bg = c_alpha(p.elevated, frosted_alpha);
+        let surface_alpha = popup_surface_alpha(&p, true, is_windows);
+        let solid_bg = c_alpha(p.elevated, surface_alpha);
         let border = popup_border_color(&p, is_windows);
 
         let mut open_main = false;
@@ -150,8 +149,7 @@ impl TrayMenuView {
             .rounded(14.0)
             .overflow_hidden()
             .border(1.0, border)
-            .when_some(grad, |col, g| col.bg_gradient(g))
-            .when(grad.is_none(), |col| col.bg(solid_bg))
+            .bg(solid_bg)
             .p(6.0)
             .gap(2.0)
             .show(|ui| {

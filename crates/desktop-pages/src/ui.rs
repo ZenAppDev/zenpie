@@ -29,13 +29,13 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use zenpie_agent::ExternalSkill;
 
 use crate::session::{SessionWakeSlot, Update};
-use crate::shell::{CapabilityPlugin, NavGroupId, NavModel, PageId};
+use crate::shell::{CapabilityPlugin, NavModel, PageId};
 use crate::tokens::{
-    AccentPreset, AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset,
-    WindowBackdrop, sidebar_collapsed, size,
+    AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset, WindowBackdrop,
+    sidebar_collapsed, size,
 };
 
-use components::{c_alpha, gradient_from_spec};
+use components::c;
 use state::{FontDownloadOutcome, LiveMatrix};
 
 pub use state::TOAST_AUTO_DISMISS;
@@ -70,7 +70,6 @@ pub struct ShellView {
     mode: ThemeMode,
     theme_preset: ThemePreset,
     appearance_mode: AppearanceMode,
-    accent: AccentPreset,
     ui_font: Option<String>,
     mono_font: Option<String>,
     startup_ui_font: Option<String>,
@@ -96,7 +95,6 @@ pub struct ShellView {
     brand_dark: Option<Bitmap>,
     capabilities: Vec<CapabilityPlugin>,
     nav: NavModel,
-    expanded_groups: BTreeSet<NavGroupId>,
     page: PageId,
     drawer: bool,
     live: Option<LiveMatrix>,
@@ -145,7 +143,6 @@ impl std::fmt::Debug for ShellView {
         f.debug_struct("ShellView")
             .field("mode", &self.mode)
             .field("theme_preset", &self.theme_preset)
-            .field("accent", &self.accent)
             .field("page", &self.page)
             .finish_non_exhaustive()
     }
@@ -159,30 +156,12 @@ impl ShellView {
         let brand_dark = brand_icon_dark();
         let theme_preset = mode.default_preset();
         let appearance_mode = mode.appearance_mode();
-        let accent = AccentPreset::default();
-        let palette = Palette::for_preset(theme_preset, accent);
-
-        let mut expanded_groups = BTreeSet::new();
-        for id in [
-            NavGroupId::Agents,
-            NavGroupId::Capabilities,
-            NavGroupId::ModelsGateway,
-            NavGroupId::Insights,
-            NavGroupId::Settings,
-        ] {
-            if id.default_expanded() {
-                expanded_groups.insert(id);
-            }
-        }
-        if let Some(parent) = page.parent_group() {
-            expanded_groups.insert(parent);
-        }
+        let palette = Palette::resolve(theme_preset, mode == ThemeMode::Dark);
 
         let mut view = Self {
             mode,
             theme_preset,
             appearance_mode,
-            accent,
             ui_font: None,
             mono_font: None,
             startup_ui_font: None,
@@ -208,7 +187,6 @@ impl ShellView {
             brand_dark,
             capabilities,
             nav,
-            expanded_groups,
             page: PageId::Overview,
             drawer,
             live: None,
@@ -274,6 +252,13 @@ impl ShellView {
         }
         if !matches!(self.page, PageId::Agents | PageId::AgentDefaults) {
             self.clear_agent_sheets();
+        }
+        if self.page != PageId::Providers {
+            self.models_ui.provider_modal_open = false;
+        }
+        if self.page != PageId::Routing {
+            self.models_ui.route_editor.detail_modal_open = false;
+            self.models_ui.route_editor.composer_open = false;
         }
         if self.page != PageId::Overview {
             self.flow_canvas_state.reset();
@@ -386,12 +371,7 @@ impl ShellView {
         ui.column()
             .fill()
             .font(active_ui_font)
-            .when_some(p.shell_gradient, |col, grad| {
-                col.bg_gradient(gradient_from_spec(grad))
-            })
-            .when(p.shell_gradient.is_none(), |col| {
-                col.bg(c_alpha(p.sidebar, p.shell_alpha))
-            })
+            .bg(c(p.sidebar))
             .show(|ui| {
                 self.top_bar(ui, effective_collapsed);
 
@@ -399,14 +379,12 @@ impl ShellView {
                     self.sidebar(ui, effective_collapsed);
 
                     ui.row().fill().pr(10.0).pb(10.0).show(|ui| {
-                        let sheet_border_alpha = if p.is_translucent() { 0.82 } else { 0.90 };
                         ui.column()
                             .fill()
                             .rounded(size::SHEET_RADIUS)
                             .overflow_hidden()
-                            .bg(c_alpha(p.canvas, p.canvas_alpha))
-                            .border(1.0, c_alpha(p.hairline, sheet_border_alpha))
-                            .when(!p.is_dark(), |col| col.shadow_sm())
+                            .bg(c(p.canvas))
+                            .border(1.0, c(p.hairline))
                             .show(|ui| {
                                 self.remote_workspace_banner(ui);
                                 self.ota_workspace_banner(ui);

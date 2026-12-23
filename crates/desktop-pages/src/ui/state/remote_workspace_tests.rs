@@ -4,7 +4,7 @@ use zenpie_decl::PageLayout;
 
 use super::{LiveMatrix, PaletteAction};
 use crate::session::{LiveOverview, Update, WorkspaceTarget};
-use crate::shell::{CapabilityPlugin, NavGroupId, NavNode, PageId, SettingsSection};
+use crate::shell::{CapabilityPlugin, NavNode, PageId, SettingsSection};
 use crate::tokens::ThemeMode;
 use crate::ui::ShellView;
 
@@ -71,17 +71,12 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
     shell.rebuild_nav();
     assert_eq!(shell.current_page(), PageId::Providers);
 
-    shell.expanded_groups.insert(NavGroupId::Settings);
     shell.apply_session_update(Update::WorkspaceState {
         active: WorkspaceTarget::Remote("srv-a".into()),
         local_inference_url: "http://127.0.0.1:3625".into(),
         servers: Vec::new(),
     });
     assert_eq!(shell.current_page(), PageId::Overview);
-    assert!(
-        !shell.expanded_groups.contains(&NavGroupId::Settings),
-        "switching to remote must collapse Settings group by default"
-    );
     assert!(
         !nav_contains_page(&shell, &PageId::Skills),
         "switching to remote must clear local Skills menu before remote overview arrives"
@@ -194,7 +189,6 @@ fn switching_to_remote_defaults_to_overview_and_blocks_local_only_pages() {
     });
     assert_eq!(shell.current_page(), PageId::Overview);
 
-    shell.expanded_groups.insert(NavGroupId::Settings);
     let mut off = Offscreen::new(1120.0, 720.0, 1.0).expect("offscreen renderer");
     let mut ctx = Context::new(Theme::light());
     ctx.frame(&mut off, &mut shell);

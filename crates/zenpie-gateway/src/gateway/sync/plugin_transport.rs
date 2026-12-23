@@ -415,6 +415,17 @@ fn preview_bytes_redacted(path: &str, bytes: Option<&Vec<u8>>) -> String {
     }
 }
 
+fn json_schema_version(bytes: &[u8]) -> Option<u64> {
+    let Value::Object(obj) = zenpie_x::json::from_slice::<Value>(bytes).ok()? else {
+        return None;
+    };
+    Some(
+        obj.get("schema_version")
+            .and_then(Value::as_u64)
+            .unwrap_or(1),
+    )
+}
+
 pub(super) struct MergeInputs<'a> {
     pub(super) base_hashes: &'a BTreeMap<String, String>,
     pub(super) local_files: &'a BTreeMap<String, Vec<u8>>,
@@ -447,24 +458,47 @@ pub(super) async fn plan_merge(
         .iter()
         .map(|(k, v)| (k.clone(), sha256_hex(v)))
         .collect();
-    let local_ts: Map<String, Value> = all_keys
-        .iter()
-        .filter_map(|k| {
-            input
-                .local_updated_at
+    let remote_default_ts = input.remote_manifest.map(|m| m.updated_at).unwrap_or(0);
+    let mut local_ts = Map::new();
+    let mut remote_ts = Map::new();
+    for k in &all_keys {
+        let mut l = input.local_updated_at.get(k).copied().unwrap_or(0);
+        let has_remote_ts = input
+            .remote_manifest
+            .is_some_and(|m| m.file_updated_at.contains_key(k));
+        let mut r = input
+            .remote_manifest
+            .and_then(|m| m.file_updated_at.get(k).copied())
+            .unwrap_or(remote_default_ts);
+        if input.policy == SyncConflictPolicy::LatestWins {
+            let local_ver = input
+                .local_files
                 .get(k)
-                .map(|ts| (k.clone(), json!(ts)))
-        })
-        .collect();
-    let remote_ts: Map<String, Value> = input
-        .remote_manifest
-        .map(|m| {
-            m.file_updated_at
-                .iter()
-                .map(|(k, ts)| (k.clone(), json!(ts)))
-                .collect()
-        })
-        .unwrap_or_default();
+                .and_then(|b| json_schema_version(b));
+            let remote_ver = input
+                .remote_files
+                .get(k)
+                .and_then(|b| json_schema_version(b));
+            match (local_ver, remote_ver) {
+                (Some(lv), Some(rv)) if lv > rv => {
+                    l = l.max(r).saturating_add(1);
+                }
+                (Some(lv), Some(rv)) if rv > lv => {
+                    r = r.max(l).saturating_add(1);
+                }
+                _ if l == r && (l > 0 || input.local_files.contains_key(k)) => {
+                    l = l.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+        if l > 0 || input.local_updated_at.contains_key(k) {
+            local_ts.insert(k.clone(), json!(l));
+        }
+        if r > 0 || has_remote_ts {
+            remote_ts.insert(k.clone(), json!(r));
+        }
+    }
     let res_json: Map<String, Value> = input
         .resolutions
         .iter()

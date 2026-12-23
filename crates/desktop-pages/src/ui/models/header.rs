@@ -49,6 +49,7 @@ pub(super) enum HeaderAction {
         instance_id: String,
     },
     CancelDeleteCustom,
+    Close,
 }
 
 pub(super) enum InactiveDetailAction {
@@ -61,6 +62,7 @@ pub(super) enum InactiveDetailAction {
         host: PluginHost,
         expected_sha256: String,
     },
+    Close,
 }
 
 pub(super) struct ProviderHeaderParams<'a> {
@@ -131,9 +133,9 @@ pub(super) fn render_provider_header(
                     });
                 });
 
-                if let Some(inst) = &group.custom_instance {
-                    let confirming = params.pending_delete_std == Some(inst.id.as_str());
-                    ui.row().items_center().gap(6.0).show(|ui| {
+                ui.row().items_center().gap(8.0).show(|ui| {
+                    if let Some(inst) = &group.custom_instance {
+                        let confirming = params.pending_delete_std == Some(inst.id.as_str());
                         if ui.button("编辑").outline().clicked() {
                             action = Some(HeaderAction::EditCustom {
                                 plugin_id: group.plugin_id.clone(),
@@ -156,9 +158,7 @@ pub(super) fn render_provider_header(
                         } else if ui.button("删除").danger().ghost().clicked() {
                             action = Some(HeaderAction::RequestDeleteCustom(inst.id.clone()));
                         }
-                    });
-                } else if let Some(toggle) = &params.plugin_toggle {
-                    ui.row().items_center().gap(8.0).show(|ui| {
+                    } else if let Some(toggle) = &params.plugin_toggle {
                         label(
                             ui,
                             type_scale::SUB,
@@ -193,8 +193,18 @@ pub(super) fn render_provider_header(
                                 }
                             },
                         );
-                    });
-                }
+                    }
+                    if ui
+                        .button("关闭")
+                        .icon(IconName::Close)
+                        .icon_only()
+                        .ghost()
+                        .tooltip("关闭")
+                        .clicked()
+                    {
+                        action = Some(HeaderAction::Close);
+                    }
+                });
             });
 
         if group.variants.len() > 1 {
@@ -355,6 +365,16 @@ pub(super) fn render_inactive_provider_detail(
                                     });
                                 }
                             });
+                            if ui
+                                .button("关闭")
+                                .icon(IconName::Close)
+                                .icon_only()
+                                .ghost()
+                                .tooltip("关闭")
+                                .clicked()
+                            {
+                                action = Some(InactiveDetailAction::Close);
+                            }
                         });
                     });
             });
@@ -469,6 +489,7 @@ mod tests {
         shell.reduce_motion = true;
         shell.live = Some(live);
         shell.models_ui.selected_group = Some("provider-openai".into());
+        shell.models_ui.provider_modal_open = true;
 
         let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");
         let mut ctx = Context::new(Theme::light());
@@ -518,13 +539,6 @@ mod tests {
                 .iter()
                 .any(|(_, n)| n.label() == Some("启用供应商")),
             "inactive provider detail must render 启用供应商 CTA"
-        );
-        assert!(
-            !ctx.accessibility()
-                .nodes
-                .iter()
-                .any(|(_, n)| n.label() == Some("启用")),
-            "inactive provider list in left rail must not render redundant 启用 button"
         );
 
         let off_rect = LAST_PROVIDER_TOGGLE_RECT

@@ -509,10 +509,6 @@ fn route_and_alias_submissions_validate_via_router_plugin_and_surface_errors() {
 fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
     use zenpie_api::{ProtocolCapabilities, ProtocolPair};
 
-    use super::route_editor::ROUTE_RAIL_W;
-
-    assert!((ROUTE_RAIL_W - 260.0).abs() < f32::EPSILON);
-
     let (mut live, _rx) = LiveMatrix::new_for_test();
     live.router_status = Some(active_router_status());
     live.plugin_ui_cache
@@ -589,6 +585,7 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
     shell.reduce_motion = true;
     shell.live = Some(live);
 
+    shell.models_ui.route_editor.detail_modal_open = true;
     let coding_px = render_routing_offscreen(&mut shell, false);
     shell.models_ui.route_editor.selected_item = Some("route::fast".into());
     let fast_px = render_routing_offscreen(&mut shell, false);
@@ -627,18 +624,13 @@ fn master_detail_routes_and_protocol_workspace_interactions_update_frames() {
         let _ = std::fs::create_dir_all(&dir);
         let fonts = crate::ui::build_font_set(None, None);
         let dump_frame = |sh: &mut ShellView, dark: bool, filename: &str| {
-            let preset = if dark {
-                crate::tokens::ThemePreset::GraphiteDark
-            } else {
-                crate::tokens::ThemePreset::GraphiteLight
-            };
+            let preset = crate::tokens::ThemePreset::GoogleBlue;
             let appearance = if dark {
                 crate::tokens::AppearanceMode::Dark
             } else {
                 crate::tokens::AppearanceMode::Light
             };
-            let palette =
-                crate::tokens::Palette::for_preset(preset, crate::tokens::AccentPreset::Graphite);
+            let palette = crate::tokens::Palette::resolve(preset, dark);
             sh.theme_preset = preset;
             sh.appearance_mode = appearance;
             sh.palette = palette;

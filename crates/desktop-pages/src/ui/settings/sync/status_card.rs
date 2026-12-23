@@ -132,18 +132,10 @@ impl ShellView {
                         {
                             actions.sync_cmd = Some(Command::SyncFetch);
                         }
-                        if ui
-                            .button("预览更新")
-                            .ghost()
-                            .disabled(!has_remote)
-                            .clicked()
-                        {
-                            actions.sync_cmd = Some(Command::SyncPull { apply: false });
-                        }
                     });
                     ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
                         if ui
-                            .button("拉取到本机")
+                            .button("仅拉取")
                             .outline()
                             .disabled(!has_remote)
                             .clicked()
@@ -151,7 +143,7 @@ impl ShellView {
                             actions.sync_cmd = Some(Command::SyncPull { apply: true });
                         }
                         if ui
-                            .button("推送到仓库")
+                            .button("立即同步")
                             .primary()
                             .disabled(!has_remote)
                             .clicked()
@@ -194,8 +186,8 @@ impl ShellView {
             format!("每 {} 分钟检查更新", sync.config.auto_fetch_interval_mins)
         };
         let conflict_desc = match sync.config.conflict_policy {
-            SyncConflictPolicy::Manual => "暂停由我决定",
-            _ => "自动保留较新版本",
+            SyncConflictPolicy::Manual => "暂停手动选择",
+            _ => "智能覆盖（新配置优先）",
         };
 
         hairline_h(ui, &p);
@@ -240,18 +232,23 @@ impl ShellView {
                 .gap(16.0)
                 .show(|ui| {
                     label(ui, type_scale::SUB, p.text_secondary, "最近同步与待处理项");
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
+                    let summary = if sync.conflicts.is_empty() {
+                        format!(
+                            "{} · 待拉取 {} · 待推送 {}",
+                            format_synced_ago(sync.last_synced_at),
+                            sync.remote_ahead.len(),
+                            sync.local_ahead.len(),
+                        )
+                    } else {
                         format!(
                             "{} · 待拉取 {} · 待推送 {} · 冲突 {}",
                             format_synced_ago(sync.last_synced_at),
                             sync.remote_ahead.len(),
                             sync.local_ahead.len(),
                             sync.conflicts.len()
-                        ),
-                    );
+                        )
+                    };
+                    label(ui, type_scale::SUB, p.text_secondary, summary);
                 });
         });
     }

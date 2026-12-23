@@ -140,9 +140,9 @@ impl FlowCanvasView {
         let dark = palette.is_dark();
 
         let stage_bg = if dark {
-            c(0x11151E).alpha(if palette.is_translucent() { 0.52 } else { 0.72 })
+            c(0x11151E).alpha(0.72)
         } else {
-            c(0xF6F8FB).alpha(if palette.is_translucent() { 0.62 } else { 0.88 })
+            c(0xF6F8FB).alpha(0.88)
         };
 
         let compact_header = self.last_width > 0.0 && self.last_width < 760.0;

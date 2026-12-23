@@ -271,6 +271,7 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
     let mut shell = ShellView::new(PageId::Routing, ThemeMode::Light, true);
     shell.live = Some(live);
     shell.models_ui.route_editor.selected_item = Some("route::coding-auto".into());
+    shell.models_ui.route_editor.detail_modal_open = true;
 
     let collect_labels = |shell: &mut ShellView| -> Vec<String> {
         let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("cpui offscreen");
@@ -285,36 +286,24 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
 
     let auto_labels = collect_labels(&mut shell);
     assert!(
-        auto_labels.iter().any(|l| l == "自定义路由（2）"),
-        "expected 自定义路由（2） rail heading, got {auto_labels:?}"
+        auto_labels.iter().any(|l| l == "自定义路由 (2)"),
+        "expected 自定义路由 (2) tab chip, got {auto_labels:?}"
     );
     assert!(
-        auto_labels.iter().any(|l| l == "默认路由"),
-        "expected 默认路由 rail footer heading, got {auto_labels:?}"
+        auto_labels.iter().any(|l| l == "默认：coding-auto"),
+        "expected 默认：coding-auto header pill, got {auto_labels:?}"
     );
     assert!(
         auto_labels.iter().any(|l| l == "删除路由"),
         "expected 删除路由 detail action, got {auto_labels:?}"
     );
     assert!(
-        auto_labels.iter().any(|l| l == "3/3"),
-        "expected direct models rail badge 3/3 when all 3 models are enabled, got {auto_labels:?}"
+        auto_labels.iter().any(|l| l == "直连模型 (3/3)"),
+        "expected direct models tab chip 直连模型 (3/3) when all 3 models are enabled, got {auto_labels:?}"
     );
     assert!(
         !auto_labels.iter().any(|l| l.contains("线路")),
         "routing page must replace all 线路 copy with 路由, got {auto_labels:?}"
-    );
-    let direct_pos = auto_labels
-        .iter()
-        .position(|l| l == "直连模型")
-        .expect("expected 直连模型 rail entry");
-    let custom_heading_pos = auto_labels
-        .iter()
-        .position(|l| l == "自定义路由（2）")
-        .expect("expected 自定义路由（2） rail heading");
-    assert!(
-        direct_pos < custom_heading_pos,
-        "直连模型 rail entry (idx {direct_pos}) must appear above 自定义路由 heading (idx {custom_heading_pos})"
     );
     assert!(
         auto_labels.iter().any(|l| l == "顺序"),
@@ -477,6 +466,7 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         snap.direct_models
     );
 
+    shell.models_ui.route_editor.active_tab = 1;
     shell.models_ui.route_editor.selected_item = Some("direct".into());
     shell.models_ui.route_editor.selected_direct_model = None;
     let direct_labels = collect_labels(&mut shell);
@@ -554,17 +544,13 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
         let mut ctx = Context::new(Theme::light());
         ctx.frame(&mut off, &mut shell);
 
-        let direct_rail_bounds =
-            find_node_bounds(&ctx, "直连模型").expect("expected 直连模型 rail entry");
-        let custom_heading_bounds = find_node_bounds(&ctx, "自定义路由（2）")
-            .expect("expected 自定义路由（2） rail heading");
         assert!(
-            direct_rail_bounds.3 <= custom_heading_bounds.1,
-            "直连模型 ({direct_rail_bounds:?}) must be rendered above 自定义路由（2） ({custom_heading_bounds:?})"
+            find_node_bounds(&ctx, "自定义路由 (2)").is_some(),
+            "expected 自定义路由 (2) tab chip"
         );
         assert!(
-            find_node_bounds(&ctx, "2/3").is_some(),
-            "expected direct models rail badge to show 2/3 when 1 of 3 direct models is disabled"
+            find_node_bounds(&ctx, "直连模型 (2/3)").is_some(),
+            "expected direct models tab chip to show 直连模型 (2/3) when 1 of 3 direct models is disabled"
         );
 
         let search_bounds = ctx
@@ -798,7 +784,7 @@ fn route_editor_and_composer_render_derive_and_save_reasoning_efforts() {
             .iter()
             .filter(|l| l.as_str() == "直连模型")
             .count(),
-        1,
+        0,
         "direct model detail header must not render a duplicate 直连模型 tag, got {direct_detail_labels:?}"
     );
 

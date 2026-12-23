@@ -217,6 +217,15 @@ pub fn set_agent_on_assignment(
         _ => BTreeSet::new(),
     };
 
+    if !column_agents.is_empty() {
+        let valid: BTreeSet<String> = column_agents
+            .iter()
+            .map(|a| canonical_agent_id(a))
+            .filter(|a| !a.is_empty())
+            .collect();
+        set.retain(|id| valid.contains(id));
+    }
+
     if enable_cell {
         set.insert(target_norm);
     } else {

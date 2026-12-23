@@ -316,8 +316,8 @@ impl ShellView {
                 } else {
                     "折叠左侧导航栏为图标栏".into()
                 },
-                subtitle: "在 228px 抽屉与 64px 紧凑图标栏间切换（Ctrl/Cmd B）".into(),
-                keywords: "sidebar collapse expand drawer rail".into(),
+                subtitle: "在展开导航栏与紧凑图标栏间切换（Ctrl/Cmd B）".into(),
+                keywords: "sidebar collapse expand rail".into(),
                 action: PaletteAction::ToggleSidebar,
             },
         ]);
@@ -483,7 +483,7 @@ impl ShellView {
                     .p(14.0)
                     .gap(10.0)
                     .rounded(size::DIALOG_RADIUS)
-                    .bg(c_alpha(p.elevated, p.elevated_alpha))
+                    .bg(c(p.elevated))
                     .border(1.0, c(p.border_strong))
                     .shadow(sh_blur, sh_off, sh_col)
                     .opacity(shown)

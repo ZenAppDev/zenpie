@@ -22,11 +22,15 @@ use self::plugin_tab::{PluginTabAction, build_plugin_tab_snapshot};
 use self::remote_peer_detail::{RemotePeerDetailAction, render_remote_peer_detail};
 pub(in crate::ui) use self::routing::resolve_router_engine_availability;
 use super::ShellView;
-use super::components::{c, empty_state_card, hairline_h, scroll_column};
+use super::components::{
+    c, empty_state_card, hairline_h, modal_window_sized, padded_page, page_header_bar,
+    scroll_column,
+};
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
 use crate::session::Command;
 use crate::shell::{PageId, PluginCategory, PluginSection};
+use crate::ui::motion::modal_progress;
 use cpui::Ui;
 use cpui_icons::IconName;
 use desktop_widgets::ui::models::catalog::{
@@ -36,7 +40,7 @@ use desktop_widgets::ui::models::catalog::{
 };
 use desktop_widgets::ui::models::custom_std::CustomStdOutcome;
 use desktop_widgets::ui::models::rail::{
-    ProviderRailParams, RailAction, render_provider_left_rail,
+    GridAction, ProviderGridParams, render_provider_card_grid,
 };
 use std::collections::BTreeSet;
 use zenpie_api::PeerInfo;
@@ -143,12 +147,14 @@ impl ShellView {
         let peer_refs: Vec<&PeerInfo> = filtered_peers.iter().collect();
         let inactive_refs: Vec<&InstalledPluginRow> = inactive_plugins.iter().collect();
 
-        let mut rail_action: Option<RailAction> = None;
+        let mut grid_action: Option<GridAction> = None;
         let mut open_market_empty = false;
         let mut open_custom_empty: Option<String> = None;
         let mut remote_peer_action: Option<RemotePeerDetailAction> = None;
         let mut inactive_action: Option<InactiveDetailAction> = None;
+        let mut close_modal = false;
 
+        let modal_open = self.models_ui.provider_modal_open;
         let selected_peer = active_key
             .strip_prefix("peer::")
             .and_then(|pid| filtered_peers.iter().find(|pr| pr.id == pid))
@@ -175,161 +181,227 @@ impl ShellView {
         let selected_active_pid = selected_group
             .as_ref()
             .map(|group| self.active_plan_id_for_group(group));
-        let tab_snapshots = selected_group.as_ref().map(|group| {
-            let active_pid = selected_active_pid
-                .as_deref()
-                .unwrap_or(group.plugin_id.as_str());
-            match self.models_ui.provider_tab {
-                ProviderDetailTab::Keys => (
-                    Some(build_keys_tab_snapshot(self, live, group, active_pid)),
-                    None,
-                    None,
-                ),
-                ProviderDetailTab::Models => (
-                    None,
-                    Some(build_models_tab_snapshot(live, group, active_pid)),
-                    None,
-                ),
-                ProviderDetailTab::PluginConfig => (
-                    None,
-                    None,
-                    Some(build_plugin_tab_snapshot(self, live, group, active_pid)),
-                ),
-            }
-        });
+        let tab_snapshots = if modal_open {
+            selected_group.as_ref().map(|group| {
+                let active_pid = selected_active_pid
+                    .as_deref()
+                    .unwrap_or(group.plugin_id.as_str());
+                match self.models_ui.provider_tab {
+                    ProviderDetailTab::Keys => (
+                        Some(build_keys_tab_snapshot(self, live, group, active_pid)),
+                        None,
+                        None,
+                    ),
+                    ProviderDetailTab::Models => (
+                        None,
+                        Some(build_models_tab_snapshot(live, group, active_pid)),
+                        None,
+                    ),
+                    ProviderDetailTab::PluginConfig => (
+                        None,
+                        None,
+                        Some(build_plugin_tab_snapshot(self, live, group, active_pid)),
+                    ),
+                }
+            })
+        } else {
+            None
+        };
 
         if let (Some(group), Some((Some(snap), _, _))) = (&selected_group, &tab_snapshots) {
             self.models_ui.maybe_consume_pending_key_input(group, snap);
         }
 
-        self.models_ui
-            .remote_peer_detail
-            .sync_and_poll(ui, selected_peer.as_ref().map(|p| p.id.as_str()));
+        if modal_open {
+            self.models_ui
+                .remote_peer_detail
+                .sync_and_poll(ui, selected_peer.as_ref().map(|p| p.id.as_str()));
+        }
 
         let detailed_models = live.detailed_models.clone();
-        ui.row().fill().bg(c(p.canvas)).overflow_hidden().show(|ui| {
+        let reduce_motion = self.reduce_motion();
+        let has_sub_overlay = self.models_ui.login_overlay.is_open
+            || self.models_ui.custom_std_overlay.is_open()
+            || self.models_ui.key_sheets.has_open_sheet()
+            || self.models_ui.keys_tab.is_key_dialog_open();
+        let allow_provider_escape = !has_sub_overlay;
+        let show_empty = (self.models_ui.location_filter != 2
+            && groups.is_empty()
+            && inactive_plugins.is_empty())
+            || (self.models_ui.location_filter == 2 && filtered_peers.is_empty())
+            || (self.models_ui.location_filter == 0
+                && groups.is_empty()
+                && filtered_peers.is_empty()
+                && inactive_plugins.is_empty());
 
-            rail_action = render_provider_left_rail(
-                ui,
-                &p,
-                &mut self.models_ui.provider_search_query,
-                &mut self.models_ui.location_filter,
-                &mut self.models_ui.inactive_folded_open,
-                ProviderRailParams {
-                    live,
-                    groups: &groups,
-                    peers: &peer_refs,
-                    inactive_plugins: &inactive_refs,
-                    active_key: &active_key,
-                    custom_plugin_id: custom_plugin_id.clone(),
-                },
-            );
-
-
-            ui.column().fill().show(|ui| {
-                if let Some(peer) = &selected_peer {
-                    let is_probing = live.probing_servers.contains(&peer.id);
-                    remote_peer_action = render_remote_peer_detail(
+        ui.column()
+            .fill()
+            .bg(c(p.canvas))
+            .overflow_hidden()
+            .show(|ui| {
+                padded_page(ui).gap(14.0).show(|ui| {
+                    page_header_bar(
                         ui,
                         &p,
-                        peer,
-                        &detailed_models,
-                        is_probing,
-                        &mut self.models_ui.remote_peer_detail,
-                    );
-                } else if let Some(inactive) = &selected_inactive {
-                    inactive_action = render_inactive_provider_detail(
-                        ui,
-                        &p,
-                        inactive,
-                        live.plugin_icon_svg(&inactive.id),
-                    );
-                } else if let Some(group) = &selected_group {
-                    let active_pid = selected_active_pid
-                        .as_deref()
-                        .unwrap_or(group.plugin_id.as_str());
-                    let plugin_toggle = (!group.is_custom_endpoint)
-                        .then(|| {
-                            installed
-                                .iter()
-                                .find(|pl| pl.id == group.plugin_id)
-                                .map(|pl| ProviderPluginToggle {
-                                    plugin_id: pl.id.clone(),
-                                    host: pl.host,
-                                    enabled: pl.enabled,
-                                    disabled: !pl.pending_reasons.is_empty(),
-                                })
-                        })
-                        .flatten();
-                    header_action = render_provider_header(
-                        ui,
-                        &p,
-                        ProviderHeaderParams {
-                            group,
-                            icon_svg: live.plugin_icon_svg(&group.plugin_id),
-                            active_provider_id: active_pid,
-                            active_tab: self.models_ui.provider_tab,
-                            pending_delete_std: self
-                                .models_ui
-                                .pending_delete_std_instance
-                                .as_deref(),
-                            plugin_toggle,
+                        "模型供应商",
+                        Some("点击任意供应商卡片，在对话框中管理密钥、可用模型与连接设置"),
+                        |ui| {
+                            if let Some(pid) = &custom_plugin_id
+                                && ui.button("+ 自定义供应商").outline().clicked()
+                            {
+                                open_custom_empty = Some(pid.clone());
+                            }
+                            if ui.button("插件市场").primary().clicked() {
+                                open_market_empty = true;
+                            }
                         },
                     );
-                    hairline_h(ui, &p);
 
-
-                    ui.column().fill().show(|ui| {
-                        if let Some((keys_snap, models_snap, plugin_snap)) = &tab_snapshots {
-                            if let Some(snap) = keys_snap {
-                                keys_action = self.models_ui.keys_tab.render(ui, &p, &tx, snap);
-                            } else if let Some(snap) = models_snap {
-                                models_action =
-                                    self.models_ui.models_tab.render(ui, &p, &tx, snap);
-                            } else if let Some(snap) = plugin_snap {
-                                plugin_action =
-                                    self.models_ui.plugin_tab.render(ui, &p, &tx, snap);
-                            }
-                        }
-                    });
-                } else {
-                    scroll_column(ui).p(28.0).show(|ui| {
-                        let searching = !search_query.trim().is_empty();
-                        empty_state_card(
+                    scroll_column(ui).gap(14.0).pb(24.0).show(|ui| {
+                        grid_action = render_provider_card_grid(
                             ui,
                             &p,
-                            IconName::Cpu,
-                            if searching {
-                                "没有找到匹配的供应商或模型"
-                            } else {
-                                "尚未启用模型供应商"
-                            },
-                            if searching {
-                                "请尝试更换关键词，或点击左侧栏底部「+ 自定义供应商」接入任意兼容模型服务。"
-                            } else {
-                                "可从插件市场安装常用模型供应商，或点击「+ 自定义供应商」直接接入任意兼容 OpenAI Chat / OpenAI Responses / Anthropic Messages / Google Gemini 协议的服务。"
-                            },
-                            |ui| {
-                                ui.row().gap(8.0).show(|ui| {
-                                    if let Some(pid) = &custom_plugin_id
-                                        && ui.button("+ 自定义供应商").outline().clicked()
-                                    {
-                                        open_custom_empty = Some(pid.clone());
-                                    }
-                                    if ui
-                                        .button("去插件市场安装供应商")
-                                        .primary()
-                                        .clicked()
-                                    {
-                                        open_market_empty = true;
-                                    }
-                                });
+                            &mut self.models_ui.provider_search_query,
+                            &mut self.models_ui.location_filter,
+                            &mut self.models_ui.inactive_folded_open,
+                            ProviderGridParams {
+                                live,
+                                groups: &groups,
+                                peers: &peer_refs,
+                                inactive_plugins: &inactive_refs,
                             },
                         );
+
+                        if show_empty {
+                            let searching = !search_query.trim().is_empty();
+                            empty_state_card(
+                                ui,
+                                &p,
+                                IconName::Cpu,
+                                if searching {
+                                    "没有找到匹配的供应商或模型"
+                                } else {
+                                    "尚未启用模型供应商"
+                                },
+                                if searching {
+                                    "请尝试更换关键词，或点击右上角「+ 自定义供应商」接入任意兼容模型服务。"
+                                } else {
+                                    "可从插件市场安装常用模型供应商，或点击「+ 自定义供应商」直接接入任意兼容 OpenAI Chat / OpenAI Responses / Anthropic Messages / Google Gemini 协议的服务。"
+                                },
+                                |ui| {
+                                    ui.row().gap(8.0).show(|ui| {
+                                        if let Some(pid) = &custom_plugin_id
+                                            && ui.button("+ 自定义供应商").outline().clicked()
+                                        {
+                                            open_custom_empty = Some(pid.clone());
+                                        }
+                                        if ui
+                                            .button("去插件市场安装供应商")
+                                            .primary()
+                                            .clicked()
+                                        {
+                                            open_market_empty = true;
+                                        }
+                                    });
+                                },
+                            );
+                        }
                     });
+                });
+
+                if modal_open && (selected_peer.is_some() || selected_inactive.is_some() || selected_group.is_some()) {
+                    let progress = modal_progress(ui, "provider-detail-modal", true, reduce_motion);
+                    let modal = modal_window_sized(
+                        ui,
+                        &p,
+                        840.0,
+                        700.0,
+                        progress,
+                        allow_provider_escape,
+                        |ui| {
+                            if let Some(peer) = &selected_peer {
+                                let is_probing = live.probing_servers.contains(&peer.id);
+                                remote_peer_action = render_remote_peer_detail(
+                                    ui,
+                                    &p,
+                                    peer,
+                                    &detailed_models,
+                                    is_probing,
+                                    &mut self.models_ui.remote_peer_detail,
+                                );
+                            } else if let Some(inactive) = &selected_inactive {
+                                inactive_action = render_inactive_provider_detail(
+                                    ui,
+                                    &p,
+                                    inactive,
+                                    live.plugin_icon_svg(&inactive.id),
+                                );
+                            } else if let Some(group) = &selected_group {
+                                let active_pid = selected_active_pid
+                                    .as_deref()
+                                    .unwrap_or(group.plugin_id.as_str());
+                                let plugin_toggle = (!group.is_custom_endpoint)
+                                    .then(|| {
+                                        installed
+                                            .iter()
+                                            .find(|pl| pl.id == group.plugin_id)
+                                            .map(|pl| ProviderPluginToggle {
+                                                plugin_id: pl.id.clone(),
+                                                host: pl.host,
+                                                enabled: pl.enabled,
+                                                disabled: !pl.pending_reasons.is_empty(),
+                                            })
+                                    })
+                                    .flatten();
+                                ui.column().fill().show(|ui| {
+                                    header_action = render_provider_header(
+                                        ui,
+                                        &p,
+                                        ProviderHeaderParams {
+                                            group,
+                                            icon_svg: live.plugin_icon_svg(&group.plugin_id),
+                                            active_provider_id: active_pid,
+                                            active_tab: self.models_ui.provider_tab,
+                                            pending_delete_std: self
+                                                .models_ui
+                                                .pending_delete_std_instance
+                                                .as_deref(),
+                                            plugin_toggle,
+                                        },
+                                    );
+                                    hairline_h(ui, &p);
+
+                                    ui.column().fill().show(|ui| {
+                                        if let Some((keys_snap, models_snap, plugin_snap)) =
+                                            &tab_snapshots
+                                        {
+                                            if let Some(snap) = keys_snap {
+                                                keys_action = self
+                                                    .models_ui
+                                                    .keys_tab
+                                                    .render(ui, &p, &tx, snap);
+                                            } else if let Some(snap) = models_snap {
+                                                models_action = self
+                                                    .models_ui
+                                                    .models_tab
+                                                    .render(ui, &p, &tx, snap);
+                                            } else if let Some(snap) = plugin_snap {
+                                                plugin_action = self
+                                                    .models_ui
+                                                    .plugin_tab
+                                                    .render(ui, &p, &tx, snap);
+                                            }
+                                        }
+                                    });
+                                });
+                            }
+                        },
+                    );
+                    if modal.should_close() && !has_sub_overlay {
+                        close_modal = true;
+                    }
                 }
             });
-        });
 
         if let Some(login_done) = self.models_ui.login_overlay.render(ui, &p, &tx) {
             self.push_toast(login_done, false);
@@ -371,13 +443,17 @@ impl ShellView {
             }
         }
 
-        if let Some(act) = rail_action {
+        if close_modal {
+            self.models_ui.provider_modal_open = false;
+        }
+        if let Some(act) = grid_action {
             match act {
-                RailAction::SelectKey(k) => {
+                GridAction::SelectKey(k) => {
                     self.models_ui.pending_open_key_input = None;
                     self.models_ui.selected_group = Some(k);
+                    self.models_ui.provider_modal_open = true;
                 }
-                RailAction::ConfirmPlugin {
+                GridAction::ConfirmPlugin {
                     id,
                     host,
                     expected_sha256,
@@ -388,12 +464,6 @@ impl ShellView {
                         host,
                         expected_sha256,
                     });
-                }
-                RailAction::OpenCustomStd(Some(pid)) => {
-                    self.models_ui.custom_std_overlay.open(pid, None);
-                }
-                RailAction::OpenCustomStd(None) | RailAction::OpenMarketplace => {
-                    self.open_plugins(PluginSection::Marketplace, PluginCategory::Provider);
                 }
             }
         }
@@ -422,6 +492,9 @@ impl ShellView {
                     }
                     self.push_toast(msg, false);
                 }
+                RemotePeerDetailAction::Close => {
+                    self.models_ui.provider_modal_open = false;
+                }
             }
         }
         if let Some(act) = inactive_action {
@@ -445,6 +518,9 @@ impl ShellView {
                         host,
                         expected_sha256,
                     });
+                }
+                InactiveDetailAction::Close => {
+                    self.models_ui.provider_modal_open = false;
                 }
             }
         }
@@ -501,6 +577,9 @@ impl ShellView {
                 }
                 HeaderAction::CancelDeleteCustom => {
                     self.models_ui.pending_delete_std_instance = None;
+                }
+                HeaderAction::Close => {
+                    self.models_ui.provider_modal_open = false;
                 }
             }
         }

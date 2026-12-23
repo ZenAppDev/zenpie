@@ -1,8 +1,7 @@
 use super::components::{c, c_alpha};
 use super::font_store;
 use crate::tokens::{
-    AccentPreset, AppearanceMode, Palette, ThemePreset, WindowBackdrop, clamp_text_scale, fonts,
-    size, type_scale,
+    AppearanceMode, Palette, ThemePreset, WindowBackdrop, clamp_text_scale, fonts, size, type_scale,
 };
 use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use cpui::{
@@ -52,9 +51,9 @@ pub fn palette_to_cpui_theme(p: &Palette, reduce_motion: bool) -> Theme {
     let base = if dark { Theme::dark() } else { Theme::light() };
 
     Theme {
-        background: c_alpha(p.canvas, p.canvas_alpha),
+        background: c(p.canvas),
         foreground: c(p.text_primary),
-        surface: c_alpha(p.elevated, p.elevated_alpha),
+        surface: c(p.elevated),
         muted: c(p.surface_container),
         muted_foreground: c(p.text_secondary),
         border: c(p.hairline),
@@ -91,13 +90,9 @@ pub fn palette_to_cpui_theme(p: &Palette, reduce_motion: bool) -> Theme {
     }
 }
 
-pub fn theme_pair_for(
-    preset: ThemePreset,
-    accent: AccentPreset,
-    reduce_motion: bool,
-) -> (Theme, Theme) {
-    let light_p = Palette::resolve(preset, accent, false);
-    let dark_p = Palette::resolve(preset, accent, true);
+pub fn theme_pair_for(preset: ThemePreset, reduce_motion: bool) -> (Theme, Theme) {
+    let light_p = Palette::resolve(preset, false);
+    let dark_p = Palette::resolve(preset, true);
     (
         palette_to_cpui_theme(&light_p, reduce_motion),
         palette_to_cpui_theme(&dark_p, reduce_motion),
@@ -282,11 +277,10 @@ pub fn apply_theme_to_ui(
     ui: &mut Ui<'_>,
     preset: ThemePreset,
     mode: AppearanceMode,
-    accent: AccentPreset,
     text_scale: f32,
     reduce_motion: bool,
 ) {
-    let (light, dark) = theme_pair_for(preset, accent, reduce_motion);
+    let (light, dark) = theme_pair_for(preset, reduce_motion);
     ui.set_themes(light, dark);
     ui.set_appearance(cpui_appearance(mode));
     ui.set_text_scale(TextScale::Fixed(clamp_text_scale(text_scale)));

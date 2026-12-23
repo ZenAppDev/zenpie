@@ -7,21 +7,12 @@ use zenpie_x::ota::UpdateState;
 
 use crate::pages::Status;
 use crate::session::OtaSnapshot;
-use crate::shell::NavGroupId;
 use crate::ui::ShellView;
 
 impl ShellView {
     pub(in crate::ui) fn toggle_sidebar_collapsed(&mut self) {
         self.sidebar_collapsed = !self.sidebar_collapsed;
         self.persist_prefs();
-    }
-
-    pub(in crate::ui) fn toggle_nav_group(&mut self, id: NavGroupId) {
-        if self.expanded_groups.contains(&id) {
-            self.expanded_groups.remove(&id);
-        } else {
-            self.expanded_groups.insert(id);
-        }
     }
 
     pub(in crate::ui) fn gateway_endpoint_and_status(&self) -> (String, Status) {

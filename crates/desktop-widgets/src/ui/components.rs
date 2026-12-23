@@ -1,8 +1,7 @@
 use crate::pages::Status;
-use crate::tokens::{GradientSpec, Palette, size, type_scale};
+use crate::tokens::{Palette, size, type_scale};
 use cpui::{
-    Color, Container, CursorIcon, Element, FontWeight, Gradient, Key, Place, Response, Scrollbar,
-    Text, Ui,
+    Color, Container, CursorIcon, Element, FontWeight, Key, Place, Response, Scrollbar, Text, Ui,
 };
 use cpui_icons::IconName;
 use std::fmt::Display;
@@ -20,15 +19,6 @@ pub fn c_alpha(v: u32, alpha: f32) -> Color {
 #[inline]
 pub fn weight(w: u16) -> FontWeight {
     FontWeight(w)
-}
-
-#[inline]
-pub fn gradient_from_spec(spec: GradientSpec) -> Gradient {
-    Gradient::linear(
-        spec.angle_deg,
-        c_alpha(spec.start_rgb, spec.start_alpha),
-        c_alpha(spec.end_rgb, spec.end_alpha),
-    )
 }
 
 #[inline]
@@ -55,8 +45,6 @@ pub fn status_soft_bg(p: &Palette, s: Status) -> u32 {
 pub fn state_layer_hover(p: &Palette, emphasized: bool) -> Color {
     if emphasized {
         c_alpha(p.primary_container, if p.is_dark() { 0.85 } else { 0.92 })
-    } else if p.is_translucent() {
-        c_alpha(p.hover, if p.is_dark() { 0.62 } else { 0.72 })
     } else {
         c(p.hover)
     }
@@ -177,12 +165,11 @@ pub fn mono_text<'u, 'a>(
 
 #[inline(never)]
 fn mono_chip_dyn(ui: &mut Ui<'_>, p: &Palette, text: &dyn Display) {
-    let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
     ui.row()
         .px(6.0)
         .py(2.0)
         .rounded(size::COMPACT_CONTROL_RADIUS)
-        .bg(c_alpha(p.surface_container_high, bg_alpha))
+        .bg(c(p.surface_container_high))
         .items_center()
         .show(|ui| {
             mono_text(ui, p.text_secondary, text).truncate();
@@ -246,10 +233,6 @@ pub fn hairline_h(ui: &mut Ui<'_>, p: &Palette) {
     ui.row().w_fill().h(1.0).bg(c(p.hairline));
 }
 
-pub fn hairline_v(ui: &mut Ui<'_>, p: &Palette) {
-    ui.column().w(1.0).h_fill().bg(c(p.hairline));
-}
-
 pub fn section_divider(ui: &mut Ui<'_>, p: &Palette) {
     ui.column().w_fill().py(4.0).show(|ui| {
         hairline_h(ui, p);
@@ -257,20 +240,18 @@ pub fn section_divider(ui: &mut Ui<'_>, p: &Palette) {
 }
 
 pub fn surface_card<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, 'a> {
-    let border_alpha = if p.is_translucent() { 0.80 } else { 1.0 };
     ui.column()
         .w_fill()
         .rounded(size::CARD_RADIUS)
-        .bg(c_alpha(p.elevated, p.elevated_alpha))
-        .border(1.0, c_alpha(p.hairline, border_alpha))
+        .bg(c(p.elevated))
+        .border(1.0, c(p.hairline))
 }
 
 pub fn tonal_card<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, 'a> {
-    let alpha = if p.is_translucent() { 0.72 } else { 1.0 };
     ui.column()
         .w_fill()
         .rounded(size::CARD_RADIUS)
-        .bg(c_alpha(p.surface_container, alpha))
+        .bg(c(p.surface_container))
 }
 
 pub fn tonal_section<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, 'a> {
@@ -294,7 +275,7 @@ fn filter_chip_dyn(ui: &mut Ui<'_>, p: &Palette, text: &dyn Display, active: boo
             )
         })
         .when(!active, |r| {
-            r.bg(c_alpha(p.elevated, p.elevated_alpha))
+            r.bg(c(p.elevated))
                 .border(1.0, c(p.hairline))
                 .hover(|s| s.bg(hover_bg))
         })
@@ -447,10 +428,9 @@ pub fn info_pill(ui: &mut Ui<'_>, p: &Palette, text: impl Display) {
 
 #[inline(always)]
 pub fn subtle_pill(ui: &mut Ui<'_>, p: &Palette, text: impl Display) {
-    let bg_alpha = if p.is_translucent() { 0.78 } else { 1.0 };
     pill_box_dyn(
         ui,
-        c_alpha(p.surface_container_high, bg_alpha),
+        c(p.surface_container_high),
         p.text_secondary,
         12.0,
         16.0,
@@ -619,7 +599,7 @@ fn modal_window_sized_dyn(
                 .h(effective_h)
                 .overflow_hidden()
                 .rounded(size::DIALOG_RADIUS)
-                .bg(c_alpha(p.elevated, p.elevated_alpha))
+                .bg(c(p.elevated))
                 .border(1.0, border_col)
                 .shadow(blur, oy, shadow_col)
                 .when(offset_y > 0.0, |c| c.offset(0.0, offset_y))

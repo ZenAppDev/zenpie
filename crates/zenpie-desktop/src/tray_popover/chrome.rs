@@ -49,10 +49,18 @@ const TRACK_PAD: f32 = 3.0;
 const TRACK_BORDER: f32 = 1.0;
 const TRACK_GAP: f32 = 2.0;
 
-fn tab_natural_width(ui: &Ui<'_>, tab: PopoverTab, icon: bool) -> f32 {
-    let font = Font::ui(ui.theme().text_size(TAB_TEXT_SIZE)).weight(weight(TAB_ACTIVE_WEIGHT));
-    let label = ui.font_system().measure(font, tab.label());
-    TAB_PAD_X * 2.0 + label + if icon { TAB_ICON_SIZE + TAB_GAP } else { 0.0 }
+fn tab_natural_width(ui: &Ui<'_>, tab: PopoverTab, icon: bool, pad_x: f32) -> f32 {
+    let text_size = ui.theme().text_size(TAB_TEXT_SIZE);
+    let active_w = ui.font_system().measure(
+        Font::ui(text_size).weight(weight(TAB_ACTIVE_WEIGHT)),
+        tab.label(),
+    );
+    let idle_w = ui.font_system().measure(
+        Font::ui(text_size).weight(weight(TAB_IDLE_WEIGHT)),
+        tab.label(),
+    );
+    let label = active_w.max(idle_w).ceil() + 2.0;
+    pad_x * 2.0 + label + if icon { TAB_ICON_SIZE + TAB_GAP } else { 0.0 }
 }
 
 impl TrayPopoverView {
@@ -394,21 +402,31 @@ impl TrayPopoverView {
         let hover_bg = state_layer_hover(p, false);
         let mut picked = None;
 
-        let track_inner_width =
-            POPOVER_WIDTH - 2.0 * (TRACK_OUTER_PAD_X + TRACK_PAD + TRACK_BORDER);
+        let track_inner_width = ui.window_size().0.max(POPOVER_WIDTH)
+            - 2.0 * (TRACK_OUTER_PAD_X + TRACK_PAD + TRACK_BORDER);
         let gaps = TRACK_GAP * tabs.len().saturating_sub(1) as f32;
-        let icon_widths: Vec<f32> = tabs
-            .iter()
-            .map(|tab| tab_natural_width(ui, *tab, true))
-            .collect();
-        let show_icons = icon_widths.iter().sum::<f32>() + gaps <= track_inner_width;
-        let widths: Vec<f32> = if show_icons {
-            icon_widths
-        } else {
-            tabs.iter()
-                .map(|tab| tab_natural_width(ui, *tab, false))
-                .collect()
-        };
+        let tiers = [
+            (true, TAB_PAD_X),
+            (true, 6.0),
+            (false, TAB_PAD_X),
+            (false, 4.0),
+        ];
+        let (show_icons, pad_x, widths) = tiers
+            .into_iter()
+            .find_map(|(icons, pad)| {
+                let ws: Vec<f32> = tabs
+                    .iter()
+                    .map(|tab| tab_natural_width(ui, *tab, icons, pad))
+                    .collect();
+                (ws.iter().sum::<f32>() + gaps <= track_inner_width).then_some((icons, pad, ws))
+            })
+            .unwrap_or_else(|| {
+                let ws = tabs
+                    .iter()
+                    .map(|tab| tab_natural_width(ui, *tab, false, 4.0))
+                    .collect();
+                (false, 4.0, ws)
+            });
 
         ui.column()
             .w_fill()
@@ -437,7 +455,7 @@ impl TrayPopoverView {
                                 .w_fill()
                                 .min_w(natural)
                                 .h(28.0)
-                                .px(TAB_PAD_X)
+                                .px(pad_x)
                                 .rounded_full()
                                 .when(is_active, |r| r.bg(c(p.primary_container)))
                                 .when(!is_active, |r| r.hover(|s| s.bg(hover_bg)))

@@ -134,6 +134,7 @@ mod tests {
         let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
         shell.live = Some(live);
         shell.models_ui.selected_group = Some("provider-openai".into());
+        shell.models_ui.provider_modal_open = true;
         shell.models_ui.provider_tab = ProviderDetailTab::Models;
 
         let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");
@@ -223,6 +224,7 @@ mod tests {
         let mut shell = ShellView::new(PageId::Providers, ThemeMode::Light, true);
         shell.live = Some(live);
         shell.models_ui.selected_group = Some("provider-openai".into());
+        shell.models_ui.provider_modal_open = true;
         shell.models_ui.provider_tab = ProviderDetailTab::Models;
 
         let mut off = Offscreen::new(1280.0, 820.0, 1.0).expect("offscreen");

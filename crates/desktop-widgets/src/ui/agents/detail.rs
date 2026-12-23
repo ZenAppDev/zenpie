@@ -297,14 +297,12 @@ pub fn render_agent_detail_card(
                         });
                     });
 
-                    if !row.active {
-                        ui.row().items_center().gap(8.0).show(|ui| {
+                    ui.row().items_center().gap(8.0).show(|ui| {
+                        if !row.active {
                             if ui.button("启用插件").primary().clicked() {
                                 actions.push(AgentUiAction::EnablePlugin(pid.to_owned()));
                             }
-                        });
-                    } else if is_detected_active {
-                        ui.row().items_center().gap(10.0).show(|ui| {
+                        } else if is_detected_active {
                             if taken_over && is_local && flags.has_pending_changes {
                                 ui.row().items_center().gap(5.0).show(|ui| {
                                     dot(ui, p, Status::Warn);
@@ -347,8 +345,18 @@ pub fn render_agent_detail_card(
                                     policy: next,
                                 });
                             }
-                        });
-                    }
+                        }
+                        if ui
+                            .button("关闭")
+                            .icon(IconName::Close)
+                            .icon_only()
+                            .ghost()
+                            .tooltip("关闭")
+                            .clicked()
+                        {
+                            actions.push(AgentUiAction::CloseDetail);
+                        }
+                    });
                 });
 
 

@@ -5,8 +5,8 @@ use cpui::{FontKind, Ui};
 
 use crate::prefs::DesktopPrefs;
 use crate::tokens::{
-    AccentPreset, AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset,
-    clamp_text_scale, fonts, step_text_scale,
+    AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset, clamp_text_scale, fonts,
+    step_text_scale,
 };
 use crate::ui::theme_sync::{
     apply_theme_to_ui, apply_window_backdrop, live_mono_font_kind, live_ui_font_kind,
@@ -63,14 +63,12 @@ impl ShellView {
         mut self,
         preset: ThemePreset,
         appearance_mode: AppearanceMode,
-        accent: AccentPreset,
         reduce_motion: bool,
     ) -> Self {
         self.theme_preset = preset;
         self.appearance_mode = appearance_mode;
-        self.accent = accent;
         self.reduce_motion = reduce_motion;
-        self.system_is_dark = appearance_mode.resolve_dark(preset, preset.is_dark());
+        self.system_is_dark = appearance_mode.resolve_dark(false);
         self.refresh_palette();
         self.theme_sync_needed = true;
         self
@@ -128,7 +126,6 @@ impl ShellView {
     pub(in crate::ui) fn is_appearance_customized(&self) -> bool {
         self.theme_preset != ThemePreset::default()
             || self.appearance_mode != AppearanceMode::default()
-            || self.accent != AccentPreset::default()
             || self.ui_font.is_some()
             || self.mono_font.is_some()
             || (self.text_scale - DEFAULT_TEXT_SCALE).abs() > 0.001
@@ -139,7 +136,6 @@ impl ShellView {
     pub(in crate::ui) fn reset_appearance_defaults(&mut self, ui: &mut Ui<'_>) {
         self.theme_preset = ThemePreset::default();
         self.appearance_mode = AppearanceMode::default();
-        self.accent = AccentPreset::default();
         self.ui_font = None;
         self.mono_font = None;
         self.text_scale = DEFAULT_TEXT_SCALE;
@@ -157,7 +153,6 @@ impl ShellView {
     pub(in crate::ui) fn hydrate_prefs(&mut self, prefs: &DesktopPrefs) {
         self.theme_preset = prefs.theme_preset;
         self.appearance_mode = prefs.appearance_mode;
-        self.accent = prefs.accent;
         self.ui_font = prefs.ui_font.clone();
         self.mono_font = prefs.mono_font.clone();
         if !self.startup_fonts_captured {
@@ -174,10 +169,8 @@ impl ShellView {
     }
 
     pub(in crate::ui) fn refresh_palette(&mut self) {
-        let dark = self
-            .appearance_mode
-            .resolve_dark(self.theme_preset, self.system_is_dark);
-        self.palette = Palette::resolve(self.theme_preset, self.accent, dark);
+        let dark = self.appearance_mode.resolve_dark(self.system_is_dark);
+        self.palette = Palette::resolve(self.theme_preset, dark);
         self.mode = if self.palette.is_dark() {
             ThemeMode::Dark
         } else {
@@ -201,7 +194,6 @@ impl ShellView {
                 ui,
                 self.theme_preset,
                 self.appearance_mode,
-                self.accent,
                 self.text_scale,
                 self.reduce_motion,
             );
@@ -215,8 +207,6 @@ impl ShellView {
     }
 
     pub(in crate::ui) fn set_theme(&mut self, mode: ThemeMode, ui: &mut Ui<'_>) {
-        let dark = mode == ThemeMode::Dark;
-        self.theme_preset = self.theme_preset.with_polarity(dark);
         self.appearance_mode = mode.appearance_mode();
         self.refresh_palette();
         self.theme_sync_needed = true;
@@ -226,9 +216,6 @@ impl ShellView {
 
     pub(in crate::ui) fn set_theme_preset(&mut self, preset: ThemePreset, ui: &mut Ui<'_>) {
         self.theme_preset = preset;
-        if let Some(mode) = preset.fixed_appearance_mode() {
-            self.appearance_mode = mode;
-        }
         self.refresh_palette();
         self.theme_sync_needed = true;
         self.sync_window_theme(ui);
@@ -237,21 +224,9 @@ impl ShellView {
 
     pub(in crate::ui) fn set_appearance_mode(&mut self, mode: AppearanceMode, ui: &mut Ui<'_>) {
         self.appearance_mode = mode;
-        match mode {
-            AppearanceMode::Light => self.theme_preset = self.theme_preset.with_polarity(false),
-            AppearanceMode::Dark => self.theme_preset = self.theme_preset.with_polarity(true),
-            AppearanceMode::System => {
-                self.system_is_dark = ui.theme().is_dark();
-            }
+        if mode == AppearanceMode::System {
+            self.system_is_dark = ui.theme().is_dark();
         }
-        self.refresh_palette();
-        self.theme_sync_needed = true;
-        self.sync_window_theme(ui);
-        self.persist_prefs();
-    }
-
-    pub(in crate::ui) fn set_accent(&mut self, accent: AccentPreset, ui: &mut Ui<'_>) {
-        self.accent = accent;
         self.refresh_palette();
         self.theme_sync_needed = true;
         self.sync_window_theme(ui);

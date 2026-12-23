@@ -47,6 +47,45 @@ pub(super) fn reload_local_prefs(rt: &mut WorkspaceRuntime, tx: &UnboundedSender
     }
 }
 
+async fn refresh_after_remote_sync(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
+    rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
+    rt.refresh_local_peers().await;
+    rt.remote_health = probe_all_managed_servers(&rt.managed_nodes, Some(&rt.local_admin)).await;
+    rt.emit_workspace_state(tx);
+    if rt.active_workspace.is_local() {
+        push_global_rules(&rt.config_dir, tx);
+        let _ = tx.send(Update::Agents(
+            live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
+        ));
+    } else {
+        push_remote_global_rules(&rt.admin, tx).await;
+        let _ = tx.send(Update::Agents(
+            remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await,
+        ));
+    }
+    if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+        let _ = tx.send(s);
+    }
+    reload_local_prefs(rt, tx);
+    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+        spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
+    }
+}
+
+async fn install_and_notify_pending(
+    rt: &mut WorkspaceRuntime,
+    tx: &UnboundedSender<Update>,
+    pending: &[String],
+) {
+    let remaining = auto_install_pending_sync_plugins(rt, pending, tx).await;
+    if !remaining.is_empty() {
+        let _ = tx.send(Update::Notice(format!(
+            "以下同步插件未能自动安装：{}",
+            remaining.join("、")
+        )));
+    }
+}
+
 pub async fn dispatch_sync_and_io_command(
     rt: &mut WorkspaceRuntime,
     cmd: Command,
@@ -55,12 +94,20 @@ pub async fn dispatch_sync_and_io_command(
     match cmd {
         Command::SyncFetch => match rt.admin.sync_fetch().await {
             Ok(st) => {
-                let msg = format!(
-                    "远程仓库检查完成：待拉取 {} 项，待推送 {} 项，冲突 {} 项",
-                    st.remote_ahead.len(),
-                    st.local_ahead.len(),
-                    st.conflicts.len()
-                );
+                let msg = if st.conflicts.is_empty() {
+                    format!(
+                        "检查完成：待拉取 {} 项，待推送 {} 项",
+                        st.remote_ahead.len(),
+                        st.local_ahead.len()
+                    )
+                } else {
+                    format!(
+                        "检查完成：待拉取 {} 项，待推送 {} 项，冲突 {} 项",
+                        st.remote_ahead.len(),
+                        st.local_ahead.len(),
+                        st.conflicts.len()
+                    )
+                };
                 let _ = tx.send(Update::Sync(st));
                 let _ = tx.send(Update::Notice(msg));
             }
@@ -71,49 +118,16 @@ pub async fn dispatch_sync_and_io_command(
         Command::SyncPull { apply } => match rt.admin.sync_pull(apply).await {
             Ok(res) => {
                 let msg = if !res.conflicts.is_empty() {
-                    format!(
-                        "拉取已暂停：发现 {} 项配置冲突，请选择保留哪一版",
-                        res.conflicts.len()
-                    )
+                    format!("拉取已暂停：发现 {} 项配置冲突", res.conflicts.len())
                 } else if res.applied {
                     format!("已应用 {} 项远程配置变更", res.applied_files.len())
                 } else {
-                    format!("预览：远程仓库有 {} 项待拉取变更", res.remote_ahead.len())
+                    format!("预览：有 {} 项待拉取变更", res.remote_ahead.len())
                 };
                 let _ = tx.send(Update::Notice(msg));
                 if res.applied {
-                    rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
-                    rt.refresh_local_peers().await;
-                    rt.remote_health =
-                        probe_all_managed_servers(&rt.managed_nodes, Some(&rt.local_admin)).await;
-                    rt.emit_workspace_state(tx);
-                    if rt.active_workspace.is_local() {
-                        push_global_rules(&rt.config_dir, tx);
-                        let _ = tx.send(Update::Agents(
-                            live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
-                        ));
-                    } else {
-                        push_remote_global_rules(&rt.admin, tx).await;
-                        let _ = tx.send(Update::Agents(
-                            remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await,
-                        ));
-                    }
-                    if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
-                        let _ = tx.send(s);
-                    }
-                    reload_local_prefs(rt, tx);
-                    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                        spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
-                    }
-                    let remaining =
-                        auto_install_pending_sync_plugins(rt, &res.pending_install_plugins, tx)
-                            .await;
-                    if !remaining.is_empty() {
-                        let _ = tx.send(Update::Notice(format!(
-                            "以下同步插件未能自动安装：{}",
-                            remaining.join("、")
-                        )));
-                    }
+                    refresh_after_remote_sync(rt, tx).await;
+                    install_and_notify_pending(rt, tx, &res.pending_install_plugins).await;
                 }
                 push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
             }
@@ -123,17 +137,29 @@ pub async fn dispatch_sync_and_io_command(
         },
         Command::SyncPush { message } => match rt.admin.sync_push(message.as_deref()).await {
             Ok(res) => {
+                let pulled = res.auto_merged_remote_files.len();
+                let pushed = res.pushed_files.len();
                 let msg = if !res.conflicts.is_empty() {
-                    format!(
-                        "推送已暂停：发现 {} 项配置冲突，请选择保留哪一版",
-                        res.conflicts.len()
-                    )
-                } else if res.pushed {
-                    format!("已推送 {} 项配置变更", res.pushed_files.len())
+                    format!("同步已暂停：发现 {} 项配置冲突", res.conflicts.len())
                 } else {
-                    "当前与远程仓库一致，无需推送".into()
+                    match (res.pushed, pulled) {
+                        (true, 0) => format!("已推送 {pushed} 项配置变更"),
+                        (true, y) => format!("已完成同步：推送 {pushed} 项，拉取 {y} 项"),
+                        (false, y) if y > 0 => format!("已自动拉取 {y} 项远程配置变更"),
+                        _ => "当前与远程仓库已同步".into(),
+                    }
                 };
                 let _ = tx.send(Update::Notice(msg));
+                if pulled > 0 {
+                    refresh_after_remote_sync(rt, tx).await;
+                    let pending = rt
+                        .admin
+                        .sync_status()
+                        .await
+                        .map(|st| st.pending_install_plugins)
+                        .unwrap_or_default();
+                    install_and_notify_pending(rt, tx, &pending).await;
+                }
                 push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
             }
             Err(e) => {
@@ -208,33 +234,9 @@ pub async fn dispatch_sync_and_io_command(
                                 remaining.join("、")
                             ));
                         }
-                        rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
-                        rt.refresh_local_peers().await;
-                        rt.remote_health =
-                            probe_all_managed_servers(&rt.managed_nodes, Some(&rt.local_admin))
-                                .await;
-                        rt.emit_workspace_state(tx);
-                        if rt.active_workspace.is_local() {
-                            push_global_rules(&rt.config_dir, tx);
-                            let _ = tx.send(Update::Agents(
-                                live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
-                            ));
-                        } else {
-                            push_remote_global_rules(&rt.admin, tx).await;
-                            let _ = tx.send(Update::Agents(
-                                remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await,
-                            ));
-                        }
-                        if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
-                        {
-                            let _ = tx.send(s);
-                        }
+                        refresh_after_remote_sync(rt, tx).await;
                         push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx)
                             .await;
-                        reload_local_prefs(rt, tx);
-                        if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                            spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
-                        }
                         let _ = tx.send(Update::Notice(msg.clone()));
                         Ok(msg)
                     }

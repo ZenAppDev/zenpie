@@ -412,18 +412,17 @@ cardinality = "multi"
             PreviewTheme::DARK
         );
         assert_eq!(
-            PreviewTheme::parse("glass").expect("glass"),
-            PreviewTheme::GLASS_LIGHT
+            PreviewTheme::parse("green").expect("green"),
+            PreviewTheme::GREEN
         );
         assert_eq!(
-            PreviewTheme::parse("glass-dark").expect("glass-dark"),
-            PreviewTheme::GLASS_DARK
+            PreviewTheme::parse("indigo").expect("indigo"),
+            PreviewTheme::INDIGO
         );
-        assert!(PreviewTheme::parse("sakura_glass").is_ok());
-        assert!(PreviewTheme::parse("sakura-glass").is_ok());
-        assert!(PreviewTheme::parse("frosted_obsidian").is_ok());
-        assert!(PreviewTheme::parse("frosted-obsidian").is_ok());
-        assert!(PreviewTheme::parse("graphite-light").is_ok());
+        assert!(PreviewTheme::parse("google_blue").is_ok());
+        assert!(PreviewTheme::parse("google-green").is_ok());
+        assert!(PreviewTheme::parse("google_indigo").is_ok());
+        assert!(PreviewTheme::parse("google-neutral").is_ok());
         assert!(PreviewTheme::parse("nonexistent").is_err());
 
         assert_eq!(
@@ -440,8 +439,8 @@ cardinality = "multi"
         for (page, theme) in [
             (PageId::Overview, PreviewTheme::LIGHT),
             (PageId::Agents, PreviewTheme::DARK),
-            (PageId::Mcp, PreviewTheme::GLASS_LIGHT),
-            (PageId::Providers, PreviewTheme::GLASS_DARK),
+            (PageId::Mcp, PreviewTheme::GREEN),
+            (PageId::Providers, PreviewTheme::INDIGO),
         ] {
             let req = PageRenderRequest {
                 page: page.clone(),
@@ -473,7 +472,7 @@ cardinality = "multi"
         use zenpie_desktop::tray_popover::PopoverTab;
 
         let pop = render_tray_popover(
-            PreviewTheme::GLASS_LIGHT,
+            PreviewTheme::LIGHT,
             PopoverTab::Agents,
             PopoverAnchorEdge::Bottom,
             1.0,

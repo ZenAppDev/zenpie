@@ -200,11 +200,7 @@ impl McpDirectoryState {
                     }
 
                     let active_cols: Vec<_> = if props.workspace_is_local {
-                        props
-                            .agent_columns
-                            .iter()
-                            .filter(|c| !c.stale_uninstalled)
-                            .collect()
+                        props.agent_columns.iter().collect()
                     } else {
                         Vec::new()
                     };

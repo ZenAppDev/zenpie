@@ -35,7 +35,6 @@ pub struct AgentColumnSpec {
     pub id: String,
     pub label: String,
     pub short_label: String,
-    pub stale_uninstalled: bool,
     pub incompatible_reason: Option<String>,
 }
 
@@ -370,12 +369,7 @@ impl MatrixWorkbenchState {
             if props.capability == Capability::Mcp && !props.workspace_is_local {
                 Vec::new()
             } else {
-                props
-                    .agent_columns
-                    .iter()
-                    .filter(|c| !c.stale_uninstalled)
-                    .map(|c| c.id.clone())
-                    .collect()
+                props.agent_columns.iter().map(|c| c.id.clone()).collect()
             };
         self.paste_sheet = Some(paste_import::PasteImportState::new(
             props.capability,

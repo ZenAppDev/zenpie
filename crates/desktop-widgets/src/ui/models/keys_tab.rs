@@ -79,6 +79,10 @@ pub struct ProviderKeysTabState {
 }
 
 impl ProviderKeysTabState {
+    pub fn is_key_dialog_open(&self) -> bool {
+        self.active_form.is_some() || self.dialog_opened_in_ui
+    }
+
     pub fn sync_target(&mut self, snap: &KeysTabSnapshot) {
         let switched = self.last_group_key != snap.group_key
             || self.last_provider_id != snap.active_provider_id;

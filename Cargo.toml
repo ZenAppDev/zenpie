@@ -117,44 +117,11 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
-opt-level = "s"
-lto = "thin"
-codegen-units = 16
+opt-level = 3
+lto = "fat"
+codegen-units = 1
 panic = "abort"
 strip = "symbols"
-
-[profile.release.package.wasmi]
-opt-level = 3
-
-[profile.release.package.wasmi_core]
-opt-level = 3
-
-[profile.release.package.wasmi_ir]
-opt-level = 3
-
-[profile.release.package.wasmi_collections]
-opt-level = 3
-
-[profile.release.package.cpui-render]
-opt-level = 3
-
-[profile.release.package.skrifa]
-opt-level = 3
-
-[profile.release.package.harfrust]
-opt-level = 3
-
-[profile.release.package.zeno]
-opt-level = 3
-
-[profile.release.package.miniz_oxide]
-opt-level = 3
-
-[profile.release.package.crc32fast]
-opt-level = 3
-
-[profile.release.package.simd-adler32]
-opt-level = 3
 
 [profile.dist]
 inherits = "release"

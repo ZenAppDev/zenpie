@@ -47,7 +47,6 @@ pub(super) fn build_agent_columns(
     capability: Capability,
     agents: &[String],
     agent_rows: &[LiveAgentRow],
-    rows: &[MatrixRow],
 ) -> Vec<AgentColumnSpec> {
     let mut registry = snapshot_registry();
     registry.register_live_agent_rows(agent_rows);
@@ -82,7 +81,6 @@ pub(super) fn build_agent_columns(
                 label: display,
                 short_label: short,
                 id: norm,
-                stale_uninstalled: false,
                 incompatible_reason,
             });
         }
@@ -96,29 +94,11 @@ pub(super) fn build_agent_columns(
                 label: registry.resolve_label(&norm),
                 short_label: registry.resolve_short_label(&norm),
                 id: norm,
-                stale_uninstalled: false,
                 incompatible_reason: None,
             });
         }
     }
 
-    for row in rows {
-        if let zenpie_decl::Targets::Specific { agents: assigned } = &row.assignment.targets {
-            for raw in assigned {
-                let norm = canonical_agent_id(raw);
-                if norm.is_empty() || !seen.insert(norm.clone()) {
-                    continue;
-                }
-                out.push(AgentColumnSpec {
-                    label: format!("{}（未安装）", registry.resolve_label(&norm)),
-                    short_label: registry.resolve_short_label(&norm),
-                    id: norm,
-                    stale_uninstalled: true,
-                    incompatible_reason: None,
-                });
-            }
-        }
-    }
     out
 }
 
@@ -245,8 +225,7 @@ impl ShellView {
                 live.drafts.get(&key).unwrap_or(r).clone()
             })
             .collect();
-        let agent_columns =
-            build_agent_columns(cap, &live.agents, &live.agent_rows, &effective_rows);
+        let agent_columns = build_agent_columns(cap, &live.agents, &live.agent_rows);
         let current_entry_id = live
             .selected
             .get(&plugin_id)

@@ -290,8 +290,6 @@ impl ShellView {
                     self.update_dialog_open = false;
                 }
                 if switched_to_remote {
-                    self.expanded_groups
-                        .remove(&crate::shell::NavGroupId::Settings);
                     self.goto(crate::shell::PageId::Overview);
                 }
                 self.rebuild_nav();
@@ -798,7 +796,6 @@ impl ShellView {
     pub(in crate::ui) fn persist_prefs(&mut self) {
         let theme_preset = self.theme_preset;
         let appearance_mode = self.appearance_mode;
-        let accent = self.accent;
         let ui_font = self.ui_font.clone();
         let mono_font = self.mono_font.clone();
         let text_scale = self.text_scale;
@@ -809,7 +806,6 @@ impl ShellView {
         if let Some(live) = &mut self.live {
             live.prefs.theme_preset = theme_preset;
             live.prefs.appearance_mode = appearance_mode;
-            live.prefs.accent = accent;
             live.prefs.ui_font = ui_font;
             live.prefs.mono_font = mono_font;
             live.prefs.text_scale = text_scale;

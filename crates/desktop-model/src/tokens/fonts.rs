@@ -386,7 +386,7 @@ pub fn display_mono_font(custom: Option<&str>) -> String {
 
 pub mod size {
 
-    pub const TOPBAR_H: f32 = 52.0;
+    pub const TOPBAR_H: f32 = 56.0;
 
     pub const SIDEBAR_W: f32 = 240.0;
 
@@ -414,7 +414,7 @@ pub mod size {
 
     pub const CARD_RADIUS: f32 = 12.0;
 
-    pub const DIALOG_RADIUS: f32 = 16.0;
+    pub const DIALOG_RADIUS: f32 = 20.0;
 
     pub const SHEET_RADIUS: f32 = 16.0;
 

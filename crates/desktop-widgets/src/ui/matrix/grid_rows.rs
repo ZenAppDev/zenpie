@@ -1,5 +1,5 @@
 use super::app_grid::{
-    AGENT_COL_W, DisplayGridRow, TABLE_LOAD_MODE_COL_W, TABLE_ROW_PX, TABLE_SWITCH_COL_W,
+    DisplayGridRow, TABLE_LOAD_MODE_COL_W, TABLE_ROW_PX, TABLE_SWITCH_COL_W, responsive_agent_col_w,
 };
 use super::skill_meta::load_mode_short_label;
 use super::{AgentColumnSpec, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
@@ -83,9 +83,10 @@ impl MatrixWorkbenchState {
                             .items_center()
                             .gap(12.0)
                             .show(|ui| {
-                                ui.row().w_fill().min_w(220.0).show(|ui| {
+                                ui.row().w_fill().min_w(180.0).show(|ui| {
                                     label(ui, type_scale::SUB, p.text_secondary, first_col_title)
-                                        .font_weight(weight(500));
+                                        .font_weight(weight(500))
+                                        .truncate();
                                 });
 
                                 if !remote_mcp_table {
@@ -109,7 +110,8 @@ impl MatrixWorkbenchState {
                                                 p.text_secondary,
                                                 "加载方式",
                                             )
-                                            .font_weight(weight(500));
+                                            .font_weight(weight(500))
+                                            .truncate();
                                         });
                                 }
 
@@ -119,7 +121,8 @@ impl MatrixWorkbenchState {
                                     .justify_center()
                                     .show(|ui| {
                                         label(ui, type_scale::SUB, p.text_secondary, "启用开关")
-                                            .font_weight(weight(500));
+                                            .font_weight(weight(500))
+                                            .truncate();
                                     });
                             });
                         hairline_h(ui, p);
@@ -241,6 +244,7 @@ impl MatrixWorkbenchState {
             });
             return;
         }
+        let agent_col_w = responsive_agent_col_w(ui.window_size().0, columns.len());
         ui.row().items_center().show(|ui| {
             for col in columns {
                 let is_hovered = self.hovered_col.as_deref() == Some(col.id.as_str());
@@ -257,9 +261,9 @@ impl MatrixWorkbenchState {
 
                 let (_, hdr_resp) = ui
                     .row()
-                    .w(AGENT_COL_W)
+                    .w(agent_col_w)
                     .py(4.0)
-                    .px(4.0)
+                    .px(2.0)
                     .rounded(size::COMPACT_CONTROL_RADIUS)
                     .when(is_hovered || is_popover_open, |d| {
                         d.bg(c(p.surface_container_high))
@@ -267,19 +271,11 @@ impl MatrixWorkbenchState {
                     .hover(|s| s.bg(hover_bg))
                     .items_center()
                     .justify_center()
-                    .gap(3.0)
+                    .gap(2.0)
                     .show_with_response(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            if col.stale_uninstalled {
-                                p.warn
-                            } else {
-                                p.text_primary
-                            },
-                            &col.short_label,
-                        )
-                        .font_weight(weight(600));
+                        label(ui, type_scale::SUB, p.text_primary, &col.short_label)
+                            .font_weight(weight(600))
+                            .truncate();
                         label(
                             ui,
                             type_scale::CAPTION,
@@ -482,6 +478,7 @@ impl MatrixWorkbenchState {
         if columns.is_empty() {
             return;
         }
+        let agent_col_w = responsive_agent_col_w(ui.window_size().0, columns.len());
         ui.row().items_center().show(|ui| {
             for col in columns {
                 let col_hovered = self.hovered_col.as_deref() == Some(col.id.as_str());
@@ -492,14 +489,14 @@ impl MatrixWorkbenchState {
                 let busy_dimmed = self.cell_is_busy_dimmed(&dr.row_id, &col.id);
                 let has_failed = self.failed_cell(&dr.row_id, &col.id).is_some();
                 let incompatible: Option<&str> = if row_detached_peer && !checked {
-                    Some("该远程服务器已移除，无法新增分配，可在右侧详情中清理")
+                    Some("该远程服务器已移除，无法新增分配，可在详情弹窗中清理")
                 } else {
                     col.incompatible_reason.as_deref()
                 };
                 let hit_hover = state_layer_hover(p, false);
 
                 ui.row()
-                    .w(AGENT_COL_W)
+                    .w(agent_col_w)
                     .py(4.0)
                     .when(col_hovered, |d| {
                         d.bg(c_alpha(p.surface_container_high, 0.45))

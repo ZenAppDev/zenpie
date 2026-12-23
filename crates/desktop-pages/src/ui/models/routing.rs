@@ -245,8 +245,8 @@ mod tests {
             "PageId::Routing must not render the top header status bar"
         );
         assert!(
-            texts.iter().any(|t| t == "+ 新建"),
-            "PageId::Routing must render the 2-pane left rail directly"
+            texts.iter().any(|t| t == "+ 新建路由"),
+            "PageId::Routing must render the + 新建路由 action"
         );
     }
 }

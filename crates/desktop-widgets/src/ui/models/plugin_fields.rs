@@ -3,7 +3,7 @@ use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, c_alpha, hairline_h, label, mono_text, pointer_on_hover, section_heading, state_layer_hover,
+    c, hairline_h, label, mono_text, pointer_on_hover, section_heading, state_layer_hover,
     subtle_pill, weight,
 };
 use crate::ui::key_sheet::format_protocols_line;
@@ -16,7 +16,6 @@ use zenpie_decl::{FieldKind, FieldSpec};
 pub const FORM_LABEL_COL_W: f32 = 176.0;
 
 pub fn soft_card<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, 'a> {
-    let alpha = if p.is_translucent() { 0.72 } else { 1.0 };
     let surface = if p.is_dark() {
         p.surface_container
     } else {
@@ -25,7 +24,7 @@ pub fn soft_card<'u, 'a>(ui: &'u mut Ui<'a>, p: &Palette) -> Container<'u, 'a> {
     ui.column()
         .w_fill()
         .rounded(size::CARD_RADIUS)
-        .bg(c_alpha(surface, alpha))
+        .bg(c(surface))
         .border(1.0, c(p.hairline))
 }
 

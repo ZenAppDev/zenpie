@@ -17,6 +17,7 @@ pub enum ProviderDetailTab {
 #[derive(Debug, Default)]
 pub struct ModelsWindowState {
     pub selected_group: Option<String>,
+    pub provider_modal_open: bool,
     pub provider_search_query: String,
     pub remote_peer_detail: RemotePeerDetailState,
     pub location_filter: usize,
@@ -41,6 +42,7 @@ impl ModelsWindowState {
         self.provider_search_query.clear();
         self.location_filter = 0;
         self.selected_group = Some(plugin_id.clone());
+        self.provider_modal_open = true;
         self.provider_tab = ProviderDetailTab::Keys;
         self.pending_open_key_input = Some(plugin_id);
     }

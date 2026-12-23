@@ -35,9 +35,9 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
     };
     let medallion_rim = c(p.outline_variant()).alpha(if dark { 0.85 } else { 0.92 });
     let pill_fill = if dark {
-        c(p.surface_container_high()).alpha(if p.is_translucent() { 0.86 } else { 0.96 })
+        c(p.surface_container_high()).alpha(0.96)
     } else {
-        c(0xFFFFFF).alpha(if p.is_translucent() { 0.88 } else { 0.98 })
+        c(0xFFFFFF).alpha(0.98)
     };
 
     let hub_hovered = matches!(scene.hovered, Some(HoverTarget::Hub));

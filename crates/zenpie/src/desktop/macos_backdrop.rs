@@ -20,7 +20,6 @@ const NS_VISUAL_EFFECT_BLENDING_BEHIND_WINDOW: isize = 0;
 const NS_VISUAL_EFFECT_STATE_ACTIVE: isize = 1;
 const NS_VISUAL_EFFECT_MATERIAL_POPOVER: isize = 6;
 const NS_VISUAL_EFFECT_MATERIAL_HUD_WINDOW: isize = 13;
-const NS_VISUAL_EFFECT_MATERIAL_UNDER_WINDOW_BG: isize = 21;
 const NS_VIEW_WIDTH_HEIGHT_SIZABLE: usize = 2 | 16;
 const BACKDROP_VIEW_ID: &CStr = c"ZenPieBackdropEffectView";
 
@@ -91,9 +90,6 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
         let existing = find_backdrop_view(host_view, id_str);
 
         let material = match backdrop {
-            WindowBackdrop::Mica | WindowBackdrop::MicaAlt => {
-                Some(NS_VISUAL_EFFECT_MATERIAL_UNDER_WINDOW_BG)
-            }
             WindowBackdrop::Blurred => Some(if is_dark {
                 NS_VISUAL_EFFECT_MATERIAL_HUD_WINDOW
             } else {

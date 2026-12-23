@@ -153,9 +153,13 @@ pub(super) fn is_default_desktop_prefs(v: &Value) -> bool {
             .is_some_and(|a| a.is_empty())
     };
     obj.iter().all(|(k, val)| match k.as_str() {
-        "theme_preset" => val.as_str() == Some("graphite_light"),
+        "schema_version" => val.as_u64().is_some_and(|v| v <= 2),
+        "theme_preset" => matches!(
+            val.as_str(),
+            Some("google_blue" | "google_light" | "graphite_light")
+        ),
         "appearance_mode" => val.as_str() == Some("light"),
-        "accent" => val.as_str() == Some("graphite"),
+        "accent" => true,
         "ui_font" | "mono_font" => val.is_null(),
         "text_scale" => val.as_f64().is_some_and(|n| (n - 1.0).abs() < 1e-6),
         "close_to_tray" => val.as_bool() == Some(true),

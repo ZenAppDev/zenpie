@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use cpui::{App, Bitmap, ClipboardImage, Context, Key, Offscreen, Snapshot, Ui};
 
 use crate::prefs::DesktopPrefs;
-use crate::tokens::{AccentPreset, AppearanceMode, Palette, ThemePreset, WindowBackdrop};
+use crate::tokens::{AppearanceMode, Palette, ThemePreset, WindowBackdrop};
 use crate::tray::{
     OpenButtonPlacement, POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT,
     POPOVER_WIDTH, POPUP_OUTSIDE_CLICK_GRACE, PopoverAnchorEdge, QUICK_MENU_MAX_HEIGHT,
@@ -102,20 +102,18 @@ fn paginate_slice_clamps_pages_and_chunks_cleanly() {
 
 #[core::prelude::v1::test]
 fn popover_backdrop_uses_transparent_on_windows_and_vibrancy_on_macos() {
-    let solid_light = Palette::for_preset(ThemePreset::GoogleLight, AccentPreset::GoogleBlue);
-    let solid_dark = Palette::for_preset(ThemePreset::GoogleDark, AccentPreset::Indigo);
-    let frosted_light = Palette::for_preset(ThemePreset::FrostedLight, AccentPreset::GoogleBlue);
-    let frosted_dark = Palette::for_preset(ThemePreset::FrostedObsidian, AccentPreset::Indigo);
-    let aurora = Palette::for_preset(ThemePreset::AuroraGlass, AccentPreset::Indigo);
-    let mist = Palette::for_preset(ThemePreset::MistGradient, AccentPreset::Teal);
+    let blue_light = Palette::resolve(ThemePreset::GoogleBlue, false);
+    let blue_dark = Palette::resolve(ThemePreset::GoogleBlue, true);
+    let green_light = Palette::resolve(ThemePreset::GoogleGreen, false);
+    let indigo_dark = Palette::resolve(ThemePreset::GoogleIndigo, true);
+    let neutral_light = Palette::resolve(ThemePreset::GoogleNeutral, false);
 
     for palette in [
-        solid_light,
-        solid_dark,
-        frosted_light,
-        frosted_dark,
-        aurora,
-        mist,
+        blue_light,
+        blue_dark,
+        green_light,
+        indigo_dark,
+        neutral_light,
     ] {
         assert_eq!(
             popover_backdrop_for_os(&palette, true),
@@ -123,30 +121,15 @@ fn popover_backdrop_uses_transparent_on_windows_and_vibrancy_on_macos() {
         );
         assert!(popup_surface_alpha(&palette, false, true) >= 0.90);
         assert!(popup_surface_alpha(&palette, true, true) >= 0.90);
-        assert!(popup_gradient_alpha(0.84, true) >= 0.92);
+        assert_eq!(
+            popover_backdrop_for_os(&palette, false),
+            WindowBackdrop::Blurred
+        );
     }
 
     assert_eq!(
-        popover_backdrop_for_os(&solid_light, false),
-        WindowBackdrop::Blurred
-    );
-    assert_eq!(
-        popover_backdrop_for_os(&frosted_light, false),
-        WindowBackdrop::Mica
-    );
-    assert_eq!(
-        popover_backdrop_for_os(&frosted_dark, false),
-        WindowBackdrop::MicaAlt
-    );
-    assert_eq!(
-        popover_backdrop_for_os(&aurora, false),
-        WindowBackdrop::Blurred
-    );
-    assert!((popup_gradient_alpha(0.84, false) - 0.84).abs() < 1e-6);
-
-    assert_eq!(
-        popover_backdrop(&frosted_dark),
-        popover_backdrop_for_os(&frosted_dark, cfg!(target_os = "windows"))
+        popover_backdrop(&indigo_dark),
+        popover_backdrop_for_os(&indigo_dark, cfg!(target_os = "windows"))
     );
 }
 
@@ -225,10 +208,10 @@ fn cpui_tray_popover_renders_all_tabs_edges_and_themes_without_overflow() {
 
     let mut theme_pixels: Vec<Vec<u32>> = Vec::new();
     for (preset, mode) in [
-        (ThemePreset::GraphiteLight, AppearanceMode::Light),
-        (ThemePreset::GraphiteDark, AppearanceMode::Dark),
-        (ThemePreset::SakuraGlass, AppearanceMode::Light),
-        (ThemePreset::FrostedObsidian, AppearanceMode::Dark),
+        (ThemePreset::GoogleBlue, AppearanceMode::Light),
+        (ThemePreset::GoogleBlue, AppearanceMode::Dark),
+        (ThemePreset::GoogleGreen, AppearanceMode::Light),
+        (ThemePreset::GoogleIndigo, AppearanceMode::Dark),
     ] {
         let prefs = DesktopPrefs {
             theme_preset: preset,
@@ -425,12 +408,12 @@ fn cpui_tray_quick_menu_renders_themes_and_dismisses_on_escape() {
 
     for (preset, mode, slot) in [
         (
-            ThemePreset::GraphiteLight,
+            ThemePreset::GoogleBlue,
             AppearanceMode::Light,
             &mut light_pixels,
         ),
         (
-            ThemePreset::FrostedObsidian,
+            ThemePreset::GoogleIndigo,
             AppearanceMode::Dark,
             &mut dark_pixels,
         ),
@@ -517,7 +500,7 @@ fn recent_requests_tab_fills_panel_without_pagination_or_bottom_gap() {
     for scale in [0.90_f32, 1.0, 1.15, 1.25] {
         let h = fixed_popover_height(scale);
         let prefs = DesktopPrefs {
-            theme_preset: ThemePreset::GraphiteDark,
+            theme_preset: ThemePreset::GoogleBlue,
             appearance_mode: AppearanceMode::Dark,
             text_scale: scale,
             reduce_motion: true,
@@ -657,9 +640,9 @@ fn quick_menu_renders_clean_copy_and_high_contrast_in_light_and_dark_themes() {
     let h = desired_quick_menu_height(1.0);
 
     for (preset, mode) in [
-        (ThemePreset::GraphiteLight, AppearanceMode::Light),
-        (ThemePreset::GraphiteDark, AppearanceMode::Dark),
-        (ThemePreset::FrostedObsidian, AppearanceMode::Dark),
+        (ThemePreset::GoogleBlue, AppearanceMode::Light),
+        (ThemePreset::GoogleBlue, AppearanceMode::Dark),
+        (ThemePreset::GoogleIndigo, AppearanceMode::Dark),
     ] {
         let prefs = DesktopPrefs {
             theme_preset: preset,
@@ -691,10 +674,10 @@ fn quick_menu_renders_clean_copy_and_high_contrast_in_light_and_dark_themes() {
         assert!(!labels.iter().any(|l| l.contains("快捷操作浮层")));
 
         let snap = target.snapshot();
-        let file_name = match preset {
-            ThemePreset::GraphiteLight => "tray-quick-menu-light.png",
-            ThemePreset::GraphiteDark => "tray-quick-menu-dark.png",
-            ThemePreset::FrostedObsidian => "tray-quick-menu-obsidian.png",
+        let file_name = match (preset, mode) {
+            (ThemePreset::GoogleBlue, AppearanceMode::Light) => "tray-quick-menu-light.png",
+            (ThemePreset::GoogleBlue, AppearanceMode::Dark) => "tray-quick-menu-dark.png",
+            (ThemePreset::GoogleIndigo, AppearanceMode::Dark) => "tray-quick-menu-indigo.png",
             _ => "tray-quick-menu.png",
         };
         maybe_dump_screenshot(file_name, snap);
@@ -745,7 +728,7 @@ fn usage_tab_without_usage_plugin_paginates_two_quotas_and_keeps_footer_inside_p
     let events: Arc<std::sync::Mutex<Vec<TrayEvent>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let events_cb = Arc::clone(&events);
     let prefs = DesktopPrefs {
-        theme_preset: ThemePreset::GraphiteDark,
+        theme_preset: ThemePreset::GoogleBlue,
         appearance_mode: AppearanceMode::Dark,
         reduce_motion: true,
         ..DesktopPrefs::default()
@@ -852,7 +835,7 @@ fn usage_tab_without_usage_plugin_paginates_two_quotas_and_keeps_footer_inside_p
     let h_125 = fixed_popover_height(1.25);
     let prefs_125 = DesktopPrefs {
         text_scale: 1.25,
-        theme_preset: ThemePreset::GraphiteDark,
+        theme_preset: ThemePreset::GoogleBlue,
         appearance_mode: AppearanceMode::Dark,
         reduce_motion: true,
         ..DesktopPrefs::default()

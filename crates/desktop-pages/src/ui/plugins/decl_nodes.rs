@@ -454,7 +454,6 @@ mod tests {
                 ui,
                 self.shell.theme_preset,
                 self.shell.appearance_mode,
-                self.shell.accent,
                 MAX_TEXT_SCALE,
                 true,
             );

@@ -405,13 +405,6 @@ impl NavGroupId {
         }
     }
 
-    pub const fn default_expanded(self) -> bool {
-        match self {
-            Self::Agents | Self::Capabilities | Self::ModelsGateway | Self::Insights => true,
-            Self::Settings => false,
-        }
-    }
-
     pub const fn is_local_only(self) -> bool {
         matches!(self, Self::Agents)
     }
