@@ -95,7 +95,7 @@ impl ThemePreset {
 
     pub const fn preview_colors(self, dark: bool) -> (u32, u32, u32) {
         let p = Palette::resolve(self, dark);
-        (p.sidebar, p.canvas, p.primary_container)
+        (p.sidebar, p.canvas, p.accent)
     }
 }
 

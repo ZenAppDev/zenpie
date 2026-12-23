@@ -74,50 +74,26 @@ impl ShellView {
                 PageId::Providers | PageId::Routing => self.live_models(ui),
                 PageId::Gateway => self.live_gateway_bridge(ui),
                 PageId::Usage | PageId::Requests => self.live_usage(ui),
-                PageId::Logs => {
-                    ui.column().fill().overflow_hidden().show(|ui| {
-                        self.render_settings_tab_bar(ui);
-                        ui.column().fill().overflow_hidden().show(|ui| {
-                            self.live_usage(ui);
-                        });
-                    });
-                }
                 PageId::Plugins => self.live_plugins(ui),
+                PageId::Logs => self.live_usage(ui),
                 PageId::Settings(SettingsSection::Appearance) => {
-                    ui.column().fill().overflow_hidden().show(|ui| {
-                        self.render_settings_tab_bar(ui);
-                        ui.column().fill().overflow_hidden().show(|ui| {
-                            self.live_appearance_settings(ui);
-                        });
-                    });
+                    self.live_appearance_settings(ui);
                 }
-                PageId::Settings(section) => {
-                    ui.column().fill().overflow_hidden().show(|ui| {
-                        self.render_settings_tab_bar(ui);
-                        ui.column().fill().overflow_hidden().show(|ui| {
-                            self.live_settings_section(ui, section);
-                        });
-                    });
-                }
+                PageId::Settings(section) => self.live_settings_section(ui, section),
             }
             return;
         }
 
-        if matches!(
-            self.page,
-            PageId::Settings(SettingsSection::Appearance | SettingsSection::About)
-        ) {
-            ui.column().fill().overflow_hidden().show(|ui| {
-                self.render_settings_tab_bar(ui);
-                ui.column().fill().overflow_hidden().show(|ui| {
-                    if self.page == PageId::Settings(SettingsSection::Appearance) {
-                        self.live_appearance_settings(ui);
-                    } else {
-                        self.live_settings_section(ui, SettingsSection::About);
-                    }
-                });
-            });
-            return;
+        match self.page {
+            PageId::Settings(SettingsSection::Appearance) => {
+                self.live_appearance_settings(ui);
+                return;
+            }
+            PageId::Settings(SettingsSection::About) => {
+                self.live_settings_section(ui, SettingsSection::About);
+                return;
+            }
+            _ => {}
         }
 
         let p = *self.palette();

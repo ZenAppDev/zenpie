@@ -31,6 +31,7 @@ pub struct UsageTelemetrySummary {
     pub billed_cost_usd: f64,
     pub list_cost_usd: f64,
     pub cache_saved_usd: f64,
+    pub unpriced_requests: u64,
 }
 
 impl UsageTelemetrySummary {
@@ -76,6 +77,7 @@ impl UsageTelemetrySummary {
             billed_cost_usd: billed,
             list_cost_usd: list,
             cache_saved_usd: s.cache_saved_usd,
+            unpriced_requests: s.unpriced_requests,
         }
     }
 
@@ -117,6 +119,11 @@ impl UsageTelemetrySummary {
                 continue;
             }
             s.inference_requests += 1;
+            s.billed_cost_usd += t.billed_cost_micros as f64 / 1_000_000.0;
+            s.list_cost_usd += t.list_cost_micros as f64 / 1_000_000.0;
+            if t.cost_unpriced {
+                s.unpriced_requests = s.unpriced_requests.saturating_add(1);
+            }
             if !t.tool_calls.is_empty()
                 || matches!(t.stop_reason.as_deref(), Some("tool_use" | "tool_calls"))
             {
@@ -179,6 +186,9 @@ impl UsageTelemetrySummary {
                 (ttfts[mid - 1] + ttfts[mid]) / 2
             });
         }
+        s.billed_cost_usd = (s.billed_cost_usd * 1_000_000.0).round() / 1_000_000.0;
+        s.list_cost_usd =
+            (s.list_cost_usd.max(s.billed_cost_usd) * 1_000_000.0).round() / 1_000_000.0;
         if !thinking_ttfts.is_empty() {
             let sum: u64 = thinking_ttfts.iter().copied().sum();
             s.avg_thinking_ms = Some(sum / thinking_ttfts.len() as u64);
@@ -261,13 +271,23 @@ pub fn format_timestamp_full(ms: u64) -> Option<String> {
     ))
 }
 
+pub fn format_request_usd(amount: f64) -> String {
+    if amount.is_finite() && amount.abs() >= 0.0001 && amount.abs() < 1.0 {
+        let sign = if amount < 0.0 { "-" } else { "" };
+        return format!("{sign}${:.4}", amount.abs());
+    }
+    format_usd(amount)
+}
+
 pub fn format_usd(amount: f64) -> String {
     if !amount.is_finite() || amount.abs() < 1e-9 {
         return "$0.00".into();
     }
     let sign = if amount < 0.0 { "-" } else { "" };
     let abs = amount.abs();
-    if abs < 0.01 {
+    if abs < 0.0001 {
+        format!("{sign}${abs:.6}")
+    } else if abs < 0.01 {
         format!("{sign}${abs:.4}")
     } else if abs < 100.0 {
         format!("{sign}${abs:.2}")

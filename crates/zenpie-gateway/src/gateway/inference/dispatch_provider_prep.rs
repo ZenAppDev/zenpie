@@ -340,12 +340,15 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         .provider_models
         .find_model(&eff_plugin, &candidate.provider, eff_model)
         .map(|(_, item)| item);
-    let model_pricing = crate::gateway::routing::resolve_effective_pricing_json(
+    let model_pricing = crate::gateway::routing::resolve_request_pricing(
+        s,
         cfg_snapshot,
-        Some(&candidate.provider),
-        eff_model,
+        &eff_plugin,
+        &candidate.provider,
+        &[eff_model, model],
         model_meta.as_ref().and_then(ProviderModelItem::pricing),
-    );
+    )
+    .await;
     let provider_multiplier = cfg_snapshot
         .pricing_overrides
         .provider_multiplier(&candidate.provider);

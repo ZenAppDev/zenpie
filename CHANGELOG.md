@@ -4,15 +4,17 @@
 
 ### Added
 
+- 模型费用精确统计与未计价提示：网关按用户覆盖价、本供应商价目、跨供应商模型表、models.dev 目录刊例（`tools-model-catalog` 新增 `model-catalog-pricing` 批量查价）逐级解析单价并优先采用上游自报 `usage.cost`，统一缓存分档与 1h 缓存写计价口径；用量插件支持 `model_prices` 自定义单价规则与价格瀑布兜底，新增 `has_pricing` / `unpriced_requests` 统计，请求列表、总览 KPI 与详情抽屉展示单次实付/刊例折算及未计价状态。
 - 桌面端 Google 风格视觉体系与小窗口交互：主题收敛为 4 套 Google 配色（`GoogleBlue` / `GoogleGreen` / `GoogleIndigo` / `GoogleNeutral`）搭配浅色/深色/跟随系统，移除旧玻璃/渐变皮肤与独立强调色矩阵；引入 `surface_card`、`tonal_card`、`filter_chip`、`banner_card`、居中模态小窗口（`ModalSize` / `modal_window*` / `modal_header_bar` / `modal_footer_bar`）与纯 `cpui::Painter` 图表原语（`render_time_series_bar_chart`、`render_attribution_bar_rows`）；全部抽屉、可折叠导航组及双栏列表迁移为扁平 Google 导航 + 全宽卡片网格 / 居中对话框。
 - 智能无感同步：`local/desktop-prefs.json` 纳入 `schema_version` 同步字段；默认 `LatestWins` 策略下按 JSON `schema_version` 优先覆盖旧版本并在时间相同时优先保留本机版本，`sync_status` 与 `sync_fetch` 遵守配置策略而非强制暂停冲突；「备份与同步」页精简为「检查更新 / 仅拉取 / 立即同步」并统一双向同步后的本地配置热重载。
 - 全新「用量与额度」与「用量用途」分析页：新增 `UsagePurpose`（14 类用途归因）、`BillingMode`（`payg` / `subscription` / `free` / `local`）、时间范围（`24h` / `今日` / `7天` / `30天` / `全部`）与计费模式筛选条、4 卡片 KPI 摘要（实付 vs 标价折算、缓存节省金额、日/月预算进度条、P95 延迟与输出速度）、7:5 用量趋势柱状图与用量用途归因条、9 维拆解表（按用途 / Agent / 模型 / 供应商 / 路由 / API Key / 计费模式 / 上下文构成 / 工具，支持点击穿透筛选请求列表）及预算规则卡片；请求详情小窗口展示用途标签、计费模式、路由命中、请求 vs 生效思考强度、1h 缓存写入与费用明细。
 - 统一 OTA 状态机与插件自动更新体系：新增 `zenpie_x::ota::{OtaDriver, OtaStatus, OtaLock, BlockedVersions, PendingHealth}` 持久化状态与原子锁（支持断点续传、20 秒启动健康检查、启动失败自动回滚并拉黑故障版本、Homebrew/Scoop 外部包管理器检测）；桌面顶栏统一软件与插件更新状态胶囊并新增紧凑型「软件与插件更新」小窗口，支持实时下载字节进度条、版本亮点预览与安全插件一键升级；插件自动更新新增官方源校验、退避抑制状态（`auto-update-state.json`）、`DELETE /api/v1/plugins/{id}/update/staged` 清理与 `POST /api/v1/plugins/{id}/rebind-source` 切回官方源。
-- `zenpie-api` v2 用量与预算协议及 `GET /api/v1/usage/budget`、过滤版 `usage/summary` / `usage/traces` 接口，配套 `zenpie-host` 持久化 `DirStorage` CAS 原子更新；`zenpie-plugins` 同步升级 `observer-usage`（0.2.0，`usage-v2.json` 分小时聚合与全维筛选）、`observer-budget`（0.1.0，统一消费规范计费字段与 `budget-status` 动作）、`observer-otel`（0.0.6，上报完整用途/计费/缓存属性）与 `tools-model-catalog`（0.0.7，保留 1h 缓存与分层定价、IMF-fixdate 解析及聚合器目录补全）。
+- `zenpie-api` v2 用量与预算协议及 `GET /api/v1/usage/budget`、过滤版 `usage/summary` / `usage/traces` 接口，配套 `zenpie-host` 持久化 `DirStorage` CAS 原子更新；`zenpie-plugins` 同步升级 `observer-usage`（0.2.1，`usage-v2.json` 分小时聚合与全维筛选、自定义单价与未计价统计）、`observer-budget`（0.1.0，统一消费规范计费字段与 `budget-status` 动作）、`observer-otel`（0.0.6，上报完整用途/计费/缓存属性）与 `tools-model-catalog`（0.0.8，新增 `model-catalog-pricing` 批量查价并保留 1h 缓存与分层定价、IMF-fixdate 解析及聚合器目录补全）。
 - AI 工具声明式能力矩阵（`AgentCapabilities`：`model_support` / `supports_mcp` / `supports_reasoning_effort` / `rules_paths` / `launch` / `auth_delivery`）：`agent-agy` 声明 `ModelSupport::None`、`agent-cursor` / `agent-trae` 声明 `Manual`、`agent-aider` 声明 `supports_mcp: false`；桌面端 AI 工具详情、全局默认策略与托盘浮窗按能力动态显隐模型配置、思考强度、终端启动卡片与动态规则文件名（如 `GEMINI.md`、`CLAUDE.md`、`AGENTS.md`），并在页首以横幅展示 `auth_delivery.notice`。
 
 ### Changed
 
+- 设置导航改为可展开/收起菜单分组，远程服务器收纳进设置二级菜单并重构为服务器列表 / 部署与运维双视图，统一 8 套表面色板与卡片式布局；总览流转图在无模型/agent 节点时不再显示待机说明文字与引导标签。
 - 桌面端顶部栏与侧边栏改版：顶栏搜索框、工作区切换器与更新状态提示升级为胶囊形态；侧边栏导航采用 MD3 胶囊激活态与折叠居中 `52×32` 胶囊指示器，移除纵向树状连接线；托盘浮窗面板与更新提示统一对齐 Google 表面层级与色调。
 - 网关推理与插件边界加固：无密钥本地/自建供应商（`allows_anonymous_auth`）保留可见与可路由；按请求追踪 KeyPool 租约并支持 401/402/403/429 池内密钥轮换与 60 秒限额冷却；执行 `HttpPolicy::allow_plain_http` 策略；网关插件变更统一经 `Shared::on_plugin_mutated` 递增 revision 并清理路由、目录、额度与协议缓存，同时在桌面端 `Update::LocalPlugins` / `Update::Snapshot` 变化时清理前端插件 UI 与精选目录缓存；本地插件变更写入单调 `data/plugins/.local-rev` 供桌面会话与托盘感知。
 - 全部 20 款 AI 工具插件（`zenpie-plugins` `kit/src/agent*` 与 `agents/*`）无条件启用清理钩子、UTF-8 BOM 剥离、所有权守卫 `plan-unsync` 与显式清空 `reasoning_effort`，并支持 Windows OneDrive 路径下的 PowerShell Profile 发现、NTFS Junction 校验与 JSONC/TOML/YAML 基线恢复。

@@ -6,9 +6,7 @@ use zenpie_api::{
 
 use super::CatalogEntry;
 use crate::gateway::Shared;
-use crate::gateway::routing::{
-    lookup_fallback_model_pricing, resolve_effective_pricing_json, resolve_provider_billing_mode,
-};
+use crate::gateway::routing::resolve_provider_billing_mode;
 use crate::gateway::trace::{TraceBuilder, hop};
 
 pub(super) const META_TELEMETRY: &str = "zenpie/telemetry";
@@ -269,14 +267,23 @@ pub(super) async fn build_mcp_event_meta(
         (Some(pid), Some(prov), Some(m)) => s
             .provider_models
             .find_model(pid, prov, m)
-            .and_then(|(_, item)| ProviderModelItem::pricing(&item))
-            .or_else(|| lookup_fallback_model_pricing(s, &cfg, m)),
-        (_, _, Some(m)) => lookup_fallback_model_pricing(s, &cfg, m),
+            .and_then(|(_, item)| ProviderModelItem::pricing(&item)),
         _ => None,
     };
-    let pricing_json = actual_model
-        .as_deref()
-        .and_then(|m| resolve_effective_pricing_json(&cfg, provider_id, m, base_pricing));
+    let pricing_json = match actual_model.as_deref() {
+        Some(m) => {
+            crate::gateway::routing::resolve_request_pricing(
+                s,
+                &cfg,
+                provider_plugin.as_deref().unwrap_or(""),
+                provider_id.unwrap_or(""),
+                &[m],
+                base_pricing,
+            )
+            .await
+        }
+        None => None,
+    };
     let parsed_pricing = pricing_json.as_ref().and_then(ModelPricing::from_json);
     let provider_multiplier =
         provider_id.map_or(1.0, |p| cfg.pricing_overrides.provider_multiplier(p));
@@ -292,6 +299,7 @@ pub(super) async fn build_mcp_event_meta(
             billing_mode,
             provider_multiplier,
             service_tier: None,
+            model_id: actual_model.as_deref(),
         },
     );
     McpEventMeta {

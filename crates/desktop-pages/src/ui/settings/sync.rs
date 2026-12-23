@@ -7,6 +7,7 @@ mod status_card;
 
 use crate::session::Command;
 use crate::shell::{PageId, PluginCategory, PluginSection};
+use crate::tokens::size;
 use crate::ui::ShellView;
 use crate::ui::components::{padded_page, page_header_bar, scroll_column};
 use cpui::Ui;
@@ -32,17 +33,20 @@ impl ShellView {
         let mut actions = SyncCardActions::default();
 
         ui.column().fill().overflow_hidden().show(|ui| {
-            padded_page(ui).gap(16.0).show(|ui| {
-                page_header_bar(ui, &p, title, Some(subtitle), |_| {});
+            padded_page(ui)
+                .max_w(size::SETTINGS_MAX_W)
+                .gap(16.0)
+                .show(|ui| {
+                    page_header_bar(ui, &p, title, Some(subtitle), |_| {});
 
-                scroll_column(ui).gap(16.0).show(|ui| {
-                    self.render_sync_multi_device_body(
-                        ui,
-                        &mut state.reveal_generated_key,
-                        &mut actions,
-                    );
+                    scroll_column(ui).gap(16.0).show(|ui| {
+                        self.render_sync_multi_device_body(
+                            ui,
+                            &mut state.reveal_generated_key,
+                            &mut actions,
+                        );
+                    });
                 });
-            });
 
             self.apply_sync_card_actions(
                 ui,

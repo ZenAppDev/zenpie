@@ -177,7 +177,8 @@ async fn wrap_telemetry_body_client_disconnect_completes_499_immediately() {
             expect_stream: true,
         },
         resp,
-    );
+    )
+    .await;
 
     let started = Instant::now();
     drop(wrapped);
@@ -262,7 +263,8 @@ async fn wrap_telemetry_body_prefers_pre_translation_upstream_served_model() {
         },
         translated_resp,
         Some(ev_tx),
-    );
+    )
+    .await;
 
     let body_bytes = wrapped.body.collect().await.expect("collect");
     assert!(!body_bytes.is_empty());
@@ -359,7 +361,8 @@ async fn run_stream_disconnect_case(
         },
         resp,
         Some(ev_tx),
-    );
+    )
+    .await;
 
     for chunk in chunks {
         upstream_tx
@@ -586,4 +589,44 @@ async fn non_stream_json_channel_complete_vs_truncated_on_client_drop() {
     assert_eq!(ev_type, "request.failed", "{payload}");
     assert_eq!(payload["status"], 499, "{payload}");
     assert_eq!(phase_ev["phase"], "cancelled", "{phase_ev}");
+}
+
+#[test]
+fn compute_inference_cost_prefers_upstream_reported_cost_and_skips_local() {
+    let mut trace = RequestTrace {
+        model: Some("gpt-5.4".into()),
+        input_tokens: Some(1_000_000),
+        output_tokens: Some(500_000),
+        ..RequestTrace::default()
+    };
+    let dmeta = DispatchMeta {
+        reported_cost_usd: Some(0.0125),
+        billing_mode: BillingMode::Payg,
+        ..DispatchMeta::default()
+    };
+    let c = compute_inference_cost(&trace, &dmeta);
+    assert!((c.billed_usd - 0.0125).abs() < 1e-9);
+    assert!((c.list_usd - 0.0125).abs() < 1e-9);
+    assert!(c.has_pricing);
+    assert_eq!(c.pricing_source.as_deref(), Some("upstream"));
+
+    let local_dmeta = DispatchMeta {
+        reported_cost_usd: Some(0.0125),
+        billing_mode: BillingMode::Local,
+        ..DispatchMeta::default()
+    };
+    let local_c = compute_inference_cost(&trace, &local_dmeta);
+    assert_eq!(local_c.billed_usd, 0.0);
+    assert!(!local_c.has_pricing);
+
+    trace.model = Some("gpt-5.4".into());
+    let sub_dmeta = DispatchMeta {
+        billing_mode: BillingMode::Subscription,
+        pricing: Some(serde_json::json!({"input": 2.0, "output": 10.0})),
+        ..DispatchMeta::default()
+    };
+    let sub_c = compute_inference_cost(&trace, &sub_dmeta);
+    assert_eq!(sub_c.billed_usd, 0.0);
+    assert!(sub_c.list_usd > 0.0);
+    assert!(sub_c.has_pricing);
 }

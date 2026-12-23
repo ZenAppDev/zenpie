@@ -161,6 +161,12 @@ pub struct RequestTrace {
     pub tools_offered: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<TraceToolCall>,
+    #[serde(default, skip_serializing_if = "crate::is_zero_f64")]
+    pub billed_cost_usd: f64,
+    #[serde(default, skip_serializing_if = "crate::is_zero_f64")]
+    pub list_cost_usd: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_pricing: Option<bool>,
 }
 
 fn default_proxy_target_system() -> ProxyTargetDto {

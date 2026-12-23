@@ -54,20 +54,16 @@ impl ShellView {
             hairline_h(ui, &p);
             ui.row().w_fill().items_center().gap(16.0).show(|ui| {
                 ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
-                    label(
-                        ui,
-                        type_scale::BODY,
-                        p.text_primary,
-                        "关闭主窗口即退出界面进程",
-                    );
+                    label(ui, type_scale::BODY, p.text_primary, "关闭主窗口");
                     label(
                         ui,
                         type_scale::SUB,
                         p.text_secondary,
-                        "保存当前页与窗口位置并释放界面内存，托盘与本地服务继续在后台运行",
+                        "自动保存当前页面与窗口位置并释放界面内存",
                     )
                     .w_fill();
                 });
+                label(ui, type_scale::SUB, p.text_secondary, "托盘与本地服务常驻");
             });
         });
 
@@ -439,7 +435,7 @@ impl ShellView {
                             ui,
                             type_scale::SUB,
                             p.text_secondary,
-                            "需要查看接口地址或创建 AI 调用密钥时，请前往「本地服务与密钥」页",
+                            "需要查看接口地址或创建 AI 调用密钥时，请前往「服务与密钥」页",
                         )
                         .w_fill();
                     });

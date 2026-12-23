@@ -226,7 +226,7 @@ pub fn render_peer_sheet(
     let title = if is_edit {
         "编辑远程服务器"
     } else {
-        "添加远程节点"
+        "添加远程服务器"
     };
     let live_srv = state
         .editing_id

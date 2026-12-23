@@ -61,6 +61,7 @@ pub(in crate::gateway::inference) struct DispatchMeta {
     pub(in crate::gateway::inference) translated: bool,
     pub(in crate::gateway::inference) stream: bool,
     pub(in crate::gateway::inference) pricing: Option<Value>,
+    pub(in crate::gateway::inference) reported_cost_usd: Option<f64>,
     pub(in crate::gateway::inference) context_window: Option<u64>,
     pub(in crate::gateway::inference) context_breakdown: Option<Value>,
     pub(in crate::gateway::inference) preview_sections: Option<Value>,
@@ -99,6 +100,7 @@ impl Default for DispatchMeta {
             translated: false,
             stream: false,
             pricing: None,
+            reported_cost_usd: None,
             context_window: None,
             context_breakdown: None,
             preview_sections: None,
@@ -184,17 +186,12 @@ pub(super) fn detect_fallback_phase(val: &Value) -> Option<(RequestPhase, Option
     is_answering.then_some((RequestPhase::Answering, None))
 }
 
-pub(in crate::gateway::inference) fn build_inference_observer_event(
+pub(in crate::gateway::inference) fn compute_inference_cost(
     trace: &RequestTrace,
     dmeta: &DispatchMeta,
-    inbound_protocol: &str,
-    middleware_trace: &[String],
-    status: u16,
-    ok: bool,
-) -> Value {
-    let provider = dmeta.provider_id.as_deref().or(dmeta.target_id.as_deref());
+) -> zenpie_api::UsageCostBreakdown {
     let parsed_pricing = dmeta.pricing.as_ref().and_then(ModelPricing::from_json);
-    let cost = calculate_usage_cost(
+    let mut cost = calculate_usage_cost(
         parsed_pricing.as_ref(),
         UsageCostInput {
             input_tokens: trace.input_tokens.unwrap_or(0),
@@ -206,8 +203,69 @@ pub(in crate::gateway::inference) fn build_inference_observer_event(
             billing_mode: dmeta.billing_mode,
             provider_multiplier: dmeta.provider_multiplier,
             service_tier: dmeta.service_tier.as_deref(),
+            model_id: trace
+                .served_model
+                .as_deref()
+                .or(trace.actual_model.as_deref())
+                .or(trace.model.as_deref()),
         },
     );
+    if dmeta.billing_mode != BillingMode::Local
+        && let Some(reported) = dmeta
+            .reported_cost_usd
+            .filter(|c| c.is_finite() && *c >= 0.0)
+    {
+        cost.billed_usd = reported;
+        if cost.list_usd <= 0.0 {
+            cost.list_usd = reported;
+        }
+        cost.has_pricing = true;
+        if cost.pricing_source.is_none() {
+            cost.pricing_source = Some("upstream".to_string());
+        }
+    }
+    cost
+}
+
+async fn resolve_completion_pricing(s: &Shared, trace: &RequestTrace, dmeta: &mut DispatchMeta) {
+    if dmeta.pricing.is_some() {
+        return;
+    }
+    let candidates: Vec<&str> = [
+        trace.served_model.as_deref(),
+        trace.actual_model.as_deref(),
+        trace.model.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let provider_id = dmeta
+        .provider_id
+        .as_deref()
+        .or(dmeta.target_id.as_deref())
+        .unwrap_or("");
+    let cfg = s.config();
+    dmeta.pricing = crate::gateway::routing::resolve_request_pricing(
+        s,
+        &cfg,
+        dmeta.provider_plugin.as_deref().unwrap_or(""),
+        provider_id,
+        &candidates,
+        None,
+    )
+    .await;
+}
+
+pub(in crate::gateway::inference) fn build_inference_observer_event(
+    trace: &RequestTrace,
+    dmeta: &DispatchMeta,
+    inbound_protocol: &str,
+    middleware_trace: &[String],
+    status: u16,
+    ok: bool,
+) -> Value {
+    let provider = dmeta.provider_id.as_deref().or(dmeta.target_id.as_deref());
+    let cost = compute_inference_cost(trace, dmeta);
     let attribution = json!({
         "purpose": dmeta.purpose.as_str(),
         "purpose_tag": dmeta.purpose_tag,
@@ -526,7 +584,7 @@ pub(in crate::gateway::inference) fn tap_upstream_served_model(
     }
 }
 
-pub(in crate::gateway::inference) fn wrap_telemetry_body(
+pub(in crate::gateway::inference) async fn wrap_telemetry_body(
     s: Arc<Shared>,
     protocol: InboundProtocol,
     telemetry_spec: Option<Arc<TelemetrySpec>>,
@@ -544,6 +602,7 @@ pub(in crate::gateway::inference) fn wrap_telemetry_body(
         #[cfg(test)]
         None,
     )
+    .await
 }
 
 fn cancel_stage_detail(tracker: &StreamTelemetryTracker) -> String {
@@ -565,7 +624,7 @@ fn cancel_stage_detail(tracker: &StreamTelemetryTracker) -> String {
     }
 }
 
-fn finalize_telemetry_completion(
+async fn finalize_telemetry_completion(
     s: &Arc<Shared>,
     status: u16,
     stream_err: bool,
@@ -588,6 +647,7 @@ fn finalize_telemetry_completion(
     dmeta.first_text_ms = final_tel.first_text_ms;
     dmeta.generation_ms = final_tel.generation_ms;
     dmeta.cache_write_1h_tokens = final_tel.cache_write_1h_tokens;
+    dmeta.reported_cost_usd = final_tel.reported_cost_usd;
     apply_telemetry_to_trace(&mut trace, final_tel);
     if let Some(billing) = dmeta
         .billing_usage_override
@@ -657,6 +717,7 @@ fn finalize_telemetry_completion(
     } else {
         "request.failed"
     };
+    resolve_completion_pricing(s, &trace, &mut dmeta).await;
     let ev = build_inference_observer_event(
         &trace,
         &dmeta,
@@ -673,7 +734,7 @@ fn finalize_telemetry_completion(
     s.pipeline.emit_event(s, ev_type, ev, &secret_refs);
 }
 
-fn wrap_telemetry_body_inner(
+async fn wrap_telemetry_body_inner(
     s: Arc<Shared>,
     protocol: InboundProtocol,
     telemetry_spec: Option<Arc<TelemetrySpec>>,
@@ -706,7 +767,8 @@ fn wrap_telemetry_body_inner(
             completion,
             #[cfg(test)]
             test_event_tx,
-        );
+        )
+        .await;
         resp.body = Body::Bytes(chunks);
         return resp;
     }
@@ -808,7 +870,8 @@ fn wrap_telemetry_body_inner(
             completion,
             #[cfg(test)]
             test_event_tx,
-        );
+        )
+        .await;
     });
     resp.body = observed_body;
     resp

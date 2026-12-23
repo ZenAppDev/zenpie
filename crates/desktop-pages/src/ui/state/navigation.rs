@@ -1,5 +1,5 @@
 use crate::session::Command;
-use crate::shell::{NavModel, PageId, PluginCategory, PluginSection, SettingsSection};
+use crate::shell::{NavGroupId, NavModel, PageId, PluginCategory, PluginSection, SettingsSection};
 use crate::ui::ShellView;
 
 impl ShellView {
@@ -182,6 +182,12 @@ impl ShellView {
         }
     }
 
+    pub(in crate::ui) fn toggle_nav_group(&mut self, group: NavGroupId) {
+        if !self.expanded_groups.remove(&group) {
+            self.expanded_groups.insert(group);
+        }
+    }
+
     pub(in crate::ui) fn goto(&mut self, page: PageId) {
         if self.is_remote_workspace() && page.is_local_only() {
             if self.page.is_local_only() {
@@ -196,6 +202,9 @@ impl ShellView {
             PageId::Routing if overview_hydrated && !self.is_router_enabled() => PageId::Overview,
             other => other,
         };
+        if let Some(parent) = page.parent_group() {
+            self.expanded_groups.insert(parent);
+        }
         if self.page != page
             && let Some(live) = &mut self.live
         {

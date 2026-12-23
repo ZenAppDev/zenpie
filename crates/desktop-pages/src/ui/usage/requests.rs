@@ -629,6 +629,38 @@ fn render_request_compact_row(
                             });
 
                         ui.row().items_center().gap(10.0).show(|ui| {
+                            if t.kind != "mcp" {
+                                let billed_usd = t.billed_cost_micros as f64 / 1_000_000.0;
+                                let list_usd = t.list_cost_micros as f64 / 1_000_000.0;
+                                let cost_text = if t.cost_unpriced {
+                                    "未计价".to_string()
+                                } else if billed_usd > 0.0 {
+                                    desktop_widgets::ui::usage::format_request_usd(billed_usd)
+                                } else if list_usd > 0.0 {
+                                    format!(
+                                        "$0 / {}",
+                                        desktop_widgets::ui::usage::format_request_usd(list_usd)
+                                    )
+                                } else {
+                                    "$0.00".to_string()
+                                };
+                                ui.row().min_w(88.0).justify_end().show(|ui| {
+                                    ui.text(&cost_text)
+                                        .mono()
+                                        .tabular_nums(true)
+                                        .text_size(12.0)
+                                        .font_weight(weight(500))
+                                        .text_align(Align::End)
+                                        .text_color(c(if selected {
+                                            p.on_primary_container()
+                                        } else if t.cost_unpriced {
+                                            p.warn
+                                        } else {
+                                            p.text_secondary
+                                        }));
+                                });
+                            }
+
                             ui.row().min_w(140.0).justify_end().show(|ui| {
                                 ui.text(&latency_tps)
                                     .mono()

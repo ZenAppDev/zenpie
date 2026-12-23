@@ -3,10 +3,10 @@ use super::paint::SignalPalette;
 use super::scene::{FlowSceneArgs, paint_scene};
 use super::snapshot::{FlowSnapshot, build_snapshot, format_duration_ms_hud};
 use super::{CANVAS_STAGE_HEIGHT_PX, FlowLayout, HoverTarget, METER_TICK_COUNT, Vec2};
-use crate::tokens::{Palette, type_scale};
+use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, c_alpha, hairline_h, label, pointer_on_hover, state_layer_hover, tonal_section, weight,
+    c, c_alpha, hairline_h, label, pointer_on_hover, state_layer_hover, surface_card, weight,
 };
 use crate::ui::state::LiveMatrix;
 use cpui::{Align, Sizing, Ui};
@@ -137,22 +137,12 @@ impl FlowCanvasView {
 
         let hovered = self.hovered.as_ref();
         let cached_layout = &mut self.cached_layout;
-        let dark = palette.is_dark();
-
-        let stage_bg = if dark {
-            c(0x11151E).alpha(0.72)
-        } else {
-            c(0xF6F8FB).alpha(0.88)
-        };
-
         let compact_header = self.last_width > 0.0 && self.last_width < 760.0;
         let mut clicked_trace: Option<String> = None;
         let mut canvas_rect = cpui::Rect::new(0.0, 0.0, 0.0, 0.0);
         let mut canvas_hovered = false;
 
-        let stage_border = c(palette.outline_variant()).alpha(if dark { 0.42 } else { 0.65 });
-
-        tonal_section(ui, &palette).show(|ui| {
+        surface_card(ui, &palette).gap(0.0).show(|ui| {
             render_header_bar(
                 ui,
                 &palette,
@@ -166,13 +156,12 @@ impl FlowCanvasView {
 
             hairline_h(ui, &palette);
 
-            ui.column().w_fill().px(12.0).py(10.0).show(|ui| {
+            ui.column().w_fill().px(16.0).py(10.0).show(|ui| {
                 ui.column()
                     .w_fill()
                     .h(CANVAS_STAGE_HEIGHT_PX)
                     .rounded(10.0)
-                    .bg(stage_bg)
-                    .border(1.0, stage_border)
+                    .bg(c(palette.surface_container_low))
                     .overflow_hidden()
                     .show(|ui| {
                         let resp = ui
@@ -315,7 +304,7 @@ pub fn render_header_bar(
             } else if tel.requests_last_min > 0 {
                 (c(p.ok), format!("就绪 · {} req/min", tel.requests_last_min))
             } else {
-                (c(p.text_tertiary()), "就绪 · 等待请求".into())
+                (c(p.text_tertiary()), String::new())
             }
         }
     };
@@ -346,24 +335,28 @@ pub fn render_header_bar(
         .show(|ui| {
             ui.row().items_center().gap(10.0).show(|ui| {
                 label(ui, type_scale::GROUP, p.text_primary, "实时流转");
-                ui.row()
-                    .max_w(280.0)
-                    .px(9.0)
-                    .py(3.0)
-                    .rounded_full()
-                    .bg(dot_color.alpha(if p.is_dark() { 0.14 } else { 0.10 }))
-                    .items_center()
-                    .gap(6.0)
-                    .show(|ui| {
-                        ui.row().size(6.0, 6.0).rounded_full().bg(dot_color);
-                        ui.text(badge_label)
-                            .mono()
-                            .tabular_nums(true)
-                            .text_size(11.0)
-                            .font_weight(weight(500))
-                            .text_color(c(p.text_secondary))
-                            .truncate();
-                    });
+                if badge_label.is_empty() {
+                    ui.row().size(7.0, 7.0).rounded_full().bg(dot_color);
+                } else {
+                    ui.row()
+                        .max_w(280.0)
+                        .px(9.0)
+                        .py(3.0)
+                        .rounded(size::COMPACT_TRACK_RADIUS)
+                        .bg(dot_color.alpha(if p.is_dark() { 0.14 } else { 0.10 }))
+                        .items_center()
+                        .gap(6.0)
+                        .show(|ui| {
+                            ui.row().size(6.0, 6.0).rounded_full().bg(dot_color);
+                            ui.text(badge_label)
+                                .mono()
+                                .tabular_nums(true)
+                                .text_size(11.0)
+                                .font_weight(weight(500))
+                                .text_color(c(p.text_secondary))
+                                .truncate();
+                        });
+                }
             });
 
             ui.row().items_center().gap(16.0).show(|ui| {

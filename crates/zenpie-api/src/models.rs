@@ -916,6 +916,7 @@ pub struct UsageCostInput<'a> {
     pub billing_mode: crate::BillingMode,
     pub provider_multiplier: f64,
     pub service_tier: Option<&'a str>,
+    pub model_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -977,12 +978,15 @@ pub fn calculate_usage_cost(
     out.has_pricing = true;
     out.pricing_source = pricing.source.clone();
 
-    let tier = if input.input_tokens > 272_000 {
+    let total_cache_write = input.cache_write_tokens.max(input.cache_write_1h_tokens);
+    let cache_sum = input.cache_read_tokens.saturating_add(total_cache_write);
+    let prompt_tokens = input.input_tokens.max(cache_sum);
+    let tier = if prompt_tokens > 272_000 {
         pricing
             .over_272k
             .as_deref()
             .or(pricing.over_200k.as_deref())
-    } else if input.input_tokens > 200_000 {
+    } else if prompt_tokens > 200_000 {
         pricing.over_200k.as_deref()
     } else {
         None
@@ -1012,17 +1016,24 @@ pub fn calculate_usage_cost(
         .and_then(|t| t.cache_write_1h)
         .or(pricing.cache_write_1h)
         .filter(|x| x.is_finite() && *x >= 0.0)
-        .unwrap_or_else(|| r_cache_w.max(r_in * 2.0));
+        .unwrap_or_else(|| {
+            if input
+                .model_id
+                .is_some_and(|m| m.to_ascii_lowercase().contains("claude-"))
+            {
+                r_in * 2.0
+            } else {
+                r_cache_w
+            }
+        });
     let r_reason = tier
         .and_then(|t| t.reasoning)
         .or(pricing.reasoning)
         .filter(|x| x.is_finite() && *x >= 0.0)
         .unwrap_or(r_out);
 
-    let total_cache_write = input.cache_write_tokens.max(input.cache_write_1h_tokens);
     let cache_write_1h = input.cache_write_1h_tokens.min(total_cache_write);
     let cache_write_5m = total_cache_write.saturating_sub(cache_write_1h);
-    let cache_sum = input.cache_read_tokens.saturating_add(total_cache_write);
     let uncached_input = input.input_tokens.saturating_sub(cache_sum);
     let reasoning = input.reasoning_tokens.min(input.output_tokens);
     let visible_output = input.output_tokens.saturating_sub(reasoning);

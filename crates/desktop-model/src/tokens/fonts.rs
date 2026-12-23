@@ -386,7 +386,7 @@ pub fn display_mono_font(custom: Option<&str>) -> String {
 
 pub mod size {
 
-    pub const TOPBAR_H: f32 = 56.0;
+    pub const TOPBAR_H: f32 = 52.0;
 
     pub const SIDEBAR_W: f32 = 240.0;
 
@@ -425,6 +425,8 @@ pub mod size {
     pub const REMOTE_BANNER_H: f32 = 28.0;
 
     pub const CONTENT_MAX_W: f32 = 1280.0;
+
+    pub const SETTINGS_MAX_W: f32 = 920.0;
 
     pub const CONTENT_PAD: (f32, f32) = (24.0, 28.0);
 

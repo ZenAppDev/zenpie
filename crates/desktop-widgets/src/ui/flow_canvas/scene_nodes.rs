@@ -182,6 +182,10 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
         },
     );
 
+    if snapshot.is_standby() {
+        return;
+    }
+
     let flashes = socket_flashes_from_flights(flights, now_secs);
     for (socket_pt, out_f, ret_f) in [
         (
@@ -228,63 +232,11 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
             if flash > 0.18 {
                 s_line
             } else {
-                muted_ink.alpha(if snapshot.is_standby() { 0.45 } else { 0.72 })
+                muted_ink.alpha(0.72)
             },
             0.0,
             clear,
         );
-    }
-
-    if snapshot.is_standby() {
-        let ghost_fill = if dark {
-            c(p.surface_container_high()).alpha(0.42)
-        } else {
-            c(0xFFFFFF).alpha(0.65)
-        };
-        let ghost_border = c(p.outline_variant()).alpha(if dark { 0.55 } else { 0.75 });
-        let ghost_dash = [4.0_f32, 3.5];
-
-        let agent_sub = if snapshot.telemetry.detected_agents > 0 {
-            format!("已检测到 {} 款", snapshot.telemetry.detected_agents)
-        } else {
-            "等待接入工具".into()
-        };
-        paint_standby_pill(
-            painter,
-            layout.standby_agent_pill,
-            Vec2::new(layout.standby_agent_pill.2, layout.hub_center.y),
-            "本地 AI 工具",
-            &agent_sub,
-            ghost_fill,
-            ghost_border,
-            &ghost_dash,
-            sub_ink,
-            muted_ink,
-        );
-
-        let prov_sub = if snapshot.telemetry.total_keys > 0 {
-            format!(
-                "{}/{} 可用密钥",
-                snapshot.telemetry.healthy_keys, snapshot.telemetry.total_keys
-            )
-        } else if snapshot.telemetry.configured_providers > 0 {
-            format!("{} 个模型源已就绪", snapshot.telemetry.configured_providers)
-        } else {
-            "等待配置密钥".into()
-        };
-        paint_standby_pill(
-            painter,
-            layout.standby_provider_pill,
-            Vec2::new(layout.standby_provider_pill.0, layout.hub_center.y),
-            "模型与工具服务",
-            &prov_sub,
-            ghost_fill,
-            ghost_border,
-            &ghost_dash,
-            sub_ink,
-            muted_ink,
-        );
-        return;
     }
 
     let hovered_agent = match scene.hovered {
@@ -586,56 +538,4 @@ pub fn resolve_node_accent(state: &NodeVisualState, signal: &SignalPalette) -> (
     } else {
         (signal.outbound_halo, signal.outbound_line)
     }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "standby pill helper bundles layout bounds, text, and precomputed theme colors"
-)]
-pub fn paint_standby_pill(
-    painter: &mut Painter<'_>,
-    bounds: (f32, f32, f32, f32),
-    port: Vec2,
-    title: &str,
-    subtitle: &str,
-    fill: Color,
-    border: Color,
-    dash: &[f32],
-    title_col: Color,
-    sub_col: Color,
-) {
-    paint_rounded_pill(painter, bounds, 10.0, fill, 1.0, border, Some(dash));
-    let (l, t, r, b) = bounds;
-    let cx = (l + r) * 0.5;
-    let cy = (t + b) * 0.5;
-    let max_w = (r - l - 20.0).max(24.0);
-    paint_clamped_label(
-        painter,
-        Vec2::new(cx, cy - 6.5),
-        title,
-        max_w,
-        CanvasLabelStyle {
-            mono: false,
-            size_px: 12.0,
-            weight: weight(500),
-            color: title_col.alpha(0.82),
-            align: CanvasAlign::Center,
-            tabular: false,
-        },
-    );
-    paint_clamped_label(
-        painter,
-        Vec2::new(cx, cy + 7.5),
-        subtitle,
-        max_w,
-        CanvasLabelStyle {
-            mono: true,
-            size_px: 10.0,
-            weight: weight(400),
-            color: sub_col.alpha(0.80),
-            align: CanvasAlign::Center,
-            tabular: true,
-        },
-    );
-    paint_disc(painter, port, 3.0, fill, 1.0, border);
 }

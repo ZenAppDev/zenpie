@@ -290,6 +290,8 @@ impl ShellView {
                     self.update_dialog_open = false;
                 }
                 if switched_to_remote {
+                    self.expanded_groups
+                        .remove(&crate::shell::NavGroupId::Settings);
                     self.goto(crate::shell::PageId::Overview);
                 }
                 self.rebuild_nav();

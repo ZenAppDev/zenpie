@@ -185,170 +185,180 @@ impl ShellView {
         let customized = self.is_appearance_customized();
         let scale_label = format_text_scale(self.text_scale);
 
-        padded_page(ui).gap(16.0).show(|ui| {
-            page_header_bar(
-                ui,
-                &p,
-                "外观与字体",
-                Some("Google 简洁配色、界面与等宽字体，所选方案实时生效"),
-                |ui| {
-                    if customized
-                        && ui
-                            .button("恢复默认")
-                            .icon(IconName::Sync)
-                            .outline()
-                            .clicked()
-                    {
-                        act.reset_defaults = true;
-                    }
-                },
-            );
+        padded_page(ui)
+            .max_w(size::SETTINGS_MAX_W)
+            .gap(16.0)
+            .show(|ui| {
+                page_header_bar(
+                    ui,
+                    &p,
+                    "外观与字体",
+                    Some("配色方案、界面与等宽字体，所选方案实时生效"),
+                    |ui| {
+                        if customized
+                            && ui
+                                .button("恢复默认")
+                                .icon(IconName::Sync)
+                                .outline()
+                                .clicked()
+                        {
+                            act.reset_defaults = true;
+                        }
+                    },
+                );
 
-            scroll_column(ui).pb(16.0).gap(12.0).show(|ui| {
-                surface_card(ui, &p).px(16.0).py(12.0).show(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .show(|ui| {
-                            ui.column().w_fill().min_w(200.0).gap(2.0).show(|ui| {
-                                label(ui, type_scale::GROUP, p.text_primary, "深浅色外观");
+                scroll_column(ui).pb(16.0).gap(12.0).show(|ui| {
+                    surface_card(ui, &p).px(16.0).py(12.0).show(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(12.0)
+                            .show(|ui| {
+                                ui.column().w_fill().min_w(200.0).gap(2.0).show(|ui| {
+                                    label(ui, type_scale::GROUP, p.text_primary, "深浅色外观");
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        "选择浅色、深色或跟随系统自动切换界面外观",
+                                    )
+                                    .w_fill();
+                                });
+                                if let Some(idx) =
+                                    segmented_control(ui, &p, &mode_options, mode_idx)
+                                    && let Some(&mode) = AppearanceMode::ALL.get(idx)
+                                {
+                                    act.picked_mode = Some(mode);
+                                }
+                            });
+                    });
+
+                    surface_card(ui, &p).p(16.0).gap(12.0).show(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(12.0)
+                            .show(|ui| {
+                                label(ui, type_scale::GROUP, p.text_primary, "配色方案");
                                 label(
                                     ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    "选择浅色、深色或跟随系统自动切换界面外观",
-                                )
-                                .w_fill();
+                                    type_scale::CAPTION,
+                                    p.text_tertiary,
+                                    "自动适配浅色、深色与跟随系统外观",
+                                );
                             });
-                            if let Some(idx) = segmented_control(ui, &p, &mode_options, mode_idx)
-                                && let Some(&mode) = AppearanceMode::ALL.get(idx)
-                            {
-                                act.picked_mode = Some(mode);
-                            }
-                        });
-                });
 
-                surface_card(ui, &p).p(16.0).gap(12.0).show(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .show(|ui| {
-                            label(ui, type_scale::GROUP, p.text_primary, "Google 配色方案");
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                p.text_tertiary,
-                                "自动适配浅色、深色与跟随系统外观",
-                            );
-                        });
-
-                    ui.grid_cols(4)
-                        .w_fill()
-                        .gap(12.0)
-                        .items_stretch()
-                        .show(|ui| {
-                            for &preset in ThemePreset::ALL {
-                                let active = self.theme_preset == preset;
-                                if render_theme_preset_card(ui, &p, preset, active, dark_preview) {
-                                    act.picked_preset = Some(preset);
-                                }
-                            }
-                        });
-                });
-
-                surface_card(ui, &p).p(13.0).gap(9.0).show(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(12.0)
-                        .show(|ui| {
-                            label(ui, type_scale::GROUP, p.text_primary, "字体与排版");
-
-                            ui.row().items_center().gap(8.0).show(|ui| {
-                                label(ui, type_scale::SUB, p.text_secondary, "字号：");
-                                if let Some(idx) =
-                                    segmented_control(ui, &p, &scale_options, scale_idx)
-                                    && let Some(&scale) = TEXT_SCALE_STEPS.get(idx)
-                                {
-                                    act.picked_scale = Some(scale);
-                                }
-                            });
-                        });
-
-                    ui.column().w_fill().gap(8.0).show(|ui| {
-                        for chunk in fonts::FontScheme::ALL.chunks(3) {
-                            ui.row().w_fill().gap(10.0).items_stretch().show(|ui| {
-                                for &scheme in chunk {
-                                    if self.render_font_scheme_card(ui, &p, scheme) {
-                                        act.picked_scheme = Some(scheme);
+                        ui.grid_cols(4)
+                            .w_fill()
+                            .gap(12.0)
+                            .items_stretch()
+                            .show(|ui| {
+                                for &preset in ThemePreset::ALL {
+                                    let active = self.theme_preset == preset;
+                                    if render_theme_preset_card(
+                                        ui,
+                                        &p,
+                                        preset,
+                                        active,
+                                        dark_preview,
+                                    ) {
+                                        act.picked_preset = Some(preset);
                                     }
                                 }
                             });
-                        }
                     });
 
-                    if let Some(err) = &self.font_download_error {
-                        label(ui, type_scale::SUB, p.error, err);
-                    } else if let Some(notice) = &self.font_restart_notice {
-                        label(ui, type_scale::CAPTION, p.warn, notice);
-                    }
+                    surface_card(ui, &p).p(13.0).gap(9.0).show(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(12.0)
+                            .show(|ui| {
+                                label(ui, type_scale::GROUP, p.text_primary, "字体与排版");
 
-                    ui.row().w_fill().gap(10.0).items_stretch().show(|ui| {
-                        if let Some(choice) = self.render_font_picker_panel(ui, &p, false) {
-                            act.picked_ui_font = Some(choice);
-                        }
-                        if let Some(choice) = self.render_font_picker_panel(ui, &p, true) {
-                            act.picked_mono_font = Some(choice);
-                        }
-                    });
-
-                    ui.column().w_fill().pt(6.0).pb(4.0).show(|ui| {
-                        hairline_h(ui, &p);
-                    });
-
-                    self.render_live_typography_preview(
-                        ui,
-                        &p,
-                        &LivePreviewSpec {
-                            ui_kind: active_ui_kind,
-                            mono_kind: active_mono_kind,
-                            ui_label: &active_ui_label,
-                            mono_label: &active_mono_label,
-                            scale_label: &scale_label,
-                        },
-                    );
-                });
-
-                surface_card(ui, &p).px(16.0).py(12.0).show(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .gap(16.0)
-                        .show(|ui| {
-                            ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
-                                label(ui, type_scale::BODY, p.text_primary, "减弱界面动效");
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.text_secondary,
-                                    "关闭页面与浮层过渡动画",
-                                )
-                                .w_fill();
+                                ui.row().items_center().gap(8.0).show(|ui| {
+                                    label(ui, type_scale::SUB, p.text_secondary, "字号：");
+                                    if let Some(idx) =
+                                        segmented_control(ui, &p, &scale_options, scale_idx)
+                                        && let Some(&scale) = TEXT_SCALE_STEPS.get(idx)
+                                    {
+                                        act.picked_scale = Some(scale);
+                                    }
+                                });
                             });
-                            ui.switch(&mut act.reduce_motion, "");
+
+                        ui.column().w_fill().gap(8.0).show(|ui| {
+                            for chunk in fonts::FontScheme::ALL.chunks(3) {
+                                ui.row().w_fill().gap(10.0).items_stretch().show(|ui| {
+                                    for &scheme in chunk {
+                                        if self.render_font_scheme_card(ui, &p, scheme) {
+                                            act.picked_scheme = Some(scheme);
+                                        }
+                                    }
+                                });
+                            }
                         });
+
+                        if let Some(err) = &self.font_download_error {
+                            label(ui, type_scale::SUB, p.error, err);
+                        } else if let Some(notice) = &self.font_restart_notice {
+                            label(ui, type_scale::CAPTION, p.warn, notice);
+                        }
+
+                        ui.row().w_fill().gap(10.0).items_stretch().show(|ui| {
+                            if let Some(choice) = self.render_font_picker_panel(ui, &p, false) {
+                                act.picked_ui_font = Some(choice);
+                            }
+                            if let Some(choice) = self.render_font_picker_panel(ui, &p, true) {
+                                act.picked_mono_font = Some(choice);
+                            }
+                        });
+
+                        ui.column().w_fill().pt(6.0).pb(4.0).show(|ui| {
+                            hairline_h(ui, &p);
+                        });
+
+                        self.render_live_typography_preview(
+                            ui,
+                            &p,
+                            &LivePreviewSpec {
+                                ui_kind: active_ui_kind,
+                                mono_kind: active_mono_kind,
+                                ui_label: &active_ui_label,
+                                mono_label: &active_mono_label,
+                                scale_label: &scale_label,
+                            },
+                        );
+                    });
+
+                    surface_card(ui, &p).px(16.0).py(12.0).show(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(16.0)
+                            .show(|ui| {
+                                ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
+                                    label(ui, type_scale::BODY, p.text_primary, "减弱界面动效");
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_secondary,
+                                        "关闭页面与浮层过渡动画",
+                                    )
+                                    .w_fill();
+                                });
+                                ui.switch(&mut act.reduce_motion, "");
+                            });
+                    });
                 });
             });
-        });
 
         if act.reset_defaults {
             self.reset_appearance_defaults(ui);

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use zenpie_api::{ProviderModelItem, ProviderModelLimit};
+use zenpie_api::{ModelPricing, ProviderModelItem, ProviderModelLimit};
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, PluginError};
 use zenpie_x::SingleFlight;
@@ -17,6 +17,7 @@ use crate::gateway::tools_reflect::active_tools_plugins;
 const PROBE_BUDGET: Duration = Duration::from_secs(5);
 const REFRESH_BUDGET: Duration = Duration::from_secs(30);
 const ENRICH_BUDGET: Duration = Duration::from_secs(15);
+const PRICING_QUERY_BUDGET: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CatalogPlugin {
@@ -147,6 +148,50 @@ pub(super) async fn refresh_catalog_if_stale(
             );
         })
         .unwrap_or(false)
+}
+
+pub(crate) async fn query_catalog_pricing(
+    s: &Shared,
+    provider_id: &str,
+    model_ids: &[String],
+) -> BTreeMap<String, ModelPricing> {
+    if model_ids.is_empty() {
+        return BTreeMap::new();
+    }
+    let Some(plugin) = discover_catalog_plugin(s).await else {
+        return BTreeMap::new();
+    };
+    let val = match invoke_catalog_action(
+        s,
+        &plugin.plugin_id,
+        json!({
+            "action": "model-catalog-pricing",
+            "provider_id": provider_id,
+            "model_ids": model_ids,
+        }),
+        PRICING_QUERY_BUDGET,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::debug!(
+                plugin = %plugin.plugin_id,
+                error = %e.message,
+                "model-catalog pricing lookup failed"
+            );
+            return BTreeMap::new();
+        }
+    };
+    let mut out = BTreeMap::new();
+    if let Some(obj) = val.get("prices").and_then(Value::as_object) {
+        for (k, v) in obj {
+            if let Some(p) = ModelPricing::from_json(v) {
+                out.insert(k.clone(), p);
+            }
+        }
+    }
+    out
 }
 
 pub(super) struct EnrichRequest<'a> {
