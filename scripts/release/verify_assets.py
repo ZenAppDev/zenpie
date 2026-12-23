@@ -26,7 +26,7 @@ def verify(folder, version, target=None):
         checksum = (folder / (name + '.sha256')).read_bytes()
         if checksum != f'{sha256_file(folder / name)}  {name}\n'.encode('ascii'):
             raise ValueError(f'{name} 校验失败')
-    print(f'已验证 {len(names)} 个发布产物及其 SHA-256')
+    print(f'verified {len(names)} release assets and SHA-256')
 
 
 if __name__ == '__main__':
