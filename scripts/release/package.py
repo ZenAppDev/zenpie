@@ -22,6 +22,8 @@ TARGETS = {
     "aarch64-apple-darwin": "tar.gz",
     "x86_64-pc-windows-msvc": "zip",
     "aarch64-pc-windows-msvc": "zip",
+    "x86_64-unknown-linux-musl": "tar.gz",
+    "aarch64-unknown-linux-musl": "tar.gz",
 }
 FAMILIES = {"zenpie": ["zenpie"]}
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
@@ -152,13 +154,17 @@ def self_test() -> None:
         a = package("zenpie", "0.0.1", "aarch64-apple-darwin", bins, os.path.join(tmp, "d1"))[1]
         b = package("zenpie", "0.0.1", "aarch64-apple-darwin", bins, os.path.join(tmp, "d2"))[1]
         assert a == b
-        print("  · 非法参数与已退役 Linux 原生归档目标拦截")
+        c = package("zenpie", "0.0.1", "x86_64-unknown-linux-musl", bins, os.path.join(tmp, "d1"))[1]
+        d = package("zenpie", "0.0.1", "x86_64-unknown-linux-musl", bins, os.path.join(tmp, "d2"))[1]
+        assert c == d
+        print("  · invalid args and unshipped targets")
         for args in (
             ("x", "0.0.1", "aarch64-apple-darwin"),
             ("zenpie", "v0.1", "aarch64-apple-darwin"),
             ("zenpie", "0.0.1", "x86_64-unknown-linux-gnu"),
             ("zenpie", "0.0.1", "aarch64-unknown-linux-gnu"),
             ("zenpie", "0.0.1", "i686-unknown-linux-gnu"),
+            ("zenpie", "0.0.1", "i686-unknown-linux-musl"),
         ):
             try:
                 archive_name(*args)

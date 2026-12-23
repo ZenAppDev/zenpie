@@ -53,7 +53,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin, x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: pr-checks
@@ -74,6 +74,16 @@ jobs:
         run: cargo clippy --target aarch64-apple-darwin -p zenpie-x -p desktop-model -p desktop-widgets -p desktop-pages -p zenpie-desktop
       - name: Contract crates package
         run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin
+      - name: Linux headless musl build check
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CFLAGS_x86_64_unknown_linux_musl: -DMI_LIBC_MUSL=1
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          cargo build --locked --target x86_64-unknown-linux-musl -p zenpie --no-default-features --bin zenpie
+          python3 scripts/release/verify_linux_static.py target/x86_64-unknown-linux-musl/debug/zenpie
 
   gateway-zero-c:
     if: *pr-checks
@@ -199,6 +209,8 @@ jobs:
           - {os: macos-latest, target: aarch64-apple-darwin}
           - {os: windows-latest, target: x86_64-pc-windows-msvc}
           - {os: windows-11-arm, target: aarch64-pc-windows-msvc}
+          - {os: ubuntu-24.04, target: x86_64-unknown-linux-musl}
+          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl}
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.release-plan.outputs.version }}
@@ -270,16 +282,33 @@ jobs:
             chmod +x "$shim_dir/unzip"
             cygpath -w "$shim_dir" >> "$GITHUB_PATH"
           fi
+      - name: Install musl toolchain on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-auditable
       - name: Build zenpie (macOS and Windows)
+        if: runner.os != 'Linux'
         run: python scripts/release/cargo_release_build.py --profile "$PROFILE" --target "$TARGET" -p zenpie --bin zenpie
+      - name: Build zenpie (Linux headless musl)
+        if: runner.os == 'Linux'
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          CFLAGS_x86_64_unknown_linux_musl: -DMI_LIBC_MUSL=1
+          CFLAGS_aarch64_unknown_linux_musl: -DMI_LIBC_MUSL=1 -mno-outline-atomics
+        run: python scripts/release/cargo_release_build.py --profile "$PROFILE" --target "$TARGET" -p zenpie --bin zenpie --no-default-features
+      - name: Verify Linux static binary
+        if: runner.os == 'Linux'
+        run: python scripts/release/verify_linux_static.py "target/$TARGET/$PROFILE/zenpie"
       - name: Sign macOS binary
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
         run: python3 scripts/release/macos_sign.py sign-binaries "target/$TARGET/$PROFILE/zenpie"
-      - name: Package Windows archive
-        if: runner.os == 'Windows'
+      - name: Package archive (Windows and Linux)
+        if: runner.os == 'Windows' || runner.os == 'Linux'
         run: python scripts/release/package.py --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
       - name: Package macOS archive & DMG (parallel notarization)
         if: runner.os == 'macOS'
@@ -434,9 +463,6 @@ jobs:
     if: needs.release-plan.outputs.release == 'true'
     name: Release Image Tags
     runs-on: ubuntu-latest
-    concurrency:
-      group: docker-latest
-      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
@@ -473,33 +499,19 @@ jobs:
             --annotation "index:org.opencontainers.image.licenses=MIT" \
             -t "$IMAGE:$TAG" "${sources[@]}"
           docker buildx imagetools inspect "$IMAGE:$TAG"
-      - name: Sync zenpie:latest
-        if: needs.release-plan.outputs.prerelease != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if out=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>&1); then
-            latest_tag=$out
-          elif [[ "$out" == *"HTTP 404"* ]]; then
-            echo "::notice::No release is marked Latest; zenpie:latest unchanged"
-            exit 0
-          else
-            echo "$out" >&2
-            exit 1
-          fi
-          [[ "$latest_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected latest tag: $latest_tag"; exit 1; }
-          if ! want=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:$latest_tag" 2>/dev/null); then
-            echo "::warning::$IMAGE:$latest_tag does not exist; zenpie:latest unchanged"
-            exit 0
-          fi
-          have=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE:latest" 2>/dev/null || true)
-          if [[ "$have" == "$want" ]]; then
-            echo "zenpie:latest already points at $latest_tag ($want)"
-            exit 0
-          fi
-          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$latest_tag"
-          echo "zenpie:latest -> $latest_tag ($want)"
+
+  release-image-latest:
+    needs: [release-plan, release-image-tags, release-build]
+    if: >-
+      !cancelled()
+      && needs.release-plan.outputs.release == 'true'
+      && needs.release-plan.outputs.prerelease != 'true'
+      && needs.release-image-tags.result == 'success'
+      && (needs.release-build.result == 'success' || needs.release-build.result == 'failure')
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-latest.yml
 
   release-cleanup:
     if: always() && (needs.release-plan.outputs.cleanup_ref != '' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository))

@@ -38,12 +38,14 @@ def main():
             'APPLE_KEYCHAIN_PATH',
         ):
             env.pop(key, None)
-        for script in ('release_plan', 'publish_tag', 'advance_main', 'release_notes', 'cargo_release_build', 'package', 'macos_sign'):
+        for script in ('release_plan', 'publish_tag', 'advance_main', 'release_notes', 'cargo_release_build', 'package', 'macos_sign', 'verify_linux_static'):
             subprocess.run([sys.executable, SCRIPTS / (script + '.py'), '--self-test'], env=env, check=True)
         assert set(TARGETS) == {
             'aarch64-apple-darwin',
             'x86_64-pc-windows-msvc',
             'aarch64-pc-windows-msvc',
+            'x86_64-unknown-linux-musl',
+            'aarch64-unknown-linux-musl',
         }, TARGETS
         bins = root / 'bin'
         bins.mkdir()

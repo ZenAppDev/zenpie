@@ -7,7 +7,7 @@
   <p>
     <a href="https://zenappdev.com/"><img alt="Official Website" src="https://img.shields.io/badge/Website-zenappdev.com-1C1C21?style=for-the-badge"></a>
     <a href="https://github.com/ZenAppDev/zenpie/releases"><img alt="Download ZenPie" src="https://img.shields.io/badge/Download%20ZenPie-2563EB?style=for-the-badge"></a>
-    <br><sub>Windows · macOS · Linux (Docker)</sub>
+    <br><sub>Windows · macOS · Linux</sub>
   </p>
   <p>
     <a href="https://zenappdev.com/">Website</a> ·
@@ -25,7 +25,7 @@
 
 **Windows** and **macOS** ship as a single `zenpie` binary split into independent process modes: `zenpie serve` runs the pure headless gateway and plugins, `zenpie --tray` runs the resident system tray icon and on-demand popover (macOS: menu bar only, no Dock icon), and `zenpie --gui` runs the main window connected to the local gateway (closing the window saves the current page and window position and exits the GUI process, releasing its memory and GPU memory while the tray and gateway stay running).
 
-**Linux** ships as the official multi-arch Docker image `ghcr.io/zenappdev/zenpie` for `linux/amd64` and `linux/arm64`.
+**Linux** ships both as static musl headless binaries (`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, CLI + `zenpie serve` with no X11, Wayland, or glibc version dependencies) and as the official multi-arch Docker image `ghcr.io/zenappdev/zenpie` for `linux/amd64` and `linux/arm64`.
 
 [Official website](https://zenappdev.com/) · [GitHub Releases](https://github.com/ZenAppDev/zenpie/releases)
 
@@ -33,7 +33,7 @@
 | --- | --- | --- |
 | **macOS** (Apple Silicon) | `zenpie-v<ver>-aarch64-apple-darwin.dmg`<br>`zenpie-v<ver>-aarch64-apple-darwin.tar.gz` | **Desktop app and CLI.** Drag `ZenPie.app` into Applications and open it (sets `ZENPIE_GUI=1` automatically). In a terminal, run `./zenpie --gui` or `./zenpie serve`. |
 | **Windows** (x64 or ARM64) | `zenpie-v<ver>-*-pc-windows-msvc.zip` | **Desktop app and CLI.** Extract the ZIP and double-click `zenpie.exe`, or run `.\zenpie.exe --gui`. On first launch, a release build installs itself to `%USERPROFILE%\.zenpie\bin\zenpie.exe` and creates Desktop and Start Menu shortcuts. Set `ZENPIE_NO_INSTALL=1` for portable mode. |
-| **Linux** (x64 or ARM64) | `ghcr.io/zenappdev/zenpie:latest`<br>`ghcr.io/zenappdev/zenpie:v<ver>` | **Headless Docker server.** Runs without X11 or Wayland. Pair it with the desktop app on Windows or macOS using a `zenpie://connect?...` pairing URI. |
+| **Linux** (x64 or ARM64) | `zenpie-v<ver>-*-unknown-linux-musl.tar.gz`<br>`ghcr.io/zenappdev/zenpie:latest`<br>`ghcr.io/zenappdev/zenpie:v<ver>` | **Headless server and CLI.** Extract the static musl archive and run `./zenpie serve --headless` (supports `./zenpie update apply --yes --no-relaunch` under a service manager or idle auto-updates), or run the Docker image without X11 or Wayland. Pair it with the desktop app on Windows or macOS using a `zenpie://connect?...` pairing URI. |
 
 ### Connect your first AI coding tool
 
@@ -77,7 +77,7 @@ zenpie key rotate <key-id>
 
 ### Graphite workspace, live observability, multi-proxy routing, and encrypted sync
 
-- **Quiet graphite UI, live flow, context breakdown, multi-proxy routing, and idle auto-updates.** Ships with Graphite Light and Graphite Dark default palettes plus additional WCAG AA checked themes, on-demand open-source font downloads, and a low-footprint system tray mode. The Overview page renders live request phases (`Routing`, `Thinking`, `ToolCalling`, `Answering`) in real time and settles cleanly on completion or client cancel at 0% idle CPU. With an optional `observer` usage plugin installed, inspect responsive quota/KPI cards, requested-vs-served model mismatch warnings, and a 580px trace drawer featuring an 8-part context treemap, 20×10 waffle chart, and on-demand redacted prompt previews; clicking a request in the tray popover opens its trace directly. **Settings → Network & Proxy** supports multiple named proxy gateways with per-scope routing across system tasks, providers, and AI tools. On Windows and macOS, verified single-binary updates can automatically download and silently restart once the gateway has been continuously idle for 60 seconds with no active requests or unsaved edits (toggleable in **Settings → About** or via `zenpie update auto`; disabled in Linux Docker images).
+- **Quiet graphite UI, live flow, context breakdown, multi-proxy routing, and idle auto-updates.** Ships with Graphite Light and Graphite Dark default palettes plus additional WCAG AA checked themes, on-demand open-source font downloads, and a low-footprint system tray mode. The Overview page renders live request phases (`Routing`, `Thinking`, `ToolCalling`, `Answering`) in real time and settles cleanly on completion or client cancel at 0% idle CPU. With an optional `observer` usage plugin installed, inspect responsive quota/KPI cards, requested-vs-served model mismatch warnings, and a 580px trace drawer featuring an 8-part context treemap, 20×10 waffle chart, and on-demand redacted prompt previews; clicking a request in the tray popover opens its trace directly. **Settings → Network & Proxy** supports multiple named proxy gateways with per-scope routing across system tasks, providers, and AI tools. On Windows, macOS, and native Linux binaries, verified single-binary updates can automatically download and silently restart once the gateway has been continuously idle for 60 seconds with no active requests or unsaved edits (toggleable in **Settings → About** or via `zenpie update auto`; disabled in Docker images via `ZENPIE_NO_UPDATE=1`).
 - **Full-workspace sync through your own private GitHub repository.** Sync your complete ZenPie configuration across macOS and Windows: routes, aliases, model and context policies, web search modes, providers, KeyPool layouts, model visibility, MCP servers, middleware/observer pipelines, protocol settings, desired plugin lists, profiles, `AGENTS.md` rules, skill manifests, user-authored local skills, agent sync policies, desktop preferences, and optional remote server lists. When secret sync is enabled, provider API keys (and optional remote server keys) are uploaded inside `secrets/secrets.enc.json` end-to-end encrypted with an isolated 256-bit `SyncKey` (`AES-256-GCM` + `HKDF-SHA256`, `enc:sync:v1:`) and re-sealed with each device's local `MasterKey` on import. Machine-local keys (`master.key`, `sync.key`, `sync-git.token`, local gateway keys, per-agent `Desktop Sync` keys, trust ledgers), `config/network.toml`, plugin binaries, caches, logs, window geometry, and native AI tool config files never leave the device. The `tools-git-sync` Wasm plugin talks HTTPS directly to `api.github.com` and runs three-way merge planning with conflict previews — no local `git` CLI and no third-party sync account needed.
 
 ## Architecture
