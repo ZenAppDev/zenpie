@@ -111,7 +111,8 @@ impl BillingMode {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
             "payg" | "metered" | "api" => Some(Self::Payg),
-            "subscription" | "coding_plan" | "design_plan" | "token_plan" | "plan" | "pro"
+            "subscription" | "coding" | "coding_plan" | "design_plan" | "token_plan"
+            | "agent_plan" | "step_plan" | "builder" | "personal" | "nexus" | "plan" | "pro"
             | "plus" | "team" | "enterprise" | "oauth" => Some(Self::Subscription),
             "free" | "free_tier" => Some(Self::Free),
             "local" | "ollama" | "self_hosted" => Some(Self::Local),
@@ -124,6 +125,27 @@ impl BillingMode {
             return Self::Local;
         }
         plan.and_then(Self::parse).unwrap_or(Self::Payg)
+    }
+
+    pub fn from_provider_descriptor(
+        plan: Option<&str>,
+        kind: Option<&str>,
+        base_url: Option<&str>,
+    ) -> Self {
+        let base_zone = base_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(crate::NetworkZone::infer_from_url);
+        let is_local_kind = kind
+            .map(str::trim)
+            .is_some_and(|k| k.eq_ignore_ascii_case("local"));
+        let is_ollama_kind = kind
+            .map(str::trim)
+            .is_some_and(|k| k.eq_ignore_ascii_case("ollama"));
+        let is_local = is_local_kind
+            || base_zone == Some(crate::NetworkZone::Local)
+            || (is_ollama_kind && base_zone != Some(crate::NetworkZone::External));
+        Self::from_provider_plan(plan, is_local)
     }
 }
 
@@ -329,6 +351,14 @@ pub struct UsageTracesQuery {
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_start_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tz_offset_mins: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -451,6 +481,8 @@ pub struct UsageSummaryDto {
     pub cache_hit_ratio: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avg_ttft_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_thinking_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p50_ttft_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -223,7 +223,12 @@ fn release_tag_url(version: &str) -> String {
 impl ShellView {
     pub(super) fn live_about_settings_page(&mut self, ui: &mut Ui<'_>) {
         let p = self.palette;
-        let mut about_state = ui.local("settings-about-ui-state", AboutUiState::default);
+        let about_slot = ui.local("settings-about-ui-state", || {
+            std::sync::Arc::new(std::sync::Mutex::new(AboutUiState::default()))
+        });
+        let mut about_state = about_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         padded_page(ui)
             .max_w(size::SETTINGS_MAX_W)
@@ -243,10 +248,6 @@ impl ShellView {
                     self.about_project_and_contributors_card(ui);
                 });
             });
-
-        ui.local_mut("settings-about-ui-state", AboutUiState::default, |slot| {
-            *slot = about_state;
-        });
     }
 
     fn about_identity_card(&mut self, ui: &mut Ui<'_>) {
@@ -261,9 +262,9 @@ impl ShellView {
             .filter(|v| !v.is_empty());
         let platform_tag = format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH);
         let brand_bmp = if p.is_dark() {
-            self.brand_dark.clone()
+            self.brand_dark.as_ref()
         } else {
-            self.brand_light.clone()
+            self.brand_light.as_ref()
         };
 
         let mut copy_version = false;
@@ -288,7 +289,7 @@ impl ShellView {
                                 .bg(c(p.surface_container_high))
                                 .center()
                                 .show(|ui| {
-                                    if let Some(bmp) = &brand_bmp {
+                                    if let Some(bmp) = brand_bmp {
                                         ui.image(bmp).size(28.0, 28.0);
                                     } else {
                                         ui.icon(IconName::Sparkle)

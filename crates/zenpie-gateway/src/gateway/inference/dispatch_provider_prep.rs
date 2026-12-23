@@ -230,6 +230,10 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         .filter(|m| !m.is_empty())
         .unwrap_or(model);
     let eff_plugin = effective_provider_plugin(s, candidate);
+    let model_meta = s
+        .provider_models
+        .find_model(&eff_plugin, &candidate.provider, eff_model)
+        .map(|(_, item)| item);
     let mut target_protocol = candidate
         .protocol
         .as_deref()
@@ -241,15 +245,14 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         && let Some(pref) =
             cfg_snapshot.provider_preferred_protocol(&eff_plugin, &candidate.provider)
     {
-        let supported_protocols = s
-            .provider_models
-            .find_model(&eff_plugin, &candidate.provider, eff_model)
-            .map(|(_, item)| item.protocols)
+        let supported_protocols = model_meta
+            .as_ref()
+            .map(|item| item.protocols.as_slice())
             .unwrap_or_default();
         if let Some(forced) = resolve_preferred_target_protocol(
             Some(&pref),
             protocol_str,
-            &supported_protocols,
+            supported_protocols,
             translatable_protocols,
             candidate.allow_protocol_translation,
         ) {
@@ -336,10 +339,6 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         ));
         return Err(CandidateStep::Next);
     }
-    let model_meta = s
-        .provider_models
-        .find_model(&eff_plugin, &candidate.provider, eff_model)
-        .map(|(_, item)| item);
     let model_pricing = crate::gateway::routing::resolve_request_pricing(
         s,
         cfg_snapshot,
@@ -352,9 +351,15 @@ pub(super) async fn prepare_provider_candidate_with_guard(
     let provider_multiplier = cfg_snapshot
         .pricing_overrides
         .provider_multiplier(&candidate.provider);
-    let billing_mode =
-        crate::gateway::routing::resolve_provider_billing_mode(s, &eff_plugin, &candidate.provider)
-            .await;
+    let billing_mode = crate::gateway::routing::resolve_provider_billing_mode(
+        s,
+        cfg_snapshot,
+        &eff_plugin,
+        &candidate.provider,
+        candidate.pool.as_deref(),
+        Some(eff_model),
+    )
+    .await;
     let (
         model_max_output,
         effective_context_cap,
@@ -392,10 +397,18 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             .model_policy
             .effective_context_cap(effective_agent)
             .filter(|&v| v > 0);
-        let route_ctx_cap = crate::gateway::state::effective_router_config(s)
-            .resolve_route(model)
-            .and_then(|r| r.max_context_tokens)
-            .filter(|&v| v > 0);
+        let route_ctx_cap = if !cfg_snapshot.router.is_empty() {
+            cfg_snapshot
+                .router
+                .resolve_route(model)
+                .and_then(|r| r.max_context_tokens)
+                .filter(|&v| v > 0)
+        } else {
+            crate::gateway::state::effective_router_config(s)
+                .resolve_route(model)
+                .and_then(|r| r.max_context_tokens)
+                .filter(|&v| v > 0)
+        };
         let eff_ctx_cap = [model_ctx, policy_cap, route_ctx_cap]
             .into_iter()
             .flatten()

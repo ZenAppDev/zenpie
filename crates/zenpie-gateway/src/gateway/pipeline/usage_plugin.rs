@@ -180,11 +180,28 @@ async fn invoke_usage_action(
     .await
 }
 
-pub(crate) async fn discover_usage_plugin(s: &Shared) -> Option<UsagePlugin> {
+async fn resolve_cached_usage_plugin(s: &Shared) -> (Option<UsagePlugin>, bool) {
+    use std::sync::atomic::Ordering;
     let candidates = observer_candidates(s);
     if candidates.is_empty() {
-        return None;
+        return (None, false);
     }
+    let rev = s.revision.load(Ordering::Acquire);
+    let gen_id = s.discovery_generation.load(Ordering::Acquire);
+    {
+        let cache = s
+            .usage_plugin_cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((cached_rev, cached_gen, ref cached_cands, ref plugin, capture)) = *cache
+            && cached_rev == rev
+            && cached_gen == gen_id
+            && *cached_cands == candidates
+        {
+            return (plugin.clone(), capture);
+        }
+    }
+    let mut found: Option<UsagePlugin> = None;
     let infos = s.plugin_infos();
     let probe_payload = zenpie_x::json::to_vec(&json!({
         "module": "default",
@@ -192,13 +209,13 @@ pub(crate) async fn discover_usage_plugin(s: &Shared) -> Option<UsagePlugin> {
     }))
     .unwrap_or_default();
 
-    for plugin_id in candidates {
-        let val = if s.loader.has_slot(&plugin_id, Slot::Observer) {
+    for plugin_id in &candidates {
+        let val = if s.loader.has_slot(plugin_id, Slot::Observer) {
             let call_ctx = CallContext::host().with_budget(PROBE_BUDGET);
             match s
                 .loader
                 .call_cached_metadata(
-                    &plugin_id,
+                    plugin_id,
                     &call_ctx,
                     "ui-decl",
                     "invoke-action",
@@ -212,7 +229,7 @@ pub(crate) async fn discover_usage_plugin(s: &Shared) -> Option<UsagePlugin> {
         } else {
             match invoke_usage_action(
                 s,
-                &plugin_id,
+                plugin_id,
                 json!({ "action": "usage-recorder-info" }),
                 PROBE_BUDGET,
             )
@@ -225,14 +242,35 @@ pub(crate) async fn discover_usage_plugin(s: &Shared) -> Option<UsagePlugin> {
 
         let manifest_name = infos
             .iter()
-            .find(|i| i.id == plugin_id)
+            .find(|i| i.id == *plugin_id)
             .map(|i| i.name.as_str())
             .unwrap_or(plugin_id.as_str());
-        if let Some(plugin) = parse_usage_plugin_descriptor(&plugin_id, manifest_name, &val) {
-            return Some(plugin);
+        if let Some(plugin) = parse_usage_plugin_descriptor(plugin_id, manifest_name, &val) {
+            found = Some(plugin);
+            break;
         }
     }
-    None
+    let capture = found.as_ref().is_some_and(|plugin| {
+        let settings = s.config().settings(&plugin.plugin_id, "default");
+        settings
+            .get("capture_prompt_preview")
+            .or_else(|| settings.get("record_prompt_preview"))
+            .and_then(Value::as_bool)
+            .unwrap_or(plugin.capture_prompt_preview)
+    });
+    if s.revision.load(Ordering::Acquire) == rev
+        && s.discovery_generation.load(Ordering::Acquire) == gen_id
+    {
+        *s.usage_plugin_cache
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((rev, gen_id, candidates, found.clone(), capture));
+    }
+    (found, capture)
+}
+
+pub(crate) async fn discover_usage_plugin(s: &Shared) -> Option<UsagePlugin> {
+    resolve_cached_usage_plugin(s).await.0
 }
 
 pub(crate) fn has_active_observer(s: &Shared) -> bool {
@@ -240,15 +278,7 @@ pub(crate) fn has_active_observer(s: &Shared) -> bool {
 }
 
 pub(crate) async fn should_include_prompt_preview(s: &Shared) -> bool {
-    let Some(plugin) = discover_usage_plugin(s).await else {
-        return false;
-    };
-    let settings = s.config().settings(&plugin.plugin_id, "default");
-    settings
-        .get("capture_prompt_preview")
-        .or_else(|| settings.get("record_prompt_preview"))
-        .and_then(Value::as_bool)
-        .unwrap_or(plugin.capture_prompt_preview)
+    resolve_cached_usage_plugin(s).await.1
 }
 
 async fn proxy_action(s: &Shared, action: &str, params: Value, budget: Duration) -> Value {
@@ -319,7 +349,24 @@ pub(crate) async fn usage_list_traces(s: &Shared, mut query: UsageTracesQuery) -
     if query.status_class.is_none() {
         query.status_class = query.status.take();
     }
-    let params = zenpie_x::json::to_value(query).unwrap_or_else(|_| json!({}));
+    let has_range = query
+        .range
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|r| !r.is_empty());
+    let now_ms = s.now_ms();
+    let tz_offset_mins = query
+        .tz_offset_mins
+        .unwrap_or_else(|| local_tz_offset_mins(now_ms));
+    let mut params = zenpie_x::json::to_value(query).unwrap_or_else(|_| json!({}));
+    if has_range && let Value::Object(ref mut m) = params {
+        m.entry("now_ms".to_string())
+            .or_insert_with(|| json!(now_ms));
+        m.entry("day_start_ms".to_string())
+            .or_insert_with(|| json!(local_day_start_ms(now_ms)));
+        m.entry("tz_offset_mins".to_string())
+            .or_insert_with(|| json!(tz_offset_mins));
+    }
     proxy_action(s, "usage-list-traces", params, QUERY_BUDGET).await
 }
 

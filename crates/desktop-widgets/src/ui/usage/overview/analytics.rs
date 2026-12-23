@@ -360,17 +360,27 @@ pub fn render_usage_analytics_grid(
                                     ),
                                 }
                             }
-                            TrendMetric::Cost => TimeSeriesBar {
-                                label: lbl,
-                                value: pt.billed_cost_usd.max(0.0),
-                                secondary_value: (pt.list_cost_usd - pt.billed_cost_usd).max(0.0),
-                                formatted_value: format_usd(pt.billed_cost_usd),
-                                detail: format!(
-                                    "标价 {} · {} 次",
-                                    format_usd(pt.list_cost_usd),
-                                    pt.requests
-                                ),
-                            },
+                            TrendMetric::Cost => {
+                                let billed = pt.billed_cost_usd.max(0.0);
+                                let sub_equiv = (pt.list_cost_usd - billed).max(0.0);
+                                let fmt = if billed <= 0.0 && sub_equiv > 0.0 {
+                                    format!("折算 {}", format_usd(pt.list_cost_usd))
+                                } else {
+                                    format_usd(billed)
+                                };
+                                TimeSeriesBar {
+                                    label: lbl,
+                                    value: billed,
+                                    secondary_value: sub_equiv,
+                                    formatted_value: fmt,
+                                    detail: format!(
+                                        "实付 {} · 标价 {} · {} 次",
+                                        format_usd(billed),
+                                        format_usd(pt.list_cost_usd),
+                                        pt.requests
+                                    ),
+                                }
+                            }
                             TrendMetric::Requests => TimeSeriesBar {
                                 label: lbl,
                                 value: pt.requests.saturating_sub(pt.error_requests) as f64,
@@ -391,10 +401,17 @@ pub fn render_usage_analytics_grid(
                     })
                     .collect();
 
-                let (primary_col, secondary_col) = match *metric {
-                    TrendMetric::Tokens => (p.accent, Some(chart_series_color(p, 1))),
-                    TrendMetric::Cost => (chart_series_color(p, 2), Some(chart_series_color(p, 7))),
-                    TrendMetric::Requests => (p.accent, Some(p.error)),
+                let (primary_col, secondary_col, primary_lbl, secondary_lbl) = match *metric {
+                    TrendMetric::Tokens => {
+                        (p.accent, Some(chart_series_color(p, 1)), "输入", "输出")
+                    }
+                    TrendMetric::Cost => (
+                        chart_series_color(p, 2),
+                        Some(chart_series_color(p, 7)),
+                        "实付 PAYG",
+                        "订阅折算",
+                    ),
+                    TrendMetric::Requests => (p.accent, Some(p.error), "成功", "异常"),
                 };
                 let _ = render_time_series_bar_chart(
                     ui,
@@ -405,6 +422,18 @@ pub fn render_usage_analytics_grid(
                     primary_col,
                     secondary_col,
                 );
+                ui.row().w_fill().items_center().gap(14.0).show(|ui| {
+                    ui.row().items_center().gap(5.0).show(|ui| {
+                        ui.row().size(7.0, 7.0).rounded_full().bg(c(primary_col));
+                        label(ui, type_scale::CAPTION, p.text_secondary, primary_lbl);
+                    });
+                    if let Some(sec) = secondary_col {
+                        ui.row().items_center().gap(5.0).show(|ui| {
+                            ui.row().size(7.0, 7.0).rounded_full().bg(c(sec));
+                            label(ui, type_scale::CAPTION, p.text_secondary, secondary_lbl);
+                        });
+                    }
+                });
             });
     };
 
@@ -525,22 +554,33 @@ pub fn render_usage_breakdown_card(
         BreakdownDimension::Tool => &summary.by_tool,
     };
 
+    let is_tool_dim = matches!(*active_dim, BreakdownDimension::Tool);
+    let mut expanded = ui.local("usage-breakdown-expanded", || false);
     let mut entries: Vec<(&String, &UsageBucketDto)> = map.iter().collect();
-    entries.sort_by(|a, b| {
-        bucket_total_tokens(b.1)
-            .cmp(&bucket_total_tokens(a.1))
-            .then_with(|| bucket_cost(b.1).total_cmp(&bucket_cost(a.1)))
-            .then_with(|| b.1.requests.cmp(&a.1.requests))
-    });
+    if is_tool_dim {
+        entries.sort_by(|a, b| {
+            b.1.requests
+                .cmp(&a.1.requests)
+                .then_with(|| bucket_total_tokens(b.1).cmp(&bucket_total_tokens(a.1)))
+        });
+    } else {
+        entries.sort_by(|a, b| {
+            bucket_total_tokens(b.1)
+                .cmp(&bucket_total_tokens(a.1))
+                .then_with(|| bucket_cost(b.1).total_cmp(&bucket_cost(a.1)))
+                .then_with(|| b.1.requests.cmp(&a.1.requests))
+        });
+    }
 
+    let total_entries = entries.len();
     let total_tokens: u64 = entries.iter().map(|(_, b)| bucket_total_tokens(b)).sum();
     let total_reqs: u64 = entries.iter().map(|(_, b)| b.requests).sum();
+    let use_tokens = !is_tool_dim && total_tokens > 0;
     let max_val: f64 = entries
         .iter()
         .map(|(_, b)| {
-            let t = bucket_total_tokens(b);
-            if total_tokens > 0 {
-                t as f64
+            if use_tokens {
+                bucket_total_tokens(b) as f64
             } else {
                 b.requests as f64
             }
@@ -630,16 +670,17 @@ pub fn render_usage_breakdown_card(
                 });
             });
 
+        let display_limit = if expanded { total_entries } else { 12 };
         ui.column().w_fill().gap(2.0).show(|ui| {
-            for (idx, (key, b)) in entries.into_iter().take(12).enumerate() {
+            for (idx, (key, b)) in entries.into_iter().take(display_limit).enumerate() {
                 let row_label = format_dimension_entry_label(*active_dim, key, b, hide_accounts);
                 let toks = bucket_total_tokens(b);
-                let val = if total_tokens > 0 {
+                let val = if use_tokens {
                     toks as f64
                 } else {
                     b.requests as f64
                 };
-                let denom = if total_tokens > 0 {
+                let denom = if use_tokens {
                     total_tokens as f64
                 } else {
                     total_reqs.max(1) as f64
@@ -648,14 +689,22 @@ pub fn render_usage_breakdown_card(
                 let fill_ratio = (val / max_val).clamp(0.0, 1.0) as f32;
                 let dot_hex = chart_series_color(p, idx);
                 let billed = bucket_cost(b);
-                let cost_str = if b.list_cost_usd > billed + 0.005 {
-                    format!("{} / {}", format_usd(billed), format_usd(b.list_cost_usd))
+                let (cost_str, cost_fg) = if billed > 0.0 && b.list_cost_usd > billed + 1e-6 {
+                    (
+                        format!("{} / {}", format_usd(billed), format_usd(b.list_cost_usd)),
+                        p.text_secondary,
+                    )
                 } else if billed > 0.0 {
-                    format_usd(billed)
+                    (format_usd(billed), p.text_secondary)
                 } else if b.list_cost_usd > 0.0 {
-                    format!("$0 / {}", format_usd(b.list_cost_usd))
+                    (
+                        format!("$0 / {}", format_usd(b.list_cost_usd)),
+                        p.text_secondary,
+                    )
+                } else if b.unpriced_requests > 0 {
+                    ("未计价".into(), p.warn)
                 } else {
-                    "—".into()
+                    ("—".into(), p.text_secondary)
                 };
                 let avg_lat = if b.requests > 0 && b.latency_ms_sum > 0 {
                     format_duration_ms(b.latency_ms_sum / b.requests)
@@ -722,7 +771,7 @@ pub fn render_usage_breakdown_card(
                                         .tabular_nums(true);
                                     });
                                     ui.row().w(96.0).justify_end().show(|ui| {
-                                        label(ui, type_scale::CAPTION, p.text_secondary, &cost_str)
+                                        label(ui, type_scale::CAPTION, cost_fg, &cost_str)
                                             .tabular_nums(true)
                                             .truncate();
                                     });
@@ -763,6 +812,25 @@ pub fn render_usage_breakdown_card(
                 }
             }
         });
+        if total_entries > 12 {
+            let toggle_lbl = if expanded {
+                "收起多余项".to_string()
+            } else {
+                format!("展开全部 {total_entries} 项（已显示前 12 项）")
+            };
+            ui.row().w_fill().justify_center().pt(4.0).show(|ui| {
+                if ui.button(toggle_lbl).ghost().clicked() {
+                    expanded = !expanded;
+                    ui.local_mut(
+                        "usage-breakdown-expanded",
+                        || false,
+                        |slot| {
+                            *slot = expanded;
+                        },
+                    );
+                }
+            });
+        }
     });
 }
 

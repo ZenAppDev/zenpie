@@ -78,6 +78,8 @@ pub struct PricingOverridesConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_multipliers: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_billing_modes: BTreeMap<String, zenpie_api::BillingMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_overrides: BTreeMap<String, zenpie_api::ModelPricing>,
 }
 
@@ -119,6 +121,7 @@ fn pricing_eq_bits(a: &zenpie_api::ModelPricing, b: &zenpie_api::ModelPricing) -
 impl PartialEq for PricingOverridesConfig {
     fn eq(&self, other: &Self) -> bool {
         if self.provider_multipliers.len() != other.provider_multipliers.len()
+            || self.provider_billing_modes != other.provider_billing_modes
             || self.model_overrides.len() != other.model_overrides.len()
         {
             return false;
@@ -141,7 +144,22 @@ impl Eq for PricingOverridesConfig {}
 
 impl PricingOverridesConfig {
     pub fn is_empty(&self) -> bool {
-        self.provider_multipliers.is_empty() && self.model_overrides.is_empty()
+        self.provider_multipliers.is_empty()
+            && self.provider_billing_modes.is_empty()
+            && self.model_overrides.is_empty()
+    }
+
+    pub fn provider_billing_mode(&self, provider_id: &str) -> Option<zenpie_api::BillingMode> {
+        let key = provider_id.trim();
+        if key.is_empty() {
+            return None;
+        }
+        self.provider_billing_modes.get(key).copied().or_else(|| {
+            self.provider_billing_modes
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| *v)
+        })
     }
 
     pub fn provider_multiplier(&self, provider_id: &str) -> f64 {

@@ -69,7 +69,7 @@ impl UsageTelemetrySummary {
                 .cache_hit_rate_pct
                 .or_else(|| s.cache_hit_ratio.map(|r| (r * 100.0).clamp(0.0, 100.0))),
             avg_ttft_ms: s.avg_ttft_ms,
-            avg_thinking_ms: None,
+            avg_thinking_ms: s.avg_thinking_ms,
             p50_ttft_ms: s.p50_ttft_ms,
             avg_latency_ms: s.avg_latency_ms,
             p95_latency_ms: s.p95_latency_ms,
@@ -132,8 +132,11 @@ impl UsageTelemetrySummary {
             latency_sum = latency_sum.saturating_add(t.total_ms);
             if let Some(ttft) = t.ttft_ms {
                 ttfts.push(ttft);
-                if t.reasoning_tokens.unwrap_or(0) > 0 || t.reasoning_observed {
-                    thinking_ttfts.push(ttft);
+                if (t.reasoning_tokens.unwrap_or(0) > 0 || t.reasoning_observed)
+                    && let Some(first_text) = t.first_text_ms
+                    && first_text > ttft
+                {
+                    thinking_ttfts.push(first_text - ttft);
                 }
             }
             if let Some(inp) = t.input_tokens {
@@ -317,11 +320,10 @@ pub fn format_purpose_label(raw: &str) -> String {
 }
 
 pub fn format_billing_mode_label(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
-        "payg" | "metered" | "api" => "按量 PAYG",
-        "subscription" | "coding_plan" | "token_plan" | "plan" => "订阅",
-        "free" | "free_tier" => "免费",
-        "local" | "ollama" => "本地",
+    match zenpie_api::BillingMode::parse(raw) {
+        Some(zenpie_api::BillingMode::Subscription) => "订阅",
+        Some(zenpie_api::BillingMode::Free) => "免费",
+        Some(zenpie_api::BillingMode::Local) => "本地",
         _ => "按量 PAYG",
     }
 }
@@ -330,10 +332,13 @@ pub fn format_context_part_label(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "system" => "系统提示词".into(),
         "tools" => "工具定义".into(),
+        "skills" => "技能说明".into(),
         "memory" => "记忆与规则".into(),
+        "files" => "文件内容".into(),
+        "results" | "tool_results" | "tool_result" => "工具返回".into(),
         "chat" => "对话消息".into(),
+        "upstream" => "上游 / 其他".into(),
         "attachments" | "images" => "附件与图片".into(),
-        "tool_results" | "tool_result" => "工具返回".into(),
         "thinking" | "reasoning" => "思考过程".into(),
         other => other.to_string(),
     }

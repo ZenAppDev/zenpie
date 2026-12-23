@@ -186,6 +186,7 @@ pub mod quota_cards;
 pub struct TokenComposition {
     pub plain_input: u64,
     pub cache_read: u64,
+    pub cache_write: u64,
     pub reasoning: u64,
     pub plain_output: u64,
 }
@@ -193,10 +194,16 @@ pub struct TokenComposition {
 impl TokenComposition {
     pub fn from_summary(tel: &UsageTelemetrySummary) -> Self {
         let cache_read = tel.cache_read_tokens.min(tel.input_tokens);
+        let remaining_in = tel.input_tokens.saturating_sub(cache_read);
+        let cache_write = tel
+            .cache_write_tokens
+            .max(tel.cache_write_1h_tokens)
+            .min(remaining_in);
         let reasoning = tel.reasoning_tokens.min(tel.output_tokens);
         Self {
-            plain_input: tel.input_tokens.saturating_sub(cache_read),
+            plain_input: remaining_in.saturating_sub(cache_write),
             cache_read,
+            cache_write,
             reasoning,
             plain_output: tel.output_tokens.saturating_sub(reasoning),
         }
@@ -205,6 +212,7 @@ impl TokenComposition {
     pub fn total(&self) -> u64 {
         self.plain_input
             .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
             .saturating_add(self.reasoning)
             .saturating_add(self.plain_output)
     }
@@ -218,9 +226,14 @@ pub fn render_usage_composition_card(
 ) {
     let comp = TokenComposition::from_summary(tel);
     let total = comp.total();
-    let segments: [(u32, &str, u64); 4] = [
+    let segments: [(u32, &str, u64); 5] = [
         (p.info, "非缓存输入", comp.plain_input),
         (p.ok, "缓存读取", comp.cache_read),
+        (
+            crate::ui::charts::chart_series_color(p, 5),
+            "缓存写入",
+            comp.cache_write,
+        ),
         (p.accent_text(), "思考", comp.reasoning),
         (p.warn, "输出", comp.plain_output),
     ];

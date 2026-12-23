@@ -61,7 +61,6 @@ fn classify_sse_event_covers_all_gateway_events() {
         "plugin.removed",
         "plugin.sources_changed",
         "plugin.exclusive_switched",
-        "peer.state_changed",
         "peer.catalog_changed",
         "pipeline.updated",
         "protocol.updated",
@@ -75,6 +74,7 @@ fn classify_sse_event_covers_all_gateway_events() {
             "event {ev} must map to Full local refresh"
         );
     }
+    assert_eq!(classify_sse_event("peer.state_changed"), SseAction::Peers);
     assert_eq!(classify_sse_event("heartbeat"), SseAction::Ignore);
 }
 
@@ -548,6 +548,7 @@ fn classify_sse_event_maps_web_search_policy_changed_to_full_refresh() {
         }
     );
     assert_eq!(classify_sse_event("monitor.updated"), SseAction::Monitor);
+    assert_eq!(classify_sse_event("peer.state_changed"), SseAction::Peers);
     assert_eq!(classify_sse_event("heartbeat"), SseAction::Ignore);
 }
 

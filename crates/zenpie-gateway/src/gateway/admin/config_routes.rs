@@ -94,6 +94,7 @@ pub(super) async fn clear_logs(
         .logs
         .clear()
         .map_err(|e| GatewayError::Config(format!("清理日志失败：{e}")))?;
+    invalidate_storage_stats_cache();
     s.emit(
         "logs.changed",
         json!({
@@ -339,15 +340,44 @@ pub(super) async fn put_model_policy(
     Ok(Json(out))
 }
 
-pub(super) async fn storage_stats(State(s): State<Arc<Shared>>) -> Json<zenpie_api::StorageStats> {
-    let u = zenpie_x::storage_usage(&s.dirs);
-    Json(zenpie_api::StorageStats {
-        home_dir: u.home_dir.display().to_string(),
-        source_bytes: u.source_bytes,
-        cache_bytes: u.cache_bytes,
-        logs_bytes: u.logs_bytes,
-        state_bytes: u.state_bytes,
+static STORAGE_STATS_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Option<(std::time::Instant, zenpie_api::StorageStats)>>,
+> = std::sync::OnceLock::new();
+
+const STORAGE_STATS_TTL: Duration = Duration::from_secs(30);
+
+pub(super) fn invalidate_storage_stats_cache() {
+    if let Some(cell) = STORAGE_STATS_CACHE.get() {
+        *lock(cell) = None;
+    }
+}
+
+pub(super) async fn storage_stats_cached(s: &Arc<Shared>) -> zenpie_api::StorageStats {
+    let cell = STORAGE_STATS_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Some((at, stats)) = lock(cell).as_ref()
+        && at.elapsed() < STORAGE_STATS_TTL
+    {
+        return stats.clone();
+    }
+    let dirs = s.dirs.clone();
+    let computed = tokio::task::spawn_blocking(move || {
+        let u = zenpie_x::storage_usage(&dirs);
+        zenpie_api::StorageStats {
+            home_dir: u.home_dir.display().to_string(),
+            source_bytes: u.source_bytes,
+            cache_bytes: u.cache_bytes,
+            logs_bytes: u.logs_bytes,
+            state_bytes: u.state_bytes,
+        }
     })
+    .await
+    .unwrap_or_default();
+    *lock(cell) = Some((std::time::Instant::now(), computed.clone()));
+    computed
+}
+
+pub(super) async fn storage_stats(State(s): State<Arc<Shared>>) -> Json<zenpie_api::StorageStats> {
+    Json(storage_stats_cached(&s).await)
 }
 
 pub(super) async fn clear_cache(
@@ -358,6 +388,7 @@ pub(super) async fn clear_cache(
     s.media.clear();
     s.provider_models.clear();
     s.quota_cache.invalidate();
+    invalidate_storage_stats_cache();
     s.emit("storage.changed", json!({"freed_bytes": freed_bytes}));
     Ok(Json(zenpie_api::ClearCacheResult { freed_bytes }))
 }
@@ -461,6 +492,7 @@ pub(super) async fn usage_flow_metrics(
 }
 
 pub(super) async fn usage_clear(State(s): State<Arc<Shared>>) -> Json<Value> {
+    invalidate_storage_stats_cache();
     Json(pipeline::usage_plugin::usage_clear(&s).await)
 }
 

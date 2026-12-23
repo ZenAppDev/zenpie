@@ -765,7 +765,6 @@ async fn proxy_dispatch_with_guard(
         subagent_hint: fed.subagent_hint.as_deref(),
         protocol: protocol_str,
         is_compact: features.is_compact,
-        has_web_search: inbound_web_search.is_some(),
         tools_offered: tb.trace.tools_offered,
         request: &request,
     });
@@ -844,14 +843,7 @@ async fn proxy_dispatch_with_guard(
                 )
                 .is_some()
             || s.provider_models
-                .snapshot_for_active_plugins(
-                    zenpie_x::now_unix_secs(),
-                    &cfg_snapshot,
-                    &active_plugins,
-                )
-                .providers
-                .iter()
-                .any(|e| e.models.iter().any(|m| m.enabled && m.id == model));
+                .has_enabled_model(&cfg_snapshot, &active_plugins, &model);
         if !matched_known_model {
             let (default_cands, default_trace) = resolve_route_candidates(
                 &s,

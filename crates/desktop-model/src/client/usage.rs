@@ -78,6 +78,10 @@ impl AdminClient {
         push_opt_param(&mut params, "status_class", query.status_class.as_deref());
         push_opt_param(&mut params, "status", query.status.as_deref());
         push_opt_param(&mut params, "search", query.search.as_deref());
+        push_opt_param(&mut params, "range", query.range.as_deref());
+        if let Some(tz) = query.tz_offset_mins {
+            params.push(format!("tz_offset_mins={tz}"));
+        }
         let path = if params.is_empty() {
             paths::USAGE_TRACES.to_string()
         } else {

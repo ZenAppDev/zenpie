@@ -210,18 +210,25 @@ pub(in crate::gateway::inference) fn compute_inference_cost(
                 .or(trace.model.as_deref()),
         },
     );
-    if dmeta.billing_mode != BillingMode::Local
-        && let Some(reported) = dmeta
-            .reported_cost_usd
-            .filter(|c| c.is_finite() && *c >= 0.0)
+    if let Some(reported) = dmeta
+        .reported_cost_usd
+        .filter(|c| c.is_finite() && *c >= 0.0)
     {
-        cost.billed_usd = reported;
-        if cost.list_usd <= 0.0 {
+        if dmeta.billing_mode == BillingMode::Payg {
+            cost.billed_usd = reported;
+            if cost.list_usd <= 0.0 {
+                cost.list_usd = reported;
+            }
+            cost.has_pricing = true;
+            if cost.pricing_source.is_none() {
+                cost.pricing_source = Some("upstream".to_string());
+            }
+        } else if dmeta.billing_mode != BillingMode::Local && cost.list_usd <= 0.0 {
             cost.list_usd = reported;
-        }
-        cost.has_pricing = true;
-        if cost.pricing_source.is_none() {
-            cost.pricing_source = Some("upstream".to_string());
+            cost.has_pricing = true;
+            if cost.pricing_source.is_none() {
+                cost.pricing_source = Some("upstream".to_string());
+            }
         }
     }
     cost
@@ -688,7 +695,13 @@ async fn finalize_telemetry_completion(
         && matches!(dmeta.purpose, UsagePurpose::Chat | UsagePurpose::ToolUse)
     {
         dmeta.purpose = UsagePurpose::WebSearch;
-    } else if !trace.tool_calls.is_empty() && dmeta.purpose == UsagePurpose::Chat {
+    } else if (!trace.tool_calls.is_empty()
+        || matches!(
+            trace.stop_reason.as_deref(),
+            Some("tool_use" | "tool_calls")
+        ))
+        && dmeta.purpose == UsagePurpose::Chat
+    {
         dmeta.purpose = UsagePurpose::ToolUse;
     }
     if let Some(upstream_model) = dmeta
@@ -718,6 +731,23 @@ async fn finalize_telemetry_completion(
         "request.failed"
     };
     resolve_completion_pricing(s, &trace, &mut dmeta).await;
+    let cost = compute_inference_cost(&trace, &dmeta);
+    trace.purpose = Some(dmeta.purpose);
+    trace.purpose_tag = dmeta.purpose_tag.clone();
+    trace.billing_mode = Some(dmeta.billing_mode);
+    trace.route_name = dmeta.route_name.clone();
+    trace.provider = dmeta
+        .provider_id
+        .clone()
+        .or_else(|| dmeta.target_id.clone());
+    trace.key_label = dmeta.key_label.clone();
+    trace.cache_write_1h_tokens = dmeta.cache_write_1h_tokens;
+    trace.cache_saved_usd = cost.cache_saved_usd;
+    trace.billed_cost_usd = cost.billed_usd;
+    trace.list_cost_usd = cost.list_usd;
+    trace.has_pricing = Some(cost.has_pricing);
+    trace.first_text_ms = dmeta.first_text_ms;
+    trace.generation_ms = dmeta.generation_ms;
     let ev = build_inference_observer_event(
         &trace,
         &dmeta,

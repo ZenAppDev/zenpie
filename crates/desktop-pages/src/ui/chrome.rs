@@ -201,9 +201,9 @@ impl ShellView {
             self.ota_pill_rect = None;
         }
         let brand_bmp = if p.is_dark() {
-            self.brand_dark.clone()
+            self.brand_dark.as_ref()
         } else {
-            self.brand_light.clone()
+            self.brand_light.as_ref()
         };
 
         let mut toggle_sidebar = false;
@@ -251,7 +251,7 @@ impl ShellView {
                             }
 
                             ui.row().items_center().gap(8.0).show(|ui| {
-                                if let Some(bmp) = &brand_bmp {
+                                if let Some(bmp) = brand_bmp {
                                     ui.image(bmp).size(20.0, 20.0);
                                 }
                                 ui.text("ZenPie")

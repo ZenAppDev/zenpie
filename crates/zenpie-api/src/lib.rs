@@ -14,6 +14,7 @@ mod tests_cost;
 #[cfg(test)]
 mod tests_reasoning;
 mod usage;
+mod workspace;
 
 use std::collections::BTreeMap;
 
@@ -27,6 +28,7 @@ pub use pipeline::*;
 pub use providers::*;
 pub use telemetry::*;
 pub use usage::*;
+pub use workspace::*;
 pub use zenpie_decl::{
     AGENT_LAUNCHERS_FILE, ActionSpec, ActionStyle, AgentLaunchSpec, AgentLauncherEntry,
     AgentLaunchersFile, Assignment, ConfigSchema, FieldKind, FieldSpec, LaunchSpecError, LoadMode,
@@ -73,6 +75,8 @@ pub const DEFAULT_ADMIN_PORT: u16 = 3626;
 pub mod paths {
     pub const HEALTHZ: &str = "/healthz";
     pub const STATUS: &str = "/api/v1/status";
+    pub const WORKSPACE_BOOTSTRAP: &str = "/api/v1/workspace/bootstrap";
+    pub const WORKSPACE_MONITOR: &str = "/api/v1/workspace/monitor";
     pub const EVENTS: &str = "/api/v1/events";
     pub const PLUGINS: &str = "/api/v1/plugins";
     pub const ADMIN_KEYS: &str = "/api/v1/admin-keys";

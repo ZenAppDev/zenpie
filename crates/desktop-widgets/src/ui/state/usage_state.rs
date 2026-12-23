@@ -147,6 +147,7 @@ pub fn merge_inflight_fields(existing: &mut InFlightRequest, incoming: InFlightR
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsageRequestsFilter {
     pub search: String,
+    pub range: Option<String>,
     pub purpose: Option<String>,
     pub billing_mode: Option<String>,
     pub agent: Option<String>,
@@ -160,6 +161,7 @@ pub struct UsageRequestsFilter {
 impl UsageRequestsFilter {
     pub fn is_empty(&self) -> bool {
         self.search.trim().is_empty()
+            && self.range.is_none()
             && self.purpose.is_none()
             && self.billing_mode.is_none()
             && self.agent.is_none()
@@ -171,7 +173,8 @@ impl UsageRequestsFilter {
     }
 
     pub fn has_scoped_filters(&self) -> bool {
-        self.purpose.is_some()
+        self.range.is_some()
+            || self.purpose.is_some()
             || self.billing_mode.is_some()
             || self.agent.is_some()
             || self.provider.is_some()
@@ -187,6 +190,9 @@ impl UsageRequestsFilter {
 
     pub fn active_chips(&self) -> Vec<(&'static str, String)> {
         let mut out = Vec::new();
+        if let Some(v) = &self.range {
+            out.push(("range", v.clone()));
+        }
         if let Some(v) = &self.purpose {
             out.push(("purpose", v.clone()));
         }
@@ -216,6 +222,7 @@ impl UsageRequestsFilter {
 
     pub fn clear_chip(&mut self, key: &str) {
         match key {
+            "range" => self.range = None,
             "purpose" => self.purpose = None,
             "billing_mode" => self.billing_mode = None,
             "agent" => self.agent = None,
@@ -232,6 +239,7 @@ impl UsageRequestsFilter {
         let search = self.search.trim();
         UsageTracesQuery {
             limit: Some(200),
+            range: self.range.clone(),
             purpose: self.purpose.clone(),
             billing_mode: self.billing_mode.clone(),
             agent: self.agent.clone(),
@@ -252,6 +260,7 @@ impl UsageRequestsFilter {
                 t.request_id.as_str(),
                 t.agent.as_str(),
                 t.provider.as_str(),
+                t.provider_raw.as_str(),
                 t.target.as_str(),
                 t.actual_model.as_deref().unwrap_or(""),
                 t.served_model.as_deref().unwrap_or(""),
@@ -262,15 +271,24 @@ impl UsageRequestsFilter {
                 return false;
             }
         }
-        if let Some(agent) = self.agent.as_deref()
-            && !t.agent.eq_ignore_ascii_case(agent)
-        {
-            return false;
+        if let Some(agent) = self.agent.as_deref() {
+            let ok = if agent.eq_ignore_ascii_case("direct") {
+                t.agent.is_empty() || t.agent == "—" || t.agent.eq_ignore_ascii_case("direct")
+            } else {
+                t.agent.eq_ignore_ascii_case(agent)
+            };
+            if !ok {
+                return false;
+            }
         }
-        if let Some(prov) = self.provider.as_deref()
-            && !t.provider.eq_ignore_ascii_case(prov)
-        {
-            return false;
+        if let Some(prov) = self.provider.as_deref() {
+            let stripped = t.provider.strip_prefix("peer:").unwrap_or(&t.provider);
+            let ok = t.provider.eq_ignore_ascii_case(prov)
+                || t.provider_raw.eq_ignore_ascii_case(prov)
+                || stripped.eq_ignore_ascii_case(prov);
+            if !ok {
+                return false;
+            }
         }
         if let Some(model) = self.model.as_deref() {
             let m_hit = t.target.eq_ignore_ascii_case(model)
@@ -285,10 +303,17 @@ impl UsageRequestsFilter {
             }
         }
         if let Some(route) = self.route.as_deref() {
-            let r_hit = detail
-                .and_then(|d| d.route_name.as_deref())
-                .is_some_and(|r| r.eq_ignore_ascii_case(route))
-                || t.target.eq_ignore_ascii_case(route);
+            let effective_route = t
+                .route_name
+                .as_deref()
+                .or_else(|| detail.and_then(|d| d.route_name.as_deref()));
+            let r_hit = if route.eq_ignore_ascii_case("direct") {
+                effective_route
+                    .is_none_or(|r| r.trim().is_empty() || r.eq_ignore_ascii_case("direct"))
+            } else {
+                effective_route.is_some_and(|r| r.eq_ignore_ascii_case(route))
+                    || t.target.eq_ignore_ascii_case(route)
+            };
             if !r_hit {
                 return false;
             }
@@ -299,8 +324,9 @@ impl UsageRequestsFilter {
             return false;
         }
         if let Some(purpose) = self.purpose.as_deref() {
-            let matched = match detail {
-                Some(d) => d.purpose.as_str().eq_ignore_ascii_case(purpose),
+            let effective_purpose = t.purpose.or_else(|| detail.map(|d| d.purpose));
+            let matched = match effective_purpose {
+                Some(p) => p.as_str().eq_ignore_ascii_case(purpose),
                 None => match purpose {
                     "mcp_tool" => t.kind == "mcp",
                     "web_search" => t.web_search_requests.unwrap_or(0) > 0,
@@ -321,8 +347,8 @@ impl UsageRequestsFilter {
             }
         }
         if let Some(bm) = self.billing_mode.as_deref()
-            && let Some(d) = detail
-            && !d.billing_mode.as_str().eq_ignore_ascii_case(bm)
+            && let Some(actual_bm) = t.billing_mode.or_else(|| detail.map(|d| d.billing_mode))
+            && !actual_bm.as_str().eq_ignore_ascii_case(bm)
         {
             return false;
         }
@@ -371,7 +397,13 @@ pub struct LiveUsageState {
 
 impl LiveUsageState {
     pub fn apply_dimension_drilldown(&mut self, dim: &str, key: &str) {
+        let keep_range = self.query.range.clone().filter(|r| r != "all");
+        let keep_bm = (dim != "billing_mode")
+            .then(|| self.query.billing_mode.clone())
+            .flatten();
         self.requests_filter.clear();
+        self.requests_filter.range = keep_range;
+        self.requests_filter.billing_mode = keep_bm;
         let val = Some(key.to_string());
         match dim {
             "purpose" => self.requests_filter.purpose = val,

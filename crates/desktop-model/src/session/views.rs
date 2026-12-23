@@ -12,7 +12,7 @@ use zenpie_decl::PageLayout;
 use zenpie_x::ota::UpdateState;
 
 pub use super::runtime_views::{
-    push_monitor_views, push_runtime_views, push_traces, spawn_external_skills_scan,
+    push_monitor_views, push_runtime_views, spawn_external_skills_scan,
 };
 use super::{LiveAgentRow, OtaSnapshot, Update};
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore};

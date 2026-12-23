@@ -141,11 +141,25 @@ pub struct TraceRow {
 
     pub provider: String,
 
+    pub provider_raw: String,
+
+    pub purpose: Option<zenpie_api::UsagePurpose>,
+
+    pub purpose_tag: Option<String>,
+
+    pub billing_mode: Option<zenpie_api::BillingMode>,
+
+    pub route_name: Option<String>,
+
     pub status: u16,
 
     pub total_ms: u64,
 
     pub ttft_ms: Option<u64>,
+
+    pub first_text_ms: Option<u64>,
+
+    pub generation_ms: Option<u64>,
 
     pub input_tokens: Option<u64>,
 
@@ -158,6 +172,8 @@ pub struct TraceRow {
     pub cache_read_tokens: Option<u64>,
 
     pub cache_write_tokens: Option<u64>,
+
+    pub cache_write_1h_tokens: Option<u64>,
 
     pub stop_reason: Option<String>,
 
@@ -182,6 +198,8 @@ pub struct TraceRow {
     pub billed_cost_micros: u64,
 
     pub list_cost_micros: u64,
+
+    pub cache_saved_micros: u64,
 
     pub cost_unpriced: bool,
 }
@@ -288,6 +306,18 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
         })
         .unwrap_or_else(|| "—".into());
 
+    let provider_raw = entry
+        .provider
+        .clone()
+        .filter(|p| !p.trim().is_empty())
+        .or_else(|| {
+            winning_hop.and_then(|h| match h.target.as_str() {
+                "peer" => h.peer_id.clone(),
+                "mcp" => Some("mcp".into()),
+                _ => h.provider.clone().or_else(|| h.plugin.clone()),
+            })
+        })
+        .unwrap_or_default();
     let downstream_tel = downstream.first().map(|r| &r.trace);
     let actual_model = entry
         .actual_model
@@ -317,11 +347,22 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
             .clone()
             .or_else(|| downstream_tel.and_then(|d| d.reasoning_effort.clone())),
         provider: resolved_provider,
+        provider_raw,
+        purpose: entry.purpose,
+        purpose_tag: entry.purpose_tag.clone(),
+        billing_mode: entry.billing_mode,
+        route_name: entry.route_name.clone(),
         status: entry.status,
         total_ms: entry.total_ms,
         ttft_ms: entry
             .ttft_ms
             .or_else(|| downstream_tel.and_then(|d| d.ttft_ms)),
+        first_text_ms: entry
+            .first_text_ms
+            .or_else(|| downstream_tel.and_then(|d| d.first_text_ms)),
+        generation_ms: entry
+            .generation_ms
+            .or_else(|| downstream_tel.and_then(|d| d.generation_ms)),
         input_tokens: entry
             .input_tokens
             .or_else(|| downstream_tel.and_then(|d| d.input_tokens)),
@@ -339,6 +380,9 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
         cache_write_tokens: entry
             .cache_write_tokens
             .or_else(|| downstream_tel.and_then(|d| d.cache_write_tokens)),
+        cache_write_1h_tokens: entry
+            .cache_write_1h_tokens
+            .or_else(|| downstream_tel.and_then(|d| d.cache_write_1h_tokens)),
         stop_reason: entry
             .stop_reason
             .clone()
@@ -369,6 +413,7 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
         cross_zone_fallback: entry.cross_zone_fallback,
         billed_cost_micros: (entry.billed_cost_usd.max(0.0) * 1_000_000.0).round() as u64,
         list_cost_micros: (entry.list_cost_usd.max(0.0) * 1_000_000.0).round() as u64,
+        cache_saved_micros: (entry.cache_saved_usd.max(0.0) * 1_000_000.0).round() as u64,
         cost_unpriced: entry.has_pricing == Some(false) && entry.kind != "mcp",
         linked: any_linked,
     }

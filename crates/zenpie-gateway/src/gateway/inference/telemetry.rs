@@ -306,7 +306,6 @@ impl StreamTelemetryTracker {
             && self.served_model.is_some()
             && let Some(spec) = self.spec.as_deref()
             && (spec.phase_rules.is_empty() || self.current_phase == Some(RequestPhase::Answering))
-            && (self.reasoning_observed || spec.reasoning_observed_rules.is_empty())
             && !spec.post_ttft_signal_keys.is_empty()
             && !spec
                 .post_ttft_signal_keys

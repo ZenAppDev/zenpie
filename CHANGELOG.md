@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 重构计费模式、费用归因与多维用量明细：扩展 `BillingMode::parse` 并新增 `BillingMode::from_provider_descriptor`，将 `coding` / `agent_plan` / `step_plan` / `builder` / `personal` / `nexus` 等套餐归类为 `subscription`，将 `local` / 回环地址 / `ollama` 归类为 `local`，并支持按 KeyPool `sk-cp-` 前缀识别订阅套餐；推理请求默认归类为 `Chat`，仅在实际发生工具调用或联网搜索后升级为 `ToolUse` / `WebSearch`，同时在携带工具定义时保留压缩、标题、摘要、自动检查与建议等辅助用途识别；`RequestTrace` 新增可选字段 `cache_saved_usd`、`purpose`、`purpose_tag`、`billing_mode`、`route_name`、`provider`、`key_label`、`cache_write_1h_tokens`、`first_text_ms`、`generation_ms`；`UsageSummaryDto` 新增 `avg_thinking_ms`，`UsageTracesQuery` 新增 `range` / `now_ms` / `day_start_ms` / `tz_offset_mins` 筛选；同步升级 `observer-usage`（0.2.2，含账本 v2→v3 自动迁移）与 `observer-budget`（0.1.1），修复桌面端 KPI 卡片、明细表阈值与展开/收起、费用趋势图图例、请求行标签及下钻筛选。
+- 升级远程控制传输与实例切换且保持与 v0.2.1 双向兼容：网关管理 API 新增纯 Rust `flate2` gzip 中间件（`>= 1024 B`，跳过 SSE），`AdminClient` 启用 `Accept-Encoding: gzip` 解压；新增 `GET /api/v1/workspace/bootstrap` 与 `GET /api/v1/workspace/monitor` 单往返聚合接口，客户端遇到 `404`/`405`/`501` 自动回退旧接口；桌面端启用系统根证书、代理路由（开启代理时）、TCP keepalive（15s）、连接池空闲保活（90s）、HTTP/2 keepalive（20s/10s）、15s GET / 60s 写超时与 45s SSE chunk 超时；`peer.state_changed` 仅在 `(health, last_error, instance_id)` 变化时发送并路由至轻量 `SseAction::Peers`；`storage_stats` 增加 30s 异步外缓存；工作区切换与服务列表刷新改为非阻塞后台任务，配合 `workspace_gen` 代次围栏、并发 `tokio::join!` 拉取、80ms SSE 防抖、`hello`/revision 去重、1.5s 监控节流，并支持对已断开的当前远程实例直接点击重连。
+- 优化网关、宿主与桌面端热路径性能并减少重复代码：`zenpie-host` 在 `body-read-chunk` 增加同步 `try_next_chunk()` 快路径并使用零堆分配单写端 `ActiveWriters` 追踪；修复 `TelemetrySpec::post_ttft_signal_keys`（移除 `"type"` 通配键、纳入 `reasoning_observed_rules`、解除 `reasoning_observed` 快路径阻塞）；`Shared` 增加按 `(revision, discovery_generation, candidates)` 键控的 `usage_plugin_cache`；`flow_canvas` 缓存 `FlowSnapshot` 并用栈数组替代贝塞尔曲线 `Vec<Vec2>` 分配；消除 `logs` 与 `about` 每帧 `ui.local()` 深拷贝以及 `chrome`/`about` 的 `Bitmap` 克隆；移除 `ShellView::render_ui()` 中重复的 `poll_updates()`；抽取 `overview` 与 `usage/requests` 共用的 `render_selected_trace_modal`；托盘快照复用 `format_timestamp_hms`。
+
 ## [0.2.1] - 2026-12-23
 
 ### Added

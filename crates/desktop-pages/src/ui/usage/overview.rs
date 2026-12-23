@@ -171,9 +171,18 @@ impl ShellView {
             vec![KpiNotePart::new("支持提示词缓存命中统计")]
         };
 
+        let has_subscription = active_summary.is_some_and(|s| {
+            s.by_billing_mode
+                .get("subscription")
+                .is_some_and(|b| b.requests > 0)
+        });
         let has_cost = tel.billed_cost_usd > 0.0 || tel.list_cost_usd > 0.0;
         let has_unpriced = tel.unpriced_requests > 0;
-        let cost_val = if has_cost {
+        let cost_val = if tel.billed_cost_usd > 0.0 {
+            format_usd(tel.billed_cost_usd)
+        } else if has_subscription && tel.list_cost_usd > 0.0 {
+            "$0.00".into()
+        } else if has_cost {
             format_usd(tel.billed_cost_usd)
         } else if has_unpriced {
             "未计价".into()
@@ -181,7 +190,12 @@ impl ShellView {
             "$0.00".into()
         };
         let mut cost_note_parts = Vec::new();
-        if tel.list_cost_usd > tel.billed_cost_usd + 0.005 {
+        if has_subscription && tel.billed_cost_usd <= 0.0 && tel.list_cost_usd > 0.0 {
+            cost_note_parts.push(KpiNotePart::new(format!(
+                "标价折算 {} · 已含在套餐内",
+                format_usd(tel.list_cost_usd)
+            )));
+        } else if tel.list_cost_usd > tel.billed_cost_usd + 1e-6 {
             cost_note_parts.push(KpiNotePart::new(format!(
                 "标价折算 {}",
                 format_usd(tel.list_cost_usd)
@@ -197,10 +211,10 @@ impl ShellView {
                 tel.unpriced_requests
             )));
         }
-        let cost_st = if has_cost {
-            Status::Ok
-        } else if has_unpriced {
+        let cost_st = if has_unpriced {
             Status::Warn
+        } else if has_cost {
+            Status::Ok
         } else {
             Status::Idle
         };
@@ -336,8 +350,16 @@ impl ShellView {
                                     ui.column().w_fill().gap(6.0).show(|ui| {
                                         ui.row().items_center().gap(6.0).show(|ui| {
                                             kpi_metric_text(ui, p.text_primary, &cost_val);
-                                            if tel.list_cost_usd > tel.billed_cost_usd + 0.005 {
-                                                subtle_pill(ui, &p, "含订阅");
+                                            if has_subscription {
+                                                subtle_pill(
+                                                    ui,
+                                                    &p,
+                                                    if tel.billed_cost_usd > 0.0 {
+                                                        "含订阅"
+                                                    } else {
+                                                        "订阅"
+                                                    },
+                                                );
                                             }
                                         });
                                         if let Some(b) = budget {

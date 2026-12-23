@@ -264,7 +264,7 @@ pub(super) fn pool_snapshot_lists(
     (existing_pools, pools_with_keys)
 }
 
-async fn list_servers(State(s): State<Arc<Shared>>) -> AdminResult<Vec<McpServerInfo>> {
+pub(crate) async fn list_servers(State(s): State<Arc<Shared>>) -> AdminResult<Vec<McpServerInfo>> {
     let cfg = s.config();
     let Some(plugin_id) = find_mcp_plugin_id_readonly(&s, &cfg) else {
         return Ok(Json(Vec::new()));

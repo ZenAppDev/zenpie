@@ -165,8 +165,28 @@ pub struct RequestTrace {
     pub billed_cost_usd: f64,
     #[serde(default, skip_serializing_if = "crate::is_zero_f64")]
     pub list_cost_usd: f64,
+    #[serde(default, skip_serializing_if = "crate::is_zero_f64")]
+    pub cache_saved_usd: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_pricing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<crate::UsagePurpose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_mode: Option<crate::BillingMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_text_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation_ms: Option<u64>,
 }
 
 fn default_proxy_target_system() -> ProxyTargetDto {

@@ -5,16 +5,15 @@ use zenpie_api::PeerHealth;
 
 use super::ShellView;
 use super::components::{
-    ModalSize, c, c_alpha, dot, hairline_h, label, mask_account, metric_text, modal_window,
-    mono_text, padded_page, page_header_bar, pointer_on_hover, scroll_column, state_layer_hover,
-    status_color, surface_card, weight,
+    c, c_alpha, dot, hairline_h, label, mask_account, metric_text, mono_text, padded_page,
+    page_header_bar, pointer_on_hover, scroll_column, state_layer_hover, status_color,
+    surface_card, weight,
 };
 use crate::federation::{TraceRow, zone_label};
 use crate::pages::Status;
 use crate::session::{Command, LiveAgentRow};
 use crate::shell::{PageId, SettingsSection};
 use crate::tokens::type_scale;
-use crate::ui::motion::modal_progress;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct TodaySummary {
@@ -862,37 +861,30 @@ impl ShellView {
 
 
             if let (Some(trace), Some(drawer_card_state)) = (selected_trace, card_state.as_mut()) {
-                let progress = modal_progress(ui, "overview-trace-modal", true, reduce_motion);
-                let modal = modal_window(
+                let outcome = crate::ui::usage::render_selected_trace_modal(
                     ui,
                     &p,
-                    ModalSize::Detail,
-                    progress,
-                    allow_trace_escape,
-                    |ui| {
-                        super::usage::trace_drawer::render_trace_drawer(
-                            ui,
-                            &p,
-                            trace,
-                            hide_accounts,
-                            Some(super::usage::trace_drawer::TraceDrawerContext {
-                                detail: detail_snapshot,
-                                detail_loading,
-                                context_window: selected_context_window,
-                                supports_reasoning: selected_supports_reasoning,
-                                card_state: drawer_card_state,
-                            }),
-                        )
+                    crate::ui::usage::TraceModalInput {
+                        modal_key: "overview-trace-modal",
+                        trace,
+                        hide_accounts,
+                        reduce_motion,
+                        allow_escape: allow_trace_escape,
+                        detail: detail_snapshot,
+                        detail_loading,
+                        context_window: selected_context_window,
+                        supports_reasoning: selected_supports_reasoning,
+                        card_state: drawer_card_state,
                     },
                 );
                 card_state_updated = true;
-                if modal.inner.close_clicked || modal.should_close() {
+                if outcome.close {
                     next_selected = Some(None);
                 }
-                if let Some(id) = modal.inner.copy_request_id {
+                if let Some(id) = outcome.copy_request_id {
                     copy_req_id = Some(id);
                 }
-                if let Some(req) = modal.inner.fetch_preview {
+                if let Some(req) = outcome.fetch_preview {
                     fetch_preview = Some(req);
                 }
             }

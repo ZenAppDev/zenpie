@@ -107,6 +107,21 @@ impl fmt::Debug for HostKeyPools {
 }
 
 impl HostKeyPools {
+    pub fn all_keys_match_prefix(&self, plugin_id: &str, pool_id: &str, prefix: &str) -> bool {
+        let entry = {
+            let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+            pools
+                .get(plugin_id)
+                .and_then(|by_pool| by_pool.get(pool_id))
+                .cloned()
+        };
+        let Some(entry) = entry else {
+            return false;
+        };
+        let secrets = entry.secrets.lock().unwrap_or_else(PoisonError::into_inner);
+        !secrets.is_empty() && secrets.values().all(|raw| raw.trim().starts_with(prefix))
+    }
+
     pub fn set_on_change(&self, cb: Arc<dyn Fn() + Send + Sync>) {
         *self
             .on_change

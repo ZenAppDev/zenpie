@@ -177,12 +177,13 @@ pub fn paint_signal_rail(
         );
     } else {
         let steps = (((hi - lo) * 28.0).ceil() as usize).clamp(8, 28);
-        let pts = curve.sample_range(lo, hi, steps);
-        if pts.len() < 2 {
-            return;
+        let mut pts = [Vec2::default(); 29];
+        for (i, slot) in pts.iter_mut().take(steps + 1).enumerate() {
+            let t = lo + (hi - lo) * (i as f32 / steps as f32);
+            *slot = curve.point_at(t);
         }
         path.move_to(pts[0].x, pts[0].y);
-        for pt in &pts[1..] {
+        for pt in &pts[1..=steps] {
             path.line_to(pt.x, pt.y);
         }
     }

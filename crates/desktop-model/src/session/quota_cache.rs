@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -261,50 +261,70 @@ fn read_quota_stamp(stamp: &QuotaFetchStamp) -> Option<Instant> {
 }
 
 struct QuotaInFlightGuard {
-    in_flight: Arc<AtomicBool>,
+    in_flight: Arc<AtomicU64>,
+    expected_gen: u64,
+    workspace_gen: Arc<AtomicU64>,
     tx: UnboundedSender<Update>,
 }
 
 impl Drop for QuotaInFlightGuard {
     fn drop(&mut self) {
-        let _ = self.tx.send(Update::ProviderQuotasLoading(false));
-        self.in_flight.store(false, Ordering::Release);
+        if self.workspace_gen.load(Ordering::Acquire) == self.expected_gen {
+            let _ = self.tx.send(Update::ProviderQuotasLoading(false));
+        }
+        let _ = self.in_flight.compare_exchange(
+            self.expected_gen,
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 }
 
 pub fn spawn_quota_refresh(
     admin: AdminClient,
     tx: UnboundedSender<Update>,
-    in_flight: Arc<AtomicBool>,
+    in_flight: Arc<AtomicU64>,
     stamp: QuotaFetchStamp,
+    fence: (Arc<AtomicU64>, u64),
     force: bool,
     show_loading: bool,
 ) -> bool {
+    let (workspace_gen, expected_gen) = fence;
     let now = Instant::now();
     if !should_fetch_quotas(read_quota_stamp(&stamp), now, QUOTA_CACHE_TTL, force) {
-        if show_loading {
+        if show_loading && workspace_gen.load(Ordering::Acquire) == expected_gen {
             let _ = tx.send(Update::ProviderQuotasLoading(false));
         }
         return false;
     }
-    if in_flight.swap(true, Ordering::AcqRel) {
+    let prev = in_flight.swap(expected_gen, Ordering::AcqRel);
+    if prev == expected_gen && !force {
         return false;
     }
-    if show_loading {
+    if show_loading && workspace_gen.load(Ordering::Acquire) == expected_gen {
         let _ = tx.send(Update::ProviderQuotasLoading(true));
     }
     tokio::spawn(async move {
         let _guard = QuotaInFlightGuard {
             in_flight,
+            expected_gen,
+            workspace_gen: Arc::clone(&workspace_gen),
             tx: tx.clone(),
         };
         match admin.provider_quotas_configured_with_force(force).await {
             Ok(resp) => {
+                if workspace_gen.load(Ordering::Acquire) != expected_gen {
+                    return;
+                }
                 let resp = reconcile_with_cache(resp, force);
                 mark_quota_fetched(&stamp, Instant::now());
                 let _ = tx.send(Update::ProviderQuotas(resp));
             }
             Err(e) => {
+                if workspace_gen.load(Ordering::Acquire) != expected_gen {
+                    return;
+                }
                 if force {
                     let _ = tx.send(Update::Error(format!("查询供应商配额失败：{e}")));
                 } else {

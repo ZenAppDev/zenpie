@@ -560,12 +560,7 @@ pub(super) fn count_local_skills(dirs: &Dirs, host: Option<&LocalHost>) -> usize
 }
 
 fn format_request_time_hms(started_at_ms: u64) -> String {
-    if started_at_ms == 0 {
-        return "--:--:--".into();
-    }
-    let (_, _, _, h, m, s, _) =
-        zenpie_x::local_time::civil_local_from_unix_secs(started_at_ms / 1_000);
-    format!("{h:02}:{m:02}:{s:02}")
+    desktop_pages::ui::format_timestamp_hms(started_at_ms).unwrap_or_else(|| "--:--:--".into())
 }
 
 fn format_latency_compact(total_ms: u64) -> String {
