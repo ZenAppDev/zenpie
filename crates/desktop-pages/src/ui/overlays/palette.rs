@@ -262,7 +262,7 @@ impl ShellView {
         if !is_remote {
             items.push(PaletteItem {
                 title: "设置 · 关于".into(),
-                subtitle: "查看当前版本号、版本更新内容、软件更新、项目地址与贡献者".into(),
+                subtitle: "查看品牌版本、软件更新、更新日志与项目链接".into(),
                 keywords:
                     "settings about ota update version changelog contributors github 关于 更新 版本 贡献者"
                         .into(),
