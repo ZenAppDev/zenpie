@@ -174,9 +174,14 @@ def split(pts, specs, crease, fold_from, fold_to):
 UP, LOW = polygons()
 SM_UP, SM_LOW = polygons(small=True)
 UP_D, LOW_D = outline(*UP[:2]), outline(*LOW[:2])
+SM_UP_D, SM_LOW_D = outline(*SM_UP[:2]), outline(*SM_LOW[:2])
 _pts = outline_points(*UP[:2]) + outline_points(*LOW[:2])
 BBOX = (min(p[0] for p in _pts), min(p[1] for p in _pts), max(p[0] for p in _pts), max(p[1] for p in _pts))
 SYM_W, SYM_H = BBOX[2] - BBOX[0], BBOX[3] - BBOX[1]
+_sm_pts = outline_points(*SM_UP[:2]) + outline_points(*SM_LOW[:2])
+SM_BBOX = (min(p[0] for p in _sm_pts), min(p[1] for p in _sm_pts),
+           max(p[0] for p in _sm_pts), max(p[1] for p in _sm_pts))
+SM_SYM_W, SM_SYM_H = SM_BBOX[2] - SM_BBOX[0], SM_BBOX[3] - SM_BBOX[1]
 
 def _lin(c): return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 def _gam(c): return 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
@@ -301,8 +306,23 @@ def flat(r5, accent=None, small=False):
     return symbol_flat(r5[1], r5[3], small, accent[3] if accent else None)
 
 
-def symbol_mono(color):
-    return f'<path fill="{color}" d="{UP_D}"/><path fill="{color}" d="{LOW_D}"/>'
+def symbol_mono(color, small=False):
+    up_d, low_d = (SM_UP_D, SM_LOW_D) if small else (UP_D, LOW_D)
+    return f'<path fill="{color}" d="{up_d}"/><path fill="{color}" d="{low_d}"/>'
+
+
+TRAY_TEMPLATE_SIZE = 64
+TRAY_TEMPLATE_FILL = 0.86
+
+
+def tray_template_icon(size=TRAY_TEMPLATE_SIZE, fill_ratio=TRAY_TEMPLATE_FILL):
+    sym_h = size * fill_ratio
+    k = sym_h / SM_SYM_H
+    sym_w = SM_SYM_W * k
+    tx = (size - sym_w) / 2 - SM_BBOX[0] * k
+    ty = (size - sym_h) / 2 - SM_BBOX[1] * k
+    body = f'<g transform="translate({fmt(tx)} {fmt(ty)}) scale({k:.5f})">{symbol_mono("#000000", small=True)}</g>'
+    return doc((size, size), body)
 
 
 def place(body, x, y, h):
@@ -608,6 +628,10 @@ def main():
                 vw, vh = (float(v) for v in svg.split('viewBox="')[1].split('"')[0].split()[2:])
                 render(svg, ROOT / f"png/logo/zenpie-logo-horizontal-{name}-{bg}{suffix}-1200w.png", 1200,
                        round(1200 * vh / vw))
+
+    write("svg/icon/zenpie-tray-template.svg", tray_template_icon())
+    render(tray_template_icon(), ROOT / f"png/icon/zenpie-tray-template-{TRAY_TEMPLATE_SIZE}.png",
+           TRAY_TEMPLATE_SIZE, TRAY_TEMPLATE_SIZE)
 
     write("web/favicon.svg", icons[(DEFAULT, DEFAULT_MODE, "small")])
     with tempfile.TemporaryDirectory() as tmp:
