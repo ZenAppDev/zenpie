@@ -1291,6 +1291,11 @@ async fn proxy_dispatch_with_guard(
                     ),
                 };
                 (StatusCode::SERVICE_UNAVAILABLE, "router_plugin_required", m)
+            } else if direct_target.contains('/') {
+                let m = format!(
+                    "未找到可用的直连模型：{model}（请确认对应供应商插件已启用、已配置密钥且该模型已启用；若刚清理缓存或更新插件，请等待模型目录刷新后重试）"
+                );
+                (StatusCode::NOT_FOUND, "model_not_found", m)
             } else {
                 let m = match installed {
                     Some(pid) => format!(

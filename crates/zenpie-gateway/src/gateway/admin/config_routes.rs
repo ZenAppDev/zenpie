@@ -277,7 +277,7 @@ pub(super) async fn clear_cache(State(s): State<Arc<Shared>>) -> AdminResult<Cle
     let freed_bytes = zenpie_x::clear_cache(&s.dirs)
         .map_err(|e| GatewayError::Config(format!("清理缓存失败：{e}")))?;
     s.media.clear();
-    s.provider_models.clear();
+    s.provider_models.invalidate_all();
     s.quota_cache.invalidate();
     invalidate_storage_stats_cache();
     s.emit("storage.changed", json!({"freed_bytes": freed_bytes}));
