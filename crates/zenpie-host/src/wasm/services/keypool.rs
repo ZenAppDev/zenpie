@@ -171,13 +171,15 @@ impl HostKeyPools {
     }
 
     fn notify_change(&self) {
-        if let Some(cb) = lock_m(&self.on_change).clone() {
+        let cb = lock_m(&self.on_change).clone();
+        if let Some(cb) = cb {
             cb();
         }
     }
 
     fn fire_report(&self, plugin_id: &str, pool_id: &str, key_id: &str, outcome: KeyOutcome) {
-        if let Some(cb) = lock_m(&self.on_report).clone() {
+        let cb = lock_m(&self.on_report).clone();
+        if let Some(cb) = cb {
             cb(plugin_id, pool_id, key_id, outcome);
         }
     }
@@ -425,10 +427,13 @@ impl HostKeyPools {
         };
         let resolved = match key_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(kid) => kid.to_string(),
-            None => match *lock_m(&entry.last_leased) {
-                Some(id) => id.0.to_string(),
-                None => return false,
-            },
+            None => {
+                let last = *lock_m(&entry.last_leased);
+                match last {
+                    Some(id) => id.0.to_string(),
+                    None => return false,
+                }
+            }
         };
         self.report(plugin_id, pool_id, &resolved, outcome);
         true

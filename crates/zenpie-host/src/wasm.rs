@@ -555,12 +555,12 @@ impl WasmPlugin {
     }
 
     fn checkout(&self) -> Result<Instance, CallError> {
-        match self
+        let idle = self
             .pool
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .pop()
-        {
+            .pop();
+        match idle {
             Some(i) => Ok(i.instance),
             None => self.instantiate(),
         }
