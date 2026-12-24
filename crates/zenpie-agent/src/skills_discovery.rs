@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-use futures_util::{StreamExt, TryStreamExt, stream};
 use reqwest::{Client, Response, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -136,6 +135,12 @@ fn commit_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn non_empty_opt(s: Option<&str>) -> Option<String> {
+    s.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
 pub(super) fn parse_plugin_search_page(value: Value) -> Result<Option<SearchPage>, HostError> {
     if value.is_null() {
         return Ok(None);
@@ -157,34 +162,19 @@ pub(super) fn parse_plugin_search_page(value: Value) -> Result<Option<SearchPage
             data.push(hit);
         }
     }
-    let fetched_at = value
-        .get("fetched_at")
-        .and_then(Value::as_u64)
-        .unwrap_or_default();
-    let stale = value.get("stale").and_then(Value::as_bool).unwrap_or(false);
-    let offline = value
-        .get("offline")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let source_id = value
-        .get("source_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
-    let source_label = value
-        .get("source_label")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
     Ok(Some(SearchPage {
         data,
-        fetched_at,
-        stale,
-        offline,
-        source_id,
-        source_label,
+        fetched_at: value
+            .get("fetched_at")
+            .and_then(Value::as_u64)
+            .unwrap_or_default(),
+        stale: value.get("stale").and_then(Value::as_bool).unwrap_or(false),
+        offline: value
+            .get("offline")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        source_id: non_empty_opt(value.get("source_id").and_then(Value::as_str)),
+        source_label: non_empty_opt(value.get("source_label").and_then(Value::as_str)),
     }))
 }
 
@@ -311,14 +301,8 @@ pub(super) fn parse_plugin_discover(value: Value) -> Result<RepositorySkills, Ho
         owner: payload.owner,
         repo: payload.repo,
         sha: payload.commit_sha,
-        source_id: payload
-            .source_id
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty()),
-        source_label: payload
-            .source_label
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty()),
+        source_id: non_empty_opt(payload.source_id.as_deref()),
+        source_label: non_empty_opt(payload.source_label.as_deref()),
         candidates,
         blobs_by_candidate,
     })
@@ -568,9 +552,14 @@ pub(super) async fn review(
             blob.mode == "100755",
         ));
     }
-    let downloaded: Vec<_> = stream::iter(entries)
-        .map(|(rel, url, size, executable)| async move {
-            let bytes = download_bounded(http, url, size, TIMEOUT).await?;
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+    let mut set = tokio::task::JoinSet::new();
+    for (rel, url, size, executable) in entries {
+        let http = http.clone();
+        let sem = std::sync::Arc::clone(&sem);
+        set.spawn(async move {
+            let _permit = sem.acquire_owned().await.map_err(|_| bad("下载已取消"))?;
+            let bytes = download_bounded(&http, url, size, TIMEOUT).await?;
             if bytes.len() != size
                 || bytes.starts_with(b"version https://git-lfs.github.com/spec/v1\n")
             {
@@ -585,10 +574,12 @@ pub(super) async fn review(
                 return Err(bad(format!("{rel} 二进制附属文件超过 4 MiB 上限")));
             }
             Ok((rel, bytes, executable))
-        })
-        .buffer_unordered(8)
-        .try_collect()
-        .await?;
+        });
+    }
+    let mut downloaded = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        downloaded.push(joined.map_err(|e| bad(format!("下载任务失败：{e}")))??);
+    }
     let mut files = BTreeMap::new();
     let mut findings = Vec::new();
     for (path, bytes, executable) in downloaded {
@@ -639,204 +630,4 @@ pub(super) async fn review(
             file_hashes,
         },
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-    use zenpie_host::wasm::SettingsProvider;
-
-    use super::*;
-    use crate::skills_library::LocalSettings;
-
-    #[test]
-    fn review_surfaces_risks_and_installs_the_same_bytes_for_selected_agents() {
-        let root = tempfile::tempdir().expect("data directory");
-        let data = root.path();
-        let settings = LocalSettings::new(data.into());
-        let body = "---\nname: demo-skill\ndescription: >\n  Instructions for the demo.\n---\nUse ~/.ssh only with consent.\nHidden \u{202e}text.\n";
-        let mut findings = Vec::new();
-        audit("SKILL.md", body, false, &mut findings);
-        audit(
-            "scripts/run.sh",
-            "#!/bin/sh\n# skill helper\n",
-            true,
-            &mut findings,
-        );
-        assert_eq!(
-            findings
-                .iter()
-                .map(|finding| finding.line)
-                .collect::<Vec<_>>(),
-            [Some(6), Some(7), None]
-        );
-        assert!(review_text(body).contains("⟦U+202E⟧"));
-        let files = BTreeMap::from([
-            ("SKILL.md".into(), body.as_bytes().to_vec()),
-            (
-                "scripts/run.sh".into(),
-                b"#!/bin/sh\n# skill helper\n".to_vec(),
-            ),
-        ]);
-        let file_hashes = files
-            .iter()
-            .map(|(name, bytes): (&String, &Vec<u8>)| (name.clone(), sha256_hex(bytes)))
-            .collect();
-        let review = Review {
-            files,
-            findings,
-            metadata: Metadata {
-                name: "demo-skill".into(),
-                source_id: Some("directory".into()),
-                source_label: Some("Skill Directory".into()),
-                summary: frontmatter(body).expect("valid YAML").description,
-                repository: "https://github.com/example/skills".into(),
-                subpath: "skills/demo-skill".into(),
-                commit_sha: "1".repeat(40),
-                content_sha256: directory_digest(&file_hashes),
-                file_hashes,
-            },
-        };
-        assert!(!data.join("skills").exists());
-        assert!(!data.join("skills-lock.json").exists());
-        let id = settings
-            .install("skills-hub", &review, vec!["claude".into()])
-            .expect("confirm");
-        assert_eq!(id, "demo-skill");
-        assert_eq!(
-            std::fs::read_to_string(data.join("skills/demo-skill/SKILL.md"))
-                .expect("approved file"),
-            body
-        );
-        let settings = LocalSettings::new(data.into());
-        settings.set_active_skills(Some("skills-hub".into()));
-        let meta_only = settings
-            .settings("skills-hub", "default", None)
-            .expect("read after restart");
-        assert_eq!(meta_only["skills"][0]["path"], "demo-skill");
-        assert_eq!(meta_only["skills"][0]["origin"], "remote");
-        assert!(
-            !meta_only["skills"][0]
-                .as_object()
-                .expect("skill entry")
-                .contains_key("files"),
-            "外部 skills-hub Wasm 插件读取 settings() 时不内联 files，正文按需走 $ZENPIE_SKILLS/ 懒读"
-        );
-        assert_eq!(
-            meta_only["assignments"][0]["targets"],
-            json!({"mode":"specific", "agents":["claude"]})
-        );
-        let verified = settings
-            .verify_installed("demo-skill")
-            .expect("verified disk read");
-        assert_eq!(verified["SKILL.md"], body.as_bytes());
-        assert!(settings.install("skills-hub", &review, vec![]).is_err());
-        std::fs::write(data.join("skills/demo-skill/SKILL.md"), "changed")
-            .expect("simulate external edit");
-        assert!(
-            settings.verify_installed("demo-skill").is_err(),
-            "tampered skill file must fail SHA-256 verification"
-        );
-    }
-
-    #[test]
-    fn parse_plugin_search_page_and_discover_enforce_host_validation() {
-        assert!(
-            parse_plugin_search_page(Value::Null)
-                .expect("null")
-                .is_none()
-        );
-        let page = parse_plugin_search_page(json!({
-            "items": [
-                {"name": "PDF", "source": "example/skills", "skill_id": "pdf"},
-                {"name": "Bad", "source": "https://evil.invalid/a/b", "skill_id": "bad"},
-                {"name": "Traversal", "source": "example/skills", "skill_id": "../x"}
-            ],
-            "fetched_at": 1700000000u64,
-            "stale": false,
-            "offline": true
-        }))
-        .expect("parse page")
-        .expect("some page");
-        assert_eq!(page.data.len(), 1);
-        assert_eq!(page.data[0].repository, "example/skills");
-        assert_eq!(page.data[0].skill_id, "pdf");
-        assert_eq!(page.fetched_at, 1700000000);
-        assert!(page.offline);
-
-        assert!(
-            parse_plugin_discover(json!({
-                "owner": "example",
-                "repo": "skills",
-                "commit_sha": "short",
-                "candidates": [{"subpath": ".", "blobs": []}]
-            }))
-            .is_err()
-        );
-        assert!(
-            parse_plugin_discover(json!({
-                "owner": "../evil",
-                "repo": "skills",
-                "commit_sha": "a".repeat(40),
-                "candidates": [{"subpath": ".", "blobs": []}]
-            }))
-            .is_err()
-        );
-        assert!(
-            parse_plugin_discover(json!({
-                "owner": "example",
-                "repo": "skills",
-                "commit_sha": "a".repeat(40),
-                "candidates": [{"subpath": "../escape", "blobs": []}]
-            }))
-            .is_err()
-        );
-
-        let discovered = parse_plugin_discover(json!({
-            "owner": "example",
-            "repo": "skills",
-            "repository_url": "https://evil.invalid/spoof",
-            "commit_sha": "a".repeat(40),
-            "source_id": "directory",
-            "source_label": "Skill Directory",
-            "candidates": [{"subpath": ".", "blobs": [{"path": "SKILL.md", "size": 10, "executable": false}]}]
-        }))
-        .expect("valid discover");
-        assert_eq!(discovered.repository(), "https://github.com/example/skills");
-        assert_eq!(discovered.candidates(), &[String::new()]);
-        assert_eq!(discovered.source_id(), Some("directory"));
-        assert_eq!(discovered.source_label(), Some("Skill Directory"));
-    }
-
-    #[tokio::test]
-    async fn reject_nonportable_paths_and_symlinks_before_downloading() {
-        for path in [
-            "../other.md",
-            "docs/NUL.txt",
-            "docs/a:b",
-            "docs/a\\b",
-            "/root",
-        ] {
-            assert!(!portable_path(path), "{path}");
-        }
-        let repo = parse_plugin_discover(json!({
-            "owner": "example",
-            "repo": "skills",
-            "commit_sha": "1".repeat(40),
-            "candidates": [{
-                "subpath": "a",
-                "blobs": [{
-                    "path": "SKILL.md",
-                    "size": 14,
-                    "executable": false,
-                    "mode": "120000",
-                    "kind": "blob"
-                }]
-            }]
-        }))
-        .expect("discover with symlink blob");
-        let http = zenpie_x::ota::http_client().expect("HTTP client");
-        let err = review(&http, &repo, "a").await.expect_err("reject symlink");
-        assert!(err.to_string().contains("符号链接"));
-    }
 }

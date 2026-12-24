@@ -99,16 +99,41 @@ pub(crate) fn normalize_inner_rel_path(raw: &str) -> Result<String, HostError> {
     normalize_rel_path(raw, 16, "技能内部文件路径")
 }
 
-#[cfg(test)]
-fn resolve_skill_dir(skills_root: &Path, rel_path: &str) -> Result<PathBuf, HostError> {
-    let norm = normalize_skill_rel_path(rel_path)?;
-    ensure_directory(skills_root)?;
-    let mut current = skills_root.to_owned();
-    for part in norm.split('/') {
-        current.push(part);
-        ensure_directory(&current)?;
+fn ensure_dir_chain(base: &Path, rel: &str, create_leaf: bool) -> Result<PathBuf, HostError> {
+    let mut cur = base.to_owned();
+    let mut parts = rel.split('/').peekable();
+    while let Some(part) = parts.next() {
+        cur.push(part);
+        if parts.peek().is_some() || create_leaf {
+            if cur.exists() {
+                ensure_directory(&cur)?;
+            } else {
+                fs::create_dir(&cur).map_err(err)?;
+            }
+        }
     }
-    Ok(current)
+    Ok(cur)
+}
+
+fn open_install_lock(root: &Path) -> Result<File, HostError> {
+    ensure_directory(root)?;
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(".install.lock"))
+        .map_err(err)?;
+    lock.lock().map_err(err)?;
+    Ok(lock)
+}
+
+fn parse_library(bytes: &[u8]) -> Result<Library, HostError> {
+    let library: Library = zenpie_x::json::from_slice(bytes).map_err(err)?;
+    if library.schema_version != 1 {
+        return Err(err("技能锁文件版本不受支持"));
+    }
+    Ok(library)
 }
 
 fn write_local_skill_files(
@@ -120,7 +145,6 @@ fn write_local_skill_files(
     fs::create_dir_all(skills_root).map_err(err)?;
     ensure_directory(skills_root)?;
 
-    let mut dest = skills_root.to_owned();
     let mut validated: Vec<(String, String)> = Vec::with_capacity(files.len());
     let mut total_bytes = 0usize;
     for (k, v) in files {
@@ -135,28 +159,9 @@ fn write_local_skill_files(
         validated.push((norm_file, text.to_string()));
     }
 
-    for part in norm.split('/') {
-        dest.push(part);
-        if dest.exists() {
-            ensure_directory(&dest)?;
-        } else {
-            fs::create_dir(&dest).map_err(err)?;
-        }
-    }
-
+    let dest = ensure_dir_chain(skills_root, &norm, true)?;
     for (rel_file, content) in validated {
-        let mut target = dest.clone();
-        let mut parts = rel_file.split('/').peekable();
-        while let Some(part) = parts.next() {
-            target.push(part);
-            if parts.peek().is_some() {
-                if target.exists() {
-                    ensure_directory(&target)?;
-                } else {
-                    fs::create_dir(&target).map_err(err)?;
-                }
-            }
-        }
+        let target = ensure_dir_chain(&dest, &rel_file, false)?;
         if target.exists()
             && !fs::symlink_metadata(&target)
                 .map_err(err)?
@@ -199,17 +204,39 @@ impl LocalSettings {
     }
 
     fn library_uncached(&self) -> Result<Library, HostError> {
-        let lock = self.data.join(LOCK);
-        let bytes = match fs::read(lock) {
+        let bytes = match fs::read(self.data.join(LOCK)) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Library::default()),
             Err(e) => return Err(err(e)),
         };
-        let library: Library = zenpie_x::json::from_slice(&bytes).map_err(err)?;
-        if library.schema_version != 1 {
-            return Err(err("技能锁文件版本不受支持"));
+        parse_library(&bytes)
+    }
+
+    fn save_library(&self, library: &Library) -> Result<(), HostError> {
+        let bytes = zenpie_x::json::to_vec_pretty(library).map_err(err)?;
+        zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
+        self.invalidate_library_cache();
+        Ok(())
+    }
+
+    fn remove_library_entry(&self, root: &Path, trimmed: &str) -> Result<bool, HostError> {
+        let mut library = self.library_uncached()?;
+        let Some(matched_key) = library
+            .skills
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(trimmed))
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        let Some(removed) = library.skills.remove(&matched_key) else {
+            return Ok(false);
+        };
+        self.save_library(&library)?;
+        if let Ok(rel_path) = removed.rel_path() {
+            let _ = remove_managed_skill_dir(root, &rel_path);
         }
-        Ok(library)
+        Ok(true)
     }
 
     fn library_cached(&self) -> Result<Arc<Library>, HostError> {
@@ -242,11 +269,7 @@ impl LocalSettings {
             }
             Err(e) => return Err(err(e)),
         };
-        let library: Library = zenpie_x::json::from_slice(&bytes).map_err(err)?;
-        if library.schema_version != 1 {
-            return Err(err("技能锁文件版本不受支持"));
-        }
-        let arc = Arc::new(library);
+        let arc = Arc::new(parse_library(&bytes)?);
         *self
             .library_cache
             .lock()
@@ -265,21 +288,6 @@ impl LocalSettings {
         }
         let library = self.library_cached()?;
         self.merge(value, &library, plugin)
-    }
-
-    #[cfg(test)]
-    pub(super) fn verify_installed(
-        &self,
-        id: &str,
-    ) -> Result<BTreeMap<String, Vec<u8>>, HostError> {
-        let library = self.library_cached()?;
-        let installed = library
-            .skills
-            .get(id)
-            .ok_or_else(|| err(format!("技能 {id} 未在锁文件中登记")))?;
-        let rel_path = installed.rel_path()?;
-        let dir = resolve_skill_dir(&self.skills_root(), &rel_path)?;
-        read_verified(&dir, &installed.source)
     }
 
     fn merge(&self, mut value: Value, library: &Library, plugin: &str) -> Result<Value, HostError> {
@@ -372,22 +380,21 @@ impl LocalSettings {
 
         let mut kept: Vec<Value> = Vec::with_capacity(skills.len());
         for mut skill in std::mem::take(skills) {
-            let Some(id) = skill
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-            else {
+            let trimmed_str = |key: &str| {
+                skill
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            };
+            let Some(id) = trimmed_str("id").map(str::to_string) else {
                 continue;
             };
-            if library.skills.get(&id).is_some_and(|s| s.plugin == plugin) {
-                continue;
-            }
-            if skill.get("origin").and_then(Value::as_str) == Some("remote") {
-                continue;
-            }
-            if !valid_skill_id(&id) || !portable_part(&id) {
+            if library.skills.get(&id).is_some_and(|s| s.plugin == plugin)
+                || skill.get("origin").and_then(Value::as_str) == Some("remote")
+                || !valid_skill_id(&id)
+                || !portable_part(&id)
+            {
                 continue;
             }
             let rel_path = skill
@@ -402,13 +409,7 @@ impl LocalSettings {
                 write_local_skill_files(&skills_root, &rel_path, files_map)?;
             }
 
-            let name = skill
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&id)
-                .to_string();
+            let name = trimmed_str("name").unwrap_or(&id).to_string();
             let summary = skill
                 .get("summary")
                 .and_then(Value::as_str)
@@ -468,15 +469,7 @@ impl LocalSettings {
         let rel_path = id.clone();
         let root = self.skills_root();
         fs::create_dir_all(&root).map_err(err)?;
-        ensure_directory(&root)?;
-        let install_lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join(".install.lock"))
-            .map_err(err)?;
-        install_lock.lock().map_err(err)?;
+        let _install_lock = open_install_lock(&root)?;
         let mut library = self.library_uncached()?;
         let mem_current = self.memory.settings(plugin, MODULE, None).map_err(err)?;
         let local_conflict = root.join(LOCAL_SKILLS_SUBDIR).join(id).exists();
@@ -514,16 +507,12 @@ impl LocalSettings {
             },
         };
         library.skills.insert(id.clone(), installed);
-        let bytes = zenpie_x::json::to_vec_pretty(&library).map_err(err)?;
         let dest = root.join(id);
         match fs::symlink_metadata(&dest) {
             Ok(_) if read_verified(&dest, &review.metadata).is_ok() => (),
             Ok(_) => return Err(err(format!("受管目录 {id} 已存在且与审阅内容不同"))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let staged = tempfile::Builder::new()
-                    .prefix(".skill-")
-                    .tempdir_in(&root)
-                    .map_err(err)?;
+                let staged = zenpie_x::tmp::TempDir::create_in(&root, ".skill-").map_err(err)?;
                 for (name, content) in &review.files {
                     let path = staged.path().join(name);
                     if let Some(parent) = path.parent() {
@@ -546,51 +535,18 @@ impl LocalSettings {
             }
             Err(e) => return Err(err(e)),
         }
-        zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
-        self.invalidate_library_cache();
+        self.save_library(&library)?;
         Ok(id.clone())
     }
 
     pub(crate) fn delete_remote_skill(&self, id: &str) -> Result<bool, HostError> {
         let trimmed = id.trim();
-        if trimmed.is_empty() {
-            return Ok(false);
-        }
         let root = self.skills_root();
-        if !root.exists() {
+        if trimmed.is_empty() || !root.exists() {
             return Ok(false);
         }
-        ensure_directory(&root)?;
-        let install_lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join(".install.lock"))
-            .map_err(err)?;
-        install_lock.lock().map_err(err)?;
-
-        let mut library = self.library_uncached()?;
-        let Some(matched_key) = library
-            .skills
-            .keys()
-            .find(|k| k.eq_ignore_ascii_case(trimmed))
-            .cloned()
-        else {
-            return Ok(false);
-        };
-        let removed = library
-            .skills
-            .remove(&matched_key)
-            .ok_or_else(|| err(format!("技能 {trimmed} 不存在")))?;
-        let bytes = zenpie_x::json::to_vec_pretty(&library).map_err(err)?;
-        zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
-        self.invalidate_library_cache();
-
-        if let Ok(rel_path) = removed.rel_path() {
-            let _ = remove_managed_skill_dir(&root, &rel_path);
-        }
-        Ok(true)
+        let _install_lock = open_install_lock(&root)?;
+        self.remove_library_entry(&root, trimmed)
     }
 
     pub(crate) fn delete_skill(
@@ -609,33 +565,8 @@ impl LocalSettings {
         if !root.exists() {
             return Ok(false);
         }
-        ensure_directory(&root)?;
-        let install_lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join(".install.lock"))
-            .map_err(err)?;
-        install_lock.lock().map_err(err)?;
-
-        let mut deleted = false;
-        let mut library = self.library_uncached()?;
-        if let Some(matched_key) = library
-            .skills
-            .keys()
-            .find(|k| k.eq_ignore_ascii_case(trimmed))
-            .cloned()
-            && let Some(removed) = library.skills.remove(&matched_key)
-        {
-            let bytes = zenpie_x::json::to_vec_pretty(&library).map_err(err)?;
-            zenpie_x::atomic_write_restricted(&self.data.join(LOCK), &bytes).map_err(err)?;
-            self.invalidate_library_cache();
-            if let Ok(rel_path) = removed.rel_path() {
-                let _ = remove_managed_skill_dir(&root, &rel_path)?;
-            }
-            deleted = true;
-        }
+        let _install_lock = open_install_lock(&root)?;
+        let mut deleted = self.remove_library_entry(&root, trimmed)?;
 
         let mut candidates: Vec<String> = Vec::new();
         if let Some(hint) = rel_path_hint {
@@ -643,9 +574,7 @@ impl LocalSettings {
             while let Some(rest) = stripped.strip_prefix("./") {
                 stripped = rest;
             }
-            if let Some(rest) = stripped.strip_prefix("skills/") {
-                stripped = rest;
-            }
+            stripped = stripped.strip_prefix("skills/").unwrap_or(stripped);
             if let Ok(norm) = normalize_skill_rel_path(stripped)
                 && norm != LOCAL_SKILLS_SUBDIR
             {
@@ -672,38 +601,32 @@ impl LocalSettings {
     ) -> Result<Option<String>, HostError> {
         let root = self.skills_root();
         let mut candidates: Vec<String> = Vec::new();
-        if let Some(hint) = rel_path_hint
-            && let Ok(norm) = normalize_skill_rel_path(hint)
-        {
-            candidates.push(norm);
+        let mut push_cand = |raw: &str| {
+            if let Ok(norm) = normalize_skill_rel_path(raw)
+                && !candidates.contains(&norm)
+            {
+                candidates.push(norm);
+            }
+        };
+        if let Some(hint) = rel_path_hint {
+            push_cand(hint);
         }
         if let Ok(library) = self.library_cached()
-            && let Some(entry) = library
+            && let Some((_, entry)) = library
                 .skills
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(skill_id))
-                .map(|(_, v)| v)
             && let Ok(norm) = entry.rel_path()
-            && !candidates.contains(&norm)
         {
-            candidates.push(norm);
+            push_cand(&norm);
         }
-        if let Ok(norm) = normalize_skill_rel_path(&format!("{LOCAL_SKILLS_SUBDIR}/{skill_id}"))
-            && !candidates.contains(&norm)
-        {
-            candidates.push(norm);
-        }
-        if let Ok(norm) = normalize_skill_rel_path(skill_id)
-            && !candidates.contains(&norm)
-        {
-            candidates.push(norm);
-        }
+        push_cand(&format!("{LOCAL_SKILLS_SUBDIR}/{skill_id}"));
+        push_cand(skill_id);
         for rel in candidates {
-            let mut dir = root.clone();
-            for part in rel.split('/') {
-                dir.push(part);
-            }
-            let md = dir.join("SKILL.md");
+            let md = rel
+                .split('/')
+                .fold(root.clone(), |acc, p| acc.join(p))
+                .join("SKILL.md");
             if let Ok(meta) = fs::symlink_metadata(&md)
                 && meta.file_type().is_file()
             {

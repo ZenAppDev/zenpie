@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
-#[cfg(test)]
-use std::path::Path;
 
 use serde_json::{Map, Value};
 use zenpie_api::{McpServerInfo, PeerInfo, ReflectedToolInfo};
 use zenpie_decl::assignments_of;
+
+pub use zenpie_agent::DYNAMIC_SKILLS_ROUTER_NAME;
 
 use crate::matrix::{
     PEER_PREFIX, find_peer_service, is_agent_enabled_on_assignment,
@@ -12,18 +12,7 @@ use crate::matrix::{
 };
 
 pub const MCP_DESCRIPTION_MAX_CHARS: usize = 250;
-
-pub use zenpie_agent::DYNAMIC_SKILLS_ROUTER_NAME;
-
 const MCP_DESCRIPTION_PREFIX: &str = "ZenPie MCP: ";
-#[cfg(test)]
-const MAX_DYNAMIC_SKILL_FILE_BYTES: usize = 1024 * 1024;
-#[cfg(test)]
-const MAX_DYNAMIC_SKILL_TOTAL_BYTES: usize = 4 * 1024 * 1024;
-#[cfg(test)]
-const MAX_DYNAMIC_SKILL_FILES: usize = 256;
-#[cfg(test)]
-const MAX_DYNAMIC_SKILL_DIR_DEPTH: usize = 8;
 
 pub fn collapse_whitespace(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -43,10 +32,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 
 pub fn normalize_and_clamp_mcp_description(raw: &str, max_chars: usize) -> Option<String> {
     let cleaned = collapse_whitespace(raw);
-    if cleaned.is_empty() || max_chars == 0 {
-        return None;
-    }
-    Some(truncate_chars(&cleaned, max_chars))
+    (!cleaned.is_empty() && max_chars > 0).then(|| truncate_chars(&cleaned, max_chars))
 }
 
 fn format_mcp_description(items: &[String], max_chars: usize) -> Option<String> {
@@ -57,13 +43,12 @@ fn format_mcp_description(items: &[String], max_chars: usize) -> Option<String> 
     let total = items.len();
     for (idx, item) in items.iter().enumerate() {
         let sep = if idx == 0 { "" } else { ", " };
-        let remaining = total.saturating_sub(idx);
-        let tail_reserve = format!(", … (+{remaining} more)").chars().count();
+        let tail = format!(", … (+{} more)", total - idx);
         let next_len = out.chars().count() + sep.chars().count() + item.chars().count();
         let fits = if idx + 1 == total {
             next_len <= max_chars
         } else {
-            next_len + tail_reserve <= max_chars
+            next_len + tail.chars().count() <= max_chars
         };
         if !fits {
             if idx == 0 {
@@ -71,17 +56,23 @@ fn format_mcp_description(items: &[String], max_chars: usize) -> Option<String> 
                     return Some(truncate_chars(&format!("{out}{item}"), max_chars));
                 }
                 let more = format!(" (+{} more)", total - 1);
-                let budget = max_chars.saturating_sub(more.chars().count());
-                let head = truncate_chars(&format!("{out}{item}"), budget);
+                let head = truncate_chars(
+                    &format!("{out}{item}"),
+                    max_chars.saturating_sub(more.chars().count()),
+                );
                 return Some(truncate_chars(&format!("{head}{more}"), max_chars));
             }
-            out.push_str(&format!(", … (+{remaining} more)"));
+            out.push_str(&tail);
             break;
         }
         out.push_str(sep);
         out.push_str(item);
     }
     Some(truncate_chars(&out, max_chars))
+}
+
+fn first_nonempty<'a>(cands: &[&'a str]) -> Option<&'a str> {
+    cands.iter().copied().map(str::trim).find(|s| !s.is_empty())
 }
 
 pub fn build_agent_mcp_description(
@@ -100,99 +91,62 @@ pub fn build_agent_mcp_description(
         reflected_tools,
     );
     let assigned = assignments_of(mcp_settings);
-
-    let mut tool_items: Vec<String> = Vec::new();
-    let mut server_items: Vec<String> = Vec::new();
-    let mut peer_items: Vec<String> = Vec::new();
-    let mut seen_row_ids = BTreeSet::new();
-
+    let (mut tools, mut servers, mut peer_items) = (Vec::new(), Vec::new(), Vec::new());
+    let mut seen_ids = BTreeSet::new();
     for row in rows {
-        let id = row.assignment.id.clone();
-        if !seen_row_ids.insert(id.clone()) {
+        let id = &row.assignment.id;
+        if !seen_ids.insert(id.clone()) {
             continue;
         }
-        if let Some(t_pid) = tool_plugin_id(&id) {
-            let plugin_tools: Vec<&ReflectedToolInfo> = reflected_tools
+        if let Some(t_pid) = tool_plugin_id(id) {
+            let unified = assigned.iter().find(|a| a.id == *id);
+            for t in reflected_tools
                 .iter()
                 .filter(|t| reflected_tool_plugin_id(t) == t_pid)
-                .collect();
-            if plugin_tools.is_empty() {
-                continue;
-            }
-            let unified_assignment = assigned.iter().find(|a| a.id == id);
-            for tool in plugin_tools {
-                let effective = assigned
-                    .iter()
-                    .find(|a| a.id == tool.tool_id)
-                    .or(unified_assignment)
-                    .or_else(|| assigned.iter().find(|a| a.id == tool.name))
-                    .unwrap_or(&row.assignment);
-                if !is_agent_enabled_on_assignment(effective, agent_id) {
-                    continue;
-                }
-                let raw_name = if !tool.name.trim().is_empty() {
-                    tool.name.trim()
-                } else if let Some(title) = tool
-                    .title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    title
-                } else {
-                    tool.tool_id.trim()
-                };
-                if !raw_name.is_empty() {
-                    tool_items.push(raw_name.to_string());
-                }
-            }
-        } else if let Some((peer_id, service_id)) = parse_peer_service_assignment_id(&id) {
-            if !is_agent_enabled_on_assignment(&row.assignment, agent_id) {
-                continue;
-            }
-            let Some((_, svc)) = find_peer_service(peers, peer_id, service_id) else {
-                continue;
-            };
-            let label = if !svc.label.trim().is_empty() {
-                svc.label.trim()
-            } else {
-                service_id
-            };
-            peer_items.push(label.to_string());
-        } else if id.starts_with(PEER_PREFIX) {
-            continue;
-        } else {
-            if !is_agent_enabled_on_assignment(&row.assignment, agent_id) {
-                continue;
-            }
-            let srv = mcp_servers.iter().find(|s| s.id == id);
-            let label = if !row.assignment.label.trim().is_empty() {
-                row.assignment.label.trim()
-            } else if let Some(s) = srv
-                && !s.label.trim().is_empty()
             {
-                s.label.trim()
-            } else {
-                id.as_str()
-            };
-            if !label.is_empty() {
-                server_items.push(label.to_string());
+                let eff = assigned
+                    .iter()
+                    .find(|a| a.id == t.tool_id)
+                    .or(unified)
+                    .or_else(|| assigned.iter().find(|a| a.id == t.name))
+                    .unwrap_or(&row.assignment);
+                if is_agent_enabled_on_assignment(eff, agent_id)
+                    && let Some(n) =
+                        first_nonempty(&[&t.name, t.title.as_deref().unwrap_or(""), &t.tool_id])
+                {
+                    tools.push(n.to_string());
+                }
+            }
+        } else if let Some((pid, sid)) = parse_peer_service_assignment_id(id) {
+            if is_agent_enabled_on_assignment(&row.assignment, agent_id)
+                && let Some((_, svc)) = find_peer_service(peers, pid, sid)
+            {
+                peer_items.push(
+                    first_nonempty(&[&svc.label, sid])
+                        .unwrap_or(sid)
+                        .to_string(),
+                );
+            }
+        } else if !id.starts_with(PEER_PREFIX)
+            && is_agent_enabled_on_assignment(&row.assignment, agent_id)
+        {
+            let sl = mcp_servers
+                .iter()
+                .find(|s| s.id == *id)
+                .map(|s| s.label.as_str())
+                .unwrap_or("");
+            if let Some(lbl) = first_nonempty(&[&row.assignment.label, sl, id]) {
+                servers.push(lbl.to_string());
             }
         }
     }
-
-    let mut deduped = Vec::new();
-    let mut seen_lower = BTreeSet::new();
-    for raw in tool_items.into_iter().chain(server_items).chain(peer_items) {
+    let (mut deduped, mut seen_lc) = (Vec::new(), BTreeSet::new());
+    for raw in tools.into_iter().chain(servers).chain(peer_items) {
         let norm = collapse_whitespace(&raw);
-        if norm.is_empty() {
-            continue;
-        }
-        if seen_lower.insert(norm.to_ascii_lowercase()) {
+        if !norm.is_empty() && seen_lc.insert(norm.to_ascii_lowercase()) {
             deduped.push(norm);
         }
     }
-
     format_mcp_description(&deduped, MCP_DESCRIPTION_MAX_CHARS)
 }
 
@@ -232,197 +186,26 @@ pub fn sanitize_dynamic_skill_name(raw: &str) -> Option<String> {
 pub fn is_safe_skill_rel_path(rel: &str) -> bool {
     !rel.is_empty()
         && rel != ".zenpie-managed.json"
-        && !rel.contains('\\')
+        && !rel.contains(['\\', ':'])
         && !rel.starts_with('/')
-        && !rel.contains(':')
         && !rel
             .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+            .any(|s| s.is_empty() || s == "." || s == "..")
 }
 
 pub fn sanitize_skill_files(obj: &Map<String, Value>) -> Option<Map<String, Value>> {
-    let mut out = Map::new();
-    for (rel, val) in obj {
-        if is_safe_skill_rel_path(rel)
-            && let Some(text) = val.as_str()
-        {
-            out.insert(rel.clone(), Value::String(text.to_string()));
-        }
-    }
+    let out: Map<String, Value> = obj
+        .iter()
+        .filter_map(|(r, v)| {
+            is_safe_skill_rel_path(r)
+                .then(|| {
+                    v.as_str()
+                        .map(|t| (r.clone(), Value::String(t.to_string())))
+                })
+                .flatten()
+        })
+        .collect();
     (!out.is_empty()).then_some(out)
-}
-
-#[cfg(test)]
-fn walk_local_skill_dir(
-    dir: &Path,
-    prefix: &str,
-    depth: usize,
-    remaining_bytes: &mut usize,
-    out: &mut Map<String, Value>,
-) {
-    if depth > MAX_DYNAMIC_SKILL_DIR_DEPTH
-        || out.len() >= MAX_DYNAMIC_SKILL_FILES
-        || *remaining_bytes == 0
-    {
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
-    entries.sort_by_key(|e| e.file_name());
-    for entry in entries {
-        if out.len() >= MAX_DYNAMIC_SKILL_FILES || *remaining_bytes == 0 {
-            break;
-        }
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() {
-            continue;
-        }
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if name_str.is_empty() || name_str.starts_with('.') {
-            continue;
-        }
-        let rel = if prefix.is_empty() {
-            name_str.to_string()
-        } else {
-            format!("{prefix}/{name_str}")
-        };
-        if !is_safe_skill_rel_path(&rel) {
-            continue;
-        }
-        if ft.is_dir() {
-            walk_local_skill_dir(&entry.path(), &rel, depth + 1, remaining_bytes, out);
-        } else if ft.is_file() {
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            let len = meta.len() as usize;
-            if len > MAX_DYNAMIC_SKILL_FILE_BYTES || len > *remaining_bytes {
-                continue;
-            }
-            if let Ok(text) = std::fs::read_to_string(entry.path()) {
-                *remaining_bytes = remaining_bytes.saturating_sub(text.len());
-                out.insert(rel, Value::String(text));
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-fn collect_local_skill_files(skills_root: &Path, rel_dir: &str) -> Option<Map<String, Value>> {
-    let trimmed = rel_dir.trim().trim_end_matches('/');
-    if !is_safe_skill_rel_path(trimmed) {
-        return None;
-    }
-    let mut target = skills_root.to_path_buf();
-    for seg in trimmed.split('/') {
-        target.push(seg);
-    }
-    if !target.is_dir() {
-        return None;
-    }
-    let mut remaining = MAX_DYNAMIC_SKILL_TOTAL_BYTES;
-    let mut out = Map::new();
-    walk_local_skill_dir(&target, "", 0, &mut remaining, &mut out);
-    (!out.is_empty()).then_some(out)
-}
-
-#[cfg(test)]
-fn extract_dynamic_skill_pairs(index: &Value, skills_root: Option<&Path>) -> Vec<(String, Value)> {
-    let mut seen_names = BTreeSet::new();
-    let mut out = Vec::new();
-    let Some(items) = index.get("skills").and_then(Value::as_array) else {
-        return out;
-    };
-    for skill in items {
-        if skill.get("load_mode").and_then(Value::as_str) != Some("dynamic") {
-            continue;
-        }
-        let Some(orig_id) = skill
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                skill
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
-        else {
-            continue;
-        };
-        let Some(name) = sanitize_dynamic_skill_name(orig_id) else {
-            continue;
-        };
-        if !seen_names.insert(name.clone()) {
-            continue;
-        }
-        let description = skill
-            .get("description")
-            .or_else(|| skill.get("summary"))
-            .and_then(Value::as_str)
-            .map(collapse_whitespace)
-            .filter(|s| !s.is_empty());
-        let raw_path = skill
-            .get("path")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control));
-
-        let files = skill
-            .get("files")
-            .and_then(Value::as_object)
-            .and_then(sanitize_skill_files)
-            .or_else(|| {
-                let root = skills_root?;
-                collect_local_skill_files(root, raw_path.unwrap_or(orig_id))
-            });
-
-        let mut obj = Map::new();
-        obj.insert("name".into(), Value::String(name));
-        if let Some(desc) = description {
-            obj.insert("description".into(), Value::String(desc));
-        }
-        if let Some(bundle) = files {
-            obj.insert("files".into(), Value::Object(bundle));
-        } else if let Some(rel) = raw_path {
-            let path_value = match skills_root {
-                Some(root) if is_safe_skill_rel_path(rel.trim_end_matches('/')) => {
-                    let mut p = root.to_path_buf();
-                    for seg in rel.trim_end_matches('/').split('/') {
-                        p.push(seg);
-                    }
-                    p.push("SKILL.md");
-                    p.to_string_lossy().replace('\\', "/")
-                }
-                _ => rel.to_string(),
-            };
-            obj.insert("path".into(), Value::String(path_value));
-        }
-        out.push((orig_id.to_string(), Value::Object(obj)));
-    }
-    out
-}
-
-#[cfg(test)]
-pub fn extract_dynamic_skills_with_root(index: &Value, skills_root: Option<&Path>) -> Vec<Value> {
-    extract_dynamic_skill_pairs(index, skills_root)
-        .into_iter()
-        .map(|(_, val)| val)
-        .collect()
-}
-
-#[cfg(test)]
-pub fn extract_dynamic_skills(index: &Value) -> Vec<Value> {
-    extract_dynamic_skills_with_root(index, None)
 }
 
 pub fn collect_managed_skill_keep_names(
@@ -430,25 +213,21 @@ pub fn collect_managed_skill_keep_names(
     dynamic_skills: &[Value],
     progressive_skills: bool,
 ) -> BTreeSet<String> {
-    let mut keep_names: BTreeSet<String> = skills
+    let mut keep: BTreeSet<String> = skills
         .iter()
         .filter_map(|s| s.get("name").and_then(Value::as_str).map(str::to_string))
         .collect();
     if progressive_skills {
         if !dynamic_skills.is_empty() {
-            keep_names.insert(DYNAMIC_SKILLS_ROUTER_NAME.to_string());
+            keep.insert(DYNAMIC_SKILLS_ROUTER_NAME.to_string());
         }
     } else {
-        for skill in dynamic_skills {
-            if skill
-                .get("files")
+        keep.extend(dynamic_skills.iter().filter_map(|s| {
+            s.get("files")
                 .and_then(Value::as_object)
-                .is_some_and(|f| !f.is_empty())
-                && let Some(name) = skill.get("name").and_then(Value::as_str)
-            {
-                keep_names.insert(name.to_string());
-            }
-        }
+                .filter(|f| !f.is_empty())
+                .and_then(|_| s.get("name").and_then(Value::as_str).map(str::to_string))
+        }));
     }
-    keep_names
+    keep
 }

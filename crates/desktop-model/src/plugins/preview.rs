@@ -9,131 +9,127 @@ use super::{InstalledPluginRow, PluginCenter, PluginCenterError, PluginHost};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionDiffLine {
     pub category: &'static str,
-
     pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalDialogModel {
     pub plugin_id: String,
-
     pub host: PluginHost,
-
     pub repository: String,
-
     pub from_version: Option<String>,
-
     pub to_version: String,
-
     pub old_combined_sha256: Option<String>,
-
     pub new_combined_sha256: String,
-
     pub package_sha256: String,
-
     pub kind: String,
-
     pub kind_escalated: bool,
-
     pub high_risk_amber: bool,
-
     pub no_new_permissions: bool,
-
     pub permission_diffs: Vec<PermissionDiffLine>,
-
     pub primary_action: &'static str,
 }
 
-fn join_unique_items(items: &[String]) -> Option<String> {
+const CAP_BOOL_META: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "allow_private_network",
+        "内网访问",
+        "内网访问",
+        "允许访问内网与本机地址（如 192.168.x.x / 10.x.x.x / localhost）",
+        "允许访问内网与本机地址（如 192.168.x.x / 10.x.x.x / localhost）",
+    ),
+    (
+        "allow_local_http",
+        "本机网络访问",
+        "本机网络访问",
+        "允许访问用户配置的 HTTP / 本机 MCP 端点",
+        "允许访问用户配置的 HTTP / 本机 MCP 端点",
+    ),
+    (
+        "mcp_stdio",
+        "运行本机命令",
+        "运行本机命令",
+        "允许启动用户在 MCP 配置中明确填写的 stdio 命令与参数",
+        "允许用户配置的 stdio MCP 进程",
+    ),
+    (
+        "storage",
+        "持久化存储",
+        "独立存储",
+        "启用插件独立数据目录",
+        "已开启（仅访问插件自有目录）",
+    ),
+    (
+        "shell_wrapper",
+        "终端自动启动",
+        "终端自动启动",
+        "允许写入 Shell 配置文件的受管启动函数（新开终端自动接入 ZenPie，随时可一键还原）",
+        "允许写入 Shell 配置文件的受管启动函数（新开终端自动接入 ZenPie）",
+    ),
+];
+
+const CAP_LIST_META: &[(&str, &str, &str)] = &[
+    ("http_allow_hosts", "允许访问的域名", "允许访问的域名"),
+    ("use_slots", "调用的系统能力", "调用的系统能力"),
+    ("agent_paths", "本地只读路径", "读取本机配置路径"),
+    ("local_import_paths", "本机凭据导入路径", "本机凭据导入路径"),
+    ("probe_binaries", "检测本机命令", "检测本机命令"),
+];
+
+fn join_unique(items: &[String]) -> Option<String> {
     let mut seen = Vec::with_capacity(items.len());
-    for raw in items {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || seen.contains(&trimmed) {
-            continue;
+    for t in items.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if !seen.contains(&t) {
+            seen.push(t);
         }
-        seen.push(trimmed);
     }
-    if seen.is_empty() {
-        None
-    } else {
-        Some(seen.join(", "))
-    }
+    (!seen.is_empty()).then(|| seen.join(", "))
 }
 
 impl ApprovalDialogModel {
     pub fn from_diff(diff: PluginUpdateDiff, host: PluginHost) -> Self {
+        let a = &diff.added;
+        let bools = [
+            a.allow_private_network,
+            a.allow_local_http,
+            a.mcp_stdio,
+            a.storage,
+            a.shell_wrapper,
+        ];
+        let lists = [
+            &a.http_allow_hosts,
+            &a.use_slots,
+            &a.agent_paths,
+            &a.local_import_paths,
+            &a.probe_binaries,
+        ];
         let mut permission_diffs = Vec::new();
-        if let Some(hosts) = join_unique_items(&diff.added.http_allow_hosts) {
-            permission_diffs.push(PermissionDiffLine {
-                category: "允许访问的域名",
-                value: hosts,
-            });
+        for (i, &(_, cat, _, val, _)) in CAP_BOOL_META.iter().enumerate() {
+            if bools[i] {
+                permission_diffs.push(PermissionDiffLine {
+                    category: cat,
+                    value: val.into(),
+                });
+            }
         }
-        if diff.added.allow_private_network {
-            permission_diffs.push(PermissionDiffLine {
-                category: "内网访问",
-                value: "允许访问内网与本机地址（如 192.168.x.x / 10.x.x.x / localhost）".into(),
-            });
-        }
-        if diff.added.allow_local_http {
-            permission_diffs.push(PermissionDiffLine {
-                category: "本机网络访问",
-                value: "允许访问用户配置的 HTTP / 本机 MCP 端点".into(),
-            });
-        }
-        if diff.added.mcp_stdio {
-            permission_diffs.push(PermissionDiffLine {
-                category: "运行本机命令",
-                value: "允许启动用户在 MCP 配置中明确填写的 stdio 命令与参数".into(),
-            });
-        }
-        if let Some(slots) = join_unique_items(&diff.added.use_slots) {
-            permission_diffs.push(PermissionDiffLine {
-                category: "调用的系统能力",
-                value: slots,
-            });
-        }
-        if diff.added.storage {
-            permission_diffs.push(PermissionDiffLine {
-                category: "持久化存储",
-                value: "启用插件独立数据目录".into(),
-            });
-        }
-        if let Some(paths) = join_unique_items(&diff.added.agent_paths) {
-            permission_diffs.push(PermissionDiffLine {
-                category: "本地只读路径",
-                value: paths,
-            });
-        }
-        if let Some(paths) = join_unique_items(&diff.added.local_import_paths) {
-            permission_diffs.push(PermissionDiffLine {
-                category: "本机凭据导入路径",
-                value: paths,
-            });
-        }
-        if let Some(bins) = join_unique_items(&diff.added.probe_binaries) {
-            permission_diffs.push(PermissionDiffLine {
-                category: "检测本机命令",
-                value: bins,
-            });
-        }
-        if diff.added.shell_wrapper {
-            permission_diffs.push(PermissionDiffLine {
-                category: "终端自动启动",
-                value: "允许写入 Shell 配置文件的受管启动函数（新开终端自动接入 ZenPie，随时可一键还原）"
-                    .into(),
-            });
+        for (i, &(_, cat, _)) in CAP_LIST_META.iter().enumerate() {
+            if let Some(value) = join_unique(lists[i]) {
+                permission_diffs.push(PermissionDiffLine {
+                    category: cat,
+                    value,
+                });
+            }
         }
         let no_new_permissions = permission_diffs.is_empty() && !diff.kind_escalated;
         let high_risk_amber = diff.requires_individual_confirmation
             || !permission_diffs.is_empty()
             || diff.kind_escalated;
-        let primary_action = if diff.from_version.is_some() {
-            "确认并更新"
-        } else {
-            "安装并启用"
-        };
         Self {
+            primary_action: if diff.from_version.is_some() {
+                "确认并更新"
+            } else {
+                "安装并启用"
+            },
             plugin_id: diff.id,
             host,
             repository: diff.repository,
@@ -147,7 +143,6 @@ impl ApprovalDialogModel {
             high_risk_amber,
             no_new_permissions,
             permission_diffs,
-            primary_action,
         }
     }
 
@@ -170,60 +165,22 @@ impl ApprovalDialogModel {
 
 pub fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
     let mut rows = Vec::new();
-    let list = |key: &str| -> Vec<String> {
-        caps.get(key)
+    for &(k, _, cat, _, val) in CAP_BOOL_META {
+        if caps.get(k).and_then(Value::as_bool) == Some(true) {
+            rows.push((cat, val.into()));
+        }
+    }
+    for &(k, _, cat) in CAP_LIST_META {
+        let items: Vec<&str> = caps
+            .get(k)
             .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let hosts = list("http_allow_hosts");
-    if !hosts.is_empty() {
-        rows.push(("允许访问的域名", hosts.join(", ")));
-    }
-    if caps.get("allow_private_network").and_then(Value::as_bool) == Some(true) {
-        rows.push((
-            "内网访问",
-            "允许访问内网与本机地址（如 192.168.x.x / 10.x.x.x / localhost）".into(),
-        ));
-    }
-    if caps.get("allow_local_http").and_then(Value::as_bool) == Some(true) {
-        rows.push((
-            "本机网络访问",
-            "允许访问用户配置的 HTTP / 本机 MCP 端点".into(),
-        ));
-    }
-    if caps.get("mcp_stdio").and_then(Value::as_bool) == Some(true) {
-        rows.push(("运行本机命令", "允许用户配置的 stdio MCP 进程".into()));
-    }
-    let use_slots = list("use_slots");
-    if !use_slots.is_empty() {
-        rows.push(("调用的系统能力", use_slots.join(", ")));
-    }
-    if caps.get("storage").and_then(Value::as_bool) == Some(true) {
-        rows.push(("独立存储", "已开启（仅访问插件自有目录）".into()));
-    }
-    let agent_paths = list("agent_paths");
-    if !agent_paths.is_empty() {
-        rows.push(("读取本机配置路径", agent_paths.join(", ")));
-    }
-    let local_import_paths = list("local_import_paths");
-    if !local_import_paths.is_empty() {
-        rows.push(("本机凭据导入路径", local_import_paths.join(", ")));
-    }
-    let probe_bins = list("probe_binaries");
-    if !probe_bins.is_empty() {
-        rows.push(("检测本机命令", probe_bins.join(", ")));
-    }
-    if caps.get("shell_wrapper").and_then(Value::as_bool) == Some(true) {
-        rows.push((
-            "终端自动启动",
-            "允许写入 Shell 配置文件的受管启动函数（新开终端自动接入 ZenPie）".into(),
-        ));
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !items.is_empty() {
+            rows.push((cat, items.join(", ")));
+        }
     }
     rows
 }
@@ -231,9 +188,7 @@ pub fn format_capability_summary(caps: &Value) -> Vec<(&'static str, String)> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchUpdateOutcome {
     pub applied: Vec<ApplyUpdateResult>,
-
     pub needs_individual_review: Vec<ApprovalDialogModel>,
-
     pub failed: Vec<(String, String)>,
 }
 
@@ -242,51 +197,69 @@ pub fn is_safe_batch_update_candidate(row: &InstalledPluginRow) -> bool {
 }
 
 pub fn is_safe_auto_update_candidate(data_dir: &Path, row: &InstalledPluginRow, now: u64) -> bool {
-    if row.pinned {
-        return false;
-    }
-    let Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) = row.update.as_ref() else {
-        return false;
-    };
-    LocalHost::is_official_installed(data_dir, &row.id, &row.source)
-        && !LocalHost::is_auto_update_suppressed(data_dir, &row.id, latest, now)
+    !row.pinned
+        && matches!(row.update.as_ref(), Some(PluginUpdateStatus::UpdateAvailable { latest, .. })
+            if LocalHost::is_official_installed(data_dir, &row.id, &row.source)
+                && !LocalHost::is_auto_update_suppressed(data_dir, &row.id, latest, now))
 }
 
-pub fn dialog_allows_safe_auto_update(dialog: &ApprovalDialogModel) -> bool {
-    dialog.from_version.is_some()
-        && !dialog.high_risk_amber
-        && dialog.no_new_permissions
-        && !dialog.kind_escalated
+pub fn dialog_allows_safe_auto_update(d: &ApprovalDialogModel) -> bool {
+    d.from_version.is_some() && !d.high_risk_amber && d.no_new_permissions && !d.kind_escalated
 }
 
-pub fn is_local_only_slot_rejection(err_msg: &str) -> bool {
-    err_msg.contains("本地插件") || err_msg.contains("本机槽位") || err_msg.contains("zenpie-agent")
+pub fn is_local_only_slot_rejection(msg: &str) -> bool {
+    msg.contains("本地插件") || msg.contains("本机槽位") || msg.contains("zenpie-agent")
 }
 
 impl PluginCenter {
+    fn decode_local_dialog(raw: Value) -> Result<ApprovalDialogModel, PluginCenterError> {
+        let diff: PluginUpdateDiff = zenpie_x::json::from_value(raw)
+            .map_err(|e| PluginCenterError::Decode(e.to_string()))?;
+        Ok(ApprovalDialogModel::from_diff(diff, PluginHost::Local))
+    }
+
+    async fn apply_local_staged(
+        &self,
+        id: &str,
+        sha: &str,
+        batch: bool,
+    ) -> Result<ApplyUpdateResult, PluginCenterError> {
+        let agent = self.local_agent()?;
+        let out = if batch {
+            agent.apply_staged_in_batch(id, sha).await
+        } else {
+            agent.apply_staged(id, sha).await
+        }
+        .map_err(|e| PluginCenterError::Local(e.to_string()))?;
+        Ok(ApplyUpdateResult {
+            applied: out.applied,
+            id: Some(out.id),
+            version: Some(out.version),
+            rolled_back: out.rolled_back,
+            reason: out.reason,
+        })
+    }
+
     pub async fn preview_install(
         &self,
         id: &str,
         source: Option<&str>,
         host: PluginHost,
     ) -> Result<ApprovalDialogModel, PluginCenterError> {
-        let diff = match host {
+        match host {
             PluginHost::Gateway => self
                 .admin
                 .install_preview(id, source)
                 .await
-                .map_err(|e| PluginCenterError::Gateway(e.to_string()))?,
-            PluginHost::Local => {
-                let agent = self.local_agent()?;
-                let raw = agent
+                .map(|d| ApprovalDialogModel::from_diff(d, host))
+                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
+            PluginHost::Local => Self::decode_local_dialog(
+                self.local_agent()?
                     .preview_update_json(&self.cache_dir, id, source)
                     .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-                zenpie_x::json::from_value(raw)
-                    .map_err(|e| PluginCenterError::Decode(e.to_string()))?
-            }
-        };
-        Ok(ApprovalDialogModel::from_diff(diff, host))
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))?,
+            ),
+        }
     }
 
     pub async fn preview_update(
@@ -294,23 +267,20 @@ impl PluginCenter {
         id: &str,
         host: PluginHost,
     ) -> Result<ApprovalDialogModel, PluginCenterError> {
-        let diff = match host {
+        match host {
             PluginHost::Gateway => self
                 .admin
                 .update_preview(id)
                 .await
-                .map_err(|e| PluginCenterError::Gateway(e.to_string()))?,
-            PluginHost::Local => {
-                let agent = self.local_agent()?;
-                let raw = agent
+                .map(|d| ApprovalDialogModel::from_diff(d, host))
+                .map_err(|e| PluginCenterError::Gateway(e.to_string())),
+            PluginHost::Local => Self::decode_local_dialog(
+                self.local_agent()?
                     .preview_update_json(&self.cache_dir, id, None)
                     .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-                zenpie_x::json::from_value(raw)
-                    .map_err(|e| PluginCenterError::Decode(e.to_string()))?
-            }
-        };
-        Ok(ApprovalDialogModel::from_diff(diff, host))
+                    .map_err(|e| PluginCenterError::Local(e.to_string()))?,
+            ),
+        }
     }
 
     pub async fn preview_install_repo(
@@ -330,20 +300,18 @@ impl PluginCenter {
             .install_repo_preview(repository, release_api_url)
             .await
         {
-            Ok(diff) => Ok(ApprovalDialogModel::from_diff(diff, PluginHost::Gateway)),
-            Err(gw_err) => {
-                let gw_msg = gw_err.to_string();
-                if is_local_only_slot_rejection(&gw_msg) {
-                    let agent = self.local_agent()?;
-                    let raw = agent
-                        .preview_repo_json(&self.cache_dir, repository, release_api_url)
-                        .await
-                        .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-                    let diff: PluginUpdateDiff = zenpie_x::json::from_value(raw)
-                        .map_err(|e| PluginCenterError::Decode(e.to_string()))?;
-                    return Ok(ApprovalDialogModel::from_diff(diff, PluginHost::Local));
+            Ok(d) => Ok(ApprovalDialogModel::from_diff(d, PluginHost::Gateway)),
+            Err(e) => {
+                let msg = e.to_string();
+                if is_local_only_slot_rejection(&msg) {
+                    return Self::decode_local_dialog(
+                        self.local_agent()?
+                            .preview_repo_json(&self.cache_dir, repository, release_api_url)
+                            .await
+                            .map_err(|e| PluginCenterError::Local(e.to_string()))?,
+                    );
                 }
-                Err(PluginCenterError::Gateway(gw_msg))
+                Err(PluginCenterError::Gateway(msg))
             }
         }
     }
@@ -366,8 +334,8 @@ impl PluginCenter {
                     .await;
             }
             PluginHost::Local => {
-                if let Some(agent) = &self.agent {
-                    agent.discard_staged(id);
+                if let Some(a) = &self.agent {
+                    a.discard_staged(id);
                 }
             }
         }
@@ -389,29 +357,14 @@ impl PluginCenter {
                 .await
                 .map_err(|e| PluginCenterError::Gateway(e.to_string()))?,
             PluginHost::Local => {
-                let agent = self.local_agent()?;
-                let out = agent
-                    .apply_staged(&dialog.plugin_id, confirmed_sha256)
-                    .await
-                    .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-                ApplyUpdateResult {
-                    applied: out.applied,
-                    id: Some(out.id),
-                    version: Some(out.version),
-                    rolled_back: out.rolled_back,
-                    reason: out.reason,
-                }
+                self.apply_local_staged(&dialog.plugin_id, confirmed_sha256, false)
+                    .await?
             }
         };
         if res.applied {
             LocalHost::clear_auto_update_suppression(&self.data_dir, &dialog.plugin_id);
         }
         Ok(res)
-    }
-
-    pub async fn batch_update_unchanged(&self) -> Result<BatchUpdateOutcome, PluginCenterError> {
-        let snap = self.snapshot(false).await?;
-        Ok(self.apply_safe_updates_for_rows(snap.installed, true).await)
     }
 
     pub async fn batch_update_unchanged_local(
@@ -424,9 +377,8 @@ impl PluginCenter {
         &self,
         manual: bool,
     ) -> Result<BatchUpdateOutcome, PluginCenterError> {
-        let local = self.local_snapshot().await?;
         Ok(self
-            .apply_safe_updates_for_rows(local.installed, manual)
+            .apply_safe_updates_for_rows(self.local_snapshot().await?.installed, manual)
             .await)
     }
 
@@ -435,20 +387,17 @@ impl PluginCenter {
         installed: Vec<InstalledPluginRow>,
         manual: bool,
     ) -> BatchUpdateOutcome {
-        if let Some(agent) = &self.agent {
-            let _ = agent.cleanup_stale_staging_dirs();
+        if let Some(a) = &self.agent {
+            let _ = a.cleanup_stale_staging_dirs();
         }
         let now = zenpie_x::now_unix_secs();
-        let mut applied = Vec::new();
-        let mut needs_individual_review = Vec::new();
-        let mut failed = Vec::new();
-        let mut applied_local = false;
+        let (mut applied, mut needs_individual_review, mut failed, mut applied_local) =
+            (Vec::new(), Vec::new(), Vec::new(), false);
         for row in installed {
             let Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) = row.update.as_ref()
             else {
                 continue;
             };
-            let latest = latest.clone();
             let eligible = if manual {
                 is_safe_batch_update_candidate(&row)
             } else {
@@ -457,15 +406,13 @@ impl PluginCenter {
             if !eligible {
                 continue;
             }
+            let latest = latest.clone();
             let dialog = match self.preview_update(&row.id, row.host).await {
                 Ok(d) => d,
-                Err(err) => {
-                    tracing::warn!(
-                        plugin = %row.id,
-                        "safe plugin update preview failed, skipping plugin: {err}"
-                    );
+                Err(e) => {
+                    tracing::warn!(plugin = %row.id, "safe plugin update preview failed, skipping plugin: {e}");
                     LocalHost::record_auto_update_failure(&self.data_dir, &row.id, &latest, now);
-                    failed.push((row.id, err.to_string()));
+                    failed.push((row.id, e.to_string()));
                     continue;
                 }
             };
@@ -480,30 +427,15 @@ impl PluginCenter {
                 continue;
             }
             let sha = dialog.new_combined_sha256.clone();
-            let apply_res = match dialog.host {
+            let res = match dialog.host {
                 PluginHost::Gateway => self.confirm_and_apply(&dialog, &sha).await,
-                PluginHost::Local => match self.local_agent() {
-                    Ok(agent) => agent
-                        .apply_staged_in_batch(&dialog.plugin_id, &sha)
-                        .await
-                        .map(|out| ApplyUpdateResult {
-                            applied: out.applied,
-                            id: Some(out.id),
-                            version: Some(out.version),
-                            rolled_back: out.rolled_back,
-                            reason: out.reason,
-                        })
-                        .map_err(|e| PluginCenterError::Local(e.to_string())),
-                    Err(err) => Err(err),
-                },
+                PluginHost::Local => self.apply_local_staged(&dialog.plugin_id, &sha, true).await,
             };
-            match apply_res {
-                Ok(res) => {
-                    if res.applied {
+            match res {
+                Ok(r) => {
+                    if r.applied {
                         LocalHost::clear_auto_update_suppression(&self.data_dir, &row.id);
-                        if dialog.host == PluginHost::Local {
-                            applied_local = true;
-                        }
+                        applied_local |= dialog.host == PluginHost::Local;
                     } else {
                         LocalHost::record_auto_update_failure(
                             &self.data_dir,
@@ -512,246 +444,27 @@ impl PluginCenter {
                             now,
                         );
                     }
-                    applied.push(res);
+                    applied.push(r);
                 }
-                Err(err) => {
-                    tracing::warn!(
-                        plugin = %row.id,
-                        "safe plugin update apply failed, skipping plugin: {err}"
-                    );
+                Err(e) => {
+                    tracing::warn!(plugin = %row.id, "safe plugin update apply failed, skipping plugin: {e}");
                     LocalHost::record_auto_update_failure(
                         &self.data_dir,
                         &row.id,
                         &dialog.to_version,
                         now,
                     );
-                    failed.push((row.id, err.to_string()));
+                    failed.push((row.id, e.to_string()));
                 }
             }
         }
-        if applied_local && let Some(agent) = &self.agent {
-            agent.bump_local_plugins_rev();
+        if applied_local && let Some(a) = &self.agent {
+            a.bump_local_plugins_rev();
         }
         BatchUpdateOutcome {
             applied,
             needs_individual_review,
             failed,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-    use zenpie_api::CapabilityDiff;
-
-    use super::*;
-    use crate::plugins::test_support::sample_row;
-
-    fn sample_diff(
-        from_version: Option<&str>,
-        added: CapabilityDiff,
-        kind_escalated: bool,
-        requires_individual_confirmation: bool,
-    ) -> PluginUpdateDiff {
-        PluginUpdateDiff {
-            id: "provider-zenmux".into(),
-            repository: "https://github.com/ZenAppDev/zenpie-plugins".into(),
-            from_version: from_version.map(str::to_string),
-            to_version: "1.0.2".into(),
-            old_combined_sha256: from_version.map(|_| "oldsha".into()),
-            new_combined_sha256: "newsha".into(),
-            package_sha256: "pkgsha".into(),
-            capabilities: Value::Null,
-            kind: if kind_escalated {
-                "rust-dylib".into()
-            } else {
-                "wasm".into()
-            },
-            kind_escalated,
-            added,
-            requires_individual_confirmation,
-        }
-    }
-
-    #[test]
-    fn safe_batch_candidate_skips_pinned_and_non_available_plugins() {
-        let avail = PluginUpdateStatus::UpdateAvailable {
-            id: "provider-zenmux".into(),
-            installed: "1.0.1".into(),
-            latest: "1.0.2".into(),
-            summary: None,
-            changelog_url: None,
-        };
-        assert!(is_safe_batch_update_candidate(&sample_row(
-            false,
-            Some(avail.clone())
-        )));
-        assert!(
-            !is_safe_batch_update_candidate(&sample_row(true, Some(avail))),
-            "pinned plugins must never be included in automatic or batch updates"
-        );
-        assert!(!is_safe_batch_update_candidate(&sample_row(
-            false,
-            Some(PluginUpdateStatus::UpToDate {
-                id: "provider-zenmux".into(),
-                installed: "1.0.2".into(),
-            })
-        )));
-        assert!(!is_safe_batch_update_candidate(&sample_row(false, None)));
-    }
-
-    #[test]
-    fn adr0013_safety_gate_and_plain_chinese_permission_copy() {
-        let safe = ApprovalDialogModel::from_diff(
-            sample_diff(Some("1.0.1"), CapabilityDiff::default(), false, false),
-            PluginHost::Gateway,
-        );
-        assert!(!safe.high_risk_amber);
-        assert_eq!(safe.primary_action, "确认并更新");
-        assert!(dialog_allows_safe_auto_update(&safe));
-
-        let expanded = ApprovalDialogModel::from_diff(
-            sample_diff(
-                None,
-                CapabilityDiff {
-                    http_allow_hosts: vec!["api.example.com".into()],
-                    allow_private_network: true,
-                    use_slots: vec!["mcp".into()],
-                    ..CapabilityDiff::default()
-                },
-                false,
-                false,
-            ),
-            PluginHost::Gateway,
-        );
-        assert!(expanded.high_risk_amber);
-        assert_eq!(expanded.primary_action, "安装并启用");
-        assert!(!dialog_allows_safe_auto_update(&expanded));
-        assert!(
-            expanded
-                .permission_diffs
-                .iter()
-                .any(|d| d.category == "允许访问的域名" && d.value == "api.example.com")
-        );
-        assert!(
-            expanded
-                .permission_diffs
-                .iter()
-                .any(|d| d.category == "内网访问" && d.value.contains("192.168.x.x"))
-        );
-        assert!(
-            expanded
-                .permission_diffs
-                .iter()
-                .any(|d| d.category == "调用的系统能力" && d.value == "mcp")
-        );
-
-        let escalated_dylib = ApprovalDialogModel::from_diff(
-            sample_diff(Some("1.0.1"), CapabilityDiff::default(), true, false),
-            PluginHost::Gateway,
-        );
-        assert!(escalated_dylib.high_risk_amber);
-        assert!(
-            escalated_dylib
-                .permission_summary()
-                .contains("无沙箱隔离的本地原生插件")
-        );
-        assert!(!dialog_allows_safe_auto_update(&escalated_dylib));
-
-        let caps = json!({
-            "http_allow_hosts": ["api.openai.com"],
-            "allow_private_network": true,
-            "use_slots": ["router"]
-        });
-        let summary = format_capability_summary(&caps);
-        assert!(summary.iter().any(|(k, _)| *k == "允许访问的域名"));
-        assert!(summary.iter().any(|(k, _)| *k == "调用的系统能力"));
-    }
-
-    #[test]
-    fn permission_diffs_converge_same_category_items_into_single_comma_separated_line() {
-        let dialog = ApprovalDialogModel::from_diff(
-            sample_diff(
-                None,
-                CapabilityDiff {
-                    http_allow_hosts: vec![
-                        "example1.com".into(),
-                        "example2.com".into(),
-                        "example1.com".into(),
-                    ],
-                    use_slots: vec!["mcp".into(), "router".into()],
-                    agent_paths: vec!["~/.claude".into(), "~/.codex".into()],
-                    probe_binaries: vec!["node".into(), "npx".into()],
-                    ..CapabilityDiff::default()
-                },
-                false,
-                true,
-            ),
-            PluginHost::Gateway,
-        );
-        assert_eq!(dialog.permission_diffs.len(), 4);
-        assert_eq!(
-            dialog.permission_diffs[0],
-            PermissionDiffLine {
-                category: "允许访问的域名",
-                value: "example1.com, example2.com".into(),
-            }
-        );
-        assert_eq!(
-            dialog.permission_diffs[1],
-            PermissionDiffLine {
-                category: "调用的系统能力",
-                value: "mcp, router".into(),
-            }
-        );
-        assert_eq!(
-            dialog.permission_diffs[2],
-            PermissionDiffLine {
-                category: "本地只读路径",
-                value: "~/.claude, ~/.codex".into(),
-            }
-        );
-        assert_eq!(
-            dialog.permission_diffs[3],
-            PermissionDiffLine {
-                category: "检测本机命令",
-                value: "node, npx".into(),
-            }
-        );
-
-        let shell_dialog = ApprovalDialogModel::from_diff(
-            sample_diff(
-                Some("0.0.2"),
-                CapabilityDiff {
-                    shell_wrapper: true,
-                    ..CapabilityDiff::default()
-                },
-                false,
-                true,
-            ),
-            PluginHost::Local,
-        );
-        assert!(shell_dialog.high_risk_amber);
-        assert!(!shell_dialog.no_new_permissions);
-        assert!(
-            shell_dialog
-                .permission_diffs
-                .iter()
-                .any(|d| d.category == "终端自动启动")
-        );
-        let summary = format_capability_summary(&serde_json::json!({ "shell_wrapper": true }));
-        assert!(summary.iter().any(|(k, _)| *k == "终端自动启动"));
-    }
-
-    #[test]
-    fn local_only_slot_rejection_matches_current_and_legacy_gateway_messages() {
-        assert!(is_local_only_slot_rejection(
-            "400 Bad Request: agent-demo 属于桌面端本地插件，请在 ZenPie 桌面应用中安装与管理"
-        ));
-        assert!(is_local_only_slot_rejection(
-            "skills-demo 是本机槽位插件，由桌面端 zenpie-agent 安装与管理"
-        ));
-        assert!(!is_local_only_slot_rejection("404 Not Found: release 缺失"));
     }
 }

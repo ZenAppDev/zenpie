@@ -1,7 +1,7 @@
 use crate::ui::components::ContainerDynExt;
 use std::time::Duration;
 
-use cpui::Ui;
+use cpui::{Color, Ui};
 use cpui_icons::IconName;
 
 use crate::prefs::DesktopPrefs;
@@ -27,8 +27,6 @@ pub fn desired_quick_menu_height(text_scale: f32) -> f32 {
 
 pub struct TrayMenuView {
     popup: PopupWindowController,
-    #[cfg(test)]
-    pub(super) rendered_labels: Vec<String>,
 }
 
 impl std::fmt::Debug for TrayMenuView {
@@ -36,6 +34,77 @@ impl std::fmt::Debug for TrayMenuView {
         f.debug_struct("TrayMenuView")
             .field("dismissed", &self.popup.dismissed)
             .finish_non_exhaustive()
+    }
+}
+
+struct MenuItemSpec<'a> {
+    text: &'a str,
+    subtitle: Option<&'a str>,
+    fg: u32,
+    w: u16,
+    bg: Option<Color>,
+    hover: Color,
+    disabled: bool,
+    tabular: bool,
+}
+
+fn menu_item(
+    ui: &mut Ui<'_>,
+    spec: MenuItemSpec<'_>,
+    leading: impl FnOnce(&mut Ui<'_>),
+    trailing: Option<IconName>,
+) -> bool {
+    let (_, resp) = ui
+        .row()
+        .w_fill()
+        .when(spec.subtitle.is_some(), |r| r.min_h(46.0).py(6.0))
+        .when(spec.subtitle.is_none(), |r| r.h(34.0))
+        .px(10.0)
+        .rounded(10.0)
+        .when_some(spec.bg, |r, bg| r.bg(bg))
+        .when(!spec.disabled, |r| r.hover(|s| s.bg(spec.hover)))
+        .when(spec.disabled, |r| r.opacity(0.65))
+        .items_center()
+        .when(trailing.is_some(), |r| r.justify_between())
+        .gap(8.0)
+        .show_with_response(|ui| {
+            ui.row().w_fill().items_center().gap(8.0).show(|ui| {
+                ui.row().w(16.0).center().show(leading);
+                if let Some(sub) = spec.subtitle {
+                    ui.column().w_fill().gap(2.0).show(|ui| {
+                        ui.text(spec.text)
+                            .w_fill()
+                            .text_size(12.5)
+                            .font_weight(weight(500))
+                            .line_height(17.0)
+                            .text_color(c(spec.fg))
+                            .truncate();
+                        ui.text(sub)
+                            .w_fill()
+                            .text_size(11.5)
+                            .line_height(15.0)
+                            .text_color(c(spec.fg).alpha(0.75))
+                            .truncate();
+                    });
+                } else {
+                    ui.text(spec.text)
+                        .w_fill()
+                        .text_size(12.5)
+                        .font_weight(weight(spec.w))
+                        .tabular_nums(spec.tabular)
+                        .text_color(c(spec.fg))
+                        .truncate();
+                }
+            });
+            if let Some(ic) = trailing {
+                ui.icon(ic).size(12.0).text_color(c(spec.fg).alpha(0.55));
+            }
+        });
+    if !spec.disabled {
+        pointer_on_hover(ui, &resp);
+        resp.clicked()
+    } else {
+        false
     }
 }
 
@@ -48,8 +117,6 @@ impl TrayMenuView {
     ) -> Self {
         Self {
             popup: PopupWindowController::new(store, prefs, on_event, on_dismiss),
-            #[cfg(test)]
-            rendered_labels: Vec::new(),
         }
     }
 
@@ -62,39 +129,20 @@ impl TrayMenuView {
         self.popup.prefs = prefs;
     }
 
-    fn target_physical_rect(&self) -> Option<(i32, i32, i32, i32)> {
-        let anchor = self.popup.anchor?;
-        let desired_h = desired_quick_menu_height(self.popup.prefs.text_scale);
-        let placed = compute_quick_menu_placement(&anchor, desired_h);
-        Some(logical_rect_to_physical(placed.bounds, anchor.scale_factor))
-    }
-
-    fn emit(&self, event: TrayEvent) {
-        self.popup.emit(event);
-    }
-
-    fn dismiss(&mut self, ui: &mut Ui<'_>) {
-        self.popup.dismiss(ui);
-    }
-
-    fn copy_endpoint(&mut self, url: String, ui: &mut Ui<'_>) {
-        self.popup
-            .copy_endpoint(url, Duration::from_millis(1600), ui);
-    }
-
-    fn icon_slot(ui: &mut Ui<'_>, f: impl FnOnce(&mut Ui<'_>)) {
-        ui.row().w(16.0).center().show(f);
-    }
-
     pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
-        let target_rect = self.target_physical_rect();
+        let target_rect = self.popup.anchor.map(|anchor| {
+            let placed = compute_quick_menu_placement(
+                &anchor,
+                desired_quick_menu_height(self.popup.prefs.text_scale),
+            );
+            logical_rect_to_physical(placed.bounds, anchor.scale_factor)
+        });
         if !self.popup.poll_window_lifecycle(ui, target_rect, true) {
             return;
         }
 
         let snap = self.popup.current_snapshot();
-        let system_is_dark = ui.theme().is_dark();
-        let p = self.popup.prefs.resolve_palette(system_is_dark);
+        let p = self.popup.prefs.resolve_palette(ui.theme().is_dark());
         self.popup.sync_backdrop(ui, &p);
         let hover_bg = state_layer_hover(&p, false);
         let primary_hover = state_layer_hover(&p, true);
@@ -115,33 +163,10 @@ impl TrayMenuView {
         let dot_color = status_dot_color(&p, &snap);
 
         let is_windows = cfg!(target_os = "windows");
-        let surface_alpha = popup_surface_alpha(&p, true, is_windows);
-        let solid_bg = c_alpha(p.elevated, surface_alpha);
+        let solid_bg = c_alpha(p.elevated, popup_surface_alpha(&p, true, is_windows));
         let border = popup_border_color(&p, is_windows);
-
-        let mut open_main = false;
-        let mut toggle_gw = false;
-        let mut copy_url = false;
-        let mut update_now = false;
-        let mut quit_ui = false;
-        let mut quit_all = false;
-        let copy_label = if copied {
-            "已复制服务地址"
-        } else {
-            "复制服务地址"
-        };
-        #[cfg(test)]
-        {
-            self.rendered_labels = vec![
-                "打开 ZenPie 主窗口".into(),
-                gateway_label.clone(),
-                copy_label.into(),
-                update_label.clone(),
-                "仅退出界面".into(),
-                "保持本地服务在后台运行".into(),
-                "全部退出（含本地服务）".into(),
-            ];
-        }
+        let (mut open_main, mut toggle_gw, mut copy_url, mut update_now, mut quit_ui, mut quit_all) =
+            (false, false, false, false, false, false);
 
         ui.column()
             .w_fill()
@@ -153,151 +178,111 @@ impl TrayMenuView {
             .p(6.0)
             .gap(2.0)
             .show(|ui| {
-                let (_, resp) = ui
-                    .row()
-                    .w_fill()
-                    .h(34.0)
-                    .px(10.0)
-                    .rounded(10.0)
-                    .hover(|s| s.bg(primary_hover))
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .show_with_response(|ui| {
-                        ui.row().w_fill().items_center().gap(8.0).show(|ui| {
-                            Self::icon_slot(ui, |ui| {
-                                ui.icon(IconName::Modules)
-                                    .size(14.0)
-                                    .text_color(c(p.accent_text));
-                            });
-                            ui.text("打开 ZenPie 主窗口")
-                                .text_size(13.0)
-                                .font_weight(weight(600))
-                                .text_color(c(p.text_primary))
-                                .truncate();
-                        });
-                        ui.icon(IconName::ArrowRight)
-                            .size(12.0)
-                            .text_color(c(p.text_tertiary));
-                    });
-                pointer_on_hover(ui, &resp);
-                if resp.clicked() {
-                    open_main = true;
-                }
+                open_main = menu_item(
+                    ui,
+                    MenuItemSpec {
+                        text: "打开 ZenPie 主窗口",
+                        subtitle: None,
+                        fg: p.text_primary,
+                        w: 600,
+                        bg: None,
+                        hover: primary_hover,
+                        disabled: false,
+                        tabular: false,
+                    },
+                    |ui| {
+                        ui.icon(IconName::Modules)
+                            .size(14.0)
+                            .text_color(c(p.accent_text));
+                    },
+                    Some(IconName::ArrowRight),
+                );
 
-                let gw_busy = snap.gateway_busy;
-                let (_, resp) = ui
-                    .row()
-                    .w_fill()
-                    .h(34.0)
-                    .px(10.0)
-                    .rounded(10.0)
-                    .when(!gw_busy, |r| r.hover(|s| s.bg(hover_bg)))
-                    .when(gw_busy, |r| r.opacity(0.65))
-                    .items_center()
-                    .gap(8.0)
-                    .show_with_response(|ui| {
-                        Self::icon_slot(ui, |ui| {
-                            ui.row().size(7.0, 7.0).rounded_full().bg(c(dot_color));
-                        });
-                        ui.text(&gateway_label)
-                            .w_fill()
-                            .text_size(12.5)
-                            .font_weight(weight(500))
-                            .tabular_nums(true)
-                            .text_color(c(if gw_busy {
-                                p.text_secondary
-                            } else {
-                                p.text_primary
-                            }))
-                            .truncate();
-                    });
-                if !gw_busy {
-                    pointer_on_hover(ui, &resp);
-                    if resp.clicked() {
-                        toggle_gw = true;
-                    }
-                }
+                toggle_gw = menu_item(
+                    ui,
+                    MenuItemSpec {
+                        text: &gateway_label,
+                        subtitle: None,
+                        fg: if snap.gateway_busy {
+                            p.text_secondary
+                        } else {
+                            p.text_primary
+                        },
+                        w: 500,
+                        bg: None,
+                        hover: hover_bg,
+                        disabled: snap.gateway_busy,
+                        tabular: true,
+                    },
+                    |ui| {
+                        ui.row().size(7.0, 7.0).rounded_full().bg(c(dot_color));
+                    },
+                    None,
+                );
 
-                let (_, resp) = ui
-                    .row()
-                    .w_fill()
-                    .h(34.0)
-                    .px(10.0)
-                    .rounded(10.0)
-                    .hover(|s| s.bg(hover_bg))
-                    .items_center()
-                    .gap(8.0)
-                    .show_with_response(|ui| {
-                        Self::icon_slot(ui, |ui| {
-                            ui.icon(if copied {
-                                IconName::Check
-                            } else {
-                                IconName::Copy
-                            })
-                            .size(13.0)
-                            .text_color(c(if copied {
-                                p.ok
-                            } else {
-                                p.text_secondary
-                            }));
-                        });
-                        ui.text(copy_label)
-                            .w_fill()
-                            .text_size(12.5)
-                            .font_weight(weight(500))
-                            .text_color(c(if copied { p.ok } else { p.text_primary }))
-                            .truncate();
-                    });
-                pointer_on_hover(ui, &resp);
-                if resp.clicked() {
-                    copy_url = true;
-                }
+                copy_url = menu_item(
+                    ui,
+                    MenuItemSpec {
+                        text: if copied {
+                            "已复制服务地址"
+                        } else {
+                            "复制服务地址"
+                        },
+                        subtitle: None,
+                        fg: if copied { p.ok } else { p.text_primary },
+                        w: 500,
+                        bg: None,
+                        hover: hover_bg,
+                        disabled: false,
+                        tabular: false,
+                    },
+                    |ui| {
+                        ui.icon(if copied {
+                            IconName::Check
+                        } else {
+                            IconName::Copy
+                        })
+                        .size(13.0)
+                        .text_color(c(if copied {
+                            p.ok
+                        } else {
+                            p.text_secondary
+                        }));
+                    },
+                    None,
+                );
 
-                let (_, resp) = ui
-                    .row()
-                    .w_fill()
-                    .h(34.0)
-                    .px(10.0)
-                    .rounded(10.0)
-                    .when(has_update && !update_busy, |r| r.bg(c(p.primary_container)))
-                    .when(!update_busy, |r| {
-                        r.hover(|s| s.bg(if has_update { primary_hover } else { hover_bg }))
-                    })
-                    .when(update_busy, |r| r.opacity(0.65))
-                    .items_center()
-                    .gap(8.0)
-                    .show_with_response(|ui| {
-                        Self::icon_slot(ui, |ui| {
-                            ui.icon(IconName::Refresh).size(13.0).text_color(c(
-                                if has_update && !update_busy {
-                                    p.on_primary_container
-                                } else if has_update {
-                                    p.accent_text
-                                } else {
-                                    p.text_secondary
-                                },
-                            ));
-                        });
-                        ui.text(&update_label)
-                            .w_fill()
-                            .text_size(12.5)
-                            .font_weight(weight(if has_update { 600 } else { 500 }))
-                            .text_color(c(if update_busy {
-                                p.text_secondary
-                            } else if has_update {
-                                p.on_primary_container
-                            } else {
-                                p.text_primary
-                            }))
-                            .truncate();
-                    });
-                if !update_busy {
-                    pointer_on_hover(ui, &resp);
-                    if resp.clicked() {
-                        update_now = true;
-                    }
-                }
+                let upd_fg = if update_busy {
+                    p.text_secondary
+                } else if has_update {
+                    p.on_primary_container
+                } else {
+                    p.text_primary
+                };
+                let upd_ic = if has_update && !update_busy {
+                    p.on_primary_container
+                } else if has_update {
+                    p.accent_text
+                } else {
+                    p.text_secondary
+                };
+                update_now = menu_item(
+                    ui,
+                    MenuItemSpec {
+                        text: &update_label,
+                        subtitle: None,
+                        fg: upd_fg,
+                        w: if has_update { 600 } else { 500 },
+                        bg: (has_update && !update_busy).then(|| c(p.primary_container)),
+                        hover: if has_update { primary_hover } else { hover_bg },
+                        disabled: update_busy,
+                        tabular: false,
+                    },
+                    |ui| {
+                        ui.icon(IconName::Refresh).size(13.0).text_color(c(upd_ic));
+                    },
+                    None,
+                );
 
                 ui.row().w_fill().px(8.0).py(4.0).show(|ui| {
                     ui.row()
@@ -306,84 +291,61 @@ impl TrayMenuView {
                         .bg(c_alpha(p.hairline, if p.is_dark() { 0.70 } else { 0.85 }));
                 });
 
-                let (_, resp) = ui
-                    .row()
-                    .w_fill()
-                    .min_h(46.0)
-                    .px(10.0)
-                    .py(6.0)
-                    .rounded(10.0)
-                    .hover(|s| s.bg(hover_bg))
-                    .items_center()
-                    .gap(8.0)
-                    .show_with_response(|ui| {
-                        Self::icon_slot(ui, |ui| {
-                            ui.icon(IconName::EyeOff)
-                                .size(13.0)
-                                .text_color(c(p.text_secondary));
-                        });
-                        ui.column().w_fill().gap(2.0).show(|ui| {
-                            ui.text("仅退出界面")
-                                .w_fill()
-                                .text_size(12.5)
-                                .font_weight(weight(500))
-                                .line_height(17.0)
-                                .text_color(c(p.text_primary))
-                                .truncate();
-                            ui.text("保持本地服务在后台运行")
-                                .w_fill()
-                                .text_size(11.5)
-                                .line_height(15.0)
-                                .text_color(c(p.text_secondary))
-                                .truncate();
-                        });
-                    });
-                pointer_on_hover(ui, &resp);
-                if resp.clicked() {
-                    quit_ui = true;
-                }
+                quit_ui = menu_item(
+                    ui,
+                    MenuItemSpec {
+                        text: "仅退出界面",
+                        subtitle: Some("保持本地服务在后台运行"),
+                        fg: p.text_primary,
+                        w: 500,
+                        bg: None,
+                        hover: hover_bg,
+                        disabled: false,
+                        tabular: false,
+                    },
+                    |ui| {
+                        ui.icon(IconName::EyeOff)
+                            .size(13.0)
+                            .text_color(c(p.text_secondary));
+                    },
+                    None,
+                );
 
-                let (_, resp) = ui
-                    .row()
-                    .w_fill()
-                    .h(34.0)
-                    .px(10.0)
-                    .rounded(10.0)
-                    .hover(|s| s.bg(danger_hover))
-                    .items_center()
-                    .gap(8.0)
-                    .show_with_response(|ui| {
-                        Self::icon_slot(ui, |ui| {
-                            ui.icon(IconName::Close).size(13.0).text_color(c(p.error));
-                        });
-                        ui.text("全部退出（含本地服务）")
-                            .w_fill()
-                            .text_size(12.5)
-                            .font_weight(weight(500))
-                            .text_color(c(p.error))
-                            .truncate();
-                    });
-                pointer_on_hover(ui, &resp);
-                if resp.clicked() {
-                    quit_all = true;
-                }
+                quit_all = menu_item(
+                    ui,
+                    MenuItemSpec {
+                        text: "全部退出（含本地服务）",
+                        subtitle: None,
+                        fg: p.error,
+                        w: 500,
+                        bg: None,
+                        hover: danger_hover,
+                        disabled: false,
+                        tabular: false,
+                    },
+                    |ui| {
+                        ui.icon(IconName::Close).size(13.0).text_color(c(p.error));
+                    },
+                    None,
+                );
             });
 
         if open_main {
-            self.emit(TrayEvent::OpenMainWindow(None));
-            self.dismiss(ui);
+            self.popup.emit(TrayEvent::OpenMainWindow(None));
+            self.popup.dismiss(ui);
         } else if toggle_gw {
-            self.emit(TrayEvent::ToggleGateway);
+            self.popup.emit(TrayEvent::ToggleGateway);
         } else if copy_url {
-            self.copy_endpoint(url, ui);
+            self.popup
+                .copy_endpoint(url, Duration::from_millis(1600), ui);
         } else if update_now {
-            self.emit(TrayEvent::UpdateNow);
+            self.popup.emit(TrayEvent::UpdateNow);
         } else if quit_ui {
-            self.emit(TrayEvent::QuitUiOnly);
-            self.dismiss(ui);
+            self.popup.emit(TrayEvent::QuitUiOnly);
+            self.popup.dismiss(ui);
         } else if quit_all {
-            self.emit(TrayEvent::QuitAll);
-            self.dismiss(ui);
+            self.popup.emit(TrayEvent::QuitAll);
+            self.popup.dismiss(ui);
         }
     }
 }

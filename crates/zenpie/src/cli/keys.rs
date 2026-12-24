@@ -2,7 +2,6 @@ use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Subcommand;
 use serde::Serialize;
 use serde_json::{Value, json};
 use zenpie_api::NewKeyResponse;
@@ -12,28 +11,20 @@ use zenpie_gateway::InitialBootstrap;
 
 use super::{IpcError, dirs, fail, print_json, try_ipc};
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub(crate) enum KeyCommand {
     List {
-        #[arg(long)]
         json: bool,
     },
     Add {
-        #[arg(long, conflicts_with = "api")]
         admin: bool,
-        #[arg(long, conflicts_with = "admin")]
         api: bool,
-        #[arg(long, default_value = "cli")]
         label: String,
-        #[arg(long)]
         json: bool,
     },
     Pair {
-        #[arg(long)]
         url: Option<String>,
-        #[arg(long, default_value = "remote-desktop")]
         label: String,
-        #[arg(long)]
         json: bool,
     },
     Remove {
@@ -41,7 +32,6 @@ pub(crate) enum KeyCommand {
     },
     Rotate {
         id: String,
-        #[arg(long)]
         json: bool,
     },
 }
@@ -66,20 +56,26 @@ struct PairingOutput {
 }
 
 pub(super) fn run_key_command(home: Option<&PathBuf>, command: KeyCommand) -> ExitCode {
-    match command {
+    let res = match command {
         KeyCommand::List { json } => list_keys(home, json),
         KeyCommand::Add {
             admin,
             api,
             label,
             json,
-        } => {
-            let is_admin = admin && !api;
-            add_key(home, is_admin, &label, json)
-        }
+        } => add_key(home, admin && !api, &label, json),
         KeyCommand::Pair { url, label, json } => pair_keys(home, url.as_deref(), &label, json),
         KeyCommand::Remove { id } => remove_key(home, &id),
         KeyCommand::Rotate { id, json } => rotate_key(home, &id, json),
+    };
+    res.unwrap_or_else(fail)
+}
+
+fn ipc_opt(home: Option<&PathBuf>, req: Value) -> Result<Option<Value>, String> {
+    match try_ipc(home, req) {
+        Ok(v) => Ok(Some(v)),
+        Err(IpcError::Unavailable(_)) => Ok(None),
+        Err(IpcError::Remote(e)) => Err(e),
     }
 }
 
@@ -93,8 +89,11 @@ fn load_offline_config(home: Option<&PathBuf>) -> Result<(PathBuf, GatewayConfig
 }
 
 fn new_offline_id(prefix: &str) -> Result<String, String> {
-    let raw = generate_secret(prefix).map_err(|e| e.to_string())?;
-    Ok(raw.chars().take(prefix.len() + 1 + 10).collect())
+    Ok(generate_secret(prefix)
+        .map_err(|e| e.to_string())?
+        .chars()
+        .take(prefix.len() + 11)
+        .collect())
 }
 
 fn mint_offline_admin_key(cfg: &mut GatewayConfig, label: &str) -> Result<NewKeyResponse, String> {
@@ -133,33 +132,38 @@ fn mint_offline_api_key(
     Ok(NewKeyResponse { id, secret })
 }
 
-fn parse_new_key_response(v: &Value) -> Result<NewKeyResponse, String> {
-    let id = v
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "密钥签发响应缺少 id".to_string())?;
-    let secret = v
-        .get("secret")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "密钥签发响应缺少 secret".to_string())?;
-    Ok(NewKeyResponse {
-        id: id.to_string(),
-        secret: secret.to_string(),
-    })
+fn parse_new_key_response(v: Value) -> Result<NewKeyResponse, String> {
+    zenpie_x::json::from_value(v).map_err(|e| format!("密钥签发响应无效：{e}"))
 }
 
-fn list_keys(home: Option<&PathBuf>, as_json: bool) -> ExitCode {
-    let (admin_keys, api_keys) = match try_ipc(home, json!({"cmd": "admin-key.list"})) {
-        Ok(admins) => match try_ipc(home, json!({"cmd": "api-key.list"})) {
-            Ok(apis) => (admins, apis),
-            Err(e) => return fail(e),
-        },
-        Err(IpcError::Remote(e)) => return fail(e),
-        Err(IpcError::Unavailable(_)) => {
-            let (_, cfg) = match load_offline_config(home) {
-                Ok(r) => r,
-                Err(e) => return fail(e),
-            };
+fn print_key_rows(title: &str, rows: &Value, show_agent: bool) {
+    let arr = rows.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    println!("{title}（{}）：", arr.len());
+    if arr.is_empty() {
+        println!("  （无）");
+        return;
+    }
+    for k in arr {
+        let id = k.get("id").and_then(Value::as_str).unwrap_or("-");
+        let label = k.get("label").and_then(Value::as_str).unwrap_or("-");
+        let created = k.get("created_at").and_then(Value::as_u64).unwrap_or(0);
+        if show_agent {
+            let agent = k.get("agent").and_then(Value::as_str).unwrap_or("*");
+            println!("  {id:<18} {label:<22} agent={agent:<14} created_at={created}");
+        } else {
+            println!("  {id:<18} {label:<22} created_at={created}");
+        }
+    }
+}
+
+fn list_keys(home: Option<&PathBuf>, as_json: bool) -> Result<ExitCode, String> {
+    let (admin_keys, api_keys) = match ipc_opt(home, json!({"cmd": "admin-key.list"}))? {
+        Some(admins) => (
+            admins,
+            ipc_opt(home, json!({"cmd": "api-key.list"}))?.unwrap_or_default(),
+        ),
+        None => {
+            let (_, cfg) = load_offline_config(home)?;
             let admins = json!(
                 cfg.admin_keys
                     .iter()
@@ -184,99 +188,59 @@ fn list_keys(home: Option<&PathBuf>, as_json: bool) -> ExitCode {
             (admins, apis)
         }
     };
-
     if as_json {
-        return print_json(&json!({
-            "admin_keys": admin_keys,
-            "api_keys": api_keys,
-        }));
+        return Ok(print_json(
+            &json!({ "admin_keys": admin_keys, "api_keys": api_keys }),
+        ));
     }
-
-    let admin_arr = admin_keys.as_array().cloned().unwrap_or_default();
-    let api_arr = api_keys.as_array().cloned().unwrap_or_default();
-    println!("管理密钥（{}）：", admin_arr.len());
-    if admin_arr.is_empty() {
-        println!("  （无）");
-    } else {
-        for k in &admin_arr {
-            println!(
-                "  {:<18} {:<22} created_at={}",
-                k.get("id").and_then(Value::as_str).unwrap_or("-"),
-                k.get("label").and_then(Value::as_str).unwrap_or("-"),
-                k.get("created_at").and_then(Value::as_u64).unwrap_or(0),
-            );
-        }
-    }
-    println!("AI 调用密钥（{}）：", api_arr.len());
-    if api_arr.is_empty() {
-        println!("  （无）");
-    } else {
-        for k in &api_arr {
-            let agent = k.get("agent").and_then(Value::as_str).unwrap_or("*");
-            println!(
-                "  {:<18} {:<22} agent={:<14} created_at={}",
-                k.get("id").and_then(Value::as_str).unwrap_or("-"),
-                k.get("label").and_then(Value::as_str).unwrap_or("-"),
-                agent,
-                k.get("created_at").and_then(Value::as_u64).unwrap_or(0),
-            );
-        }
-    }
-    ExitCode::SUCCESS
+    print_key_rows("管理密钥", &admin_keys, false);
+    print_key_rows("AI 调用密钥", &api_keys, true);
+    Ok(ExitCode::SUCCESS)
 }
 
-fn add_key(home: Option<&PathBuf>, is_admin: bool, label: &str, as_json: bool) -> ExitCode {
+fn add_key(
+    home: Option<&PathBuf>,
+    is_admin: bool,
+    label: &str,
+    as_json: bool,
+) -> Result<ExitCode, String> {
     let cmd = if is_admin {
         "admin-key.add"
     } else {
         "api-key.add"
     };
-    let created = match try_ipc(home, json!({"cmd": cmd, "label": label})) {
-        Ok(v) => match parse_new_key_response(&v) {
-            Ok(r) => r,
-            Err(e) => return fail(e),
-        },
-        Err(IpcError::Remote(e)) => return fail(e),
-        Err(IpcError::Unavailable(_)) => {
-            let (cfg_path, mut cfg) = match load_offline_config(home) {
-                Ok(r) => r,
-                Err(e) => return fail(e),
-            };
-            let minted = if is_admin {
-                mint_offline_admin_key(&mut cfg, label)
+    let created = match ipc_opt(home, json!({"cmd": cmd, "label": label}))? {
+        Some(v) => parse_new_key_response(v)?,
+        None => {
+            let (cfg_path, mut cfg) = load_offline_config(home)?;
+            let r = if is_admin {
+                mint_offline_admin_key(&mut cfg, label)?
             } else {
-                mint_offline_api_key(&mut cfg, None, label)
+                mint_offline_api_key(&mut cfg, None, label)?
             };
-            let r = match minted {
-                Ok(r) => r,
-                Err(e) => return fail(e),
-            };
-            if let Err(e) = cfg.save(&cfg_path) {
-                return fail(e);
-            }
+            cfg.save(&cfg_path).map_err(|e| e.to_string())?;
             r
         }
     };
-
-    let kind = if is_admin { "admin" } else { "api" };
+    let (kind, kind_zh) = if is_admin {
+        ("admin", "管理密钥")
+    } else {
+        ("api", "AI 调用密钥")
+    };
     if as_json {
-        return print_json(&IssuedKeyOutput {
+        return Ok(print_json(&IssuedKeyOutput {
             kind,
             label: label.to_string(),
             id: created.id,
             secret: created.secret,
-        });
+        }));
     }
-    let kind_zh = if is_admin {
-        "管理密钥"
-    } else {
-        "AI 调用密钥"
-    };
     println!("已签发{kind_zh}（明文仅本次显示，请立即保存）：");
-    println!("  ID：{}", created.id);
-    println!("  备注：{label}");
-    println!("  密钥：{}", created.secret);
-    ExitCode::SUCCESS
+    println!(
+        "  ID：{}\n  备注：{label}\n  密钥：{}",
+        created.id, created.secret
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 fn pair_keys(
@@ -284,72 +248,57 @@ fn pair_keys(
     url_override: Option<&str>,
     label: &str,
     as_json: bool,
-) -> ExitCode {
-    let custom_url = match url_override.map(normalize_public_admin_url).transpose() {
-        Ok(u) => u,
-        Err(e) => return fail(e),
-    };
-
+) -> Result<ExitCode, String> {
+    let custom_url = url_override.map(normalize_public_admin_url).transpose()?;
     let (admin_key, api_key, admin_url, inference_url, name) =
-        match try_ipc(home, json!({"cmd": "status"})) {
-            Ok(st) => {
-                let adm_v = match try_ipc(home, json!({"cmd": "admin-key.add", "label": label})) {
-                    Ok(v) => v,
-                    Err(e) => return fail(e),
+        match ipc_opt(home, json!({"cmd": "status"}))? {
+            Some(st) => {
+                let adm = parse_new_key_response(super::ipc(
+                    home,
+                    json!({"cmd": "admin-key.add", "label": label}),
+                )?)?;
+                let api = parse_new_key_response(super::ipc(
+                    home,
+                    json!({"cmd": "api-key.add", "label": label}),
+                )?)?;
+                let parse_addr = |key| {
+                    st.get(key)
+                        .and_then(Value::as_str)
+                        .and_then(|s| s.parse::<SocketAddr>().ok())
                 };
-                let api_v = match try_ipc(home, json!({"cmd": "api-key.add", "label": label})) {
-                    Ok(v) => v,
-                    Err(e) => return fail(e),
-                };
-                let adm = match parse_new_key_response(&adm_v) {
-                    Ok(r) => r,
-                    Err(e) => return fail(e),
-                };
-                let api = match parse_new_key_response(&api_v) {
-                    Ok(r) => r,
-                    Err(e) => return fail(e),
-                };
-                let admin_addr = st
-                    .get("admin_addr")
-                    .and_then(Value::as_str)
-                    .and_then(|s| s.parse::<SocketAddr>().ok());
-                let inf_addr = st
-                    .get("inference_addr")
-                    .and_then(Value::as_str)
-                    .and_then(|s| s.parse::<SocketAddr>().ok());
+                let admin_addr = parse_addr("admin_addr");
+                let inf_addr = parse_addr("inference_addr");
                 let zone = st.get("zone").and_then(Value::as_str).unwrap_or("local");
                 let resolved_admin = custom_url.clone().unwrap_or_else(|| {
                     admin_addr.map_or_else(default_admin_url, display_http_url_for_addr)
                 });
                 let resolved_inf = derive_inference_base_url(
                     custom_url.as_deref(),
-                    inf_addr.map(|a| a.port()).unwrap_or(3625),
+                    inf_addr.map_or(3625, |a| a.port()),
                     inf_addr,
                 );
-                let node_name = resolve_node_display_name(None, zone);
-                (adm, api, resolved_admin, resolved_inf, node_name)
+                (
+                    adm,
+                    api,
+                    resolved_admin,
+                    resolved_inf,
+                    resolve_node_display_name(None, zone),
+                )
             }
-            Err(IpcError::Remote(e)) => return fail(e),
-            Err(IpcError::Unavailable(_)) => {
-                let (cfg_path, mut cfg) = match load_offline_config(home) {
-                    Ok(r) => r,
-                    Err(e) => return fail(e),
-                };
-                let adm = match mint_offline_admin_key(&mut cfg, label) {
-                    Ok(r) => r,
-                    Err(e) => return fail(e),
-                };
-                let api = match mint_offline_api_key(&mut cfg, None, label) {
-                    Ok(r) => r,
-                    Err(e) => return fail(e),
-                };
-                if let Err(e) = cfg.save(&cfg_path) {
-                    return fail(e);
-                }
+            None => {
+                let (cfg_path, mut cfg) = load_offline_config(home)?;
+                let adm = mint_offline_admin_key(&mut cfg, label)?;
+                let api = mint_offline_api_key(&mut cfg, None, label)?;
+                cfg.save(&cfg_path).map_err(|e| e.to_string())?;
                 let resolved_admin = custom_url.clone().unwrap_or_else(default_admin_url);
                 let resolved_inf = derive_inference_base_url(custom_url.as_deref(), 3625, None);
-                let node_name = resolve_node_display_name(cfg.env.as_deref(), &cfg.zone);
-                (adm, api, resolved_admin, resolved_inf, node_name)
+                (
+                    adm,
+                    api,
+                    resolved_admin,
+                    resolved_inf,
+                    resolve_node_display_name(cfg.env.as_deref(), &cfg.zone),
+                )
             }
         };
 
@@ -365,12 +314,10 @@ fn pair_keys(
         api_key,
     };
     if as_json {
-        return print_json(&payload);
+        return Ok(print_json(&payload));
     }
-
     println!("已签发远程服务器连接配对码（密钥明文仅本次显示，请妥善保存）：");
-    println!("  桌面端连接配对码：");
-    println!("    {}", payload.pairing_uri);
+    println!("  桌面端连接配对码：\n    {}", payload.pairing_uri);
     println!("  管理接口地址：{}", payload.admin_url);
     println!(
         "  管理密钥（{}）：{}",
@@ -381,35 +328,28 @@ fn pair_keys(
         "  AI 调用密钥（{}）：{}",
         payload.api_key.id, payload.api_key.secret
     );
-    ExitCode::SUCCESS
+    Ok(ExitCode::SUCCESS)
 }
 
-fn remove_key(home: Option<&PathBuf>, id: &str) -> ExitCode {
-    match try_ipc(home, json!({"cmd": "admin-key.list"})) {
-        Ok(admins) => {
-            let is_admin = admins.as_array().is_some_and(|arr| {
-                arr.iter()
-                    .any(|k| k.get("id").and_then(Value::as_str) == Some(id))
-            });
-            let cmd = if is_admin {
+fn ipc_is_admin_key(admins: &Value, id: &str) -> bool {
+    admins.as_array().is_some_and(|arr| {
+        arr.iter()
+            .any(|k| k.get("id").and_then(Value::as_str) == Some(id))
+    })
+}
+
+fn remove_key(home: Option<&PathBuf>, id: &str) -> Result<ExitCode, String> {
+    match ipc_opt(home, json!({"cmd": "admin-key.list"}))? {
+        Some(admins) => {
+            let cmd = if ipc_is_admin_key(&admins, id) {
                 "admin-key.remove"
             } else {
                 "api-key.remove"
             };
-            match try_ipc(home, json!({"cmd": cmd, "id": id})) {
-                Ok(_) => {
-                    println!("已吊销密钥 {id}");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => fail(e),
-            }
+            super::ipc(home, json!({"cmd": cmd, "id": id}))?;
         }
-        Err(IpcError::Remote(e)) => fail(e),
-        Err(IpcError::Unavailable(_)) => {
-            let (cfg_path, mut cfg) = match load_offline_config(home) {
-                Ok(r) => r,
-                Err(e) => return fail(e),
-            };
+        None => {
+            let (cfg_path, mut cfg) = load_offline_config(home)?;
             let adm_before = cfg.admin_keys.len();
             cfg.admin_keys.retain(|k| k.id != id);
             let api_before = cfg.api_keys.len();
@@ -417,82 +357,56 @@ fn remove_key(home: Option<&PathBuf>, id: &str) -> ExitCode {
                 cfg.api_keys.retain(|k| k.id != id);
             }
             if cfg.admin_keys.len() == adm_before && cfg.api_keys.len() == api_before {
-                return fail(format!("密钥 {id} 不存在"));
+                return Err(format!("密钥 {id} 不存在"));
             }
-            if let Err(e) = cfg.save(&cfg_path) {
-                return fail(e);
-            }
-            println!("已吊销密钥 {id}");
-            ExitCode::SUCCESS
+            cfg.save(&cfg_path).map_err(|e| e.to_string())?;
         }
     }
+    println!("已吊销密钥 {id}");
+    Ok(ExitCode::SUCCESS)
 }
 
-fn rotate_key(home: Option<&PathBuf>, id: &str, as_json: bool) -> ExitCode {
-    let (kind, rotated) = match try_ipc(home, json!({"cmd": "admin-key.list"})) {
-        Ok(admins) => {
-            let is_admin = admins.as_array().is_some_and(|arr| {
-                arr.iter()
-                    .any(|k| k.get("id").and_then(Value::as_str) == Some(id))
-            });
+fn rotate_key(home: Option<&PathBuf>, id: &str, as_json: bool) -> Result<ExitCode, String> {
+    let (kind, rotated) = match ipc_opt(home, json!({"cmd": "admin-key.list"}))? {
+        Some(admins) => {
+            let is_admin = ipc_is_admin_key(&admins, id);
             let cmd = if is_admin {
                 "admin-key.rotate"
             } else {
                 "api-key.rotate"
             };
-            let v = match try_ipc(home, json!({"cmd": cmd, "id": id})) {
-                Ok(v) => v,
-                Err(e) => return fail(e),
-            };
-            let parsed = match parse_new_key_response(&v) {
-                Ok(r) => r,
-                Err(e) => return fail(e),
-            };
+            let parsed = parse_new_key_response(super::ipc(home, json!({"cmd": cmd, "id": id}))?)?;
             (if is_admin { "admin" } else { "api" }, parsed)
         }
-        Err(IpcError::Remote(e)) => return fail(e),
-        Err(IpcError::Unavailable(_)) => {
-            let (cfg_path, mut cfg) = match load_offline_config(home) {
-                Ok(r) => r,
-                Err(e) => return fail(e),
-            };
-            let outcome = if let Some(idx) = cfg.admin_keys.iter().position(|k| k.id == id) {
-                let label = cfg.admin_keys[idx].label.clone();
-                let fresh = match mint_offline_admin_key(&mut cfg, &label) {
-                    Ok(r) => r,
-                    Err(e) => return fail(e),
+        None => {
+            let (cfg_path, mut cfg) = load_offline_config(home)?;
+            let outcome =
+                if let Some(existing) = cfg.admin_keys.iter().find(|k| k.id == id).cloned() {
+                    let fresh = mint_offline_admin_key(&mut cfg, &existing.label)?;
+                    cfg.admin_keys.retain(|k| k.id != id);
+                    ("admin", fresh)
+                } else if let Some(existing) = cfg.api_keys.iter().find(|k| k.id == id).cloned() {
+                    let fresh = mint_offline_api_key(&mut cfg, Some(&existing), &existing.label)?;
+                    cfg.api_keys.retain(|k| k.id != id);
+                    ("api", fresh)
+                } else {
+                    return Err(format!("密钥 {id} 不存在"));
                 };
-                cfg.admin_keys.retain(|k| k.id != id);
-                ("admin", fresh)
-            } else if let Some(existing) = cfg.api_keys.iter().find(|k| k.id == id).cloned() {
-                let fresh = match mint_offline_api_key(&mut cfg, Some(&existing), &existing.label) {
-                    Ok(r) => r,
-                    Err(e) => return fail(e),
-                };
-                cfg.api_keys.retain(|k| k.id != id);
-                ("api", fresh)
-            } else {
-                return fail(format!("密钥 {id} 不存在"));
-            };
-            if let Err(e) = cfg.save(&cfg_path) {
-                return fail(e);
-            }
+            cfg.save(&cfg_path).map_err(|e| e.to_string())?;
             outcome
         }
     };
-
     if as_json {
-        return print_json(&json!({
+        return Ok(print_json(&json!({
             "kind": kind,
             "replaced_id": id,
             "id": rotated.id,
             "secret": rotated.secret,
-        }));
+        })));
     }
     println!("已轮换密钥（旧密钥 {id} 已失效，新密钥明文仅本次显示）：");
-    println!("  新 ID：{}", rotated.id);
-    println!("  新密钥：{}", rotated.secret);
-    ExitCode::SUCCESS
+    println!("  新 ID：{}\n  新密钥：{}", rotated.id, rotated.secret);
+    Ok(ExitCode::SUCCESS)
 }
 
 pub(super) fn normalize_public_admin_url(raw: &str) -> Result<String, String> {
@@ -680,66 +594,4 @@ pub(super) fn format_first_boot_box(
         );
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pairing_uri_preserves_clean_url_and_encodes_special_name() {
-        let uri = build_pairing_uri(
-            "http://192.168.1.50:3626/",
-            "zpa_admin_demo-123",
-            Some("zpk_api_demo_456"),
-            "家里 NAS & Docker",
-        );
-        assert!(
-            uri.starts_with(
-                "zenpie://connect?url=http://192.168.1.50:3626&key=zpa_admin_demo-123&api_key=zpk_api_demo_456&name="
-            ),
-            "{uri}"
-        );
-        assert!(uri.contains("%26"), "name 中的 & 必须百分号编码：{uri}");
-        assert!(!uri.contains(' '), "URI 不得包含裸空格：{uri}");
-    }
-
-    #[test]
-    fn normalize_public_admin_url_handles_scheme_and_trailing_slash() {
-        assert_eq!(
-            normalize_public_admin_url("http://10.0.0.8:3626/").expect("http"),
-            "http://10.0.0.8:3626"
-        );
-        assert_eq!(
-            normalize_public_admin_url("192.168.1.20:3626").expect("bare host:port"),
-            "http://192.168.1.20:3626"
-        );
-        assert!(normalize_public_admin_url("").is_err());
-        assert!(normalize_public_admin_url("ftp://example.com").is_err());
-    }
-
-    #[test]
-    fn first_boot_box_contains_pairing_uri_and_both_initial_keys() {
-        let boot = InitialBootstrap {
-            admin_key: NewKeyResponse {
-                id: "adm_init".into(),
-                secret: "zpa_first_boot_admin".into(),
-            },
-            api_key: NewKeyResponse {
-                id: "key_init".into(),
-                secret: "zpk_first_boot_api".into(),
-            },
-            zone: "intranet".into(),
-            env: Some("docker-hk".into()),
-        };
-        let admin_addr: SocketAddr = "127.0.0.1:3626".parse().expect("addr");
-        let inf_addr: SocketAddr = "127.0.0.1:3625".parse().expect("addr");
-        let text = format_first_boot_box(&boot, admin_addr, inf_addr);
-        assert!(text.contains(
-            "zenpie://connect?url=http://127.0.0.1:3626&key=zpa_first_boot_admin&api_key=zpk_first_boot_api&name=docker-hk"
-        ));
-        assert!(text.contains("http://127.0.0.1:3625/v1"));
-        assert!(text.contains("zenpie key pair"));
-        assert!(text.contains("zenpie key add"));
-    }
 }

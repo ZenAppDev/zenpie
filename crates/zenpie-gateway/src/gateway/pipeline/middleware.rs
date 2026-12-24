@@ -24,6 +24,29 @@ struct ModelOnlyEnvelope<'a> {
     model: Option<std::borrow::Cow<'a, str>>,
 }
 
+fn append_wire_header(map: &mut HeaderMap, name: &str, bytes: &[u8]) {
+    if let (Ok(n), Ok(v)) = (
+        HeaderName::from_bytes(name.as_bytes()),
+        HeaderValue::from_bytes(bytes),
+    ) {
+        map.append(n, v);
+    }
+}
+
+fn parse_status(val: Option<&Value>, fallback: StatusCode) -> StatusCode {
+    val.and_then(Value::as_u64)
+        .and_then(|s| u16::try_from(s).ok())
+        .and_then(|s| StatusCode::from_u16(s).ok())
+        .unwrap_or(fallback)
+}
+
+fn body_handle(val: &Value, default: u32) -> u32 {
+    val.get("body")
+        .and_then(Value::as_u64)
+        .and_then(|h| u32::try_from(h).ok())
+        .unwrap_or(default)
+}
+
 impl PipelineManager {
     pub(crate) async fn run_on_request(
         &self,
@@ -59,13 +82,13 @@ impl PipelineManager {
             .map(|t| t.all_auth_headers.clone())
             .unwrap_or_default();
         let mut passed: Vec<PassedMiddleware> = Vec::with_capacity(bindings.len());
+
         for binding in bindings {
             let policy = parse_policy(&binding.on_error);
             let metrics = self.mw_metrics_for(&binding.plugin_id);
-            let plugin = match s.loader.plugin(&binding.plugin_id).await {
-                Ok(p) => p,
-                Err(e) => {
-                    let msg = format!("加载中间件 {} 失败：{e}", binding.plugin_id);
+            macro_rules! on_err {
+                ($msg:expr) => {{
+                    let msg: String = $msg;
                     metrics.record_error(msg.clone());
                     if policy == MiddlewareErrorPolicy::FailClosed {
                         return OnRequestOutcome::FailClosed {
@@ -73,9 +96,14 @@ impl PipelineManager {
                             message: msg,
                         };
                     }
-                    tracing::warn!(plugin = %binding.plugin_id, error = %e, "fail_open 跳过无法加载的中间件");
+                    tracing::warn!(plugin = %binding.plugin_id, "{msg}，fail_open 旁路跳过");
                     continue;
-                }
+                }};
+            }
+
+            let plugin = match s.loader.plugin(&binding.plugin_id).await {
+                Ok(p) => p,
+                Err(e) => on_err!(format!("加载中间件 {} 失败：{e}", binding.plugin_id)),
             };
             metrics.requests_processed.fetch_add(1, Ordering::Relaxed);
 
@@ -84,15 +112,14 @@ impl PipelineManager {
             let wire_ctx = ctx.to_wire();
             let wire_headers = header_map_to_wire(&req.headers, true, &extra_auth_headers);
             let timeout_ms = binding.timeout_ms;
-            let body_input = Body::from_bytes(req.body.clone());
             let mut input_handle = 0u32;
 
-            let call_res = plugin
+            let mut out = match plugin
                 .call_with_bodies(
                     &call_ctx,
                     "middleware",
                     "on-request",
-                    vec![body_input],
+                    vec![Body::from_bytes(req.body.clone())],
                     |h| {
                         input_handle = h[0];
                         zenpie_x::json::to_vec(&json!({
@@ -108,38 +135,18 @@ impl PipelineManager {
                         .unwrap_or_default()
                     },
                 )
-                .await;
-
-            let mut out = match call_res {
+                .await
+            {
                 Ok(out) => out,
-                Err(e) => {
-                    let msg = format!("中间件 {} on-request 失败：{e}", binding.plugin_id);
-                    metrics.record_error(msg.clone());
-                    if policy == MiddlewareErrorPolicy::FailClosed {
-                        return OnRequestOutcome::FailClosed {
-                            plugin_id: binding.plugin_id,
-                            message: msg,
-                        };
-                    }
-                    tracing::warn!(plugin = %binding.plugin_id, error = %e, "fail_open 旁路跳过中间件 on-request");
-                    continue;
-                }
+                Err(e) => on_err!(format!("中间件 {} on-request 失败：{e}", binding.plugin_id)),
             };
 
             let outcome = match unwrap_result(out.value.take().unwrap_or(Value::Null)) {
                 Ok(v) => v,
-                Err(e) => {
-                    let msg = format!("中间件 {} on-request 返回错误：{e}", binding.plugin_id);
-                    metrics.record_error(msg.clone());
-                    if policy == MiddlewareErrorPolicy::FailClosed {
-                        return OnRequestOutcome::FailClosed {
-                            plugin_id: binding.plugin_id,
-                            message: msg,
-                        };
-                    }
-                    tracing::warn!(plugin = %binding.plugin_id, error = %e, "fail_open 旁路跳过中间件 on-request");
-                    continue;
-                }
+                Err(e) => on_err!(format!(
+                    "中间件 {} on-request 返回错误：{e}",
+                    binding.plugin_id
+                )),
             };
 
             let new_req_val = outcome.get("req").filter(|v| !v.is_null());
@@ -147,70 +154,36 @@ impl PipelineManager {
                 .get("short-circuit")
                 .or_else(|| outcome.get("short_circuit"))
                 .filter(|v| !v.is_null());
-
             if new_req_val.is_some() && sc_val.is_some() {
-                let msg = format!(
+                on_err!(format!(
                     "中间件 {} on-request 冲突载荷：同时返回了 req 与 short-circuit",
                     binding.plugin_id
-                );
-                metrics.record_error(msg.clone());
-                if policy == MiddlewareErrorPolicy::FailClosed {
-                    return OnRequestOutcome::FailClosed {
-                        plugin_id: binding.plugin_id,
-                        message: msg,
-                    };
-                }
-                tracing::warn!(plugin = %binding.plugin_id, "{msg}，fail_open 旁路跳过");
-                continue;
+                ));
             }
 
             if let Some(meta) = outcome.get("meta").filter(|v| !v.is_null()) {
                 let meta_len = json_byte_len(meta);
                 if meta_len > MAX_META_BYTES {
-                    let msg = format!(
+                    on_err!(format!(
                         "中间件 {} 写入的 meta 大小 {meta_len} 字节超过上限 {MAX_META_BYTES}",
                         binding.plugin_id
-                    );
-                    metrics.record_error(msg.clone());
-                    if policy == MiddlewareErrorPolicy::FailClosed {
-                        return OnRequestOutcome::FailClosed {
-                            plugin_id: binding.plugin_id,
-                            message: msg,
-                        };
-                    }
-                    tracing::warn!(plugin = %binding.plugin_id, "{msg}，fail_open 旁路跳过");
-                    continue;
+                    ));
                 }
                 ctx.middleware_meta
                     .insert(binding.plugin_id.clone(), meta.clone());
             }
 
             if let Some(sc) = sc_val {
-                let sc_status = sc
-                    .get("status")
-                    .and_then(Value::as_u64)
-                    .and_then(|s| u16::try_from(s).ok())
-                    .and_then(|s| StatusCode::from_u16(s).ok())
-                    .unwrap_or(StatusCode::OK);
-                let sc_headers_raw = sc
+                let raw_hdrs = sc
                     .get("headers")
                     .and_then(Value::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let parsed_headers = match parse_wire_headers(sc_headers_raw) {
+                    .map_or(&[][..], Vec::as_slice);
+                let parsed_headers = match parse_wire_headers(raw_hdrs) {
                     Ok(h) => h,
-                    Err(e) => {
-                        let msg =
-                            format!("中间件 {} short-circuit 头不合法：{e}", binding.plugin_id);
-                        metrics.record_error(msg.clone());
-                        if policy == MiddlewareErrorPolicy::FailClosed {
-                            return OnRequestOutcome::FailClosed {
-                                plugin_id: binding.plugin_id,
-                                message: msg,
-                            };
-                        }
-                        continue;
-                    }
+                    Err(e) => on_err!(format!(
+                        "中间件 {} short-circuit 头不合法：{e}",
+                        binding.plugin_id
+                    )),
                 };
                 if let Err(e) = check_protected_headers_unchanged(&req.headers, &parsed_headers) {
                     return OnRequestOutcome::ScopeViolation {
@@ -220,29 +193,21 @@ impl PipelineManager {
                 }
                 let mut sc_headers = HeaderMap::new();
                 for (name, bytes) in parsed_headers {
-                    if let (Ok(n), Ok(v)) = (
-                        HeaderName::from_bytes(name.as_bytes()),
-                        HeaderValue::from_bytes(&bytes),
-                    ) {
-                        sc_headers.append(n, v);
-                    }
+                    append_wire_header(&mut sc_headers, &name, &bytes);
                 }
-                let body_handle = sc
-                    .get("body")
-                    .and_then(Value::as_u64)
-                    .and_then(|h| u32::try_from(h).ok())
-                    .unwrap_or(0);
-                let sc_body = out.take_body(body_handle).unwrap_or_else(Body::empty);
-                let mut hold = Vec::new();
-                if body_handle != 0 && body_handle != input_handle {
-                    hold.push(out);
-                }
+                let h = body_handle(sc, 0);
+                let sc_body = out.take_body(h).unwrap_or_else(Body::empty);
+                let hold = if h != 0 && h != input_handle {
+                    vec![out]
+                } else {
+                    Vec::new()
+                };
                 metrics.short_circuited.fetch_add(1, Ordering::Relaxed);
                 ctx.short_circuited_by = Some(binding.plugin_id.clone());
                 ctx.trace_ids.push(binding.plugin_id.clone());
                 return OnRequestOutcome::ShortCircuit {
                     resp: PipelineResponse {
-                        status: sc_status,
+                        status: parse_status(sc.get("status"), StatusCode::OK),
                         headers: sc_headers,
                         body: sc_body,
                         hold,
@@ -269,15 +234,7 @@ impl PipelineManager {
                     let parsed = match parse_wire_headers(hlist) {
                         Ok(h) => h,
                         Err(e) => {
-                            let msg = format!("中间件 {} 改写请求头失败：{e}", binding.plugin_id);
-                            metrics.record_error(msg.clone());
-                            if policy == MiddlewareErrorPolicy::FailClosed {
-                                return OnRequestOutcome::FailClosed {
-                                    plugin_id: binding.plugin_id,
-                                    message: msg,
-                                };
-                            }
-                            continue;
+                            on_err!(format!("中间件 {} 改写请求头失败：{e}", binding.plugin_id))
                         }
                     };
                     if let Err(e) = check_protected_headers_unchanged(&req.headers, &parsed) {
@@ -295,26 +252,16 @@ impl PipelineManager {
                         }
                     }
                     for (name, bytes) in parsed {
-                        if is_sensitive_request_header(&name, &extra_auth_headers)
-                            || is_protected_header(&name)
+                        if !is_sensitive_request_header(&name, &extra_auth_headers)
+                            && !is_protected_header(&name)
                         {
-                            continue;
-                        }
-                        if let (Ok(n), Ok(v)) = (
-                            HeaderName::from_bytes(name.as_bytes()),
-                            HeaderValue::from_bytes(&bytes),
-                        ) {
-                            merged.append(n, v);
+                            append_wire_header(&mut merged, &name, &bytes);
                         }
                     }
                     req.headers = merged;
                 }
-                if let Some(new_h) = nr
-                    .get("body")
-                    .and_then(Value::as_u64)
-                    .and_then(|h| u32::try_from(h).ok())
-                    && new_h != input_handle
-                {
+                let new_h = body_handle(nr, input_handle);
+                if new_h != input_handle {
                     let new_body = out.take_body(new_h).unwrap_or_else(Body::empty);
                     match new_body.collect().await {
                         Ok(bytes) if bytes.len() <= MAX_REWRITTEN_REQUEST_BYTES => {
@@ -328,32 +275,15 @@ impl PipelineManager {
                                 ctx.model = Some(m.into_owned());
                             }
                         }
-                        Ok(bytes) => {
-                            let msg = format!(
-                                "中间件 {} 改写后的请求体 {} 字节超过上限",
-                                binding.plugin_id,
-                                bytes.len()
-                            );
-                            metrics.record_error(msg.clone());
-                            if policy == MiddlewareErrorPolicy::FailClosed {
-                                return OnRequestOutcome::FailClosed {
-                                    plugin_id: binding.plugin_id,
-                                    message: msg,
-                                };
-                            }
-                            continue;
-                        }
-                        Err(e) => {
-                            let msg = format!("读取中间件 {} 新请求体失败：{e}", binding.plugin_id);
-                            metrics.record_error(msg.clone());
-                            if policy == MiddlewareErrorPolicy::FailClosed {
-                                return OnRequestOutcome::FailClosed {
-                                    plugin_id: binding.plugin_id,
-                                    message: msg,
-                                };
-                            }
-                            continue;
-                        }
+                        Ok(bytes) => on_err!(format!(
+                            "中间件 {} 改写后的请求体 {} 字节超过上限",
+                            binding.plugin_id,
+                            bytes.len()
+                        )),
+                        Err(e) => on_err!(format!(
+                            "读取中间件 {} 新请求体失败：{e}",
+                            binding.plugin_id
+                        )),
                     }
                 }
             }
@@ -392,7 +322,22 @@ impl PipelineManager {
             let status_u16 = resp.status.as_u16();
             let body_in = std::mem::replace(&mut resp.body, Body::empty());
 
-            let call_res = mw
+            macro_rules! restore_or_fail {
+                ($msg:expr, $out:expr) => {{
+                    let msg: String = $msg;
+                    mw.metrics.record_error(msg.clone());
+                    if mw.on_error == MiddlewareErrorPolicy::FailClosed {
+                        return fail_closed_response(&mw.plugin_id, &msg);
+                    }
+                    tracing::warn!(plugin = %mw.plugin_id, "{msg}，fail_open 旁路跳过");
+                    resp.status = orig_status;
+                    resp.headers = orig_headers;
+                    resp.body = $out.unwrap_or_else(Body::empty);
+                    continue;
+                }};
+            }
+
+            let mut out = match mw
                 .plugin
                 .call_with_bodies(&call_ctx, "middleware", "on-response", vec![body_in], |h| {
                     input_handle = h[0];
@@ -406,69 +351,30 @@ impl PipelineManager {
                     }))
                     .unwrap_or_default()
                 })
-                .await;
-
-            let mut out = match call_res {
+                .await
+            {
                 Ok(out) => out,
-                Err(e) => {
-                    let msg = format!("中间件 {} on-response 失败：{e}", mw.plugin_id);
-                    mw.metrics.record_error(msg.clone());
-                    if mw.on_error == MiddlewareErrorPolicy::FailClosed {
-                        return fail_closed_response(&mw.plugin_id, &msg);
-                    }
-                    tracing::warn!(plugin = %mw.plugin_id, error = %e, "fail_open 旁路跳过中间件 on-response");
-                    resp.status = orig_status;
-                    resp.headers = orig_headers;
-                    if let Some(b) = body_backup {
-                        resp.body = b;
-                    }
-                    continue;
-                }
+                Err(e) => restore_or_fail!(
+                    format!("中间件 {} on-response 失败：{e}", mw.plugin_id),
+                    body_backup
+                ),
             };
 
             let val = match unwrap_result(out.value.take().unwrap_or(Value::Null)) {
                 Ok(v) => v,
-                Err(e) => {
-                    let msg = format!("中间件 {} on-response 返回错误：{e}", mw.plugin_id);
-                    mw.metrics.record_error(msg.clone());
-                    if mw.on_error == MiddlewareErrorPolicy::FailClosed {
-                        return fail_closed_response(&mw.plugin_id, &msg);
-                    }
-                    tracing::warn!(plugin = %mw.plugin_id, error = %e, "fail_open 旁路跳过中间件 on-response");
-                    resp.status = orig_status;
-                    resp.headers = orig_headers;
-                    resp.body = out
-                        .take_body(input_handle)
-                        .or(body_backup)
-                        .unwrap_or_else(Body::empty);
-                    continue;
-                }
+                Err(e) => restore_or_fail!(
+                    format!("中间件 {} on-response 返回错误：{e}", mw.plugin_id),
+                    out.take_body(input_handle).or(body_backup)
+                ),
             };
-
-            let next_status = val
-                .get("status")
-                .and_then(Value::as_u64)
-                .and_then(|s| u16::try_from(s).ok())
-                .and_then(|s| StatusCode::from_u16(s).ok())
-                .unwrap_or(orig_status);
 
             let parsed_headers = match val.get("headers").and_then(Value::as_array) {
                 Some(hlist) => match parse_wire_headers(hlist) {
                     Ok(h) => Some(h),
-                    Err(e) => {
-                        let msg = format!("中间件 {} on-response 头不合法：{e}", mw.plugin_id);
-                        mw.metrics.record_error(msg.clone());
-                        if mw.on_error == MiddlewareErrorPolicy::FailClosed {
-                            return fail_closed_response(&mw.plugin_id, &msg);
-                        }
-                        resp.status = orig_status;
-                        resp.headers = orig_headers;
-                        resp.body = out
-                            .take_body(input_handle)
-                            .or(body_backup)
-                            .unwrap_or_else(Body::empty);
-                        continue;
-                    }
+                    Err(e) => restore_or_fail!(
+                        format!("中间件 {} on-response 头不合法：{e}", mw.plugin_id),
+                        out.take_body(input_handle).or(body_backup)
+                    ),
                 },
                 None => None,
             };
@@ -476,30 +382,14 @@ impl PipelineManager {
             if let Some(ref parsed) = parsed_headers
                 && let Err(e) = check_protected_headers_unchanged(&orig_headers, parsed)
             {
-                mw.metrics.record_error(e.clone());
-                if mw.on_error == MiddlewareErrorPolicy::FailClosed {
-                    return fail_closed_response(&mw.plugin_id, &e);
-                }
-                resp.status = orig_status;
-                resp.headers = orig_headers;
-                resp.body = out
-                    .take_body(input_handle)
-                    .or(body_backup)
-                    .unwrap_or_else(Body::empty);
-                continue;
+                restore_or_fail!(e, out.take_body(input_handle).or(body_backup));
             }
 
             if let Some(parsed) = parsed_headers {
                 let mut next_headers = HeaderMap::new();
                 for (name, bytes) in parsed {
-                    if is_protected_header(&name) {
-                        continue;
-                    }
-                    if let (Ok(n), Ok(v)) = (
-                        HeaderName::from_bytes(name.as_bytes()),
-                        HeaderValue::from_bytes(&bytes),
-                    ) {
-                        next_headers.append(n, v);
+                    if !is_protected_header(&name) {
+                        append_wire_header(&mut next_headers, &name, &bytes);
                     }
                 }
                 for (k, v) in &orig_headers {
@@ -510,16 +400,10 @@ impl PipelineManager {
                 resp.headers = next_headers;
             }
 
-            resp.status = next_status;
-            let out_handle = val
-                .get("body")
-                .and_then(Value::as_u64)
-                .and_then(|h| u32::try_from(h).ok())
-                .unwrap_or(input_handle);
-            if out_handle == input_handle {
-                resp.body = out.take_body(input_handle).unwrap_or_else(Body::empty);
-            } else {
-                resp.body = out.take_body(out_handle).unwrap_or_else(Body::empty);
+            resp.status = parse_status(val.get("status"), orig_status);
+            let out_handle = body_handle(&val, input_handle);
+            resp.body = out.take_body(out_handle).unwrap_or_else(Body::empty);
+            if out_handle != input_handle {
                 resp.hold.push(out);
             }
         }

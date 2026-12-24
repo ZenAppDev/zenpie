@@ -1,15 +1,15 @@
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use zenpie_api::{
-    BillingMode, ModelPricing, ProviderModelItem, TraceHop, UsageCostInput, UsagePurpose,
-    calculate_usage_cost,
+    BillingMode, ModelPricing, ProviderModelItem, RequestTrace, TraceHop, UsageCostBreakdown,
+    UsageCostInput, UsagePurpose, calculate_usage_cost,
 };
 
 use super::CatalogEntry;
 use crate::gateway::Shared;
-use crate::gateway::routing::resolve_provider_billing_mode;
+use crate::gateway::routing::{resolve_provider_billing_mode, resolve_request_pricing};
 use crate::gateway::trace::{TraceBuilder, hop};
 
-pub(super) const META_TELEMETRY: &str = "zenpie/telemetry";
+const META_TELEMETRY: &str = "zenpie/telemetry";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::gateway::inference) struct ToolTelemetry {
@@ -32,7 +32,7 @@ pub(in crate::gateway::inference) struct ToolTelemetry {
     pub(in crate::gateway::inference) detail: Option<String>,
 }
 
-fn opt_non_empty_str(obj: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
+fn opt_str(obj: &Map<String, Value>, key: &str) -> Option<String> {
     obj.get(key)
         .and_then(Value::as_str)
         .map(str::trim)
@@ -40,8 +40,16 @@ fn opt_non_empty_str(obj: &serde_json::Map<String, Value>, key: &str) -> Option<
         .map(str::to_string)
 }
 
-fn opt_u64(obj: &serde_json::Map<String, Value>, key: &str) -> Option<u64> {
+fn opt_u64(obj: &Map<String, Value>, key: &str) -> Option<u64> {
     obj.get(key).and_then(Value::as_u64)
+}
+
+fn merge_detail(a: Option<&str>, b: Option<&str>) -> Option<String> {
+    match (a, b) {
+        (Some(t), Some(e)) => Some(format!("{t} · {e}")),
+        (Some(t), None) | (None, Some(t)) => Some(t.to_string()),
+        (None, None) => None,
+    }
 }
 
 impl ToolTelemetry {
@@ -51,7 +59,7 @@ impl ToolTelemetry {
             .or_else(|| self.actual_model.clone())
     }
 
-    pub(super) fn has_upstream_model_hop(&self) -> bool {
+    fn has_upstream_model_hop(&self) -> bool {
         self.provider_id.is_some()
             || self.provider_plugin_id.is_some()
             || self.upstream_model.is_some()
@@ -63,24 +71,21 @@ pub(in crate::gateway::inference) fn extract_and_strip_tool_telemetry(
     result: &mut Value,
 ) -> Option<ToolTelemetry> {
     let root = result.as_object_mut()?;
-    let raw_tel = {
-        let meta = root.get_mut("_meta")?.as_object_mut()?;
-        let tel = meta.remove(META_TELEMETRY)?;
-        if meta.is_empty() {
-            root.remove("_meta");
-        }
-        tel
-    };
+    let meta = root.get_mut("_meta")?.as_object_mut()?;
+    let raw_tel = meta.remove(META_TELEMETRY)?;
+    if meta.is_empty() {
+        root.remove("_meta");
+    }
     let obj = raw_tel.as_object()?;
     let tel = ToolTelemetry {
-        provider_plugin_id: opt_non_empty_str(obj, "provider_plugin_id"),
-        provider_id: opt_non_empty_str(obj, "provider_id"),
-        actual_model: opt_non_empty_str(obj, "actual_model"),
-        upstream_model: opt_non_empty_str(obj, "upstream_model"),
-        served_model: opt_non_empty_str(obj, "served_model"),
-        protocol: opt_non_empty_str(obj, "protocol"),
+        provider_plugin_id: opt_str(obj, "provider_plugin_id"),
+        provider_id: opt_str(obj, "provider_id"),
+        actual_model: opt_str(obj, "actual_model"),
+        upstream_model: opt_str(obj, "upstream_model"),
+        served_model: opt_str(obj, "served_model"),
+        protocol: opt_str(obj, "protocol"),
         upstream_status: opt_u64(obj, "upstream_status").and_then(|v| u16::try_from(v).ok()),
-        stop_reason: opt_non_empty_str(obj, "stop_reason"),
+        stop_reason: opt_str(obj, "stop_reason"),
         input_tokens: opt_u64(obj, "input_tokens"),
         output_tokens: opt_u64(obj, "output_tokens"),
         cache_read_tokens: opt_u64(obj, "cache_read_tokens")
@@ -88,12 +93,16 @@ pub(in crate::gateway::inference) fn extract_and_strip_tool_telemetry(
         cache_write_tokens: opt_u64(obj, "cache_write_tokens"),
         cache_write_1h_tokens: opt_u64(obj, "cache_write_1h_tokens"),
         reasoning_tokens: opt_u64(obj, "reasoning_tokens"),
-        web_search_mode: opt_non_empty_str(obj, "web_search_mode"),
+        web_search_mode: opt_str(obj, "web_search_mode"),
         web_search_requests: opt_u64(obj, "web_search_requests")
             .and_then(|v| u32::try_from(v).ok()),
-        detail: opt_non_empty_str(obj, "detail"),
+        detail: opt_str(obj, "detail"),
     };
     (tel != ToolTelemetry::default()).then_some(tel)
+}
+
+fn push_hop(tb: &mut TraceBuilder, h: TraceHop, latency_ms: u64) {
+    tb.hop(TraceHop { latency_ms, ..h });
 }
 
 pub(super) fn apply_tool_telemetry_to_trace(
@@ -105,84 +114,71 @@ pub(super) fn apply_tool_telemetry_to_trace(
     tool_ms: u64,
 ) -> u16 {
     let outcome = if is_error { "failed" } else { "ok" };
+    let default_stop = if is_error { "error" } else { "completed" };
     if is_error && let Some(err_text) = &detail {
         tb.trace.error_summary = Some(err_text.clone());
     }
+    let hop_detail = merge_detail(
+        telemetry.and_then(|t| t.detail.as_deref()),
+        detail.as_deref(),
+    );
 
     if let Some(tel) = telemetry {
-        tb.trace.actual_model = tel.resolved_actual_model();
-        tb.trace.served_model = tel
-            .served_model
-            .clone()
-            .or_else(|| tel.resolved_actual_model());
+        let actual = tel.resolved_actual_model();
+        tb.trace.actual_model = actual.clone();
+        tb.trace.served_model = tel.served_model.clone().or_else(|| actual.clone());
         tb.trace.protocol = tel.protocol.clone().or_else(|| Some("mcp".into()));
         tb.trace.stop_reason = tel
             .stop_reason
             .clone()
-            .or_else(|| Some(if is_error { "error" } else { "completed" }.into()));
+            .or_else(|| Some(default_stop.into()));
         tb.trace.input_tokens = tel.input_tokens;
         tb.trace.output_tokens = tel.output_tokens;
         tb.trace.cache_read_tokens = tel.cache_read_tokens;
         tb.trace.cache_write_tokens = tel.cache_write_tokens;
         tb.trace.reasoning_tokens = tel.reasoning_tokens;
-        if tel.reasoning_tokens.is_some_and(|n| n > 0) {
-            tb.trace.reasoning_observed = true;
+        tb.trace.reasoning_observed |= tel.reasoning_tokens.is_some_and(|n| n > 0);
+        if tel.web_search_mode.is_some() {
+            tb.trace.web_search_mode = tel.web_search_mode.clone();
         }
-        if let Some(mode) = &tel.web_search_mode {
-            tb.trace.web_search_mode = Some(mode.clone());
+        if tel.web_search_requests.is_some() {
+            tb.trace.web_search_requests = tel.web_search_requests;
         }
-        if let Some(count) = tel.web_search_requests {
-            tb.trace.web_search_requests = Some(count);
-        }
-        let hop_detail = match (tel.detail.as_deref(), detail.as_deref()) {
-            (Some(t), Some(e)) => Some(format!("{t} · {e}")),
-            (Some(t), None) => Some(t.to_string()),
-            (None, Some(e)) => Some(e.to_string()),
-            (None, None) => None,
-        };
-
         if tel.has_upstream_model_hop() {
             if let Some((plugin_id, _)) = &entry.plugin_tool {
-                let mut tool_hop = TraceHop {
-                    plugin: Some(plugin_id.clone()),
-                    model: Some(entry.id.clone()),
-                    detail: None,
-                    ..hop("tools", outcome)
-                };
-                tool_hop.latency_ms = tool_ms;
-                tb.hop(tool_hop);
+                push_hop(
+                    tb,
+                    TraceHop {
+                        plugin: Some(plugin_id.clone()),
+                        model: Some(entry.id.clone()),
+                        ..hop("tools", outcome)
+                    },
+                    tool_ms,
+                );
             }
-            let mut prov_hop = TraceHop {
-                plugin: tel.provider_plugin_id.clone(),
-                provider: tel.provider_id.clone(),
-                model: tel.resolved_actual_model(),
-                status: tel.upstream_status,
-                upstream_protocol: tel.protocol.clone(),
-                detail: hop_detail,
-                ..hop("provider", outcome)
-            };
-            prov_hop.latency_ms = tool_ms;
-            tb.hop(prov_hop);
-            return if is_error {
-                tel.upstream_status.filter(|&s| s >= 400).unwrap_or(200)
-            } else {
-                tel.upstream_status.filter(|&s| s > 0).unwrap_or(200)
-            };
+            push_hop(
+                tb,
+                TraceHop {
+                    plugin: tel.provider_plugin_id.clone(),
+                    provider: tel.provider_id.clone(),
+                    model: actual,
+                    status: tel.upstream_status,
+                    upstream_protocol: tel.protocol.clone(),
+                    detail: hop_detail,
+                    ..hop("provider", outcome)
+                },
+                tool_ms,
+            );
+            return tel
+                .upstream_status
+                .filter(|&s| if is_error { s >= 400 } else { s > 0 })
+                .unwrap_or(200);
         }
     }
 
     tb.trace.protocol = Some("mcp".into());
-    tb.trace.stop_reason = Some(if is_error { "error" } else { "completed" }.into());
-    let hop_detail = match (
-        telemetry.and_then(|t| t.detail.as_deref()),
-        detail.as_deref(),
-    ) {
-        (Some(t), Some(e)) => Some(format!("{t} · {e}")),
-        (Some(t), None) => Some(t.to_string()),
-        (None, Some(e)) => Some(e.to_string()),
-        (None, None) => None,
-    };
-    let mut h = match (&entry.peer, &entry.plugin_tool) {
+    tb.trace.stop_reason = Some(default_stop.into());
+    let h = match (&entry.peer, &entry.plugin_tool) {
         (Some((peer_id, tool)), _) => super::peer_hop(peer_id, Some(tool), outcome, hop_detail),
         (None, Some((plugin_id, _))) => TraceHop {
             plugin: Some(plugin_id.clone()),
@@ -196,43 +192,42 @@ pub(super) fn apply_tool_telemetry_to_trace(
             ..hop("mcp", outcome)
         },
     };
-    h.latency_ms = tool_ms;
-    tb.hop(h);
+    push_hop(tb, h, tool_ms);
     200
 }
 
 pub(super) struct McpEventMeta {
-    pub(super) purpose: UsagePurpose,
-    pub(super) purpose_tag: Option<String>,
-    pub(super) key_label: Option<String>,
-    pub(super) billing_mode: BillingMode,
-    pub(super) pricing: Option<Value>,
-    pub(super) cost: zenpie_api::UsageCostBreakdown,
-    pub(super) cache_write_1h_tokens: Option<u64>,
-    pub(super) provider_plugin: Option<String>,
+    purpose: UsagePurpose,
+    purpose_tag: Option<String>,
+    key_label: Option<String>,
+    billing_mode: BillingMode,
+    pricing: Option<Value>,
+    cost: UsageCostBreakdown,
+    cache_write_1h_tokens: Option<u64>,
+    provider_plugin: Option<String>,
 }
 
-pub(super) fn classify_mcp_purpose(
+fn classify_mcp_purpose(
     tool_name: &str,
     telemetry: Option<&ToolTelemetry>,
     purpose_hint: Option<&str>,
 ) -> (UsagePurpose, Option<String>) {
     if let Some(raw) = purpose_hint.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(p) = UsagePurpose::parse(raw) {
-            return (p, None);
-        }
-        return (UsagePurpose::McpTool, Some(raw.to_string()));
+        return UsagePurpose::parse(raw)
+            .map_or((UsagePurpose::McpTool, Some(raw.to_string())), |p| {
+                (p, None)
+            });
     }
     let lower = tool_name.to_ascii_lowercase();
     if lower.contains("image") || lower.contains("video") || lower.contains("media") {
-        return (UsagePurpose::MediaGen, None);
-    }
-    if lower.contains("web_search")
+        (UsagePurpose::MediaGen, None)
+    } else if lower.contains("web_search")
         || telemetry.is_some_and(|t| t.web_search_requests.unwrap_or(0) > 0)
     {
-        return (UsagePurpose::WebSearch, None);
+        (UsagePurpose::WebSearch, None)
+    } else {
+        (UsagePurpose::McpTool, None)
     }
-    (UsagePurpose::McpTool, None)
 }
 
 pub(super) async fn build_mcp_event_meta(
@@ -247,10 +242,11 @@ pub(super) async fn build_mcp_event_meta(
     let key_label = key_rec
         .map(|k| k.label.trim().to_string())
         .filter(|v| !v.is_empty());
-    let key_purpose = key_rec.and_then(|k| k.purpose.as_deref());
-    let (purpose, purpose_tag) =
-        classify_mcp_purpose(tool_name, telemetry, purpose_hint.or(key_purpose));
-
+    let (purpose, purpose_tag) = classify_mcp_purpose(
+        tool_name,
+        telemetry,
+        purpose_hint.or_else(|| key_rec.and_then(|k| k.purpose.as_deref())),
+    );
     let provider_plugin = telemetry.and_then(|t| t.provider_plugin_id.clone());
     let provider_id = telemetry.and_then(|t| t.provider_id.as_deref());
     let actual_model = telemetry.and_then(ToolTelemetry::resolved_actual_model);
@@ -272,9 +268,9 @@ pub(super) async fn build_mcp_event_meta(
             .and_then(|(_, item)| ProviderModelItem::pricing(&item)),
         _ => None,
     };
-    let pricing_json = match actual_model.as_deref() {
+    let pricing = match actual_model.as_deref() {
         Some(m) => {
-            crate::gateway::routing::resolve_request_pricing(
+            resolve_request_pricing(
                 s,
                 &cfg,
                 provider_plugin.as_deref().unwrap_or(""),
@@ -286,11 +282,8 @@ pub(super) async fn build_mcp_event_meta(
         }
         None => None,
     };
-    let parsed_pricing = pricing_json.as_ref().and_then(ModelPricing::from_json);
-    let provider_multiplier =
-        provider_id.map_or(1.0, |p| cfg.pricing_overrides.provider_multiplier(p));
     let cost = calculate_usage_cost(
-        parsed_pricing.as_ref(),
+        pricing.as_ref().and_then(ModelPricing::from_json).as_ref(),
         UsageCostInput {
             input_tokens: telemetry.and_then(|t| t.input_tokens).unwrap_or(0),
             output_tokens: telemetry.and_then(|t| t.output_tokens).unwrap_or(0),
@@ -299,7 +292,8 @@ pub(super) async fn build_mcp_event_meta(
             cache_write_1h_tokens: telemetry.and_then(|t| t.cache_write_1h_tokens).unwrap_or(0),
             reasoning_tokens: telemetry.and_then(|t| t.reasoning_tokens).unwrap_or(0),
             billing_mode,
-            provider_multiplier,
+            provider_multiplier: provider_id
+                .map_or(1.0, |p| cfg.pricing_overrides.provider_multiplier(p)),
             service_tier: None,
             model_id: actual_model.as_deref(),
         },
@@ -309,7 +303,7 @@ pub(super) async fn build_mcp_event_meta(
         purpose_tag,
         key_label,
         billing_mode,
-        pricing: pricing_json,
+        pricing,
         cost,
         cache_write_1h_tokens: telemetry.and_then(|t| t.cache_write_1h_tokens),
         provider_plugin,
@@ -326,21 +320,46 @@ pub(super) struct McpEventContext<'a> {
 
 pub(super) fn attach_mcp_meta(
     ev: &mut Value,
-    tr: &zenpie_api::RequestTrace,
+    tr: &RequestTrace,
     meta: &McpEventMeta,
     ctx: &McpEventContext<'_>,
 ) {
     let Some(m) = ev.as_object_mut() else {
         return;
     };
-    m.insert("purpose".into(), json!(meta.purpose.as_str()));
-    m.insert("purpose_tag".into(), json!(meta.purpose_tag));
-    m.insert("parent_agent".into(), json!(ctx.parent_agent));
-    m.insert("subagent".into(), json!(ctx.subagent));
-    m.insert("key_label".into(), json!(meta.key_label));
-    m.insert("session_id".into(), json!(ctx.session_id));
-    m.insert("provider_plugin".into(), json!(meta.provider_plugin));
-    m.insert("billing_mode".into(), json!(meta.billing_mode.as_str()));
+    let mut attribution = json!({
+        "purpose": meta.purpose.as_str(),
+        "purpose_tag": meta.purpose_tag,
+        "agent_id": tr.agent,
+        "parent_agent": ctx.parent_agent,
+        "subagent": ctx.subagent,
+        "key_id": tr.key_id,
+        "key_label": meta.key_label,
+        "session_id": ctx.session_id,
+        "provider": ctx.provider,
+        "provider_plugin": meta.provider_plugin,
+        "billing_mode": meta.billing_mode.as_str(),
+        "model": tr.model,
+        "actual_model": tr.actual_model,
+        "served_model": tr.served_model,
+        "has_images": false,
+        "is_compact": false,
+        "surface": "mcp",
+        "target_type": "mcp",
+        "zone": ctx.zone,
+    });
+    for key in [
+        "purpose",
+        "purpose_tag",
+        "parent_agent",
+        "subagent",
+        "key_label",
+        "session_id",
+        "provider_plugin",
+        "billing_mode",
+    ] {
+        m.insert(key.into(), attribution[key].clone());
+    }
     m.insert(
         "usage".into(),
         json!({
@@ -357,28 +376,5 @@ pub(super) fn attach_mcp_meta(
     if let Some(p) = &meta.pricing {
         m.insert("pricing".into(), p.clone());
     }
-    m.insert(
-        "attribution".into(),
-        json!({
-            "purpose": meta.purpose.as_str(),
-            "purpose_tag": meta.purpose_tag,
-            "agent_id": tr.agent,
-            "parent_agent": ctx.parent_agent,
-            "subagent": ctx.subagent,
-            "key_id": tr.key_id,
-            "key_label": meta.key_label,
-            "session_id": ctx.session_id,
-            "provider": ctx.provider,
-            "provider_plugin": meta.provider_plugin,
-            "billing_mode": meta.billing_mode.as_str(),
-            "model": tr.model,
-            "actual_model": tr.actual_model,
-            "served_model": tr.served_model,
-            "has_images": false,
-            "is_compact": false,
-            "surface": "mcp",
-            "target_type": "mcp",
-            "zone": ctx.zone,
-        }),
-    );
+    m.insert("attribution".into(), attribution.take());
 }

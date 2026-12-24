@@ -7,28 +7,182 @@ use zenpie_api::{
 };
 use zenpie_core::config::ProtocolConfigRecord;
 
+pub(crate) use zenpie_x::protocol::normalize_protocol;
+
 const MAX_WARNINGS: usize = 32;
 const MAX_WARNING_BYTES: usize = 256;
 const MAX_WARNING_HEADER_BYTES: usize = 1024;
 
-pub(crate) fn sanitize_warnings(raw: Option<&Value>) -> Vec<String> {
-    let Some(arr) = raw.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for item in arr.iter().take(MAX_WARNINGS) {
-        let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let clipped = if s.len() > MAX_WARNING_BYTES {
-            let mut end = MAX_WARNING_BYTES;
-            while end > 0 && !s.is_char_boundary(end) {
-                end -= 1;
+#[derive(Clone, Copy)]
+struct BaselineSpec {
+    id: &'static str,
+    label: &'static str,
+    aliases: &'static [&'static str],
+    path: &'static str,
+    stream_path: Option<&'static str>,
+    path_prefixes: &'static [&'static str],
+    stream_action_suffix: Option<&'static str>,
+    error_style: &'static str,
+    is_passthrough: bool,
+    auth_headers: &'static [&'static str],
+    allow_query_api_key: bool,
+    native_ws: bool,
+}
+
+const fn base_spec(
+    id: &'static str,
+    label: &'static str,
+    aliases: &'static [&'static str],
+    path: &'static str,
+    stream_path: Option<&'static str>,
+    is_passthrough: bool,
+    native_ws: bool,
+) -> BaselineSpec {
+    BaselineSpec {
+        id,
+        label,
+        aliases,
+        path,
+        stream_path,
+        path_prefixes: &[],
+        stream_action_suffix: None,
+        error_style: "openai",
+        is_passthrough,
+        auth_headers: &[],
+        allow_query_api_key: false,
+        native_ws,
+    }
+}
+
+const BASELINE_SPECS: &[BaselineSpec] = &[
+    base_spec(
+        "openai_chat",
+        "OpenAI Chat",
+        &["openai", "chat"],
+        "/v1/chat/completions",
+        None,
+        false,
+        true,
+    ),
+    base_spec(
+        "openai_responses",
+        "OpenAI Responses",
+        &["responses"],
+        "/v1/responses",
+        None,
+        false,
+        true,
+    ),
+    base_spec(
+        "anthropic",
+        "Anthropic Messages",
+        &["messages"],
+        "/v1/messages",
+        None,
+        false,
+        true,
+    ),
+    BaselineSpec {
+        path_prefixes: &[
+            "/v1beta/models/",
+            "/v1/models/",
+            "/v1beta/publishers/",
+            "/v1/publishers/",
+        ],
+        stream_action_suffix: Some(":streamGenerateContent"),
+        error_style: "google_rpc",
+        auth_headers: &["x-goog-api-key"],
+        allow_query_api_key: true,
+        ..base_spec(
+            "gemini",
+            "Gemini",
+            &[],
+            "/v1beta/models/{model}:generateContent",
+            Some("/v1beta/models/{model}:streamGenerateContent"),
+            false,
+            false,
+        )
+    },
+    base_spec(
+        "embeddings",
+        "Embeddings",
+        &["embedding", "openai_embeddings"],
+        "/v1/embeddings",
+        None,
+        true,
+        false,
+    ),
+    base_spec(
+        "rerank",
+        "Rerank",
+        &["reranking"],
+        "/v1/rerank",
+        None,
+        true,
+        false,
+    ),
+    base_spec(
+        "images",
+        "Images",
+        &["image"],
+        "/v1/images/generations",
+        Some("/v1/images/edits"),
+        true,
+        false,
+    ),
+    base_spec(
+        "videos",
+        "Videos",
+        &["video"],
+        "/v1/videos",
+        Some("/v1/videos/generations"),
+        true,
+        false,
+    ),
+];
+
+fn opt_trimmed(s: Option<String>) -> Option<String> {
+    s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+fn norm_vec(src: impl IntoIterator<Item = String>, lower: bool) -> Vec<String> {
+    src.into_iter()
+        .map(|s| {
+            let t = s.trim();
+            if lower {
+                t.to_ascii_lowercase()
+            } else {
+                t.to_string()
             }
-            &s[..end]
-        } else {
-            s
-        };
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn push_unique_str(dst: &mut Vec<String>, src: impl IntoIterator<Item = String>) {
+    for item in src {
+        if !item.is_empty() && !dst.contains(&item) {
+            dst.push(item);
+        }
+    }
+}
+
+pub(crate) fn sanitize_warnings(raw: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in raw
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(MAX_WARNINGS)
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut end = s.len().min(MAX_WARNING_BYTES);
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        let clipped = &s[..end];
         if !out.iter().any(|existing| existing == clipped) {
             out.push(clipped.to_string());
         }
@@ -36,25 +190,21 @@ pub(crate) fn sanitize_warnings(raw: Option<&Value>) -> Vec<String> {
     out
 }
 
-pub(crate) fn format_warning_header(warnings: &[String]) -> Option<HeaderValue> {
-    if warnings.is_empty() {
-        return None;
+pub(crate) fn attach_warning_header(headers: &mut HeaderMap, warnings: &[String], expose: bool) {
+    if !expose || warnings.is_empty() {
+        return;
     }
     let mut joined = String::new();
-    for w in warnings {
-        let clean: String = w
-            .chars()
-            .filter(|c| c.is_ascii_graphic() && *c != ',')
-            .collect();
-        if clean.is_empty() {
-            continue;
-        }
-        let needed = if joined.is_empty() {
-            clean.len()
-        } else {
-            joined.len() + 1 + clean.len()
-        };
-        if needed > MAX_WARNING_HEADER_BYTES {
+    for clean in warnings
+        .iter()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_ascii_graphic() && *c != ',')
+                .collect::<String>()
+        })
+        .filter(|c| !c.is_empty())
+    {
+        if joined.len() + clean.len() + usize::from(!joined.is_empty()) > MAX_WARNING_HEADER_BYTES {
             break;
         }
         if !joined.is_empty() {
@@ -62,17 +212,9 @@ pub(crate) fn format_warning_header(warnings: &[String]) -> Option<HeaderValue> 
         }
         joined.push_str(&clean);
     }
-    if joined.is_empty() {
-        return None;
-    }
-    HeaderValue::from_str(&joined).ok()
-}
-
-pub(crate) fn attach_warning_header(headers: &mut HeaderMap, warnings: &[String], expose: bool) {
-    if !expose {
-        return;
-    }
-    if let Some(val) = format_warning_header(warnings) {
+    if let Ok(val) = HeaderValue::from_str(&joined)
+        && !joined.is_empty()
+    {
         headers.insert(
             HeaderName::from_static(protocol_headers::TRANSLATION_WARNINGS),
             val,
@@ -105,8 +247,7 @@ pub(crate) enum ErrorStyle {
 
 impl ErrorStyle {
     pub(crate) fn parse(raw: &str) -> Self {
-        let lower = raw.trim().to_ascii_lowercase();
-        match lower.as_str() {
+        match raw.trim().to_ascii_lowercase().as_str() {
             "google_rpc" | "google-rpc" => Self::GoogleRpc,
             _ => Self::OpenAi,
         }
@@ -124,10 +265,8 @@ pub(crate) struct InboundProtocol {
     pub(crate) model_in_path: bool,
 }
 
-pub(crate) use zenpie_x::protocol::normalize_protocol;
-
 impl InboundProtocol {
-    pub(crate) fn from_id(raw: &str) -> Self {
+    fn from_id(raw: &str) -> Self {
         let id = normalize_protocol(raw);
         let is_passthrough = !zenpie_core::router::is_chat_protocol(&id);
         Self {
@@ -140,15 +279,12 @@ impl InboundProtocol {
             id,
         }
     }
-
     pub(crate) fn openai_chat() -> Self {
         Self::from_id("openai_chat")
     }
-
     pub(crate) fn as_str(&self) -> &str {
         &self.id
     }
-
     pub(crate) fn router_compat_str(&self) -> &str {
         if self.id == "openai_chat" {
             "openai"
@@ -156,7 +292,6 @@ impl InboundProtocol {
             &self.id
         }
     }
-
     pub(crate) fn is_passthrough(&self) -> bool {
         self.is_passthrough
     }
@@ -181,19 +316,19 @@ impl PathModelTarget {
         let base = if self.canonical_template.is_empty() {
             format!("/{model}:{}", self.action)
         } else if self.canonical_template.contains("{publisher}") {
-            let (pub_seg, bare_model) = model.split_once('/').unwrap_or(("default", model));
+            let (pub_seg, bare) = model.split_once('/').unwrap_or(("default", model));
             self.canonical_template
                 .replace("{publisher}", pub_seg)
-                .replace("{model}", bare_model)
+                .replace("{model}", bare)
                 .replace("{action}", &self.action)
         } else {
             self.canonical_template
                 .replace("{model}", model)
                 .replace("{action}", &self.action)
         };
-        match self.query.as_deref() {
-            Some(q) if !q.is_empty() => format!("{base}?{q}"),
-            _ => base,
+        match self.query.as_deref().filter(|q| !q.is_empty()) {
+            Some(q) => format!("{base}?{q}"),
+            None => base,
         }
     }
 }
@@ -224,8 +359,7 @@ fn hex_val(b: u8) -> Option<u8> {
 
 fn percent_decode_utf8(input: &str) -> Result<String, &'static str> {
     let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
+    let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0);
     while i < bytes.len() {
         if bytes[i] == b'%' {
             if i + 2 >= bytes.len() {
@@ -263,72 +397,55 @@ pub(crate) fn validate_path_model(model: &str) -> Result<(), &'static str> {
     if model.is_empty() || model.starts_with('/') || model.ends_with('/') {
         return Err("模型名不能为空或以 / 开头结尾");
     }
-    for seg in model.split('/') {
-        validate_model_segment(seg)?;
-    }
-    Ok(())
+    model.split('/').try_for_each(validate_model_segment)
 }
 
 pub(crate) fn sanitize_query_api_key(raw_query: Option<&str>) -> (Option<String>, Option<String>) {
     let Some(raw) = raw_query.filter(|q| !q.is_empty()) else {
         return (None, None);
     };
-    let mut kept = Vec::new();
-    let mut api_key: Option<String> = None;
-    for part in raw.split('&') {
-        if part.is_empty() {
-            continue;
-        }
-        let (k, v_opt) = match part.split_once('=') {
-            Some((k, v)) => (k, Some(v)),
-            None => (part, None),
-        };
+    let (mut kept, mut api_key) = (Vec::new(), None);
+    for part in raw.split('&').filter(|p| !p.is_empty()) {
+        let (k, v_opt) = part
+            .split_once('=')
+            .map_or((part, None), |(k, v)| (k, Some(v)));
         if k.eq_ignore_ascii_case("key") {
             if api_key.is_none()
-                && let Some(v) = v_opt
-                && let Ok(decoded) = percent_decode_utf8(v)
+                && let Some(decoded) = v_opt.and_then(|v| percent_decode_utf8(v).ok())
+                && !decoded.trim().is_empty()
             {
-                let trimmed = decoded.trim();
-                if !trimmed.is_empty() {
-                    api_key = Some(trimmed.to_string());
-                }
+                api_key = Some(decoded.trim().to_string());
             }
             continue;
         }
         kept.push(part);
     }
-    let sanitized = (!kept.is_empty()).then(|| kept.join("&"));
-    (sanitized, api_key)
+    ((!kept.is_empty()).then(|| kept.join("&")), api_key)
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ActionTemplateInfo {
-    pub(crate) non_stream_action: String,
-    pub(crate) stream_action: String,
-    pub(crate) canonical_template: String,
+struct ActionTemplateInfo {
+    non_stream_action: String,
+    stream_action: String,
+    canonical_template: String,
 }
 
 fn split_template_action(raw: &str) -> Option<(&str, &str)> {
     let idx = raw.rfind("{model}")?;
-    let after = &raw[idx + "{model}".len()..];
-    let action = after.strip_prefix(':')?;
-    if action.is_empty() || action.contains('/') || action.contains('{') {
-        return None;
-    }
-    Some((&raw[..idx + "{model}".len()], action))
+    let action = raw[idx + "{model}".len()..].strip_prefix(':')?;
+    (!action.is_empty() && !action.contains('/') && !action.contains('{'))
+        .then_some((&raw[..idx + "{model}".len()], action))
 }
 
 impl ActionTemplateInfo {
-    pub(crate) fn from_spec(spec: &ProtocolEndpointSpec) -> Option<Self> {
-        let (base_tmpl, non_stream_action) = match split_template_action(&spec.path) {
-            Some((base, act)) => (Some(base), act.to_string()),
-            None => (None, String::new()),
-        };
+    fn from_spec(spec: &ProtocolEndpointSpec) -> Option<Self> {
+        let (base_tmpl, non_stream_action) = split_template_action(&spec.path)
+            .map_or((None, String::new()), |(b, a)| (Some(b), a.to_string()));
         let stream_action = spec
             .stream_path
             .as_deref()
             .and_then(split_template_action)
-            .map(|(_, act)| act.to_string())
+            .map(|(_, a)| a.to_string())
             .or_else(|| {
                 spec.stream_action_suffix
                     .as_deref()
@@ -336,16 +453,16 @@ impl ActionTemplateInfo {
                     .filter(|s| !s.is_empty())
             })
             .unwrap_or_default();
-
         if non_stream_action.is_empty() && stream_action.is_empty() && spec.path_prefixes.is_empty()
         {
             return None;
         }
-        let canonical_template = if let Some(base) = base_tmpl {
-            format!("{base}:{{action}}")
-        } else {
-            let pfx = spec.path_prefixes.first()?;
-            format!("{}{{model}}:{{action}}", pfx.trim_end_matches('/'))
+        let canonical_template = match base_tmpl {
+            Some(base) => format!("{base}:{{action}}"),
+            None => format!(
+                "{}{{model}}:{{action}}",
+                spec.path_prefixes.first()?.trim_end_matches('/')
+            ),
         };
         Some(Self {
             non_stream_action,
@@ -353,324 +470,167 @@ impl ActionTemplateInfo {
             canonical_template,
         })
     }
-}
 
-pub(crate) struct ActionParseArgs<'a> {
-    pub(crate) publisher: Option<&'a str>,
-    pub(crate) rest: &'a str,
-    pub(crate) non_stream_action: &'a str,
-    pub(crate) stream_action: &'a str,
-    pub(crate) canonical_template: &'a str,
-    pub(crate) sanitized_query: Option<String>,
-    pub(crate) query_api_key: Option<String>,
-}
-
-pub(crate) fn parse_action_path_target(
-    args: ActionParseArgs<'_>,
-) -> Result<PathModelTarget, String> {
-    let ActionParseArgs {
-        publisher,
-        rest,
-        non_stream_action,
-        stream_action,
-        canonical_template,
-        sanitized_query,
-        query_api_key,
-    } = args;
-    let Some((raw_model, raw_action)) = rest.rsplit_once(':') else {
-        return Err(format!(
-            "路径缺少动作后缀（需为 :{non_stream_action} 或 :{stream_action}）"
-        ));
-    };
-    let is_stream = if !non_stream_action.is_empty() && raw_action == non_stream_action {
-        false
-    } else if !stream_action.is_empty() && raw_action == stream_action {
-        true
-    } else {
-        return Err(format!(
-            "不支持的路径动作 `{raw_action}`，仅支持 {non_stream_action} 与 {stream_action}"
-        ));
-    };
-    let decoded_model = percent_decode_utf8(raw_model).map_err(str::to_string)?;
-    let model = match publisher {
-        Some(raw_pub) => {
-            let decoded_pub = percent_decode_utf8(raw_pub).map_err(str::to_string)?;
-            validate_model_segment(&decoded_pub).map_err(str::to_string)?;
-            validate_model_segment(&decoded_model).map_err(str::to_string)?;
-            format!("{decoded_pub}/{decoded_model}")
-        }
-        None => {
-            let normalized = if canonical_template.contains("/models/{model}") {
-                decoded_model
-                    .strip_prefix("models/")
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&decoded_model)
+    fn parse_target(
+        &self,
+        publisher: Option<&str>,
+        rest: &str,
+        query: Option<String>,
+        query_api_key: Option<String>,
+    ) -> Result<PathModelTarget, String> {
+        let (raw_model, raw_action) = rest.rsplit_once(':').ok_or_else(|| {
+            format!(
+                "路径缺少动作后缀（需为 :{} 或 :{}）",
+                self.non_stream_action, self.stream_action
+            )
+        })?;
+        let is_stream =
+            if !self.non_stream_action.is_empty() && raw_action == self.non_stream_action {
+                false
+            } else if !self.stream_action.is_empty() && raw_action == self.stream_action {
+                true
             } else {
-                &decoded_model
+                return Err(format!(
+                    "不支持的路径动作 `{raw_action}`，仅支持 {} 与 {}",
+                    self.non_stream_action, self.stream_action
+                ));
             };
-            validate_path_model(normalized).map_err(str::to_string)?;
-            normalized.to_string()
-        }
-    };
-    Ok(PathModelTarget {
-        model,
-        action: raw_action.to_string(),
-        is_stream,
-        query: sanitized_query,
-        query_api_key,
-        canonical_template: canonical_template.to_string(),
-    })
+        let decoded_model = percent_decode_utf8(raw_model).map_err(str::to_string)?;
+        let model = match publisher {
+            Some(raw_pub) => {
+                let decoded_pub = percent_decode_utf8(raw_pub).map_err(str::to_string)?;
+                validate_model_segment(&decoded_pub).map_err(str::to_string)?;
+                validate_model_segment(&decoded_model).map_err(str::to_string)?;
+                format!("{decoded_pub}/{decoded_model}")
+            }
+            None => {
+                let norm = if self.canonical_template.contains("/models/{model}") {
+                    decoded_model
+                        .strip_prefix("models/")
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&decoded_model)
+                } else {
+                    &decoded_model
+                };
+                validate_path_model(norm).map_err(str::to_string)?;
+                norm.to_string()
+            }
+        };
+        Ok(PathModelTarget {
+            model,
+            action: raw_action.to_string(),
+            is_stream,
+            query,
+            query_api_key,
+            canonical_template: self.canonical_template.clone(),
+        })
+    }
 }
 
 fn match_template_prefix<'a>(template: &str, path: &'a str) -> Option<(Option<&'a str>, &'a str)> {
     let (before_action, _) = split_template_action(template)?;
     let model_idx = before_action.find("{model}")?;
-    let tail_after_model = &before_action[model_idx + "{model}".len()..];
-    if !tail_after_model.is_empty() {
+    if !before_action[model_idx + "{model}".len()..].is_empty() {
         return None;
     }
     let before_model = &before_action[..model_idx];
     if let Some((pre_pub, infix)) = before_model.split_once("{publisher}") {
-        let rest_after_pre = path.strip_prefix(pre_pub)?;
         if infix.is_empty() {
             return None;
         }
-        let (pub_seg, rest) = rest_after_pre.split_once(infix)?;
+        let (pub_seg, rest) = path.strip_prefix(pre_pub)?.split_once(infix)?;
         return Some((Some(pub_seg), rest));
     }
-    if before_model.contains('{') {
-        return None;
-    }
-    path.strip_prefix(before_model).map(|rest| (None, rest))
+    (!before_model.contains('{'))
+        .then(|| path.strip_prefix(before_model).map(|rest| (None, rest)))
+        .flatten()
 }
 
 pub(crate) fn normalize_endpoint_spec(mut spec: ProtocolEndpointSpec) -> ProtocolEndpointSpec {
     spec.id = normalize_protocol(&spec.id);
-    spec.label = spec
-        .label
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    spec.aliases = spec
-        .aliases
-        .into_iter()
-        .map(|a| a.trim().to_ascii_lowercase())
-        .filter(|a| !a.is_empty())
-        .collect();
-    if spec.method.trim().is_empty() {
-        spec.method = "POST".to_string();
+    spec.label = opt_trimmed(spec.label);
+    spec.aliases = norm_vec(spec.aliases, true);
+    spec.method = if spec.method.trim().is_empty() {
+        "POST".into()
     } else {
-        spec.method = spec.method.trim().to_ascii_uppercase();
-    }
-    spec.path = spec.path.trim().to_string();
-    spec.stream_path = spec
-        .stream_path
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    spec.path_prefixes = spec
-        .path_prefixes
-        .into_iter()
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-        .collect();
-    spec.supported_api_aliases = spec
-        .supported_api_aliases
-        .into_iter()
-        .map(|a| a.trim().to_ascii_lowercase())
-        .filter(|a| !a.is_empty())
-        .collect();
-    spec.auth_headers = spec
-        .auth_headers
-        .into_iter()
-        .map(|h| h.trim().to_ascii_lowercase())
-        .filter(|h| !h.is_empty())
-        .collect();
-    spec.error_style = match ErrorStyle::parse(&spec.error_style) {
-        ErrorStyle::GoogleRpc => "google_rpc".to_string(),
-        ErrorStyle::OpenAi => "openai".to_string(),
+        spec.method.trim().to_ascii_uppercase()
     };
+    spec.path = spec.path.trim().to_string();
+    spec.stream_path = opt_trimmed(spec.stream_path);
+    spec.path_prefixes = norm_vec(spec.path_prefixes, false);
+    spec.supported_api_aliases = norm_vec(spec.supported_api_aliases, true);
+    spec.auth_headers = norm_vec(spec.auth_headers, true);
+    spec.error_style = match ErrorStyle::parse(&spec.error_style) {
+        ErrorStyle::GoogleRpc => "google_rpc",
+        ErrorStyle::OpenAi => "openai",
+    }
+    .into();
     spec
 }
 
-pub(crate) fn baseline_endpoints() -> Vec<ProtocolEndpointSpec> {
-    vec![
-        ProtocolEndpointSpec {
-            id: "openai_chat".into(),
-            label: Some("OpenAI Chat".into()),
-            aliases: vec!["openai".into(), "chat".into()],
+fn baseline_endpoints() -> Vec<ProtocolEndpointSpec> {
+    let vecs = |s: &[&str]| s.iter().map(|&x| x.to_string()).collect();
+    BASELINE_SPECS
+        .iter()
+        .map(|b| ProtocolEndpointSpec {
+            id: b.id.into(),
+            label: Some(b.label.into()),
+            aliases: vecs(b.aliases),
             method: "POST".into(),
-            path: "/v1/chat/completions".into(),
-            error_style: "openai".into(),
-            is_passthrough: Some(false),
-            supports_native_web_search_with_function_tools: Some(true),
+            path: b.path.into(),
+            stream_path: b.stream_path.map(Into::into),
+            path_prefixes: vecs(b.path_prefixes),
+            stream_action_suffix: b.stream_action_suffix.map(Into::into),
+            error_style: b.error_style.into(),
+            is_passthrough: Some(b.is_passthrough),
+            auth_headers: vecs(b.auth_headers),
+            allow_query_api_key: b.allow_query_api_key,
+            supports_native_web_search_with_function_tools: Some(b.native_ws),
             ..Default::default()
-        },
-        ProtocolEndpointSpec {
-            id: "openai_responses".into(),
-            label: Some("OpenAI Responses".into()),
-            aliases: vec!["responses".into()],
-            method: "POST".into(),
-            path: "/v1/responses".into(),
-            error_style: "openai".into(),
-            is_passthrough: Some(false),
-            supports_native_web_search_with_function_tools: Some(true),
-            ..Default::default()
-        },
-        ProtocolEndpointSpec {
-            id: "anthropic".into(),
-            label: Some("Anthropic Messages".into()),
-            aliases: vec!["messages".into()],
-            method: "POST".into(),
-            path: "/v1/messages".into(),
-            error_style: "openai".into(),
-            is_passthrough: Some(false),
-            supports_native_web_search_with_function_tools: Some(true),
-            ..Default::default()
-        },
-        ProtocolEndpointSpec {
-            id: "gemini".into(),
-            label: Some("Gemini".into()),
-            method: "POST".into(),
-            path: "/v1beta/models/{model}:generateContent".into(),
-            stream_path: Some("/v1beta/models/{model}:streamGenerateContent".into()),
-            path_prefixes: vec![
-                "/v1beta/models/".into(),
-                "/v1/models/".into(),
-                "/v1beta/publishers/".into(),
-                "/v1/publishers/".into(),
-            ],
-            stream_action_suffix: Some(":streamGenerateContent".into()),
-            error_style: "google_rpc".into(),
-            is_passthrough: Some(false),
-            auth_headers: vec!["x-goog-api-key".into()],
-            allow_query_api_key: true,
-            supports_native_web_search_with_function_tools: Some(false),
-            ..Default::default()
-        },
-        ProtocolEndpointSpec {
-            id: "embeddings".into(),
-            label: Some("Embeddings".into()),
-            aliases: vec!["embedding".into(), "openai_embeddings".into()],
-            method: "POST".into(),
-            path: "/v1/embeddings".into(),
-            error_style: "openai".into(),
-            is_passthrough: Some(true),
-            supports_native_web_search_with_function_tools: Some(false),
-            ..Default::default()
-        },
-        ProtocolEndpointSpec {
-            id: "rerank".into(),
-            label: Some("Rerank".into()),
-            aliases: vec!["reranking".into()],
-            method: "POST".into(),
-            path: "/v1/rerank".into(),
-            error_style: "openai".into(),
-            is_passthrough: Some(true),
-            supports_native_web_search_with_function_tools: Some(false),
-            ..Default::default()
-        },
-        ProtocolEndpointSpec {
-            id: "images".into(),
-            label: Some("Images".into()),
-            aliases: vec!["image".into()],
-            method: "POST".into(),
-            path: "/v1/images/generations".into(),
-            stream_path: Some("/v1/images/edits".into()),
-            error_style: "openai".into(),
-            is_passthrough: Some(true),
-            supports_native_web_search_with_function_tools: Some(false),
-            ..Default::default()
-        },
-        ProtocolEndpointSpec {
-            id: "videos".into(),
-            label: Some("Videos".into()),
-            aliases: vec!["video".into()],
-            method: "POST".into(),
-            path: "/v1/videos".into(),
-            stream_path: Some("/v1/videos/generations".into()),
-            error_style: "openai".into(),
-            is_passthrough: Some(true),
-            supports_native_web_search_with_function_tools: Some(false),
-            ..Default::default()
-        },
-    ]
+        })
+        .collect()
 }
 
-fn push_unique_str(dst: &mut Vec<String>, src: impl IntoIterator<Item = String>) {
-    for item in src {
-        if !item.is_empty() && !dst.contains(&item) {
-            dst.push(item);
-        }
-    }
-}
-
-pub(crate) fn merge_endpoint_specs(
+fn merge_endpoint_specs(
     protocol_specs: &[ProtocolEndpointSpec],
     provider_specs: &[ProtocolEndpointSpec],
 ) -> Vec<ProtocolEndpointSpec> {
     let mut out: Vec<ProtocolEndpointSpec> = Vec::new();
-    let mut push_spec = |raw: &ProtocolEndpointSpec| {
+    let baseline = baseline_endpoints();
+    for raw in protocol_specs.iter().chain(provider_specs).chain(&baseline) {
         let norm = normalize_endpoint_spec(raw.clone());
         if norm.id.is_empty() {
-            return;
+            continue;
         }
-        if let Some(existing) = out
+        if let Some(ex) = out
             .iter_mut()
             .find(|e| e.id == norm.id && e.path == norm.path && e.method == norm.method)
         {
-            if existing.label.is_none() {
-                existing.label = norm.label;
-            }
-            if existing.stream_path.is_none() {
-                existing.stream_path = norm.stream_path;
-            }
-            if existing.stream_action_suffix.is_none() {
-                existing.stream_action_suffix = norm.stream_action_suffix;
-            }
-            if existing.is_passthrough.is_none() {
-                existing.is_passthrough = norm.is_passthrough;
-            }
-            if existing
+            ex.label = ex.label.take().or(norm.label);
+            ex.stream_path = ex.stream_path.take().or(norm.stream_path);
+            ex.stream_action_suffix = ex.stream_action_suffix.take().or(norm.stream_action_suffix);
+            ex.is_passthrough = ex.is_passthrough.or(norm.is_passthrough);
+            ex.supports_native_web_search_with_function_tools = ex
                 .supports_native_web_search_with_function_tools
-                .is_none()
-            {
-                existing.supports_native_web_search_with_function_tools =
-                    norm.supports_native_web_search_with_function_tools;
-            }
-            existing.allow_query_api_key |= norm.allow_query_api_key;
-            push_unique_str(&mut existing.aliases, norm.aliases);
-            push_unique_str(&mut existing.path_prefixes, norm.path_prefixes);
-            push_unique_str(
-                &mut existing.supported_api_aliases,
-                norm.supported_api_aliases,
-            );
-            push_unique_str(&mut existing.auth_headers, norm.auth_headers);
-            return;
+                .or(norm.supports_native_web_search_with_function_tools);
+            ex.allow_query_api_key |= norm.allow_query_api_key;
+            push_unique_str(&mut ex.aliases, norm.aliases);
+            push_unique_str(&mut ex.path_prefixes, norm.path_prefixes);
+            push_unique_str(&mut ex.supported_api_aliases, norm.supported_api_aliases);
+            push_unique_str(&mut ex.auth_headers, norm.auth_headers);
+        } else {
+            out.push(norm);
         }
-        out.push(norm);
-    };
-    for spec in protocol_specs {
-        push_spec(spec);
-    }
-    for spec in provider_specs {
-        push_spec(spec);
-    }
-    for spec in baseline_endpoints() {
-        push_spec(&spec);
     }
     out
 }
 
 fn spec_to_inbound(spec: &ProtocolEndpointSpec, translatable_ids: &[String]) -> InboundProtocol {
     let id = normalize_protocol(&spec.id);
-    let is_passthrough = match spec.is_passthrough {
-        Some(v) => v,
-        None => {
-            let is_chat = zenpie_core::router::is_chat_protocol(&id)
-                || translatable_ids.iter().any(|t| t == &id);
-            !is_chat || zenpie_core::router::is_passthrough_only_protocol(&id)
-        }
-    };
-    let model_in_path = spec.path.contains("{model}") || !spec.path_prefixes.is_empty();
+    let is_passthrough = spec.is_passthrough.unwrap_or_else(|| {
+        !(zenpie_core::router::is_chat_protocol(&id) || translatable_ids.iter().any(|t| t == &id))
+            || zenpie_core::router::is_passthrough_only_protocol(&id)
+    });
     InboundProtocol {
         error_style: ErrorStyle::parse(&spec.error_style),
         is_passthrough,
@@ -679,7 +639,7 @@ fn spec_to_inbound(spec: &ProtocolEndpointSpec, translatable_ids: &[String]) -> 
             .unwrap_or(!is_passthrough),
         auth_headers: spec.auth_headers.clone(),
         allow_query_api_key: spec.allow_query_api_key,
-        model_in_path,
+        model_in_path: spec.path.contains("{model}") || !spec.path_prefixes.is_empty(),
         id,
     }
 }
@@ -725,19 +685,16 @@ impl CompiledProtocolTable {
         provider_specs: &[ProtocolEndpointSpec],
         provider_quota_markers: &[String],
     ) -> Self {
-        let proto_specs = caps.map(|c| c.endpoints.as_slice()).unwrap_or(&[]);
+        let proto_specs = caps.map_or(&[][..], |c| c.endpoints.as_slice());
         let translatable_ids = caps.map(|c| c.protocols.clone()).unwrap_or_default();
         let specs = merge_endpoint_specs(proto_specs, provider_specs);
 
-        let mut exact_entries = Vec::new();
-        let mut action_entries = Vec::new();
-        let mut by_id = BTreeMap::new();
-        let mut alias_map = BTreeMap::new();
-        let mut all_auth_headers = Vec::new();
-
+        let (mut exact_entries, mut action_entries, mut all_auth_headers) =
+            (Vec::new(), Vec::new(), Vec::new());
+        let (mut by_id, mut alias_map) = (BTreeMap::new(), BTreeMap::new());
         for spec in &specs {
             let method = if spec.method.is_empty() {
-                "POST".to_string()
+                "POST".into()
             } else {
                 spec.method.clone()
             };
@@ -752,20 +709,20 @@ impl CompiledProtocolTable {
             }
             push_unique_str(&mut all_auth_headers, spec.auth_headers.iter().cloned());
 
-            let has_exact_path = !spec.path.is_empty() && !spec.path.contains('{');
+            let exact_path = if !spec.path.is_empty() && !spec.path.contains('{') {
+                spec.path.clone()
+            } else {
+                String::new()
+            };
             let exact_stream = spec
                 .stream_path
                 .as_deref()
                 .filter(|sp| !sp.contains('{'))
                 .map(str::to_string);
-            if has_exact_path || exact_stream.is_some() {
+            if !exact_path.is_empty() || exact_stream.is_some() {
                 exact_entries.push(CompiledExactEntry {
                     method: method.clone(),
-                    path: if has_exact_path {
-                        spec.path.clone()
-                    } else {
-                        String::new()
-                    },
+                    path: exact_path,
                     stream_path: exact_stream,
                     protocol: protocol.clone(),
                 });
@@ -786,43 +743,14 @@ impl CompiledProtocolTable {
         if let Some(c) = caps {
             push_unique_str(
                 &mut quota_exhausted_markers,
-                c.quota_exhausted_markers
-                    .iter()
-                    .map(|m| m.trim().to_ascii_lowercase()),
+                norm_vec(c.quota_exhausted_markers.iter().cloned(), true),
             );
         }
         push_unique_str(
             &mut quota_exhausted_markers,
-            provider_quota_markers
-                .iter()
-                .map(|m| m.trim().to_ascii_lowercase()),
+            norm_vec(provider_quota_markers.iter().cloned(), true),
         );
-        if !quota_exhausted_markers
-            .iter()
-            .any(|m| m == "insufficient_quota")
-        {
-            quota_exhausted_markers.push("insufficient_quota".into());
-        }
-
-        let web_search_markers = caps
-            .map(|c| {
-                c.web_search_markers
-                    .iter()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let reasoning_markers = caps
-            .map(|c| {
-                c.reasoning_markers
-                    .iter()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-
+        push_unique_str(&mut quota_exhausted_markers, ["insufficient_quota".into()]);
         let advertised = advertised_endpoints(&specs);
         Self {
             protocol_plugin_id,
@@ -833,8 +761,12 @@ impl CompiledProtocolTable {
             alias_map,
             all_auth_headers,
             quota_exhausted_markers,
-            web_search_markers,
-            reasoning_markers,
+            web_search_markers: caps
+                .map(|c| norm_vec(c.web_search_markers.iter().cloned(), false))
+                .unwrap_or_default(),
+            reasoning_markers: caps
+                .map(|c| norm_vec(c.reasoning_markers.iter().cloned(), false))
+                .unwrap_or_default(),
             advertised,
         }
     }
@@ -849,10 +781,10 @@ impl CompiledProtocolTable {
 
     pub(crate) fn normalize_protocol(&self, raw: &str) -> String {
         let lower = raw.trim().to_ascii_lowercase();
-        if let Some(mapped) = self.alias_map.get(&lower) {
-            return mapped.clone();
-        }
-        normalize_protocol(&lower)
+        self.alias_map
+            .get(&lower)
+            .cloned()
+            .unwrap_or_else(|| normalize_protocol(&lower))
     }
 
     pub(crate) fn lookup(
@@ -861,13 +793,12 @@ impl CompiledProtocolTable {
         path: &str,
         raw_query: Option<&str>,
     ) -> EndpointLookup {
+        let m = method.trim();
         for entry in &self.exact_entries {
-            if !entry.method.eq_ignore_ascii_case(method.trim()) {
-                continue;
-            }
-            let exact_match = (!entry.path.is_empty() && entry.path == path)
-                || entry.stream_path.as_deref() == Some(path);
-            if exact_match {
+            if entry.method.eq_ignore_ascii_case(m)
+                && ((!entry.path.is_empty() && entry.path == path)
+                    || entry.stream_path.as_deref() == Some(path))
+            {
                 return EndpointLookup::Matched {
                     protocol: entry.protocol.clone(),
                     canonical_path: path.to_string(),
@@ -876,7 +807,7 @@ impl CompiledProtocolTable {
             }
         }
         for entry in &self.action_entries {
-            if !entry.method.eq_ignore_ascii_case(method.trim()) {
+            if !entry.method.eq_ignore_ascii_case(m) {
                 continue;
             }
             let matched = match_template_prefix(&entry.path, path)
@@ -886,36 +817,28 @@ impl CompiledProtocolTable {
                         .as_deref()
                         .and_then(|sp| match_template_prefix(sp, path))
                 })
-                .map(|(pub_opt, rest)| Ok((pub_opt, rest)))
+                .map(Ok)
                 .or_else(|| {
                     entry.path_prefixes.iter().find_map(|prefix| {
                         let tail = path.strip_prefix(prefix.as_str())?;
-                        if prefix.ends_with("/publishers/") {
-                            Some(match tail.split_once("/models/") {
-                                Some((pub_name, rest)) => Ok((Some(pub_name), rest)),
-                                None => Err("路径缺少 /models/ 段".to_string()),
-                            })
+                        Some(if prefix.ends_with("/publishers/") {
+                            tail.split_once("/models/")
+                                .map(|(p, r)| (Some(p), r))
+                                .ok_or_else(|| "路径缺少 /models/ 段".to_string())
                         } else {
-                            Some(Ok((None, tail)))
-                        }
+                            Ok((None, tail))
+                        })
                     })
                 });
             let Some(match_res) = matched else {
                 continue;
             };
             let (sanitized_query, query_api_key) = sanitize_query_api_key(raw_query);
-            let parsed = match match_res {
-                Ok((publisher, rest)) => parse_action_path_target(ActionParseArgs {
-                    publisher,
-                    rest,
-                    non_stream_action: &entry.template.non_stream_action,
-                    stream_action: &entry.template.stream_action,
-                    canonical_template: &entry.template.canonical_template,
-                    sanitized_query,
-                    query_api_key: query_api_key.clone(),
-                }),
-                Err(reason) => Err(reason),
-            };
+            let parsed = match_res.and_then(|(pub_opt, rest)| {
+                entry
+                    .template
+                    .parse_target(pub_opt, rest, sanitized_query, query_api_key.clone())
+            });
             return match parsed {
                 Ok(target) => {
                     let canonical = target.canonical_path(&target.model);
@@ -936,44 +859,23 @@ impl CompiledProtocolTable {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn lookup_endpoint(
-    specs: &[ProtocolEndpointSpec],
-    translatable_ids: &[String],
-    method: &str,
-    path: &str,
-    raw_query: Option<&str>,
-) -> EndpointLookup {
-    let caps = ProtocolCapabilities {
-        protocols: translatable_ids.to_vec(),
-        endpoints: specs.to_vec(),
-        ..Default::default()
-    };
-    let table = CompiledProtocolTable::build(None, None, Some(&caps), &[], &[]);
-    table.lookup(method, path, raw_query)
-}
-
 pub(crate) fn advertised_endpoints(specs: &[ProtocolEndpointSpec]) -> Vec<String> {
     let mut out = vec![
-        "/healthz".to_string(),
-        "/v1/models".to_string(),
-        "/v1beta/models".to_string(),
+        "/healthz".into(),
+        "/v1/models".into(),
+        "/v1beta/models".into(),
     ];
     for spec in specs {
-        if !spec.path.is_empty() && !out.contains(&spec.path) {
-            out.push(spec.path.clone());
-        }
-        if let Some(sp) = &spec.stream_path
-            && !sp.is_empty()
-            && !out.contains(sp)
-        {
-            out.push(sp.clone());
+        push_unique_str(&mut out, [spec.path.clone()]);
+        if let Some(sp) = &spec.stream_path {
+            push_unique_str(&mut out, [sp.clone()]);
         }
     }
-    for fixed in ["/v1/media/{id}", "/v1/videos/{id}/content", "/mcp"] {
-        if !out.iter().any(|p| p == fixed) {
-            out.push(fixed.to_string());
-        }
-    }
+    push_unique_str(
+        &mut out,
+        ["/v1/media/{id}", "/v1/videos/{id}/content", "/mcp"]
+            .into_iter()
+            .map(Into::into),
+    );
     out
 }

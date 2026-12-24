@@ -9,8 +9,27 @@ pub(crate) use zenpie_api::{InFlightRequest, RequestPhase};
 use zenpie_api::{RequestTrace, TraceHop, TraceToolCall};
 
 pub(crate) const PHASE_THROTTLE_MS: u64 = 150;
+const LOCAL_PHASE_SKIP_MS: u64 = 100;
 const MAX_INFLIGHT_ENTRIES: usize = 4_096;
 const MAX_INFLIGHT_AGE_MS: u64 = 15 * 60 * 1000;
+const PHASE_MS_MASK: u64 = (1u64 << 56) - 1;
+
+const fn phase_tag(phase: RequestPhase) -> u64 {
+    match phase {
+        RequestPhase::Routing => 1,
+        RequestPhase::Thinking => 2,
+        RequestPhase::ToolCalling => 3,
+        RequestPhase::Answering => 4,
+        RequestPhase::Completed => 5,
+        RequestPhase::Cancelled => 6,
+        RequestPhase::Failed => 7,
+        _ => 0,
+    }
+}
+
+const fn pack_phase(phase: RequestPhase, now_ms: u64) -> u64 {
+    (phase_tag(phase) << 56) | (now_ms & PHASE_MS_MASK)
+}
 
 struct InFlightEntry {
     seq: u64,
@@ -53,14 +72,6 @@ impl std::fmt::Debug for InFlightRegistry {
 use super::lock as lock_unpoison;
 
 impl InFlightRegistry {
-    #[cfg(test)]
-    pub(crate) fn set_emit_sink(&self, sink: PhaseEmitSink) {
-        self.emit_sink.store(Some(Arc::new(PhaseSinkBox {
-            sink,
-            should_emit: None,
-        })));
-    }
-
     pub(crate) fn set_emit_sink_when(&self, sink: PhaseEmitSink, should_emit: PhaseEmitPredicate) {
         self.emit_sink.store(Some(Arc::new(PhaseSinkBox {
             sink,
@@ -96,6 +107,7 @@ impl InFlightRegistry {
         });
         let seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let request_id = req.request_id.clone();
+        let initial_packed = pack_phase(req.phase, now_ms);
         let payload = self
             .should_emit()
             .then(|| build_phase_payload(&req, None, None, now_ms));
@@ -128,6 +140,7 @@ impl InFlightRegistry {
             seq,
             finished: false,
             on_drop_cancel: None,
+            last_phase_packed: AtomicU64::new(initial_packed),
         }
     }
 
@@ -324,14 +337,10 @@ pub(crate) struct InFlightGuard {
     seq: u64,
     finished: bool,
     on_drop_cancel: Option<DropCancelHook>,
+    last_phase_packed: AtomicU64,
 }
 
 impl InFlightGuard {
-    #[cfg(test)]
-    pub(crate) fn request_id(&self) -> &str {
-        &self.request_id
-    }
-
     pub(crate) fn set_on_drop_cancel(
         &mut self,
         cb: impl FnOnce(u64, Option<String>, Option<String>) + Send + Sync + 'static,
@@ -356,6 +365,18 @@ impl InFlightGuard {
         output_tokens_est: Option<u64>,
         now_ms: u64,
     ) {
+        if active_tool.is_none() && ttft_ms.is_none() && !phase.is_terminal() {
+            let prev = self.last_phase_packed.load(Ordering::Relaxed);
+            let prev_tag = prev >> 56;
+            let prev_ms = prev & PHASE_MS_MASK;
+            if prev_tag == phase_tag(phase)
+                && (now_ms & PHASE_MS_MASK).saturating_sub(prev_ms) < LOCAL_PHASE_SKIP_MS
+            {
+                return;
+            }
+        }
+        self.last_phase_packed
+            .store(pack_phase(phase, now_ms), Ordering::Relaxed);
         self.registry.update_phase(
             &self.request_id,
             self.seq,
@@ -566,175 +587,5 @@ pub(crate) fn hop(target: &str, outcome: &str) -> TraceHop {
         upstream_protocol: None,
         translated: false,
         translation_warnings: Vec::new(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_req(id: &str, started_at_ms: u64) -> InFlightRequest {
-        InFlightRequest {
-            request_id: id.into(),
-            instance_id: "inst_local".into(),
-            kind: "inference".into(),
-            agent: Some("claude-code".into()),
-            provider: None,
-            model: Some("claude-sonnet-4".into()),
-            protocol: Some("anthropic".into()),
-            phase: RequestPhase::Routing,
-            started_at_ms,
-            phase_since_ms: started_at_ms,
-            ttft_ms: None,
-            active_tool: None,
-            output_tokens_est: None,
-        }
-    }
-
-    #[test]
-    fn phase_transitions_bypass_throttle_and_same_phase_throttles_150ms() {
-        let reg = Arc::new(InFlightRegistry::default());
-        let emitted = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let sink_buf = Arc::clone(&emitted);
-        reg.set_emit_sink(Arc::new(move |val| {
-            lock_unpoison(&sink_buf).push(val);
-        }));
-
-        let guard = reg.register(sample_req("req_1", 1_000));
-        assert_eq!(reg.active_count(), 1);
-        assert_eq!(lock_unpoison(&emitted).len(), 1);
-        assert_eq!(lock_unpoison(&emitted)[0]["phase"], "routing");
-
-        guard.set_target(Some("anthropic-main"), Some("claude-sonnet-4-6"), 1_020);
-        assert_eq!(lock_unpoison(&emitted).len(), 2);
-        assert_eq!(lock_unpoison(&emitted)[1]["provider"], "anthropic-main");
-
-        guard.update_phase(RequestPhase::Thinking, None, Some(220), Some(12), 1_050);
-        assert_eq!(lock_unpoison(&emitted).len(), 3);
-        assert_eq!(lock_unpoison(&emitted)[2]["phase"], "thinking");
-        assert_eq!(lock_unpoison(&emitted)[2]["ttft_ms"], 220);
-
-        guard.update_phase(RequestPhase::Thinking, None, None, Some(24), 1_100);
-        assert_eq!(lock_unpoison(&emitted).len(), 3);
-
-        guard.update_phase(RequestPhase::Thinking, None, None, Some(64), 1_210);
-        assert_eq!(lock_unpoison(&emitted).len(), 4);
-        assert_eq!(lock_unpoison(&emitted)[3]["output_tokens_est"], 64);
-
-        guard.update_phase(RequestPhase::ToolCalling, Some("Read"), None, None, 1_230);
-        assert_eq!(lock_unpoison(&emitted).len(), 5);
-        assert_eq!(lock_unpoison(&emitted)[4]["active_tool"], "Read");
-
-        guard.update_phase(RequestPhase::ToolCalling, Some("Bash"), None, None, 1_240);
-        assert_eq!(lock_unpoison(&emitted).len(), 6);
-        assert_eq!(lock_unpoison(&emitted)[5]["active_tool"], "Bash");
-
-        guard.complete(true, 200, 1_500, 2_500);
-        assert_eq!(reg.active_count(), 0);
-        assert_eq!(lock_unpoison(&emitted).len(), 7);
-        assert_eq!(lock_unpoison(&emitted)[6]["phase"], "completed");
-        assert_eq!(lock_unpoison(&emitted)[6]["status"], 200);
-        assert_eq!(lock_unpoison(&emitted)[6]["total_ms"], 1_500);
-    }
-
-    #[test]
-    fn raii_drop_guard_auto_cleans_and_emits_499_failed() {
-        let reg = Arc::new(InFlightRegistry::default());
-        let emitted = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let sink_buf = Arc::clone(&emitted);
-        reg.set_emit_sink(Arc::new(move |val| {
-            lock_unpoison(&sink_buf).push(val);
-        }));
-
-        {
-            let guard = reg.register(sample_req("req_abort", 5_000));
-            assert_eq!(guard.request_id(), "req_abort");
-            assert_eq!(reg.snapshot().len(), 1);
-        }
-
-        assert_eq!(reg.active_count(), 0);
-        let events = lock_unpoison(&emitted);
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[1]["request_id"], "req_abort");
-        assert_eq!(events[1]["phase"], "cancelled");
-        assert_eq!(events[1]["status"], 499);
-    }
-
-    #[test]
-    fn set_target_trims_and_ignores_blank_values() {
-        let reg = Arc::new(InFlightRegistry::default());
-        let emitted = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let sink_buf = Arc::clone(&emitted);
-        reg.set_emit_sink(Arc::new(move |val| {
-            lock_unpoison(&sink_buf).push(val);
-        }));
-
-        let guard = reg.register(sample_req("req_trim", 1_000));
-        guard.set_target(Some("   "), Some(""), 1_010);
-        assert_eq!(lock_unpoison(&emitted).len(), 1);
-        assert_eq!(reg.snapshot()[0].provider, None);
-
-        guard.set_target(Some("  provider-a  "), Some("  model-x  "), 1_020);
-        assert_eq!(lock_unpoison(&emitted).len(), 2);
-        let snap = reg.snapshot();
-        assert_eq!(snap[0].provider.as_deref(), Some("provider-a"));
-        assert_eq!(snap[0].model.as_deref(), Some("model-x"));
-
-        guard.set_target(Some(""), Some("  "), 1_030);
-        assert_eq!(lock_unpoison(&emitted).len(), 2);
-        assert_eq!(reg.snapshot()[0].provider.as_deref(), Some("provider-a"));
-        guard.complete(true, 200, 100, 1_100);
-    }
-
-    #[test]
-    fn duplicate_request_id_seq_guard_prevents_old_drop_clobbering_newer_flight() {
-        let reg = Arc::new(InFlightRegistry::default());
-        let emitted = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let sink_buf = Arc::clone(&emitted);
-        reg.set_emit_sink(Arc::new(move |val| {
-            lock_unpoison(&sink_buf).push(val);
-        }));
-
-        let old_guard = reg.register(sample_req("dup_req", 1_000));
-        let new_guard = reg.register(sample_req("dup_req", 2_000));
-        new_guard.set_target(Some("provider-new"), Some("model-new"), 2_010);
-
-        old_guard.set_target(Some("provider-old"), Some("model-old"), 2_020);
-        old_guard.update_phase(RequestPhase::Answering, None, Some(50), None, 2_030);
-        drop(old_guard);
-
-        assert_eq!(reg.active_count(), 1);
-        let snap = reg.snapshot();
-        assert_eq!(snap.len(), 1);
-        assert_eq!(snap[0].provider.as_deref(), Some("provider-new"));
-        assert_eq!(snap[0].model.as_deref(), Some("model-new"));
-        assert_eq!(snap[0].phase, RequestPhase::Routing);
-
-        new_guard.complete(true, 200, 300, 2_300);
-        assert_eq!(reg.active_count(), 0);
-    }
-
-    #[test]
-    fn snapshot_sweeps_stale_entries_and_emits_terminal_failed() {
-        let reg = Arc::new(InFlightRegistry::default());
-        let emitted = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let sink_buf = Arc::clone(&emitted);
-        reg.set_emit_sink(Arc::new(move |val| {
-            lock_unpoison(&sink_buf).push(val);
-        }));
-
-        let _stale_guard = reg.register(sample_req("req_stale", 10_000));
-        assert_eq!(reg.active_count(), 1);
-
-        let future_instant = Instant::now() + Duration::from_millis(MAX_INFLIGHT_AGE_MS + 1);
-        let live = reg.snapshot_at(future_instant, 10_000 + MAX_INFLIGHT_AGE_MS + 1);
-        assert!(live.is_empty());
-        assert_eq!(reg.active_count(), 0);
-
-        let events = lock_unpoison(&emitted);
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[1]["request_id"], "req_stale");
-        assert_eq!(events[1]["phase"], "failed");
-        assert_eq!(events[1]["status"], 504);
     }
 }

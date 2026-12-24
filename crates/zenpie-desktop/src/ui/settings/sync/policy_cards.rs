@@ -1,0 +1,286 @@
+use super::SyncCardActions;
+use crate::tokens::{Palette, size, type_scale};
+use crate::ui::ShellView;
+use crate::ui::components::{
+    ContainerDynExt, c_alpha, hairline_h, label, mask_account, mono_text, section_heading,
+    segmented_control, tonal_section,
+};
+use crate::ui::state::format_bytes;
+use cpui::Ui;
+use cpui_icons::IconName;
+use zenpie_api::{SyncConflictPolicy, SyncStatus};
+
+#[inline(never)]
+fn sync_switch_row(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    title: &str,
+    badge: Option<&str>,
+    desc: &str,
+    val: &mut bool,
+    extra: &mut dyn FnMut(&mut Ui<'_>),
+) -> bool {
+    let mut changed = false;
+    hairline_h(ui, p);
+    ui.row()
+        .w_fill()
+        .items_center()
+        .justify_between()
+        .gap(16.0)
+        .show(|ui| {
+            ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
+                if let Some(b) = badge {
+                    ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
+                        label(ui, type_scale::BODY, p.text_primary, title);
+                        label(ui, type_scale::SUB, p.text_tertiary, b);
+                    });
+                } else {
+                    label(ui, type_scale::BODY, p.text_primary, title);
+                }
+                label(ui, type_scale::SUB, p.text_secondary, desc).w_fill();
+            });
+            ui.row().items_center().gap(8.0).show(|ui| {
+                extra(ui);
+                changed = ui.switch(val, "").changed();
+            });
+        });
+    changed
+}
+
+impl ShellView {
+    pub(super) fn render_sync_scope_and_automation_card(
+        &self,
+        ui: &mut Ui<'_>,
+        sync: &SyncStatus,
+        actions: &mut SyncCardActions,
+    ) {
+        let p = self.palette;
+        let rules_lbl = self.live.as_ref().map_or_else(
+            || "尚未创建".to_string(),
+            |l| match (
+                l.global_rules.exists,
+                l.global_rules.content.trim().is_empty(),
+            ) {
+                (true, false) => format!("已编写 · {}", format_bytes(l.global_rules.bytes as u64)),
+                (true, true) => "空文件".into(),
+                (false, _) => "尚未创建".into(),
+            },
+        );
+        let is_remote = self.is_remote_workspace();
+        let peers_desc = if sync.config.sync_secrets {
+            "同步远程服务器地址与备注，并加密同步它们的连接密钥"
+        } else {
+            "当前仅同步远程服务器地址与备注；开启下方「加密同步密钥」后将一并加密同步连接密钥"
+        };
+        let mut next_cfg = None;
+        let mut noop = |_: &mut Ui<'_>| {};
+
+        tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
+            section_heading(ui, &p, IconName::Settings, "同步范围与自动化", |_| {});
+            let upd = |f: fn(&mut zenpie_api::SyncConfigDto, bool), v: bool| {
+                let mut c = sync.config.clone();
+                f(&mut c, v);
+                c
+            };
+            let mut auto_sync = sync.config.auto_sync;
+            let mut next_conflict = None;
+            if sync_switch_row(
+                ui,
+                &p,
+                "后台自动双向同步",
+                None,
+                "按周期（默认 15 分钟）自动拉取与推送无冲突配置；未填写恢复口令时自动跳过密钥",
+                &mut auto_sync,
+                &mut noop,
+            ) {
+                next_cfg = Some(upd(|c, v| c.auto_sync = v, auto_sync));
+            }
+
+            hairline_h(ui, &p);
+            let is_manual = matches!(sync.config.conflict_policy, SyncConflictPolicy::Manual);
+            ui.row().w_fill().flex_wrap().items_center().justify_between().gap(16.0).show(|ui| {
+                ui.column().w_fill().min_w(200.0).gap(2.0).show(|ui| {
+                    label(ui, type_scale::BODY, p.text_primary, "遇到冲突时如何处理");
+                    label(
+                        ui,
+                        type_scale::SUB,
+                        p.text_secondary,
+                        "升级配置格式或本机改动较新时自动覆盖服务器旧版本，不弹窗打断；仅在需要逐项比对时切换到手动模式",
+                    )
+                    .w_fill();
+                });
+                let opts = ["智能覆盖（推荐）", "暂停手动选择"];
+                if let Some(idx) = segmented_control(ui, &p, &opts, usize::from(is_manual)) {
+                    next_conflict = Some(if idx == 1 { SyncConflictPolicy::Manual } else { SyncConflictPolicy::LatestWins });
+                }
+            });
+            if let Some(policy) = next_conflict {
+                let mut c = sync.config.clone();
+                c.conflict_policy = policy;
+                next_cfg = Some(c);
+            }
+
+            let mut sync_rules = sync.config.sync_agents_md;
+            if sync_switch_row(
+                ui,
+                &p,
+                "同步全局规则（AGENTS.md）",
+                Some(&rules_lbl),
+                "同步后自动更新本机已接管的 AI 工具规则",
+                &mut sync_rules,
+                &mut |ui| {
+                    if ui.button("去编辑").ghost().disabled(is_remote).clicked() {
+                        actions.goto_agents_md = true;
+                    }
+                },
+            ) {
+                next_cfg = Some(upd(|c, v| c.sync_agents_md = v, sync_rules));
+            }
+
+            let mut sync_prefs = sync.config.sync_desktop_prefs;
+            if sync_switch_row(
+                ui,
+                &p,
+                "同步外观与界面偏好",
+                None,
+                "同步 Google 配色、深浅外观、缩放、插件页分类、用量卡片排序与隐藏、列表筛选与选择状态、自动更新偏好，以及 AI 工具插件设置；自动忽略各台电脑不同的窗口尺寸与位置",
+                &mut sync_prefs,
+                &mut noop,
+            ) {
+                next_cfg = Some(upd(|c, v| c.sync_desktop_prefs = v, sync_prefs));
+            }
+
+            let mut sync_peers = sync.config.sync_peers_template;
+            if sync_switch_row(
+                ui,
+                &p,
+                "同步远程服务器列表与连接密钥",
+                None,
+                peers_desc,
+                &mut sync_peers,
+                &mut noop,
+            ) {
+                next_cfg = Some(upd(|c, v| c.sync_peers_template = v, sync_peers));
+            }
+        });
+
+        if next_cfg.is_some() {
+            actions.update_cfg = next_cfg;
+        }
+    }
+
+    pub(super) fn render_sync_secrets_card(
+        &self,
+        ui: &mut Ui<'_>,
+        sync: &SyncStatus,
+        generated_key: Option<&str>,
+        hide: bool,
+        reveal_key: &mut bool,
+        actions: &mut SyncCardActions,
+    ) {
+        let p = self.palette;
+        let mut sync_secrets = sync.config.sync_secrets;
+        let fp_desc = if sync.config.sync_secrets {
+            match &sync.config.sync_key_fingerprint {
+                Some(fp) => format!(
+                    "已开启加密同步（口令指纹 {} · 请确保同步仓库为私有）",
+                    mask_account(fp, hide)
+                ),
+                None => {
+                    "已开启密钥同步，但尚未设置恢复口令。请先生成新口令或填写另一台电脑的口令。"
+                        .into()
+                }
+            }
+        } else {
+            "默认关闭，不会向仓库上传任何 API 密钥；开启前请确保同步仓库为私有仓库。".into()
+        };
+
+        tonal_section(ui, &p).p(20.0).gap(12.0).show(|ui| {
+            section_heading(ui, &p, IconName::Key, "端到端加密同步密钥", |ui| {
+                if ui.button("填写恢复口令").ghost().clicked() {
+                    actions.open_config_sheet = Some((sync.config.clone(), true));
+                }
+                if ui.button("生成恢复口令").outline().clicked() {
+                    let mut c = sync.config.clone();
+                    c.sync_secrets = true;
+                    c.generate_sync_key = true;
+                    actions.update_cfg = Some(c);
+                }
+                if ui.switch(&mut sync_secrets, "").changed() {
+                    let mut c = sync.config.clone();
+                    c.sync_secrets = sync_secrets;
+                    actions.update_cfg = Some(c);
+                }
+            });
+            label(ui, type_scale::SUB, p.text_secondary, &fp_desc).w_fill();
+
+            if let Some(phrase) = generated_key {
+                let shown = if *reveal_key && !hide {
+                    phrase.to_string()
+                } else {
+                    mask_account(phrase, true)
+                };
+                let bg = c_alpha(p.warn, if p.is_dark() { 0.14 } else { 0.08 });
+                ui.row()
+                    .w_fill()
+                    .p(12.0)
+                    .rounded(size::CARD_RADIUS)
+                    .bg(bg)
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(12.0)
+                    .show(|ui| {
+                        ui.column().w_fill().min_w(220.0).gap(4.0).show(|ui| {
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.warn,
+                                "一次性同步恢复口令（请妥善保存，其他电脑填写后才能解密同步的密钥）：",
+                            )
+                            .w_fill();
+                            mono_text(ui, p.text_primary, &shown).w_fill().selectable();
+                        });
+                        ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
+                            let (lbl, icon) = if *reveal_key {
+                                ("隐藏", IconName::EyeOff)
+                            } else {
+                                ("显示", IconName::Eye)
+                            };
+                            if ui.button(lbl).icon(icon).ghost().clicked() {
+                                *reveal_key = !*reveal_key;
+                            }
+                            if ui.button("复制").icon(IconName::Copy).outline().clicked() {
+                                actions.copy_phrase = Some(phrase.to_string());
+                            }
+                            if ui.button("我已保存").ghost().clicked() {
+                                actions.clear_generated_key = true;
+                            }
+                        });
+                    });
+            }
+        });
+    }
+
+    pub(super) fn render_offline_backup_card(
+        &self,
+        ui: &mut Ui<'_>,
+        actions: &mut SyncCardActions,
+    ) {
+        let p = self.palette;
+        tonal_section(ui, &p).p(20.0).gap(10.0).show(|ui| {
+            section_heading(ui, &p, IconName::FileText, "离线备份与迁移", |ui| {
+                if ui.button("离线导入 / 导出").icon(IconName::FileText).outline().clicked() {
+                    actions.open_snapshot_sheet = true;
+                }
+            });
+            label(
+                ui,
+                type_scale::SUB,
+                p.text_secondary,
+                "不依赖同步插件或网络，可将当前配置导出为 JSON 文本复制到另一台电脑导入；导入时会自动使用目标电脑的主密钥重新加密保存。",
+            )
+            .w_fill();
+        });
+    }
+}

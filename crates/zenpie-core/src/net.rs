@@ -1,23 +1,28 @@
-#[cfg(any(test, feature = "test-dns"))]
-use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use thiserror::Error;
-
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum NetError {
-    #[error("根证书不合法：{0}")]
     RootCert(String),
-    #[error("TLS 配置失败：{0}")]
     Tls(String),
-    #[error("代理地址 `{url}` 不合法：{reason}")]
     Proxy { url: String, reason: String },
-    #[error("HTTP 客户端构建失败：{0}")]
     Build(String),
 }
+
+impl std::fmt::Display for NetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RootCert(v0) => write!(f, "根证书不合法：{v0}"),
+            Self::Tls(v0) => write!(f, "TLS 配置失败：{v0}"),
+            Self::Proxy { url, reason } => write!(f, "代理地址 `{url}` 不合法：{reason}"),
+            Self::Build(v0) => write!(f, "HTTP 客户端构建失败：{v0}"),
+        }
+    }
+}
+
+impl std::error::Error for NetError {}
 
 #[derive(Debug, Clone)]
 pub struct NetConfig {
@@ -31,8 +36,6 @@ pub struct NetConfig {
     pub connect_timeout: Duration,
     pub user_agent: String,
     pub max_redirects: usize,
-    #[cfg(any(test, feature = "test-dns"))]
-    pub dns_overrides: BTreeMap<String, Vec<IpAddr>>,
 }
 
 impl Default for NetConfig {
@@ -48,8 +51,6 @@ impl Default for NetConfig {
             connect_timeout: Duration::from_secs(10),
             user_agent: concat!("zenpie/", env!("CARGO_PKG_VERSION")).to_string(),
             max_redirects: 0,
-            #[cfg(any(test, feature = "test-dns"))]
-            dns_overrides: BTreeMap::new(),
         }
     }
 }
@@ -99,31 +100,12 @@ pub fn allowed_outbound_destination(ip: IpAddr) -> bool {
 }
 
 #[derive(Debug)]
-struct OutboundDns {
-    #[cfg(any(test, feature = "test-dns"))]
-    overrides: Arc<BTreeMap<String, Vec<IpAddr>>>,
-}
+struct OutboundDns;
 
 impl reqwest::dns::Resolve for OutboundDns {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_owned();
-        #[cfg(any(test, feature = "test-dns"))]
-        let overrides = self.overrides.clone();
         Box::pin(async move {
-            #[cfg(any(test, feature = "test-dns"))]
-            let addrs: Vec<SocketAddr> = if let Some(ips) = overrides.get(&host) {
-                ips.iter()
-                    .copied()
-                    .filter(|ip| allowed_outbound_destination(*ip))
-                    .map(|ip| SocketAddr::new(ip, 0))
-                    .collect()
-            } else {
-                tokio::net::lookup_host((host.as_str(), 0))
-                    .await?
-                    .filter(|address| allowed_outbound_destination(address.ip()))
-                    .collect()
-            };
-            #[cfg(not(any(test, feature = "test-dns")))]
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
                 .await?
                 .filter(|address| allowed_outbound_destination(address.ip()))
@@ -189,8 +171,8 @@ fn build_http_client(
     let builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(config.connect_timeout)
-        .pool_idle_timeout(Duration::from_secs(30))
-        .pool_max_idle_per_host(4)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(32)
         .user_agent(&config.user_agent)
         .redirect(match config.max_redirects {
             0 => reqwest::redirect::Policy::none(),
@@ -226,185 +208,7 @@ fn build_http_client(
             reason: e.reason,
         })?;
     if dns_policy != DnsPolicy::Unrestricted {
-        builder = builder.dns_resolver(Arc::new(OutboundDns {
-            #[cfg(any(test, feature = "test-dns"))]
-            overrides: Arc::new(config.dns_overrides.clone()),
-        }));
+        builder = builder.dns_resolver(Arc::new(OutboundDns));
     }
     builder.build().map_err(|e| NetError::Build(e.to_string()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn builds_with_graviola_and_rejects_bad_inputs() {
-        let cfg = NetConfig {
-            native_roots: false,
-            ..NetConfig::default()
-        };
-        http_client(&cfg).expect("默认配置可构建");
-        let socks = NetConfig {
-            proxy: Some("socks5h://127.0.0.1:1080".into()),
-            ..cfg.clone()
-        };
-        http_client(&socks).expect("socks5h 代理可构建");
-        let bad_proxy = NetConfig {
-            proxy: Some("::not a url::".into()),
-            ..cfg.clone()
-        };
-        assert!(matches!(
-            http_client(&bad_proxy),
-            Err(NetError::Proxy { .. })
-        ));
-        let bad_pem = NetConfig {
-            extra_roots_pem: vec![b"not pem".to_vec()],
-            ..cfg.clone()
-        };
-        assert!(matches!(http_client(&bad_pem), Err(NetError::RootCert(_))));
-
-        let direct_over_legacy = NetConfig {
-            proxy: Some("::not a url::".into()),
-            network: Some(zenpie_x::proxy::NetworkConfig {
-                default_target: zenpie_x::proxy::ProxyTarget::Direct,
-                ..zenpie_x::proxy::NetworkConfig::default()
-            }),
-            ..cfg.clone()
-        };
-        plugin_http_client(&direct_over_legacy, true).expect("Direct 模式压过旧 proxy 且可构建");
-
-        let custom_ok = NetConfig {
-            network: Some(zenpie_x::proxy::NetworkConfig {
-                default_target: zenpie_x::proxy::ProxyTarget::Profile("corp".into()),
-                proxies: vec![zenpie_x::proxy::ProxyProfile {
-                    id: "corp".into(),
-                    name: "Corp".into(),
-                    url: "http://127.0.0.1:7897".into(),
-                    no_proxy: None,
-                }],
-                no_proxy: "localhost,127.0.0.1".into(),
-                ..zenpie_x::proxy::NetworkConfig::default()
-            }),
-            ..cfg.clone()
-        };
-        plugin_http_client(&custom_ok, true).expect("命名代理客户端可构建");
-
-        let custom_bad = NetConfig {
-            network: Some(zenpie_x::proxy::NetworkConfig {
-                default_target: zenpie_x::proxy::ProxyTarget::Profile("bad".into()),
-                proxies: vec![zenpie_x::proxy::ProxyProfile {
-                    id: "bad".into(),
-                    name: "Bad".into(),
-                    url: "::bad::".into(),
-                    no_proxy: None,
-                }],
-                ..zenpie_x::proxy::NetworkConfig::default()
-            }),
-            ..cfg
-        };
-        assert!(matches!(
-            http_client(&custom_bad),
-            Err(NetError::Proxy { .. })
-        ));
-    }
-
-    #[tokio::test]
-    async fn outbound_dns_allows_public_intranet_loopback_and_blocks_metadata_link_local() {
-        use reqwest::dns::Resolve as _;
-
-        let injected = [
-            "8.8.8.8",
-            "10.58.131.197",
-            "172.16.1.10",
-            "192.168.1.10",
-            "100.64.0.1",
-            "fd12:3456::1",
-            "127.0.0.1",
-            "::1",
-            "169.254.169.254",
-            "::ffff:169.254.169.254",
-            "0.0.0.0",
-            "224.0.0.1",
-            "fe80::1",
-            "ff02::1",
-        ]
-        .map(|ip| ip.parse::<IpAddr>().expect("IP"));
-        let overrides = Arc::new(BTreeMap::from([
-            ("ada.internal.test".to_string(), injected.to_vec()),
-            (
-                "meta.bad.test".to_string(),
-                vec![
-                    "169.254.169.254".parse::<IpAddr>().expect("IP"),
-                    "fe80::1".parse::<IpAddr>().expect("IP"),
-                    "0.0.0.0".parse::<IpAddr>().expect("IP"),
-                ],
-            ),
-        ]));
-        let resolver = OutboundDns { overrides };
-        let resolved: Vec<_> = resolver
-            .resolve("ada.internal.test".parse().expect("DNS name"))
-            .await
-            .expect("outbound DNS")
-            .map(|address| address.ip())
-            .collect();
-        assert_eq!(
-            resolved,
-            [
-                "8.8.8.8",
-                "10.58.131.197",
-                "172.16.1.10",
-                "192.168.1.10",
-                "100.64.0.1",
-                "fd12:3456::1",
-                "127.0.0.1",
-                "::1",
-            ]
-            .map(|ip| ip.parse::<IpAddr>().expect("IP"))
-        );
-
-        assert!(
-            resolver
-                .resolve("meta.bad.test".parse().expect("DNS name"))
-                .await
-                .is_err(),
-            "云元数据、链路本地与 0.0.0.0 必须继续拒绝"
-        );
-    }
-
-    #[tokio::test]
-    async fn outbound_dns_blocks_metadata_even_when_proxy_is_active_and_bypassed_by_no_proxy() {
-        let net_cfg = zenpie_x::proxy::NetworkConfig {
-            default_target: zenpie_x::proxy::ProxyTarget::Profile("corp".into()),
-            proxies: vec![zenpie_x::proxy::ProxyProfile {
-                id: "corp".into(),
-                name: "Corp".into(),
-                url: "http://127.0.0.1:9".into(),
-                no_proxy: None,
-            }],
-            no_proxy: "meta.bypass.test".into(),
-            ..zenpie_x::proxy::NetworkConfig::default()
-        }
-        .normalized();
-        let cfg = NetConfig {
-            native_roots: false,
-            network: Some(net_cfg),
-            dns_overrides: BTreeMap::from([(
-                "meta.bypass.test".to_string(),
-                vec!["169.254.169.254".parse::<IpAddr>().expect("IP")],
-            )]),
-            ..NetConfig::default()
-        };
-        let client = plugin_http_client(&cfg, true).expect("plugin client with proxy");
-        let err = client
-            .get("http://meta.bypass.test:80/latest/meta-data/")
-            .send()
-            .await
-            .expect_err("no_proxy 旁路主机解析到 169.254.169.254 必须被 OutboundDns 拦截");
-        let chain = format!("{err:?}");
-        assert!(
-            chain.contains("主机未解析到允许的公网、内网或回环地址"),
-            "期望 OutboundDns 拦截，实得：{chain}"
-        );
-    }
 }

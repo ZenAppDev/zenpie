@@ -42,66 +42,55 @@ pub struct TraceHop {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct RouteDecisionTrace {
-    #[serde(default)]
     pub status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub affinity: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub affinity_break_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub chosen_candidate: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_timeout_ms: Option<u64>,
-    #[serde(default)]
     pub latency_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct RouterStatus {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
-    #[serde(default)]
     pub groups: Vec<RouterGroupStatus>,
-    #[serde(default)]
     pub affinity: AffinityStats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct RouterGroupStatus {
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub sample_count: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub p50_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub p90_ms: Option<u64>,
-    #[serde(default)]
     pub effective_timeout_ms: u64,
-    #[serde(default)]
     pub breaker_state: String,
-    #[serde(default)]
     pub cooldown_remaining_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct AffinityStats {
-    #[serde(default)]
     pub entries: usize,
-    #[serde(default)]
     pub capacity: usize,
-    #[serde(default)]
     pub hits: u64,
-    #[serde(default)]
     pub created: u64,
-    #[serde(default)]
     pub broken: u64,
-    #[serde(default)]
     pub hit_rate: f64,
 }
 
@@ -278,14 +267,15 @@ impl<'de> Deserialize<'de> for ProxyTargetDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct NetworkScopeRoutesDto {
-    #[serde(default, skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    #[serde(skip_serializing_if = "ProxyTargetDto::is_inherit")]
     pub ota_update: ProxyTargetDto,
-    #[serde(default, skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    #[serde(skip_serializing_if = "ProxyTargetDto::is_inherit")]
     pub git_sync: ProxyTargetDto,
-    #[serde(default, skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    #[serde(skip_serializing_if = "ProxyTargetDto::is_inherit")]
     pub plugin_registry: ProxyTargetDto,
-    #[serde(default, skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    #[serde(skip_serializing_if = "ProxyTargetDto::is_inherit")]
     pub mcp_and_tools: ProxyTargetDto,
 }
 
@@ -300,24 +290,24 @@ impl NetworkScopeRoutesDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct NetworkConfigDto {
     #[serde(default = "default_proxy_target_system")]
     pub default_target: ProxyTargetDto,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub proxies: Vec<ProxyProfileDto>,
-    #[serde(default)]
     pub no_proxy: String,
-    #[serde(default, skip_serializing_if = "NetworkScopeRoutesDto::is_default")]
+    #[serde(skip_serializing_if = "NetworkScopeRoutesDto::is_default")]
     pub scopes: NetworkScopeRoutesDto,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub provider_routes: BTreeMap<String, ProxyTargetDto>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_routes: BTreeMap<String, ProxyTargetDto>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_routes: BTreeMap<String, ProxyTargetDto>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_source: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_proxy: Option<String>,
 }
 
@@ -338,14 +328,15 @@ impl Default for NetworkConfigDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct NetworkTestRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<NetworkConfigDto>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub test_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<ProxyTargetDto>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy_url: Option<String>,
 }
 
@@ -376,12 +367,10 @@ pub struct LogTailResponse {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ClearLogsResult {
-    #[serde(default)]
     pub freed_bytes: u64,
-    #[serde(default)]
     pub removed_files: usize,
-    #[serde(default)]
     pub truncated_files: usize,
 }
 

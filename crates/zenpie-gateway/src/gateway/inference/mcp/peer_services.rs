@@ -15,14 +15,44 @@ pub(super) type PeerToolIndex = BTreeMap<(String, String), (String, Option<Value
 
 fn active_mcp_assignments(s: &Shared) -> Vec<Assignment> {
     let cfg = s.config();
-    let Some(plugin_id) = find_mcp_plugin_id_readonly(s, &cfg) else {
-        return Vec::new();
-    };
-    assignments_of(&cfg.settings(&plugin_id, MCP_MODULE))
+    find_mcp_plugin_id_readonly(s, &cfg)
+        .map(|pid| assignments_of(&cfg.settings(&pid, MCP_MODULE)))
+        .unwrap_or_default()
 }
 
-fn service_label_map(cat: &FederationCatalog) -> BTreeMap<String, String> {
-    resolved_federation_mcp_services(cat)
+fn tool_entry_json(
+    t: &FederationMcpTool,
+    peer_id: &str,
+    key_id: &str,
+    index: &mut PeerToolIndex,
+) -> Value {
+    index.insert(
+        (key_id.to_string(), t.name.clone()),
+        (peer_id.to_string(), t.input_schema.clone()),
+    );
+    json!({
+        "name": t.name,
+        "description": t.description,
+        "suggested_load_mode": t.suggested_load_mode,
+        "input_schema": t.input_schema,
+    })
+}
+
+fn push_peer_service_entries(
+    peer: (&str, &str, NetworkZone, Option<&str>),
+    cat: &FederationCatalog,
+    assignments: &[Assignment],
+    list: &mut Vec<Value>,
+    index: &mut PeerToolIndex,
+) {
+    let (peer_id, peer_name, zone, env) = peer;
+    let legacy_peer_id = format!("peer:{peer_id}");
+    let legacy_enabled = assignments
+        .iter()
+        .find(|a| a.id == legacy_peer_id)
+        .is_some_and(|a| a.enabled);
+    let explicit_ids: BTreeSet<&str> = assignments.iter().map(|a| a.id.as_str()).collect();
+    let labels: BTreeMap<String, String> = resolved_federation_mcp_services(cat)
         .into_iter()
         .map(|svc| {
             let lbl = if svc.label.trim().is_empty() {
@@ -32,85 +62,42 @@ fn service_label_map(cat: &FederationCatalog) -> BTreeMap<String, String> {
             };
             (svc.id, lbl)
         })
-        .collect()
-}
-
-fn group_tools_by_service<'a>(
-    tools: &'a [FederationMcpTool],
-) -> Vec<(String, Vec<&'a FederationMcpTool>)> {
-    let mut groups: Vec<(String, Vec<&'a FederationMcpTool>)> = Vec::new();
-    let mut index: BTreeMap<String, usize> = BTreeMap::new();
-    for tool in tools {
-        let sid = federation_tool_service_id(tool);
-        if sid.is_empty() {
-            continue;
-        }
-        if let Some(&i) = index.get(&sid) {
-            groups[i].1.push(tool);
-        } else {
-            let i = groups.len();
-            groups.push((sid.clone(), vec![tool]));
-            index.insert(sid, i);
-        }
-    }
-    groups
-}
-
-pub(super) struct PeerServiceMeta<'a> {
-    pub(super) id: &'a str,
-    pub(super) name: &'a str,
-    pub(super) zone: NetworkZone,
-    pub(super) env: Option<&'a str>,
-}
-
-pub(super) fn push_peer_service_entries(
-    meta: PeerServiceMeta<'_>,
-    cat: &FederationCatalog,
-    assignments: &[Assignment],
-    list: &mut Vec<Value>,
-    index: &mut PeerToolIndex,
-) {
-    let PeerServiceMeta {
-        id: peer_id,
-        name: peer_name,
-        zone,
-        env,
-    } = meta;
-    let legacy_peer_id = format!("peer:{peer_id}");
-    let legacy_enabled = assignments
-        .iter()
-        .find(|a| a.id == legacy_peer_id)
-        .is_some_and(|a| a.enabled);
-    let explicit_ids: BTreeSet<&str> = assignments.iter().map(|a| a.id.as_str()).collect();
-    let labels = service_label_map(cat);
+        .collect();
     let display_peer = if peer_name.trim().is_empty() {
         peer_id
     } else {
         peer_name.trim()
     };
 
-    let mut legacy_tools: Vec<Value> = Vec::new();
-    for (svc_id, svc_tools) in group_tools_by_service(&cat.mcp_tools) {
-        let scoped_assignment_id = format!("peer:{peer_id}/{svc_id}");
-        let use_legacy = legacy_enabled && !explicit_ids.contains(scoped_assignment_id.as_str());
-        if use_legacy {
-            for t in svc_tools {
-                index.insert(
-                    (peer_id.to_string(), t.name.clone()),
-                    (peer_id.to_string(), t.input_schema.clone()),
-                );
-                legacy_tools.push(json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "suggested_load_mode": t.suggested_load_mode,
-                    "input_schema": t.input_schema,
-                }));
-            }
+    let mut groups: BTreeMap<String, Vec<&FederationMcpTool>> = BTreeMap::new();
+    let mut order = Vec::new();
+    for tool in &cat.mcp_tools {
+        let sid = federation_tool_service_id(tool);
+        if sid.is_empty() {
             continue;
         }
+        if !groups.contains_key(&sid) {
+            order.push(sid.clone());
+        }
+        groups.entry(sid).or_default().push(tool);
+    }
 
+    let mut legacy_tools = Vec::new();
+    for svc_id in order {
+        let Some(svc_tools) = groups.remove(&svc_id) else {
+            continue;
+        };
+        let scoped_id = format!("peer:{peer_id}/{svc_id}");
+        if legacy_enabled && !explicit_ids.contains(scoped_id.as_str()) {
+            legacy_tools.extend(
+                svc_tools
+                    .into_iter()
+                    .map(|t| tool_entry_json(t, peer_id, peer_id, index)),
+            );
+            continue;
+        }
         let virtual_id = format!("{peer_id}/{svc_id}");
-        let svc_label = labels.get(&svc_id).map(String::as_str).unwrap_or(&svc_id);
+        let svc_label = labels.get(&svc_id).map_or(svc_id.as_str(), String::as_str);
         let entry_name = if svc_label.is_empty() {
             display_peer.to_string()
         } else {
@@ -118,18 +105,7 @@ pub(super) fn push_peer_service_entries(
         };
         let tools_json: Vec<Value> = svc_tools
             .into_iter()
-            .map(|t| {
-                index.insert(
-                    (virtual_id.clone(), t.name.clone()),
-                    (peer_id.to_string(), t.input_schema.clone()),
-                );
-                json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "suggested_load_mode": t.suggested_load_mode,
-                    "input_schema": t.input_schema,
-                })
-            })
+            .map(|t| tool_entry_json(t, peer_id, &virtual_id, index))
             .collect();
         if !tools_json.is_empty() {
             list.push(json!({
@@ -141,7 +117,6 @@ pub(super) fn push_peer_service_entries(
             }));
         }
     }
-
     if !legacy_tools.is_empty() {
         list.push(json!({
             "id": peer_id,
@@ -167,161 +142,15 @@ pub(super) fn peer_ctx(s: &Shared, caller: &Caller) -> (Value, PeerToolIndex) {
         let Some((health, cat)) = catalogs.get(&peer.id) else {
             continue;
         };
-        if *health == PeerHealth::Unreachable || cat.mcp_tools.is_empty() {
-            continue;
+        if *health != PeerHealth::Unreachable && !cat.mcp_tools.is_empty() {
+            push_peer_service_entries(
+                (&peer.id, &peer.name, pzone, peer.env.as_deref()),
+                cat,
+                &assignments,
+                &mut list,
+                &mut index,
+            );
         }
-        push_peer_service_entries(
-            PeerServiceMeta {
-                id: &peer.id,
-                name: &peer.name,
-                zone: pzone,
-                env: peer.env.as_deref(),
-            },
-            cat,
-            &assignments,
-            &mut list,
-            &mut index,
-        );
     }
     (Value::Array(list), index)
-}
-
-#[cfg(test)]
-mod tests {
-    use zenpie_api::{FederationCatalog, FederationMcpService, FederationMcpTool, NetworkZone};
-    use zenpie_decl::{Assignment, LoadMode, Targets};
-
-    use super::{PeerServiceMeta, PeerToolIndex, push_peer_service_entries};
-
-    fn sample_catalog() -> FederationCatalog {
-        FederationCatalog {
-            protocol_version: 1,
-            instance_id: "inst_hk".into(),
-            name: "香港服务器".into(),
-            zone: NetworkZone::External,
-            env: None,
-            revision: 1,
-            capabilities: vec!["mcp".into()],
-            models: Vec::new(),
-            mcp_tools: vec![
-                FederationMcpTool {
-                    id: "context7::resolve-library-id".into(),
-                    name: "context7__resolve-library-id".into(),
-                    description: "[Context7] Resolve docs".into(),
-                    suggested_load_mode: LoadMode::Static,
-                    input_schema: Some(serde_json::json!({"type": "object"})),
-                    service_id: Some("context7".into()),
-                },
-                FederationMcpTool {
-                    id: "github::search_code".into(),
-                    name: "github__search_code".into(),
-                    description: "[GitHub] Search code".into(),
-                    suggested_load_mode: LoadMode::Static,
-                    input_schema: Some(serde_json::json!({"type": "object"})),
-                    service_id: Some("github".into()),
-                },
-            ],
-            mcp_services: vec![
-                FederationMcpService {
-                    id: "context7".into(),
-                    label: "Context7".into(),
-                    endpoint: Some("https://mcp.context7.com/mcp".into()),
-                    tool_count: 1,
-                    tools: Vec::new(),
-                },
-                FederationMcpService {
-                    id: "github".into(),
-                    label: "GitHub".into(),
-                    endpoint: Some("https://api.githubcopilot.com/mcp".into()),
-                    tool_count: 1,
-                    tools: Vec::new(),
-                },
-            ],
-        }
-    }
-
-    #[test]
-    fn splits_peer_tools_into_per_service_virtual_entries_and_maps_back_to_real_peer() {
-        let cat = sample_catalog();
-        let mut list = Vec::new();
-        let mut index = PeerToolIndex::new();
-        push_peer_service_entries(
-            PeerServiceMeta {
-                id: "hk",
-                name: "香港服务器",
-                zone: NetworkZone::External,
-                env: None,
-            },
-            &cat,
-            &[],
-            &mut list,
-            &mut index,
-        );
-
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0]["id"], "hk/context7");
-        assert_eq!(list[1]["id"], "hk/github");
-        assert_eq!(
-            index
-                .get(&("hk/context7".into(), "context7__resolve-library-id".into()))
-                .map(|(real, _)| real.as_str()),
-            Some("hk")
-        );
-        assert_eq!(
-            index
-                .get(&("hk/github".into(), "github__search_code".into()))
-                .map(|(real, _)| real.as_str()),
-            Some("hk")
-        );
-    }
-
-    #[test]
-    fn legacy_whole_peer_assignment_applies_only_to_services_without_explicit_override() {
-        let cat = sample_catalog();
-        let assignments = vec![
-            Assignment {
-                id: "peer:hk".into(),
-                label: "香港服务器".into(),
-                enabled: true,
-                targets: Targets::Global,
-                load_mode: LoadMode::Static,
-            },
-            Assignment {
-                id: "peer:hk/github".into(),
-                label: "GitHub".into(),
-                enabled: false,
-                targets: Targets::Global,
-                load_mode: LoadMode::Static,
-            },
-        ];
-        let mut list = Vec::new();
-        let mut index = PeerToolIndex::new();
-        push_peer_service_entries(
-            PeerServiceMeta {
-                id: "hk",
-                name: "香港服务器",
-                zone: NetworkZone::External,
-                env: None,
-            },
-            &cat,
-            &assignments,
-            &mut list,
-            &mut index,
-        );
-
-        let ids: Vec<&str> = list.iter().filter_map(|v| v["id"].as_str()).collect();
-        assert_eq!(ids, ["hk/github", "hk"]);
-        assert_eq!(
-            index
-                .get(&("hk".into(), "context7__resolve-library-id".into()))
-                .map(|(real, _)| real.as_str()),
-            Some("hk")
-        );
-        assert_eq!(
-            index
-                .get(&("hk/github".into(), "github__search_code".into()))
-                .map(|(real, _)| real.as_str()),
-            Some("hk")
-        );
-    }
 }

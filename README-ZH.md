@@ -86,18 +86,16 @@ zenpie key rotate <key-id>
 | --- | --- |
 | **`zenpie --tray`**（`zenpie-desktop`） | 独立常驻托盘进程：只运行原生托盘图标与按需弹出的浮窗/快捷菜单，确保本地 `zenpie serve` 网关运行并处理托盘侧更新；开机自启注册为 `--tray`；点击浮窗入口时拉起或聚焦独立 `zenpie --gui` 进程。macOS 下为 Accessory 模式（仅菜单栏，不占 Dock）。 |
 | **`zenpie --gui`**（`zenpie-desktop`） | 独立主界面进程（macOS Regular 模式，打开时显示 Dock 图标）：运行 `zenpie-agent` 加载本机 `skills` 与 `agent` 插件，管理 `$ZENPIE_SKILLS/**` 下按提交锁定的远端技能与用户自建本地技能，在不破坏原格式的前提下写入工具配置；依据 `zenpie-decl` 声明渲染插件的设置表单、快捷动作与状态视图；顶栏在「本机」与「远程服务器」工作区之间切换；连接本地 `zenpie serve`（未运行时自动拉起）。关闭主窗口即同步保存当前页与窗口位置/最大化状态并退出进程，不停止托盘和网关。 |
-| **`zenpie serve`**（`zenpie-gateway`） | 在 `:3625` 提供 AI 推理接口与 `/mcp`，在 `:3626` 提供带密钥鉴权的管理接口。宿主只保留底层基础能力：动态协议表、`{provider}/{model}` 直连、基于 `enc:v1:` 加密的供应商密钥池，以及同格式零改写透传。路由选路、协议转换、模型目录补全、用量记录与同步合并规划均交由插件承担，宿主不写死任何官方插件 ID，由 [`tests/deps`](tests/deps/src/plugin_boundary.rs) 持续检查。`zenpie-core`、`zenpie-host` 与 `zenpie-gateway` 零 C 代码编译；仅 `zenpie` 可执行入口按白名单启用 `mimalloc`（Windows MSVC 另启用 `vc-ltl`），加 `--no-default-features` 即可构建无头版本。 |
+| **`zenpie serve`**（`zenpie-gateway`） | 在 `:3625` 提供 AI 推理接口与 `/mcp`，在 `:3626` 提供带密钥鉴权的管理接口。宿主只保留底层基础能力：动态协议表、`{provider}/{model}` 直连、基于 `enc:v1:` 加密的供应商密钥池，以及同格式零改写透传。路由选路、协议转换、模型目录补全、用量记录与同步合并规划均交由插件承担。 |
 
 ## 插件生态
 
 - **已安装、插件市场与权限变更确认。** 提供**已安装**与**插件市场**两个视图，按**全部**、**核心组件**、**模型供应商**、**AI 工具**、**实用工具**、**请求处理**和**用量统计**七类筛选。每次安装以及每次新增权限，都需要核对取自插件源码的 SHA-256 摘要并逐项确认。[官方插件仓库](https://github.com/ZenAppDev/zenpie-plugins)
-- **Wasm 沙箱与声明式界面契约。** 可执行插件编译为 `.wasm` 文件，在纯 Rust 的 `wasmi` 沙箱中运行。插件不自带任意界面代码，而是通过 `zenpie-decl` 契约（[`crates/zenpie-decl/src/lib.rs`](crates/zenpie-decl/src/lib.rs)）声明设置字段、快捷动作与状态条目，由桌面端统一原生绘制。开发与自检使用 `zenpie-plugin`（开启 `testing` 特性可运行合规测试套件），界面声明可用 `zenpie-preview` 离线预览。[变更日志](CHANGELOG.md)
+- **Wasm 沙箱与声明式界面契约。** 可执行插件编译为 `.wasm` 文件，在 `wasmi` 沙箱中运行。插件不自带任意界面代码，而是通过 `zenpie-decl` 契约（[`crates/zenpie-decl/src/lib.rs`](crates/zenpie-decl/src/lib.rs)）声明设置字段、快捷动作与状态条目，由桌面端统一原生绘制。[变更日志](CHANGELOG.md)
 
 ## 开发指引
 
-通过 `rustup` 安装 Rust。[`rust-toolchain.toml`](rust-toolchain.toml) 跟随 `stable` 渠道并自动安装 `wasm32-unknown-unknown` 目标。
-
-PR 门禁会执行 `fmt`、`deps`、`gateway-zero-c`、`publishable` 与 `check-release`。`clippy` 与全量测试建议在本地运行，也会在手动触发 `workflow_dispatch` 且 `release_mode=none` 时执行。
+通过 `rustup` 安装 Rust `stable`。PR 检查会执行 `cargo fmt --all --check`、`cargo check --workspace` 与桌面 crate 的 macOS 交叉检查。
 
 本地启动桌面端：`cargo run --locked -p zenpie -- --gui`；仅启动无头后台服务：`cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve`。
 

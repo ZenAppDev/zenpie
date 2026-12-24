@@ -10,6 +10,9 @@ use super::{
     Sources, check_plugin_id, io, normalize_repository, repositories_match,
 };
 
+const AUTO_UPDATE_STATE_SCHEMA_VERSION: u32 = 1;
+const LOCAL_PLUGINS_REV_FILE: &str = ".local-rev";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,9 +32,6 @@ pub struct InstallState {
 fn state_path(data_dir: &Path, id: &str) -> PathBuf {
     data_dir.join("plugin-state").join(format!("{id}.json"))
 }
-
-const AUTO_UPDATE_STATE_SCHEMA_VERSION: u32 = 1;
-const LOCAL_PLUGINS_REV_FILE: &str = ".local-rev";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -87,11 +87,30 @@ fn save_auto_update_state(data_dir: &Path, doc: &AutoUpdateStateFile) {
     let path = auto_update_state_path(data_dir);
     if doc.entries.is_empty() {
         let _ = zenpie_x::remove_if_exists(&path);
-        return;
-    }
-    if let Ok(bytes) = zenpie_x::json::to_vec_pretty(doc) {
+    } else if let Ok(bytes) = zenpie_x::json::to_vec_pretty(doc) {
         let _ = zenpie_x::atomic_write(&path, &bytes);
     }
+}
+
+fn update_auto_entry(
+    data_dir: &Path,
+    id: &str,
+    version: &str,
+    kind_fn: impl FnOnce(Option<&AutoUpdateEntry>) -> AutoUpdateEntryKind,
+) {
+    if check_plugin_id(id).is_err() || version.trim().is_empty() {
+        return;
+    }
+    let mut doc = load_auto_update_state(data_dir);
+    let kind = kind_fn(doc.entries.get(id));
+    doc.entries.insert(
+        id.to_string(),
+        AutoUpdateEntry {
+            version: version.to_string(),
+            kind,
+        },
+    );
+    save_auto_update_state(data_dir, &doc);
 }
 
 fn failure_backoff_secs(attempts: u32) -> u64 {
@@ -120,11 +139,7 @@ impl InstallState {
 
     pub fn remove(data_dir: &Path, id: &str) -> Result<(), DiscoveryError> {
         check_plugin_id(id)?;
-        match std::fs::remove_file(state_path(data_dir, id)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(io(e)),
-        }
+        zenpie_x::remove_if_exists(&state_path(data_dir, id)).map_err(io)
     }
 
     pub fn source_label(&self) -> String {
@@ -143,24 +158,24 @@ impl InstallState {
 
     pub fn is_official_source_label(source: &str) -> bool {
         let trimmed = source.trim();
-        if trimmed.eq_ignore_ascii_case(OFFICIAL_SOURCE_ID) {
-            return true;
-        }
-        let repo = trimmed.split('@').next().unwrap_or(trimmed);
-        repositories_match(repo, OFFICIAL_REPOSITORY)
+        trimmed.eq_ignore_ascii_case(OFFICIAL_SOURCE_ID)
+            || repositories_match(
+                trimmed.split('@').next().unwrap_or(trimmed),
+                OFFICIAL_REPOSITORY,
+            )
     }
 
     pub fn is_official_installed(data_dir: &Path, id: &str, fallback_source: &str) -> bool {
-        match Self::load(data_dir, id) {
-            Some(st) => st.is_official_registry(),
-            None => Self::is_official_source_label(fallback_source),
-        }
+        Self::load(data_dir, id).map_or_else(
+            || Self::is_official_source_label(fallback_source),
+            |st| st.is_official_registry(),
+        )
     }
 
     pub fn read_local_rev(plugins_dir: &Path) -> u64 {
         std::fs::read_to_string(plugins_dir.join(LOCAL_PLUGINS_REV_FILE))
             .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
+            .and_then(|s| s.trim().parse().ok())
             .unwrap_or(0)
     }
 
@@ -179,60 +194,36 @@ impl InstallState {
         latest_version: &str,
         now: u64,
     ) -> bool {
-        let doc = load_auto_update_state(data_dir);
-        let Some(entry) = doc.entries.get(id) else {
-            return false;
-        };
-        if entry.version != latest_version {
-            return false;
-        }
-        match entry.kind {
-            AutoUpdateEntryKind::ManualReview => true,
-            AutoUpdateEntryKind::Failed {
-                retry_after_unix, ..
-            } => now < retry_after_unix,
-        }
+        load_auto_update_state(data_dir)
+            .entries
+            .get(id)
+            .filter(|e| e.version == latest_version)
+            .is_some_and(|e| match e.kind {
+                AutoUpdateEntryKind::ManualReview => true,
+                AutoUpdateEntryKind::Failed {
+                    retry_after_unix, ..
+                } => now < retry_after_unix,
+            })
     }
 
     pub fn record_auto_update_manual_review(data_dir: &Path, id: &str, version: &str) {
-        if check_plugin_id(id).is_err() || version.trim().is_empty() {
-            return;
-        }
-        let mut doc = load_auto_update_state(data_dir);
-        doc.entries.insert(
-            id.to_string(),
-            AutoUpdateEntry {
-                version: version.to_string(),
-                kind: AutoUpdateEntryKind::ManualReview,
-            },
-        );
-        save_auto_update_state(data_dir, &doc);
+        update_auto_entry(data_dir, id, version, |_| AutoUpdateEntryKind::ManualReview);
     }
 
     pub fn record_auto_update_failure(data_dir: &Path, id: &str, version: &str, now: u64) {
-        if check_plugin_id(id).is_err() || version.trim().is_empty() {
-            return;
-        }
-        let mut doc = load_auto_update_state(data_dir);
-        let attempts = match doc.entries.get(id) {
-            Some(AutoUpdateEntry {
-                version: prev_ver,
-                kind: AutoUpdateEntryKind::Failed { attempts, .. },
-            }) if prev_ver == version => attempts.saturating_add(1),
-            _ => 1,
-        };
-        let retry_after_unix = now.saturating_add(failure_backoff_secs(attempts));
-        doc.entries.insert(
-            id.to_string(),
-            AutoUpdateEntry {
-                version: version.to_string(),
-                kind: AutoUpdateEntryKind::Failed {
-                    attempts,
-                    retry_after_unix,
-                },
-            },
-        );
-        save_auto_update_state(data_dir, &doc);
+        update_auto_entry(data_dir, id, version, |prev| {
+            let attempts = match prev {
+                Some(AutoUpdateEntry {
+                    version: pv,
+                    kind: AutoUpdateEntryKind::Failed { attempts, .. },
+                }) if pv == version => attempts.saturating_add(1),
+                _ => 1,
+            };
+            AutoUpdateEntryKind::Failed {
+                attempts,
+                retry_after_unix: now.saturating_add(failure_backoff_secs(attempts)),
+            }
+        });
     }
 
     pub fn clear_auto_update_suppression(data_dir: &Path, id: &str) {
@@ -365,28 +356,28 @@ fn find_matching_index<'a>(
     repository: &str,
     indexes: &'a BTreeMap<String, RegistryIndex>,
 ) -> Option<&'a RegistryIndex> {
-    if let Some(official) = indexes.get(OFFICIAL_SOURCE_ID)
-        && repositories_match(&official.repository, repository)
-        && official.get(id).is_some()
-    {
-        return Some(official);
-    }
+    let matches = |idx: &RegistryIndex| {
+        repositories_match(&idx.repository, repository) && idx.get(id).is_some()
+    };
     indexes
-        .values()
-        .find(|idx| repositories_match(&idx.repository, repository) && idx.get(id).is_some())
+        .get(OFFICIAL_SOURCE_ID)
+        .filter(|i| matches(i))
+        .or_else(|| indexes.values().find(|i| matches(i)))
 }
 
 fn find_matching_source<'a>(repository: &str, sources: &'a Sources) -> Option<&'a Source> {
-    if let Some(official) = sources.get(OFFICIAL_SOURCE_ID)
-        && official.enabled
-        && repositories_match(&official.repository, repository)
-    {
-        return Some(official);
-    }
+    let matches = |s: &Source| s.enabled && repositories_match(&s.repository, repository);
     sources
-        .sources
-        .iter()
-        .find(|s| s.enabled && repositories_match(&s.repository, repository))
+        .get(OFFICIAL_SOURCE_ID)
+        .filter(|s| matches(s))
+        .or_else(|| sources.sources.iter().find(|s| matches(s)))
+}
+
+fn load_manifest_in_dir(dir: &Path) -> Option<Manifest> {
+    let path = dir.join("plugin.toml");
+    path.is_file()
+        .then(|| Manifest::parse(&std::fs::read_to_string(path).ok()?).ok())
+        .flatten()
 }
 
 pub fn find_installed_plugins(plugins_dir: &Path) -> BTreeMap<String, (PathBuf, Manifest)> {
@@ -397,42 +388,24 @@ pub fn find_installed_plugins(plugins_dir: &Path) -> BTreeMap<String, (PathBuf, 
         .map(|e| e.path())
         .filter(|p| {
             p.is_dir()
-                && !p
-                    .file_name()
+                && p.file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with('.'))
+                    .is_some_and(|n| !n.starts_with('.'))
         })
         .collect();
     dirs.sort();
+    let is_named = |dir: &Path, id: &str| dir.file_name().and_then(|n| n.to_str()) == Some(id);
     let mut out: BTreeMap<String, (PathBuf, Manifest)> = BTreeMap::new();
     for dir in dirs {
-        let toml_path = dir.join("plugin.toml");
-        if !toml_path.is_file() {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&toml_path) else {
+        let Some(manifest) = load_manifest_in_dir(&dir).filter(|m| check_plugin_id(&m.id).is_ok())
+        else {
             continue;
         };
-        let Ok(manifest) = Manifest::parse(&text) else {
-            continue;
-        };
-        if check_plugin_id(&manifest.id).is_err() {
-            continue;
-        }
-        let is_canonical = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n == manifest.id);
-        match out.get(&manifest.id) {
-            Some((existing, _))
-                if existing
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n == manifest.id) => {}
-            Some(_) if !is_canonical => {}
-            _ => {
-                out.insert(manifest.id.clone(), (dir, manifest));
-            }
+        let keep_old = out.get(&manifest.id).is_some_and(|(existing, _)| {
+            is_named(existing, &manifest.id) || !is_named(&dir, &manifest.id)
+        });
+        if !keep_old {
+            out.insert(manifest.id.clone(), (dir, manifest));
         }
     }
     out
@@ -441,12 +414,8 @@ pub fn find_installed_plugins(plugins_dir: &Path) -> BTreeMap<String, (PathBuf, 
 pub fn find_installed_plugin_dir(plugins_dir: &Path, id: &str) -> Option<(PathBuf, Manifest)> {
     check_plugin_id(id).ok()?;
     let canonical = plugins_dir.join(id);
-    if canonical.join("plugin.toml").is_file()
-        && let Ok(text) = std::fs::read_to_string(canonical.join("plugin.toml"))
-        && let Ok(manifest) = Manifest::parse(&text)
-        && manifest.id == id
-    {
-        return Some((canonical, manifest));
+    if let Some(m) = load_manifest_in_dir(&canonical).filter(|m| m.id == id) {
+        return Some((canonical, m));
     }
     find_installed_plugins(plugins_dir).remove(id)
 }
@@ -462,11 +431,8 @@ pub fn matching_registry_source_for_local<'a>(
     }
     let src = find_matching_source(&manifest.repository, sources)?;
     let index = indexes.get(&src.id)?;
-    if !repositories_match(&index.repository, &src.repository) {
-        return None;
-    }
-    index.get(&manifest.id)?;
-    Some(src)
+    (repositories_match(&index.repository, &src.repository) && index.get(&manifest.id).is_some())
+        .then_some(src)
 }
 
 pub fn rebind_installed_to_registry(
@@ -484,17 +450,16 @@ pub fn rebind_installed_to_registry(
         ))
     })?;
     let prev = InstallState::load(data_dir, id);
-    let combined_sha256 = digest_dir(&dir, &manifest)
-        .ok()
-        .or_else(|| prev.as_ref().map(|p| p.combined_sha256.clone()))
-        .unwrap_or_default();
     let next = InstallState {
         source_id: Some(src.id.clone()),
         repository: src.repository.clone(),
         installed_version: manifest.version.clone(),
         installed_tag: None,
         package_sha256: None,
-        combined_sha256,
+        combined_sha256: digest_dir(&dir, &manifest)
+            .ok()
+            .or_else(|| prev.as_ref().map(|p| p.combined_sha256.clone()))
+            .unwrap_or_default(),
         pinned: prev.is_some_and(|p| p.pinned),
         origin_kind: "registry".into(),
     };
@@ -506,24 +471,17 @@ pub fn find_replacement_entry<'a>(
     old_id: &str,
     indexes: &'a BTreeMap<String, RegistryIndex>,
 ) -> Option<(&'a str, &'a RegistryEntry)> {
-    if let Some(official) = indexes.get(OFFICIAL_SOURCE_ID)
-        && let Some(entry) = official
-            .plugins
+    let find_in = |idx: &'a RegistryIndex| {
+        idx.plugins
             .iter()
             .find(|p| p.replaces.iter().any(|r| r == old_id))
-    {
-        return Some((OFFICIAL_SOURCE_ID, entry));
+    };
+    if let Some(e) = indexes.get(OFFICIAL_SOURCE_ID).and_then(find_in) {
+        return Some((OFFICIAL_SOURCE_ID, e));
     }
-    for (sid, idx) in indexes {
-        if let Some(entry) = idx
-            .plugins
-            .iter()
-            .find(|p| p.replaces.iter().any(|r| r == old_id))
-        {
-            return Some((sid.as_str(), entry));
-        }
-    }
-    None
+    indexes
+        .iter()
+        .find_map(|(sid, idx)| find_in(idx).map(|e| (sid.as_str(), e)))
 }
 
 pub fn resolve_installed_source_id(
@@ -531,53 +489,51 @@ pub fn resolve_installed_source_id(
     state: Option<&InstallState>,
     sources: &Sources,
 ) -> Result<String, DiscoveryError> {
-    match state {
-        Some(st) => {
-            if st.origin_kind == "repo_release" {
-                if !repositories_match(&st.repository, &manifest.repository) {
-                    return Err(DiscoveryError::Mismatch(format!(
-                        "插件 {} 的安装仓库 {} 与清单仓库 {} 不一致",
-                        manifest.id, st.repository, manifest.repository
-                    )));
-                }
-                let src = find_matching_source(&st.repository, sources).ok_or_else(|| {
-                    DiscoveryError::State(format!(
-                        "插件 {} 来自独立仓库，未匹配已启用的同源订阅源，不能从索引更新",
-                        manifest.id
-                    ))
-                })?;
-                return Ok(src.id.clone());
-            }
-            if st.origin_kind != "registry" {
-                return Err(DiscoveryError::State(format!(
-                    "插件 {} 是本地安装，不能从索引更新",
-                    manifest.id
-                )));
-            }
-            let sid = st.source_id.as_deref().ok_or_else(|| {
-                DiscoveryError::State(format!("插件 {} 是本地安装，不能从索引更新", manifest.id))
-            })?;
-            if let Some(src) = sources.get(sid)
-                && !normalize_repository(&st.repository).is_empty()
-                && !repositories_match(&src.repository, &st.repository)
-            {
-                return Err(DiscoveryError::Mismatch(format!(
-                    "订阅源 {sid} 的仓库 {} 与插件 {} 的安装记录 {} 不一致",
-                    src.repository, manifest.id, st.repository
-                )));
-            }
-            Ok(sid.to_string())
-        }
-        None => {
-            let src = find_matching_source(&manifest.repository, sources).ok_or_else(|| {
+    let Some(st) = state else {
+        return find_matching_source(&manifest.repository, sources)
+            .map(|s| s.id.clone())
+            .ok_or_else(|| {
                 DiscoveryError::State(format!(
                     "插件 {} 没有安装来源记录，且其声明仓库未匹配任何已启用的订阅源，不能从索引更新",
                     manifest.id
                 ))
-            })?;
-            Ok(src.id.clone())
+            });
+    };
+    if st.origin_kind == "repo_release" {
+        if !repositories_match(&st.repository, &manifest.repository) {
+            return Err(DiscoveryError::Mismatch(format!(
+                "插件 {} 的安装仓库 {} 与清单仓库 {} 不一致",
+                manifest.id, st.repository, manifest.repository
+            )));
         }
+        return find_matching_source(&st.repository, sources)
+            .map(|s| s.id.clone())
+            .ok_or_else(|| {
+                DiscoveryError::State(format!(
+                    "插件 {} 来自独立仓库，未匹配已启用的同源订阅源，不能从索引更新",
+                    manifest.id
+                ))
+            });
     }
+    if st.origin_kind != "registry" {
+        return Err(DiscoveryError::State(format!(
+            "插件 {} 是本地安装，不能从索引更新",
+            manifest.id
+        )));
+    }
+    let sid = st.source_id.as_deref().ok_or_else(|| {
+        DiscoveryError::State(format!("插件 {} 是本地安装，不能从索引更新", manifest.id))
+    })?;
+    if let Some(src) = sources.get(sid)
+        && !normalize_repository(&st.repository).is_empty()
+        && !repositories_match(&src.repository, &st.repository)
+    {
+        return Err(DiscoveryError::Mismatch(format!(
+            "订阅源 {sid} 的仓库 {} 与插件 {} 的安装记录 {} 不一致",
+            src.repository, manifest.id, st.repository
+        )));
+    }
+    Ok(sid.to_string())
 }
 
 pub fn check_update(
@@ -597,6 +553,70 @@ pub fn check_update(
     )
 }
 
+fn resolve_update_entry<'a>(
+    manifest: &Manifest,
+    state: Option<&InstallState>,
+    indexes: &'a BTreeMap<String, RegistryIndex>,
+    enabled_sources: &BTreeSet<String>,
+) -> Result<&'a RegistryEntry, UpdateStatus> {
+    let id = manifest.id.clone();
+    let local_only = || UpdateStatus::LocalOnly { id: id.clone() };
+    let unavail = |reason: &str| UpdateStatus::SourceUnavailable {
+        id: id.clone(),
+        reason: reason.into(),
+    };
+    let Some(st) = state else {
+        return find_matching_index(&id, &manifest.repository, indexes)
+            .and_then(|idx| idx.get(&id))
+            .ok_or_else(local_only);
+    };
+    if st.origin_kind == "repo_release" {
+        if st.pinned {
+            return Err(UpdateStatus::Pinned {
+                id,
+                installed: manifest.version.clone(),
+            });
+        }
+        return if repositories_match(&st.repository, &manifest.repository) {
+            find_matching_index(&id, &st.repository, indexes)
+                .and_then(|idx| idx.get(&id))
+                .ok_or_else(local_only)
+        } else {
+            Err(local_only())
+        };
+    }
+    if st.origin_kind != "registry" {
+        return Err(local_only());
+    }
+    if st.pinned {
+        return Err(UpdateStatus::Pinned {
+            id,
+            installed: manifest.version.clone(),
+        });
+    }
+    let Some(source_id) = st.source_id.as_deref() else {
+        return Err(unavail("来源订阅源不可用"));
+    };
+    let Some(index) = indexes.get(source_id) else {
+        return Err(if enabled_sources.contains(source_id) {
+            UpdateStatus::UpToDate {
+                id,
+                installed: manifest.version.clone(),
+            }
+        } else {
+            unavail("来源订阅源不可用")
+        });
+    };
+    if !normalize_repository(&st.repository).is_empty()
+        && !repositories_match(&index.repository, &st.repository)
+    {
+        return Err(unavail("来源订阅源仓库与安装记录不一致"));
+    }
+    index
+        .get(&id)
+        .ok_or_else(|| unavail("来源索引中已没有该插件"))
+}
+
 pub fn check_update_with_enabled_sources(
     manifest: &Manifest,
     state: Option<&InstallState>,
@@ -605,82 +625,11 @@ pub fn check_update_with_enabled_sources(
     host_version: Version,
     policy: &HostPolicy,
 ) -> UpdateStatus {
-    let id = manifest.id.clone();
-    let entry = match state {
-        Some(st) => {
-            if st.origin_kind == "repo_release" {
-                if st.pinned {
-                    return UpdateStatus::Pinned {
-                        id,
-                        installed: manifest.version.clone(),
-                    };
-                }
-                if !repositories_match(&st.repository, &manifest.repository) {
-                    return UpdateStatus::LocalOnly { id };
-                }
-                let Some(index) = find_matching_index(&id, &st.repository, indexes) else {
-                    return UpdateStatus::LocalOnly { id };
-                };
-                let Some(entry) = index.get(&id) else {
-                    return UpdateStatus::LocalOnly { id };
-                };
-                entry
-            } else {
-                if st.origin_kind != "registry" {
-                    return UpdateStatus::LocalOnly { id };
-                }
-                if st.pinned {
-                    return UpdateStatus::Pinned {
-                        id,
-                        installed: manifest.version.clone(),
-                    };
-                }
-                let Some(source_id) = st.source_id.as_deref() else {
-                    return UpdateStatus::SourceUnavailable {
-                        id,
-                        reason: "来源订阅源不可用".into(),
-                    };
-                };
-                let Some(index) = indexes.get(source_id) else {
-                    if enabled_sources.contains(source_id) {
-                        return UpdateStatus::UpToDate {
-                            id,
-                            installed: manifest.version.clone(),
-                        };
-                    }
-                    return UpdateStatus::SourceUnavailable {
-                        id,
-                        reason: "来源订阅源不可用".into(),
-                    };
-                };
-                if !normalize_repository(&st.repository).is_empty()
-                    && !repositories_match(&index.repository, &st.repository)
-                {
-                    return UpdateStatus::SourceUnavailable {
-                        id,
-                        reason: "来源订阅源仓库与安装记录不一致".into(),
-                    };
-                }
-                let Some(entry) = index.get(&id) else {
-                    return UpdateStatus::SourceUnavailable {
-                        id,
-                        reason: "来源索引中已没有该插件".into(),
-                    };
-                };
-                entry
-            }
-        }
-        None => {
-            let Some(index) = find_matching_index(&id, &manifest.repository, indexes) else {
-                return UpdateStatus::LocalOnly { id };
-            };
-            let Some(entry) = index.get(&id) else {
-                return UpdateStatus::LocalOnly { id };
-            };
-            entry
-        }
+    let entry = match resolve_update_entry(manifest, state, indexes, enabled_sources) {
+        Ok(e) => e,
+        Err(status) => return status,
     };
-    let installed = manifest.version.clone();
+    let (id, installed) = (manifest.id.clone(), manifest.version.clone());
     let (Ok(cur), Ok(latest)) = (
         installed.parse::<Version>(),
         entry.version.parse::<Version>(),
@@ -693,7 +642,7 @@ pub fn check_update_with_enabled_sources(
     if latest <= cur {
         return UpdateStatus::UpToDate { id, installed };
     }
-    let current_slots: Vec<(String, String)> = manifest
+    let cur_slots: BTreeSet<(String, String)> = manifest
         .modules
         .iter()
         .map(|m| {
@@ -702,17 +651,13 @@ pub fn check_update_with_enabled_sources(
                 format!("{:?}", m.cardinality).to_lowercase(),
             )
         })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
         .collect();
-    let new_slots: Vec<(String, String)> = entry
+    let new_slots: BTreeSet<(String, String)> = entry
         .slots
         .iter()
         .map(|s| (s.slot.clone(), s.cardinality.clone()))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
         .collect();
-    if !new_slots.is_empty() && new_slots != current_slots {
+    if !new_slots.is_empty() && new_slots != cur_slots {
         return UpdateStatus::Rejected {
             id,
             reason: "slot_changed".into(),

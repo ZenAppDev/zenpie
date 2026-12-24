@@ -12,11 +12,11 @@ use super::archive::{
     HASH_CHUNK_BYTES, extract_verified_binaries, parse_checksum_sidecar, sha256_file,
 };
 use super::locks::{OtaLock, OtaLockKind};
-use super::replace::rename_with_retry;
-use super::status::{OtaPhase, OtaStatus};
+use super::replace::{copy_file_synced, rename_with_retry};
+use super::status::{OtaPhase, OtaStatus, save_update_json};
 use super::{
     DOWNLOAD_IDLE_TIMEOUT, MAX_CHECKSUM_BYTES, OtaConfig, OtaError, PendingBinary, PendingManifest,
-    PreparedUpdate, ReleaseOffer, brief, validate_download_url,
+    PreparedUpdate, ReleaseOffer, brief, io_path, validate_download_url,
 };
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -55,15 +55,12 @@ where
     if offer.checksum_url != format!("{}.sha256", offer.download_url) {
         return Err(OtaError::UntrustedUrl(offer.checksum_url.clone()));
     }
-
     let update_dir = data_dir.join("update");
     let _stage_lock = OtaLock::try_acquire(&update_dir, OtaLockKind::Stage)
         .ok_or_else(|| OtaError::Replace("另一个进程正在下载或暂存更新".into()))?;
-
-    let target_dir = dunce::simplified(target_dir);
-
+    let target_dir = crate::strip_verbatim_prefix(target_dir);
     let checksum_bytes = fetch_small(client, &offer.checksum_url, MAX_CHECKSUM_BYTES).await?;
-    let expected_archive_sha = parse_checksum_sidecar(&checksum_bytes, Some(&offer.asset_name))?;
+    let expected_sha = parse_checksum_sidecar(&checksum_bytes, Some(&offer.asset_name))?;
 
     let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let stage_dir = std::env::temp_dir().join(format!(
@@ -72,12 +69,11 @@ where
         offer.version
     ));
     let _ = fs::remove_dir_all(&stage_dir);
-    fs::create_dir_all(&stage_dir)
-        .map_err(|e| OtaError::Io(format!("{}: {e}", stage_dir.display())))?;
+    fs::create_dir_all(&stage_dir).map_err(|e| io_path(&stage_dir, e))?;
     let _guard = TempDirGuard(stage_dir.clone());
 
     let archive_path = stage_dir.join(&offer.asset_name);
-    let actual_archive_sha = stream_download_to_file(
+    let actual_sha = stream_download_to_file(
         client,
         &offer.download_url,
         &archive_path,
@@ -87,28 +83,29 @@ where
         on_progress,
     )
     .await?;
-    if actual_archive_sha != expected_archive_sha {
+    if actual_sha != expected_sha {
         return Err(OtaError::ChecksumMismatch {
             what: format!("更新归档 {}", offer.asset_name),
-            expected: expected_archive_sha,
-            actual: actual_archive_sha,
+            expected: expected_sha,
+            actual: actual_sha,
         });
     }
 
     let extracted_dir = stage_dir.join("extracted");
-    let archive_clone = archive_path.clone();
-    let is_zip = offer.is_zip;
-    let family = cfg.family;
-    let os = cfg.os.clone();
-    let max_bin = cfg.max_binary_bytes;
+    let (archive_clone, is_zip, family, os, max_bin) = (
+        archive_path.clone(),
+        offer.is_zip,
+        cfg.family,
+        cfg.os.clone(),
+        cfg.max_binary_bytes,
+    );
     let extracted = tokio::task::spawn_blocking(move || {
         extract_verified_binaries(&archive_clone, is_zip, family, &os, &extracted_dir, max_bin)
     })
     .await
     .map_err(|e| OtaError::Io(format!("解压任务中止：{e}")))??;
 
-    fs::create_dir_all(&update_dir)
-        .map_err(|e| OtaError::Io(format!("{}: {e}", update_dir.display())))?;
+    fs::create_dir_all(&update_dir).map_err(|e| io_path(&update_dir, e))?;
     let manifest_path = update_dir.join("manifest.json");
     let _ = crate::remove_if_exists(&manifest_path);
 
@@ -117,15 +114,7 @@ where
         let moving = update_dir.join(format!("{}.moving", bin.name));
         let pending_file = format!("{}.pending", bin.name);
         let pending = update_dir.join(&pending_file);
-        let mut src = File::open(&bin.path)
-            .map_err(|e| OtaError::Io(format!("{}: {e}", bin.path.display())))?;
-        let mut dst = File::create(&moving)
-            .map_err(|e| OtaError::Io(format!("写入 {}: {e}", moving.display())))?;
-        std::io::copy(&mut src, &mut dst)
-            .map_err(|e| OtaError::Io(format!("写入 {}: {e}", moving.display())))?;
-        dst.sync_all()
-            .map_err(|e| OtaError::Io(format!("{}: {e}", moving.display())))?;
-        drop(dst);
+        copy_file_synced(&bin.path, &moving)?;
         let verified_sha = sha256_file(&moving)?;
         if verified_sha != bin.sha256 {
             let _ = fs::remove_file(&moving);
@@ -144,15 +133,8 @@ where
             sha256: verified_sha,
         });
     }
-
     crate::atomic_write(&update_dir.join("attempts"), b"0")
         .map_err(|e| OtaError::Io(format!("写入 attempts 失败：{e}")))?;
-
-    let staged_at = crate::now_unix_secs();
-    let primary_sha = entries
-        .first()
-        .map(|e| e.sha256.clone())
-        .unwrap_or_default();
     let relaunch_target = entries.first().map(|e| e.target_path.clone());
     let manifest = PendingManifest {
         version: offer.version.clone(),
@@ -163,29 +145,22 @@ where
         release_notes: offer.release_notes.clone(),
         notes_url: offer.notes_url.clone(),
     };
-    let manifest_bytes = crate::json::to_vec_pretty(&manifest)
-        .map_err(|e| OtaError::InvalidManifest(e.to_string()))?;
-    crate::atomic_write(&manifest_path, &manifest_bytes)
+    save_update_json(&manifest_path, &manifest, true)
         .map_err(|e| OtaError::Io(format!("写入 manifest.json 失败：{e}")))?;
-
-    let mut status = OtaStatus::load(data_dir);
-    status.channel = cfg.channel;
-    status.offer = Some(offer.clone());
-    status.staged_sha256 = Some(primary_sha.clone());
-    status.staged_at = Some(staged_at);
-    status.previous_version = Some(cfg.current_version.clone());
-    status.last_error = None;
-    status.phase = OtaPhase::Ready {
-        version: offer.version.clone(),
-        sha256: primary_sha,
-    };
-    let _ = status.save(data_dir);
-
-    Ok(PreparedUpdate {
+    let prepared = PreparedUpdate {
         version: offer.version.clone(),
         manifest_path,
         manifest,
-    })
+    };
+    let mut status = OtaStatus::load(data_dir);
+    status.channel = cfg.channel;
+    status.offer = Some(offer.clone());
+    status.staged_at = Some(crate::now_unix_secs());
+    status.previous_version = Some(cfg.current_version.clone());
+    status.last_error = None;
+    status.set_ready_from(&prepared);
+    let _ = status.save(data_dir);
+    Ok(prepared)
 }
 
 fn persist_download_progress(
@@ -205,19 +180,28 @@ fn persist_download_progress(
     let _ = status.save(data_dir);
 }
 
+async fn send_ok(
+    client: &reqwest::Client,
+    url: &str,
+    what: &str,
+) -> Result<reqwest::Response, OtaError> {
+    let resp = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, client.get(url).send())
+        .await
+        .map_err(|_| OtaError::Http(format!("{what}响应超时")))?
+        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(OtaError::Http(format!("{what}返回 HTTP {status}")));
+    }
+    Ok(resp)
+}
+
 async fn fetch_small(
     client: &reqwest::Client,
     url: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>, OtaError> {
-    let mut resp = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, client.get(url).send())
-        .await
-        .map_err(|_| OtaError::Http("拉取校验文件超时".into()))?
-        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    let status = resp.status().as_u16();
-    if !(200..300).contains(&status) {
-        return Err(OtaError::Http(format!("拉取校验文件返回 HTTP {status}")));
-    }
+    let mut resp = send_ok(client, url, "拉取校验文件").await?;
     let mut buf = Vec::new();
     while let Some(chunk) = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, resp.chunk())
         .await
@@ -247,15 +231,7 @@ async fn stream_download_to_file<F>(
 where
     F: Fn(u64, Option<u64>) + Send + Sync + 'static,
 {
-    let mut resp = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, client.get(url).send())
-        .await
-        .map_err(|_| OtaError::Http("下载响应头超时".into()))?
-        .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    let status = resp.status().as_u16();
-    if !(200..300).contains(&status) {
-        return Err(OtaError::Http(format!("下载更新归档返回 HTTP {status}")));
-    }
-
+    let mut resp = send_ok(client, url, "下载更新归档").await?;
     let total_bytes = resp.content_length();
     persist_download_progress(data_dir, version, 0, total_bytes);
     on_progress(0, total_bytes);
@@ -263,11 +239,10 @@ where
     let (tx, mut rx) = mpsc::channel(DOWNLOAD_CHANNEL_CAP);
     let dest_owned = dest.to_path_buf();
     let writer_task = tokio::task::spawn_blocking(move || -> Result<String, OtaError> {
-        let file = File::create(&dest_owned)
-            .map_err(|e| OtaError::Io(format!("{}: {e}", dest_owned.display())))?;
+        let file = File::create(&dest_owned).map_err(|e| io_path(&dest_owned, e))?;
         let mut writer = BufWriter::with_capacity(HASH_CHUNK_BYTES, file);
         let mut hasher = Sha256Hasher::new();
-        let mut total: u64 = 0;
+        let mut total = 0u64;
         while let Some(chunk) = rx.blocking_recv() {
             let slice: &[u8] = AsRef::<[u8]>::as_ref(&chunk);
             total = total.saturating_add(slice.len() as u64);
@@ -280,23 +255,19 @@ where
             hasher.update(slice);
             writer
                 .write_all(slice)
-                .map_err(|e| OtaError::Io(format!("{}: {e}", dest_owned.display())))?;
+                .map_err(|e| io_path(&dest_owned, e))?;
         }
-        writer
-            .flush()
-            .map_err(|e| OtaError::Io(format!("{}: {e}", dest_owned.display())))?;
+        writer.flush().map_err(|e| io_path(&dest_owned, e))?;
         writer
             .into_inner()
-            .map_err(|e| OtaError::Io(format!("{}: {}", dest_owned.display(), e.error())))?
+            .map_err(|e| io_path(&dest_owned, e.error()))?
             .sync_all()
-            .map_err(|e| OtaError::Io(format!("{}: {e}", dest_owned.display())))?;
+            .map_err(|e| io_path(&dest_owned, e))?;
         Ok(hasher.finalize_hex())
     });
 
-    let mut downloaded: u64 = 0;
-    let mut last_persisted_bytes: u64 = 0;
-    let mut last_persisted_at = Instant::now();
-    let mut stream_err: Option<OtaError> = None;
+    let (mut downloaded, mut last_bytes, mut last_at) = (0u64, 0u64, Instant::now());
+    let mut stream_err = None;
     loop {
         match tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, resp.chunk()).await {
             Err(_) => {
@@ -311,12 +282,12 @@ where
             Ok(Ok(Some(chunk))) => {
                 downloaded = downloaded.saturating_add(chunk.len() as u64);
                 on_progress(downloaded, total_bytes);
-                if downloaded.saturating_sub(last_persisted_bytes) >= PROGRESS_PERSIST_BYTES
-                    || last_persisted_at.elapsed() >= PROGRESS_PERSIST_INTERVAL
+                if downloaded.saturating_sub(last_bytes) >= PROGRESS_PERSIST_BYTES
+                    || last_at.elapsed() >= PROGRESS_PERSIST_INTERVAL
                 {
                     persist_download_progress(data_dir, version, downloaded, total_bytes);
-                    last_persisted_bytes = downloaded;
-                    last_persisted_at = Instant::now();
+                    last_bytes = downloaded;
+                    last_at = Instant::now();
                 }
                 if tx.send(chunk).await.is_err() {
                     break;
@@ -334,13 +305,9 @@ where
     }
     match write_res {
         Ok(sha) => {
-            persist_download_progress(
-                data_dir,
-                version,
-                downloaded,
-                total_bytes.or(Some(downloaded)),
-            );
-            on_progress(downloaded, total_bytes.or(Some(downloaded)));
+            let final_total = total_bytes.or(Some(downloaded));
+            persist_download_progress(data_dir, version, downloaded, final_total);
+            on_progress(downloaded, final_total);
             Ok(sha)
         }
         Err(e) => {

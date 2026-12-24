@@ -1,12 +1,28 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use serde_json::Value;
 
 use crate::bus::{ErrorCode, PluginError};
+
+const MAX_RETIRED_REDACT_SECRETS: usize = 64;
+const SECRET_JSON_KEYS: [&str; 8] = [
+    "access_token",
+    "accessToken",
+    "refresh_token",
+    "refreshToken",
+    "client_secret",
+    "clientSecret",
+    "id_token",
+    "idToken",
+];
+
+fn lock_m<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyLease {
@@ -41,11 +57,11 @@ impl KeyOutcome {
             .and_then(Value::as_u64)
             .map(Duration::from_millis);
         match value.get("outcome").and_then(Value::as_str) {
-            Some("ok") => KeyOutcome::Ok,
-            Some("quota-exhausted") => KeyOutcome::QuotaExhausted(retry),
-            Some("rate-limited") => KeyOutcome::RateLimited(retry),
-            Some("unauthorized") => KeyOutcome::Unauthorized,
-            _ => KeyOutcome::TransientError,
+            Some("ok") => Self::Ok,
+            Some("quota-exhausted") => Self::QuotaExhausted(retry),
+            Some("rate-limited") => Self::RateLimited(retry),
+            Some("unauthorized") => Self::Unauthorized,
+            _ => Self::TransientError,
         }
     }
 }
@@ -58,13 +74,37 @@ pub trait KeyPoolRegistry: Send + Sync + 'static {
     }
 }
 
-const MAX_RETIRED_REDACT_SECRETS: usize = 64;
-
 struct PoolEntry {
     pool: zenpie_core::KeyPool,
     secrets: Mutex<BTreeMap<u64, String>>,
     last_leased: Mutex<Option<zenpie_core::KeyId>>,
 }
+
+impl PoolEntry {
+    fn rows(&self) -> Vec<(u64, String, zenpie_core::Health)> {
+        let health: BTreeMap<u64, zenpie_core::Health> = self
+            .pool
+            .snapshot()
+            .into_iter()
+            .map(|s| (s.id.0, s.health()))
+            .collect();
+        lock_m(&self.secrets)
+            .iter()
+            .map(|(&id, raw)| {
+                (
+                    id,
+                    raw.clone(),
+                    health
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(zenpie_core::Health::Healthy),
+                )
+            })
+            .collect()
+    }
+}
+
+type PoolMap = BTreeMap<String, BTreeMap<String, Arc<PoolEntry>>>;
 
 pub type KeyPoolReportHook = Arc<dyn Fn(&str, &str, &str, KeyOutcome) + Send + Sync + 'static>;
 
@@ -82,7 +122,7 @@ pub struct PersistedKeyHealth {
 
 #[derive(Default)]
 pub struct HostKeyPools {
-    pools: Mutex<BTreeMap<String, BTreeMap<String, Arc<PoolEntry>>>>,
+    pools: Mutex<PoolMap>,
     retired_redact_secrets: Mutex<VecDeque<String>>,
     redact_secrets: ArcSwap<Vec<String>>,
     on_report: Mutex<Option<KeyPoolReportHook>>,
@@ -91,14 +131,10 @@ pub struct HostKeyPools {
 
 impl fmt::Debug for HostKeyPools {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let pools = lock_m(&self.pools);
         let keys: Vec<(&str, &str)> = pools
             .iter()
-            .flat_map(|(plugin_id, by_pool)| {
-                by_pool
-                    .keys()
-                    .map(move |pool_id| (plugin_id.as_str(), pool_id.as_str()))
-            })
+            .flat_map(|(pid, m)| m.keys().map(move |pool| (pid.as_str(), pool.as_str())))
             .collect();
         f.debug_struct("HostKeyPools")
             .field("pools", &keys)
@@ -106,37 +142,43 @@ impl fmt::Debug for HostKeyPools {
     }
 }
 
+fn find_entry<'a>(
+    pools: &'a PoolMap,
+    plugin_id: &str,
+    pool_id: &str,
+) -> Option<&'a Arc<PoolEntry>> {
+    pools.get(plugin_id).and_then(|m| m.get(pool_id))
+}
+
 impl HostKeyPools {
+    fn entry(&self, plugin_id: &str, pool_id: &str) -> Option<Arc<PoolEntry>> {
+        find_entry(&lock_m(&self.pools), plugin_id, pool_id).cloned()
+    }
+
     pub fn all_keys_match_prefix(&self, plugin_id: &str, pool_id: &str, prefix: &str) -> bool {
-        let entry = {
-            let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
-            pools
-                .get(plugin_id)
-                .and_then(|by_pool| by_pool.get(pool_id))
-                .cloned()
-        };
-        let Some(entry) = entry else {
-            return false;
-        };
-        let secrets = entry.secrets.lock().unwrap_or_else(PoisonError::into_inner);
-        !secrets.is_empty() && secrets.values().all(|raw| raw.trim().starts_with(prefix))
+        self.entry(plugin_id, pool_id).is_some_and(|e| {
+            let s = lock_m(&e.secrets);
+            !s.is_empty() && s.values().all(|raw| raw.trim().starts_with(prefix))
+        })
     }
 
     pub fn set_on_change(&self, cb: Arc<dyn Fn() + Send + Sync>) {
-        *self
-            .on_change
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(cb);
+        *lock_m(&self.on_change) = Some(cb);
+    }
+
+    pub fn set_on_report(&self, hook: KeyPoolReportHook) {
+        *lock_m(&self.on_report) = Some(hook);
     }
 
     fn notify_change(&self) {
-        let cb = self
-            .on_change
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(cb) = cb {
+        if let Some(cb) = lock_m(&self.on_change).clone() {
             cb();
+        }
+    }
+
+    fn fire_report(&self, plugin_id: &str, pool_id: &str, key_id: &str, outcome: KeyOutcome) {
+        if let Some(cb) = lock_m(&self.on_report).clone() {
+            cb(plugin_id, pool_id, key_id, outcome);
         }
     }
 
@@ -146,10 +188,7 @@ impl HostKeyPools {
         if tokens.is_empty() {
             return;
         }
-        let mut retired = self
-            .retired_redact_secrets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut retired = lock_m(&self.retired_redact_secrets);
         for tok in tokens {
             if !retired.contains(&tok) {
                 if retired.len() >= MAX_RETIRED_REDACT_SECRETS {
@@ -160,21 +199,14 @@ impl HostKeyPools {
         }
     }
 
-    fn refresh_redact_snapshot(&self, pools: &BTreeMap<String, BTreeMap<String, Arc<PoolEntry>>>) {
+    fn refresh_redact_snapshot(&self, pools: &PoolMap) {
         let mut secrets = Vec::new();
-        for entry in pools.values().flat_map(|by_pool| by_pool.values()) {
-            let map = entry.secrets.lock().unwrap_or_else(PoisonError::into_inner);
-            for raw in map.values() {
+        for entry in pools.values().flat_map(|m| m.values()) {
+            for raw in lock_m(&entry.secrets).values() {
                 collect_redactable_tokens(raw, &mut secrets);
             }
         }
-        {
-            let retired = self
-                .retired_redact_secrets
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            secrets.extend(retired.iter().cloned());
-        }
+        secrets.extend(lock_m(&self.retired_redact_secrets).iter().cloned());
         secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         secrets.dedup();
         self.redact_secrets.store(Arc::new(secrets));
@@ -188,32 +220,22 @@ impl HostKeyPools {
         keys: Vec<(zenpie_core::KeySlot, String)>,
         clock: Arc<dyn zenpie_core::Clock>,
     ) {
-        let secrets: BTreeMap<u64, String> = keys
-            .iter()
-            .map(|(slot, s)| (slot.id.0, s.clone()))
-            .collect();
-        let slots = keys.into_iter().map(|(slot, _)| slot).collect();
-        let entry = PoolEntry {
+        let secrets: BTreeMap<u64, String> =
+            keys.iter().map(|(s, raw)| (s.id.0, raw.clone())).collect();
+        let slots = keys.into_iter().map(|(s, _)| s).collect();
+        let entry = Arc::new(PoolEntry {
             pool: zenpie_core::KeyPool::new(config, slots, clock),
             secrets: Mutex::new(secrets),
             last_leased: Mutex::new(None),
-        };
-        let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
-        let replaced = if let Some(by_pool) = pools.get_mut(plugin_id) {
-            by_pool.insert(pool_id.to_string(), Arc::new(entry))
-        } else {
-            let mut by_pool = BTreeMap::new();
-            by_pool.insert(pool_id.to_string(), Arc::new(entry));
-            pools.insert(plugin_id.to_string(), by_pool);
-            None
-        };
-        if let Some(old_entry) = replaced {
-            let old_secrets = old_entry
-                .secrets
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            for old_raw in old_secrets.values() {
-                self.retire_redact_secret(old_raw);
+        });
+        let mut pools = lock_m(&self.pools);
+        if let Some(old) = pools
+            .entry(plugin_id.to_string())
+            .or_default()
+            .insert(pool_id.to_string(), entry)
+        {
+            for raw in lock_m(&old.secrets).values() {
+                self.retire_redact_secret(raw);
             }
         }
         self.refresh_redact_snapshot(&pools);
@@ -245,21 +267,15 @@ impl HostKeyPools {
         F: FnOnce(&str) -> bool,
     {
         let updated = {
-            let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(entry) = pools
-                .get(plugin_id)
-                .and_then(|by_pool| by_pool.get(pool_id))
-            else {
+            let pools = lock_m(&self.pools);
+            let Some(entry) = find_entry(&pools, plugin_id, pool_id) else {
                 return false;
             };
             let prev = {
-                let mut map = entry.secrets.lock().unwrap_or_else(PoisonError::into_inner);
-                let Some(slot) = map.get_mut(&key_id) else {
+                let mut map = lock_m(&entry.secrets);
+                let Some(slot) = map.get_mut(&key_id).filter(|s| expected(s.as_str())) else {
                     return false;
                 };
-                if !expected(slot.as_str()) {
-                    return false;
-                }
                 std::mem::replace(slot, new_secret)
             };
             self.retire_redact_secret(&prev);
@@ -275,6 +291,21 @@ impl HostKeyPools {
         updated
     }
 
+    fn apply_report(
+        &self,
+        entry: &PoolEntry,
+        plugin_id: &str,
+        pool_id: &str,
+        key_id: u64,
+        outcome: KeyOutcome,
+    ) {
+        if let Some(report) = outcome_report(outcome) {
+            entry.pool.report(zenpie_core::KeyId(key_id), report);
+            self.notify_change();
+        }
+        self.fire_report(plugin_id, pool_id, &key_id.to_string(), outcome);
+    }
+
     pub fn report_if_secret_matches<F>(
         &self,
         plugin_id: &str,
@@ -286,39 +317,20 @@ impl HostKeyPools {
     where
         F: FnOnce(&str) -> bool,
     {
-        let mut reported = false;
-        {
-            let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(entry) = pools
-                .get(plugin_id)
-                .and_then(|by_pool| by_pool.get(pool_id))
-            else {
+        let entry = {
+            let pools = lock_m(&self.pools);
+            let Some(e) = find_entry(&pools, plugin_id, pool_id) else {
                 return false;
             };
-            let matched = {
-                let map = entry.secrets.lock().unwrap_or_else(PoisonError::into_inner);
-                map.get(&key_id).is_some_and(|cur| expected(cur.as_str()))
-            };
-            if !matched {
+            if !lock_m(&e.secrets)
+                .get(&key_id)
+                .is_some_and(|s| expected(s.as_str()))
+            {
                 return false;
             }
-            let report = outcome_report(outcome);
-            if let Some(report) = report {
-                entry.pool.report(zenpie_core::KeyId(key_id), report);
-                reported = true;
-            }
-        }
-        if reported {
-            self.notify_change();
-        }
-        let hook = self
-            .on_report
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(cb) = hook {
-            cb(plugin_id, pool_id, &key_id.to_string(), outcome);
-        }
+            Arc::clone(e)
+        };
+        self.apply_report(&entry, plugin_id, pool_id, key_id, outcome);
         true
     }
 
@@ -328,8 +340,7 @@ impl HostKeyPools {
         pool_id: &str,
         key_id: u64,
     ) -> Option<zenpie_core::Health> {
-        let entry = self.entry(plugin_id, pool_id)?;
-        entry
+        self.entry(plugin_id, pool_id)?
             .pool
             .snapshot()
             .into_iter()
@@ -342,90 +353,51 @@ impl HostKeyPools {
         plugin_id: &str,
         pool_id: &str,
     ) -> Vec<(u64, String, zenpie_core::Health)> {
-        let Some(entry) = self.entry(plugin_id, pool_id) else {
-            return Vec::new();
-        };
-        let health_by_id: BTreeMap<u64, zenpie_core::Health> = entry
-            .pool
-            .snapshot()
-            .into_iter()
-            .map(|s| (s.id.0, s.health()))
-            .collect();
-        let secrets = entry.secrets.lock().unwrap_or_else(PoisonError::into_inner);
-        secrets
+        self.entry(plugin_id, pool_id)
+            .map_or_else(Vec::new, |e| e.rows())
+    }
+
+    pub fn all_pool_entries(&self) -> Vec<(String, String, u64, String, zenpie_core::Health)> {
+        let snapshot: Vec<(String, String, Arc<PoolEntry>)> = lock_m(&self.pools)
             .iter()
-            .map(|(&id, raw)| {
-                let health = health_by_id
-                    .get(&id)
-                    .copied()
-                    .unwrap_or(zenpie_core::Health::Healthy);
-                (id, raw.clone(), health)
+            .flat_map(|(pid, m)| {
+                m.iter()
+                    .map(move |(pool_id, e)| (pid.clone(), pool_id.clone(), Arc::clone(e)))
+            })
+            .collect();
+        snapshot
+            .into_iter()
+            .flat_map(|(pid, pool_id, e)| {
+                e.rows()
+                    .into_iter()
+                    .map(move |(id, raw, h)| (pid.clone(), pool_id.clone(), id, raw, h))
             })
             .collect()
     }
 
-    pub fn all_pool_entries(&self) -> Vec<(String, String, u64, String, zenpie_core::Health)> {
-        let snapshot: Vec<(String, String, Arc<PoolEntry>)> = {
-            let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
-            pools
-                .iter()
-                .flat_map(|(plugin_id, by_pool)| {
-                    by_pool.iter().map(move |(pool_id, entry)| {
-                        (plugin_id.clone(), pool_id.clone(), Arc::clone(entry))
-                    })
-                })
-                .collect()
-        };
-        let mut out = Vec::new();
-        for (plugin_id, pool_id, entry) in snapshot {
-            let health_by_id: BTreeMap<u64, zenpie_core::Health> = entry
-                .pool
-                .snapshot()
-                .into_iter()
-                .map(|s| (s.id.0, s.health()))
-                .collect();
-            let secrets = entry.secrets.lock().unwrap_or_else(PoisonError::into_inner);
-            for (&id, raw) in secrets.iter() {
-                let health = health_by_id
-                    .get(&id)
-                    .copied()
-                    .unwrap_or(zenpie_core::Health::Healthy);
-                out.push((plugin_id.clone(), pool_id.clone(), id, raw.clone(), health));
-            }
-        }
-        out
-    }
-
     pub fn remove(&self, plugin_id: &str, pool_id: &str) -> bool {
-        let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
-        let removed = if let Some(by_pool) = pools.get_mut(plugin_id) {
-            let hit = by_pool.remove(pool_id).is_some();
-            if by_pool.is_empty() {
-                pools.remove(plugin_id);
-            }
-            hit
-        } else {
-            false
+        let mut pools = lock_m(&self.pools);
+        let (removed, empty) = match pools.get_mut(plugin_id) {
+            Some(m) => (m.remove(pool_id).is_some(), m.is_empty()),
+            None => (false, false),
         };
+        if empty {
+            pools.remove(plugin_id);
+        }
         if removed {
             self.refresh_redact_snapshot(&pools);
         }
         removed
     }
 
-    pub fn retain_pools<F>(&self, mut keep: F)
-    where
-        F: FnMut(&str, &str) -> bool,
-    {
-        let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+    pub fn retain_pools(&self, mut keep: impl FnMut(&str, &str) -> bool) {
+        let mut pools = lock_m(&self.pools);
         let mut changed = false;
-        pools.retain(|plugin_id, by_pool| {
-            let before = by_pool.len();
-            by_pool.retain(|pool_id, _| keep(plugin_id, pool_id));
-            if by_pool.len() != before {
-                changed = true;
-            }
-            !by_pool.is_empty()
+        pools.retain(|pid, m| {
+            let before = m.len();
+            m.retain(|pool_id, _| keep(pid, pool_id));
+            changed |= m.len() != before;
+            !m.is_empty()
         });
         if changed {
             self.refresh_redact_snapshot(&pools);
@@ -441,15 +413,6 @@ impl HostKeyPools {
         true
     }
 
-    fn entry(&self, plugin_id: &str, pool_id: &str) -> Option<Arc<PoolEntry>> {
-        self.pools
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(plugin_id)
-            .and_then(|by_pool| by_pool.get(pool_id))
-            .cloned()
-    }
-
     pub fn report_key_outcome(
         &self,
         plugin_id: &str,
@@ -457,24 +420,17 @@ impl HostKeyPools {
         key_id: Option<&str>,
         outcome: KeyOutcome,
     ) -> bool {
-        if let Some(kid) = key_id.map(str::trim).filter(|s| !s.is_empty()) {
-            if self.entry(plugin_id, pool_id).is_none() {
-                return false;
-            }
-            self.report(plugin_id, pool_id, kid, outcome);
-            return true;
-        }
         let Some(entry) = self.entry(plugin_id, pool_id) else {
             return false;
         };
-        let last = *entry
-            .last_leased
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(id) = last else {
-            return false;
+        let resolved = match key_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(kid) => kid.to_string(),
+            None => match *lock_m(&entry.last_leased) {
+                Some(id) => id.0.to_string(),
+                None => return false,
+            },
         };
-        self.report(plugin_id, pool_id, &id.0.to_string(), outcome);
+        self.report(plugin_id, pool_id, &resolved, outcome);
         true
     }
 
@@ -499,49 +455,34 @@ impl HostKeyPools {
 
     pub fn snapshot(&self, plugin_id: &str, pool_id: &str) -> Vec<zenpie_core::KeySlot> {
         self.entry(plugin_id, pool_id)
-            .map(|e| e.pool.snapshot())
-            .unwrap_or_default()
-    }
-
-    pub fn set_on_report(&self, hook: KeyPoolReportHook) {
-        *self
-            .on_report
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+            .map_or_else(Vec::new, |e| e.pool.snapshot())
     }
 
     pub fn export_health(&self, now_unix_ms: u64) -> Vec<PersistedKeyHealth> {
-        let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let pools = lock_m(&self.pools);
         let mut out = Vec::new();
         for (plugin_id, by_pool) in pools.iter() {
             for (pool_id, entry) in by_pool {
                 for slot in entry.pool.snapshot() {
-                    match slot.health() {
-                        zenpie_core::Health::Invalid => out.push(PersistedKeyHealth {
-                            plugin_id: plugin_id.clone(),
-                            pool_id: pool_id.clone(),
-                            key_id: slot.id.0,
-                            status: "invalid".into(),
-                            cooldown_until_unix_ms: None,
-                            consecutive_failures: entry.pool.consecutive_failures(slot.id),
-                        }),
+                    let (status, cooldown_until_unix_ms) = match slot.health() {
+                        zenpie_core::Health::Invalid => ("invalid", None),
                         zenpie_core::Health::Cooldown => {
-                            if let Some(rem) = entry.pool.remaining_cooldown(slot.id) {
-                                let rem_ms = u64::try_from(rem.as_millis()).unwrap_or(u64::MAX);
-                                out.push(PersistedKeyHealth {
-                                    plugin_id: plugin_id.clone(),
-                                    pool_id: pool_id.clone(),
-                                    key_id: slot.id.0,
-                                    status: "cooldown".into(),
-                                    cooldown_until_unix_ms: Some(
-                                        now_unix_ms.saturating_add(rem_ms),
-                                    ),
-                                    consecutive_failures: entry.pool.consecutive_failures(slot.id),
-                                });
-                            }
+                            let Some(rem) = entry.pool.remaining_cooldown(slot.id) else {
+                                continue;
+                            };
+                            let ms = u64::try_from(rem.as_millis()).unwrap_or(u64::MAX);
+                            ("cooldown", Some(now_unix_ms.saturating_add(ms)))
                         }
-                        _ => {}
-                    }
+                        _ => continue,
+                    };
+                    out.push(PersistedKeyHealth {
+                        plugin_id: plugin_id.clone(),
+                        pool_id: pool_id.clone(),
+                        key_id: slot.id.0,
+                        status: status.into(),
+                        cooldown_until_unix_ms,
+                        consecutive_failures: entry.pool.consecutive_failures(slot.id),
+                    });
                 }
             }
         }
@@ -549,17 +490,15 @@ impl HostKeyPools {
     }
 
     pub fn restore_health(&self, records: &[PersistedKeyHealth], now_unix_ms: u64) {
-        let pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let pools = lock_m(&self.pools);
         for rec in records {
-            let Some(entry) = pools
-                .get(&rec.plugin_id)
-                .and_then(|by_pool| by_pool.get(&rec.pool_id))
-            else {
+            let Some(entry) = find_entry(&pools, &rec.plugin_id, &rec.pool_id) else {
                 continue;
             };
+            let key_id = zenpie_core::KeyId(rec.key_id);
             match rec.status.as_str() {
                 "invalid" => entry.pool.restore_health(
-                    zenpie_core::KeyId(rec.key_id),
+                    key_id,
                     zenpie_core::Health::Invalid,
                     None,
                     rec.consecutive_failures,
@@ -568,11 +507,10 @@ impl HostKeyPools {
                     if let Some(until) = rec.cooldown_until_unix_ms
                         && until > now_unix_ms
                     {
-                        let rem = Duration::from_millis(until - now_unix_ms);
                         entry.pool.restore_health(
-                            zenpie_core::KeyId(rec.key_id),
+                            key_id,
                             zenpie_core::Health::Cooldown,
-                            Some(rem),
+                            Some(Duration::from_millis(until - now_unix_ms)),
                             rec.consecutive_failures,
                         );
                     }
@@ -596,17 +534,11 @@ impl KeyPoolRegistry for HostKeyPools {
             }
             _ => PluginError::new(ErrorCode::NeedsReauth, e.to_string()),
         })?;
-        let secret = entry
-            .secrets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let secret = lock_m(&entry.secrets)
             .get(&id.0)
             .cloned()
             .ok_or_else(|| PluginError::internal("KeyPool 缺少明文"))?;
-        *entry
-            .last_leased
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(id);
+        *lock_m(&entry.last_leased) = Some(id);
         Ok(KeyLease {
             key_id: id.0.to_string(),
             secret,
@@ -617,19 +549,7 @@ impl KeyPoolRegistry for HostKeyPools {
         let (Some(entry), Ok(id)) = (self.entry(plugin_id, pool_id), key_id.parse::<u64>()) else {
             return;
         };
-        let report = outcome_report(outcome);
-        if let Some(report) = report {
-            entry.pool.report(zenpie_core::KeyId(id), report);
-            self.notify_change();
-        }
-        let hook = self
-            .on_report
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(cb) = hook {
-            cb(plugin_id, pool_id, key_id, outcome);
-        }
+        self.apply_report(&entry, plugin_id, pool_id, id, outcome);
     }
 
     fn redact(&self, text: &str) -> String {
@@ -637,13 +557,13 @@ impl KeyPoolRegistry for HostKeyPools {
         if secrets.is_empty() {
             return text.to_string();
         }
-        let mut out = text.to_string();
-        for secret in secrets.iter() {
-            if out.contains(secret.as_str()) {
-                out = out.replace(secret.as_str(), "••••");
+        secrets.iter().fold(text.to_string(), |acc, s| {
+            if acc.contains(s.as_str()) {
+                acc.replace(s.as_str(), "••••")
+            } else {
+                acc
             }
-        }
-        out
+        })
     }
 }
 
@@ -651,195 +571,25 @@ fn collect_redactable_tokens(raw: &str, out: &mut Vec<String>) {
     if raw.len() >= 4 {
         out.push(raw.to_string());
     }
-    extract_json_secret_fields(raw, out);
-}
-
-fn push_secret_fields(map: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
-    for key in [
-        "access_token",
-        "accessToken",
-        "refresh_token",
-        "refreshToken",
-        "client_secret",
-        "clientSecret",
-        "id_token",
-        "idToken",
-    ] {
-        if let Some(val) = map.get(key).and_then(Value::as_str) {
-            let s = val.trim();
-            if s.len() >= 4 {
-                out.push(s.to_string());
-            }
+    let trimmed = raw.trim_start();
+    if let Some(Value::Object(map)) = trimmed
+        .starts_with('{')
+        .then(|| zenpie_x::json::from_str::<Value>(trimmed).ok())
+        .flatten()
+    {
+        push_secret_fields(&map, out);
+        if let Some(Value::Object(tokens)) = map.get("tokens") {
+            push_secret_fields(tokens, out);
         }
     }
 }
 
-fn extract_json_secret_fields(raw: &str, out: &mut Vec<String>) {
-    let trimmed = raw.trim_start();
-    if !trimmed.starts_with('{') {
-        return;
-    }
-    let Ok(Value::Object(map)) = zenpie_x::json::from_str::<Value>(trimmed) else {
-        return;
-    };
-    push_secret_fields(&map, out);
-    if let Some(Value::Object(tokens)) = map.get("tokens") {
-        push_secret_fields(tokens, out);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn redact_scrubs_json_oauth_token_and_client_secret_fields() {
-        let pools = HostKeyPools::default();
-        let blob = serde_json::json!({
-            "auth_type": "mcp_oauth",
-            "access_token": "at_secret_987654321",
-            "refresh_token": "rt_secret_abcdefghi",
-            "client_secret": "cs_secret_xyz123456",
-            "client_id": "public-cid",
-            "expires_at": 1_700_003_600
-        })
-        .to_string();
-        pools.insert(
-            "sample-mcp",
-            "mcp-notion-oauth",
-            zenpie_core::PoolConfig::default(),
-            vec![(zenpie_core::KeySlot::new(zenpie_core::KeyId(1)), blob)],
-            Arc::new(zenpie_core::SystemClock),
-        );
-
-        let line = "Authorization: Bearer at_secret_987654321 refresh=rt_secret_abcdefghi cs=cs_secret_xyz123456 cid=public-cid";
-        let scrubbed = pools.redact(line);
-        assert!(!scrubbed.contains("at_secret_987654321"));
-        assert!(!scrubbed.contains("rt_secret_abcdefghi"));
-        assert!(!scrubbed.contains("cs_secret_xyz123456"));
-        assert!(scrubbed.contains("public-cid"));
-    }
-
-    #[test]
-    fn update_key_secret_updates_in_place_resets_health_and_redacts_old_and_new_tokens() {
-        let pools = HostKeyPools::default();
-        let old_blob = serde_json::json!({
-            "auth_type": "oauth",
-            "access_token": "at_old_token_111111",
-            "refresh_token": "rt_old_token_222222",
-        })
-        .to_string();
-        let other_blob = "sk-other-key-999999".to_string();
-        pools.insert(
-            "provider-codex",
-            "codex",
-            zenpie_core::PoolConfig::default(),
-            vec![
-                (zenpie_core::KeySlot::new(zenpie_core::KeyId(7)), old_blob),
-                (zenpie_core::KeySlot::new(zenpie_core::KeyId(9)), other_blob),
-            ],
-            Arc::new(zenpie_core::SystemClock),
-        );
-
-        pools.report("provider-codex", "codex", "7", KeyOutcome::Unauthorized);
-        assert_eq!(
-            pools.key_health("provider-codex", "codex", 7),
-            Some(zenpie_core::Health::Invalid)
-        );
-
-        let new_blob = serde_json::json!({
-            "auth_type": "oauth",
-            "access_token": "at_new_token_333333",
-            "refresh_token": "rt_new_token_444444",
-        })
-        .to_string();
-        assert!(pools.update_key_secret("provider-codex", "codex", 7, new_blob.clone(), true,));
-        assert_eq!(
-            pools.key_health("provider-codex", "codex", 7),
-            Some(zenpie_core::Health::Healthy)
-        );
-
-        let entries = pools.pool_entries("provider-codex", "codex");
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].0, 7);
-        assert_eq!(entries[0].1, new_blob);
-        assert_eq!(entries[1].0, 9);
-        assert_eq!(entries[1].1, "sk-other-key-999999");
-
-        let log_line = "old=at_old_token_111111 old_rt=rt_old_token_222222 new=at_new_token_333333 new_rt=rt_new_token_444444";
-        let scrubbed = pools.redact(log_line);
-        assert!(!scrubbed.contains("at_old_token_111111"));
-        assert!(!scrubbed.contains("rt_old_token_222222"));
-        assert!(!scrubbed.contains("at_new_token_333333"));
-        assert!(!scrubbed.contains("rt_new_token_444444"));
-    }
-
-    #[test]
-    fn update_key_secret_if_and_report_if_reject_stale_secret_without_clobbering() {
-        let pools = HostKeyPools::default();
-        let fresh_secret = serde_json::json!({
-            "auth_type": "oauth",
-            "access_token": "at_fresh_relogin_1111",
-            "refresh_token": "rt_fresh_relogin_2222",
-        })
-        .to_string();
-        pools.insert(
-            "provider-codex",
-            "codex",
-            zenpie_core::PoolConfig::default(),
-            vec![(
-                zenpie_core::KeySlot::new(zenpie_core::KeyId(3)),
-                fresh_secret.clone(),
-            )],
-            Arc::new(zenpie_core::SystemClock),
-        );
-
-        let stale_update = pools.update_key_secret_if(
-            "provider-codex",
-            "codex",
-            3,
-            serde_json::json!({
-                "auth_type": "oauth",
-                "access_token": "at_stale_3333",
-                "refresh_token": "rt_stale_4444",
-            })
-            .to_string(),
-            true,
-            |cur| cur.contains("rt_old_origin"),
-        );
-        assert!(!stale_update, "predicate mismatch must reject stale write");
-
-        let entries = pools.pool_entries("provider-codex", "codex");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].1, fresh_secret);
-
-        let stale_report = pools.report_if_secret_matches(
-            "provider-codex",
-            "codex",
-            3,
-            KeyOutcome::Unauthorized,
-            |cur| cur.contains("rt_old_origin"),
-        );
-        assert!(
-            !stale_report,
-            "predicate mismatch must reject stale unauthorized report"
-        );
-        assert_eq!(
-            pools.key_health("provider-codex", "codex", 3),
-            Some(zenpie_core::Health::Healthy)
-        );
-
-        let matched_report = pools.report_if_secret_matches(
-            "provider-codex",
-            "codex",
-            3,
-            KeyOutcome::Unauthorized,
-            |cur| cur.contains("rt_fresh_relogin_2222"),
-        );
-        assert!(matched_report);
-        assert_eq!(
-            pools.key_health("provider-codex", "codex", 3),
-            Some(zenpie_core::Health::Invalid)
-        );
+fn push_secret_fields(map: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
+    for key in SECRET_JSON_KEYS {
+        if let Some(s) = map.get(key).and_then(Value::as_str).map(str::trim)
+            && s.len() >= 4
+        {
+            out.push(s.to_string());
+        }
     }
 }

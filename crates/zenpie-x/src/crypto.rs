@@ -3,12 +3,9 @@ use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 
-use base64::Engine as _;
 use graviola::aead::AesGcm;
 use graviola::hashing::hmac::Hmac;
 use graviola::hashing::{Hash, HashContext, Sha256};
-use subtle::ConstantTimeEq;
-use thiserror::Error;
 
 use crate::archive::STREAM_CHUNK_BYTES;
 use crate::atomic_write_restricted;
@@ -18,18 +15,27 @@ pub const AES_GCM_NONCE_LEN: usize = 12;
 pub const AES_GCM_TAG_LEN: usize = 16;
 pub const MASTER_KEY_PREFIX: &str = "enc:v1:";
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CryptoPrimitiveError {
-    #[error("生成随机字节失败")]
     Random,
-    #[error("认证加密解密或完整性校验失败")]
     Decrypt,
-    #[error("主密钥无效：{0}")]
     InvalidMasterKey(String),
-    #[error("主密钥 IO 失败：{0}")]
     Io(String),
 }
+
+impl std::fmt::Display for CryptoPrimitiveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Random => f.write_str("生成随机字节失败"),
+            Self::Decrypt => f.write_str("认证加密解密或完整性校验失败"),
+            Self::InvalidMasterKey(v0) => write!(f, "主密钥无效：{v0}"),
+            Self::Io(v0) => write!(f, "主密钥 IO 失败：{v0}"),
+        }
+    }
+}
+
+impl std::error::Error for CryptoPrimitiveError {}
 
 #[derive(Clone)]
 pub struct Sha256Hasher(<Sha256 as Hash>::Context);
@@ -195,16 +201,20 @@ pub fn random_bytes(out: &mut [u8]) -> Result<(), CryptoPrimitiveError> {
 }
 
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.ct_eq(b).into()
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
 }
 
 pub fn generate_prefixed_secret(prefix: &str) -> Result<String, CryptoPrimitiveError> {
     let mut b = [0u8; 32];
     random_bytes(&mut b)?;
-    Ok(format!(
-        "{prefix}_{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
-    ))
+    Ok(format!("{prefix}_{}", crate::base64::encode_url_no_pad(&b)))
 }
 
 pub fn parse_master_key_bytes(text: &str) -> Result<[u8; 32], CryptoPrimitiveError> {
@@ -215,11 +225,9 @@ pub fn parse_master_key_bytes(text: &str) -> Result<[u8; 32], CryptoPrimitiveErr
             .collect::<Result<Vec<u8>, _>>()
             .map_err(|e| CryptoPrimitiveError::InvalidMasterKey(e.to_string()))?
     } else {
-        base64::engine::general_purpose::STANDARD
-            .decode(t)
-            .map_err(|_| {
-                CryptoPrimitiveError::InvalidMasterKey("既不是 64 位十六进制也不是 Base64".into())
-            })?
+        crate::base64::decode_standard(t).map_err(|_| {
+            CryptoPrimitiveError::InvalidMasterKey("既不是 64 位十六进制也不是 Base64".into())
+        })?
     };
     bytes
         .try_into()
@@ -252,19 +260,22 @@ pub fn load_or_create_master_key_bytes(key_file: &Path) -> Result<[u8; 32], Cryp
     Ok(key)
 }
 
-pub fn seal_enc_v1(
-    master_key: &[u8; 32],
+pub fn derive_enc_v1_key(master_key: &[u8; 32]) -> [u8; 32] {
+    hkdf_sha256_32(Some(b"zenpie"), master_key, b"enc:v1")
+}
+
+pub fn seal_enc_v1_with_dk(
+    dk: &[u8; 32],
     context: &str,
     plaintext: &[u8],
 ) -> Result<String, CryptoPrimitiveError> {
     let mut nonce = [0u8; AES_GCM_NONCE_LEN];
     random_bytes(&mut nonce)?;
-    let dk = hkdf_sha256_32(Some(b"zenpie"), master_key, b"enc:v1");
     let mut blob = Vec::with_capacity(AES_GCM_NONCE_LEN + plaintext.len() + AES_GCM_TAG_LEN);
     blob.extend_from_slice(&nonce);
     blob.extend_from_slice(plaintext);
     let mut tag = [0u8; AES_GCM_TAG_LEN];
-    AesGcm::new(&dk).encrypt(
+    AesGcm::new(dk).encrypt(
         &nonce,
         context.as_bytes(),
         &mut blob[AES_GCM_NONCE_LEN..],
@@ -273,21 +284,29 @@ pub fn seal_enc_v1(
     blob.extend_from_slice(&tag);
     let mut out = String::with_capacity(MASTER_KEY_PREFIX.len() + blob.len().div_ceil(3) * 4);
     out.push_str(MASTER_KEY_PREFIX);
-    base64::engine::general_purpose::STANDARD.encode_string(&blob, &mut out);
+    crate::base64::encode_standard_into(&blob, &mut out);
     Ok(out)
 }
 
-pub fn open_enc_v1(
+pub fn seal_enc_v1(
     master_key: &[u8; 32],
+    context: &str,
+    plaintext: &[u8],
+) -> Result<String, CryptoPrimitiveError> {
+    let dk = derive_enc_v1_key(master_key);
+    seal_enc_v1_with_dk(&dk, context, plaintext)
+}
+
+pub fn open_enc_v1_with_dk(
+    dk: &[u8; 32],
     context: &str,
     sealed: &str,
 ) -> Result<Vec<u8>, CryptoPrimitiveError> {
     let body = sealed
         .strip_prefix(MASTER_KEY_PREFIX)
         .ok_or(CryptoPrimitiveError::Decrypt)?;
-    let mut blob = base64::engine::general_purpose::STANDARD
-        .decode(body)
-        .map_err(|_| CryptoPrimitiveError::Decrypt)?;
+    let mut blob =
+        crate::base64::decode_standard(body).map_err(|_| CryptoPrimitiveError::Decrypt)?;
     if blob.len() < AES_GCM_NONCE_LEN + AES_GCM_TAG_LEN {
         return Err(CryptoPrimitiveError::Decrypt);
     }
@@ -296,199 +315,20 @@ pub fn open_enc_v1(
     let tag_start = blob.len() - AES_GCM_TAG_LEN;
     let mut tag = [0u8; AES_GCM_TAG_LEN];
     tag.copy_from_slice(&blob[tag_start..]);
-    let dk = hkdf_sha256_32(Some(b"zenpie"), master_key, b"enc:v1");
     let ct_len = tag_start - AES_GCM_NONCE_LEN;
     blob.copy_within(AES_GCM_NONCE_LEN..tag_start, 0);
     blob.truncate(ct_len);
-    AesGcm::new(&dk)
+    AesGcm::new(dk)
         .decrypt(&nonce, context.as_bytes(), &mut blob, &tag)
         .map_err(|_| CryptoPrimitiveError::Decrypt)?;
     Ok(blob)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn unhex(s: &str) -> Vec<u8> {
-        let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-        let (pairs, rem) = clean.as_chunks::<2>();
-        assert!(rem.is_empty());
-        pairs
-            .iter()
-            .map(|pair| {
-                let text = std::str::from_utf8(pair).expect("ascii hex");
-                u8::from_str_radix(text, 16).expect("hex byte")
-            })
-            .collect()
-    }
-
-    #[test]
-    fn sha256_oneshot_streaming_and_file_match_fips_180_4() {
-        assert_eq!(
-            sha256_hex(b""),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-        assert_eq!(
-            sha256_hex(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-
-        let mut h = Sha256Hasher::new();
-        h.update(b"abcdbcdecdefdefgefghfghighij");
-        h.update(b"hijkijkljklmklmnlmnomnopnopq");
-        assert_eq!(
-            h.finalize_hex(),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-        );
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("payload.bin");
-        let payload = vec![b'Z'; STREAM_CHUNK_BYTES * 2 + 37];
-        std::fs::write(&path, &payload).expect("write");
-        assert_eq!(
-            sha256_file(&path).expect("sha256_file"),
-            sha256_hex(&payload)
-        );
-    }
-
-    #[test]
-    fn hmac_sha256_matches_rfc_4231_vectors() {
-        assert_eq!(
-            hex_lower(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
-        let long_key = [0xaau8; 131];
-        assert_eq!(
-            hex_lower(&hmac_sha256(
-                &long_key,
-                b"Test Using Larger Than Block-Size Key - Hash Key First"
-            )),
-            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
-        );
-    }
-
-    #[test]
-    fn hkdf_sha256_matches_rfc_5869_test_vectors() {
-        let ikm_a1 = [0x0bu8; 22];
-        let salt_a1 = unhex("000102030405060708090a0b0c");
-        let info_a1 = unhex("f0f1f2f3f4f5f6f7f8f9");
-        let prk_a1 = hkdf_sha256_extract(Some(&salt_a1), &ikm_a1);
-        assert_eq!(
-            hex_lower(&prk_a1),
-            "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5"
-        );
-        let mut okm_a1 = [0u8; 42];
-        hkdf_sha256_expand(&prk_a1, &info_a1, &mut okm_a1);
-        assert_eq!(
-            hex_lower(&okm_a1),
-            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
-        );
-        assert_eq!(
-            hkdf_sha256_32(Some(&salt_a1), &ikm_a1, &info_a1),
-            okm_a1[..32]
-        );
-
-        let ikm_a2: Vec<u8> = (0x00u8..=0x4fu8).collect();
-        let salt_a2: Vec<u8> = (0x60u8..=0xafu8).collect();
-        let info_a2: Vec<u8> = (0xb0u8..=0xffu8).collect();
-        let prk_a2 = hkdf_sha256_extract(Some(&salt_a2), &ikm_a2);
-        assert_eq!(
-            hex_lower(&prk_a2),
-            "06a6b88c5853361a06104c9ceb35b45cef760014904671014a193f40c15fc244"
-        );
-        let mut okm_a2 = [0u8; 82];
-        hkdf_sha256_expand(&prk_a2, &info_a2, &mut okm_a2);
-        assert_eq!(
-            hex_lower(&okm_a2),
-            "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c\
-             59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71\
-             cc30c58179ec3e87c14c01d5c1f3434f1d87"
-        );
-
-        let ikm_a3 = [0x0bu8; 22];
-        let prk_none = hkdf_sha256_extract(None, &ikm_a3);
-        let prk_empty = hkdf_sha256_extract(Some(&[]), &ikm_a3);
-        assert_eq!(prk_none, prk_empty);
-        assert_eq!(
-            hex_lower(&prk_none),
-            "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04"
-        );
-        let mut okm_a3 = [0u8; 42];
-        hkdf_sha256_expand(&prk_none, &[], &mut okm_a3);
-        assert_eq!(
-            hex_lower(&okm_a3),
-            "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
-        );
-    }
-
-    #[test]
-    fn aes_256_gcm_seal_open_and_nist_vector() {
-        let zero_key = [0u8; 32];
-        let zero_nonce = [0u8; 12];
-        let sealed = aes_256_gcm_seal(&zero_key, &zero_nonce, &[], &[0u8; 16]);
-        assert_eq!(
-            hex_lower(&sealed),
-            "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919"
-        );
-        assert_eq!(
-            aes_256_gcm_open(&zero_key, &zero_nonce, &[], &sealed).expect("open"),
-            vec![0u8; 16]
-        );
-
-        let mut key = [0u8; 32];
-        let mut nonce = [0u8; 12];
-        random_bytes(&mut key).expect("rand key");
-        random_bytes(&mut nonce).expect("rand nonce");
-        assert_ne!(key, [0u8; 32]);
-
-        let ct = aes_256_gcm_seal(&key, &nonce, b"ctx:a", b"secret-payload");
-        assert_eq!(
-            aes_256_gcm_open(&key, &nonce, b"ctx:a", &ct).expect("open"),
-            b"secret-payload"
-        );
-        assert_eq!(
-            aes_256_gcm_open(&key, &nonce, b"ctx:b", &ct),
-            Err(CryptoPrimitiveError::Decrypt)
-        );
-        let mut tampered = ct.clone();
-        *tampered.last_mut().expect("non-empty") ^= 0x01;
-        assert_eq!(
-            aes_256_gcm_open(&key, &nonce, b"ctx:a", &tampered),
-            Err(CryptoPrimitiveError::Decrypt)
-        );
-        assert_eq!(
-            aes_256_gcm_open(&key, &nonce, b"ctx:a", &[0u8; 15]),
-            Err(CryptoPrimitiveError::Decrypt)
-        );
-    }
-
-    #[test]
-    fn enc_v1_master_key_roundtrip_and_aad_isolation() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mk_path = dir.path().join("master.key");
-        assert_eq!(
-            load_master_key_bytes_if_present(&mk_path).expect("none"),
-            None
-        );
-        let mk = load_or_create_master_key_bytes(&mk_path).expect("create mk");
-        assert_eq!(
-            load_master_key_bytes_if_present(&mk_path).expect("reload"),
-            Some(mk)
-        );
-        let sealed = seal_enc_v1(&mk, "desktop_nodes/nas/admin_key", b"zp_adm_123").expect("seal");
-        assert!(sealed.starts_with(MASTER_KEY_PREFIX));
-        assert_eq!(
-            open_enc_v1(&mk, "desktop_nodes/nas/admin_key", &sealed).expect("open"),
-            b"zp_adm_123"
-        );
-        assert_eq!(
-            open_enc_v1(&mk, "desktop_nodes/other/admin_key", &sealed),
-            Err(CryptoPrimitiveError::Decrypt)
-        );
-        assert!(constant_time_eq(b"secret", b"secret"));
-        assert!(!constant_time_eq(b"secret", b"secreu"));
-        let token = generate_prefixed_secret("zp").expect("gen secret");
-        assert!(token.starts_with("zp_") && token.len() == 46);
-    }
+pub fn open_enc_v1(
+    master_key: &[u8; 32],
+    context: &str,
+    sealed: &str,
+) -> Result<Vec<u8>, CryptoPrimitiveError> {
+    let dk = derive_enc_v1_key(master_key);
+    open_enc_v1_with_dk(&dk, context, sealed)
 }

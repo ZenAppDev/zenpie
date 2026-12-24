@@ -3,11 +3,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
-
-use crate::client::AdminClient;
 use zenpie_api::{
     AddPeerRequest, NetworkZone, NewKeyRequest, PeerHealth, PeerInfo, ProviderModelFetchStatus,
-    UpdatePeerRequest,
+    Status, UpdatePeerRequest,
 };
 
 use super::views::{load_managed_nodes, push_runtime_views};
@@ -16,6 +14,7 @@ use super::{
     ConnectRemoteRequest, RemoteProbeReport, Update, UpdateRemoteServerRequest,
     WorkspaceServerSummary,
 };
+use crate::client::AdminClient;
 use crate::federation::{
     DesktopNodeRecord, DesktopNodeStore, derive_endpoints, infer_network_zone, sanitize_server_id,
 };
@@ -28,6 +27,112 @@ pub struct RemoteHealthEntry {
     pub last_error: Option<String>,
 }
 
+impl RemoteHealthEntry {
+    fn offline(msg: impl Into<String>) -> Self {
+        Self {
+            online: false,
+            latency_ms: None,
+            version: None,
+            last_error: Some(msg.into()),
+        }
+    }
+
+    fn from_probe(res: Result<RemoteProbeReport, String>) -> (Self, Option<RemoteProbeReport>) {
+        match res {
+            Ok(rep) => (
+                Self {
+                    online: true,
+                    latency_ms: Some(rep.latency_ms),
+                    version: Some(rep.version.clone()),
+                    last_error: None,
+                },
+                Some(rep),
+            ),
+            Err(err) => (Self::offline(err), None),
+        }
+    }
+}
+
+fn trimmed_opt(opt: &Option<String>) -> Option<String> {
+    opt.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn trimmed_url_opt(opt: &Option<String>) -> Option<String> {
+    opt.as_deref()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn record_admin_creds(rec: &DesktopNodeRecord) -> Option<(&str, &str)> {
+    let url = rec.admin_url.as_deref()?.trim();
+    let key = rec.admin_key.as_deref()?.trim();
+    (!url.is_empty() && !key.is_empty()).then_some((url, key))
+}
+
+fn peer_online_state(health: PeerHealth) -> Option<bool> {
+    match health {
+        PeerHealth::Online | PeerHealth::Degraded => Some(true),
+        PeerHealth::Unreachable => Some(false),
+        _ => None,
+    }
+}
+
+fn build_remote_client(
+    normalized_admin: &str,
+    admin_key: &str,
+    http_template: Option<&AdminClient>,
+) -> Result<AdminClient, String> {
+    match http_template {
+        Some(base) => Ok(base.with_shared_http(normalized_admin, admin_key)),
+        None => AdminClient::new(normalized_admin, admin_key)
+            .map_err(|e| format!("无法初始化服务器连接：{e}")),
+    }
+}
+
+async fn probe_status(
+    admin_url: &str,
+    admin_key: &str,
+    http_template: Option<&AdminClient>,
+) -> Result<(String, AdminClient, Status, u64), String> {
+    let (normalized_admin, _) = derive_endpoints(admin_url, None, None)
+        .map_err(|e| format!("服务器地址格式不正确：{e}"))?;
+    let client = build_remote_client(&normalized_admin, admin_key, http_template)?;
+    let started = Instant::now();
+    let status = match tokio::time::timeout(Duration::from_secs(6), client.status()).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => return Err(format!("连接远程服务器失败：{e}")),
+        Err(_) => {
+            return Err(
+                "连接远程服务器超时（6 秒），请检查 IP、管理端口（默认 3626）与防火墙设置".into(),
+            );
+        }
+    };
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok((normalized_admin, client, status, latency_ms))
+}
+
+async fn issue_forwarding_key(
+    local_admin: &AdminClient,
+    admin_url: &str,
+    admin_key: &str,
+) -> Option<String> {
+    let normalized = derive_endpoints(admin_url, None, None)
+        .map(|(adm, _)| adm)
+        .unwrap_or_else(|_| admin_url.trim().trim_end_matches('/').to_string());
+    local_admin
+        .with_shared_http(normalized.as_str(), admin_key.trim())
+        .add_api_key(&NewKeyRequest {
+            label: "desktop-local-forwarding".into(),
+            ..NewKeyRequest::default()
+        })
+        .await
+        .ok()
+        .map(|issued| issued.secret)
+}
+
 pub fn resolve_reachable_inference_url(admin_url: &str, reported_inference_addr: &str) -> String {
     let (normalized_admin, derived_inf) = derive_endpoints(admin_url, None, None)
         .unwrap_or_else(|_| (admin_url.to_string(), admin_url.to_string()));
@@ -35,7 +140,6 @@ pub fn resolve_reachable_inference_url(admin_url: &str, reported_inference_addr:
     if reported.is_empty() {
         return derived_inf;
     }
-
     if (reported.starts_with("http://") || reported.starts_with("https://"))
         && !reported.contains("://0.0.0.0")
         && !reported.contains("://[")
@@ -44,11 +148,9 @@ pub fn resolve_reachable_inference_url(admin_url: &str, reported_inference_addr:
     {
         return reported.to_string();
     }
-
-    let reported_port = reported
+    if let Some(port) = reported
         .rsplit_once(':')
-        .and_then(|(_, p)| p.parse::<u16>().ok());
-    if let Some(port) = reported_port
+        .and_then(|(_, p)| p.parse::<u16>().ok())
         && let Some((scheme, rest)) = normalized_admin.split_once("://")
     {
         let authority = rest.split('/').next().unwrap_or(rest);
@@ -66,8 +168,7 @@ pub fn resolve_reachable_inference_url(admin_url: &str, reported_inference_addr:
 fn default_server_name_from_url(url: &str) -> String {
     let rest = url
         .split_once("://")
-        .map(|(_, r)| r)
-        .unwrap_or(url)
+        .map_or(url, |(_, r)| r)
         .split('/')
         .next()
         .unwrap_or(url);
@@ -87,63 +188,18 @@ pub async fn probe_remote_health(
     admin_key: &str,
     http_template: Option<&AdminClient>,
 ) -> RemoteHealthEntry {
-    let clean_url = admin_url.trim().trim_end_matches('/');
-    let clean_key = admin_key.trim();
+    let (clean_url, clean_key) = (admin_url.trim().trim_end_matches('/'), admin_key.trim());
     if clean_url.is_empty() || clean_key.is_empty() {
-        return RemoteHealthEntry {
-            online: false,
-            latency_ms: None,
-            version: None,
-            last_error: Some("未配置远程服务器管理接口地址或管理密钥".into()),
-        };
+        return RemoteHealthEntry::offline("未配置远程服务器管理接口地址或管理密钥");
     }
-    let normalized_admin = match derive_endpoints(clean_url, None, None) {
-        Ok((adm, _)) => adm,
-        Err(e) => {
-            return RemoteHealthEntry {
-                online: false,
-                latency_ms: None,
-                version: None,
-                last_error: Some(format!("服务器地址格式不正确：{e}")),
-            };
-        }
-    };
-    let client = match http_template {
-        Some(base) => base.with_shared_http(normalized_admin.as_str(), clean_key),
-        None => match AdminClient::new(normalized_admin.as_str(), clean_key) {
-            Ok(c) => c,
-            Err(e) => {
-                return RemoteHealthEntry {
-                    online: false,
-                    latency_ms: None,
-                    version: None,
-                    last_error: Some(format!("无法初始化服务器连接：{e}")),
-                };
-            }
-        },
-    };
-    let started = Instant::now();
-    match tokio::time::timeout(Duration::from_secs(6), client.status()).await {
-        Ok(Ok(status)) => RemoteHealthEntry {
+    match probe_status(clean_url, clean_key, http_template).await {
+        Ok((_, _, status, latency_ms)) => RemoteHealthEntry {
             online: true,
-            latency_ms: Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+            latency_ms: Some(latency_ms),
             version: Some(status.version),
             last_error: None,
         },
-        Ok(Err(e)) => RemoteHealthEntry {
-            online: false,
-            latency_ms: None,
-            version: None,
-            last_error: Some(format!("连接远程服务器失败：{e}")),
-        },
-        Err(_) => RemoteHealthEntry {
-            online: false,
-            latency_ms: None,
-            version: None,
-            last_error: Some(
-                "连接远程服务器超时（6 秒），请检查 IP、管理端口（默认 3626）与防火墙设置".into(),
-            ),
-        },
+        Err(err) => RemoteHealthEntry::offline(err),
     }
 }
 
@@ -152,43 +208,21 @@ pub async fn probe_remote_server(
     admin_key: &str,
     http_template: Option<&AdminClient>,
 ) -> Result<RemoteProbeReport, String> {
-    let clean_url = admin_url.trim().trim_end_matches('/');
-    let clean_key = admin_key.trim();
+    let (clean_url, clean_key) = (admin_url.trim().trim_end_matches('/'), admin_key.trim());
     if clean_url.is_empty() {
         return Err("请填写远程服务器地址（或直接粘贴 zenpie://connect 配对串）".into());
     }
     if clean_key.is_empty() {
         return Err("请填写管理密钥（zpa_...），或粘贴完整 zenpie://connect 配对串".into());
     }
-    let (normalized_admin, _) = derive_endpoints(clean_url, None, None)
-        .map_err(|e| format!("服务器地址格式不正确：{e}"))?;
-    let client = match http_template {
-        Some(base) => base.with_shared_http(normalized_admin.as_str(), clean_key),
-        None => AdminClient::new(normalized_admin.as_str(), clean_key)
-            .map_err(|e| format!("无法初始化服务器连接：{e}"))?,
-    };
-
-    let started = Instant::now();
-    let status = match tokio::time::timeout(Duration::from_secs(6), client.status()).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
-            return Err(format!("连接远程服务器失败：{e}"));
-        }
-        Err(_) => {
-            return Err(
-                "连接远程服务器超时（6 秒），请检查 IP、管理端口（默认 3626）与防火墙设置".into(),
-            );
-        }
-    };
-    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-
+    let (normalized_admin, client, status, latency_ms) =
+        probe_status(clean_url, clean_key, http_template).await?;
     let inference_url = resolve_reachable_inference_url(&normalized_admin, &status.inference_addr);
     let zone = if status.zone != NetworkZone::Local {
         status.zone
     } else {
         infer_network_zone(&normalized_admin)
     };
-
     let model_count =
         match tokio::time::timeout(Duration::from_secs(3), client.provider_models()).await {
             Ok(Ok(pm)) => pm
@@ -200,7 +234,6 @@ pub async fn probe_remote_server(
                 .count(),
             _ => 0,
         };
-
     Ok(RemoteProbeReport {
         admin_url: normalized_admin,
         inference_url,
@@ -225,7 +258,6 @@ pub async fn connect_remote_server(
     req: ConnectRemoteRequest,
 ) -> Result<ConnectedRemoteOutcome, String> {
     let probe = probe_remote_server(&req.admin_url, &req.admin_key, Some(local_admin)).await?;
-
     let inference_url = if req.inference_url.trim().is_empty() {
         probe.inference_url.clone()
     } else {
@@ -236,19 +268,14 @@ pub async fn connect_remote_server(
     } else {
         req.name.trim().to_string()
     };
-    let id = req
-        .id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(sanitize_server_id)
+    let id = trimmed_opt(&req.id)
+        .map(|s| sanitize_server_id(&s))
         .unwrap_or_else(|| sanitize_server_id(&name));
     let zone = if req.zone != NetworkZone::Local {
         req.zone
     } else {
         probe.zone
     };
-
     let record = DesktopNodeRecord {
         id: id.clone(),
         name: name.clone(),
@@ -258,7 +285,6 @@ pub async fn connect_remote_server(
         admin_url: Some(probe.admin_url.clone()),
         admin_key: Some(req.admin_key.trim().to_string()),
     };
-
     let store_dir = data_dir.to_path_buf();
     let rec_for_store = record.clone();
     let managed_nodes = tokio::task::spawn_blocking(move || {
@@ -271,35 +297,18 @@ pub async fn connect_remote_server(
 
     let mut forwarding_warning = None;
     if req.allow_local_forwarding {
-        let existing_peers = local_admin.peers().await.unwrap_or_default();
-        let already_exists = existing_peers.iter().any(|p| p.id == id);
-
-        let provided_api_key = req
-            .api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-
-        let api_key_for_peer = if provided_api_key.is_some() || already_exists {
-            provided_api_key
+        let already_exists = local_admin
+            .peers()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .any(|p| p.id == id);
+        let provided_key = trimmed_opt(&req.api_key);
+        let api_key_for_peer = if provided_key.is_some() || already_exists {
+            provided_key
         } else {
-            let remote_client =
-                local_admin.with_shared_http(probe.admin_url.as_str(), req.admin_key.trim());
-            remote_client
-                .add_api_key(&NewKeyRequest {
-                    label: "desktop-local-forwarding".into(),
-                    agent: None,
-                    models: Vec::new(),
-                    allowed_zones: Vec::new(),
-                    allowed_envs: Vec::new(),
-                    profile: None,
-                })
-                .await
-                .ok()
-                .map(|issued| issued.secret)
+            issue_forwarding_key(local_admin, &probe.admin_url, &req.admin_key).await
         };
-
         let allow_http = req.allow_insecure_http || inference_url.starts_with("http://");
         let peer_res = if already_exists {
             local_admin
@@ -341,12 +350,8 @@ pub async fn connect_remote_server(
         } else {
             Err("未能自动获取远程服务器的 AI 调用密钥，可在服务器详情中手动创建".into())
         };
-
-        if let Err(err) = peer_res {
-            forwarding_warning = Some(err);
-        }
+        forwarding_warning = peer_res.err();
     }
-
     Ok(ConnectedRemoteOutcome {
         record,
         managed_nodes,
@@ -369,23 +374,9 @@ pub fn apply_desktop_node_update(
 ) -> Result<(bool, Vec<DesktopNodeRecord>, Option<DesktopNodeRecord>), String> {
     let mut list = store.load().map_err(|e| e.to_string())?;
     let trimmed_inf = req.inference_url.trim().trim_end_matches('/').to_string();
-    let trimmed_admin = req
-        .admin_url
-        .as_deref()
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty());
-    let trimmed_env = req
-        .env
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let provided_admin_key = req
-        .admin_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+    let trimmed_admin = trimmed_url_opt(&req.admin_url);
+    let trimmed_env = trimmed_opt(&req.env);
+    let provided_admin_key = trimmed_opt(&req.admin_key);
 
     if let Some(existing) = list.iter_mut().find(|r| r.id == req.id) {
         let trimmed_name = req.name.trim();
@@ -414,21 +405,17 @@ pub fn apply_desktop_node_update(
                 .map(|(adm, _)| adm)
                 .unwrap_or_else(|_| trimmed_inf.clone())
         });
-        let resolved_zone = req
-            .zone
-            .unwrap_or_else(|| infer_network_zone(&resolved_admin));
-        let resolved_name = {
-            let n = req.name.trim();
-            if n.is_empty() {
+        let n = req.name.trim();
+        let rec = DesktopNodeRecord {
+            id: req.id.clone(),
+            name: if n.is_empty() {
                 req.id.clone()
             } else {
                 n.to_string()
-            }
-        };
-        let rec = DesktopNodeRecord {
-            id: req.id.clone(),
-            name: resolved_name,
-            zone: resolved_zone,
+            },
+            zone: req
+                .zone
+                .unwrap_or_else(|| infer_network_zone(&resolved_admin)),
             env: trimmed_env,
             inference_url: trimmed_inf,
             admin_url: Some(resolved_admin),
@@ -438,7 +425,6 @@ pub fn apply_desktop_node_update(
         store.save(&list).map_err(|e| e.to_string())?;
         return Ok((true, list, Some(rec)));
     }
-
     Ok((false, list, None))
 }
 
@@ -451,7 +437,6 @@ pub async fn update_remote_server(
     if inference_url.is_empty() {
         return Err("请填写远程服务器的 AI 接口地址".into());
     }
-
     let store_dir = data_dir.to_path_buf();
     let req_for_store = req.clone();
     let (touched_desktop, managed_nodes, saved_record) = tokio::task::spawn_blocking(move || {
@@ -461,95 +446,64 @@ pub async fn update_remote_server(
     .await
     .map_err(|e| e.to_string())??;
 
-    let existing_peers = local_admin.peers().await.unwrap_or_default();
-    let matched_peer = existing_peers.iter().find(|p| p.id == req.id).cloned();
-
+    let matched_peer = local_admin
+        .peers()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .find(|p| p.id == req.id);
     let name = {
         let trimmed = req.name.trim();
         if !trimmed.is_empty() {
             trimmed.to_string()
-        } else if let Some(rec) = &saved_record {
-            rec.name.clone()
-        } else if let Some(peer) = &matched_peer {
-            peer.name.clone()
         } else {
-            req.id.clone()
+            saved_record
+                .as_ref()
+                .map(|r| r.name.clone())
+                .or_else(|| matched_peer.as_ref().map(|p| p.name.clone()))
+                .unwrap_or_else(|| req.id.clone())
+        }
+    };
+    let (env_opt, admin_url_opt, proxy_opt, api_key_opt) = (
+        trimmed_opt(&req.env),
+        trimmed_url_opt(&req.admin_url),
+        trimmed_opt(&req.proxy),
+        trimmed_opt(&req.api_key),
+    );
+    let mut forwarding_warning = None;
+    let warn_or_err = |msg: String, warn: &mut Option<String>| -> Result<(), String> {
+        if touched_desktop {
+            *warn = Some(msg);
+            Ok(())
+        } else {
+            Err(msg)
         }
     };
 
-    let env_opt = req
-        .env
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let admin_url_opt = req
-        .admin_url
-        .as_deref()
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty());
-    let proxy_opt = req
-        .proxy
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let api_key_opt = req
-        .api_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-
-    let mut forwarding_warning = None;
     if matched_peer.is_some() {
         let update_req = UpdatePeerRequest {
             name: Some(name.clone()),
             zone: req.zone,
-            env: Some(env_opt.clone().unwrap_or_default()),
-            inference_url: Some(inference_url.clone()),
-            admin_url: Some(admin_url_opt.clone().unwrap_or_default()),
+            env: Some(env_opt.unwrap_or_default()),
+            inference_url: Some(inference_url),
+            admin_url: Some(admin_url_opt.unwrap_or_default()),
             api_key: api_key_opt,
-            proxy: Some(proxy_opt.clone().unwrap_or_default()),
+            proxy: Some(proxy_opt.unwrap_or_default()),
             enabled: Some(req.enabled),
             allow_insecure_http: Some(req.allow_insecure_http),
         };
         if let Err(err) = local_admin.update_peer(&req.id, &update_req).await {
-            if touched_desktop {
-                forwarding_warning = Some(err.to_string());
-            } else {
-                return Err(err.to_string());
-            }
+            warn_or_err(err.to_string(), &mut forwarding_warning)?;
         }
     } else if req.enabled || api_key_opt.is_some() {
-        let resolved_api_key = if let Some(secret) = api_key_opt {
-            Some(secret)
-        } else if req.enabled
-            && let Some(rec) = &saved_record
-            && let (Some(url), Some(key)) = (&rec.admin_url, &rec.admin_key)
-            && !url.trim().is_empty()
-            && !key.trim().is_empty()
-        {
-            let normalized_admin = derive_endpoints(url, None, None)
-                .map(|(adm, _)| adm)
-                .unwrap_or_else(|_| url.trim().trim_end_matches('/').to_string());
-            let remote_client = local_admin.with_shared_http(normalized_admin.as_str(), key.trim());
-            remote_client
-                .add_api_key(&NewKeyRequest {
-                    label: "desktop-local-forwarding".into(),
-                    agent: None,
-                    models: Vec::new(),
-                    allowed_zones: Vec::new(),
-                    allowed_envs: Vec::new(),
-                    profile: None,
-                })
-                .await
-                .ok()
-                .map(|issued| issued.secret)
-        } else {
-            None
+        let resolved_api_key = match api_key_opt {
+            Some(secret) => Some(secret),
+            None if req.enabled => match saved_record.as_ref().and_then(record_admin_creds) {
+                Some((url, key)) => issue_forwarding_key(local_admin, url, key).await,
+                None => None,
+            },
+            None => None,
         };
-
         if let Some(api_key) = resolved_api_key {
             let add_req = AddPeerRequest {
                 id: req.id.clone(),
@@ -566,48 +520,24 @@ pub async fn update_remote_server(
                 enabled: req.enabled,
             };
             if let Err(err) = local_admin.add_peer(&add_req).await {
-                if touched_desktop {
-                    forwarding_warning = Some(err.to_string());
-                } else {
-                    return Err(err.to_string());
-                }
+                warn_or_err(err.to_string(), &mut forwarding_warning)?;
             }
         } else if req.enabled {
-            let msg = "未能自动获取远程服务器的 AI 调用密钥，请填写 AI 调用密钥后再开启本机调用"
-                .to_string();
-            if touched_desktop {
-                forwarding_warning = Some(msg);
-            } else {
-                return Err(msg);
-            }
+            warn_or_err(
+                "未能自动获取远程服务器的 AI 调用密钥，请填写 AI 调用密钥后再开启本机调用".into(),
+                &mut forwarding_warning,
+            )?;
         }
     } else if !touched_desktop {
         return Err(format!("未找到远程服务器 {}", req.id));
     }
 
-    let health = if let Some(rec) = &saved_record
-        && let (Some(url), Some(key)) = (&rec.admin_url, &rec.admin_key)
-        && !url.trim().is_empty()
-        && !key.trim().is_empty()
-    {
-        match probe_remote_server(url, key, Some(local_admin)).await {
-            Ok(rep) => Some(RemoteHealthEntry {
-                online: true,
-                latency_ms: Some(rep.latency_ms),
-                version: Some(rep.version),
-                last_error: None,
-            }),
-            Err(err) => Some(RemoteHealthEntry {
-                online: false,
-                latency_ms: None,
-                version: None,
-                last_error: Some(err),
-            }),
-        }
-    } else {
-        None
+    let health = match saved_record.as_ref().and_then(record_admin_creds) {
+        Some((url, key)) => Some(
+            RemoteHealthEntry::from_probe(probe_remote_server(url, key, Some(local_admin)).await).0,
+        ),
+        None => None,
     };
-
     Ok(UpdatedRemoteOutcome {
         id: req.id,
         name,
@@ -622,16 +552,8 @@ pub fn build_workspace_summaries(
     local_peers: &[PeerInfo],
     health_cache: &BTreeMap<String, RemoteHealthEntry>,
 ) -> Vec<WorkspaceServerSummary> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(managed.len() + local_peers.len());
     for rec in managed {
-        let manageable = rec
-            .admin_url
-            .as_deref()
-            .is_some_and(|u| !u.trim().is_empty())
-            && rec
-                .admin_key
-                .as_deref()
-                .is_some_and(|k| !k.trim().is_empty());
         let peer_match = local_peers.iter().find(|p| p.id == rec.id);
         let (online, latency_ms, version, last_error) = if let Some(h) = health_cache.get(&rec.id) {
             (
@@ -641,13 +563,12 @@ pub fn build_workspace_summaries(
                 h.last_error.clone(),
             )
         } else if let Some(peer) = peer_match {
-            let is_online = match peer.health {
-                PeerHealth::Online | PeerHealth::Degraded => Some(true),
-                PeerHealth::Probing => None,
-                PeerHealth::Unreachable => Some(false),
-                _ => None,
-            };
-            (is_online, peer.latency_ms, None, peer.last_error.clone())
+            (
+                peer_online_state(peer.health),
+                peer.latency_ms,
+                None,
+                peer.last_error.clone(),
+            )
         } else {
             (None, None, None, None)
         };
@@ -661,24 +582,17 @@ pub fn build_workspace_summaries(
                 .or_else(|| peer_match.and_then(|p| p.env.clone())),
             inference_url: rec.inference_url.clone(),
             admin_url: rec.admin_url.clone(),
-            manageable,
+            manageable: record_admin_creds(rec).is_some(),
             online,
             latency_ms,
             version,
             last_error,
         });
     }
-
     for peer in local_peers {
         if out.iter().any(|s| s.id == peer.id) {
             continue;
         }
-        let online = match peer.health {
-            PeerHealth::Online | PeerHealth::Degraded => Some(true),
-            PeerHealth::Probing => None,
-            PeerHealth::Unreachable => Some(false),
-            _ => None,
-        };
         out.push(WorkspaceServerSummary {
             id: peer.id.clone(),
             name: peer.name.clone(),
@@ -687,13 +601,12 @@ pub fn build_workspace_summaries(
             inference_url: peer.inference_url.clone(),
             admin_url: peer.admin_url.clone(),
             manageable: false,
-            online,
+            online: peer_online_state(peer.health),
             latency_ms: peer.latency_ms,
             version: None,
             last_error: peer.last_error.clone(),
         });
     }
-
     out
 }
 
@@ -701,21 +614,21 @@ pub async fn probe_all_managed_servers(
     managed: &[DesktopNodeRecord],
     http_template: Option<&AdminClient>,
 ) -> BTreeMap<String, RemoteHealthEntry> {
-    let mut handles = Vec::new();
-    for rec in managed {
-        let (Some(url), Some(key)) = (rec.admin_url.clone(), rec.admin_key.clone()) else {
-            continue;
-        };
-        if url.trim().is_empty() || key.trim().is_empty() {
-            continue;
-        }
-        let id = rec.id.clone();
-        let template = http_template.cloned();
-        handles.push(tokio::spawn(async move {
-            let entry = probe_remote_health(&url, &key, template.as_ref()).await;
-            (id, entry)
-        }));
-    }
+    let handles: Vec<_> = managed
+        .iter()
+        .filter_map(|rec| {
+            let (url, key) = record_admin_creds(rec)?;
+            let (id, url, key, tpl) = (
+                rec.id.clone(),
+                url.to_string(),
+                key.to_string(),
+                http_template.cloned(),
+            );
+            Some(tokio::spawn(async move {
+                (id, probe_remote_health(&url, &key, tpl.as_ref()).await)
+            }))
+        })
+        .collect();
     let mut map = BTreeMap::new();
     for h in handles {
         if let Ok((id, entry)) = h.await {
@@ -731,18 +644,18 @@ pub fn spawn_initial_managed_probes(
     probe_tx: &UnboundedSender<(String, RemoteHealthEntry)>,
 ) {
     for rec in managed {
-        let (Some(url), Some(key)) = (rec.admin_url.clone(), rec.admin_key.clone()) else {
+        let Some((url, key)) = record_admin_creds(rec) else {
             continue;
         };
-        if url.trim().is_empty() || key.trim().is_empty() {
-            continue;
-        }
-        let id = rec.id.clone();
-        let template = http_template.clone();
-        let tx = probe_tx.clone();
+        let (id, url, key, tpl, tx) = (
+            rec.id.clone(),
+            url.to_string(),
+            key.to_string(),
+            http_template.clone(),
+            probe_tx.clone(),
+        );
         tokio::spawn(async move {
-            let entry = probe_remote_health(&url, &key, Some(&template)).await;
-            let _ = tx.send((id, entry));
+            let _ = tx.send((id, probe_remote_health(&url, &key, Some(&tpl)).await));
         });
     }
 }
@@ -758,53 +671,38 @@ pub async fn handle_probe_managed_server(
     });
     rt.wake_ui();
     rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
-    if let Some(rec) = rt.managed_nodes.iter().find(|r| r.id == id).cloned() {
-        if let (Some(url), Some(key)) = (&rec.admin_url, &rec.admin_key)
-            && !url.trim().is_empty()
-            && !key.trim().is_empty()
-        {
-            match probe_remote_server(url, key, Some(&rt.local_admin)).await {
-                Ok(rep) => {
-                    rt.remote_health.insert(
-                        id.clone(),
-                        RemoteHealthEntry {
-                            online: true,
-                            latency_ms: Some(rep.latency_ms),
-                            version: Some(rep.version.clone()),
-                            last_error: None,
-                        },
-                    );
-                    rt.emit_workspace_state(tx);
+    match rt.managed_nodes.iter().find(|r| r.id == id).cloned() {
+        Some(rec) => match record_admin_creds(&rec) {
+            Some((url, key)) => {
+                let (entry, rep) = RemoteHealthEntry::from_probe(
+                    probe_remote_server(url, key, Some(&rt.local_admin)).await,
+                );
+                let err_msg = entry.last_error.clone();
+                rt.remote_health.insert(id.clone(), entry);
+                rt.emit_workspace_state(tx);
+                if let Some(rep) = rep {
                     let _ = tx.send(Update::Notice(format!(
                         "远程服务器「{}」连接正常（v{} · {} ms）",
                         rec.name, rep.version, rep.latency_ms
                     )));
-                }
-                Err(err) => {
-                    rt.remote_health.insert(
-                        id.clone(),
-                        RemoteHealthEntry {
-                            online: false,
-                            latency_ms: None,
-                            version: None,
-                            last_error: Some(err.clone()),
-                        },
-                    );
-                    rt.emit_workspace_state(tx);
+                } else {
                     let _ = tx.send(Update::Error(format!(
-                        "远程服务器「{}」连接失败：{err}",
-                        rec.name
+                        "远程服务器「{}」连接失败：{}",
+                        rec.name,
+                        err_msg.unwrap_or_default()
                     )));
                 }
             }
-        } else {
-            let _ = tx.send(Update::Error(format!(
-                "远程服务器「{}」未配置管理接口地址或管理密钥",
-                rec.name
-            )));
+            None => {
+                let _ = tx.send(Update::Error(format!(
+                    "远程服务器「{}」未配置管理接口地址或管理密钥",
+                    rec.name
+                )));
+            }
+        },
+        None => {
+            let _ = tx.send(Update::Error(format!("未找到远程服务器 {id}")));
         }
-    } else {
-        let _ = tx.send(Update::Error(format!("未找到远程服务器 {id}")));
     }
     let _ = tx.send(Update::RemoteServerProbing { id, testing: false });
     rt.wake_ui();
@@ -826,17 +724,14 @@ pub async fn handle_update_remote_server(
             if rt.active_workspace.is_local() {
                 push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
             }
-            if let Some(warn) = outcome.forwarding_warning {
-                let _ = tx.send(Update::Notice(format!(
+            let msg = match outcome.forwarding_warning {
+                Some(warn) => format!(
                     "已更新远程服务器「{}」（本机转发同步提示：{warn}）",
                     outcome.name
-                )));
-            } else {
-                let _ = tx.send(Update::Notice(format!(
-                    "已更新远程服务器「{}」",
-                    outcome.name
-                )));
-            }
+                ),
+                None => format!("已更新远程服务器「{}」", outcome.name),
+            };
+            let _ = tx.send(Update::Notice(msg));
         }
         Err(err) => {
             let _ = tx.send(Update::Error(err));
@@ -858,24 +753,11 @@ pub async fn handle_probe_peer(
         Ok(info) => {
             if rt.active_workspace.is_local()
                 && let Some(rec) = rt.managed_nodes.iter().find(|r| r.id == id).cloned()
-                && let (Some(url), Some(key)) = (&rec.admin_url, &rec.admin_key)
-                && !url.trim().is_empty()
-                && !key.trim().is_empty()
+                && let Some((url, key)) = record_admin_creds(&rec)
             {
-                let entry = match probe_remote_server(url, key, Some(&rt.local_admin)).await {
-                    Ok(rep) => RemoteHealthEntry {
-                        online: true,
-                        latency_ms: Some(rep.latency_ms),
-                        version: Some(rep.version),
-                        last_error: None,
-                    },
-                    Err(err) => RemoteHealthEntry {
-                        online: false,
-                        latency_ms: None,
-                        version: None,
-                        last_error: Some(err),
-                    },
-                };
+                let (entry, _) = RemoteHealthEntry::from_probe(
+                    probe_remote_server(url, key, Some(&rt.local_admin)).await,
+                );
                 rt.remote_health.insert(id.clone(), entry);
             }
             let _ = tx.send(Update::Notice(format!(

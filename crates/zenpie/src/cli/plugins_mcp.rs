@@ -348,7 +348,7 @@ pub(super) fn mcp_stdio(
                 .await
         });
         match resp {
-            Ok(r) if r.status() == reqwest::StatusCode::ACCEPTED => {}
+            Ok(r) if r.status().as_u16() == 202 => {}
             Ok(r) => {
                 let status = r.status();
                 let bytes = rt.block_on(r.bytes()).unwrap_or_default();

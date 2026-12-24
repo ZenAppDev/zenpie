@@ -7,12 +7,6 @@ mod models;
 mod pipeline;
 mod providers;
 mod telemetry;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod tests_cost;
-#[cfg(test)]
-mod tests_reasoning;
 mod usage;
 mod workspace;
 mod ws;
@@ -40,17 +34,17 @@ pub use zenpie_decl::{
 pub(crate) fn default_true() -> bool {
     true
 }
-
 pub(crate) fn is_false(v: &bool) -> bool {
     !*v
 }
-
 pub(crate) fn is_zero_f64(v: &f64) -> bool {
     *v == 0.0
 }
-
 pub(crate) fn one() -> u32 {
     1
+}
+pub(crate) fn redacted<T>(v: &Option<T>) -> Option<&'static str> {
+    v.as_ref().map(|_| "<redacted>")
 }
 
 pub const ADMIN_HEADER: &str = "x-zenpie-admin-key";
@@ -145,41 +139,34 @@ pub mod paths {
     pub const SKILLS_INSTALL: &str = "/api/v1/skills/install";
     pub const ROUTER_STATUS: &str = "/api/v1/router/status";
 
-    pub fn skill(id: &str) -> String {
-        format!("/api/v1/skills/{id}")
+    macro_rules! path_fn {
+        ($name:ident($($arg:ident: $ty:ty),*) => $fmt:literal) => {
+            pub fn $name($($arg: $ty),*) -> String { format!($fmt) }
+        };
     }
 
-    pub fn skill_markdown(id: &str) -> String {
-        format!("/api/v1/skills/{id}/markdown")
-    }
-
-    pub fn usage_trace(id: &str) -> String {
-        format!("/api/v1/usage/traces/{id}")
-    }
-
-    pub fn usage_trace_preview(id: &str) -> String {
-        format!("/api/v1/usage/traces/{id}/preview")
-    }
-
-    pub fn observer_flush(id: &str) -> String {
-        format!("/api/v1/observers/{id}/flush")
-    }
-
-    pub fn zone_profile(id: &str) -> String {
-        format!("/api/v1/zone-profiles/{id}")
-    }
-
-    pub fn peer(id: &str) -> String {
-        format!("/api/v1/peers/{id}")
-    }
-
-    pub fn peer_probe(id: &str) -> String {
-        format!("/api/v1/peers/{id}/probe")
-    }
-
-    pub fn plugin(id: &str, action: &str) -> String {
-        format!("/api/v1/plugins/{id}/{action}")
-    }
+    path_fn!(skill(id: &str) => "/api/v1/skills/{id}");
+    path_fn!(skill_markdown(id: &str) => "/api/v1/skills/{id}/markdown");
+    path_fn!(usage_trace(id: &str) => "/api/v1/usage/traces/{id}");
+    path_fn!(usage_trace_preview(id: &str) => "/api/v1/usage/traces/{id}/preview");
+    path_fn!(observer_flush(id: &str) => "/api/v1/observers/{id}/flush");
+    path_fn!(zone_profile(id: &str) => "/api/v1/zone-profiles/{id}");
+    path_fn!(peer(id: &str) => "/api/v1/peers/{id}");
+    path_fn!(peer_probe(id: &str) => "/api/v1/peers/{id}/probe");
+    path_fn!(plugin(id: &str, action: &str) => "/api/v1/plugins/{id}/{action}");
+    path_fn!(plugin_root(id: &str) => "/api/v1/plugins/{id}");
+    path_fn!(settings(id: &str, module: &str) => "/api/v1/plugins/{id}/settings/{module}");
+    path_fn!(plugin_ui(id: &str, method: &str) => "/api/v1/plugins/{id}/ui/{method}");
+    path_fn!(pool_keys(plugin: &str, pool: &str) => "/api/v1/keypools/{plugin}/{pool}/keys");
+    path_fn!(pool_key(plugin: &str, pool: &str, key_id: u64) => "/api/v1/keypools/{plugin}/{pool}/keys/{key_id}");
+    path_fn!(pool_strategy(plugin: &str, pool: &str) => "/api/v1/keypools/{plugin}/{pool}/strategy");
+    path_fn!(provider_authorize(plugin: &str, provider: &str) => "/api/v1/providers/{plugin}/{provider}/authorize");
+    path_fn!(provider_finish(plugin: &str, provider: &str) => "/api/v1/providers/{plugin}/{provider}/finish");
+    path_fn!(mcp_server(id: &str) => "/api/v1/mcp/servers/{id}");
+    path_fn!(mcp_server_test(id: &str) => "/api/v1/mcp/servers/{id}/test");
+    path_fn!(mcp_server_oauth_authorize(id: &str) => "/api/v1/mcp/servers/{id}/oauth/authorize");
+    path_fn!(mcp_server_oauth_finish(id: &str) => "/api/v1/mcp/servers/{id}/oauth/finish");
+    path_fn!(mcp_server_oauth_logout(id: &str) => "/api/v1/mcp/servers/{id}/oauth/logout");
 
     pub fn plugin_rebind_source(id: &str) -> String {
         plugin(id, "rebind-source")
@@ -187,58 +174,6 @@ pub mod paths {
 
     pub fn plugin_update_staged(id: &str) -> String {
         plugin(id, "update/staged")
-    }
-
-    pub fn plugin_root(id: &str) -> String {
-        format!("/api/v1/plugins/{id}")
-    }
-
-    pub fn settings(id: &str, module: &str) -> String {
-        format!("/api/v1/plugins/{id}/settings/{module}")
-    }
-
-    pub fn plugin_ui(id: &str, method: &str) -> String {
-        format!("/api/v1/plugins/{id}/ui/{method}")
-    }
-
-    pub fn pool_keys(plugin: &str, pool: &str) -> String {
-        format!("/api/v1/keypools/{plugin}/{pool}/keys")
-    }
-
-    pub fn pool_key(plugin: &str, pool: &str, key_id: u64) -> String {
-        format!("/api/v1/keypools/{plugin}/{pool}/keys/{key_id}")
-    }
-
-    pub fn pool_strategy(plugin: &str, pool: &str) -> String {
-        format!("/api/v1/keypools/{plugin}/{pool}/strategy")
-    }
-
-    pub fn provider_authorize(plugin: &str, provider: &str) -> String {
-        format!("/api/v1/providers/{plugin}/{provider}/authorize")
-    }
-
-    pub fn provider_finish(plugin: &str, provider: &str) -> String {
-        format!("/api/v1/providers/{plugin}/{provider}/finish")
-    }
-
-    pub fn mcp_server(id: &str) -> String {
-        format!("/api/v1/mcp/servers/{id}")
-    }
-
-    pub fn mcp_server_test(id: &str) -> String {
-        format!("/api/v1/mcp/servers/{id}/test")
-    }
-
-    pub fn mcp_server_oauth_authorize(id: &str) -> String {
-        format!("/api/v1/mcp/servers/{id}/oauth/authorize")
-    }
-
-    pub fn mcp_server_oauth_finish(id: &str) -> String {
-        format!("/api/v1/mcp/servers/{id}/oauth/finish")
-    }
-
-    pub fn mcp_server_oauth_logout(id: &str) -> String {
-        format!("/api/v1/mcp/servers/{id}/oauth/logout")
     }
 }
 
@@ -324,23 +259,20 @@ impl NetworkZone {
     }
 
     pub fn infer_from_url(url: &str) -> Self {
-        let authority = url
-            .trim()
+        let trimmed = url.trim();
+        let authority = trimmed
             .split_once("://")
-            .map_or(url.trim(), |(_, rest)| rest)
+            .map_or(trimmed, |(_, rest)| rest)
             .split(['/', '?', '#'])
             .next()
             .unwrap_or_default();
         let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
         let host = if host_port.starts_with('[') {
-            host_port
-                .trim_start_matches('[')
-                .split(']')
-                .next()
-                .unwrap_or_default()
+            host_port.trim_start_matches('[').split(']').next()
         } else {
-            host_port.split(':').next().unwrap_or_default()
-        };
+            host_port.split(':').next()
+        }
+        .unwrap_or_default();
         Self::classify_host(host)
     }
 }

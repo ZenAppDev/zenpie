@@ -1,0 +1,414 @@
+use crate::ui::components::ContainerDynExt;
+use cpui::Ui;
+use cpui_icons::IconName;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::oneshot;
+use zenpie_api::SourceInfo;
+
+use super::search::with_plugins_ui_mut;
+use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse};
+use crate::session::Command;
+use crate::tokens::type_scale;
+use crate::ui::ShellView;
+use crate::ui::components::{
+    c, c_alpha, hairline_h, label, modal_header_bar, modal_window_sized, scroll_column, weight,
+};
+use crate::ui::motion::modal_progress;
+
+fn format_source_display_title(src: &SourceInfo) -> String {
+    let name = src.name.trim();
+    if name.is_empty() || name == src.id {
+        src.id.clone()
+    } else if src.id == "official" {
+        name.to_string()
+    } else {
+        format!("{} · {name}", src.id)
+    }
+}
+
+struct InflightSourcesAction {
+    reply_rx: oneshot::Receiver<Result<PluginDrawerResponse, String>>,
+    success_notice: Option<String>,
+    clear_add_inputs: bool,
+}
+
+#[derive(Default)]
+pub(super) struct SourcesDrawerState {
+    pub(super) open: bool,
+    sources: Vec<SourceInfo>,
+    repo_url: String,
+    source_id: String,
+    source_repo: String,
+    source_index: String,
+    busy: bool,
+    error: Option<String>,
+    notice: Option<String>,
+    inflight: Option<InflightSourcesAction>,
+}
+
+impl SourcesDrawerState {
+    pub(super) fn open_and_load(&mut self, tx: &UnboundedSender<Command>) {
+        self.open = true;
+        self.error = None;
+        self.notice = None;
+        self.start_action(tx, PluginDrawerRequest::ListSources, None, false);
+    }
+
+    fn start_action(
+        &mut self,
+        tx: &UnboundedSender<Command>,
+        request: PluginDrawerRequest,
+        success_notice: Option<String>,
+        clear_add_inputs: bool,
+    ) {
+        self.busy = true;
+        self.error = None;
+        self.notice = None;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if tx
+            .send(Command::PluginAction {
+                request: Box::new(request),
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            self.busy = false;
+            self.error = Some("本地服务连接已关闭".into());
+            self.inflight = None;
+            return;
+        }
+        self.inflight = Some(InflightSourcesAction {
+            reply_rx,
+            success_notice,
+            clear_add_inputs,
+        });
+    }
+
+    fn poll_inflight(&mut self, _ui: &mut Ui<'_>) -> bool {
+        let Some(mut inflight) = self.inflight.take() else {
+            return false;
+        };
+        match inflight.reply_rx.try_recv() {
+            Ok(res) => {
+                self.busy = false;
+                match res {
+                    Ok(PluginDrawerResponse::Sources(list)) => {
+                        self.sources = list;
+                        self.notice = inflight.success_notice;
+                        if inflight.clear_add_inputs {
+                            self.source_id.clear();
+                            self.source_repo.clear();
+                            self.source_index.clear();
+                        }
+                        false
+                    }
+                    Ok(PluginDrawerResponse::PreviewReady) => {
+                        self.open = false;
+                        true
+                    }
+                    Ok(PluginDrawerResponse::Detail(_)) => false,
+                    Err(err) => {
+                        self.error = Some(err);
+                        false
+                    }
+                }
+            }
+            Err(oneshot::error::TryRecvError::Empty) => {
+                self.inflight = Some(inflight);
+                false
+            }
+            Err(oneshot::error::TryRecvError::Closed) => {
+                self.busy = false;
+                self.error = Some("操作响应中断".into());
+                false
+            }
+        }
+    }
+}
+
+impl ShellView {
+    pub(super) fn open_plugin_sources_drawer(&self, tx: &UnboundedSender<Command>) {
+        with_plugins_ui_mut(self, |st| {
+            st.sources.open_and_load(tx);
+        });
+    }
+
+    pub(in crate::ui) fn clear_plugin_sources_drawer(&self) {
+        with_plugins_ui_mut(self, |st| {
+            st.sources.open = false;
+        });
+    }
+
+    pub(super) fn render_plugin_sources_drawer(
+        &self,
+        ui: &mut Ui<'_>,
+        tx: &UnboundedSender<Command>,
+    ) {
+        let mut drawer = with_plugins_ui_mut(self, |st| std::mem::take(&mut st.sources));
+        if drawer.open && drawer.poll_inflight(ui) {
+            with_plugins_ui_mut(self, |st| st.sources = drawer);
+            return;
+        }
+
+        let is_open = drawer.open;
+        let progress = modal_progress(
+            ui,
+            "plugin-sources-slide-over",
+            is_open,
+            self.reduce_motion(),
+        );
+        if progress <= 0.0 {
+            with_plugins_ui_mut(self, |st| st.sources = drawer);
+            return;
+        }
+
+        let p = *self.palette();
+        let allow_escape = is_open
+            && !self.palette_open
+            && !self.remote_sheet_open
+            && !self.models_ui.key_sheets.has_open_sheet();
+        let mut close_requested = false;
+        let mut pending_request: Option<(PluginDrawerRequest, Option<String>, bool)> = None;
+        let mut validation_error: Option<String> = None;
+
+        let modal = modal_window_sized(ui, &p, 540.0, 620.0, progress, allow_escape, |ui| {
+            let close_resp = modal_header_bar(
+                ui,
+                &p,
+                "管理插件源",
+                Some("从 GitHub 仓库直装插件，或维护已订阅的插件目录来源"),
+            );
+            if close_resp.clicked() {
+                close_requested = true;
+            }
+
+            scroll_column(ui)
+                .px(20.0)
+                .py(16.0)
+                .gap(16.0)
+                .show(|ui| {
+                                    if let Some(err) = &drawer.error {
+                                        ui.column()
+                                            .w_fill()
+                                            .p(10.0)
+                                            .rounded(8.0)
+                                            .bg(c_alpha(p.error, 0.10))
+                                            .show(|ui| {
+                                                label(ui, type_scale::SUB, p.error, err);
+                                            });
+                                    }
+                                    if let Some(msg) = &drawer.notice {
+                                        ui.column()
+                                            .w_fill()
+                                            .p(10.0)
+                                            .rounded(8.0)
+                                            .bg(c(p.surface_container_high))
+                                            .show(|ui| {
+                                                label(ui, type_scale::SUB, p.text_primary, msg);
+                                            });
+                                    }
+
+                                    ui.column().w_fill().gap(8.0).show(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::BODY,
+                                            p.text_primary,
+                                            "从 GitHub 仓库链接直接安装",
+                                        )
+                                        .font_weight(weight(600));
+                                        label(
+                                            ui,
+                                            type_scale::CAPTION,
+                                            p.text_secondary,
+                                            "粘贴发布插件包的 GitHub 仓库地址（支持后台服务插件与本机 AI 工具/技能库插件），安装前会先展示权限确认框。",
+                                        );
+                                        ui.text_input(&mut drawer.repo_url)
+                                            .placeholder(
+                                                "https://github.com/owner/zenpie-plugin-demo",
+                                            )
+                                            .w_fill();
+                                        ui.row().w_fill().justify_end().show(|ui| {
+                                            if ui
+                                                .button(if drawer.busy {
+                                                    "正在解析…"
+                                                } else {
+                                                    "查看所需权限并安装"
+                                                })
+                                                .icon(IconName::Link)
+                                                .primary()
+                                                .disabled(drawer.busy)
+                                                .clicked()
+                                            {
+                                                let repo = drawer.repo_url.trim().to_string();
+                                                if repo.is_empty() {
+                                                    validation_error =
+                                                        Some("请先输入插件 GitHub 仓库地址".into());
+                                                } else {
+                                                    pending_request = Some((
+                                                        PluginDrawerRequest::PreviewInstallRepo {
+                                                            repository: repo,
+                                                        },
+                                                        None,
+                                                        false,
+                                                    ));
+                                                }
+                                            }
+                                        });
+                                    });
+
+                                    hairline_h(ui, &p);
+
+                                    ui.column().w_fill().gap(8.0).show(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::BODY,
+                                            p.text_primary,
+                                            "已添加的插件来源",
+                                        )
+                                        .font_weight(weight(600));
+                                        if drawer.sources.is_empty() && !drawer.busy {
+                                            label(
+                                                ui,
+                                                type_scale::SUB,
+                                                p.text_secondary,
+                                                "暂无已添加的插件来源。",
+                                            );
+                                        }
+                                        for src in &drawer.sources {
+                                            ui.key(format!("src-row-{}", src.id), |ui| {
+                                                ui.row()
+                                                    .w_fill()
+                                                    .p(12.0)
+                                                    .rounded(10.0)
+                                                    .bg(c(p.surface_container))
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap(12.0)
+                                                    .show(|ui| {
+                                                        ui.column()
+                                                            .w_fill()
+                                                            .min_w(0.0)
+                                                            .gap(3.0)
+                                                            .show(|ui| {
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::SUB,
+                                                                    p.text_primary,
+                                                                    format_source_display_title(
+                                                                        src,
+                                                                    ),
+                                                                )
+                                                                .font_weight(weight(600))
+                                                                .w_fill();
+                                                                label(
+                                                                    ui,
+                                                                    type_scale::CAPTION,
+                                                                    p.text_secondary,
+                                                                    &src.repository,
+                                                                )
+                                                                .w_fill()
+                                                                .selectable();
+                                                            });
+                                                        if ui
+                                                            .button("移除")
+                                                            .danger()
+                                                            .ghost()
+                                                            .disabled(drawer.busy)
+                                                            .clicked()
+                                                        {
+                                                            let id = src.id.clone();
+                                                            pending_request = Some((
+                                                                PluginDrawerRequest::RemoveSource {
+                                                                    id: id.clone(),
+                                                                },
+                                                                Some(format!("已移除插件来源 {id}")),
+                                                                false,
+                                                            ));
+                                                        }
+                                                    });
+                                            });
+                                        }
+                                    });
+
+                                    hairline_h(ui, &p);
+
+                                    ui.column().w_fill().gap(8.0).show(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::BODY,
+                                            p.text_primary,
+                                            "添加社区或团队插件来源",
+                                        )
+                                        .font_weight(weight(600));
+                                        label(ui, type_scale::CAPTION, p.text_secondary, "来源标识");
+                                        ui.text_input(&mut drawer.source_id)
+                                            .placeholder("community-plugins（小写字母、数字或连字符）")
+                                            .w_fill();
+                                        label(
+                                            ui,
+                                            type_scale::CAPTION,
+                                            p.text_secondary,
+                                            "仓库地址（HTTP / HTTPS）",
+                                        );
+                                        ui.text_input(&mut drawer.source_repo)
+                                            .placeholder("https://github.com/org/zenpie-plugins")
+                                            .w_fill();
+                                        label(
+                                            ui,
+                                            type_scale::CAPTION,
+                                            p.text_secondary,
+                                            "自定义索引地址（选填）",
+                                        );
+                                        ui.text_input(&mut drawer.source_index)
+                                            .placeholder("留空将自动读取仓库默认 registry.json")
+                                            .w_fill();
+                                        ui.row().w_fill().justify_end().show(|ui| {
+                                            if ui
+                                                .button("添加来源")
+                                                .outline()
+                                                .disabled(drawer.busy)
+                                                .clicked()
+                                            {
+                                                let id = drawer.source_id.trim().to_string();
+                                                let repository =
+                                                    drawer.source_repo.trim().to_string();
+                                                let idx = drawer.source_index.trim().to_string();
+                                                if id.is_empty() || repository.is_empty() {
+                                                    validation_error = Some(
+                                                        "请填写来源标识与仓库地址".into(),
+                                                    );
+                                                } else {
+                                                    let index_url =
+                                                        (!idx.is_empty()).then_some(idx);
+                                                    let notice = format!("已添加插件来源 {id}");
+                                                    pending_request = Some((
+                                                        PluginDrawerRequest::AddSource {
+                                                            id,
+                                                            repository,
+                                                            index_url,
+                                                        },
+                                                        Some(notice),
+                                                        true,
+                                                    ));
+                                                }
+                                            }
+                                        });
+                                    });
+                });
+        });
+        if is_open && modal.should_close() {
+            close_requested = true;
+        }
+        if close_requested {
+            drawer.open = false;
+        }
+        if let Some(err) = validation_error {
+            drawer.error = Some(err);
+        }
+        if let Some((req, notice, clear)) = pending_request {
+            drawer.start_action(tx, req, notice, clear);
+        }
+
+        with_plugins_ui_mut(self, |st| st.sources = drawer);
+    }
+}

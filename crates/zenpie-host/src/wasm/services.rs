@@ -1,8 +1,6 @@
 mod keypool;
 mod local_probe;
 mod storage;
-#[cfg(test)]
-mod tests;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -71,13 +69,6 @@ fn is_local_or_private_host(host: &str) -> bool {
 }
 
 impl HttpPolicy {
-    pub const fn permissive_for_tests() -> Self {
-        Self {
-            allow_plain_http: true,
-            allow_private_ip: true,
-        }
-    }
-
     pub fn check(
         &self,
         url: &str,

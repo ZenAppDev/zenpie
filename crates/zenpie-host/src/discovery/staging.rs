@@ -12,6 +12,8 @@ use super::{
     DiscoveryError, RegistryEntry, STAGED_TTL_SECS, Source, check_plugin_id, io, repositories_match,
 };
 
+const MAX_SHA256_SIDECAR_BYTES: u64 = 64 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StagedMeta {
     schema_version: u32,
@@ -43,10 +45,9 @@ pub fn save_staged_meta(state_dir: &Path, staged: &Staged) -> Result<(), Discove
 }
 
 pub fn remove_staged_meta(state_dir: &Path, id: &str) {
-    if check_plugin_id(id).is_err() {
-        return;
+    if check_plugin_id(id).is_ok() {
+        let _ = zenpie_x::remove_dir_all_resilient(&staged_meta_dir(state_dir, id));
     }
-    let _ = zenpie_x::remove_dir_all_resilient(&staged_meta_dir(state_dir, id));
 }
 
 pub fn check_min_host_version(
@@ -68,44 +69,41 @@ pub fn check_min_host_version(
 }
 
 pub fn load_valid_staged(state_dir: &Path, policy: &HostPolicy) -> BTreeMap<String, Staged> {
-    let root = state_dir.join("staged");
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        return BTreeMap::new();
-    };
     let now = zenpie_x::now_unix_secs();
     let mut out = BTreeMap::new();
-    for entry in entries.flatten() {
+    for entry in std::fs::read_dir(state_dir.join("staged"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         let dir = entry.path();
         if !dir.is_dir() {
             continue;
         }
-        let meta_path = dir.join("meta.json");
-        let parsed: Option<StagedMeta> = std::fs::read(&meta_path)
+        let Some(meta) = std::fs::read(dir.join("meta.json"))
             .ok()
-            .and_then(|b| zenpie_x::json::from_slice(&b).ok());
-        let Some(meta) = parsed else {
+            .and_then(|b| zenpie_x::json::from_slice::<StagedMeta>(&b).ok())
+        else {
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         };
-        let expired = now.saturating_sub(meta.created_at) > STAGED_TTL_SECS;
-        if expired || !meta.dir.is_dir() {
+        if now.saturating_sub(meta.created_at) > STAGED_TTL_SECS || !meta.dir.is_dir() {
             if meta.dir.is_dir() {
                 let _ = std::fs::remove_dir_all(&meta.dir);
             }
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         }
-        let manifest = std::fs::read_to_string(meta.dir.join("plugin.toml"))
+        let Some(manifest) = std::fs::read_to_string(meta.dir.join("plugin.toml"))
             .ok()
             .and_then(|t| Manifest::parse(&t).ok())
-            .filter(|m| m.validate(policy).is_ok());
-        let Some(manifest) = manifest else {
+            .filter(|m| m.validate(policy).is_ok())
+        else {
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         };
-        let id = manifest.id.clone();
         out.insert(
-            id,
+            manifest.id.clone(),
             Staged {
                 dir: meta.dir,
                 manifest,
@@ -142,8 +140,9 @@ fn validate_release_asset_url(
     {
         return Err(bad("文件名不合法"));
     }
-    let after_scheme = url.split_once("://").map_or(url, |(_, r)| r);
-    if after_scheme
+    if url
+        .split_once("://")
+        .map_or(url, |(_, r)| r)
         .split('/')
         .any(|seg| seg.is_empty() || seg == "." || seg == "..")
     {
@@ -203,9 +202,7 @@ pub struct Staged {
 
 impl Staged {
     pub fn discard(plugins_dir: &Path, state_dir: &Path, id: &str, staged_dir: Option<&Path>) {
-        if let Some(dir) = staged_dir
-            && dir.exists()
-        {
+        if let Some(dir) = staged_dir.filter(|d| d.exists()) {
             let _ = zenpie_x::remove_dir_all_resilient(dir);
         }
         remove_staged_meta(state_dir, id);
@@ -213,13 +210,13 @@ impl Staged {
     }
 
     pub fn cleanup_stale_staging_dirs(plugins_dir: &Path, max_age: Duration) -> usize {
-        let staging_root = plugins_dir.join(".staging");
-        let Ok(entries) = std::fs::read_dir(&staging_root) else {
-            return 0;
-        };
         let now = std::time::SystemTime::now();
         let mut removed = 0usize;
-        for entry in entries.flatten() {
+        for entry in std::fs::read_dir(plugins_dir.join(".staging"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             let path = entry.path();
             if !path.is_dir() {
                 continue;
@@ -237,8 +234,6 @@ impl Staged {
         removed
     }
 }
-
-const MAX_SHA256_SIDECAR_BYTES: u64 = 64 * 1024;
 
 pub async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, DiscoveryError> {
     download_with_limit(client, url, MAX_ARCHIVE_BYTES).await
@@ -261,13 +256,12 @@ async fn download_with_limit(
         )));
     }
     let mut out = Vec::new();
-    loop {
-        let chunk = tokio::time::timeout(Duration::from_secs(30), resp.chunk())
-            .await
-            .map_err(|_| DiscoveryError::Http("下载 30 秒无进展".into()))?
-            .map_err(|e| DiscoveryError::Http(e.to_string()))?;
-        let Some(chunk) = chunk else { break };
-        if out.len() as u64 + chunk.len() as u64 > max_bytes {
+    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(30), resp.chunk())
+        .await
+        .map_err(|_| DiscoveryError::Http("下载 30 秒无进展".into()))?
+        .map_err(|e| DiscoveryError::Http(e.to_string()))?
+    {
+        if (out.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
             return Err(DiscoveryError::Package(PackageError::TooLarge(format!(
                 "下载响应超过上限 {max_bytes} 字节"
             ))));
@@ -277,41 +271,84 @@ async fn download_with_limit(
     Ok(out)
 }
 
-fn build_update_diff(
-    manifest: &Manifest,
-    repository: String,
-    new_combined_sha256: String,
+fn verify_sha256(archive: &[u8], expected: &str) -> Result<String, DiscoveryError> {
+    let actual = package::sha256_hex(archive);
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(DiscoveryError::PackageDigest {
+            expected: expected.to_ascii_lowercase(),
+            actual,
+        });
+    }
+    Ok(actual)
+}
+
+fn unpack_and_build(
+    archive: &[u8],
+    stage_name: String,
     package_sha256: String,
-    current: Option<(&Manifest, &str)>,
-) -> UpdateDiff {
-    let (from_version, old_combined_sha256, added, kind_escalated) = match current {
+    plugins_dir: &Path,
+    policy: &HostPolicy,
+    finalize: impl FnOnce(
+        &Path,
+        Manifest,
+    )
+        -> Result<(String, Option<(Manifest, String)>, InstallState), DiscoveryError>,
+) -> Result<Staged, DiscoveryError> {
+    let dir = plugins_dir.join(".staging").join(stage_name);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(io)?;
+    }
+    let m = package::unpack(archive, &dir, policy)?.manifest;
+    let (repo, current_owned, mut state) = match finalize(&dir, m.clone()) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    };
+    let combined = digest_dir(&dir, &m).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&dir);
+        DiscoveryError::Io(e.to_string())
+    })?;
+    let (from_version, old_combined_sha256, added, kind_escalated) = match current_owned {
         Some((old, old_sha)) => (
-            Some(old.version.clone()),
-            Some(old_sha.to_string()),
-            CapabilityDelta::added(&old.capabilities, &manifest.capabilities),
-            !old.kind.is_dylib() && manifest.kind.is_dylib(),
+            Some(old.version),
+            Some(old_sha),
+            CapabilityDelta::added(&old.capabilities, &m.capabilities),
+            !old.kind.is_dylib() && m.kind.is_dylib(),
         ),
         None => (
             None,
             None,
-            CapabilityDelta::added(&Capabilities::default(), &manifest.capabilities),
-            manifest.kind.is_dylib(),
+            CapabilityDelta::added(&Capabilities::default(), &m.capabilities),
+            m.kind.is_dylib(),
         ),
     };
-    UpdateDiff {
-        id: manifest.id.clone(),
-        repository,
+    state.combined_sha256 = combined.clone();
+    let diff = UpdateDiff {
+        id: m.id.clone(),
+        repository: repo,
         from_version,
-        to_version: manifest.version.clone(),
+        to_version: m.version.clone(),
         old_combined_sha256,
-        new_combined_sha256,
+        new_combined_sha256: combined,
         package_sha256,
         requires_individual_confirmation: !added.is_empty() || kind_escalated,
         added,
-        capabilities: manifest.capabilities.clone(),
-        kind: manifest.kind,
+        capabilities: m.capabilities.clone(),
+        kind: m.kind,
         kind_escalated,
-    }
+    };
+    Ok(Staged {
+        dir,
+        manifest: m,
+        diff,
+        state,
+    })
+}
+
+fn owned_current(current: Option<(&Manifest, &str)>) -> Option<(Manifest, String)> {
+    current.map(|(m, sha)| (m.clone(), sha.to_string()))
 }
 
 pub fn stage_archive(
@@ -324,65 +361,43 @@ pub fn stage_archive(
 ) -> Result<Staged, DiscoveryError> {
     check_plugin_id(&entry.id)?;
     validate_download_url(&source.repository, &entry.tag, &entry.download_url)?;
-    let actual = package::sha256_hex(archive);
-    if !actual.eq_ignore_ascii_case(&entry.sha256) {
-        return Err(DiscoveryError::PackageDigest {
-            expected: entry.sha256.to_ascii_lowercase(),
-            actual,
-        });
-    }
-    let dir = plugins_dir
-        .join(".staging")
-        .join(format!("{}-{}", entry.id, &actual[..12]));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(io)?;
-    }
-    let unpacked = package::unpack(archive, &dir, policy)?;
-    let m = unpacked.manifest;
-    if m.id != entry.id || m.version != entry.version {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(DiscoveryError::Mismatch(format!(
-            "包内为 {} {}，索引为 {} {}",
-            m.id, m.version, entry.id, entry.version
-        )));
-    }
-    if !repositories_match(&m.repository, &source.repository) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(DiscoveryError::Mismatch(format!(
-            "包内 repository {} 与来源 {} 不一致",
-            m.repository, source.repository
-        )));
-    }
-    let combined = match digest_dir(&dir, &m) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(DiscoveryError::Io(e.to_string()));
-        }
-    };
-    let diff = build_update_diff(
-        &m,
-        source.repository.clone(),
-        combined.clone(),
+    let actual = verify_sha256(archive, &entry.sha256)?;
+    let name = format!("{}-{}", entry.id, &actual[..12]);
+    unpack_and_build(
+        archive,
+        name,
         actual.clone(),
-        current,
-    );
-    let state = InstallState {
-        source_id: Some(source.id.clone()),
-        repository: source.repository.clone(),
-        installed_version: m.version.clone(),
-        installed_tag: Some(entry.tag.clone()),
-        package_sha256: Some(actual),
-        combined_sha256: combined,
-        pinned: false,
-        origin_kind: "registry".into(),
-    };
-    Ok(Staged {
-        dir,
-        manifest: m,
-        diff,
-        state,
-    })
+        plugins_dir,
+        policy,
+        |_, m| {
+            if m.id != entry.id || m.version != entry.version {
+                return Err(DiscoveryError::Mismatch(format!(
+                    "包内为 {} {}，索引为 {} {}",
+                    m.id, m.version, entry.id, entry.version
+                )));
+            }
+            if !repositories_match(&m.repository, &source.repository) {
+                return Err(DiscoveryError::Mismatch(format!(
+                    "包内 repository {} 与来源 {} 不一致",
+                    m.repository, source.repository
+                )));
+            }
+            Ok((
+                source.repository.clone(),
+                owned_current(current),
+                InstallState {
+                    source_id: Some(source.id.clone()),
+                    repository: source.repository.clone(),
+                    installed_version: m.version,
+                    installed_tag: Some(entry.tag.clone()),
+                    package_sha256: Some(actual),
+                    combined_sha256: String::new(),
+                    pinned: false,
+                    origin_kind: "registry".into(),
+                },
+            ))
+        },
+    )
 }
 
 pub fn stage_dir(
@@ -392,47 +407,36 @@ pub fn stage_dir(
     policy: &HostPolicy,
 ) -> Result<Staged, DiscoveryError> {
     let (archive, actual) = package::pack(src_dir)?;
-    let stage_id = src_dir
-        .join("plugin.toml")
-        .exists()
-        .then(|| std::fs::read_to_string(src_dir.join("plugin.toml")).ok())
-        .flatten()
+    let stage_id = std::fs::read_to_string(src_dir.join("plugin.toml"))
+        .ok()
         .and_then(|t| Manifest::parse(&t).ok())
         .map(|m| m.id)
         .ok_or_else(|| DiscoveryError::State("本地目录缺少合法的 plugin.toml".into()))?;
     check_plugin_id(&stage_id)?;
-    let dir = plugins_dir
-        .join(".staging")
-        .join(format!("{stage_id}-dev-{}", &actual[..12]));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(io)?;
-    }
-    let unpacked = package::unpack(&archive, &dir, policy)?;
-    let m = unpacked.manifest;
-    let combined = digest_dir(&dir, &m).map_err(|e| DiscoveryError::Io(e.to_string()))?;
-    let diff = build_update_diff(
-        &m,
-        m.repository.clone(),
-        combined.clone(),
+    let name = format!("{stage_id}-dev-{}", &actual[..12]);
+    unpack_and_build(
+        &archive,
+        name,
         actual.clone(),
-        current,
-    );
-    let state = InstallState {
-        source_id: None,
-        repository: m.repository.clone(),
-        installed_version: m.version.clone(),
-        installed_tag: None,
-        package_sha256: Some(actual),
-        combined_sha256: combined,
-        pinned: false,
-        origin_kind: "dev_dir".into(),
-    };
-    Ok(Staged {
-        dir,
-        manifest: m,
-        diff,
-        state,
-    })
+        plugins_dir,
+        policy,
+        |_, m| {
+            Ok((
+                m.repository.clone(),
+                owned_current(current),
+                InstallState {
+                    source_id: None,
+                    repository: m.repository,
+                    installed_version: m.version,
+                    installed_tag: None,
+                    package_sha256: Some(actual),
+                    combined_sha256: String::new(),
+                    pinned: false,
+                    origin_kind: "dev_dir".into(),
+                },
+            ))
+        },
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -502,15 +506,13 @@ pub async fn resolve_standalone_release(
         &sha_asset.browser_download_url,
         release_api_url,
     )?;
-
     let sha_bytes = download_with_limit(
         client,
         &sha_asset.browser_download_url,
         MAX_SHA256_SIDECAR_BYTES,
     )
     .await?;
-    let sha_text = String::from_utf8_lossy(&sha_bytes);
-    let expected = sha_text
+    let expected = String::from_utf8_lossy(&sha_bytes)
         .split_whitespace()
         .next()
         .unwrap_or_default()
@@ -532,79 +534,52 @@ pub fn stage_standalone_archive(
     current: Option<(&Manifest, &str)>,
     policy: &HostPolicy,
 ) -> Result<Staged, DiscoveryError> {
-    let actual = package::sha256_hex(archive);
-    if !actual.eq_ignore_ascii_case(expected_sha256) {
-        return Err(DiscoveryError::PackageDigest {
-            expected: expected_sha256.to_ascii_lowercase(),
-            actual,
-        });
-    }
-    let dir = plugins_dir
-        .join(".staging")
-        .join(format!("repo-{}", &actual[..12]));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(io)?;
-    }
-    let unpacked = package::unpack(archive, &dir, policy)?;
-    let m = unpacked.manifest;
-    if let Err(e) = check_plugin_id(&m.id) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(e);
-    }
-    if !repositories_match(&m.repository, repository) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(DiscoveryError::Mismatch(format!(
-            "包内 repository {} 与仓库地址 {} 不一致",
-            m.repository, repository
-        )));
-    }
-    let resolved_current = match current {
-        Some((old, old_sha)) => Some((old.clone(), old_sha.to_string())),
-        None => find_installed_plugin_dir(plugins_dir, &m.id).map(|(inst_dir, old)| {
-            let sha = digest_dir(&inst_dir, &old).unwrap_or_default();
-            (old, sha)
-        }),
-    };
-    if let Some((old, _)) = &resolved_current
-        && !repositories_match(&old.repository, repository)
-    {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(DiscoveryError::Mismatch(format!(
-            "已安装插件 `{}` 来自 {}，不能跨仓库用 {} 覆盖",
-            m.id, old.repository, repository
-        )));
-    }
-    let combined = digest_dir(&dir, &m).map_err(|e| {
-        let _ = std::fs::remove_dir_all(&dir);
-        DiscoveryError::Io(e.to_string())
-    })?;
-    let current_ref = resolved_current
-        .as_ref()
-        .map(|(old, old_sha)| (old, old_sha.as_str()));
-    let repo_norm = repository.trim_end_matches('/').to_string();
-    let diff = build_update_diff(
-        &m,
-        repo_norm.clone(),
-        combined.clone(),
+    let actual = verify_sha256(archive, expected_sha256)?;
+    let name = format!("repo-{}", &actual[..12]);
+    unpack_and_build(
+        archive,
+        name,
         actual.clone(),
-        current_ref,
-    );
-    let state = InstallState {
-        source_id: None,
-        repository: repo_norm,
-        installed_version: m.version.clone(),
-        installed_tag: Some(tag.to_string()),
-        package_sha256: Some(actual),
-        combined_sha256: combined,
-        pinned: false,
-        origin_kind: "repo_release".into(),
-    };
-    Ok(Staged {
-        dir,
-        manifest: m,
-        diff,
-        state,
-    })
+        plugins_dir,
+        policy,
+        |_, m| {
+            check_plugin_id(&m.id)?;
+            if !repositories_match(&m.repository, repository) {
+                return Err(DiscoveryError::Mismatch(format!(
+                    "包内 repository {} 与仓库地址 {} 不一致",
+                    m.repository, repository
+                )));
+            }
+            let resolved_current = owned_current(current).or_else(|| {
+                find_installed_plugin_dir(plugins_dir, &m.id).map(|(inst_dir, old)| {
+                    (old.clone(), digest_dir(&inst_dir, &old).unwrap_or_default())
+                })
+            });
+            if let Some((old, _)) = &resolved_current
+                && !repositories_match(&old.repository, repository)
+            {
+                return Err(DiscoveryError::Mismatch(format!(
+                    "已安装插件 `{}` 来自 {}，不能跨仓库用 {} 覆盖",
+                    m.id, old.repository, repository
+                )));
+            }
+            let repo_norm = repository.trim_end_matches('/').to_string();
+            Ok((
+                repo_norm.clone(),
+                resolved_current,
+                InstallState {
+                    source_id: None,
+                    repository: repo_norm,
+                    installed_version: m.version,
+                    installed_tag: Some(tag.to_string()),
+                    package_sha256: Some(actual),
+                    combined_sha256: String::new(),
+                    pinned: false,
+                    origin_kind: "repo_release".into(),
+                },
+            ))
+        },
+    )
 }
 
 fn rollback_root(plugins_dir: &Path, id: &str) -> PathBuf {
@@ -612,23 +587,33 @@ fn rollback_root(plugins_dir: &Path, id: &str) -> PathBuf {
 }
 
 pub fn has_rollback_snapshot(plugins_dir: &Path, id: &str) -> bool {
-    if check_plugin_id(id).is_err() {
-        return false;
-    }
-    let root = rollback_root(plugins_dir, id);
-    std::fs::read_dir(root)
-        .ok()
-        .is_some_and(|rd| rd.flatten().any(|e| e.path().is_dir()))
+    check_plugin_id(id).is_ok()
+        && std::fs::read_dir(rollback_root(plugins_dir, id))
+            .ok()
+            .is_some_and(|rd| rd.flatten().any(|e| e.path().is_dir()))
 }
 
 fn move_runtime_files(src: &Path, dst: &Path) -> Result<(), DiscoveryError> {
     std::fs::create_dir_all(dst).map_err(io)?;
     for e in std::fs::read_dir(src).map_err(io)? {
         let e = e.map_err(io)?;
-        if e.file_name() == "data" {
-            continue;
+        if e.file_name() != "data" {
+            std::fs::rename(e.path(), dst.join(e.file_name())).map_err(io)?;
         }
-        std::fs::rename(e.path(), dst.join(e.file_name())).map_err(io)?;
+    }
+    Ok(())
+}
+
+fn clear_runtime_files(dir: &Path) -> Result<(), DiscoveryError> {
+    for e in std::fs::read_dir(dir).map_err(io)?.flatten() {
+        if e.file_name() != "data" {
+            let p = e.path();
+            if p.is_dir() {
+                std::fs::remove_dir_all(&p).map_err(io)?;
+            } else {
+                std::fs::remove_file(&p).map_err(io)?;
+            }
+        }
     }
     Ok(())
 }
@@ -661,83 +646,71 @@ pub fn apply(
     } else {
         find_installed_plugin_dir(plugins_dir, id).map(|(dir, _)| dir)
     };
-    let legacy_non_canonical = existing_dir.as_ref().filter(|d| **d != target).cloned();
+    let legacy = existing_dir.as_ref().filter(|d| **d != target).cloned();
     let previous = InstallState::load(data_dir, id);
     let mut snapshot = None;
-    let mut migrated_data_from_legacy = false;
+    let mut migrated_data = false;
     if let Some(old_dir) = &existing_dir {
-        let old_version =
+        let old_ver =
             Manifest::parse(&std::fs::read_to_string(old_dir.join("plugin.toml")).map_err(io)?)
                 .map(|m| m.version)
                 .unwrap_or_else(|_| "unknown".into());
-        if !old_version
+        if !old_ver
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'+'))
-            || !old_version.starts_with(|c: char| c.is_ascii_digit())
+            || !old_ver.starts_with(|c: char| c.is_ascii_digit())
         {
             return Err(DiscoveryError::State(format!(
-                "无法为版本 {old_version:?} 建立快照"
+                "无法为版本 {old_ver:?} 建立快照"
             )));
         }
         let root = rollback_root(plugins_dir, id);
         if root.exists() {
             std::fs::remove_dir_all(&root).map_err(io)?;
         }
-        let snap = root.join(&old_version);
+        let snap = root.join(&old_ver);
         move_runtime_files(old_dir, &snap)?;
         snapshot = Some(snap);
-        if let Some(prev) = &previous {
-            let write_res = zenpie_x::json::to_vec(prev).map_err(io).and_then(|bytes| {
+        if let Some(prev) = &previous
+            && let Err(e) = zenpie_x::json::to_vec(prev).map_err(io).and_then(|bytes| {
                 zenpie_x::atomic_write(&root.join("state.json"), &bytes).map_err(io)
-            });
-            if let Err(e) = write_res {
-                if let Some(s) = &snapshot {
-                    let _ = move_runtime_files(s, old_dir);
-                }
-                return Err(e);
+            })
+        {
+            if let Some(s) = &snapshot {
+                let _ = move_runtime_files(s, old_dir);
             }
+            return Err(e);
         }
     }
-    let restore_on_error = |migrated_data: bool| {
-        if migrated_data && let Some(legacy_dir) = &legacy_non_canonical {
-            let _ = std::fs::rename(target.join("data"), legacy_dir.join("data"));
+    let restore = |migrated: bool| {
+        if migrated && let Some(ld) = &legacy {
+            let _ = std::fs::rename(target.join("data"), ld.join("data"));
         }
         if let Some(snap) = &snapshot {
-            let restore_dir = legacy_non_canonical.as_deref().unwrap_or(&target);
-            let _ = move_runtime_files(snap, restore_dir);
+            let _ = move_runtime_files(snap, legacy.as_deref().unwrap_or(&target));
         }
     };
     if let Err(e) = std::fs::create_dir_all(&target).map_err(io) {
-        restore_on_error(false);
+        restore(false);
         return Err(e);
     }
-    if let Some(legacy_dir) = &legacy_non_canonical {
-        let legacy_data = legacy_dir.join("data");
-        let target_data = target.join("data");
-        if legacy_data.exists() && !target_data.exists() {
-            if let Err(e) = std::fs::rename(&legacy_data, &target_data).map_err(io) {
-                restore_on_error(false);
-                return Err(e);
-            }
-            migrated_data_from_legacy = true;
+    if let Some(ld) = &legacy
+        && ld.join("data").exists()
+        && !target.join("data").exists()
+    {
+        if let Err(e) = std::fs::rename(ld.join("data"), target.join("data")).map_err(io) {
+            restore(false);
+            return Err(e);
         }
+        migrated_data = true;
     }
     if let Err(e) = move_runtime_files(&staged.dir, &target) {
-        for entry in std::fs::read_dir(&target).into_iter().flatten().flatten() {
-            if entry.file_name() != "data" {
-                let p = entry.path();
-                let _ = if p.is_dir() {
-                    std::fs::remove_dir_all(&p)
-                } else {
-                    std::fs::remove_file(&p)
-                };
-            }
-        }
-        restore_on_error(migrated_data_from_legacy);
+        let _ = clear_runtime_files(&target);
+        restore(migrated_data);
         return Err(e);
     }
-    if let Some(legacy_dir) = &legacy_non_canonical {
-        let _ = std::fs::remove_dir_all(legacy_dir);
+    if let Some(ld) = &legacy {
+        let _ = std::fs::remove_dir_all(ld);
     }
     let _ = std::fs::remove_dir_all(&staged.dir);
     staged.state.save(data_dir, id)?;
@@ -758,16 +731,7 @@ pub fn rollback(
         .ok_or_else(|| DiscoveryError::State(format!("插件 {id} 没有可回退的快照")))?;
     let version = snap.file_name().to_string_lossy().into_owned();
     let target = plugins_dir.join(id);
-    for e in std::fs::read_dir(&target).map_err(io)?.flatten() {
-        if e.file_name() != "data" {
-            let p = e.path();
-            if p.is_dir() {
-                std::fs::remove_dir_all(&p).map_err(io)?;
-            } else {
-                std::fs::remove_file(&p).map_err(io)?;
-            }
-        }
-    }
+    clear_runtime_files(&target)?;
     move_runtime_files(&snap.path(), &target)?;
     let prev: Option<InstallState> = std::fs::read(root.join("state.json"))
         .ok()

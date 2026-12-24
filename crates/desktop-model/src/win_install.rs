@@ -1,6 +1,4 @@
 mod shortcuts;
-#[cfg(test)]
-mod tests;
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};

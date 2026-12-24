@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::edit::{BlockError, edit_jsonc, edit_managed_markdown, edit_toml, edit_yaml};
+use crate::edit::{
+    BlockError, edit_jsonc, edit_managed_markdown, edit_toml_batch, edit_yaml_batch,
+};
 use zenpie_decl::{StructuredFormat, SyncOp, SyncPlan};
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::FsLocalProbe;
@@ -85,8 +87,19 @@ fn remove_empty_dirs(dirs: &[PathBuf]) {
     }
 }
 
-pub(super) fn is_symlink_or_junction(path: &Path, meta: &std::fs::Metadata) -> bool {
-    meta.file_type().is_symlink() || std::fs::read_link(path).is_ok()
+pub(super) fn is_symlink_or_junction(_path: &Path, meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        (meta.file_attributes() & 0x0400) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 pub fn is_dir_tree_empty(dir: &Path) -> bool {
@@ -349,33 +362,62 @@ impl SyncExecutor {
         }
         let mut work = Work::default();
         let mut keychain: Vec<KeychainChange> = Vec::new();
-        for op in &plan.operations {
+        let ops = &plan.operations;
+        let mut idx = 0usize;
+        while idx < ops.len() {
+            let op = &ops[idx];
+            idx += 1;
             match op {
                 SyncOp::EditStructured {
                     path,
                     format,
                     edits,
                 } => {
-                    if edits.is_empty() {
+                    let mut batch: Vec<(&[String], Option<&serde_json::Value>)> = edits
+                        .iter()
+                        .map(|e| (e.keys.as_slice(), e.value.as_ref()))
+                        .collect();
+                    while idx < ops.len() {
+                        if let SyncOp::EditStructured {
+                            path: np,
+                            format: nf,
+                            edits: ne,
+                        } = &ops[idx]
+                            && np == path
+                            && nf == format
+                        {
+                            batch.extend(ne.iter().map(|e| (e.keys.as_slice(), e.value.as_ref())));
+                            idx += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if batch.is_empty() {
                         continue;
                     }
                     let real = self.resolve(caps, path)?;
                     let f = work.slot(path, real)?;
-                    let mut text = f.after.clone().unwrap_or_default();
-                    for e in edits {
-                        text = match format {
-                            StructuredFormat::Toml => edit_toml(&text, &e.keys, e.value.as_ref())
-                                .map_err(|err| edit_err(path, err))?,
-                            StructuredFormat::Jsonc => edit_jsonc(&text, &e.keys, e.value.as_ref())
-                                .map_err(|err| edit_err(path, err))?,
-                            StructuredFormat::Yaml => edit_yaml(&text, &e.keys, e.value.as_ref())
-                                .map_err(|err| edit_err(path, err))?,
-                            other => {
-                                return Err(SyncError::Unsupported(format!("格式 {other:?}")));
+                    let text = f.after.as_deref().unwrap_or_default();
+                    let next = match format {
+                        StructuredFormat::Toml => {
+                            edit_toml_batch(text, &batch).map_err(|err| edit_err(path, err))?
+                        }
+                        StructuredFormat::Yaml => {
+                            edit_yaml_batch(text, &batch).map_err(|err| edit_err(path, err))?
+                        }
+                        StructuredFormat::Jsonc => {
+                            let mut cur = text.to_string();
+                            for (keys, val) in batch {
+                                cur = edit_jsonc(&cur, keys, val)
+                                    .map_err(|err| edit_err(path, err))?;
                             }
-                        };
-                    }
-                    f.after = Some(text);
+                            cur
+                        }
+                        other => {
+                            return Err(SyncError::Unsupported(format!("格式 {other:?}")));
+                        }
+                    };
+                    f.after = Some(next);
                 }
                 SyncOp::EditManagedMarkdown { path, body } => {
                     let real = self.resolve(caps, path)?;

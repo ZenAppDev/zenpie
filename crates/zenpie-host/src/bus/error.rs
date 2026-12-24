@@ -1,5 +1,3 @@
-use thiserror::Error;
-
 use crate::Slot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,13 +57,20 @@ impl ErrorCode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("[{}] {message}", .code.as_wit())]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginError {
     pub code: ErrorCode,
     pub message: String,
     pub retry_after_ms: Option<u64>,
 }
+
+impl std::fmt::Display for PluginError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}", self.code.as_wit(), self.message)
+    }
+}
+
+impl std::error::Error for PluginError {}
 
 impl PluginError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
@@ -116,29 +121,56 @@ impl PluginError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BusError {
-    #[error("插件 `{caller}` 未在 use_slots 中声明槽位 `{}`", .slot.as_str())]
     CapabilityDenied { caller: String, slot: Slot },
-    #[error("未知槽位 `{0}`")]
     UnknownSlot(String),
-    #[error("槽位 `{}` 是多例槽位，总线暂不支持寻址", .0.as_str())]
     MultiSlotNotRoutable(Slot),
-    #[error("槽位 `{}` 当前没有启用的插件", .0.as_str())]
     NoActivePlugin(Slot),
-    #[error("槽位 `{}` 下插件 `{plugin_id}` 当前未启用", .slot.as_str())]
     PluginNotActive { slot: Slot, plugin_id: String },
-    #[error("检测到总线调用环路：{}", .path.join(" -> "))]
     CycleDetected { path: Vec<String> },
-    #[error("总线调用超过最大跳数 {max}")]
     MaxHopsExceeded { max: usize },
-    #[error("总线调用超时")]
     Timeout,
-    #[error("插件 `{plugin}` 实例化失败：{source}")]
     InstantiateFailed { plugin: String, source: PluginError },
-    #[error(transparent)]
-    Plugin(#[from] PluginError),
+    Plugin(PluginError),
+}
+
+impl std::fmt::Display for BusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CapabilityDenied { caller, slot } => write!(
+                f,
+                "插件 `{caller}` 未在 use_slots 中声明槽位 `{}`",
+                slot.as_str()
+            ),
+            Self::UnknownSlot(v0) => write!(f, "未知槽位 `{v0}`"),
+            Self::MultiSlotNotRoutable(v0) => {
+                write!(f, "槽位 `{}` 是多例槽位，总线暂不支持寻址", v0.as_str())
+            }
+            Self::NoActivePlugin(v0) => write!(f, "槽位 `{}` 当前没有启用的插件", v0.as_str()),
+            Self::PluginNotActive { slot, plugin_id } => write!(
+                f,
+                "槽位 `{}` 下插件 `{plugin_id}` 当前未启用",
+                slot.as_str()
+            ),
+            Self::CycleDetected { path } => write!(f, "检测到总线调用环路：{}", path.join(" -> ")),
+            Self::MaxHopsExceeded { max } => write!(f, "总线调用超过最大跳数 {max}"),
+            Self::Timeout => f.write_str("总线调用超时"),
+            Self::InstantiateFailed { plugin, source } => {
+                write!(f, "插件 `{plugin}` 实例化失败：{source}")
+            }
+            Self::Plugin(v0) => std::fmt::Display::fmt(v0, f),
+        }
+    }
+}
+
+impl std::error::Error for BusError {}
+
+impl From<PluginError> for BusError {
+    fn from(value: PluginError) -> Self {
+        Self::Plugin(value)
+    }
 }
 
 impl BusError {

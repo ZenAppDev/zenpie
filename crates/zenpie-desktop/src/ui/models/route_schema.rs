@@ -1,0 +1,299 @@
+use crate::ui::plugins::decl_action_form::{
+    field_display_label, field_placeholder, find_action, find_input, select_options,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use zenpie_api::{RouterCandidateDto, RouterConfigDto, RouterRouteDto};
+use zenpie_decl::{ActionSpec, FieldKind, FieldSpec, PluginUiDescribe, SelectOption};
+
+pub const ACTION_EDIT_ROUTE: &str = "edit_route";
+pub const ACTION_EDIT_ALIAS: &str = "edit_alias";
+pub const ACTION_SET_DEFAULT_ROUTE: &str = "set_default_route";
+pub const ACTION_VALIDATE_ROUTE: &str = "validate_route";
+pub const ACTION_VALIDATE_ALIAS: &str = "validate_alias";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouterUiSchema {
+    pub plugin_id: Option<String>,
+    pub describe_loaded: bool,
+    pub edit_route_inputs: Vec<FieldSpec>,
+    pub edit_route_title: String,
+    pub edit_alias_title: String,
+    pub alias_key_label: String,
+    pub alias_key_placeholder: String,
+    pub alias_target_label: String,
+    pub alias_target_placeholder: String,
+    pub default_route_label: String,
+    pub default_route_placeholder: String,
+}
+
+impl Default for RouterUiSchema {
+    fn default() -> Self {
+        Self::from_describe(None, None)
+    }
+}
+
+fn select_opt(value: &str, label: &str, desc: &str) -> SelectOption {
+    SelectOption {
+        value: value.into(),
+        label: label.into(),
+        description: Some(desc.into()),
+    }
+}
+
+pub fn fallback_edit_route_inputs() -> Vec<FieldSpec> {
+    vec![
+        FieldSpec {
+            key: "name".into(),
+            label: "路线名称".into(),
+            kind: FieldKind::Text,
+            required: true,
+            default: None,
+            placeholder: Some("例如 fast、coding 或 gpt-5".into()),
+            description: Some("节点限流或超时时自动按下方顺序切换下一供应商".into()),
+            advanced: false,
+            visible_when: None,
+            group: None,
+        },
+        FieldSpec {
+            key: "strategy".into(),
+            label: "分配方式".into(),
+            kind: FieldKind::Select {
+                options: vec![
+                    select_opt("failover", "按顺序故障转移", "优先第一项，异常自动切下一项"),
+                    select_opt("round_robin", "轮询分摊", "在多个候选之间轮流分配"),
+                    select_opt("random", "随机分配", "从可用候选中随机选取"),
+                ],
+            },
+            required: true,
+            default: Some(Value::String("failover".into())),
+            placeholder: None,
+            description: None,
+            advanced: false,
+            visible_when: None,
+            group: None,
+        },
+    ]
+}
+
+fn trimmed_or(opt: Option<&str>, fallback: &str) -> String {
+    opt.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+pub fn non_empty_action_label(action: Option<&ActionSpec>, fallback: &str) -> String {
+    trimmed_or(action.map(|a| a.label.as_str()), fallback)
+}
+
+pub fn field_placeholder_or(field: Option<&FieldSpec>, fallback: &str) -> String {
+    trimmed_or(field.map(field_placeholder), fallback)
+}
+
+pub fn field_label_or(field: Option<&FieldSpec>, fallback: &str) -> String {
+    trimmed_or(field.map(field_display_label), fallback)
+}
+
+fn json_non_empty_str(val: &Value, key: &str, fallback: &str) -> String {
+    trimmed_or(val.get(key).and_then(Value::as_str), fallback)
+}
+
+impl RouterUiSchema {
+    pub fn from_describe(plugin_id: Option<String>, describe: Option<&PluginUiDescribe>) -> Self {
+        let edit_route = describe.and_then(|d| find_action(d, ACTION_EDIT_ROUTE));
+        let edit_alias = describe.and_then(|d| find_action(d, ACTION_EDIT_ALIAS));
+        let set_default = describe.and_then(|d| find_action(d, ACTION_SET_DEFAULT_ROUTE));
+        let edit_route_inputs = edit_route
+            .map(|a| {
+                a.inputs
+                    .iter()
+                    .filter(|f| f.key != "allow_cross_zone_fallback")
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .filter(|inputs| !inputs.is_empty())
+            .unwrap_or_else(fallback_edit_route_inputs);
+        let alias_field = edit_alias.and_then(|a| find_input(a, "alias"));
+        let target_field = edit_alias.and_then(|a| find_input(a, "target"));
+        let default_field = set_default.and_then(|a| find_input(a, "default_route"));
+        Self {
+            plugin_id,
+            describe_loaded: describe.is_some(),
+            edit_route_inputs,
+            edit_route_title: non_empty_action_label(edit_route, "编辑模型路线"),
+            edit_alias_title: non_empty_action_label(edit_alias, "模型简称与别名"),
+            alias_key_label: field_label_or(alias_field, "模型别名"),
+            alias_key_placeholder: field_placeholder_or(alias_field, "例如 default-chat"),
+            alias_target_label: field_label_or(target_field, "目标路线或模型"),
+            alias_target_placeholder: field_placeholder_or(target_field, "例如 claude-sonnet-4"),
+            default_route_label: field_label_or(default_field, "默认模型路线"),
+            default_route_placeholder: field_placeholder_or(
+                default_field,
+                "未指定模型时使用的默认路线",
+            ),
+        }
+    }
+
+    pub fn route_name_placeholder(&self) -> String {
+        field_placeholder_or(
+            self.edit_route_inputs.iter().find(|f| f.key == "name"),
+            "例如 fast、coding 或 gpt-5",
+        )
+    }
+
+    pub fn strategy_options(&self) -> &[SelectOption] {
+        self.edit_route_inputs
+            .iter()
+            .find(|f| f.key == "strategy")
+            .map(select_options)
+            .unwrap_or(&[])
+    }
+
+    pub fn default_strategy(&self) -> String {
+        self.edit_route_inputs
+            .iter()
+            .find(|f| f.key == "strategy")
+            .and_then(|f| {
+                f.default
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| select_options(f).first().map(|o| o.value.clone()))
+            })
+            .unwrap_or_else(|| "failover".into())
+    }
+
+    pub fn strategy_label(&self, value: &str) -> String {
+        let trimmed = value.trim();
+        if let Some(opt) = self
+            .strategy_options()
+            .iter()
+            .find(|o| o.value.eq_ignore_ascii_case(trimmed))
+        {
+            let lbl = opt.label.trim();
+            if !lbl.is_empty() {
+                return lbl.to_string();
+            }
+        }
+        if trimmed.is_empty() {
+            self.default_strategy()
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
+
+pub fn build_validate_route_call(
+    name: &str,
+    strategy: &str,
+    candidates: &[RouterCandidateDto],
+    existing_routes: &[RouterRouteDto],
+    editing_original: Option<&str>,
+) -> Value {
+    let existing_names: Vec<&str> = existing_routes
+        .iter()
+        .map(|r| r.name.as_str())
+        .filter(|n| editing_original != Some(*n))
+        .collect();
+    json!({
+        "action": ACTION_VALIDATE_ROUTE,
+        "input": {
+            "name": name,
+            "strategy": strategy,
+            "candidates": candidates,
+            "existing_names": existing_names,
+        }
+    })
+}
+
+pub fn build_validate_alias_call(
+    alias: &str,
+    target: &str,
+    existing_aliases: &BTreeMap<String, String>,
+    editing_original: Option<&str>,
+) -> Value {
+    let mut filtered = existing_aliases.clone();
+    if let Some(orig) = editing_original {
+        filtered.remove(orig);
+    }
+    json!({
+        "action": ACTION_VALIDATE_ALIAS,
+        "input": {
+            "alias": alias,
+            "target": target,
+            "existing_aliases": filtered,
+        }
+    })
+}
+
+pub fn apply_validated_route_response(
+    mut next_cfg: RouterConfigDto,
+    editing_original: Option<&str>,
+    fallback_name: &str,
+    response: &Value,
+) -> RouterConfigDto {
+    let norm_name = json_non_empty_str(response, "name", fallback_name);
+    let norm_strategy = response
+        .get("strategy")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let norm_efforts = response
+        .get("reasoning_efforts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            let raw: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            zenpie_api::normalize_effort_list(&raw)
+        })
+        .filter(|v| !v.is_empty());
+    let target_idx = next_cfg
+        .routes
+        .iter()
+        .position(|r| r.name == fallback_name)
+        .unwrap_or(0);
+    if let Some(target) = next_cfg.routes.get_mut(target_idx) {
+        target.name = norm_name.clone();
+        if let Some(s) = norm_strategy {
+            target.strategy = s;
+        }
+        if let Some(efforts) = norm_efforts {
+            target.reasoning_efforts = efforts;
+        }
+    }
+    if let Some(orig) = editing_original {
+        super::route_reasoning::rewrite_route_references(&mut next_cfg, orig, &norm_name);
+    } else if fallback_name != norm_name {
+        for target in next_cfg.aliases.values_mut() {
+            if target == fallback_name {
+                *target = norm_name.clone();
+            }
+        }
+    }
+    next_cfg
+}
+
+pub fn apply_validated_alias_response(
+    mut next_cfg: RouterConfigDto,
+    editing_original: Option<&str>,
+    fallback_alias: &str,
+    fallback_target: &str,
+    response: &Value,
+) -> RouterConfigDto {
+    let norm_alias = json_non_empty_str(response, "alias", fallback_alias);
+    let norm_target = json_non_empty_str(response, "target", fallback_target);
+    if let Some(orig) = editing_original {
+        next_cfg.aliases.remove(orig);
+    }
+    if norm_alias != fallback_alias {
+        next_cfg.aliases.remove(fallback_alias);
+    }
+    next_cfg.aliases.insert(norm_alias, norm_target);
+    next_cfg
+}

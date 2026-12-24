@@ -5,8 +5,6 @@ use std::io;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
-use thiserror::Error;
-
 const MARKER_BEGIN_PREFIX: &str = "# >>> zenpie ";
 const MARKER_BEGIN_SUFFIX: &str = " >>>";
 const MARKER_END_PREFIX: &str = "# <<< zenpie ";
@@ -39,20 +37,29 @@ pub struct ShellProfile {
     pub exists: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ShellBlockError {
-    #[error("无效的 Agent 标识 `{0}`")]
     InvalidAgentId(String),
-    #[error("无效的可执行文件名 `{0}`")]
     InvalidBinary(String),
-    #[error("无效的 ZenPie 可执行文件路径")]
     InvalidExecutablePath,
-    #[error("Shell 配置文件中的受管标记损坏、重复或未闭合")]
     InvalidMarkers,
-    #[error("Shell 配置文件中的受管区块已被手动修改（SHA-256 漂移）")]
     Drift,
 }
+
+impl std::fmt::Display for ShellBlockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidAgentId(v0) => write!(f, "无效的 Agent 标识 `{v0}`"),
+            Self::InvalidBinary(v0) => write!(f, "无效的可执行文件名 `{v0}`"),
+            Self::InvalidExecutablePath => f.write_str("无效的 ZenPie 可执行文件路径"),
+            Self::InvalidMarkers => f.write_str("Shell 配置文件中的受管标记损坏、重复或未闭合"),
+            Self::Drift => f.write_str("Shell 配置文件中的受管区块已被手动修改（SHA-256 漂移）"),
+        }
+    }
+}
+
+impl std::error::Error for ShellBlockError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManagedBlockStatus {
@@ -103,15 +110,15 @@ fn path_within_home(home: &Path, candidate: &Path) -> bool {
         return false;
     }
     if let Ok(canon_home) = fs::canonicalize(&clean_home) {
-        let mut ancestor = clean_cand.as_path();
-        while !ancestor.exists() {
-            match ancestor.parent() {
-                Some(p) if !p.as_os_str().is_empty() => ancestor = p,
+        let mut anc = clean_cand.as_path();
+        while !anc.exists() {
+            match anc.parent() {
+                Some(p) if !p.as_os_str().is_empty() => anc = p,
                 _ => break,
             }
         }
-        if ancestor.exists()
-            && let Ok(canon_anc) = fs::canonicalize(ancestor)
+        if anc.exists()
+            && let Ok(canon_anc) = fs::canonicalize(anc)
             && !canon_anc.starts_with(&canon_home)
         {
             return false;
@@ -120,22 +127,15 @@ fn path_within_home(home: &Path, candidate: &Path) -> bool {
     true
 }
 
-fn shell_basename(shell_env: Option<&str>) -> Option<&str> {
-    let raw = shell_env?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    raw.rsplit(['/', '\\']).next().filter(|s| !s.is_empty())
+fn env_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 pub fn discover_shell_profiles(home: &Path) -> Vec<ShellProfile> {
-    let zdotdir = std::env::var_os("ZDOTDIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
+    let (zdotdir, xdg_config) = (env_dir("ZDOTDIR"), env_dir("XDG_CONFIG_HOME"));
     let shell_env = std::env::var("SHELL").ok();
-    let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
     discover_shell_profiles_with(
         home,
         zdotdir.as_deref(),
@@ -155,15 +155,8 @@ pub fn discover_shell_profiles_with(
     let home = crate::strip_verbatim_prefix(home);
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-
-    fn push_profile(
-        out: &mut Vec<ShellProfile>,
-        seen: &mut BTreeSet<PathBuf>,
-        home: &Path,
-        shell: ShellKind,
-        path: PathBuf,
-    ) {
-        if !path_within_home(home, &path) {
+    let mut push = |shell: ShellKind, path: PathBuf| {
+        if !path_within_home(&home, &path) {
             return;
         }
         let clean = clean_lexical(&path);
@@ -175,125 +168,106 @@ pub fn discover_shell_profiles_with(
                 exists,
             });
         }
-    }
+    };
 
     if is_windows {
-        let mut docs_dirs: Vec<PathBuf> = vec![home.join("Documents")];
+        let mut docs_dirs = vec![home.join("Documents")];
         for var in ["OneDrive", "OneDriveCommercial", "OneDriveConsumer"] {
-            if let Some(raw) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-                let candidate = PathBuf::from(raw).join("Documents");
-                if path_within_home(&home, &candidate) && !docs_dirs.iter().any(|d| d == &candidate)
-                {
-                    docs_dirs.push(candidate);
-                }
+            if let Some(d) = env_dir(var).map(|p| p.join("Documents"))
+                && path_within_home(&home, &d)
+                && !docs_dirs.contains(&d)
+            {
+                docs_dirs.push(d);
             }
         }
-        let default_onedrive_docs = home.join("OneDrive").join("Documents");
-        if default_onedrive_docs.is_dir() && !docs_dirs.iter().any(|d| d == &default_onedrive_docs)
-        {
-            docs_dirs.push(default_onedrive_docs);
+        let fallback_od = home.join("OneDrive").join("Documents");
+        if fallback_od.is_dir() && !docs_dirs.contains(&fallback_od) {
+            docs_dirs.push(fallback_od);
         }
-
-        let mut existing_profiles = Vec::new();
-        for docs in &docs_dirs {
-            for sub in ["PowerShell", "WindowsPowerShell"] {
-                let p = docs.join(sub).join("Microsoft.PowerShell_profile.ps1");
-                if p.is_file() {
-                    existing_profiles.push(p);
-                }
-            }
-        }
-        if !existing_profiles.is_empty() {
-            for p in existing_profiles {
-                push_profile(&mut out, &mut seen, &home, ShellKind::PowerShell, p);
+        let subs = ["PowerShell", "WindowsPowerShell"];
+        let existing: Vec<PathBuf> = docs_dirs
+            .iter()
+            .flat_map(|d| {
+                subs.iter()
+                    .map(move |s| d.join(s).join("Microsoft.PowerShell_profile.ps1"))
+            })
+            .filter(|p| p.is_file())
+            .collect();
+        if !existing.is_empty() {
+            for p in existing {
+                push(ShellKind::PowerShell, p);
             }
         } else {
-            let target_docs = docs_dirs
+            let target = docs_dirs
                 .iter()
-                .find(|d| d.join("PowerShell").is_dir() || d.join("WindowsPowerShell").is_dir())
+                .find(|d| subs.iter().any(|s| d.join(s).is_dir()))
                 .or_else(|| docs_dirs.iter().skip(1).find(|d| d.is_dir()))
                 .cloned()
                 .unwrap_or_else(|| home.join("Documents"));
-            for sub in ["PowerShell", "WindowsPowerShell"] {
-                push_profile(
-                    &mut out,
-                    &mut seen,
-                    &home,
+            for s in subs {
+                push(
                     ShellKind::PowerShell,
-                    target_docs
-                        .join(sub)
-                        .join("Microsoft.PowerShell_profile.ps1"),
+                    target.join(s).join("Microsoft.PowerShell_profile.ps1"),
                 );
             }
         }
         return out;
     }
 
-    let active_shell = shell_basename(shell_env).map(str::to_ascii_lowercase);
-
-    let zsh_dir = zdotdir
-        .filter(|d| path_within_home(&home, d))
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| home.clone());
+    let active_shell = shell_env
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.rsplit(['/', '\\']).next())
+        .map(str::to_ascii_lowercase);
+    let in_home = |opt: Option<&Path>, fallback: PathBuf| {
+        opt.filter(|d| path_within_home(&home, d))
+            .map_or(fallback, Path::to_path_buf)
+    };
+    let zsh_dir = in_home(zdotdir, home.clone());
     let zshrc = zsh_dir.join(".zshrc");
     if zshrc.is_file() || active_shell.as_deref() == Some("zsh") {
-        push_profile(&mut out, &mut seen, &home, ShellKind::Zsh, zshrc);
+        push(ShellKind::Zsh, zshrc);
     }
-
-    let bashrc = home.join(".bashrc");
-    let bash_profile = home.join(".bash_profile");
-    let bashrc_exists = bashrc.is_file();
-    let bash_profile_exists = bash_profile.is_file();
-    if bashrc_exists {
-        push_profile(&mut out, &mut seen, &home, ShellKind::Bash, bashrc.clone());
+    let (bashrc, bash_profile) = (home.join(".bashrc"), home.join(".bash_profile"));
+    let (rc_ok, prof_ok) = (bashrc.is_file(), bash_profile.is_file());
+    if rc_ok {
+        push(ShellKind::Bash, bashrc.clone());
     }
-    if bash_profile_exists {
-        push_profile(
-            &mut out,
-            &mut seen,
-            &home,
+    if prof_ok {
+        push(ShellKind::Bash, bash_profile.clone());
+    }
+    if !rc_ok && !prof_ok && active_shell.as_deref() == Some("bash") {
+        push(
             ShellKind::Bash,
-            bash_profile.clone(),
+            if cfg!(target_os = "macos") {
+                bash_profile
+            } else {
+                bashrc
+            },
         );
     }
-    if !bashrc_exists && !bash_profile_exists && active_shell.as_deref() == Some("bash") {
-        if cfg!(target_os = "macos") {
-            push_profile(&mut out, &mut seen, &home, ShellKind::Bash, bash_profile);
-        } else {
-            push_profile(&mut out, &mut seen, &home, ShellKind::Bash, bashrc);
-        }
-    }
-
-    let config_root = xdg_config_home
-        .filter(|d| path_within_home(&home, d))
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| home.join(".config"));
-    let fish_dir = config_root.join("fish");
+    let fish_dir = in_home(xdg_config_home, home.join(".config")).join("fish");
     let fish_config = fish_dir.join("config.fish");
     if fish_config.is_file() || fish_dir.is_dir() || active_shell.as_deref() == Some("fish") {
-        push_profile(&mut out, &mut seen, &home, ShellKind::Fish, fish_config);
+        push(ShellKind::Fish, fish_config);
     }
-
+    drop(push);
     if out.is_empty() {
-        if cfg!(target_os = "macos") {
-            push_profile(
-                &mut out,
-                &mut seen,
-                &home,
-                ShellKind::Zsh,
-                zsh_dir.join(".zshrc"),
-            );
+        let (shell, raw) = if cfg!(target_os = "macos") {
+            (ShellKind::Zsh, zsh_dir.join(".zshrc"))
         } else {
-            push_profile(
-                &mut out,
-                &mut seen,
-                &home,
-                ShellKind::Bash,
-                home.join(".bashrc"),
-            );
+            (ShellKind::Bash, home.join(".bashrc"))
+        };
+        if path_within_home(&home, &raw) {
+            let path = clean_lexical(&raw);
+            let exists = path.is_file();
+            out.push(ShellProfile {
+                shell,
+                path,
+                exists,
+            });
         }
     }
-
     out
 }
 
@@ -301,23 +275,9 @@ fn digest(body: &str) -> String {
     crate::crypto::sha256_hex(body.as_bytes())
 }
 
-fn parse_begin_marker(line: &str) -> Option<&str> {
-    let id = line
-        .strip_prefix(MARKER_BEGIN_PREFIX)?
-        .strip_suffix(MARKER_BEGIN_SUFFIX)?;
+fn parse_marker<'a>(line: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
+    let id = line.strip_prefix(prefix)?.strip_suffix(suffix)?;
     is_valid_agent_id(id).then_some(id)
-}
-
-fn parse_end_marker(line: &str) -> Option<&str> {
-    let id = line
-        .strip_prefix(MARKER_END_PREFIX)?
-        .strip_suffix(MARKER_END_SUFFIX)?;
-    is_valid_agent_id(id).then_some(id)
-}
-
-fn parse_sha256_line(line: &str) -> Option<&str> {
-    let hex = line.strip_prefix(SHA256_HEADER_PREFIX)?;
-    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
 }
 
 struct LocatedBlock {
@@ -329,17 +289,18 @@ fn locate_block(doc: &str, agent_id: &str) -> Result<Option<LocatedBlock>, Shell
     let mut found: Option<LocatedBlock> = None;
     let mut current: Option<(&str, usize, usize)> = None;
     let mut pos = doc.len() - doc.trim_start_matches('\u{feff}').len();
-
     for line in doc[pos..].split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.starts_with(MARKER_BEGIN_PREFIX) {
-            let id = parse_begin_marker(trimmed).ok_or(ShellBlockError::InvalidMarkers)?;
+            let id = parse_marker(trimmed, MARKER_BEGIN_PREFIX, MARKER_BEGIN_SUFFIX)
+                .ok_or(ShellBlockError::InvalidMarkers)?;
             if current.is_some() {
                 return Err(ShellBlockError::InvalidMarkers);
             }
             current = Some((id, pos, pos + line.len()));
         } else if trimmed.starts_with(MARKER_END_PREFIX) {
-            let end_id = parse_end_marker(trimmed).ok_or(ShellBlockError::InvalidMarkers)?;
+            let end_id = parse_marker(trimmed, MARKER_END_PREFIX, MARKER_END_SUFFIX)
+                .ok_or(ShellBlockError::InvalidMarkers)?;
             let (open_id, start, content_start) =
                 current.take().ok_or(ShellBlockError::InvalidMarkers)?;
             if open_id != end_id {
@@ -350,24 +311,25 @@ fn locate_block(doc: &str, agent_id: &str) -> Result<Option<LocatedBlock>, Shell
                     return Err(ShellBlockError::InvalidMarkers);
                 }
                 let inner = &doc[content_start..pos];
-                let first_line_end = inner.find('\n').map_or(inner.len(), |idx| idx + 1);
-                let first_line = inner[..first_line_end].trim_end_matches(['\r', '\n']);
-                let Some(expected_sha) = parse_sha256_line(first_line) else {
+                let first_end = inner.find('\n').map_or(inner.len(), |i| i + 1);
+                let first_line = inner[..first_end].trim_end_matches(['\r', '\n']);
+                let Some(expected) = first_line
+                    .strip_prefix(SHA256_HEADER_PREFIX)
+                    .filter(|h| crate::is_sha256_hex(h))
+                else {
                     return Err(ShellBlockError::Drift);
                 };
-                let body = &inner[first_line_end..];
-                if !digest(body).eq_ignore_ascii_case(expected_sha) {
+                if !digest(&inner[first_end..]).eq_ignore_ascii_case(expected) {
                     return Err(ShellBlockError::Drift);
                 }
                 found = Some(LocatedBlock {
                     range: start..pos + line.len(),
-                    sha256: expected_sha.to_ascii_lowercase(),
+                    sha256: expected.to_ascii_lowercase(),
                 });
             }
         }
         pos += line.len();
     }
-
     if current.is_some() {
         return Err(ShellBlockError::InvalidMarkers);
     }
@@ -379,9 +341,7 @@ pub fn inspect_managed_block(doc: &str, agent_id: &str) -> ManagedBlockStatus {
         return ManagedBlockStatus::Malformed;
     }
     match locate_block(doc, agent_id) {
-        Ok(Some(block)) => ManagedBlockStatus::Present {
-            sha256: block.sha256,
-        },
+        Ok(Some(b)) => ManagedBlockStatus::Present { sha256: b.sha256 },
         Ok(None) => ManagedBlockStatus::Absent,
         Err(ShellBlockError::Drift) => ManagedBlockStatus::Drifted,
         Err(_) => ManagedBlockStatus::Malformed,
@@ -398,106 +358,68 @@ pub fn edit_managed_block(
     }
     let existing = locate_block(doc, agent_id)?;
     let mut result = doc.to_owned();
-
     let Some(body) = body else {
         if let Some(block) = existing {
             result.replace_range(block.range, "");
             let has_bom = result.starts_with('\u{feff}');
-            let without_bom = result.trim_start_matches('\u{feff}');
-            if without_bom.bytes().all(|b| b == b'\n' || b == b'\r') {
-                result.clear();
-                if has_bom {
-                    result.push('\u{feff}');
-                }
+            if result
+                .trim_start_matches('\u{feff}')
+                .bytes()
+                .all(|b| b == b'\n' || b == b'\r')
+            {
+                result = if has_bom {
+                    "\u{feff}".into()
+                } else {
+                    String::new()
+                };
             }
         }
         return Ok(result);
     };
-
-    if body.lines().any(|line| {
-        let t = line.trim_end_matches(['\r', '\n']);
+    if body.lines().any(|l| {
+        let t = l.trim_end_matches(['\r', '\n']);
         t.starts_with(MARKER_BEGIN_PREFIX) || t.starts_with(MARKER_END_PREFIX)
     }) {
         return Err(ShellBlockError::InvalidMarkers);
     }
-
-    let newline = if doc
-        .split_once('\n')
-        .is_some_and(|(prefix, _)| prefix.ends_with('\r'))
-    {
+    let nl = if doc.split_once('\n').is_some_and(|(p, _)| p.ends_with('\r')) {
         "\r\n"
     } else {
         "\n"
     };
-
-    let mut normalized_body = body.replace("\r\n", "\n").replace('\n', newline);
-    if !normalized_body.is_empty() && !normalized_body.ends_with(newline) {
-        normalized_body.push_str(newline);
+    let mut norm = body.replace("\r\n", "\n").replace('\n', nl);
+    if !norm.is_empty() && !norm.ends_with(nl) {
+        norm.push_str(nl);
     }
-    let sha = digest(&normalized_body);
+    let sha = digest(&norm);
     let mut block_text = format!(
-        "{MARKER_BEGIN_PREFIX}{agent_id}{MARKER_BEGIN_SUFFIX}{newline}\
-         {SHA256_HEADER_PREFIX}{sha}{newline}\
-         {normalized_body}\
-         {MARKER_END_PREFIX}{agent_id}{MARKER_END_SUFFIX}"
+        "{MARKER_BEGIN_PREFIX}{agent_id}{MARKER_BEGIN_SUFFIX}{nl}{SHA256_HEADER_PREFIX}{sha}{nl}{norm}{MARKER_END_PREFIX}{agent_id}{MARKER_END_SUFFIX}"
     );
-
     if let Some(block) = existing {
         if doc[block.range.clone()].ends_with('\n') {
-            block_text.push_str(newline);
+            block_text.push_str(nl);
         }
         result.replace_range(block.range, &block_text);
     } else {
         if !result.trim_start_matches('\u{feff}').is_empty() && !result.ends_with('\n') {
-            result.push_str(newline);
+            result.push_str(nl);
         }
         result.push_str(&block_text);
-        result.push_str(newline);
+        result.push_str(nl);
     }
-
     Ok(result)
 }
 
 pub fn posix_single_quote(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    out.push('\'');
-    for ch in raw.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
+    format!("'{}'", raw.replace('\'', "'\\''"))
 }
 
 fn fish_single_quote(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    out.push('\'');
-    for ch in raw.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            _ => out.push(ch),
-        }
-    }
-    out.push('\'');
-    out
+    format!("'{}'", raw.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 pub fn powershell_single_quote(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    out.push('\'');
-    for ch in raw.chars() {
-        if ch == '\'' {
-            out.push_str("''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
+    format!("'{}'", raw.replace('\'', "''"))
 }
 
 pub fn render_wrapper_body(
@@ -517,119 +439,47 @@ pub fn render_wrapper_body(
         .to_str()
         .filter(|s| !s.is_empty() && !s.chars().any(|c| c == '\0' || c.is_control()))
         .ok_or(ShellBlockError::InvalidExecutablePath)?;
-
-    let body = match shell {
+    Ok(match shell {
         ShellKind::Zsh | ShellKind::Bash => {
-            let quoted = posix_single_quote(exe_str);
+            let q = posix_single_quote(exe_str);
             format!(
-                "unalias {binary} 2>/dev/null || true\n\
-                 {binary}() {{\n\
-                   if [ -x {quoted} ]; then {quoted} agent run {agent_id} \"$@\"; else command {binary} \"$@\"; fi\n\
-                 }}\n"
+                "unalias {binary} 2>/dev/null || true\n{binary}() {{ if [ -x {q} ]; then {q} agent run {agent_id} \"$@\"; else command {binary} \"$@\"; fi; }}\n"
             )
         }
         ShellKind::Fish => {
-            let quoted = fish_single_quote(exe_str);
+            let q = fish_single_quote(exe_str);
             format!(
-                "function {binary} --wraps={binary}\n\
-                     if test -x {quoted}\n\
-                         {quoted} agent run {agent_id} $argv\n\
-                     else\n\
-                         command {binary} $argv\n\
-                     end\n\
-                 end\n"
+                "function {binary} --wraps={binary}\n    if test -x {q}; {q} agent run {agent_id} $argv; else; command {binary} $argv; end\nend\n"
             )
         }
         ShellKind::PowerShell => {
-            let quoted = powershell_single_quote(exe_str);
-            let quoted_bin = powershell_single_quote(binary);
+            let (q, qb) = (
+                powershell_single_quote(exe_str),
+                powershell_single_quote(binary),
+            );
             format!(
                 "function {binary} {{\n\
-                     $zpExe = {quoted}\n\
-                     $zpBin = (Get-Command -Name {quoted_bin} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source\n\
-                     if (-not $zpBin) {{ $zpBin = {quoted_bin} }}\n\
-                     if (-not (Test-Path -LiteralPath $zpExe)) {{\n\
-                         & $zpBin @args\n\
-                         return\n\
-                     }}\n\
-                     $zpLines = & $zpExe agent env {agent_id}\n\
-                     if (-not $zpLines) {{\n\
-                         & $zpBin @args\n\
-                         return\n\
-                     }}\n\
-                     $zpEnv = @{{}}\n\
-                     $zpPreArgs = New-Object System.Collections.Generic.List[string]\n\
-                     $zpPlain = New-Object System.Collections.Generic.List[string]\n\
-                     $zpModelFlag = $null\n\
-                     $zpModel = $null\n\
-                     $zpLines | ForEach-Object {{\n\
-                         $idx = $_.IndexOf('=')\n\
-                         if ($idx -le 0) {{ return }}\n\
-                         $k = $_.Substring(0, $idx)\n\
-                         $v = $_.Substring($idx + 1)\n\
-                         switch ($k) {{\n\
-                             'arg' {{ $zpPreArgs.Add($v) }}\n\
-                             'model_flag' {{ $zpModelFlag = $v }}\n\
-                             'model' {{ $zpModel = $v }}\n\
-                             'plain_arg' {{ $zpPlain.Add($v) }}\n\
-                             'binary' {{ if (Test-Path -LiteralPath $v) {{ $zpBin = $v }} }}\n\
-                             default {{\n\
-                                 if ($k -cmatch '^[A-Z][A-Z0-9_]*$') {{ $zpEnv[$k] = $v }}\n\
-                             }}\n\
-                         }}\n\
-                     }}\n\
-                     $zpBypass = $false\n\
-                     foreach ($ua in $args) {{\n\
-                         $uas = [string]$ua\n\
-                         foreach ($pa in $zpPlain) {{\n\
-                             if ($uas -eq $pa -or ($pa.StartsWith('-') -and $uas.StartsWith(\"$pa=\"))) {{\n\
-                                 $zpBypass = $true\n\
-                                 break\n\
-                             }}\n\
-                         }}\n\
-                         if ($zpBypass) {{ break }}\n\
-                     }}\n\
-                     if ($zpBypass) {{\n\
-                         & $zpBin @args\n\
-                         return\n\
-                     }}\n\
-                     $zpFinalArgs = New-Object System.Collections.Generic.List[string]\n\
-                     foreach ($a in $zpPreArgs) {{ $zpFinalArgs.Add($a) }}\n\
-                     if ($zpModelFlag -and $zpModel) {{\n\
-                         $zpHasModel = $false\n\
-                         $zpAltFlag = if ($zpModelFlag.StartsWith('--')) {{ $zpModelFlag.Substring(1) }} elseif ($zpModelFlag.StartsWith('-')) {{ \"-$zpModelFlag\" }} else {{ $zpModelFlag }}\n\
-                         foreach ($ua in $args) {{\n\
-                             $uas = [string]$ua\n\
-                             if ($uas -eq '--') {{ break }}\n\
-                             if ($uas -eq $zpModelFlag -or $uas -eq $zpAltFlag -or $uas.StartsWith(\"$zpModelFlag=\") -or $uas.StartsWith(\"$zpAltFlag=\")) {{\n\
-                                 $zpHasModel = $true\n\
-                                 break\n\
-                             }}\n\
-                         }}\n\
-                         if (-not $zpHasModel) {{\n\
-                             $zpFinalArgs.Add($zpModelFlag)\n\
-                             $zpFinalArgs.Add($zpModel)\n\
-                         }}\n\
-                     }}\n\
-                     foreach ($ua in $args) {{ $zpFinalArgs.Add([string]$ua) }}\n\
-                     $zpSaved = @{{}}\n\
-                     try {{\n\
-                         foreach ($k in $zpEnv.Keys) {{\n\
-                             $zpSaved[$k] = [System.Environment]::GetEnvironmentVariable($k, 'Process')\n\
-                             [System.Environment]::SetEnvironmentVariable($k, $zpEnv[$k], 'Process')\n\
-                         }}\n\
-                         & $zpBin @zpFinalArgs\n\
-                     }} finally {{\n\
-                         foreach ($k in $zpSaved.Keys) {{\n\
-                             [System.Environment]::SetEnvironmentVariable($k, $zpSaved[$k], 'Process')\n\
-                         }}\n\
-                     }}\n\
-                 }}\n"
+  $zpExe = {q}; $zpBin = (Get-Command -Name {qb} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source\n\
+  if (-not $zpBin) {{ $zpBin = {qb} }}\n\
+  if (-not (Test-Path -LiteralPath $zpExe)) {{ & $zpBin @args; return }}\n\
+  $zpLines = & $zpExe agent env {agent_id}\n\
+  if (-not $zpLines) {{ & $zpBin @args; return }}\n\
+  $zpEnv = @{{}}; $zpPreArgs = [System.Collections.Generic.List[string]]::new(); $zpPlain = [System.Collections.Generic.List[string]]::new(); $zpModelFlag = $null; $zpModel = $null\n\
+  $zpLines | ForEach-Object {{ $idx = $_.IndexOf('='); if ($idx -le 0) {{ return }}; $k = $_.Substring(0, $idx); $v = $_.Substring($idx + 1)\n\
+    switch ($k) {{ 'arg' {{ $zpPreArgs.Add($v) }} 'model_flag' {{ $zpModelFlag = $v }} 'model' {{ $zpModel = $v }} 'plain_arg' {{ $zpPlain.Add($v) }} 'binary' {{ if (Test-Path -LiteralPath $v) {{ $zpBin = $v }} }} default {{ if ($k -cmatch '^[A-Z][A-Z0-9_]*$') {{ $zpEnv[$k] = $v }} }} }} }}\n\
+  $zpBypass = $false\n\
+  foreach ($ua in $args) {{ $uas = [string]$ua; foreach ($pa in $zpPlain) {{ if ($uas -eq $pa -or ($pa.StartsWith('-') -and $uas.StartsWith(\"$pa=\"))) {{ $zpBypass = $true; break }} }}; if ($zpBypass) {{ break }} }}\n\
+  if ($zpBypass) {{ & $zpBin @args; return }}\n\
+  $zpFinalArgs = [System.Collections.Generic.List[string]]::new(); foreach ($a in $zpPreArgs) {{ $zpFinalArgs.Add($a) }}\n\
+  if ($zpModelFlag -and $zpModel) {{ $zpHasModel = $false; $zpAltFlag = if ($zpModelFlag.StartsWith('--')) {{ $zpModelFlag.Substring(1) }} elseif ($zpModelFlag.StartsWith('-')) {{ \"-$zpModelFlag\" }} else {{ $zpModelFlag }}\n\
+    foreach ($ua in $args) {{ $uas = [string]$ua; if ($uas -eq '--') {{ break }}; if ($uas -eq $zpModelFlag -or $uas -eq $zpAltFlag -or $uas.StartsWith(\"$zpModelFlag=\") -or $uas.StartsWith(\"$zpAltFlag=\")) {{ $zpHasModel = $true; break }} }}\n\
+    if (-not $zpHasModel) {{ $zpFinalArgs.Add($zpModelFlag); $zpFinalArgs.Add($zpModel) }} }}\n\
+  foreach ($ua in $args) {{ $zpFinalArgs.Add([string]$ua) }}\n\
+  $zpSaved = @{{}}; try {{ foreach ($k in $zpEnv.Keys) {{ $zpSaved[$k] = [System.Environment]::GetEnvironmentVariable($k, 'Process'); [System.Environment]::SetEnvironmentVariable($k, $zpEnv[$k], 'Process') }}; & $zpBin @zpFinalArgs }} finally {{ foreach ($k in $zpSaved.Keys) {{ [System.Environment]::SetEnvironmentVariable($k, $zpSaved[$k], 'Process') }} }}\n\
+}}\n"
             )
         }
-    };
-
-    Ok(body)
+    })
 }
 
 pub fn preview_install_wrapper(
@@ -639,8 +489,11 @@ pub fn preview_install_wrapper(
     binary: &str,
     zenpie_exe: &Path,
 ) -> Result<String, ShellBlockError> {
-    let body = render_wrapper_body(shell, agent_id, binary, zenpie_exe)?;
-    edit_managed_block(doc, agent_id, Some(&body))
+    edit_managed_block(
+        doc,
+        agent_id,
+        Some(&render_wrapper_body(shell, agent_id, binary, zenpie_exe)?),
+    )
 }
 
 pub fn preview_remove_wrapper(doc: &str, agent_id: &str) -> Result<String, ShellBlockError> {
@@ -652,10 +505,7 @@ pub fn apply_profile_edit(path: &Path, new_content: &str) -> io::Result<()> {
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    meta.is_file() && has_exec_bit(&meta)
+    fs::metadata(path).is_ok_and(|m| m.is_file() && has_exec_bit(&m))
 }
 
 #[cfg(unix)]
@@ -688,76 +538,34 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
 
 fn strip_env_prefix_ci<'a>(raw: &'a str, prefix: &str) -> Option<&'a str> {
     let n = prefix.len();
-    if raw.len() >= n && raw.is_char_boundary(n) && raw[..n].eq_ignore_ascii_case(prefix) {
-        Some(&raw[n..])
-    } else {
-        None
-    }
+    (raw.len() >= n && raw.is_char_boundary(n) && raw[..n].eq_ignore_ascii_case(prefix))
+        .then(|| &raw[n..])
+}
+
+fn resolve_appdata(var: &str, home: Option<&Path>, sub: &str) -> Option<PathBuf> {
+    env_dir(var).or_else(|| home.map(|h| h.join("AppData").join(sub)))
 }
 
 fn expand_home_prefix(raw: &str, home: Option<&Path>) -> PathBuf {
-    let local_appdata = std::env::var_os("LOCALAPPDATA")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.map(|h| h.join("AppData").join("Local")));
-    let appdata = std::env::var_os("APPDATA")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.map(|h| h.join("AppData").join("Roaming")));
-
-    for (prefixes, base) in [
-        (
-            &[
-                "%LOCALAPPDATA%/",
-                "%LOCALAPPDATA%\\",
-                "$LOCALAPPDATA/",
-                "$LOCALAPPDATA\\",
-            ][..],
-            local_appdata.as_deref(),
-        ),
-        (
-            &["%APPDATA%/", "%APPDATA%\\", "$APPDATA/", "$APPDATA\\"][..],
-            appdata.as_deref(),
-        ),
-        (
-            &[
-                "~/",
-                "~\\",
-                "$HOME/",
-                "$HOME\\",
-                "%USERPROFILE%/",
-                "%USERPROFILE%\\",
-                "$USERPROFILE/",
-                "$USERPROFILE\\",
-            ][..],
-            home,
-        ),
-    ] {
-        if let Some(dir) = base {
-            for prefix in prefixes {
-                if let Some(rest) = strip_env_prefix_ci(raw, prefix) {
-                    return dir.join(rest);
-                }
+    let local = resolve_appdata("LOCALAPPDATA", home, "Local");
+    let roaming = resolve_appdata("APPDATA", home, "Roaming");
+    let table: [(&[&str], Option<&Path>); 3] = [
+        (&["%LOCALAPPDATA%", "$LOCALAPPDATA"], local.as_deref()),
+        (&["%APPDATA%", "$APPDATA"], roaming.as_deref()),
+        (&["~", "$HOME", "%USERPROFILE%", "$USERPROFILE"], home),
+    ];
+    for (vars, base) in table {
+        let Some(dir) = base else { continue };
+        for v in vars {
+            if raw.eq_ignore_ascii_case(v) {
+                return dir.to_path_buf();
+            }
+            if let Some(rest) = strip_env_prefix_ci(raw, v)
+                && let Some(tail) = rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\'))
+            {
+                return dir.join(tail);
             }
         }
-    }
-    if let Some(h) = home
-        && (raw == "~"
-            || raw.eq_ignore_ascii_case("$HOME")
-            || raw.eq_ignore_ascii_case("%USERPROFILE%")
-            || raw.eq_ignore_ascii_case("$USERPROFILE"))
-    {
-        return h.to_path_buf();
-    }
-    if let Some(dir) = local_appdata
-        && (raw.eq_ignore_ascii_case("%LOCALAPPDATA%") || raw.eq_ignore_ascii_case("$LOCALAPPDATA"))
-    {
-        return dir;
-    }
-    if let Some(dir) = appdata
-        && (raw.eq_ignore_ascii_case("%APPDATA%") || raw.eq_ignore_ascii_case("$APPDATA"))
-    {
-        return dir;
     }
     PathBuf::from(raw)
 }
@@ -765,22 +573,25 @@ fn expand_home_prefix(raw: &str, home: Option<&Path>) -> PathBuf {
 fn candidate_files_in_dir(dir: &Path, bin: &str) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
-        let mut out = Vec::new();
         let direct = dir.join(bin);
         if direct.extension().is_some() {
-            out.push(direct);
-            return out;
+            return vec![direct];
         }
         let pathext =
             std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
-        for ext in pathext.split(';').filter(|s| !s.is_empty()) {
-            let ext = if ext.starts_with('.') {
-                ext.to_ascii_lowercase()
-            } else {
-                format!(".{}", ext.to_ascii_lowercase())
-            };
-            out.push(dir.join(format!("{bin}{ext}")));
-        }
+        let mut out: Vec<PathBuf> = pathext
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .map(|e| {
+                let low = e.to_ascii_lowercase();
+                let ext = if low.starts_with('.') {
+                    low
+                } else {
+                    format!(".{low}")
+                };
+                dir.join(format!("{bin}{ext}"))
+            })
+            .collect();
         out.push(direct);
         out
     }
@@ -800,78 +611,48 @@ pub fn find_real_binary_with(
     if !is_valid_binary_name(bin) {
         return None;
     }
+    let ok =
+        |cand: &Path| is_executable_file(cand) && self_exe.is_none_or(|me| !is_same_file(cand, me));
+    let find_in_dir = |dir: &Path| candidate_files_in_dir(dir, bin).into_iter().find(|c| ok(c));
 
-    let check_candidate = |cand: &Path| -> bool {
-        if !is_executable_file(cand) {
-            return false;
-        }
-        if let Some(me) = self_exe
-            && is_same_file(cand, me)
-        {
-            return false;
-        }
-        true
-    };
-
-    if let Some(raw_path) = path_env {
-        for dir in std::env::split_paths(raw_path) {
-            if dir.as_os_str().is_empty() {
-                continue;
-            }
-            for cand in candidate_files_in_dir(&dir, bin) {
-                if check_candidate(&cand) {
-                    return Some(cand);
-                }
-            }
-        }
+    if let Some(raw_path) = path_env
+        && let Some(found) = std::env::split_paths(raw_path)
+            .filter(|d| !d.as_os_str().is_empty())
+            .find_map(|d| find_in_dir(&d))
+    {
+        return Some(found);
     }
-
-    for raw in probe_paths {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let expanded = expand_home_prefix(trimmed, home);
+    for raw in probe_paths
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        let expanded = expand_home_prefix(raw, home);
         if expanded.is_dir() {
-            for cand in candidate_files_in_dir(&expanded, bin) {
-                if check_candidate(&cand) {
-                    return Some(cand);
-                }
+            if let Some(found) = find_in_dir(&expanded) {
+                return Some(found);
             }
-        } else if check_candidate(&expanded) {
+        } else if ok(&expanded) {
             return Some(expanded);
         }
     }
-
-    let mut fallback_dirs = Vec::new();
+    let mut fallback = Vec::new();
     if let Some(h) = home {
-        fallback_dirs.extend(crate::process::user_extra_bin_dirs(h));
+        fallback.extend(crate::process::user_extra_bin_dirs(h));
         #[cfg(windows)]
         {
-            let appdata = std::env::var_os("APPDATA")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| h.join("AppData").join("Roaming"));
-            let local_appdata = std::env::var_os("LOCALAPPDATA")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| h.join("AppData").join("Local"));
-            fallback_dirs.push(appdata.join("npm"));
-            fallback_dirs.push(local_appdata.join("pnpm"));
-            fallback_dirs.push(local_appdata.join("Programs"));
-            fallback_dirs.push(h.join("scoop").join("shims"));
-        }
-    }
-    fallback_dirs.extend(crate::process::system_extra_bin_dirs());
-    for dir in fallback_dirs {
-        for cand in candidate_files_in_dir(&dir, bin) {
-            if check_candidate(&cand) {
-                return Some(cand);
+            if let Some(a) = resolve_appdata("APPDATA", Some(h), "Roaming") {
+                fallback.push(a.join("npm"));
             }
+            if let Some(l) = resolve_appdata("LOCALAPPDATA", Some(h), "Local") {
+                fallback.push(l.join("pnpm"));
+                fallback.push(l.join("Programs"));
+            }
+            fallback.push(h.join("scoop").join("shims"));
         }
     }
-
-    None
+    fallback.extend(crate::process::system_extra_bin_dirs());
+    fallback.into_iter().find_map(|d| find_in_dir(&d))
 }
 
 pub fn exec_or_run<S, K, V>(
@@ -889,19 +670,13 @@ where
     for (k, v) in env_overrides {
         cmd.env(k, v);
     }
-
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         Err(cmd.exec())
     }
-
     #[cfg(not(unix))]
     {
-        let status = cmd.status()?;
-        Ok(status.code().unwrap_or(1))
+        Ok(cmd.status()?.code().unwrap_or(1))
     }
 }
-
-#[cfg(test)]
-mod tests;

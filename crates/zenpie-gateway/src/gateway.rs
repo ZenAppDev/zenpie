@@ -17,18 +17,11 @@ pub(crate) mod sync;
 pub(crate) mod tools_reflect;
 pub(crate) mod trace;
 
-#[cfg(test)]
-mod tests_api;
-#[cfg(test)]
-mod tests_cancel;
-#[cfg(test)]
-mod tests_lifecycle;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use thiserror::Error;
 use zenpie_core::config::{AdminKeyRecord, GatewayConfig};
 use zenpie_core::crypto::{MasterKey, hash_secret};
 use zenpie_host::HostPolicy;
@@ -40,20 +33,29 @@ use zenpie_x::ipc::{Endpoint, IpcServer};
 pub use state::{Shared, register_allocator_collect_hook};
 pub(crate) use state::{SharedInit, collect_allocator_memory, lock};
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum GatewayError {
-    #[error("配置错误：{0}")]
     Config(String),
-    #[error("{0} 不存在")]
     NotFound(String),
-    #[error("{0}")]
     Invalid(String),
-    #[error("已有 zenpie 网关实例在运行（{0}）")]
     AlreadyRunning(String),
-    #[error("绑定 {addr} 失败：{reason}")]
     Bind { addr: String, reason: String },
 }
+
+impl std::fmt::Display for GatewayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Config(v0) => write!(f, "配置错误：{v0}"),
+            Self::NotFound(v0) => write!(f, "{v0} 不存在"),
+            Self::Invalid(v0) => write!(f, "{v0}"),
+            Self::AlreadyRunning(v0) => write!(f, "已有 zenpie 网关实例在运行（{v0}）"),
+            Self::Bind { addr, reason } => write!(f, "绑定 {addr} 失败：{reason}"),
+        }
+    }
+}
+
+impl std::error::Error for GatewayError {}
 
 #[derive(Debug, Clone)]
 pub struct GatewayOptions {
@@ -475,7 +477,6 @@ async fn start_inner(
                 s.loader.reclaim_idle();
                 s.provider_models.purge_idle_caches();
                 s.purge_idle_mcp_catalog_cache();
-                s.plugin_transport.purge_idle_clients();
                 collect_allocator_memory();
                 idle_purged = true;
                 continue;

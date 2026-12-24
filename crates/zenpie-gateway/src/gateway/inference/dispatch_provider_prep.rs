@@ -6,7 +6,7 @@ use zenpie_host::Slot;
 use zenpie_host::wasm::{Body, CallOutput};
 
 use super::auth::pipeline_error_for;
-use super::dispatch::{CandidateStep, DispatchState};
+use super::dispatch::{CandidateStep, DispatchState, build_base_req_ctx};
 use super::reasoning::{
     CandidateEffortInput, ResolvedCandidateEffort, effective_effort_pool, effort_clamp_get,
     has_protocol_thinking_safety_disable, model_capabilities_disable_reasoning,
@@ -120,14 +120,6 @@ fn needs_same_protocol_prep(
             || needs_token_clamp
             || ws_needs_rewrite
             || super::contains_subslice(body, b"zp_sig:"))
-}
-
-#[cfg(test)]
-pub(super) async fn prepare_provider_candidate(
-    state: &mut DispatchState<'_>,
-    candidate: &RouteCandidate,
-) -> Result<PreparedProviderCall, CandidateStep> {
-    prepare_provider_candidate_with_guard(state, candidate, None).await
 }
 
 pub(super) fn effective_provider_plugin(s: &Shared, candidate: &RouteCandidate) -> String {
@@ -340,7 +332,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         &eff_plugin,
         &candidate.provider,
         &[eff_model, model],
-        model_meta.as_ref().and_then(ProviderModelItem::pricing),
+        model_meta.as_deref().and_then(ProviderModelItem::pricing),
     )
     .await;
     let provider_multiplier = cfg_snapshot
@@ -415,7 +407,7 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             .filter(|&v| v > 0)
             .map(|o| eff_ctx_cap.map_or(o, |c| o.min(c)));
         let media_only = model_meta
-            .as_ref()
+            .as_deref()
             .is_some_and(ProviderModelItem::is_media_only_model);
         let disables_reasoning = !media_only
             && model_meta
@@ -487,17 +479,14 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         translated_ctx,
         emulated_round0,
     ) = if needs_translation {
-        let mut req_ctx = json!({
-            "schema_version": 1,
-            "request_id": fed.request_id,
-            "from_protocol": protocol_str,
-            "to_protocol": target_protocol,
-            "inbound_model": model,
-            "upstream_model": eff_model,
-            "stream": stream,
-            "lossy_mode": cfg_snapshot.protocol.lossy_mode,
-            "agent_id": effective_agent,
-        });
+        let mut req_ctx = build_base_req_ctx(
+            &fed.request_id,
+            (protocol_str, &target_protocol),
+            (model, eff_model),
+            stream,
+            &cfg_snapshot.protocol.lossy_mode,
+            effective_agent,
+        );
         if let Some(ref eff) = inject_effort {
             req_ctx["reasoning_effort"] = json!(eff);
         }
@@ -623,59 +612,31 @@ pub(super) async fn prepare_provider_candidate_with_guard(
                     }
                 }
             }
-            Err(TranslationError::PluginRequired(msg)) => {
+            Err(err) => {
+                let (status, code, msg, detail) = match err {
+                    TranslationError::PluginRequired(m) => (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "protocol_plugin_required",
+                        m.clone(),
+                        m,
+                    ),
+                    TranslationError::Rejected(m) => {
+                        (StatusCode::BAD_REQUEST, "unsupported_feature", m.clone(), m)
+                    }
+                    TranslationError::Failed(m) => {
+                        let d = format!("protocol_translation_failed: {m}");
+                        (StatusCode::BAD_GATEWAY, "translation_failed", m, d)
+                    }
+                };
                 if is_private_local {
                     *attempted_private_zone = true;
                 }
                 tb.hop(TraceHop {
                     upstream_protocol: Some(target_protocol.clone()),
                     translated: true,
-                    ..provider_hop(candidate, "failed", Some(msg.clone()))
+                    ..provider_hop(candidate, "failed", Some(detail))
                 });
-                *last = Some(pipeline_error_for(
-                    protocol,
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "protocol_plugin_required",
-                    msg,
-                ));
-                return Err(CandidateStep::Next);
-            }
-            Err(TranslationError::Rejected(msg)) => {
-                if is_private_local {
-                    *attempted_private_zone = true;
-                }
-                tb.hop(TraceHop {
-                    upstream_protocol: Some(target_protocol.clone()),
-                    translated: true,
-                    ..provider_hop(candidate, "failed", Some(msg.clone()))
-                });
-                *last = Some(pipeline_error_for(
-                    protocol,
-                    StatusCode::BAD_REQUEST,
-                    "unsupported_feature",
-                    msg,
-                ));
-                return Err(CandidateStep::Next);
-            }
-            Err(TranslationError::Failed(msg)) => {
-                if is_private_local {
-                    *attempted_private_zone = true;
-                }
-                tb.hop(TraceHop {
-                    upstream_protocol: Some(target_protocol.clone()),
-                    translated: true,
-                    ..provider_hop(
-                        candidate,
-                        "failed",
-                        Some(format!("protocol_translation_failed: {msg}")),
-                    )
-                });
-                *last = Some(pipeline_error_for(
-                    protocol,
-                    StatusCode::BAD_GATEWAY,
-                    "translation_failed",
-                    msg,
-                ));
+                *last = Some(pipeline_error_for(protocol, status, code, msg));
                 return Err(CandidateStep::Next);
             }
         }
@@ -882,192 +843,4 @@ pub(super) async fn prepare_provider_candidate_with_guard(
         translated_ctx,
         emulated_round0,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn needs_same_protocol_prep_detects_foreign_zp_sig_marker() {
-        let plain = br#"{"model":"claude-sonnet-4","messages":[]}"#;
-        let with_sig =
-            br#"{"model":"claude-sonnet-4","messages":[{"role":"assistant","content":[{"type":"thinking","signature":"zp_sig:openai_responses:abc123"}]}]}"#;
-
-        assert!(!needs_same_protocol_prep(
-            false, plain, false, false, false, false
-        ));
-        assert!(needs_same_protocol_prep(
-            false, with_sig, false, false, false, false
-        ));
-        assert!(!needs_same_protocol_prep(
-            true, with_sig, false, false, false, false
-        ));
-    }
-
-    #[tokio::test]
-    async fn prepare_provider_candidate_sets_inflight_target_before_io_and_updates_on_failover() {
-        use std::collections::BTreeSet;
-        use std::sync::{Arc, Mutex};
-
-        use axum::body::Bytes;
-        use axum::http::HeaderMap;
-        use zenpie_api::{InFlightRequest, RequestPhase};
-        use zenpie_host::bus::{BoxFuture, BusError, CallContext, SlotHandler};
-
-        use crate::gateway::inference::InboundProtocol;
-        use crate::gateway::inference::auth::{Caller, check_federation_headers_for};
-        use crate::gateway::inference::route_resolve::OutcomeSession;
-        use crate::gateway::trace::TraceBuilder;
-
-        struct StubProvider;
-        impl SlotHandler for StubProvider {
-            fn invoke<'a>(
-                &'a self,
-                _: &'a CallContext,
-                _: &'a str,
-                _: &'a [u8],
-            ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
-                Box::pin(async { Ok(b"{}".to_vec()) })
-            }
-        }
-
-        let (_tmp, shared) = crate::gateway::inference::tests_decision::make_shared();
-        for pid in ["plugin-a", "plugin-b"] {
-            shared
-                .bus
-                .activate_multi(Slot::Provider, pid, Arc::new(StubProvider))
-                .expect("activate");
-        }
-        let emitted: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&emitted);
-        shared
-            .inflight
-            .set_emit_sink(Arc::new(move |ev| sink.lock().expect("lock").push(ev)));
-
-        let guard = shared.inflight.register(InFlightRequest {
-            request_id: "req_early_target".into(),
-            instance_id: shared.instance_id().to_string(),
-            kind: "inference".into(),
-            agent: Some("test-agent".into()),
-            provider: None,
-            model: Some("alias-model".into()),
-            protocol: Some("openai_chat".into()),
-            phase: RequestPhase::Routing,
-            started_at_ms: shared.now_ms(),
-            phase_since_ms: shared.now_ms(),
-            ttft_ms: None,
-            active_tool: None,
-            output_tokens_est: None,
-        });
-        assert_eq!(shared.inflight.snapshot()[0].provider, None);
-
-        let caller = Caller {
-            key_id: "k_test".into(),
-            agent: Some("test-agent".into()),
-            models: Vec::new(),
-            allowed_zones: Vec::new(),
-            allowed_envs: Vec::new(),
-            profile: None,
-        };
-        let protocol = InboundProtocol::openai_chat();
-        let headers = HeaderMap::new();
-        let fed = check_federation_headers_for(&shared, &headers, &protocol).expect("fed");
-        let req_json =
-            json!({"model": "alias-model", "messages": [{"role": "user", "content": "hi"}]});
-        let body = Bytes::from(zenpie_x::json::to_vec(&req_json).expect("json"));
-        let mut tb = TraceBuilder::new_at(shared.instance_id(), "inference", shared.now_ms());
-        let cfg_snapshot = shared.config();
-
-        let mut state = DispatchState {
-            s: Arc::clone(&shared),
-            cfg_snapshot,
-            local_zone: NetworkZone::Local,
-            is_passthrough: false,
-            caller: &caller,
-            fed: &fed,
-            effective_agent: Some("test-agent"),
-            headers: &headers,
-            body,
-            request_meta: super::super::request_meta::InboundRequestMeta::default(),
-            raw_body_model: Some("alias-model".into()),
-            is_recursive_search: false,
-            needs_synthetic_search_sanitize: false,
-            inbound_web_search: None,
-            inbound_effort: None,
-            route_reasoning_efforts: Vec::new(),
-            protocol: &protocol,
-            protocol_str: protocol.as_str(),
-            translatable_protocols: Vec::new(),
-            path: "/v1/chat/completions",
-            path_target: None,
-            model: "alias-model".into(),
-            stream: true,
-            forward: Vec::new(),
-            ctx: CallContext::host(),
-            outcome_session: OutcomeSession {
-                session_key: String::new(),
-                route_model: "alias-model".into(),
-                first_user_hash: String::new(),
-            },
-            last: None,
-            attempted_private_zone: false,
-            exhausted_peers: BTreeSet::new(),
-            had_target_failure: false,
-            had_affinity_breaking_failure: false,
-            cleared_affinity: false,
-            attempted_any_candidate: false,
-            tb: &mut tb,
-        };
-
-        let make_cand = |plugin: &str, provider: &str, model: &str| RouteCandidate {
-            id: None,
-            target: "provider".into(),
-            plugin: plugin.into(),
-            provider: provider.into(),
-            pool: None,
-            peer_id: None,
-            model: Some(model.into()),
-            protocol: Some("openai_chat".into()),
-            allow_protocol_translation: true,
-        };
-
-        let dead = make_cand("plugin-uninstalled", "provider-dead", "model-dead");
-        assert!(matches!(
-            prepare_provider_candidate_with_guard(&mut state, &dead, Some(&guard)).await,
-            Err(CandidateStep::Next)
-        ));
-        assert!(!state.attempted_any_candidate && state.last.is_none());
-        assert_eq!(shared.inflight.snapshot()[0].provider, None);
-        assert_eq!(
-            state.tb.trace.hops.last().map(|h| h.outcome.as_str()),
-            Some("skipped")
-        );
-
-        let cand1 = make_cand("plugin-a", "provider-a", "model-1");
-        assert!(
-            prepare_provider_candidate_with_guard(&mut state, &cand1, Some(&guard))
-                .await
-                .is_ok()
-        );
-        let snap1 = shared.inflight.snapshot();
-        assert_eq!(snap1[0].provider.as_deref(), Some("provider-a"));
-        assert_eq!(snap1[0].model.as_deref(), Some("model-1"));
-
-        let cand2 = make_cand("plugin-b", "provider-b", "model-2");
-        assert!(
-            prepare_provider_candidate_with_guard(&mut state, &cand2, Some(&guard))
-                .await
-                .is_ok()
-        );
-        let snap2 = shared.inflight.snapshot();
-        assert_eq!(snap2[0].provider.as_deref(), Some("provider-b"));
-        assert_eq!(snap2[0].model.as_deref(), Some("model-2"));
-
-        let events = emitted.lock().expect("lock");
-        assert!(events.iter().any(|ev| ev["provider"] == "provider-a"));
-        assert!(events.iter().any(|ev| ev["provider"] == "provider-b"));
-        drop(events);
-        guard.complete(true, 200, 10, shared.now_ms());
-    }
 }

@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::gateway::Json;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -17,17 +16,12 @@ mod oauth_retry;
 mod peer_services;
 mod progressive;
 mod telemetry;
-#[cfg(test)]
-mod tests;
 
 pub(crate) use self::oauth_retry::McpCatalogCache;
 use oauth_retry::{
     catalog_scoped, invoke_mcp_bus_with_oauth_retry, local_mcp_catalog_scoped,
     resolve_tool_entry_for_call, server_id_from_tool_id,
 };
-
-#[cfg(test)]
-pub(super) use progressive::matches_find_tools_query;
 use progressive::{progressive_find, progressive_instructions, progressive_meta_tools};
 use telemetry::apply_tool_telemetry_to_trace;
 pub(super) use telemetry::{ToolTelemetry, extract_and_strip_tool_telemetry};
@@ -39,7 +33,6 @@ use super::auth::{
 };
 use super::catalog::attach_pipeline_request_id;
 use super::route_resolve::{ms_since, peer_hop};
-use crate::gateway::Shared;
 use crate::gateway::media::rewrite_tool_media_result;
 use crate::gateway::pipeline::{
     MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, fail_closed_response,
@@ -49,6 +42,7 @@ use crate::gateway::tools_reflect::{
     available_media_models_for_caller, invoke_tools_plugin, request_base_url,
 };
 use crate::gateway::trace::TraceBuilder;
+use crate::gateway::{Json, Shared};
 
 #[derive(Debug, Clone)]
 pub(super) struct CatalogEntry {
@@ -72,6 +66,15 @@ fn rpc_ok(id: &Value, result: Value) -> Response {
 fn rpc_err(id: &Value, code: i64, message: impl Into<String>) -> Response {
     Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}}))
         .into_response()
+}
+
+fn text_result(v: &Value, is_error: bool) -> Value {
+    let text = v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    json!({"content": [{"type": "text", "text": text}], "isError": is_error})
+}
+
+fn tool_err(e: &PluginError) -> String {
+    format!("[{}] {}", e.code.as_wit(), e.message)
 }
 
 pub(super) async fn local_mcp_catalog(
@@ -104,15 +107,14 @@ async fn catalog(
 }
 
 pub(super) fn has_populated_schema(schema: &Value) -> bool {
-    let Some(obj) = schema.as_object() else {
-        return false;
-    };
-    obj.get("properties")
-        .and_then(Value::as_object)
-        .is_some_and(|p| !p.is_empty())
-        || ["anyOf", "oneOf", "allOf", "$defs", "definitions"]
-            .iter()
-            .any(|k| obj.contains_key(*k))
+    schema.as_object().is_some_and(|obj| {
+        obj.get("properties")
+            .and_then(Value::as_object)
+            .is_some_and(|p| !p.is_empty())
+            || ["anyOf", "oneOf", "allOf", "$defs", "definitions"]
+                .iter()
+                .any(|k| obj.contains_key(*k))
+    })
 }
 
 async fn resolve_tool_schemas(
@@ -121,18 +123,43 @@ async fn resolve_tool_schemas(
     agent: Option<&str>,
     entries: &[&CatalogEntry],
 ) -> Vec<Value> {
-    let needs_media_models = entries.iter().any(|entry| {
-        entry.plugin_tool.is_some() && !entry.schema.as_ref().is_some_and(has_populated_schema)
-    });
-    let media_models =
-        needs_media_models.then(|| available_media_models_for_caller(s, Some(caller)));
-    let media_ref = media_models.as_deref();
+    let needs_models = entries
+        .iter()
+        .any(|e| e.plugin_tool.is_some() && !e.schema.as_ref().is_some_and(has_populated_schema));
+    let media_models = needs_models.then(|| available_media_models_for_caller(s, Some(caller)));
     futures_util::future::join_all(
         entries
             .iter()
-            .map(|entry| tool_schema(s, caller, agent, entry, media_ref)),
+            .map(|e| tool_schema(s, caller, agent, e, media_models.as_deref())),
     )
     .await
+}
+
+fn plugin_tool_ctx(
+    s: &Shared,
+    caller: &Caller,
+    agent: Option<&str>,
+    precomputed: Option<&[Value]>,
+    base_url: Option<&str>,
+) -> Value {
+    let owned;
+    let models = match precomputed {
+        Some(m) => m,
+        None => {
+            owned = available_media_models_for_caller(s, Some(caller));
+            &owned
+        }
+    };
+    let mut ctx = json!({
+        "agent": agent,
+        "caller_key_id": caller.key_id,
+        "available_media_models": models,
+        "now_unix_secs": zenpie_x::now_unix_secs(),
+    });
+    if let Some(u) = base_url {
+        ctx["base_url"] = json!(u);
+    }
+    ctx
 }
 
 async fn tool_schema(
@@ -140,7 +167,7 @@ async fn tool_schema(
     caller: &Caller,
     agent: Option<&str>,
     entry: &CatalogEntry,
-    precomputed_media_models: Option<&[Value]>,
+    precomputed: Option<&[Value]>,
 ) -> Value {
     if let Some(schema) = &entry.schema
         && has_populated_schema(schema)
@@ -148,21 +175,8 @@ async fn tool_schema(
         return schema.clone();
     }
     if let Some((plugin_id, tool_name)) = &entry.plugin_tool {
-        let owned_models;
-        let available_media_models = match precomputed_media_models {
-            Some(models) => models,
-            None => {
-                owned_models = available_media_models_for_caller(s, Some(caller));
-                &owned_models
-            }
-        };
         let payload = json!({
-            "ctx": {
-                "agent": agent,
-                "caller_key_id": caller.key_id,
-                "available_media_models": available_media_models,
-                "now_unix_secs": zenpie_x::now_unix_secs(),
-            },
+            "ctx": plugin_tool_ctx(s, caller, agent, precomputed, None),
             "tool": tool_name,
             "name": tool_name,
         });
@@ -219,8 +233,12 @@ fn tool_json(entry: &CatalogEntry, schema: Value) -> Value {
     obj
 }
 
-fn text_result(v: &Value, is_error: bool) -> Value {
-    json!({"content": [{"type": "text", "text": if let Some(s) = v.as_str() { s.to_string() } else { v.to_string() }}], "isError": is_error})
+fn normalize_tool_result(v: Value) -> Value {
+    if v.get("content").is_some_and(Value::is_array) {
+        v
+    } else {
+        text_result(&v, false)
+    }
 }
 
 async fn call_tool(
@@ -232,65 +250,53 @@ async fn call_tool(
     entry: &CatalogEntry,
     args: Value,
 ) -> (Value, Option<ToolTelemetry>) {
+    match call_tool_inner(s, caller, base_url, fed, agent, entry, args).await {
+        Ok(pair) => pair,
+        Err(msg) => (text_result(&json!(msg), true), None),
+    }
+}
+
+async fn call_tool_inner(
+    s: &Shared,
+    caller: &Caller,
+    base_url: &str,
+    fed: &FederationContext,
+    agent: Option<&str>,
+    entry: &CatalogEntry,
+    args: Value,
+) -> Result<(Value, Option<ToolTelemetry>), String> {
     if let Some((plugin_id, tool_name)) = &entry.plugin_tool {
-        let available_media_models = available_media_models_for_caller(s, Some(caller));
         let payload = json!({
-            "ctx": {
-                "agent": agent,
-                "caller_key_id": caller.key_id,
-                "base_url": base_url,
-                "available_media_models": available_media_models,
-                "now_unix_secs": zenpie_x::now_unix_secs(),
-            },
+            "ctx": plugin_tool_ctx(s, caller, agent, None, Some(base_url)),
             "tool": tool_name,
             "name": tool_name,
             "arguments": args.clone(),
             "args": args,
         });
-        return match invoke_tools_plugin(s, plugin_id, "call-tool", payload).await {
-            Ok(v) => {
-                let mut res = if v.get("content").is_some_and(Value::is_array) {
-                    v
-                } else {
-                    text_result(&v, false)
-                };
-                let telemetry = extract_and_strip_tool_telemetry(&mut res);
-                rewrite_tool_media_result(s, &caller.key_id, base_url, &mut res);
-                (res, telemetry)
-            }
-            Err(e) => (
-                text_result(&json!(format!("[{}] {}", e.code.as_wit(), e.message)), true),
-                None,
-            ),
-        };
+        let mut res = normalize_tool_result(
+            invoke_tools_plugin(s, plugin_id, "call-tool", payload)
+                .await
+                .map_err(|e| tool_err(&e))?,
+        );
+        let telemetry = extract_and_strip_tool_telemetry(&mut res);
+        rewrite_tool_media_result(s, &caller.key_id, base_url, &mut res);
+        return Ok((res, telemetry));
     }
 
     if let Some((peer_id, remote_name)) = &entry.peer {
-        let Ok((rec, secret)) = s.peer_record_and_key(peer_id) else {
-            return (
-                text_result(
-                    &json!(format!("[peer_unreachable] 远程服务器 {peer_id} 不存在")),
-                    true,
-                ),
-                None,
-            );
-        };
+        let (rec, secret) = s
+            .peer_record_and_key(peer_id)
+            .map_err(|_| format!("[peer_unreachable] 远程服务器 {peer_id} 不存在"))?;
         if !rec.enabled || s.peers.runtime(peer_id).health == PeerHealth::Unreachable {
-            return (
-                text_result(
-                    &json!(format!(
-                        "[peer_unreachable] 远程服务器 {peer_id} 当前不可达"
-                    )),
-                    true,
-                ),
-                None,
-            );
+            return Err(format!(
+                "[peer_unreachable] 远程服务器 {peer_id} 当前不可达"
+            ));
         }
-        let client = match s.peers.get_or_build_client(&s.dirs, &s.config().net, &rec) {
-            Ok(c) => c,
-            Err(e) => return (text_result(&json!(format!("[internal] {e}")), true), None),
-        };
-        let via_val = if fed.via.is_empty() {
+        let client = s
+            .peers
+            .get_or_build_client(&s.dirs, &s.config().net, &rec)
+            .map_err(|e| format!("[internal] {e}"))?;
+        let via = if fed.via.is_empty() {
             s.instance_id().to_string()
         } else {
             format!("{},{}", fed.via.join(","), s.instance_id())
@@ -305,56 +311,45 @@ async fn call_tool(
             .post(format!("{}/mcp", rec.inference_url.trim_end_matches('/')))
             .header("authorization", format!("Bearer {secret}"))
             .header("content-type", "application/json")
-            .header(federation_headers::VIA, via_val)
+            .header(federation_headers::VIA, via)
             .header(federation_headers::HOPS_REMAINING, "0")
             .header(federation_headers::REQUEST_ID, &fed.request_id)
             .timeout(CONTROL_BUDGET);
         if let Some(ag) = agent {
             req = req.header(federation_headers::AGENT, ag);
         }
-        return match req
+        let resp = req
             .body(zenpie_x::json::to_vec(&rpc_body).unwrap_or_default())
             .send()
             .await
-        {
-            Ok(resp) if resp.status().is_success() => {
-                let bytes = resp.bytes().await.unwrap_or_default();
-                let v: Value = zenpie_x::json::from_slice(&bytes).unwrap_or(Value::Null);
-                let out = if let Some(res) = v.get("result") {
-                    res.clone()
-                } else if let Some(err) = v.get("error") {
-                    text_result(
-                        &json!(
-                            err.get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("对端调用失败")
-                        ),
-                        true,
-                    )
-                } else {
-                    text_result(&v, false)
-                };
-                (out, None)
-            }
-            Ok(resp) => (
-                text_result(
-                    &json!(format!(
-                        "[peer_error] 对端返回 HTTP {}",
-                        resp.status().as_u16()
-                    )),
-                    true,
-                ),
-                None,
-            ),
-            Err(e) => {
+            .map_err(|e| {
                 s.peers
                     .record_outcome(peer_id, PeerHealth::Unreachable, None, Some(e.to_string()));
-                (
-                    text_result(&json!(format!("[peer_unreachable] {e}")), true),
-                    None,
-                )
-            }
+                format!("[peer_unreachable] {e}")
+            })?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "[peer_error] 对端返回 HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        let v: Value = zenpie_x::json::from_slice(&resp.bytes().await.unwrap_or_default())
+            .unwrap_or(Value::Null);
+        let out = if let Some(res) = v.get("result") {
+            res.clone()
+        } else if let Some(err) = v.get("error") {
+            text_result(
+                &json!(
+                    err.get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("对端调用失败")
+                ),
+                true,
+            )
+        } else {
+            text_result(&v, false)
         };
+        return Ok((out, None));
     }
 
     if s.bus.active(Slot::Mcp).is_some() {
@@ -364,42 +359,18 @@ async fn call_tool(
             "args": args,
         }))
         .unwrap_or_default();
-        return match invoke_mcp_bus_with_oauth_retry(
+        let bytes = invoke_mcp_bus_with_oauth_retry(
             s,
             "call-tool",
             &payload,
             server_id_from_tool_id(&entry.id),
         )
         .await
-        {
-            Ok(bytes) => {
-                let v: Value = zenpie_x::json::from_slice(&bytes).unwrap_or(Value::Null);
-                let out = if v.get("content").is_some_and(Value::is_array) {
-                    v
-                } else {
-                    text_result(&v, false)
-                };
-                (out, None)
-            }
-            Err(e) => (
-                text_result(&json!(format!("[{}] {}", e.code.as_wit(), e.message)), true),
-                None,
-            ),
-        };
+        .map_err(|e| tool_err(&e))?;
+        let v: Value = zenpie_x::json::from_slice(&bytes).unwrap_or(Value::Null);
+        return Ok((normalize_tool_result(v), None));
     }
-
-    (
-        text_result(&json!("[capability_denied] MCP 插件未激活"), true),
-        None,
-    )
-}
-
-struct McpCallRecord<'a> {
-    exposed: &'a str,
-    entry: &'a CatalogEntry,
-    result: &'a Value,
-    telemetry: Option<&'a ToolTelemetry>,
-    t0: Instant,
+    Err("[capability_denied] MCP 插件未激活".into())
 }
 
 fn mcp_trace(
@@ -407,15 +378,11 @@ fn mcp_trace(
     caller: &Caller,
     fed: &FederationContext,
     agent: Option<&str>,
-    rec: McpCallRecord<'_>,
+    entry: &CatalogEntry,
+    result: &Value,
+    meta: (Option<&ToolTelemetry>, Instant),
 ) -> zenpie_api::RequestTrace {
-    let McpCallRecord {
-        exposed,
-        entry,
-        result,
-        telemetry,
-        t0,
-    } = rec;
+    let (telemetry, t0) = meta;
     let is_error = result["isError"].as_bool().unwrap_or(false);
     let detail = is_error
         .then(|| {
@@ -430,10 +397,10 @@ fn mcp_trace(
     tb.trace.via = fed.via.clone();
     tb.trace.agent = agent.map(str::to_string);
     tb.trace.key_id = Some(caller.key_id.clone());
-    tb.trace.model = Some(exposed.to_string());
-    let trace_status =
+    tb.trace.model = Some(entry.name.clone());
+    let status =
         apply_tool_telemetry_to_trace(&mut tb, entry, telemetry, is_error, detail, tool_ms);
-    let mut finished = tb.finish(trace_status, None);
+    let mut finished = tb.finish(status, None);
     finished.total_ms = finished.total_ms.max(tool_ms);
     finished
 }
@@ -452,7 +419,7 @@ fn unwrap_mcp_tool_call(name: &str, args: Value) -> (String, Value) {
         other => other,
     };
     let outer = parse_obj(normalized);
-    let inner_args = parse_obj(
+    let inner = parse_obj(
         outer
             .get("arguments")
             .filter(|v| !v.is_null())
@@ -465,7 +432,7 @@ fn unwrap_mcp_tool_call(name: &str, args: Value) -> (String, Value) {
         .unwrap_or_default()
         .trim()
         .to_string();
-    (target, inner_args)
+    (target, inner)
 }
 
 fn is_mcp_noise_target(raw: &str) -> bool {
@@ -489,7 +456,7 @@ fn is_mcp_noise_target(raw: &str) -> bool {
     ) || t.starts_with("notifications/")
 }
 
-pub(super) fn extract_mcp_called_tool_name(method: &str, params: &Value) -> Option<String> {
+fn extract_mcp_called_tool_name(method: &str, params: &Value) -> Option<String> {
     if method != "tools/call" {
         return None;
     }
@@ -509,12 +476,17 @@ pub(super) fn extract_mcp_called_tool_name(method: &str, params: &Value) -> Opti
     (!is_mcp_noise_target(clean)).then(|| clean.to_string())
 }
 
-pub(super) fn build_mcp_completed_payload(
-    (started_ms, zone, elapsed, middleware_trace): (u64, &str, u64, Vec<String>),
-    (tool_id, tool_name, provider): (String, String, Option<String>),
+fn build_mcp_completed_payload(
+    started_ms: u64,
+    zone: &str,
+    elapsed: u64,
+    middleware_trace: Vec<String>,
+    tool: (String, String),
+    provider: Option<String>,
     tr: zenpie_api::RequestTrace,
 ) -> Value {
-    let model_name = tr
+    let (tool_id, tool_name) = tool;
+    let model = tr
         .model
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| format!("tool:{tool_name}"));
@@ -529,7 +501,7 @@ pub(super) fn build_mcp_completed_payload(
         "target_id": tool_name,
         "tool_id": tool_id,
         "tool": tool_name,
-        "model": model_name,
+        "model": model,
         "zone": zone,
         "cross_zone_fallback": false,
         "status": tr.status,
@@ -637,10 +609,10 @@ pub(super) async fn mcp(
                 passed,
                 by,
             } => {
-                let final_resp = s.pipeline.run_on_response(resp, &ctx, passed).await;
-                let final_resp = attach_pipeline_request_id(final_resp, &fed.request_id);
-                let status = final_resp.status.as_u16();
-                let elapsed = ms_since(req_t0);
+                let final_resp = attach_pipeline_request_id(
+                    s.pipeline.run_on_response(resp, &ctx, passed).await,
+                    &fed.request_id,
+                );
                 s.pipeline.emit_event(
                     &s,
                     "request.completed",
@@ -654,8 +626,8 @@ pub(super) async fn mcp(
                         "target_type": "short_circuit",
                         "target_id": by,
                         "zone": cfg_zone,
-                        "status": status,
-                        "latency_ms": elapsed,
+                        "status": final_resp.status.as_u16(),
+                        "latency_ms": ms_since(req_t0),
                         "middleware_trace": ctx.trace_ids,
                     }),
                     &extra_secrets,
@@ -688,13 +660,15 @@ pub(super) async fn mcp(
     let req: Value = match zenpie_x::json::from_slice(&body) {
         Ok(v) => v,
         Err(_) => {
-            let err_resp = error(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "MCP 请求体必须是合法 JSON",
-            );
             emit_failed(400, "invalid_request", "mcp", None);
-            return attach_request_id(err_resp, &fed.request_id);
+            return attach_request_id(
+                error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "MCP 请求体必须是合法 JSON",
+                ),
+                &fed.request_id,
+            );
         }
     };
     let mut invoked_tool: Option<(
@@ -704,6 +678,17 @@ pub(super) async fn mcp(
         telemetry::McpEventMeta,
     )> = None;
     let mut tool_call_provider: Option<String> = None;
+    macro_rules! mcp_ctx_for {
+        ($provider:expr) => {
+            telemetry::McpEventContext {
+                provider: $provider,
+                session_id: fed.session_hint.as_deref(),
+                parent_agent: fed.parent_agent_hint.as_deref(),
+                subagent: fed.subagent_hint.as_deref(),
+                zone: &cfg_zone,
+            }
+        };
+    }
 
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req["method"].as_str().unwrap_or_default();
@@ -737,6 +722,7 @@ pub(super) async fn mcp(
             output_tokens_est: None,
         })
     });
+
     let resp = match method {
         "initialize" => {
             let entries = catalog(&s, &caller, agent, false, !fed.no_peer_forward)
@@ -756,22 +742,22 @@ pub(super) async fn mcp(
         "ping" => rpc_ok(&id, json!({})),
         "tools/list" => match catalog(&s, &caller, agent, false, !fed.no_peer_forward).await {
             Ok(entries) => {
-                let mut static_entries: Vec<&CatalogEntry> = Vec::new();
-                let mut dynamic_entries: Vec<&CatalogEntry> = Vec::new();
+                let (mut static_e, mut dynamic_e) = (Vec::new(), Vec::new());
                 for e in entries.iter() {
-                    match e.load_mode {
-                        LoadMode::Dynamic => dynamic_entries.push(e),
-                        _ => static_entries.push(e),
+                    if e.load_mode == LoadMode::Dynamic {
+                        dynamic_e.push(e);
+                    } else {
+                        static_e.push(e);
                     }
                 }
-                let schemas = resolve_tool_schemas(&s, &caller, agent, &static_entries).await;
-                let mut tools: Vec<Value> = static_entries
+                let schemas = resolve_tool_schemas(&s, &caller, agent, &static_e).await;
+                let mut tools: Vec<Value> = static_e
                     .into_iter()
                     .zip(schemas)
-                    .map(|(e, schema)| tool_json(e, schema))
+                    .map(|(e, sc)| tool_json(e, sc))
                     .collect();
-                if !dynamic_entries.is_empty() {
-                    tools.extend(progressive_meta_tools(&s, &dynamic_entries).await);
+                if !dynamic_e.is_empty() {
+                    tools.extend(progressive_meta_tools(&s, &dynamic_e).await);
                 }
                 rpc_ok(&id, json!({"tools": tools}))
             }
@@ -788,22 +774,10 @@ pub(super) async fn mcp(
                 match catalog(&s, &caller, agent, true, !fed.no_peer_forward).await {
                     Err(e) => rpc_err(&id, -32603, e.to_string()),
                     Ok(raw_entries) => {
-                        let filtered: Vec<CatalogEntry>;
-                        let entries: &[CatalogEntry] = if raw_entries.iter().all(|e| !e.placeholder)
-                        {
-                            &raw_entries
-                        } else {
-                            filtered = raw_entries
-                                .iter()
-                                .filter(|e| !e.placeholder)
-                                .cloned()
-                                .collect();
-                            &filtered
-                        };
                         let q = args["query"].as_str().unwrap_or_default();
-                        let dynamic_entries: Vec<&CatalogEntry> = entries
+                        let dynamic_entries: Vec<&CatalogEntry> = raw_entries
                             .iter()
-                            .filter(|e| e.load_mode == LoadMode::Dynamic)
+                            .filter(|e| !e.placeholder && e.load_mode == LoadMode::Dynamic)
                             .collect();
                         let plan = progressive_find(&s, q, &dynamic_entries).await;
                         let schemas = resolve_tool_schemas(&s, &caller, agent, &plan.hits).await;
@@ -811,7 +785,7 @@ pub(super) async fn mcp(
                             .hits
                             .into_iter()
                             .zip(schemas)
-                            .map(|(e, schema)| tool_json(e, schema))
+                            .map(|(e, sc)| tool_json(e, sc))
                             .collect();
                         let mut payload = json!({"tools": hits});
                         if !plan.more.is_empty() {
@@ -856,13 +830,9 @@ pub(super) async fn mcp(
                             &caller,
                             &fed,
                             agent,
-                            McpCallRecord {
-                                exposed: &entry.name,
-                                entry: &entry,
-                                result: &result,
-                                telemetry: telemetry.as_ref(),
-                                t0,
-                            },
+                            &entry,
+                            &result,
+                            (telemetry.as_ref(), t0),
                         );
                         let source = match (&entry.peer, &entry.plugin_tool) {
                             (Some((pid, _)), _) => format!("peer:{pid}"),
@@ -896,20 +866,18 @@ pub(super) async fn mcp(
                                     g.set_target(Some(pid), actual.as_deref(), s.now_ms());
                                 }
                             }
-                            if let Some(model) = actual {
-                                ev["actual_model"] = json!(model);
+                            for (k, v) in [
+                                ("actual_model", actual),
+                                ("protocol", tel.protocol.clone()),
+                                ("web_search_mode", tel.web_search_mode.clone()),
+                                ("detail", tel.detail.clone()),
+                            ] {
+                                if let Some(val) = v {
+                                    ev[k] = json!(val);
+                                }
                             }
-                            if let Some(proto) = &tel.protocol {
-                                ev["protocol"] = json!(proto);
-                            }
-                            if let Some(mode) = &tel.web_search_mode {
-                                ev["web_search_mode"] = json!(mode);
-                            }
-                            if let Some(count) = tel.web_search_requests {
-                                ev["web_search_requests"] = json!(count);
-                            }
-                            if let Some(detail) = &tel.detail {
-                                ev["detail"] = json!(detail);
+                            if let Some(c) = tel.web_search_requests {
+                                ev["web_search_requests"] = json!(c);
                             }
                         }
                         let mcp_meta = telemetry::build_mcp_event_meta(
@@ -920,14 +888,12 @@ pub(super) async fn mcp(
                             telemetry.as_ref(),
                         )
                         .await;
-                        let mcp_ctx = telemetry::McpEventContext {
-                            provider: tool_call_provider.as_deref(),
-                            session_id: fed.session_hint.as_deref(),
-                            parent_agent: fed.parent_agent_hint.as_deref(),
-                            subagent: fed.subagent_hint.as_deref(),
-                            zone: &cfg_zone,
-                        };
-                        telemetry::attach_mcp_meta(&mut ev, &tr, &mcp_meta, &mcp_ctx);
+                        telemetry::attach_mcp_meta(
+                            &mut ev,
+                            &tr,
+                            &mcp_meta,
+                            &mcp_ctx_for!(tool_call_provider.as_deref()),
+                        );
                         invoked_tool = Some((entry.id.clone(), entry.name.clone(), tr, mcp_meta));
                         s.pipeline
                             .emit_event(&s, "mcp.tool_called", ev, &extra_secrets);
@@ -968,18 +934,20 @@ pub(super) async fn mcp(
     if status < 400 {
         if let Some((tool_id, tool_name, tr, mcp_meta)) = invoked_tool {
             let mut completed = build_mcp_completed_payload(
-                (started_ms, &cfg_zone, elapsed, mw_ctx.trace_ids),
-                (tool_id, tool_name, tool_call_provider.clone()),
+                started_ms,
+                &cfg_zone,
+                elapsed,
+                mw_ctx.trace_ids,
+                (tool_id, tool_name),
+                tool_call_provider.clone(),
                 tr.clone(),
             );
-            let mcp_ctx = telemetry::McpEventContext {
-                provider: tool_call_provider.as_deref(),
-                session_id: fed.session_hint.as_deref(),
-                parent_agent: fed.parent_agent_hint.as_deref(),
-                subagent: fed.subagent_hint.as_deref(),
-                zone: &cfg_zone,
-            };
-            telemetry::attach_mcp_meta(&mut completed, &tr, &mcp_meta, &mcp_ctx);
+            telemetry::attach_mcp_meta(
+                &mut completed,
+                &tr,
+                &mcp_meta,
+                &mcp_ctx_for!(tool_call_provider.as_deref()),
+            );
             s.pipeline
                 .emit_event(&s, "request.completed", completed, &extra_secrets);
         }

@@ -43,7 +43,7 @@ pub async fn invoke_plugin_action_any(
 ) -> Result<serde_json::Value, String> {
     let call = build_plugin_action_call(action_id, payload);
     if let Some(host) = local_host.filter(|h| h.has_plugin(plugin_id)) {
-        match host
+        return match host
             .ui_call(
                 plugin_id,
                 "invoke-action",
@@ -56,27 +56,26 @@ pub async fn invoke_plugin_action_any(
                 .plugin_ui_invoke_action(plugin_id, "default", &call)
                 .await
                 .map_err(|_| local_err.to_string()),
-        }
-    } else {
-        match admin
-            .plugin_ui_invoke_action(plugin_id, "default", &call)
-            .await
-        {
-            Ok(v) => Ok(v),
-            Err(gw_err) => {
-                if let Some(host) = local_host
-                    && let Some(fallback_pid) = resolve_local_ui_fallback_plugin(host, plugin_id)
-                {
-                    host.ui_call(
-                        &fallback_pid,
-                        "invoke-action",
-                        serde_json::json!({ "module": "default", "call": call }),
-                    )
-                    .await
-                    .map_err(|_| gw_err.to_string())
-                } else {
-                    Err(gw_err.to_string())
-                }
+        };
+    }
+    match admin
+        .plugin_ui_invoke_action(plugin_id, "default", &call)
+        .await
+    {
+        Ok(v) => Ok(v),
+        Err(gw_err) => {
+            if let Some(host) = local_host
+                && let Some(fallback_pid) = resolve_local_ui_fallback_plugin(host, plugin_id)
+            {
+                host.ui_call(
+                    &fallback_pid,
+                    "invoke-action",
+                    serde_json::json!({ "module": "default", "call": call }),
+                )
+                .await
+                .map_err(|_| gw_err.to_string())
+            } else {
+                Err(gw_err.to_string())
             }
         }
     }
@@ -87,7 +86,7 @@ pub async fn fetch_mcp_curated_meta(
     local_host: Option<&LocalHost>,
     plugin_id: &str,
 ) -> McpCuratedCatalogMeta {
-    match invoke_plugin_action_any(
+    invoke_plugin_action_any(
         admin,
         local_host,
         plugin_id,
@@ -95,10 +94,8 @@ pub async fn fetch_mcp_curated_meta(
         serde_json::json!({}),
     )
     .await
-    {
-        Ok(val) => parse_action_meta(val),
-        Err(_) => McpCuratedCatalogMeta::default(),
-    }
+    .map(parse_action_meta)
+    .unwrap_or_default()
 }
 
 pub async fn fetch_skills_curated_meta(
@@ -106,7 +103,7 @@ pub async fn fetch_skills_curated_meta(
     local_host: Option<&LocalHost>,
     plugin_id: &str,
 ) -> SkillsCuratedCatalogMeta {
-    match invoke_plugin_action_any(
+    invoke_plugin_action_any(
         admin,
         local_host,
         plugin_id,
@@ -114,10 +111,8 @@ pub async fn fetch_skills_curated_meta(
         serde_json::json!({}),
     )
     .await
-    {
-        Ok(val) => parse_action_meta(val),
-        Err(_) => SkillsCuratedCatalogMeta::default(),
-    }
+    .map(parse_action_meta)
+    .unwrap_or_default()
 }
 
 pub async fn fetch_protocol_meta(
@@ -133,13 +128,14 @@ pub async fn fetch_protocol_meta(
             local_host,
             plugin_id,
             "protocol-catalog",
-            payload.clone(),
+            payload.clone()
         ),
         invoke_plugin_action_any(admin, local_host, plugin_id, "protocol-snippets", payload),
     );
-    let catalog = cat_res.ok().and_then(|v| parse_protocol_catalog_meta(&v));
-    let snippets = snip_res.ok().and_then(|v| parse_protocol_snippets_meta(&v));
-    (catalog, snippets)
+    (
+        cat_res.ok().and_then(|v| parse_protocol_catalog_meta(&v)),
+        snip_res.ok().and_then(|v| parse_protocol_snippets_meta(&v)),
+    )
 }
 
 pub async fn fetch_custom_provider_presets(
@@ -159,35 +155,40 @@ pub async fn fetch_custom_provider_presets(
     Some(parse_custom_provider_presets(&val))
 }
 
-pub fn spawn_load_mcp_curated_meta(
-    admin: AdminClient,
-    local_host: Option<Arc<LocalHost>>,
-    tx: UnboundedSender<Update>,
-    plugin_id: String,
-) {
-    tokio::spawn(async move {
-        let meta = fetch_mcp_curated_meta(&admin, local_host.as_deref(), &plugin_id).await;
-        let _ = tx.send(Update::McpCuratedMeta {
-            plugin_id: Some(plugin_id),
-            meta,
-        });
-    });
+macro_rules! spawn_meta {
+    ($fn_name:ident, $fetch:ident, $variant:ident) => {
+        pub fn $fn_name(
+            admin: AdminClient,
+            local_host: Option<Arc<LocalHost>>,
+            tx: UnboundedSender<Update>,
+            plugin_id: String,
+        ) {
+            tokio::spawn(async move {
+                let meta = $fetch(&admin, local_host.as_deref(), &plugin_id).await;
+                let _ = tx.send(Update::$variant {
+                    plugin_id: Some(plugin_id),
+                    meta,
+                });
+            });
+        }
+    };
 }
 
-pub fn spawn_load_skills_curated_meta(
-    admin: AdminClient,
-    local_host: Option<Arc<LocalHost>>,
-    tx: UnboundedSender<Update>,
-    plugin_id: String,
-) {
-    tokio::spawn(async move {
-        let meta = fetch_skills_curated_meta(&admin, local_host.as_deref(), &plugin_id).await;
-        let _ = tx.send(Update::SkillsCuratedMeta {
-            plugin_id: Some(plugin_id),
-            meta,
-        });
-    });
-}
+spawn_meta!(
+    spawn_load_mcp_curated_meta,
+    fetch_mcp_curated_meta,
+    McpCuratedMeta
+);
+spawn_meta!(
+    spawn_load_skills_curated_meta,
+    fetch_skills_curated_meta,
+    SkillsCuratedMeta
+);
+spawn_meta!(
+    spawn_load_custom_provider_presets,
+    fetch_custom_provider_presets,
+    CustomProviderPresets
+);
 
 pub fn spawn_load_protocol_meta(
     admin: AdminClient,
@@ -203,21 +204,6 @@ pub fn spawn_load_protocol_meta(
             plugin_id: Some(plugin_id),
             catalog,
             snippets,
-        });
-    });
-}
-
-pub fn spawn_load_custom_provider_presets(
-    admin: AdminClient,
-    local_host: Option<Arc<LocalHost>>,
-    tx: UnboundedSender<Update>,
-    plugin_id: String,
-) {
-    tokio::spawn(async move {
-        let meta = fetch_custom_provider_presets(&admin, local_host.as_deref(), &plugin_id).await;
-        let _ = tx.send(Update::CustomProviderPresets {
-            plugin_id: Some(plugin_id),
-            meta,
         });
     });
 }
@@ -267,15 +253,15 @@ pub fn spawn_invoke_plugin_action(
         action_id: Some(action_id.clone()),
     });
     tokio::spawn(async move {
-        let invoke_res = invoke_plugin_action_any(
+        match invoke_plugin_action_any(
             &admin,
             local_host.as_deref(),
             &plugin_id,
             &action_id,
             payload,
         )
-        .await;
-        match invoke_res {
+        .await
+        {
             Ok(res) => {
                 let msg = res
                     .get("message")
@@ -295,29 +281,26 @@ pub fn spawn_invoke_plugin_action(
                 });
                 let _ = tx.send(Update::PluginActionResult {
                     plugin_id: plugin_id.clone(),
-                    action_id: action_id.clone(),
+                    action_id,
                     result: res,
                 });
                 let _ = tx.send(Update::PluginActionRunning {
-                    plugin_id: plugin_id.clone(),
+                    plugin_id,
                     action_id: None,
                 });
                 push_runtime_views(&admin, local_host.as_deref(), &data_dir, &tx).await;
-                if is_err {
-                    let _ = tx.send(Update::Error(msg));
+                let _ = tx.send(if is_err {
+                    Update::Error(msg)
                 } else {
-                    let _ = tx.send(Update::Notice(msg));
-                }
+                    Update::Notice(msg)
+                });
             }
             Err(e) => {
                 let err_msg = format!("执行插件 {plugin_id} 操作 {action_id} 失败：{e}");
                 let _ = tx.send(Update::PluginActionResult {
                     plugin_id: plugin_id.clone(),
-                    action_id: action_id.clone(),
-                    result: serde_json::json!({
-                        "ok": false,
-                        "message": err_msg,
-                    }),
+                    action_id,
+                    result: serde_json::json!({ "ok": false, "message": err_msg }),
                 });
                 let _ = tx.send(Update::PluginActionRunning {
                     plugin_id,
@@ -402,8 +385,7 @@ pub async fn handle_plugin_drawer_action(
             host: h,
             module,
         } => {
-            let plugins = rt.plugins.clone();
-            let wake_slot = rt.wake_slot.clone();
+            let (plugins, wake_slot) = (rt.plugins.clone(), rt.wake_slot.clone());
             tokio::spawn(async move {
                 let out = match tokio::time::timeout(
                     Duration::from_secs(15),

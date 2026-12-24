@@ -1,3 +1,35 @@
+macro_rules! rest_get {
+    ($($name:ident => $path:expr => $ret:ty),* $(,)?) => {
+        $(pub async fn $name(&self) -> Result<$ret, ClientError> {
+            self.get($path).await
+        })*
+    };
+}
+
+macro_rules! rest_post {
+    ($($name:ident($req:ident: &$req_ty:ty) => $path:expr => $ret:ty),* $(,)?) => {
+        $(pub async fn $name(&self, $req: &$req_ty) -> Result<$ret, ClientError> {
+            self.post($path, $req).await
+        })*
+    };
+}
+
+macro_rules! rest_put {
+    ($($name:ident($req:ident: &$req_ty:ty) => $path:expr => $ret:ty),* $(,)?) => {
+        $(pub async fn $name(&self, $req: &$req_ty) -> Result<$ret, ClientError> {
+            self.put($path, $req).await
+        })*
+    };
+}
+
+macro_rules! rest_action {
+    ($($name:ident => $path:expr => $ret:ty),* $(,)?) => {
+        $(pub async fn $name(&self) -> Result<$ret, ClientError> {
+            self.post($path, &json!({})).await
+        })*
+    };
+}
+
 mod discovery_sync;
 pub mod manager;
 mod sse;
@@ -7,6 +39,7 @@ mod ws;
 pub use manager::{InstanceConfig, InstanceManager, NodeTrace};
 pub use sse::EventStream;
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +48,6 @@ use flate2::read::GzDecoder;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use thiserror::Error;
 use zenpie_api::{
     ADMIN_HEADER, AddMcpServerRequest, AddPoolKeyRequest, ApiError, ConfirmRequest,
     InferenceModelItem, KeySummary, LogEntry, LogFileInfo, LogTailResponse,
@@ -30,24 +62,33 @@ use zenpie_api::{
 };
 pub use zenpie_api::{AffinityStats, RouteDecisionTrace, RouterGroupStatus, RouterStatus};
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum ClientError {
-    #[error("请求失败：{0}")]
     Http(String),
-
-    #[error("[{status}] {code}: {message}")]
     Api {
         status: u16,
-
         code: String,
-
         message: String,
     },
-
-    #[error("响应格式错误：{0}")]
     Decode(String),
 }
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Http(v0) => write!(f, "请求失败：{v0}"),
+            Self::Api {
+                status,
+                code,
+                message,
+            } => write!(f, "[{status}] {code}: {message}"),
+            Self::Decode(v0) => write!(f, "响应格式错误：{v0}"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
 
 pub fn encode_query(raw: &str) -> String {
     zenpie_x::percent_encode(raw)
@@ -55,6 +96,32 @@ pub fn encode_query(raw: &str) -> String {
 
 pub fn http_err(e: &reqwest::Error) -> ClientError {
     ClientError::Http(e.to_string())
+}
+
+fn push_opt_param(params: &mut Vec<String>, key: &str, value: Option<&str>) {
+    if let Some(v) = value.map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(format!("{key}={}", encode_query(v)));
+    }
+}
+
+fn query_path(base: &str, params: Vec<String>) -> String {
+    if params.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}?{}", params.join("&"))
+    }
+}
+
+fn decode_api_error(status: u16, bytes: &[u8]) -> ClientError {
+    let e: ApiError = zenpie_x::json::from_slice(bytes).unwrap_or(ApiError {
+        code: "http_error".into(),
+        message: String::from_utf8_lossy(bytes).into_owned(),
+    });
+    ClientError::Api {
+        status,
+        code: e.code,
+        message: e.message,
+    }
 }
 
 pub fn build_http(timeout: Option<Duration>) -> Result<reqwest::Client, ClientError> {
@@ -99,20 +166,14 @@ pub struct AdminClient {
 
 impl AdminClient {
     pub fn new(base: impl Into<String>, admin_key: impl Into<String>) -> Result<Self, ClientError> {
-        let mut base = base.into();
-        let trimmed_len = base.trim_end_matches('/').len();
-        base.truncate(trimmed_len);
-        let admin_key = admin_key.into();
         let http = build_http(None)?;
         let ws_http = build_ws_http_client(false)?;
-        let ws = Arc::new(ws::WsMux::new(&base, &admin_key, ws_http.clone()));
-        Ok(Self {
-            base,
-            admin_key,
+        Ok(Self::from_parts(
+            base.into(),
+            admin_key.into(),
             http,
             ws_http,
-            ws,
-        })
+        ))
     }
 
     pub fn with_shared_http(&self, base: impl Into<String>, admin_key: impl Into<String>) -> Self {
@@ -126,16 +187,22 @@ impl AdminClient {
         base: impl Into<String>,
         admin_key: impl Into<String>,
     ) -> Self {
-        let mut base = base.into();
-        let trimmed_len = base.trim_end_matches('/').len();
-        base.truncate(trimmed_len);
-        let admin_key = admin_key.into();
+        Self::from_parts(base.into(), admin_key.into(), http.clone(), ws_http.clone())
+    }
+
+    fn from_parts(
+        mut base: String,
+        admin_key: String,
+        http: reqwest::Client,
+        ws_http: reqwest::Client,
+    ) -> Self {
+        base.truncate(base.trim_end_matches('/').len());
         let ws = Arc::new(ws::WsMux::new(&base, &admin_key, ws_http.clone()));
         Self {
             base,
             admin_key,
-            http: http.clone(),
-            ws_http: ws_http.clone(),
+            http,
+            ws_http,
             ws,
         }
     }
@@ -180,8 +247,10 @@ impl AdminClient {
         let raw_bytes = resp.bytes().await.map_err(|e| http_err(&e))?;
         let bytes = if is_gzip {
             let mut decoded = Vec::with_capacity(raw_bytes.len().saturating_mul(3));
-            let mut decoder = GzDecoder::new(&raw_bytes[..]);
-            if decoder.read_to_end(&mut decoded).is_ok() {
+            if GzDecoder::new(&raw_bytes[..])
+                .read_to_end(&mut decoded)
+                .is_ok()
+            {
                 decoded
             } else {
                 raw_bytes.to_vec()
@@ -190,69 +259,43 @@ impl AdminClient {
             raw_bytes.to_vec()
         };
         if status >= 400 {
-            let e: ApiError = zenpie_x::json::from_slice(&bytes).unwrap_or(ApiError {
-                code: "http_error".into(),
-                message: String::from_utf8_lossy(&bytes).into_owned(),
-            });
-            return Err(ClientError::Api {
-                status,
-                code: e.code,
-                message: e.message,
-            });
+            return Err(decode_api_error(status, &bytes));
         }
         Ok(bytes)
     }
 
-    async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, ClientError> {
-        let timeout = Duration::from_secs(15);
-        if let Some(res) = self.ws.request("GET", path, Vec::new(), timeout).await {
+    async fn request_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ClientError> {
+        if let Some(res) = self.ws.request(method, path, body.clone(), timeout).await {
             return res;
         }
-        self.send_bytes_with_timeout(self.http.get(format!("{}{path}", self.base)), timeout)
-            .await
-    }
-
-    async fn post_bytes(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>, ClientError> {
-        let timeout = Duration::from_secs(60);
-        if let Some(res) = self.ws.request("POST", path, body.clone(), timeout).await {
-            return res;
-        }
-        self.send_bytes_with_timeout(
-            self.http
-                .post(format!("{}{path}", self.base))
+        let url = format!("{}{path}", self.base);
+        let req = match method {
+            "GET" => self.http.get(url),
+            "DELETE" => self.http.delete(url),
+            "POST" => self
+                .http
+                .post(url)
                 .header("content-type", "application/json")
                 .body(body),
-            timeout,
-        )
-        .await
-    }
-
-    async fn put_bytes(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>, ClientError> {
-        let timeout = Duration::from_secs(60);
-        if let Some(res) = self.ws.request("PUT", path, body.clone(), timeout).await {
-            return res;
-        }
-        self.send_bytes_with_timeout(
-            self.http
-                .put(format!("{}{path}", self.base))
+            _ => self
+                .http
+                .put(url)
                 .header("content-type", "application/json")
                 .body(body),
-            timeout,
-        )
-        .await
-    }
-
-    async fn delete_bytes(&self, path: &str) -> Result<Vec<u8>, ClientError> {
-        let timeout = Duration::from_secs(60);
-        if let Some(res) = self.ws.request("DELETE", path, Vec::new(), timeout).await {
-            return res;
-        }
-        self.send_bytes_with_timeout(self.http.delete(format!("{}{path}", self.base)), timeout)
-            .await
+        };
+        self.send_bytes_with_timeout(req, timeout).await
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
-        let bytes = self.get_bytes(path).await?;
+        let bytes = self
+            .request_bytes("GET", path, Vec::new(), Duration::from_secs(15))
+            .await?;
         zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
@@ -262,7 +305,9 @@ impl AdminClient {
         body: &B,
     ) -> Result<T, ClientError> {
         let raw = zenpie_x::json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()))?;
-        let bytes = self.post_bytes(path, raw).await?;
+        let bytes = self
+            .request_bytes("POST", path, raw, Duration::from_secs(60))
+            .await?;
         zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
@@ -272,58 +317,82 @@ impl AdminClient {
         body: &B,
     ) -> Result<T, ClientError> {
         let raw = zenpie_x::json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()))?;
-        let bytes = self.put_bytes(path, raw).await?;
+        let bytes = self
+            .request_bytes("PUT", path, raw, Duration::from_secs(60))
+            .await?;
         zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
     pub async fn delete<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
-        let bytes = self.delete_bytes(path).await?;
+        let bytes = self
+            .request_bytes("DELETE", path, Vec::new(), Duration::from_secs(60))
+            .await?;
         zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
-    pub async fn mcp_registry_search(
-        &self,
-        request: &zenpie_api::mcp_registry::Search,
-    ) -> Result<zenpie_api::mcp_registry::SearchPage, ClientError> {
-        self.post(paths::MCP_REGISTRY_SEARCH, request).await
+    fn workspace_query_path(
+        base: &str,
+        range: Option<&str>,
+        tz_offset_mins: Option<i32>,
+    ) -> String {
+        let mut params = Vec::new();
+        push_opt_param(&mut params, "range", range);
+        if let Some(tz) = tz_offset_mins {
+            params.push(format!("tz_offset_mins={tz}"));
+        }
+        query_path(base, params)
     }
 
-    pub async fn mcp_registry_preview(
-        &self,
-        request: &zenpie_api::mcp_registry::PreviewRequest,
-    ) -> Result<zenpie_api::mcp_registry::Preview, ClientError> {
-        self.post(paths::MCP_REGISTRY_PREVIEW, request).await
-    }
+    rest_get!(
+        status => paths::STATUS => Status,
+        plugins => paths::PLUGINS => Vec<PluginInfo>,
+        api_keys => paths::API_KEYS => Vec<KeySummary>,
+        admin_keys => paths::ADMIN_KEYS => Vec<KeySummary>,
+        keypools => paths::KEYPOOLS => Vec<PoolStatus>,
+        providers => paths::PROVIDERS => Vec<ProviderDescriptorInfo>,
+        provider_capabilities => paths::PROVIDERS => Vec<ProviderCapabilityInfo>,
+        router_config => paths::ROUTER => RouterConfigDto,
+        web_search_policy => paths::WEB_SEARCH_POLICY => WebSearchPolicyDto,
+        provider_quotas => paths::PROVIDERS_QUOTA => ProviderQuotaResponse,
+        provider_models => paths::PROVIDERS_MODELS => ProviderModelsResponse,
+        model_policy => paths::MODELS_POLICY => ModelPolicyDto,
+        network_config => paths::NETWORK => NetworkConfigDto,
+        mcp_servers => paths::MCP_SERVERS => Vec<McpServerInfo>,
+        mcp_tools => paths::MCP_TOOLS => ReflectedToolsResponse,
+        logs => paths::LOGS => Vec<LogEntry>,
+        log_files => paths::LOGS_FILES => Vec<LogFileInfo>,
+    );
 
-    pub async fn mcp_registry_confirm(
-        &self,
-        request: &zenpie_api::mcp_registry::Confirm,
-    ) -> Result<zenpie_api::mcp_registry::Added, ClientError> {
-        self.post(paths::MCP_REGISTRY_CONFIRM, request).await
-    }
+    rest_post!(
+        mcp_registry_search(request: &zenpie_api::mcp_registry::Search) => paths::MCP_REGISTRY_SEARCH => zenpie_api::mcp_registry::SearchPage,
+        mcp_registry_preview(request: &zenpie_api::mcp_registry::PreviewRequest) => paths::MCP_REGISTRY_PREVIEW => zenpie_api::mcp_registry::Preview,
+        mcp_registry_confirm(request: &zenpie_api::mcp_registry::Confirm) => paths::MCP_REGISTRY_CONFIRM => zenpie_api::mcp_registry::Added,
+        add_api_key(req: &NewKeyRequest) => paths::API_KEYS => NewKeyResponse,
+        refresh_provider_models(req: &RefreshProviderModelsRequest) => paths::PROVIDERS_MODELS_REFRESH => ProviderModelsResponse,
+        test_network_proxy(req: &NetworkTestRequest) => paths::NETWORK_TEST => NetworkTestResultDto,
+        add_mcp_server(req: &AddMcpServerRequest) => paths::MCP_SERVERS => McpServerInfo,
+    );
 
-    pub async fn status(&self) -> Result<Status, ClientError> {
-        self.get(paths::STATUS).await
-    }
+    rest_put!(
+        put_router_config(cfg: &RouterConfigDto) => paths::ROUTER => Value,
+        put_web_search_policy(policy: &WebSearchPolicyDto) => paths::WEB_SEARCH_POLICY => WebSearchPolicyDto,
+        put_provider_models_selection(req: &UpdateProviderModelsSelectionRequest) => paths::PROVIDERS_MODELS_SELECTION => ProviderModelsResponse,
+        put_model_policy(policy: &ModelPolicyDto) => paths::MODELS_POLICY => ModelPolicyDto,
+        put_network_config(cfg: &NetworkConfigDto) => paths::NETWORK => NetworkConfigDto,
+        set_provider_protocol(req: &zenpie_api::UpdateProviderProtocolRequest) => paths::PROVIDER_PROTOCOL => Value,
+    );
 
     pub async fn workspace_bootstrap(
         &self,
         range: Option<&str>,
         tz_offset_mins: Option<i32>,
     ) -> Result<zenpie_api::WorkspaceBootstrapDto, ClientError> {
-        let mut params = Vec::new();
-        if let Some(r) = range.map(str::trim).filter(|s| !s.is_empty()) {
-            params.push(format!("range={}", encode_query(r)));
-        }
-        if let Some(tz) = tz_offset_mins {
-            params.push(format!("tz_offset_mins={tz}"));
-        }
-        let path = if params.is_empty() {
-            paths::WORKSPACE_BOOTSTRAP.to_string()
-        } else {
-            format!("{}?{}", paths::WORKSPACE_BOOTSTRAP, params.join("&"))
-        };
-        self.get(&path).await
+        self.get(&Self::workspace_query_path(
+            paths::WORKSPACE_BOOTSTRAP,
+            range,
+            tz_offset_mins,
+        ))
+        .await
     }
 
     pub async fn workspace_monitor(
@@ -331,23 +400,12 @@ impl AdminClient {
         range: Option<&str>,
         tz_offset_mins: Option<i32>,
     ) -> Result<zenpie_api::WorkspaceMonitorDto, ClientError> {
-        let mut params = Vec::new();
-        if let Some(r) = range.map(str::trim).filter(|s| !s.is_empty()) {
-            params.push(format!("range={}", encode_query(r)));
-        }
-        if let Some(tz) = tz_offset_mins {
-            params.push(format!("tz_offset_mins={tz}"));
-        }
-        let path = if params.is_empty() {
-            paths::WORKSPACE_MONITOR.to_string()
-        } else {
-            format!("{}?{}", paths::WORKSPACE_MONITOR, params.join("&"))
-        };
-        self.get(&path).await
-    }
-
-    pub async fn plugins(&self) -> Result<Vec<PluginInfo>, ClientError> {
-        self.get(paths::PLUGINS).await
+        self.get(&Self::workspace_query_path(
+            paths::WORKSPACE_MONITOR,
+            range,
+            tz_offset_mins,
+        ))
+        .await
     }
 
     pub async fn confirm(&self, id: &str, sha256: &str) -> Result<Value, ClientError> {
@@ -449,14 +507,6 @@ impl AdminClient {
         .await
     }
 
-    pub async fn add_api_key(&self, req: &NewKeyRequest) -> Result<NewKeyResponse, ClientError> {
-        self.post(paths::API_KEYS, req).await
-    }
-
-    pub async fn api_keys(&self) -> Result<Vec<KeySummary>, ClientError> {
-        self.get(paths::API_KEYS).await
-    }
-
     pub async fn remove_api_key(&self, id: &str) -> Result<Value, ClientError> {
         self.delete(&format!("{}/{id}", paths::API_KEYS)).await
     }
@@ -478,15 +528,7 @@ impl AdminClient {
         let status = resp.status().as_u16();
         let bytes = resp.bytes().await.map_err(|e| http_err(&e))?;
         if status >= 400 {
-            let e: ApiError = zenpie_x::json::from_slice(&bytes).unwrap_or(ApiError {
-                code: "http_error".into(),
-                message: String::from_utf8_lossy(&bytes).into_owned(),
-            });
-            return Err(ClientError::Api {
-                status,
-                code: e.code,
-                message: e.message,
-            });
+            return Err(decode_api_error(status, &bytes));
         }
         let mut payload: Value =
             zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))?;
@@ -494,7 +536,7 @@ impl AdminClient {
             Some(Value::Array(arr)) => arr,
             _ => Vec::new(),
         };
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         let mut out = Vec::with_capacity(items.len());
         for item in items {
             let Ok(mut parsed) = zenpie_x::json::from_value::<InferenceModelItem>(item) else {
@@ -514,10 +556,6 @@ impl AdminClient {
         Ok(out)
     }
 
-    pub async fn admin_keys(&self) -> Result<Vec<KeySummary>, ClientError> {
-        self.get(paths::ADMIN_KEYS).await
-    }
-
     pub async fn add_admin_key(&self, label: &str) -> Result<NewKeyResponse, ClientError> {
         self.post(
             paths::ADMIN_KEYS,
@@ -533,117 +571,27 @@ impl AdminClient {
         self.delete(&format!("{}/{id}", paths::ADMIN_KEYS)).await
     }
 
-    pub async fn keypools(&self) -> Result<Vec<PoolStatus>, ClientError> {
-        self.get(paths::KEYPOOLS).await
-    }
-
-    pub async fn providers(&self) -> Result<Vec<ProviderDescriptorInfo>, ClientError> {
-        self.get(paths::PROVIDERS).await
-    }
-
-    pub async fn provider_capabilities(&self) -> Result<Vec<ProviderCapabilityInfo>, ClientError> {
-        self.get(paths::PROVIDERS).await
-    }
-
-    pub async fn router_config(&self) -> Result<RouterConfigDto, ClientError> {
-        self.get(paths::ROUTER).await
-    }
-
-    pub async fn put_router_config(&self, cfg: &RouterConfigDto) -> Result<Value, ClientError> {
-        self.put(paths::ROUTER, cfg).await
-    }
-
-    pub async fn web_search_policy(&self) -> Result<WebSearchPolicyDto, ClientError> {
-        self.get(paths::WEB_SEARCH_POLICY).await
-    }
-
-    pub async fn put_web_search_policy(
-        &self,
-        policy: &WebSearchPolicyDto,
-    ) -> Result<WebSearchPolicyDto, ClientError> {
-        self.put(paths::WEB_SEARCH_POLICY, policy).await
-    }
-
-    pub async fn provider_quotas(&self) -> Result<ProviderQuotaResponse, ClientError> {
-        self.get(paths::PROVIDERS_QUOTA).await
-    }
-
-    pub async fn provider_quotas_configured(&self) -> Result<ProviderQuotaResponse, ClientError> {
-        self.provider_quotas_configured_with_force(false).await
-    }
-
     pub async fn provider_quotas_configured_with_force(
         &self,
         force: bool,
     ) -> Result<ProviderQuotaResponse, ClientError> {
-        let path = if force {
-            format!("{}?configured_only=true&force=true", paths::PROVIDERS_QUOTA)
+        let qs = if force {
+            "configured_only=true&force=true"
         } else {
-            format!("{}?configured_only=true", paths::PROVIDERS_QUOTA)
+            "configured_only=true"
         };
-        self.get(&path).await
-    }
-
-    pub async fn provider_models(&self) -> Result<ProviderModelsResponse, ClientError> {
-        self.get(paths::PROVIDERS_MODELS).await
-    }
-
-    pub async fn refresh_provider_models(
-        &self,
-        req: &RefreshProviderModelsRequest,
-    ) -> Result<ProviderModelsResponse, ClientError> {
-        self.post(paths::PROVIDERS_MODELS_REFRESH, req).await
+        self.get(&format!("{}?{qs}", paths::PROVIDERS_QUOTA)).await
     }
 
     pub async fn ensure_provider_models_fresh(
         &self,
         req: &RefreshProviderModelsRequest,
     ) -> Result<ProviderModelsResponse, ClientError> {
-        let path = format!("{}?force=false", paths::PROVIDERS_MODELS_REFRESH);
-        self.post(&path, req).await
-    }
-
-    pub async fn put_provider_models_selection(
-        &self,
-        req: &UpdateProviderModelsSelectionRequest,
-    ) -> Result<ProviderModelsResponse, ClientError> {
-        self.put(paths::PROVIDERS_MODELS_SELECTION, req).await
-    }
-
-    pub async fn model_policy(&self) -> Result<ModelPolicyDto, ClientError> {
-        self.get(paths::MODELS_POLICY).await
-    }
-
-    pub async fn put_model_policy(
-        &self,
-        policy: &ModelPolicyDto,
-    ) -> Result<ModelPolicyDto, ClientError> {
-        self.put(paths::MODELS_POLICY, policy).await
-    }
-
-    pub async fn network_config(&self) -> Result<NetworkConfigDto, ClientError> {
-        self.get(paths::NETWORK).await
-    }
-
-    pub async fn put_network_config(
-        &self,
-        cfg: &NetworkConfigDto,
-    ) -> Result<NetworkConfigDto, ClientError> {
-        self.put(paths::NETWORK, cfg).await
-    }
-
-    pub async fn test_network_proxy(
-        &self,
-        req: &NetworkTestRequest,
-    ) -> Result<NetworkTestResultDto, ClientError> {
-        self.post(paths::NETWORK_TEST, req).await
-    }
-
-    pub async fn set_provider_protocol(
-        &self,
-        req: &zenpie_api::UpdateProviderProtocolRequest,
-    ) -> Result<Value, ClientError> {
-        self.put(paths::PROVIDER_PROTOCOL, req).await
+        self.post(
+            &format!("{}?force=false", paths::PROVIDERS_MODELS_REFRESH),
+            req,
+        )
+        .await
     }
 
     pub async fn provider_authorize(
@@ -692,21 +640,6 @@ impl AdminClient {
         key_id: u64,
     ) -> Result<Value, ClientError> {
         self.delete(&paths::pool_key(plugin, pool, key_id)).await
-    }
-
-    pub async fn mcp_servers(&self) -> Result<Vec<McpServerInfo>, ClientError> {
-        self.get(paths::MCP_SERVERS).await
-    }
-
-    pub async fn mcp_tools(&self) -> Result<ReflectedToolsResponse, ClientError> {
-        self.get(paths::MCP_TOOLS).await
-    }
-
-    pub async fn add_mcp_server(
-        &self,
-        req: &AddMcpServerRequest,
-    ) -> Result<McpServerInfo, ClientError> {
-        self.post(paths::MCP_SERVERS, req).await
     }
 
     pub async fn update_mcp_server(
@@ -763,21 +696,13 @@ impl AdminClient {
         self.delete(&paths::plugin_root(id)).await
     }
 
-    pub async fn logs(&self) -> Result<Vec<LogEntry>, ClientError> {
-        self.get(paths::LOGS).await
-    }
-
-    pub async fn log_files(&self) -> Result<Vec<LogFileInfo>, ClientError> {
-        self.get(paths::LOGS_FILES).await
-    }
-
     pub async fn log_tail(&self, file: &str, lines: usize) -> Result<LogTailResponse, ClientError> {
-        let path = format!(
+        self.get(&format!(
             "{}?file={}&lines={lines}",
             paths::LOGS_TAIL,
             encode_query(file)
-        );
-        self.get(&path).await
+        ))
+        .await
     }
 
     pub async fn requests(
@@ -785,11 +710,8 @@ impl AdminClient {
         request_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<RequestTrace>, ClientError> {
-        let mut path = format!("{}?limit={limit}", paths::REQUESTS);
-        if let Some(id) = request_id {
-            path.push_str("&request_id=");
-            path.push_str(&encode_query(id));
-        }
-        self.get(&path).await
+        let mut params = vec![format!("limit={limit}")];
+        push_opt_param(&mut params, "request_id", request_id);
+        self.get(&query_path(paths::REQUESTS, params)).await
     }
 }

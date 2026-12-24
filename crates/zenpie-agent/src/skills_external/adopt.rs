@@ -381,10 +381,7 @@ fn write_staged_skill_dir(
     allow_overwrite: bool,
 ) -> Result<(), HostError> {
     fs::create_dir_all(local_root).map_err(io_err)?;
-    let staged = tempfile::Builder::new()
-        .prefix(".adopt-")
-        .tempdir_in(local_root)
-        .map_err(io_err)?;
+    let staged = zenpie_x::tmp::TempDir::create_in(local_root, ".adopt-").map_err(io_err)?;
     for (rel, bytes) in files {
         let target = staged.path().join(rel);
         if let Some(parent) = target.parent() {
@@ -404,10 +401,8 @@ fn write_staged_skill_dir(
         if !allow_overwrite {
             return Err(err(format!("目标受管目录 {} 已存在", dest_dir.display())));
         }
-        let holder = tempfile::Builder::new()
-            .prefix(".adopt-old-")
-            .tempdir_in(local_root)
-            .map_err(io_err)?;
+        let holder =
+            zenpie_x::tmp::TempDir::create_in(local_root, ".adopt-old-").map_err(io_err)?;
         let prev = holder.path().join("prev");
         fs::rename(dest_dir, &prev).map_err(io_err)?;
         Some((holder, prev))

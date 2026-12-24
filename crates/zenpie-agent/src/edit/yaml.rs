@@ -4,7 +4,6 @@ mod parse;
 use std::collections::HashSet;
 
 use serde_json::Value;
-use thiserror::Error;
 
 use self::format::{
     build_nested_value, format_comment_suffix, format_inline_value, format_yaml_key,
@@ -16,17 +15,26 @@ use self::parse::{
 };
 use super::{JsoncEditError, edit_jsonc};
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum YamlEditError {
-    #[error("无法解析 YAML 文档：{0}")]
     Parse(String),
-    #[error("配置键路径为空")]
     EmptyPath,
-    #[error("已有键 {0} 与计划期望的映射类型冲突")]
     Conflict(String),
-    #[error("配置中存在重复键 {0}")]
     DuplicateKey(String),
 }
+
+impl std::fmt::Display for YamlEditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Parse(v0) => write!(f, "无法解析 YAML 文档：{v0}"),
+            Self::EmptyPath => f.write_str("配置键路径为空"),
+            Self::Conflict(v0) => write!(f, "已有键 {v0} 与计划期望的映射类型冲突"),
+            Self::DuplicateKey(v0) => write!(f, "配置中存在重复键 {v0}"),
+        }
+    }
+}
+
+impl std::error::Error for YamlEditError {}
 
 struct EntrySpan {
     key: String,
@@ -47,8 +55,20 @@ pub fn edit_yaml(
     keys: &[String],
     replacement: Option<&Value>,
 ) -> Result<String, YamlEditError> {
-    if keys.is_empty() {
-        return Err(YamlEditError::EmptyPath);
+    edit_yaml_batch(text, &[(keys, replacement)])
+}
+
+pub fn edit_yaml_batch(
+    text: &str,
+    edits: &[(&[String], Option<&Value>)],
+) -> Result<String, YamlEditError> {
+    if edits.is_empty() {
+        return Ok(text.to_string());
+    }
+    for &(keys, _) in edits {
+        if keys.is_empty() {
+            return Err(YamlEditError::EmptyPath);
+        }
     }
 
     let has_bom = text.starts_with('\u{feff}');
@@ -60,12 +80,16 @@ pub fn edit_yaml(
     let normalized = without_bom.replace("\r\n", "\n");
 
     if is_json_object_root(&normalized) {
-        return edit_jsonc(text, keys, replacement).map_err(|err| match err {
-            JsoncEditError::EmptyPath => YamlEditError::EmptyPath,
-            JsoncEditError::ExpectedObject(k) => YamlEditError::Conflict(k),
-            JsoncEditError::DuplicateKey(k) => YamlEditError::DuplicateKey(k),
-            JsoncEditError::Parse(msg) => YamlEditError::Parse(msg),
-        });
+        let mut cur = text.to_string();
+        for &(keys, replacement) in edits {
+            cur = edit_jsonc(&cur, keys, replacement).map_err(|err| match err {
+                JsoncEditError::EmptyPath => YamlEditError::EmptyPath,
+                JsoncEditError::ExpectedObject(k) => YamlEditError::Conflict(k),
+                JsoncEditError::DuplicateKey(k) => YamlEditError::DuplicateKey(k),
+                JsoncEditError::Parse(msg) => YamlEditError::Parse(msg),
+            })?;
+        }
+        return Ok(cur);
     }
 
     let was_blank = normalized.trim().is_empty();
@@ -76,28 +100,35 @@ pub fn edit_yaml(
     };
 
     let (doc_start, mut doc_end) = locate_single_document(&lines)?;
-    if let Some(updated_end) =
-        maybe_expand_root_flow_mapping(&mut lines, doc_start, doc_end, keys, replacement)?
-    {
-        doc_end = updated_end;
-    } else if doc_start < doc_end
-        && lines[doc_start..doc_end]
-            .iter()
-            .find(|l| !is_blank_or_comment(l))
-            .is_some_and(|l| strip_inline_comment(l).trim().starts_with('{'))
-    {
-        return Ok(text.to_string());
+    let mut changed = false;
+    for &(keys, replacement) in edits {
+        if let Some(updated_end) =
+            maybe_expand_root_flow_mapping(&mut lines, doc_start, doc_end, keys, replacement)?
+        {
+            doc_end = updated_end;
+        } else if doc_start < doc_end
+            && lines[doc_start..doc_end]
+                .iter()
+                .find(|l| !is_blank_or_comment(l))
+                .is_some_and(|l| strip_inline_comment(l).trim().starts_with('{'))
+        {
+            continue;
+        }
+        let indent_step = detect_indent_step(&lines[doc_start..doc_end]);
+        let root = MapScope {
+            start: doc_start,
+            end: doc_end,
+            parent_line: None,
+            indent: 0,
+            indent_step,
+        };
+        let prev_len = lines.len();
+        if edit_mapping_range(&mut lines, &root, keys, replacement)? {
+            changed = true;
+            let delta = lines.len() as isize - prev_len as isize;
+            doc_end = (doc_end as isize + delta).max(doc_start as isize) as usize;
+        }
     }
-    let indent_step = detect_indent_step(&lines[doc_start..doc_end]);
-    let root = MapScope {
-        start: doc_start,
-        end: doc_end,
-        parent_line: None,
-        indent: 0,
-        indent_step,
-    };
-
-    let changed = edit_mapping_range(&mut lines, &root, keys, replacement)?;
     if !changed {
         return Ok(text.to_string());
     }
@@ -697,7 +728,3 @@ fn insertion_point(
     }
     pos
 }
-
-#[cfg(test)]
-#[path = "yaml_tests.rs"]
-mod tests;

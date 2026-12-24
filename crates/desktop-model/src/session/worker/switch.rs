@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,9 +23,9 @@ use super::super::runtime_views::{
 };
 use super::super::views::{
     live_agent_rows, load_managed_nodes, push_global_rules, push_remote_global_rules,
-    remote_agent_rows, snapshot,
+    remote_agent_rows, rules_snapshot_from_dto, snapshot,
 };
-use super::super::{Update, WorkspaceTarget};
+use super::super::{InstanceConnectionState, Update, WorkspaceTarget};
 use crate::client::AdminClient;
 use crate::federation::DesktopNodeRecord;
 use crate::matrix::Matrix;
@@ -44,9 +44,9 @@ pub(in crate::session) enum BgWorkerMsg {
     ServersRefreshed {
         managed: Vec<DesktopNodeRecord>,
         local_peers: Vec<PeerInfo>,
-        local_conn: crate::session::InstanceConnectionState,
+        local_conn: InstanceConnectionState,
         local_version: Option<String>,
-        remote_health: std::collections::BTreeMap<String, RemoteHealthEntry>,
+        remote_health: BTreeMap<String, RemoteHealthEntry>,
     },
     MonitorFinished {
         ws_gen: u64,
@@ -105,6 +105,32 @@ fn is_current(cell: &AtomicU64, expected: u64) -> bool {
     cell.load(Ordering::Acquire) == expected
 }
 
+fn send_bootstrap_err(p: &SwitchJobParams, err_msg: String) {
+    if !is_current(&p.workspace_gen, p.ws_gen) {
+        return;
+    }
+    let error = (!p.target.is_local()).then(|| {
+        format!(
+            "无法连接远程服务器「{}」：{err_msg}",
+            p.remote_name.as_deref().unwrap_or("远程")
+        )
+    });
+    let _ = p.bg_tx.send(BgWorkerMsg::BootstrapFinished {
+        ws_gen: p.ws_gen,
+        remote_id: p.target.remote_id().map(str::to_string),
+        health: RemoteHealthEntry {
+            online: false,
+            latency_ms: None,
+            version: None,
+            last_error: Some(err_msg),
+        },
+        revision: 0,
+        active_inflight: BTreeSet::new(),
+        notice: None,
+        error,
+    });
+}
+
 pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let is_local = p.target.is_local();
@@ -115,186 +141,117 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
         if let Err(e) = p.admin.connect_ws().await
             && !is_local
         {
-            if !is_current(&p.workspace_gen, p.ws_gen) {
-                return;
-            }
-            let _ = p.bg_tx.send(BgWorkerMsg::BootstrapFinished {
-                ws_gen: p.ws_gen,
-                remote_id: p.target.remote_id().map(str::to_string),
-                health: RemoteHealthEntry {
-                    online: false,
-                    latency_ms: None,
-                    version: None,
-                    last_error: Some(e.to_string()),
-                },
-                revision: 0,
-                active_inflight: BTreeSet::new(),
-                notice: None,
-                error: Some(format!(
-                    "无法连接远程服务器「{}」：{e}",
-                    p.remote_name.as_deref().unwrap_or("远程")
-                )),
-            });
-            return;
+            return send_bootstrap_err(&p, e.to_string());
         }
         if !is_current(&p.workspace_gen, p.ws_gen) {
             return;
         }
-
-        match tokio::time::timeout(
+        let dto = match tokio::time::timeout(
             Duration::from_secs(15),
             p.admin
                 .workspace_bootstrap(summary_query.range.as_deref(), summary_query.tz_offset_mins),
         )
         .await
         {
-            Ok(Ok(dto)) => {
-                if !is_current(&p.workspace_gen, p.ws_gen) {
-                    return;
-                }
-                let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let version = dto.status.version.clone();
-                let revision = dto.status.revision;
-                let remote_id = p.target.remote_id().map(str::to_string);
-                let need_peer_enrichment = is_local
-                    && !p.managed_nodes.is_empty()
-                    && traces_have_forwarded_peer_hop(&dto.traces);
-                if is_local {
-                    push_global_rules(&p.config_dir, &p.tx);
-                    spawn_external_skills_scan(&p.host, &p.tx);
-                } else {
-                    let _ = p.tx.send(Update::ExternalSkills(Vec::new()));
-                    let _ = p.tx.send(Update::ExternalSkillsLoading(false));
-                    if let Some(rules) = &dto.agent_rules {
-                        let _ = p.tx.send(Update::GlobalRules(
-                            super::super::views::rules_snapshot_from_dto(rules.clone()),
-                        ));
-                    }
-                }
-                let (agents_res, snap_res, (_, _, active_inflight), ()) = tokio::join!(
-                    async {
-                        if is_local {
-                            crate::agent_labels::refresh_from_local_host_async(&p.host).await;
-                            live_agent_rows(&p.host, &p.config_dir, &p.data_dir).await
-                        } else {
-                            remote_agent_rows(&p.admin, &p.host, &p.data_dir).await
-                        }
-                    },
-                    snapshot(&p.admin, active_host, &p.matrix),
-                    apply_bootstrap_dto(&p.admin, active_host, &p.data_dir, dto, &p.tx),
-                    push_plugins_local(&p.plugins, false, &p.tx),
-                );
-                if !is_current(&p.workspace_gen, p.ws_gen) {
-                    return;
-                }
-                if need_peer_enrichment {
-                    push_traces(&p.admin, &p.managed_nodes, &p.tx).await;
-                    if !is_current(&p.workspace_gen, p.ws_gen) {
-                        return;
-                    }
-                }
-                let _ = p.tx.send(Update::Agents(agents_res));
-                if let Ok(snap) = snap_res {
-                    let _ = p.tx.send(snap);
-                }
-                p.last_applied_revision.store(revision, Ordering::Release);
-                invalidate_quota_stamp(&p.last_quota_fetch);
-                spawn_quota_refresh(
-                    p.admin.clone(),
-                    p.tx.clone(),
-                    Arc::clone(&p.quota_in_flight),
-                    Arc::clone(&p.last_quota_fetch),
-                    (Arc::clone(&p.workspace_gen), p.ws_gen),
-                    false,
-                    false,
-                );
-                invalidate_models_fresh_stamp(&p.last_models_fresh_check);
-                spawn_ensure_provider_models_fresh(
-                    p.admin.clone(),
-                    p.tx.clone(),
-                    Arc::clone(&p.models_fresh_in_flight),
-                    Arc::clone(&p.last_models_fresh_check),
-                    Arc::clone(&p.workspace_gen),
-                    p.ws_gen,
-                );
-                let notice = p.announce.then(|| {
-                    if is_local {
-                        "已切回本机服务".into()
-                    } else {
-                        format!(
-                            "已切换到远程服务器「{}」（{} ms）",
-                            p.remote_name.as_deref().unwrap_or("远程"),
-                            latency_ms
-                        )
-                    }
-                });
-                let _ = p.bg_tx.send(BgWorkerMsg::BootstrapFinished {
-                    ws_gen: p.ws_gen,
-                    remote_id,
-                    health: RemoteHealthEntry {
-                        online: true,
-                        latency_ms: Some(latency_ms),
-                        version: Some(version),
-                        last_error: None,
-                    },
-                    revision,
-                    active_inflight,
-                    notice,
-                    error: None,
-                });
-            }
-            Ok(Err(e)) => {
-                if !is_current(&p.workspace_gen, p.ws_gen) {
-                    return;
-                }
-                let error = (!is_local).then(|| {
-                    format!(
-                        "无法连接远程服务器「{}」：{e}",
-                        p.remote_name.as_deref().unwrap_or("远程")
-                    )
-                });
-                let _ = p.bg_tx.send(BgWorkerMsg::BootstrapFinished {
-                    ws_gen: p.ws_gen,
-                    remote_id: p.target.remote_id().map(str::to_string),
-                    health: RemoteHealthEntry {
-                        online: false,
-                        latency_ms: None,
-                        version: None,
-                        last_error: Some(e.to_string()),
-                    },
-                    revision: 0,
-                    active_inflight: BTreeSet::new(),
-                    notice: None,
-                    error,
-                });
-            }
+            Ok(Ok(dto)) => dto,
+            Ok(Err(e)) => return send_bootstrap_err(&p, e.to_string()),
             Err(_) => {
-                if !is_current(&p.workspace_gen, p.ws_gen) {
-                    return;
-                }
-                let msg = "连接远程服务器超时（15 秒），请检查网络与防火墙设置".to_string();
-                let error = (!is_local).then(|| {
-                    format!(
-                        "无法连接远程服务器「{}」：{msg}",
-                        p.remote_name.as_deref().unwrap_or("远程")
-                    )
-                });
-                let _ = p.bg_tx.send(BgWorkerMsg::BootstrapFinished {
-                    ws_gen: p.ws_gen,
-                    remote_id: p.target.remote_id().map(str::to_string),
-                    health: RemoteHealthEntry {
-                        online: false,
-                        latency_ms: None,
-                        version: None,
-                        last_error: Some(msg),
-                    },
-                    revision: 0,
-                    active_inflight: BTreeSet::new(),
-                    notice: None,
-                    error,
-                });
+                return send_bootstrap_err(
+                    &p,
+                    "连接远程服务器超时（15 秒），请检查网络与防火墙设置".into(),
+                );
+            }
+        };
+        if !is_current(&p.workspace_gen, p.ws_gen) {
+            return;
+        }
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let version = dto.status.version.clone();
+        let revision = dto.status.revision;
+        let need_peer_enrichment =
+            is_local && !p.managed_nodes.is_empty() && traces_have_forwarded_peer_hop(&dto.traces);
+        if is_local {
+            push_global_rules(&p.config_dir, &p.tx);
+            spawn_external_skills_scan(&p.host, &p.tx);
+        } else {
+            let _ = p.tx.send(Update::ExternalSkills(Vec::new()));
+            let _ = p.tx.send(Update::ExternalSkillsLoading(false));
+            if let Some(rules) = &dto.agent_rules {
+                let _ =
+                    p.tx.send(Update::GlobalRules(rules_snapshot_from_dto(rules.clone())));
             }
         }
+        let (agents_res, snap_res, (_, _, active_inflight), ()) = tokio::join!(
+            async {
+                if is_local {
+                    crate::agent_labels::refresh_from_local_host_async(&p.host).await;
+                    live_agent_rows(&p.host, &p.config_dir, &p.data_dir).await
+                } else {
+                    remote_agent_rows(&p.admin, &p.host, &p.data_dir).await
+                }
+            },
+            snapshot(&p.admin, active_host, &p.matrix),
+            apply_bootstrap_dto(&p.admin, active_host, &p.data_dir, dto, &p.tx),
+            push_plugins_local(&p.plugins, false, &p.tx),
+        );
+        if !is_current(&p.workspace_gen, p.ws_gen) {
+            return;
+        }
+        if need_peer_enrichment {
+            push_traces(&p.admin, &p.managed_nodes, &p.tx).await;
+            if !is_current(&p.workspace_gen, p.ws_gen) {
+                return;
+            }
+        }
+        let _ = p.tx.send(Update::Agents(agents_res));
+        if let Ok(snap) = snap_res {
+            let _ = p.tx.send(snap);
+        }
+        p.last_applied_revision.store(revision, Ordering::Release);
+        invalidate_quota_stamp(&p.last_quota_fetch);
+        spawn_quota_refresh(
+            p.admin.clone(),
+            p.tx.clone(),
+            Arc::clone(&p.quota_in_flight),
+            Arc::clone(&p.last_quota_fetch),
+            (Arc::clone(&p.workspace_gen), p.ws_gen),
+            false,
+            false,
+        );
+        invalidate_models_fresh_stamp(&p.last_models_fresh_check);
+        spawn_ensure_provider_models_fresh(
+            p.admin.clone(),
+            p.tx.clone(),
+            Arc::clone(&p.models_fresh_in_flight),
+            Arc::clone(&p.last_models_fresh_check),
+            Arc::clone(&p.workspace_gen),
+            p.ws_gen,
+        );
+        let notice = p.announce.then(|| {
+            if is_local {
+                "已切回本机服务".into()
+            } else {
+                format!(
+                    "已切换到远程服务器「{}」（{} ms）",
+                    p.remote_name.as_deref().unwrap_or("远程"),
+                    latency_ms
+                )
+            }
+        });
+        let _ = p.bg_tx.send(BgWorkerMsg::BootstrapFinished {
+            ws_gen: p.ws_gen,
+            remote_id: p.target.remote_id().map(str::to_string),
+            health: RemoteHealthEntry {
+                online: true,
+                latency_ms: Some(latency_ms),
+                version: Some(version),
+                last_error: None,
+            },
+            revision,
+            active_inflight,
+            notice,
+            error: None,
+        });
     })
 }
 
@@ -310,10 +267,12 @@ pub(super) fn spawn_full_refresh(p: FullRefreshParams) -> tokio::task::JoinHandl
         if !is_current(&p.workspace_gen, p.ws_gen) {
             return;
         }
-        let managed_nodes = if p.refresh_traces && p.is_local {
-            Some(load_managed_nodes(p.data_dir.clone()).await)
-        } else {
-            None
+        let managed_nodes = (p.refresh_traces && p.is_local)
+            .then_some(())
+            .map(|()| load_managed_nodes(p.data_dir.clone()));
+        let managed_nodes = match managed_nodes {
+            Some(fut) => Some(fut.await),
+            None => None,
         };
         let trace_nodes: &[DesktopNodeRecord] = if p.is_local {
             managed_nodes.as_deref().unwrap_or(&p.managed_nodes)

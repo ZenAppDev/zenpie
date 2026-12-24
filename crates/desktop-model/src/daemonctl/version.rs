@@ -16,32 +16,23 @@ use super::lifecycle::{
 };
 
 const BINARY_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-
 static UPGRADE_ATTEMPTS: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VersionAlignmentDecision {
     SkipCheck,
-
     AttachMatches,
-
     RestartToUpgrade {
         running: String,
-
         expected: String,
     },
-
     AttachBinaryMismatch {
         running: String,
-
         expected: String,
-
         binary: Option<String>,
     },
-
     AttachLoopGuardTriggered {
         running: String,
-
         expected: String,
     },
 }
@@ -49,30 +40,34 @@ pub enum VersionAlignmentDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AlignOutcome {
     NotRunning,
-
     UpToDate,
-
     DrainedStale {
         from_version: String,
-
         to_version: String,
     },
-
     Skipped(VersionAlignmentDecision),
 }
 
 pub fn normalize_version(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim();
-    let stripped = trimmed
-        .strip_prefix('v')
-        .or_else(|| trimmed.strip_prefix('V'))
-        .unwrap_or(trimmed)
-        .trim();
-    if stripped.is_empty() {
-        None
-    } else {
-        Some(stripped)
-    }
+    let t = raw.trim();
+    let s = t.strip_prefix(['v', 'V']).unwrap_or(t).trim();
+    (!s.is_empty()).then_some(s)
+}
+
+fn norm_or(raw: &str) -> String {
+    normalize_version(raw).unwrap_or(raw).to_string()
+}
+
+fn status_ver(status: &Value) -> Option<&str> {
+    status
+        .get("version")
+        .and_then(Value::as_str)
+        .and_then(normalize_version)
+}
+
+fn looks_like_ver(tok: &str) -> Option<&str> {
+    normalize_version(tok)
+        .filter(|v| v.as_bytes().first().is_some_and(u8::is_ascii_digit) && v.contains('.'))
 }
 
 pub fn parse_daemon_version_output(stdout: &str) -> Option<String> {
@@ -82,33 +77,22 @@ pub fn parse_daemon_version_output(stdout: &str) -> Option<String> {
     }
     if trimmed.starts_with('{')
         && let Ok(val) = zenpie_x::json::from_str::<Value>(trimmed)
-        && let Some(ver) = val.get("version").and_then(Value::as_str)
-        && let Some(norm) = normalize_version(ver)
+        && let Some(n) = status_ver(&val)
     {
-        return Some(norm.to_string());
+        return Some(n.to_string());
     }
-    let first_line = trimmed.lines().find(|l| !l.trim().is_empty())?.trim();
-    let tokens: Vec<&str> = first_line.split_whitespace().collect();
-    let looks_like_version = |tok: &str| {
-        normalize_version(tok).is_some_and(|v| {
-            v.as_bytes().first().is_some_and(u8::is_ascii_digit) && v.contains('.')
-        })
-    };
-    let candidate = match tokens.as_slice() {
+    let first = trimmed.lines().find(|l| !l.trim().is_empty())?.trim();
+    let tokens: Vec<&str> = first.split_whitespace().collect();
+    let cand = match tokens.as_slice() {
         [single] => Some(*single),
-        [first, second, ..] if first.eq_ignore_ascii_case("zenpie") => Some(*second),
+        [a, b, ..] if a.eq_ignore_ascii_case("zenpie") => Some(*b),
         many => many
             .iter()
             .rev()
             .copied()
-            .find(|tok| looks_like_version(tok)),
+            .find(|t| looks_like_ver(t).is_some()),
     }?;
-    let norm = normalize_version(candidate)?;
-    if norm.as_bytes().first().is_some_and(u8::is_ascii_digit) && norm.contains('.') {
-        Some(norm.to_string())
-    } else {
-        None
-    }
+    looks_like_ver(cand).map(str::to_string)
 }
 
 pub fn decide_version_alignment(
@@ -117,59 +101,51 @@ pub fn decide_version_alignment(
     binary_version: Option<&str>,
     already_attempted_in_session: bool,
 ) -> VersionAlignmentDecision {
-    let (Some(running), Some(expected)) = (
+    let (Some(r), Some(e)) = (
         running_version.and_then(normalize_version),
         expected_version.and_then(normalize_version),
     ) else {
         return VersionAlignmentDecision::SkipCheck;
     };
-    if running == expected {
+    if r == e {
         return VersionAlignmentDecision::AttachMatches;
     }
+    let (running, expected) = (r.to_string(), e.to_string());
     if already_attempted_in_session {
-        return VersionAlignmentDecision::AttachLoopGuardTriggered {
-            running: running.to_string(),
-            expected: expected.to_string(),
-        };
+        return VersionAlignmentDecision::AttachLoopGuardTriggered { running, expected };
     }
-    let bin_norm = binary_version.and_then(normalize_version);
-    if bin_norm == Some(expected) {
-        VersionAlignmentDecision::RestartToUpgrade {
-            running: running.to_string(),
-            expected: expected.to_string(),
-        }
+    let bin = binary_version.and_then(normalize_version);
+    if bin == Some(e) {
+        VersionAlignmentDecision::RestartToUpgrade { running, expected }
     } else {
         VersionAlignmentDecision::AttachBinaryMismatch {
-            running: running.to_string(),
-            expected: expected.to_string(),
-            binary: bin_norm.map(str::to_string),
+            running,
+            expected,
+            binary: bin.map(str::to_string),
         }
     }
 }
 
-fn upgrade_attempt_key(endpoint: &Endpoint, expected_version: &str) -> (String, String) {
-    (
-        endpoint.display(),
-        normalize_version(expected_version)
-            .unwrap_or(expected_version)
-            .to_string(),
-    )
+fn with_attempts<R>(
+    ep: &Endpoint,
+    ver: &str,
+    f: impl FnOnce(&mut BTreeSet<(String, String)>, (String, String)) -> R,
+) -> R {
+    let set = UPGRADE_ATTEMPTS.get_or_init(|| Mutex::new(BTreeSet::new()));
+    let mut guard = set
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(&mut guard, (ep.display(), norm_or(ver)))
 }
 
-fn has_attempted_upgrade(endpoint: &Endpoint, expected_version: &str) -> bool {
-    let set = UPGRADE_ATTEMPTS.get_or_init(|| Mutex::new(BTreeSet::new()));
-    let key = upgrade_attempt_key(endpoint, expected_version);
-    set.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains(&key)
+fn has_attempted_upgrade(ep: &Endpoint, ver: &str) -> bool {
+    with_attempts(ep, ver, |s, k| s.contains(&k))
 }
 
 pub fn mark_upgrade_attempted(endpoint: &Endpoint, expected_version: &str) {
-    let set = UPGRADE_ATTEMPTS.get_or_init(|| Mutex::new(BTreeSet::new()));
-    let key = upgrade_attempt_key(endpoint, expected_version);
-    set.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key);
+    with_attempts(endpoint, expected_version, |s, k| {
+        s.insert(k);
+    });
 }
 
 pub async fn probe_binary_version(bin: &Path) -> Option<String> {
@@ -183,14 +159,14 @@ pub async fn probe_binary_version(bin: &Path) -> Option<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let output = tokio::time::timeout(BINARY_VERSION_PROBE_TIMEOUT, cmd.output())
+    let out = tokio::time::timeout(BINARY_VERSION_PROBE_TIMEOUT, cmd.output())
         .await
         .ok()?
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_daemon_version_output(&String::from_utf8_lossy(&output.stdout))
+    out.status
+        .success()
+        .then(|| parse_daemon_version_output(&String::from_utf8_lossy(&out.stdout)))
+        .flatten()
 }
 
 pub async fn evaluate_version_alignment(
@@ -199,21 +175,37 @@ pub async fn evaluate_version_alignment(
     expected_version: Option<&str>,
     bin: &Path,
 ) -> VersionAlignmentDecision {
-    let running_ver = running_status.get("version").and_then(Value::as_str);
-    let Some(expected) = expected_version.and_then(normalize_version) else {
+    let (Some(exp), Some(run)) = (
+        expected_version.and_then(normalize_version),
+        status_ver(running_status),
+    ) else {
         return VersionAlignmentDecision::SkipCheck;
     };
-    let Some(running) = running_ver.and_then(normalize_version) else {
-        return VersionAlignmentDecision::SkipCheck;
-    };
-    if running == expected {
+    if run == exp {
         return VersionAlignmentDecision::AttachMatches;
     }
-    if has_attempted_upgrade(endpoint, expected) {
-        return decide_version_alignment(Some(running), Some(expected), None, true);
+    if has_attempted_upgrade(endpoint, exp) {
+        return decide_version_alignment(Some(run), Some(exp), None, true);
     }
-    let bin_ver = probe_binary_version(bin).await;
-    decide_version_alignment(Some(running), Some(expected), bin_ver.as_deref(), false)
+    let bv = probe_binary_version(bin).await;
+    decide_version_alignment(Some(run), Some(exp), bv.as_deref(), false)
+}
+
+async fn drain_stale_outcome(
+    ep: &Endpoint,
+    status: &Value,
+    data_dir: &Path,
+    bin: &Path,
+    deadline: Duration,
+    from_version: String,
+    to_version: String,
+) -> Result<AlignOutcome, DaemonError> {
+    mark_upgrade_attempted(ep, &to_version);
+    drain_stale_daemon_for_upgrade(ep, status, data_dir, bin, deadline).await?;
+    Ok(AlignOutcome::DrainedStale {
+        from_version,
+        to_version,
+    })
 }
 
 pub async fn align_running_daemon_version(
@@ -222,115 +214,73 @@ pub async fn align_running_daemon_version(
     expected_version: &str,
     deadline: Duration,
 ) -> Result<AlignOutcome, DaemonError> {
-    let endpoint = Endpoint::for_runtime(&dirs.runtime);
-    let legacy_endpoint = Endpoint::for_legacy_runtime(&dirs.runtime);
-    let (probed_endpoint, running_status, is_legacy_endpoint) =
-        match probe_ipc_state(&endpoint).await {
-            IpcProbe::Ready(status) => {
-                legacy_endpoint.cleanup_stale_socket().await;
-                (endpoint, status, false)
-            }
-            IpcProbe::Stopping | IpcProbe::Busy => {
-                let _ = wait_for_endpoint_released(
-                    &endpoint,
-                    &[],
-                    None,
+    let (ep, legacy) = (
+        Endpoint::for_runtime(&dirs.runtime),
+        Endpoint::for_legacy_runtime(&dirs.runtime),
+    );
+    let (probed, status, is_legacy) = match probe_ipc_state(&ep).await {
+        IpcProbe::Ready(s) => {
+            legacy.cleanup_stale_socket().await;
+            (ep, s, false)
+        }
+        IpcProbe::Stopping | IpcProbe::Busy => {
+            let _ = wait_for_endpoint_released(
+                &ep,
+                &[],
+                None,
+                Some(bin),
+                deadline.min(Duration::from_secs(5)),
+                false,
+            )
+            .await;
+            return Ok(AlignOutcome::NotRunning);
+        }
+        IpcProbe::Starting => return Ok(AlignOutcome::NotRunning),
+        IpcProbe::NotRunning => match probe_ipc_state(&legacy).await {
+            IpcProbe::Ready(s) => (legacy, s, true),
+            IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
+                let _ = stop_daemon_on_endpoint(
+                    &legacy,
+                    &dirs.runtime,
                     Some(bin),
                     deadline.min(Duration::from_secs(5)),
-                    false,
                 )
                 .await;
                 return Ok(AlignOutcome::NotRunning);
             }
-            IpcProbe::Starting => return Ok(AlignOutcome::NotRunning),
-            IpcProbe::NotRunning => match probe_ipc_state(&legacy_endpoint).await {
-                IpcProbe::Ready(legacy_status) => (legacy_endpoint, legacy_status, true),
-                IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
-                    let _ = stop_daemon_on_endpoint(
-                        &legacy_endpoint,
-                        &dirs.runtime,
-                        Some(bin),
-                        deadline.min(Duration::from_secs(5)),
-                    )
-                    .await;
-                    return Ok(AlignOutcome::NotRunning);
-                }
-                IpcProbe::NotRunning => {
-                    legacy_endpoint.cleanup_stale_socket().await;
-                    return Ok(AlignOutcome::NotRunning);
-                }
-            },
-        };
-    let decision = evaluate_version_alignment(
-        &probed_endpoint,
-        &running_status,
-        Some(expected_version),
-        bin,
-    )
-    .await;
+            IpcProbe::NotRunning => {
+                legacy.cleanup_stale_socket().await;
+                return Ok(AlignOutcome::NotRunning);
+            }
+        },
+    };
+    let decision = evaluate_version_alignment(&probed, &status, Some(expected_version), bin).await;
     match decision {
         VersionAlignmentDecision::SkipCheck | VersionAlignmentDecision::AttachMatches
-            if !is_legacy_endpoint =>
+            if !is_legacy =>
         {
             Ok(AlignOutcome::UpToDate)
         }
         VersionAlignmentDecision::RestartToUpgrade { running, expected } => {
-            mark_upgrade_attempted(&probed_endpoint, &expected);
-            tracing::info!(
-                running_version = %running,
-                expected_version = %expected,
-                legacy_ipc = is_legacy_endpoint,
-                bin = %bin.display(),
-                "detected stale local zenpie on startup; draining so desktop spawns updated version"
-            );
-            drain_stale_daemon_for_upgrade(
-                &probed_endpoint,
-                &running_status,
-                &dirs.data,
-                bin,
-                deadline,
+            tracing::info!(running_version = %running, expected_version = %expected, legacy_ipc = is_legacy, bin = %bin.display(), "detected stale local zenpie on startup; draining so desktop spawns updated version");
+            drain_stale_outcome(
+                &probed, &status, &dirs.data, bin, deadline, running, expected,
             )
-            .await?;
-            Ok(AlignOutcome::DrainedStale {
-                from_version: running,
-                to_version: expected,
-            })
+            .await
         }
-        VersionAlignmentDecision::SkipCheck | VersionAlignmentDecision::AttachMatches
-            if is_legacy_endpoint =>
-        {
-            let expected_norm = normalize_version(expected_version)
-                .unwrap_or(expected_version)
-                .to_string();
-            if !has_attempted_upgrade(&probed_endpoint, &expected_norm) && bin.is_file() {
-                mark_upgrade_attempted(&probed_endpoint, &expected_norm);
-                let from_version = running_status
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .and_then(normalize_version)
-                    .unwrap_or("legacy")
-                    .to_string();
-                drain_stale_daemon_for_upgrade(
-                    &probed_endpoint,
-                    &running_status,
-                    &dirs.data,
-                    bin,
-                    deadline,
+        VersionAlignmentDecision::SkipCheck | VersionAlignmentDecision::AttachMatches => {
+            let exp_norm = norm_or(expected_version);
+            if !has_attempted_upgrade(&probed, &exp_norm) && bin.is_file() {
+                let from = status_ver(&status).unwrap_or("legacy").to_string();
+                return drain_stale_outcome(
+                    &probed, &status, &dirs.data, bin, deadline, from, exp_norm,
                 )
-                .await?;
-                return Ok(AlignOutcome::DrainedStale {
-                    from_version,
-                    to_version: expected_norm,
-                });
+                .await;
             }
             Ok(AlignOutcome::Skipped(decision))
         }
         other => {
-            tracing::warn!(
-                decision = ?other,
-                bin = %bin.display(),
-                "skipping automatic local zenpie restart"
-            );
+            tracing::warn!(decision = ?other, bin = %bin.display(), "skipping automatic local zenpie restart");
             Ok(AlignOutcome::Skipped(other))
         }
     }

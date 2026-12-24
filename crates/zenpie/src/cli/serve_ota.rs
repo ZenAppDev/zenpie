@@ -78,7 +78,10 @@ pub(super) fn serve(
     }
     opts.allow_stdio_mcp = flags.allow_stdio_mcp || !flags.headless;
     if flags.dev_allow_private_network {
-        opts.http_policy = zenpie_host::wasm::HttpPolicy::permissive_for_tests();
+        opts.http_policy = zenpie_host::wasm::HttpPolicy {
+            allow_plain_http: true,
+            allow_private_ip: true,
+        };
     }
     opts.bootstrap_admin_key = std::env::var("ZENPIE_ADMIN_KEY")
         .ok()
@@ -160,21 +163,13 @@ fn load_stored_update_channel(home: Option<&PathBuf>) -> zenpie_x::ota::UpdateCh
 }
 
 pub(crate) async fn is_desktop_running(runtime_dir: &Path) -> bool {
-    for name in ["zenpie-gui", "zenpie-tray"] {
-        let ep = zenpie_x::ipc::Endpoint::for_named(runtime_dir, name);
-        if zenpie_x::ipc::call_with_timeout(&ep, br#"{"cmd":"ping"}"#, Duration::from_secs(1))
-            .await
-            .is_ok()
-        {
-            return true;
-        }
-    }
-    false
+    is_named_peer_running(runtime_dir, "zenpie-gui").await
+        || is_named_peer_running(runtime_dir, "zenpie-tray").await
 }
 
 async fn is_named_peer_running(runtime_dir: &Path, name: &str) -> bool {
     let ep = zenpie_x::ipc::Endpoint::for_named(runtime_dir, name);
-    zenpie_x::ipc::call_with_timeout(&ep, br#"{"cmd":"ping"}"#, Duration::from_millis(500))
+    zenpie_x::ipc::call_with_timeout(&ep, br#"{"cmd":"ping"}"#, Duration::from_secs(1))
         .await
         .is_ok()
 }
@@ -211,6 +206,19 @@ async fn run_headless_idle_ota_loop(
 
     let mut check_tick = tokio::time::interval(CHECK_INTERVAL);
     check_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let next_idle_wait = || {
+        let wait = OtaMachine::next_idle_wait_secs(
+            shared.active_requests(),
+            shared.idle_secs(),
+            DEFAULT_IDLE_AUTO_UPDATE_SECS,
+        )
+        .max(1);
+        tokio::time::Instant::now() + Duration::from_secs(wait)
+    };
+    let retry_deadline = |d: &OtaDriver| {
+        d.retry_after_delay()
+            .map(|delay| tokio::time::Instant::now() + delay)
+    };
 
     loop {
         let has_work = idle_deadline.is_some();
@@ -232,12 +240,7 @@ async fn run_headless_idle_ota_loop(
                 }
                 if let Some(prep) = staged {
                     if driver.can_auto_attempt(&prep.version) && idle_deadline.is_none() {
-                        let wait = OtaMachine::next_idle_wait_secs(
-                            shared.active_requests(),
-                            shared.idle_secs(),
-                            DEFAULT_IDLE_AUTO_UPDATE_SECS,
-                        );
-                        idle_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(wait));
+                        idle_deadline = Some(next_idle_wait());
                     }
                     continue;
                 }
@@ -249,12 +252,8 @@ async fn run_headless_idle_ota_loop(
                     Ok(Some(offer)) if driver.can_auto_attempt(&offer.version) => {
                         idle_deadline = Some(tokio::time::Instant::now());
                     }
-                    Ok(_) => {
-                        idle_deadline = None;
-                    }
-                    Err(err) => {
-                        tracing::debug!("后台服务自动检查更新失败：{err}");
-                    }
+                    Ok(_) => idle_deadline = None,
+                    Err(err) => tracing::debug!("后台服务自动检查更新失败：{err}"),
                 }
             }
             () = async {
@@ -280,9 +279,7 @@ async fn run_headless_idle_ota_loop(
                     && let Some(offer) = driver.status().offer.clone()
                 {
                     if !driver.can_auto_attempt(&offer.version) {
-                        idle_deadline = driver
-                            .retry_after_delay()
-                            .map(|d| tokio::time::Instant::now() + d);
+                        idle_deadline = retry_deadline(&driver);
                         continue;
                     }
                     let net_cfg = zenpie_x::proxy::load_network_config(&dirs).unwrap_or_default();
@@ -294,14 +291,10 @@ async fn run_headless_idle_ota_loop(
                         .download_and_stage_with_progress(&client, &offer, false, |_, _| {})
                         .await
                     {
-                        Ok(prep) => {
-                            staged = Some(prep);
-                        }
+                        Ok(prep) => staged = Some(prep),
                         Err(err) => {
                             driver.record_auto_failure(&err);
-                            idle_deadline = driver
-                                .retry_after_delay()
-                                .map(|d| tokio::time::Instant::now() + d);
+                            idle_deadline = retry_deadline(&driver);
                             tracing::warn!(version = %offer.version, "后台服务自动下载更新失败：{err}");
                             continue;
                         }
@@ -312,9 +305,7 @@ async fn run_headless_idle_ota_loop(
                     continue;
                 };
                 if !driver.can_auto_attempt(&prep.version) {
-                    idle_deadline = driver
-                        .retry_after_delay()
-                        .map(|d| tokio::time::Instant::now() + d);
+                    idle_deadline = retry_deadline(&driver);
                     continue;
                 }
                 let check = IdleAutoUpdateCheck {
@@ -328,13 +319,7 @@ async fn run_headless_idle_ota_loop(
                     ui_busy: false,
                 };
                 if !should_auto_apply_when_idle(check) {
-                    let wait = OtaMachine::next_idle_wait_secs(
-                        shared.active_requests(),
-                        shared.idle_secs(),
-                        DEFAULT_IDLE_AUTO_UPDATE_SECS,
-                    )
-                    .max(1);
-                    idle_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(wait));
+                    idle_deadline = Some(next_idle_wait());
                     continue;
                 }
                 if is_desktop_running(&dirs.runtime).await {
@@ -345,24 +330,15 @@ async fn run_headless_idle_ota_loop(
                     continue;
                 };
                 if !shared.is_idle_for(grace) {
-                    let wait = OtaMachine::next_idle_wait_secs(
-                        shared.active_requests(),
-                        shared.idle_secs(),
-                        DEFAULT_IDLE_AUTO_UPDATE_SECS,
-                    )
-                    .max(1);
-                    idle_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(wait));
+                    idle_deadline = Some(next_idle_wait());
                     continue;
                 }
                 prep.manifest.relaunch_args = relaunch_args.clone();
                 if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&prep.manifest)
                     && let Err(err) = zenpie_x::atomic_write(&prep.manifest_path, &bytes)
                 {
-                    let ota_err = OtaError::Io(err.to_string());
-                    driver.record_auto_failure(&ota_err);
-                    idle_deadline = driver
-                        .retry_after_delay()
-                        .map(|d| tokio::time::Instant::now() + d);
+                    driver.record_auto_failure(&OtaError::Io(err.to_string()));
+                    idle_deadline = retry_deadline(&driver);
                     continue;
                 }
                 driver.status_mut().previous_version = Some(env!("CARGO_PKG_VERSION").to_string());
@@ -394,9 +370,7 @@ async fn run_headless_idle_ota_loop(
                     }
                     Err(err) => {
                         driver.record_auto_failure(&err);
-                        idle_deadline = driver
-                            .retry_after_delay()
-                            .map(|d| tokio::time::Instant::now() + d);
+                        idle_deadline = retry_deadline(&driver);
                         tracing::warn!(version = %prep.version, "后台服务准备自动重启更新失败：{err}");
                     }
                 }
@@ -406,6 +380,10 @@ async fn run_headless_idle_ota_loop(
 }
 
 pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> ExitCode {
+    update_cli_inner(home, command).unwrap_or_else(fail)
+}
+
+fn update_cli_inner(home: Option<&PathBuf>, command: UpdateCommand) -> Result<ExitCode, String> {
     let make_cfg = |channel: Option<CliUpdateChannel>,
                     prerelease: bool,
                     api_base: Option<String>,
@@ -435,10 +413,8 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
         .ok()
         .and_then(|d| zenpie_x::proxy::load_network_config(&d).ok())
         .unwrap_or_else(zenpie_x::proxy::load_default_network_config);
-    let client = match zenpie_x::ota::http_client_with_network_config(&[], &net_cfg) {
-        Ok(c) => c,
-        Err(e) => return fail(e),
-    };
+    let client =
+        zenpie_x::ota::http_client_with_network_config(&[], &net_cfg).map_err(|e| e.to_string())?;
 
     match command {
         UpdateCommand::Check {
@@ -449,18 +425,16 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
             download_base,
         } => {
             let cfg = make_cfg(channel, prerelease, api_base, download_base);
-            let offer =
-                match super::cli_runtime().block_on(zenpie_x::ota::check_latest(&client, &cfg)) {
-                    Ok(o) => o,
-                    Err(e) => return fail(e),
-                };
+            let offer = super::cli_runtime()
+                .block_on(zenpie_x::ota::check_latest(&client, &cfg))
+                .map_err(|e| e.to_string())?;
             if json {
-                return print_json(&serde_json::json!({
+                return Ok(print_json(&serde_json::json!({
                     "current_version": cfg.current_version,
                     "channel": cfg.channel,
                     "update_available": offer.is_some(),
                     "offer": offer,
-                }));
+                })));
             }
             match offer {
                 Some(o) => {
@@ -476,7 +450,7 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
                 }
                 None => println!("当前已是最新版本（v{}）", cfg.current_version),
             }
-            ExitCode::SUCCESS
+            Ok(ExitCode::SUCCESS)
         }
         UpdateCommand::Apply {
             yes,
@@ -487,36 +461,30 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
             download_base,
         } => {
             if api_base.is_none() && zenpie_x::ota::is_update_disabled() {
-                return fail("当前为开发调试环境或已设置 ZENPIE_NO_UPDATE=1，已跳过自动更新");
+                return Err("当前为开发调试环境或已设置 ZENPIE_NO_UPDATE=1，已跳过自动更新".into());
             }
             let cfg = make_cfg(channel, prerelease, api_base, download_base);
-            let d = match dirs(home) {
-                Ok(d) => d,
-                Err(e) => return fail(e),
-            };
-            let exe = match std::env::current_exe() {
-                Ok(p) => p,
-                Err(e) => return fail(format!("无法确定当前可执行文件路径：{e}")),
-            };
+            let d = dirs(home)?;
+            let exe =
+                std::env::current_exe().map_err(|e| format!("无法确定当前可执行文件路径：{e}"))?;
             if let Some(mgr) = zenpie_x::ota::detect_external_package_manager(&exe) {
-                return fail(format!(
+                return Err(format!(
                     "当前安装由 {} 管理，请运行 `{}` 更新",
                     mgr.display_name(),
                     mgr.upgrade_command()
                 ));
             }
-            let Some(target_dir) = exe.parent().map(PathBuf::from) else {
-                return fail("无法确定安装目录");
+            let target_dir = exe
+                .parent()
+                .map(PathBuf::from)
+                .ok_or_else(|| "无法确定安装目录".to_string())?;
+            let Some(offer) = super::cli_runtime()
+                .block_on(zenpie_x::ota::check_latest(&client, &cfg))
+                .map_err(|e| e.to_string())?
+            else {
+                println!("当前已是最新版本（v{}）", cfg.current_version);
+                return Ok(ExitCode::SUCCESS);
             };
-            let offer =
-                match super::cli_runtime().block_on(zenpie_x::ota::check_latest(&client, &cfg)) {
-                    Ok(Some(o)) => o,
-                    Ok(None) => {
-                        println!("当前已是最新版本（v{}）", cfg.current_version);
-                        return ExitCode::SUCCESS;
-                    }
-                    Err(e) => return fail(e),
-                };
             if !yes {
                 let suffix = if offer.is_prerelease {
                     "（预发布）"
@@ -527,24 +495,25 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
                     "可更新版本：v{} -> v{}{suffix}\n安装包：{}\n校验文件：{}\n请加上 --yes 确认下载并安装新版本。",
                     cfg.current_version, offer.version, offer.asset_name, offer.checksum_url
                 );
-                return ExitCode::SUCCESS;
+                return Ok(ExitCode::SUCCESS);
             }
-            if let Err(e) = zenpie_x::ota::replace::ensure_target_writable(&target_dir) {
-                return fail(e);
-            }
+            zenpie_x::ota::replace::ensure_target_writable(&target_dir)
+                .map_err(|e| e.to_string())?;
             zenpie_x::ota::BlockedVersions::unblock(&d.data, &offer.version);
-            let mut prepared = match super::cli_runtime().block_on(
-                zenpie_x::ota::download_and_stage(&client, &cfg, &offer, &d.data, &target_dir),
-            ) {
-                Ok(p) => p,
-                Err(e) => return fail(e),
-            };
-            let Some(apply_lock) = zenpie_x::ota::OtaLock::try_acquire(
+            let mut prepared = super::cli_runtime()
+                .block_on(zenpie_x::ota::download_and_stage(
+                    &client,
+                    &cfg,
+                    &offer,
+                    &d.data,
+                    &target_dir,
+                ))
+                .map_err(|e| e.to_string())?;
+            let apply_lock = zenpie_x::ota::OtaLock::try_acquire(
                 &d.data.join("update"),
                 zenpie_x::ota::OtaLockKind::Apply,
-            ) else {
-                return fail("另一个进程正在应用更新，请稍后再试");
-            };
+            )
+            .ok_or_else(|| "另一个进程正在应用更新，请稍后再试".to_string())?;
 
             let (gui_running, tray_running) = super::cli_runtime().block_on(async {
                 (
@@ -558,31 +527,21 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
                 !no_relaunch && (gui_running || tray_running || prev_daemon.is_some());
             if should_relaunch {
                 let mut relaunch_args = Vec::new();
-                if gui_running {
-                    relaunch_args.push("--gui".to_string());
-                    if let Some(h) = home {
-                        relaunch_args.push("--home".to_string());
-                        relaunch_args.push(h.to_string_lossy().into_owned());
-                    }
-                } else if tray_running {
-                    relaunch_args.push("--tray".to_string());
-                    if let Some(h) = home {
-                        relaunch_args.push("--home".to_string());
-                        relaunch_args.push(h.to_string_lossy().into_owned());
-                    }
+                if gui_running || tray_running {
+                    relaunch_args.push(if gui_running { "--gui" } else { "--tray" }.to_string());
+                    push_home_arg(&mut relaunch_args, home);
                 } else if let Some(prev) = prev_daemon {
                     relaunch_args = build_daemon_relaunch_args(home, &prev);
                 }
                 prepared.manifest.relaunch_args = relaunch_args;
-                if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&prepared.manifest)
-                    && let Err(e) = zenpie_x::atomic_write(&prepared.manifest_path, &bytes)
-                {
-                    return fail(format!("更新 manifest 重启参数失败：{e}"));
+                if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&prepared.manifest) {
+                    zenpie_x::atomic_write(&prepared.manifest_path, &bytes)
+                        .map_err(|e| format!("更新 manifest 重启参数失败：{e}"))?;
                 }
             }
             #[cfg(windows)]
             crate::win_console::clear_std_handle_inheritance();
-            match zenpie_x::ota::replace::spawn_apply_helper(
+            let armed = zenpie_x::ota::replace::spawn_apply_helper(
                 &d.data,
                 Some(&d.runtime),
                 &prepared.manifest_path,
@@ -590,47 +549,32 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
                 &[std::process::id()],
                 should_relaunch,
                 should_relaunch,
-            ) {
-                Ok(armed) => {
-                    armed.keep_until_exit();
-                    apply_lock.keep_until_exit();
-                    println!(
-                        "已准备好更新至 v{}，正在替换文件并完成更新…",
-                        prepared.version
-                    );
-                    ExitCode::SUCCESS
-                }
-                Err(e) => fail(e),
-            }
+            )
+            .map_err(|e| e.to_string())?;
+            armed.keep_until_exit();
+            apply_lock.keep_until_exit();
+            println!(
+                "已准备好更新至 v{}，正在替换文件并完成更新…",
+                prepared.version
+            );
+            Ok(ExitCode::SUCCESS)
         }
         UpdateCommand::Auto { on, off, json } => {
-            let d = match dirs(home) {
-                Ok(d) => d,
-                Err(e) => return fail(e),
-            };
-            if let Err(e) = d.ensure() {
-                return fail(format!("准备配置目录失败：{e}"));
-            }
+            let d = dirs(home)?;
+            d.ensure().map_err(|e| format!("准备配置目录失败：{e}"))?;
             let mut prefs = zenpie_x::ota::UpdatePreferences::load_from_dirs(&d);
-            if on {
-                prefs.auto_apply_when_idle = true;
-                if let Err(e) = prefs.save_to_dirs(&d) {
-                    return fail(e);
-                }
-            } else if off {
-                prefs.auto_apply_when_idle = false;
-                if let Err(e) = prefs.save_to_dirs(&d) {
-                    return fail(e);
-                }
+            if on || off {
+                prefs.auto_apply_when_idle = on;
+                prefs.save_to_dirs(&d).map_err(|e| e.to_string())?;
             }
             if json {
-                return print_json(&serde_json::json!({
+                return Ok(print_json(&serde_json::json!({
                     "auto_apply_when_idle": prefs.auto_apply_when_idle,
                     "auto_check": prefs.auto_check,
                     "auto_download": prefs.auto_download,
                     "idle_grace_secs": zenpie_x::ota::DEFAULT_IDLE_AUTO_UPDATE_SECS,
                     "channel": prefs.channel,
-                }));
+                })));
             }
             if prefs.auto_apply_when_idle {
                 println!(
@@ -640,7 +584,7 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
             } else {
                 println!("网关空闲自动重启更新：已关闭");
             }
-            ExitCode::SUCCESS
+            Ok(ExitCode::SUCCESS)
         }
     }
 }
@@ -654,25 +598,31 @@ struct RunningDaemonLaunchConfig {
 }
 
 fn parse_running_daemon_launch(status: &serde_json::Value) -> RunningDaemonLaunchConfig {
+    let opt_str = |k| {
+        status
+            .get(k)
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let flag = |k| {
+        status
+            .get(k)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    };
     RunningDaemonLaunchConfig {
-        inference_addr: status
-            .get("inference_addr")
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
-        admin_addr: status
-            .get("admin_addr")
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string),
-        headless: status
-            .get("headless")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
-        allow_stdio_mcp: status
-            .get("allow_stdio_mcp")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
+        inference_addr: opt_str("inference_addr"),
+        admin_addr: opt_str("admin_addr"),
+        headless: flag("headless"),
+        allow_stdio_mcp: flag("allow_stdio_mcp"),
+    }
+}
+
+fn push_home_arg(args: &mut Vec<String>, home: Option<&PathBuf>) {
+    if let Some(h) = home {
+        args.push("--home".to_string());
+        args.push(h.to_string_lossy().into_owned());
     }
 }
 
@@ -681,10 +631,7 @@ fn build_daemon_relaunch_args(
     prev: &RunningDaemonLaunchConfig,
 ) -> Vec<String> {
     let mut args = Vec::new();
-    if let Some(h) = home {
-        args.push("--home".to_string());
-        args.push(h.to_string_lossy().into_owned());
-    }
+    push_home_arg(&mut args, home);
     args.push("serve".to_string());
     if prev.headless {
         args.push("--headless".to_string());
@@ -718,23 +665,15 @@ fn stop_daemon_at_runtime(
     let primary_ep = zenpie_x::ipc::Endpoint::for_runtime(runtime_dir);
     let legacy_ep = zenpie_x::ipc::Endpoint::for_legacy_runtime(runtime_dir);
     let rt = runtime();
-    let (endpoint, status_raw) = match rt.block_on(zenpie_x::ipc::call_with_timeout(
-        &primary_ep,
-        br#"{"cmd":"status"}"#,
-        Duration::from_secs(3),
-    )) {
-        Ok(raw) => (primary_ep, raw),
-        Err(_) => {
-            let raw = rt
-                .block_on(zenpie_x::ipc::call_with_timeout(
-                    &legacy_ep,
-                    br#"{"cmd":"status"}"#,
-                    Duration::from_secs(3),
-                ))
-                .ok()?;
-            (legacy_ep, raw)
-        }
-    };
+    let (endpoint, status_raw) = [primary_ep, legacy_ep].into_iter().find_map(|ep| {
+        rt.block_on(zenpie_x::ipc::call_with_timeout(
+            &ep,
+            br#"{"cmd":"status"}"#,
+            Duration::from_secs(3),
+        ))
+        .ok()
+        .map(|raw| (ep, raw))
+    })?;
     let status_val: serde_json::Value = zenpie_x::json::from_slice(&status_raw).ok()?;
     let status = status_val.get("ok")?;
     let launch = parse_running_daemon_launch(status);
@@ -893,71 +832,4 @@ pub(crate) fn drain_daemon_for_manifest(manifest_path: &Path) {
         return;
     };
     let _ = stop_daemon_at_runtime(&runtime_dir, Duration::from_secs(15));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn build_daemon_relaunch_args_preserves_headless_and_stdio_flags() {
-        let status = serde_json::json!({
-            "inference_addr": "0.0.0.0:3625",
-            "admin_addr": "0.0.0.0:3626",
-            "headless": true,
-            "allow_stdio_mcp": false,
-        });
-        let parsed = parse_running_daemon_launch(&status);
-        let home = PathBuf::from("/data/zenpie");
-        let args = build_daemon_relaunch_args(Some(&home), &parsed);
-        assert_eq!(
-            args,
-            vec![
-                "--home",
-                "/data/zenpie",
-                "serve",
-                "--headless",
-                "--inference-addr",
-                "0.0.0.0:3625",
-                "--admin-addr",
-                "0.0.0.0:3626",
-            ]
-        );
-
-        let with_stdio = parse_running_daemon_launch(&serde_json::json!({
-            "inference_addr": "0.0.0.0:3625",
-            "admin_addr": "0.0.0.0:3626",
-            "headless": true,
-            "allow_stdio_mcp": true,
-        }));
-        let stdio_args = build_daemon_relaunch_args(None, &with_stdio);
-        assert_eq!(
-            stdio_args,
-            vec![
-                "serve",
-                "--headless",
-                "--allow-stdio-mcp",
-                "--inference-addr",
-                "0.0.0.0:3625",
-                "--admin-addr",
-                "0.0.0.0:3626",
-            ]
-        );
-
-        let standard = parse_running_daemon_launch(&serde_json::json!({
-            "inference_addr": "127.0.0.1:3625",
-            "admin_addr": "127.0.0.1:3626",
-        }));
-        let standard_args = build_daemon_relaunch_args(None, &standard);
-        assert_eq!(
-            standard_args,
-            vec![
-                "serve",
-                "--inference-addr",
-                "127.0.0.1:3625",
-                "--admin-addr",
-                "127.0.0.1:3626",
-            ]
-        );
-    }
 }

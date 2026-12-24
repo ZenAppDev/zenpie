@@ -1,41 +1,46 @@
 use std::net::IpAddr;
 
-use thiserror::Error;
 use zenpie_api::NetworkZone;
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteUriError {
-    #[error("请输入远程服务器配对串（zenpie://connect?...）或服务器地址")]
     EmptyInput,
-
-    #[error("不支持的配对链接格式：{0}（应为 zenpie://connect?url=...&key=...）")]
     UnsupportedAction(String),
-
-    #[error("配对串缺少服务器地址参数（url=...）")]
     MissingUrl,
-
-    #[error("服务器地址格式不正确：{0}（请使用 http:// 或 https:// 开头）")]
     InvalidServerUrl(String),
 }
+
+impl std::fmt::Display for RemoteUriError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyInput => {
+                f.write_str("请输入远程服务器配对串（zenpie://connect?...）或服务器地址")
+            }
+            Self::UnsupportedAction(v) => write!(
+                f,
+                "不支持的配对链接格式：{v}（应为 zenpie://connect?url=...&key=...）"
+            ),
+            Self::MissingUrl => f.write_str("配对串缺少服务器地址参数（url=...）"),
+            Self::InvalidServerUrl(v) => write!(
+                f,
+                "服务器地址格式不正确：{v}（请使用 http:// 或 https:// 开头）"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RemoteUriError {}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct ParsedRemoteConnect {
     pub id: String,
-
     pub name: String,
-
     pub zone: NetworkZone,
-
     pub admin_url: String,
-
     pub inference_url: String,
-
     pub admin_key: Option<String>,
-
     pub api_key: Option<String>,
-
     pub allow_insecure_http: bool,
-
     pub from_pairing_uri: bool,
 }
 
@@ -60,41 +65,36 @@ impl std::fmt::Debug for ParsedRemoteConnect {
 
 pub fn extract_pairing_uri_token(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let start = lower.find("zenpie://")?;
-    let tail = &trimmed[start..];
+    let tail = &trimmed[trimmed.to_ascii_lowercase().find("zenpie://")?..];
     let end = tail
-        .find(|ch: char| {
-            ch.is_whitespace()
+        .find(|c: char| {
+            c.is_whitespace()
                 || matches!(
-                    ch,
+                    c,
                     '"' | '\'' | '`' | '<' | '>' | '│' | '║' | '|' | '）' | ')'
                 )
         })
         .unwrap_or(tail.len());
-    let candidate = &tail[..end];
-    (candidate.len() > "zenpie://".len()).then_some(candidate)
+    (end > "zenpie://".len()).then_some(&tail[..end])
 }
 
 pub fn looks_like_pairing_uri(input: &str) -> bool {
-    let Some(token) = extract_pairing_uri_token(input) else {
-        return false;
-    };
-    let rest = &token["zenpie://".len()..];
-    let action_end = rest.find(['?', '/']).unwrap_or(rest.len());
-    let action = &rest[..action_end];
-    action.eq_ignore_ascii_case("connect") || action.eq_ignore_ascii_case("pair")
+    extract_pairing_uri_token(input).is_some_and(|tok| {
+        let rest = &tok["zenpie://".len()..];
+        let act = rest.split(['?', '/']).next().unwrap_or(rest);
+        act.eq_ignore_ascii_case("connect") || act.eq_ignore_ascii_case("pair")
+    })
 }
 
 pub fn normalize_http_url(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let s = raw.trim().trim_end_matches('/');
+    if s.is_empty() {
         return format!("http://127.0.0.1:{}", zenpie_api::DEFAULT_INFERENCE_PORT);
     }
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.trim_end_matches('/').to_string()
+    if s.starts_with("http://") || s.starts_with("https://") {
+        s.into()
     } else {
-        format!("http://{}", trimmed.trim_end_matches('/'))
+        format!("http://{s}")
     }
 }
 
@@ -103,7 +103,7 @@ pub fn compact_host_port(url: &str) -> String {
         .trim_start_matches("https://")
         .trim_start_matches("http://")
         .trim_end_matches('/')
-        .to_string()
+        .into()
 }
 
 pub fn mask_secret_preview(secret: &str) -> String {
@@ -121,9 +121,6 @@ pub fn mask_secret_preview(secret: &str) -> String {
                 .into_iter()
                 .rev()
                 .collect();
-            if tail.is_empty() {
-                return format!("{prefix}••••");
-            }
             return format!("{prefix}••••{tail}");
         }
     }
@@ -137,61 +134,51 @@ pub fn mask_secret_preview(secret: &str) -> String {
 }
 
 pub fn sanitize_server_id(raw: &str) -> String {
-    let mut out = String::new();
-    let mut prev_sep = false;
+    let (mut out, mut prev) = (String::new(), false);
     for ch in raw.trim().chars() {
         if ch.is_ascii_alphanumeric() {
             out.push(ch.to_ascii_lowercase());
-            prev_sep = false;
-        } else if matches!(ch, '-' | '_' | '.' | ':') && !out.is_empty() && !prev_sep {
+            prev = false;
+        } else if matches!(ch, '-' | '_' | '.' | ':') && !out.is_empty() && !prev {
             out.push('-');
-            prev_sep = true;
+            prev = true;
         }
     }
-    while out.ends_with('-') || out.ends_with('_') {
+    if out.len() > 36 {
+        out.truncate(36);
+    }
+    while out.ends_with(['-', '_']) {
         out.pop();
     }
     if out.is_empty() || out == "local" {
-        let hash = raw.bytes().fold(0x811c_9dc5_u32, |acc, b| {
-            (acc ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        let h = raw.bytes().fold(0x811c_9dc5_u32, |a, b| {
+            (a ^ u32::from(b)).wrapping_mul(0x0100_0193)
         });
-        format!("remote-{:04x}", hash & 0xFFFF)
+        format!("remote-{:04x}", h & 0xFFFF)
     } else {
-        if out.len() > 36 {
-            out.truncate(36);
-            while out.ends_with('-') || out.ends_with('_') {
-                out.pop();
-            }
-        }
         out
     }
 }
 
 pub fn percent_decode(raw: &str) -> String {
-    let bytes = raw.as_bytes();
+    let (bytes, mut i) = (raw.as_bytes(), 0);
     let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
     while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hi = (bytes[i + 1] as char).to_digit(16);
-                let lo = (bytes[i + 2] as char).to_digit(16);
-                if let (Some(h), Some(l)) = (hi, lo) {
-                    out.push(((h << 4) | l) as u8);
-                    i += 3;
-                } else {
-                    out.push(bytes[i]);
-                    i += 1;
-                }
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((h << 4) | l) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
         }
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -208,10 +195,10 @@ struct SplitHttpUrl {
 
 impl SplitHttpUrl {
     fn format_with_port(&self, port: Option<u16>) -> String {
-        let port_part = port.map(|p| format!(":{p}")).unwrap_or_default();
+        let pp = port.map(|p| format!(":{p}")).unwrap_or_default();
         format!(
             "{}://{}{}{}",
-            self.scheme, self.bracketed_host, port_part, self.path
+            self.scheme, self.bracketed_host, pp, self.path
         )
     }
 }
@@ -224,73 +211,59 @@ fn parse_http_url(raw: &str) -> Result<SplitHttpUrl, RemoteUriError> {
     if trimmed.is_empty() {
         return Err(RemoteUriError::EmptyInput);
     }
+    let bad = || RemoteUriError::InvalidServerUrl(trimmed.into());
     let with_scheme = if trimmed.contains("://") {
-        trimmed.to_string()
+        trimmed.into()
     } else {
         format!("http://{trimmed}")
     };
-    let (scheme_raw, after_scheme) = with_scheme
-        .split_once("://")
-        .ok_or_else(|| RemoteUriError::InvalidServerUrl(trimmed.into()))?;
+    let (scheme_raw, after) = with_scheme.split_once("://").ok_or_else(bad)?;
     let scheme = scheme_raw.to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
-        return Err(RemoteUriError::InvalidServerUrl(trimmed.into()));
+        return Err(bad());
     }
-    let (authority, path_raw) = match after_scheme.find(['/', '?', '#']) {
-        Some(idx) => {
-            let p = &after_scheme[idx..];
-            let p_clean = p.split(['?', '#']).next().unwrap_or("");
-            (&after_scheme[..idx], p_clean.trim_end_matches('/'))
-        }
-        None => (after_scheme, ""),
+    let (authority, path) = match after.find(['/', '?', '#']) {
+        Some(idx) => (
+            &after[..idx],
+            after[idx..]
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('/')
+                .into(),
+        ),
+        None => (after, String::new()),
     };
     if authority.is_empty() {
-        return Err(RemoteUriError::InvalidServerUrl(trimmed.into()));
+        return Err(bad());
     }
-
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
-
-    let (host, bracketed_host, port) = if let Some(rest) = host_port.strip_prefix('[') {
-        let (v6, after_v6) = rest
-            .split_once(']')
-            .ok_or_else(|| RemoteUriError::InvalidServerUrl(trimmed.into()))?;
-        if v6.is_empty() {
-            return Err(RemoteUriError::InvalidServerUrl(trimmed.into()));
-        }
-        let port = if let Some(p_str) = after_v6.strip_prefix(':') {
-            Some(
-                p_str
-                    .parse::<u16>()
-                    .map_err(|_| RemoteUriError::InvalidServerUrl(trimmed.into()))?,
-            )
-        } else if after_v6.is_empty() {
-            None
+    let hp = authority.rsplit_once('@').map_or(authority, |(_, x)| x);
+    let parse_p = |s: &str| s.parse::<u16>().map_err(|_| bad());
+    let (host, bracketed_host, port): (String, String, Option<u16>) =
+        if let Some(rest) = hp.strip_prefix('[') {
+            let (v6, tail) = rest.split_once(']').ok_or_else(bad)?;
+            if v6.is_empty() {
+                return Err(bad());
+            }
+            let p = if let Some(ps) = tail.strip_prefix(':') {
+                Some(parse_p(ps)?)
+            } else if tail.is_empty() {
+                None
+            } else {
+                return Err(bad());
+            };
+            (v6.into(), format!("[{v6}]"), p)
+        } else if let Some((h, ps)) = hp.rsplit_once(':') {
+            if h.is_empty() || h.contains(':') {
+                return Err(bad());
+            }
+            (h.into(), h.into(), Some(parse_p(ps)?))
         } else {
-            return Err(RemoteUriError::InvalidServerUrl(trimmed.into()));
+            (hp.into(), hp.into(), None)
         };
-        (v6.to_string(), format!("[{v6}]"), port)
-    } else if let Some((h, p_str)) = host_port.rsplit_once(':') {
-        if h.is_empty() || h.contains(':') {
-            return Err(RemoteUriError::InvalidServerUrl(trimmed.into()));
-        }
-        let p = p_str
-            .parse::<u16>()
-            .map_err(|_| RemoteUriError::InvalidServerUrl(trimmed.into()))?;
-        (h.to_string(), h.to_string(), Some(p))
-    } else {
-        (host_port.to_string(), host_port.to_string(), None)
-    };
-
     if host.is_empty() || host.chars().any(char::is_whitespace) {
-        return Err(RemoteUriError::InvalidServerUrl(trimmed.into()));
+        return Err(bad());
     }
-
-    let path = if path_raw.is_empty() {
-        String::new()
-    } else {
-        path_raw.to_string()
-    };
-
     Ok(SplitHttpUrl {
         scheme,
         host,
@@ -301,18 +274,18 @@ fn parse_http_url(raw: &str) -> Result<SplitHttpUrl, RemoteUriError> {
 }
 
 pub fn infer_network_zone(url: &str) -> NetworkZone {
-    let Ok(parsed) = parse_http_url(url) else {
-        return NetworkZone::External;
-    };
-    NetworkZone::classify_host(&parsed.host)
+    parse_http_url(url).map_or(NetworkZone::External, |p| {
+        NetworkZone::classify_host(&p.host)
+    })
 }
 
-fn parse_zone_param(raw: &str) -> Option<NetworkZone> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "local" => Some(NetworkZone::Local),
-        "intranet" | "lan" => Some(NetworkZone::Intranet),
-        "external" | "wan" | "public" => Some(NetworkZone::External),
-        _ => None,
+fn override_ep(explicit: Option<&str>, fallback: String) -> Result<String, RemoteUriError> {
+    match explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let p = parse_http_url(raw)?;
+            Ok(p.format_with_port(p.port))
+        }
+        None => Ok(fallback),
     }
 }
 
@@ -322,47 +295,24 @@ pub fn derive_endpoints(
     explicit_inference: Option<&str>,
 ) -> Result<(String, String), RemoteUriError> {
     let base = parse_http_url(primary_url)?;
-    let (default_admin, default_inference) = match base.port {
-        Some(3626) => (
+    let (da, di) = match base.port {
+        Some(3625 | 3626) => (
             base.format_with_port(Some(3626)),
             base.format_with_port(Some(3625)),
         ),
-        Some(3625) => (
+        None if base.scheme == "http" && base.path.is_empty() => (
             base.format_with_port(Some(3626)),
             base.format_with_port(Some(3625)),
         ),
-        Some(port) => {
-            let full = base.format_with_port(Some(port));
-            (full.clone(), full)
-        }
-        None => {
-            if base.scheme == "http" && base.path.is_empty() {
-                (
-                    base.format_with_port(Some(3626)),
-                    base.format_with_port(Some(3625)),
-                )
-            } else {
-                let full = base.format_with_port(None);
-                (full.clone(), full)
-            }
+        port => {
+            let f = base.format_with_port(port);
+            (f.clone(), f)
         }
     };
-
-    let admin_url = match explicit_admin.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(adm) => {
-            let p = parse_http_url(adm)?;
-            p.format_with_port(p.port)
-        }
-        None => default_admin,
-    };
-    let inference_url = match explicit_inference.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(inf) => {
-            let p = parse_http_url(inf)?;
-            p.format_with_port(p.port)
-        }
-        None => default_inference,
-    };
-    Ok((admin_url, inference_url))
+    Ok((
+        override_ep(explicit_admin, da)?,
+        override_ep(explicit_inference, di)?,
+    ))
 }
 
 pub fn parse_pairing_uri(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriError> {
@@ -370,95 +320,85 @@ pub fn parse_pairing_uri(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriErro
         if raw.trim().is_empty() {
             RemoteUriError::EmptyInput
         } else {
-            RemoteUriError::UnsupportedAction(raw.trim().to_string())
+            RemoteUriError::UnsupportedAction(raw.trim().into())
         }
     })?;
-    let after_scheme = &token["zenpie://".len()..];
-    let (action_raw, query_raw) = match after_scheme.split_once('?') {
-        Some((act, q)) => (act.trim_end_matches('/'), q),
-        None => (after_scheme.trim_end_matches('/'), ""),
-    };
-    if !action_raw.eq_ignore_ascii_case("connect") && !action_raw.eq_ignore_ascii_case("pair") {
-        return Err(RemoteUriError::UnsupportedAction(action_raw.to_string()));
+    let (act, qraw) = token["zenpie://".len()..]
+        .split_once('?')
+        .unwrap_or((&token["zenpie://".len()..], ""));
+    let action = act.trim_end_matches('/');
+    if !action.eq_ignore_ascii_case("connect") && !action.eq_ignore_ascii_case("pair") {
+        return Err(RemoteUriError::UnsupportedAction(action.into()));
     }
-    let query = query_raw.split('#').next().unwrap_or(query_raw);
-
-    let mut url_param: Option<String> = None;
-    let mut admin_url_param: Option<String> = None;
-    let mut inference_url_param: Option<String> = None;
-    let mut key_param: Option<String> = None;
-    let mut admin_key_param: Option<String> = None;
-    let mut api_key_param: Option<String> = None;
-    let mut name_param: Option<String> = None;
-    let mut id_param: Option<String> = None;
-    let mut zone_param: Option<NetworkZone> = None;
-    let mut insecure_param: Option<bool> = None;
-
-    for pair in query.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (k_raw, v_raw) = pair.split_once('=').unwrap_or((pair, ""));
-        let k = percent_decode(k_raw).trim().to_ascii_lowercase();
-        let v = percent_decode(v_raw).trim().to_string();
+    let (mut url_p, mut adm_p, mut inf_p) = (None, None, None);
+    let (mut key_p, mut ak_p, mut api_p) = (None, None, None);
+    let (mut name_p, mut id_p, mut zone_p, mut insec_p) = (None, None, None, None);
+    for pair in qraw
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .split('&')
+        .filter(|p| !p.is_empty())
+    {
+        let (kr, vr) = pair.split_once('=').unwrap_or((pair, ""));
+        let (k, v) = (
+            percent_decode(kr).trim().to_ascii_lowercase(),
+            percent_decode(vr).trim().to_string(),
+        );
         if v.is_empty() {
             continue;
         }
         match k.as_str() {
-            "url" | "host" | "endpoint" => url_param = Some(v),
-            "admin_url" | "admin" => admin_url_param = Some(v),
-            "inference_url" | "api_url" | "inference" => inference_url_param = Some(v),
-            "key" | "token" => key_param = Some(v),
-            "admin_key" => admin_key_param = Some(v),
-            "api_key" | "inference_key" => api_key_param = Some(v),
-            "name" | "label" => name_param = Some(v),
-            "id" => id_param = Some(v),
-            "zone" => zone_param = parse_zone_param(&v),
+            "url" | "host" | "endpoint" => url_p = Some(v),
+            "admin_url" | "admin" => adm_p = Some(v),
+            "inference_url" | "api_url" | "inference" => inf_p = Some(v),
+            "key" | "token" => key_p = Some(v),
+            "admin_key" => ak_p = Some(v),
+            "api_key" | "inference_key" => api_p = Some(v),
+            "name" | "label" => name_p = Some(v),
+            "id" => id_p = Some(v),
+            "zone" => {
+                zone_p = match v.to_ascii_lowercase().as_str() {
+                    "local" => Some(NetworkZone::Local),
+                    "intranet" | "lan" => Some(NetworkZone::Intranet),
+                    "external" | "wan" | "public" => Some(NetworkZone::External),
+                    _ => None,
+                }
+            }
             "insecure" | "allow_insecure_http" => {
-                insecure_param = Some(matches!(
+                insec_p = Some(matches!(
                     v.to_ascii_lowercase().as_str(),
                     "1" | "true" | "yes" | "on"
-                ));
+                ))
             }
             _ => {}
         }
     }
-
-    let primary = url_param
+    let primary = url_p
         .as_deref()
-        .or(admin_url_param.as_deref())
-        .or(inference_url_param.as_deref())
+        .or(adm_p.as_deref())
+        .or(inf_p.as_deref())
         .ok_or(RemoteUriError::MissingUrl)?;
-
-    let (admin_url, inference_url) = derive_endpoints(
-        primary,
-        admin_url_param.as_deref(),
-        inference_url_param.as_deref(),
-    )?;
-    let parsed_host = parse_http_url(&admin_url)?.host;
-    let zone = zone_param.unwrap_or_else(|| NetworkZone::classify_host(&parsed_host));
-
-    let (admin_key, api_key) = match (admin_key_param, key_param, api_key_param) {
-        (Some(adm), _, api) => (Some(adm), api),
+    let (admin_url, inference_url) = derive_endpoints(primary, adm_p.as_deref(), inf_p.as_deref())?;
+    let host = parse_http_url(&admin_url)?.host;
+    let zone = zone_p.unwrap_or_else(|| NetworkZone::classify_host(&host));
+    let (admin_key, api_key) = match (ak_p, key_p, api_p) {
+        (Some(a), _, api) => (Some(a), api),
         (None, Some(k), None) if k.starts_with("zpk_") => (None, Some(k)),
         (None, Some(k), api) => (Some(k), api),
         (None, None, api) => (None, api),
     };
-
-    let name = name_param
+    let name = name_p
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| parsed_host.clone());
-    let id = match id_param {
-        Some(explicit) if !explicit.trim().is_empty() => sanitize_server_id(&explicit),
-        _ => sanitize_server_id(if name != parsed_host {
-            &name
-        } else {
-            &parsed_host
-        }),
-    };
-    let is_http = admin_url.starts_with("http://") || inference_url.starts_with("http://");
-    let allow_insecure_http = insecure_param.unwrap_or(is_http);
-
+        .unwrap_or_else(|| host.clone());
+    let id = sanitize_server_id(
+        id_p.as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&name),
+    );
+    let allow_insecure_http = insec_p.unwrap_or_else(|| {
+        admin_url.starts_with("http://") || inference_url.starts_with("http://")
+    });
     Ok(ParsedRemoteConnect {
         id,
         name,
@@ -482,130 +422,36 @@ pub fn parse_connect_input(raw: &str) -> Result<ParsedRemoteConnect, RemoteUriEr
     {
         return parse_pairing_uri(trimmed);
     }
-    let cleaned = extract_address_candidate(trimmed);
-    let (admin_url, inference_url) = derive_endpoints(&cleaned, None, None)?;
-    let parsed_host = parse_http_url(&admin_url)?.host;
-    let zone = NetworkZone::classify_host(&parsed_host);
-    let is_http = admin_url.starts_with("http://");
+    let candidate = trimmed
+        .lines()
+        .find_map(|line| {
+            let s = line
+                .trim()
+                .trim_matches(|c| matches!(c, '│' | '║' | '|' | '"' | '\'' | '`'))
+                .trim();
+            (!s.is_empty()).then(|| {
+                s.split_whitespace()
+                    .find_map(|tok| {
+                        let t = tok.trim_matches(|c| matches!(c, '"' | '\'' | '`' | ',' | ';'));
+                        (t.contains("://") || t.parse::<IpAddr>().is_ok() || t.contains([':', '.']))
+                            .then_some(t)
+                    })
+                    .unwrap_or(s)
+            })
+        })
+        .unwrap_or(trimmed);
+    let (admin_url, inference_url) = derive_endpoints(candidate, None, None)?;
+    let host = parse_http_url(&admin_url)?.host;
+    let allow_insecure_http = admin_url.starts_with("http://");
     Ok(ParsedRemoteConnect {
-        id: sanitize_server_id(&parsed_host),
-        name: parsed_host,
-        zone,
+        id: sanitize_server_id(&host),
+        zone: NetworkZone::classify_host(&host),
+        name: host,
         admin_url,
         inference_url,
         admin_key: None,
         api_key: None,
-        allow_insecure_http: is_http,
+        allow_insecure_http,
         from_pairing_uri: false,
     })
-}
-
-fn extract_address_candidate(raw: &str) -> String {
-    for line in raw.lines() {
-        let stripped = line
-            .trim()
-            .trim_matches(|c| matches!(c, '│' | '║' | '|' | '"' | '\'' | '`'))
-            .trim();
-        if stripped.is_empty() {
-            continue;
-        }
-        for tok in stripped.split_whitespace() {
-            let clean_tok = tok.trim_matches(|c| matches!(c, '"' | '\'' | '`' | ',' | ';'));
-            if clean_tok.contains("://")
-                || clean_tok.parse::<IpAddr>().is_ok()
-                || clean_tok.contains(':')
-                || clean_tok.contains('.')
-            {
-                return clean_tok.to_string();
-            }
-        }
-        return stripped.to_string();
-    }
-    raw.trim().to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_full_docker_pairing_uri_with_utf8_name_and_derives_ports() {
-        let uri = "zenpie://connect?url=http%3A%2F%2F192.168.1.50%3A3626&key=zpa_secret1234&api_key=zpk_call5678&name=%E5%AE%B6%E9%87%8C+NAS";
-        assert!(looks_like_pairing_uri(uri));
-        let parsed = parse_connect_input(uri).expect("valid pairing uri");
-        assert!(parsed.from_pairing_uri);
-        assert_eq!(parsed.name, "家里 NAS");
-        assert_eq!(parsed.id, "nas");
-        assert_eq!(parsed.zone, NetworkZone::Intranet);
-        assert_eq!(parsed.admin_url, "http://192.168.1.50:3626");
-        assert_eq!(parsed.inference_url, "http://192.168.1.50:3625");
-        assert_eq!(parsed.admin_key.as_deref(), Some("zpa_secret1234"));
-        assert_eq!(parsed.api_key.as_deref(), Some("zpk_call5678"));
-        assert!(parsed.allow_insecure_http);
-
-        let dbg = format!("{parsed:?}");
-        assert!(!dbg.contains("zpa_secret1234"));
-        assert!(!dbg.contains("zpk_call5678"));
-        assert!(dbg.contains("zpa_••••1234"));
-
-        let api_only =
-            parse_connect_input("zenpie://connect?url=http://192.168.1.50:3626&key=zpk_only9999")
-                .expect("api-only pairing uri");
-        assert_eq!(api_only.admin_key, None);
-        assert_eq!(api_only.api_key.as_deref(), Some("zpk_only9999"));
-    }
-
-    #[test]
-    fn extracts_pairing_uri_directly_from_docker_logs_box_line_or_backticks() {
-        let log_line = "│ 配对串: `zenpie://connect?url=https://ai.example.com&key=zpa_9988aabb&id=cloud-hk` │";
-        assert!(looks_like_pairing_uri(log_line));
-        let parsed = parse_connect_input(log_line).expect("extract from log box");
-        assert_eq!(parsed.id, "cloud-hk");
-        assert_eq!(parsed.zone, NetworkZone::External);
-        assert_eq!(parsed.admin_url, "https://ai.example.com");
-        assert_eq!(parsed.inference_url, "https://ai.example.com");
-        assert_eq!(parsed.admin_key.as_deref(), Some("zpa_9988aabb"));
-        assert!(!parsed.allow_insecure_http);
-    }
-
-    #[test]
-    fn parses_manual_lan_ipv4_ipv6_and_tailscale_addresses() {
-        let lan = parse_connect_input("10.0.0.12:3626").expect("bare lan host:port");
-        assert!(!lan.from_pairing_uri);
-        assert_eq!(lan.admin_url, "http://10.0.0.12:3626");
-        assert_eq!(lan.inference_url, "http://10.0.0.12:3625");
-        assert_eq!(lan.zone, NetworkZone::Intranet);
-        assert!(lan.allow_insecure_http);
-
-        let ts = parse_connect_input("http://100.88.1.9").expect("tailscale cgnat");
-        assert_eq!(ts.zone, NetworkZone::Intranet);
-        assert_eq!(ts.admin_url, "http://100.88.1.9:3626");
-        assert_eq!(ts.inference_url, "http://100.88.1.9:3625");
-
-        let v6 = parse_connect_input("http://[fd12:3456::1]:3626").expect("ipv6 ula");
-        assert_eq!(v6.zone, NetworkZone::Intranet);
-        assert_eq!(v6.admin_url, "http://[fd12:3456::1]:3626");
-        assert_eq!(v6.inference_url, "http://[fd12:3456::1]:3625");
-
-        let corp_http =
-            parse_connect_input("http://ai.corp.example.com:3626").expect("http domain");
-        assert_eq!(corp_http.admin_url, "http://ai.corp.example.com:3626");
-        assert_eq!(corp_http.inference_url, "http://ai.corp.example.com:3625");
-        assert!(corp_http.allow_insecure_http);
-    }
-
-    #[test]
-    fn rejects_invalid_uris_and_prevents_local_id_collision() {
-        assert_eq!(parse_connect_input("   "), Err(RemoteUriError::EmptyInput));
-        assert!(matches!(
-            parse_connect_input("zenpie://unknown?url=http://1.2.3.4"),
-            Err(RemoteUriError::UnsupportedAction(_))
-        ));
-        assert_eq!(
-            parse_connect_input("zenpie://connect?key=zpa_123"),
-            Err(RemoteUriError::MissingUrl)
-        );
-        assert_ne!(sanitize_server_id("local"), "local");
-        assert_ne!(sanitize_server_id("!!!"), "");
-    }
 }

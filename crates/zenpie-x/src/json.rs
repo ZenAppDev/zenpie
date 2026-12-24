@@ -31,6 +31,10 @@ pub fn from_value<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, Js
     serde_json::from_slice(&bytes)
 }
 
+pub fn from_value_direct<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, JsonError> {
+    serde_json::from_value(value)
+}
+
 pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, JsonError> {
     serde_json::to_vec(value)
 }
@@ -50,4 +54,8 @@ pub fn to_string_pretty<T: Serialize + ?Sized>(value: &T) -> Result<String, Json
 pub fn to_value<T: Serialize>(value: T) -> Result<serde_json::Value, JsonError> {
     let bytes = serde_json::to_vec(&value)?;
     bytes_to_value(&bytes)
+}
+
+pub fn to_value_direct<T: Serialize>(value: T) -> Result<serde_json::Value, JsonError> {
+    serde_json::to_value(value)
 }

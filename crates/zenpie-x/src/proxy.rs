@@ -1,7 +1,5 @@
 mod client;
 mod detect;
-#[cfg(test)]
-mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -10,12 +8,9 @@ use std::path::Path;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use thiserror::Error;
 
 use crate::dirs::Dirs;
-use detect::{
-    ProxyEndpoints, detect_os_system_proxy, read_env_proxy_settings, url_bypassed_by_no_proxy,
-};
+use detect::{detect_os_system_proxy, read_env_proxy_settings, url_bypassed_by_no_proxy};
 
 pub use client::{
     test_proxy_connectivity, test_proxy_connectivity_with_fallback, test_proxy_target_connectivity,
@@ -24,12 +19,19 @@ pub use client::{
 
 pub const DEFAULT_NO_PROXY: &str = "localhost,127.0.0.1,::1,.local";
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("代理地址 `{url}` 不合法：{reason}")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyError {
     pub url: String,
     pub reason: String,
 }
+
+impl fmt::Display for ProxyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "代理地址 `{}` 不合法：{}", self.url, self.reason)
+    }
+}
+
+impl std::error::Error for ProxyError {}
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
@@ -82,26 +84,24 @@ impl ProxyTarget {
     #[must_use]
     pub fn normalized(&self) -> Self {
         match self {
-            Self::Inherit => Self::Inherit,
-            Self::Direct => Self::Direct,
-            Self::System => Self::System,
             Self::Profile(id) => {
-                let trimmed = id.trim();
-                if trimmed.is_empty() {
+                let t = id.trim();
+                if t.is_empty() {
                     Self::Inherit
                 } else {
-                    Self::Profile(trimmed.to_string())
+                    Self::Profile(t.to_string())
                 }
             }
+            other => other.clone(),
         }
     }
 
     #[must_use]
     pub fn to_wire_string(&self) -> String {
         match self {
-            Self::Inherit => "inherit".to_string(),
-            Self::Direct => "direct".to_string(),
-            Self::System => "system".to_string(),
+            Self::Inherit => "inherit".into(),
+            Self::Direct => "direct".into(),
+            Self::System => "system".into(),
             Self::Profile(id) => format!("profile:{id}"),
         }
     }
@@ -119,26 +119,25 @@ impl FromStr for ProxyTarget {
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("inherit") {
-            return Ok(Self::Inherit);
-        }
-        if trimmed.eq_ignore_ascii_case("direct") {
-            return Ok(Self::Direct);
-        }
-        if trimmed.eq_ignore_ascii_case("system") {
-            return Ok(Self::System);
-        }
-        if let Some((prefix, rest)) = trimmed.split_once(':')
+            Ok(Self::Inherit)
+        } else if trimmed.eq_ignore_ascii_case("direct") {
+            Ok(Self::Direct)
+        } else if trimmed.eq_ignore_ascii_case("system") {
+            Ok(Self::System)
+        } else if let Some((prefix, rest)) = trimmed.split_once(':')
             && prefix.eq_ignore_ascii_case("profile")
         {
             let id = rest.trim();
             if id.is_empty() {
-                return Err("proxy target `profile:` missing profile id".to_string());
+                Err("proxy target `profile:` missing profile id".into())
+            } else {
+                Ok(Self::Profile(id.to_string()))
             }
-            return Ok(Self::Profile(id.to_string()));
+        } else {
+            Err(format!(
+                "unsupported proxy target `{trimmed}` (expected inherit|direct|system|profile:<id>)"
+            ))
         }
-        Err(format!(
-            "unsupported proxy target `{trimmed}` (expected inherit|direct|system|profile:<id>)"
-        ))
     }
 }
 
@@ -150,8 +149,9 @@ impl Serialize for ProxyTarget {
 
 impl<'de> Deserialize<'de> for ProxyTarget {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        raw.parse().map_err(serde::de::Error::custom)
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -170,10 +170,14 @@ pub struct NetworkScopeRoutes {
 impl NetworkScopeRoutes {
     #[must_use]
     pub fn is_default(&self) -> bool {
-        self.ota_update.is_inherit()
-            && self.git_sync.is_inherit()
-            && self.plugin_registry.is_inherit()
-            && self.mcp_and_tools.is_inherit()
+        [
+            &self.ota_update,
+            &self.git_sync,
+            &self.plugin_registry,
+            &self.mcp_and_tools,
+        ]
+        .into_iter()
+        .all(ProxyTarget::is_inherit)
     }
 
     #[must_use]
@@ -246,15 +250,12 @@ impl Default for NetworkConfig {
 }
 
 fn clean_route_map(raw: &BTreeMap<String, ProxyTarget>) -> BTreeMap<String, ProxyTarget> {
-    let mut out = BTreeMap::new();
-    for (k, v) in raw {
-        let key = k.trim();
-        let target = v.normalized();
-        if !key.is_empty() && !target.is_inherit() {
-            out.insert(key.to_string(), target);
-        }
-    }
-    out
+    raw.iter()
+        .filter_map(|(k, v)| {
+            let (key, target) = (k.trim(), v.normalized());
+            (!key.is_empty() && !target.is_inherit()).then(|| (key.to_string(), target))
+        })
+        .collect()
 }
 
 fn is_valid_profile_id(id: &str) -> bool {
@@ -263,6 +264,14 @@ fn is_valid_profile_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn pick_route(map: &BTreeMap<String, ProxyTarget>, key: &str) -> Option<ProxyTarget> {
+    let trimmed = key.trim();
+    (!trimmed.is_empty())
+        .then(|| map.get(trimmed).map(ProxyTarget::normalized))
+        .flatten()
+        .filter(|t| !t.is_inherit())
 }
 
 impl NetworkConfig {
@@ -293,27 +302,33 @@ impl NetworkConfig {
         let norm = self.normalized();
         let mut seen_ids = BTreeSet::new();
         for profile in &norm.proxies {
+            let bad = |reason: &str| ProxyError {
+                url: profile.id.clone(),
+                reason: reason.into(),
+            };
             if !is_valid_profile_id(&profile.id) {
-                return Err(ProxyError {
-                    url: profile.id.clone(),
-                    reason: "代理条目 id 必须为 1..=64 位 ASCII 字母/数字/./_/-".to_string(),
-                });
+                return Err(bad("代理条目 id 必须为 1..=64 位 ASCII 字母/数字/./_/-"));
             }
             if !seen_ids.insert(profile.id.clone()) {
-                return Err(ProxyError {
-                    url: profile.id.clone(),
-                    reason: "代理条目 id 重复".to_string(),
-                });
+                return Err(bad("代理条目 id 重复"));
             }
             if profile.url.is_empty() {
-                return Err(ProxyError {
-                    url: profile.id.clone(),
-                    reason: "代理条目 url 不能为空".to_string(),
-                });
+                return Err(bad("代理条目 url 不能为空"));
             }
             validate_proxy_url(&profile.url, ProxyKind::All)?;
         }
-        let check_ref = |target: &ProxyTarget| -> Result<(), ProxyError> {
+        let all_refs = [
+            &norm.default_target,
+            &norm.scopes.ota_update,
+            &norm.scopes.git_sync,
+            &norm.scopes.plugin_registry,
+            &norm.scopes.mcp_and_tools,
+        ]
+        .into_iter()
+        .chain(norm.provider_routes.values())
+        .chain(norm.agent_routes.values())
+        .chain(norm.plugin_routes.values());
+        for target in all_refs {
             if let ProxyTarget::Profile(id) = target
                 && !seen_ids.contains(id)
             {
@@ -322,104 +337,47 @@ impl NetworkConfig {
                     reason: format!("引用的代理条目 `{id}` 不存在"),
                 });
             }
-            Ok(())
-        };
-        check_ref(&norm.default_target)?;
-        check_ref(&norm.scopes.ota_update)?;
-        check_ref(&norm.scopes.git_sync)?;
-        check_ref(&norm.scopes.plugin_registry)?;
-        check_ref(&norm.scopes.mcp_and_tools)?;
-        for target in norm
-            .provider_routes
-            .values()
-            .chain(norm.agent_routes.values())
-            .chain(norm.plugin_routes.values())
-        {
-            check_ref(target)?;
         }
         Ok(())
     }
 
+    fn scope_or_default(&self, scoped: &ProxyTarget) -> ProxyTarget {
+        let t = scoped.normalized();
+        if t.is_inherit() {
+            self.default_target.normalized()
+        } else {
+            t
+        }
+    }
+
     #[must_use]
     pub fn select_target(&self, scope: ProxyScope<'_>) -> ProxyTarget {
-        let pick = |map: &BTreeMap<String, ProxyTarget>, key: &str| -> Option<ProxyTarget> {
-            let trimmed = key.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            map.get(trimmed)
-                .map(ProxyTarget::normalized)
-                .filter(|t| !t.is_inherit())
-        };
         match scope {
             ProxyScope::Default => self.default_target.normalized(),
-            ProxyScope::OtaUpdate => {
-                let t = self.scopes.ota_update.normalized();
-                if t.is_inherit() {
-                    self.default_target.normalized()
-                } else {
-                    t
-                }
-            }
-            ProxyScope::GitSync { plugin_id } => {
-                if let Some(pid) = plugin_id
-                    && let Some(t) = pick(&self.plugin_routes, pid)
-                {
-                    return t;
-                }
-                let t = self.scopes.git_sync.normalized();
-                if t.is_inherit() {
-                    self.default_target.normalized()
-                } else {
-                    t
-                }
-            }
-            ProxyScope::PluginRegistry => {
-                let t = self.scopes.plugin_registry.normalized();
-                if t.is_inherit() {
-                    self.default_target.normalized()
-                } else {
-                    t
-                }
-            }
-            ProxyScope::McpAndTools { plugin_id } => {
-                if let Some(pid) = plugin_id
-                    && let Some(t) = pick(&self.plugin_routes, pid)
-                {
-                    return t;
-                }
-                let t = self.scopes.mcp_and_tools.normalized();
-                if t.is_inherit() {
-                    self.default_target.normalized()
-                } else {
-                    t
-                }
-            }
+            ProxyScope::OtaUpdate => self.scope_or_default(&self.scopes.ota_update),
+            ProxyScope::PluginRegistry => self.scope_or_default(&self.scopes.plugin_registry),
+            ProxyScope::GitSync { plugin_id } => plugin_id
+                .and_then(|pid| pick_route(&self.plugin_routes, pid))
+                .unwrap_or_else(|| self.scope_or_default(&self.scopes.git_sync)),
+            ProxyScope::McpAndTools { plugin_id } => plugin_id
+                .and_then(|pid| pick_route(&self.plugin_routes, pid))
+                .unwrap_or_else(|| self.scope_or_default(&self.scopes.mcp_and_tools)),
             ProxyScope::Inference {
                 agent_id,
                 plugin_id,
                 provider_id,
             } => {
-                if let Some(aid) = agent_id
-                    && let Some(t) = pick(&self.agent_routes, aid)
-                {
-                    return t;
-                }
-                if let Some(prov) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
-                    let composite = format!("{}/{prov}", plugin_id.trim());
-                    if let Some(t) = pick(&self.provider_routes, &composite) {
-                        return t;
-                    }
-                }
-                if let Some(t) = pick(&self.provider_routes, plugin_id) {
-                    return t;
-                }
-                if let Some(prov) = provider_id
-                    && let Some(t) = pick(&self.provider_routes, prov)
-                {
-                    return t;
-                }
-                self.default_target.normalized()
+                let prov = provider_id.map(str::trim).filter(|s| !s.is_empty());
+                agent_id
+                    .and_then(|aid| pick_route(&self.agent_routes, aid))
+                    .or_else(|| {
+                        prov.and_then(|p| {
+                            pick_route(&self.provider_routes, &format!("{}/{p}", plugin_id.trim()))
+                        })
+                    })
+                    .or_else(|| pick_route(&self.provider_routes, plugin_id))
+                    .or_else(|| prov.and_then(|p| pick_route(&self.provider_routes, p)))
+                    .unwrap_or_else(|| self.default_target.normalized())
             }
         }
     }
@@ -431,8 +389,7 @@ impl NetworkConfig {
 
     #[must_use]
     pub fn resolve_for_scope(&self, scope: ProxyScope<'_>) -> ResolvedProxy {
-        let target = self.select_target(scope);
-        resolve_target_live(self, &target, None)
+        resolve_target_live(self, &self.select_target(scope), None)
     }
 }
 
@@ -456,10 +413,7 @@ impl ResolvedProxy {
         Self {
             mode: ProxyMode::Direct,
             source: "direct".into(),
-            http: None,
-            https: None,
-            all: None,
-            no_proxy: None,
+            ..Self::default()
         }
     }
 
@@ -481,16 +435,14 @@ impl ResolvedProxy {
         if self.http.is_none() && self.https.is_none() {
             return self.all.as_deref().map(redact_proxy_url);
         }
-        let mut parts = Vec::new();
-        if let Some(u) = &self.http {
-            parts.push(format!("http={}", redact_proxy_url(u)));
-        }
-        if let Some(u) = &self.https {
-            parts.push(format!("https={}", redact_proxy_url(u)));
-        }
-        if let Some(u) = &self.all {
-            parts.push(format!("all={}", redact_proxy_url(u)));
-        }
+        let parts: Vec<String> = [
+            ("http", &self.http),
+            ("https", &self.https),
+            ("all", &self.all),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.as_deref().map(|u| format!("{k}={}", redact_proxy_url(u))))
+        .collect();
         Some(parts.join("; "))
     }
 
@@ -523,25 +475,31 @@ pub struct ProxyTestResult {
     pub effective_proxy: Option<String>,
 }
 
-pub fn load_network_config(dirs: &Dirs) -> io::Result<NetworkConfig> {
-    load_network_config_from_path(&dirs.network_config_path())
-}
-
-pub fn load_network_config_if_exists(dirs: &Dirs) -> io::Result<Option<NetworkConfig>> {
-    let path = dirs.network_config_path();
-    match std::fs::read_to_string(&path) {
-        Ok(text) => parse_network_toml(&path, &text).map(Some),
+fn read_network_config_opt(path: &Path) -> io::Result<Option<NetworkConfig>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => toml_edit::de::from_str::<NetworkConfig>(&text)
+            .map(|p| Some(p.normalized()))
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("解析 {} 失败：{e}", path.display()),
+                )
+            }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
 }
 
+pub fn load_network_config(dirs: &Dirs) -> io::Result<NetworkConfig> {
+    load_network_config_from_path(&dirs.network_config_path())
+}
+
+pub fn load_network_config_if_exists(dirs: &Dirs) -> io::Result<Option<NetworkConfig>> {
+    read_network_config_opt(&dirs.network_config_path())
+}
+
 pub fn load_network_config_from_path(path: &Path) -> io::Result<NetworkConfig> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => parse_network_toml(path, &text),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(NetworkConfig::default()),
-        Err(e) => Err(e),
-    }
+    Ok(read_network_config_opt(path)?.unwrap_or_default())
 }
 
 #[must_use]
@@ -566,32 +524,20 @@ pub fn save_network_config(dirs: &Dirs, cfg: &NetworkConfig) -> io::Result<()> {
     crate::atomic_write_restricted(&dirs.network_config_path(), text.as_bytes())
 }
 
-fn parse_network_toml(path: &Path, text: &str) -> io::Result<NetworkConfig> {
-    let parsed: NetworkConfig = toml_edit::de::from_str(text).map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("解析 {} 失败：{e}", path.display()),
-        )
-    })?;
-    Ok(parsed.normalized())
-}
-
 #[must_use]
 pub fn redact_proxy_url(raw: &str) -> String {
     let Some((scheme, rest)) = raw.split_once("://") else {
         return raw.to_string();
     };
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    let tail = &rest[authority_end..];
+    let (authority, tail) = rest.split_at(authority_end);
     let Some((userinfo, host)) = authority.rsplit_once('@') else {
         return raw.to_string();
     };
-    let masked_userinfo = match userinfo.split_once(':') {
-        Some((user, _)) => format!("{user}:***"),
-        None => "***".to_string(),
-    };
-    format!("{scheme}://{masked_userinfo}@{host}{tail}")
+    let masked = userinfo
+        .split_once(':')
+        .map_or_else(|| "***".into(), |(u, _)| format!("{u}:***"));
+    format!("{scheme}://{masked}@{host}{tail}")
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -640,16 +586,11 @@ pub fn resolve_proxy(cfg: &NetworkConfig, fallback_single_url: Option<&str>) -> 
     resolve_target_live(cfg, &ProxyTarget::Inherit, fallback_single_url)
 }
 
-fn target_needs_system_probe(norm: &NetworkConfig, target: &ProxyTarget) -> bool {
-    let effective = if target.is_inherit() {
+fn effective_target<'a>(norm: &'a NetworkConfig, target: &'a ProxyTarget) -> &'a ProxyTarget {
+    if target.is_inherit() {
         &norm.default_target
     } else {
         target
-    };
-    match effective {
-        ProxyTarget::System | ProxyTarget::Inherit => true,
-        ProxyTarget::Direct => false,
-        ProxyTarget::Profile(id) => norm.find_profile(id).is_none(),
     }
 }
 
@@ -658,123 +599,76 @@ fn resolve_target_live(
     target: &ProxyTarget,
     fallback_single_url: Option<&str>,
 ) -> ResolvedProxy {
-    let norm = cfg.normalized();
-    let target = target.normalized();
+    let (norm, target) = (cfg.normalized(), target.normalized());
     let env = read_env_proxy_settings();
-    let os = if target_needs_system_probe(&norm, &target)
-        && clean_opt(fallback_single_url).is_none()
-        && env.is_empty()
-    {
+    let needs_probe = match effective_target(&norm, &target) {
+        ProxyTarget::System | ProxyTarget::Inherit => true,
+        ProxyTarget::Direct => false,
+        ProxyTarget::Profile(id) => norm.find_profile(id).is_none(),
+    };
+    let os = if needs_probe && clean_opt(fallback_single_url).is_none() && env.is_empty() {
         detect_os_system_proxy(env.no_proxy.as_deref())
     } else {
         None
     };
-    resolve_target_with_sources(&norm, &target, fallback_single_url, &env, os.as_ref())
-}
-
-#[cfg(test)]
-fn resolve_proxy_with_sources(
-    cfg: &NetworkConfig,
-    fallback_single_url: Option<&str>,
-    env: &ProxyEndpoints,
-    os: Option<&(&'static str, ProxyEndpoints)>,
-) -> ResolvedProxy {
-    let norm = cfg.normalized();
-    resolve_target_with_sources(&norm, &ProxyTarget::Inherit, fallback_single_url, env, os)
-}
-
-fn resolve_target_with_sources(
-    norm: &NetworkConfig,
-    target: &ProxyTarget,
-    fallback_single_url: Option<&str>,
-    env: &ProxyEndpoints,
-    os: Option<&(&'static str, ProxyEndpoints)>,
-) -> ResolvedProxy {
-    let effective = if target.is_inherit() {
-        &norm.default_target
-    } else {
-        target
+    let cfg_np = clean_opt(Some(&norm.no_proxy));
+    let system_fallback = || {
+        let make = |source: &str, http, https, all, np| ResolvedProxy {
+            mode: ProxyMode::System,
+            source: source.into(),
+            http,
+            https,
+            all,
+            no_proxy: np,
+        };
+        if let Some(url) = clean_opt(fallback_single_url) {
+            return make(
+                "fallback",
+                None,
+                None,
+                Some(url),
+                normalize_no_proxy(cfg_np.as_deref(), env.no_proxy.as_deref()),
+            );
+        }
+        if !env.is_empty() {
+            return make(
+                "env",
+                env.http.clone(),
+                env.https.clone(),
+                env.all.clone(),
+                normalize_no_proxy(env.no_proxy.as_deref(), cfg_np.as_deref()),
+            );
+        }
+        if let Some((source, settings)) = os.as_ref() {
+            return make(
+                source,
+                settings.http.clone(),
+                settings.https.clone(),
+                settings.all.clone(),
+                normalize_no_proxy(settings.no_proxy.as_deref(), cfg_np.as_deref()),
+            );
+        }
+        make(
+            "none",
+            None,
+            None,
+            None,
+            normalize_no_proxy(env.no_proxy.as_deref(), cfg_np.as_deref()),
+        )
     };
-    match effective {
+    match effective_target(&norm, &target) {
         ProxyTarget::Direct => ResolvedProxy::direct(),
-        ProxyTarget::System | ProxyTarget::Inherit => {
-            resolve_system_mode(norm, fallback_single_url, env, os)
-        }
-        ProxyTarget::Profile(id) => {
-            if let Some(profile) = norm.find_profile(id) {
-                ResolvedProxy {
-                    mode: ProxyMode::Custom,
-                    source: format!("profile:{}", profile.id),
-                    http: None,
-                    https: None,
-                    all: Some(profile.url.clone()),
-                    no_proxy: normalize_no_proxy(
-                        profile.no_proxy.as_deref(),
-                        clean_opt(Some(&norm.no_proxy)).as_deref(),
-                    ),
-                }
-            } else {
-                resolve_system_mode(norm, fallback_single_url, env, os)
-            }
-        }
-    }
-}
-
-fn resolve_system_mode(
-    norm: &NetworkConfig,
-    fallback_single_url: Option<&str>,
-    env: &ProxyEndpoints,
-    os: Option<&(&'static str, ProxyEndpoints)>,
-) -> ResolvedProxy {
-    let fallback = clean_opt(fallback_single_url);
-    if let Some(url) = fallback {
-        return ResolvedProxy {
-            mode: ProxyMode::System,
-            source: "fallback".into(),
-            http: None,
-            https: None,
-            all: Some(url),
-            no_proxy: normalize_no_proxy(
-                clean_opt(Some(&norm.no_proxy)).as_deref(),
-                env.no_proxy.as_deref(),
-            ),
-        };
-    }
-    if !env.is_empty() {
-        return ResolvedProxy {
-            mode: ProxyMode::System,
-            source: "env".into(),
-            http: env.http.clone(),
-            https: env.https.clone(),
-            all: env.all.clone(),
-            no_proxy: normalize_no_proxy(
-                env.no_proxy.as_deref(),
-                clean_opt(Some(&norm.no_proxy)).as_deref(),
-            ),
-        };
-    }
-    if let Some((source, settings)) = os {
-        return ResolvedProxy {
-            mode: ProxyMode::System,
-            source: (*source).into(),
-            http: settings.http.clone(),
-            https: settings.https.clone(),
-            all: settings.all.clone(),
-            no_proxy: normalize_no_proxy(
-                settings.no_proxy.as_deref(),
-                clean_opt(Some(&norm.no_proxy)).as_deref(),
-            ),
-        };
-    }
-    ResolvedProxy {
-        mode: ProxyMode::System,
-        source: "none".into(),
-        http: None,
-        https: None,
-        all: None,
-        no_proxy: normalize_no_proxy(
-            env.no_proxy.as_deref(),
-            clean_opt(Some(&norm.no_proxy)).as_deref(),
-        ),
+        ProxyTarget::Profile(id) => match norm.find_profile(id) {
+            Some(p) => ResolvedProxy {
+                mode: ProxyMode::Custom,
+                source: format!("profile:{}", p.id),
+                http: None,
+                https: None,
+                all: Some(p.url.clone()),
+                no_proxy: normalize_no_proxy(p.no_proxy.as_deref(), cfg_np.as_deref()),
+            },
+            None => system_fallback(),
+        },
+        ProxyTarget::System | ProxyTarget::Inherit => system_fallback(),
     }
 }

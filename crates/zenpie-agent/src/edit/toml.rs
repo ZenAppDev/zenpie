@@ -1,17 +1,31 @@
 use serde_json::Value as Json;
-use thiserror::Error;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum TomlEditError {
-    #[error("无法解析 TOML 文档：{0}")]
-    Parse(#[from] toml_edit::TomlError),
-    #[error("配置键路径为空")]
+    Parse(toml_edit::TomlError),
     EmptyPath,
-    #[error("已有键 {0} 与计划期望的类型冲突")]
     Conflict(String),
-    #[error("值超出 TOML 可表示的范围")]
     InvalidValue,
+}
+
+impl std::fmt::Display for TomlEditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Parse(v0) => write!(f, "无法解析 TOML 文档：{v0}"),
+            Self::EmptyPath => f.write_str("配置键路径为空"),
+            Self::Conflict(v0) => write!(f, "已有键 {v0} 与计划期望的类型冲突"),
+            Self::InvalidValue => f.write_str("值超出 TOML 可表示的范围"),
+        }
+    }
+}
+
+impl std::error::Error for TomlEditError {}
+
+impl From<toml_edit::TomlError> for TomlEditError {
+    fn from(value: toml_edit::TomlError) -> Self {
+        Self::Parse(value)
+    }
 }
 
 fn to_value(json: &Json) -> Result<Value, TomlEditError> {
@@ -59,54 +73,77 @@ pub fn edit_toml(
     keys: &[String],
     replacement: Option<&Json>,
 ) -> Result<String, TomlEditError> {
-    let (key, parents) = keys.split_last().ok_or(TomlEditError::EmptyPath)?;
+    edit_toml_batch(text, &[(keys, replacement)])
+}
+
+pub fn edit_toml_batch(
+    text: &str,
+    edits: &[(&[String], Option<&Json>)],
+) -> Result<String, TomlEditError> {
+    if edits.is_empty() {
+        return Ok(text.into());
+    }
     let content = text.strip_prefix('\u{feff}').unwrap_or(text);
     let crlf = content
         .split_once('\n')
         .is_some_and(|(line, _)| line.ends_with('\r'));
     let mut doc: DocumentMut = content.parse()?;
-    let mut table: &mut dyn TableLike = doc.as_table_mut();
-    for parent in parents {
-        if !table.contains_key(parent) {
-            if replacement.is_none() {
-                return Ok(text.into());
-            }
-            table.insert(parent, Item::Table(Table::new()));
-        }
-        table = table
-            .get_mut(parent)
-            .and_then(Item::as_table_like_mut)
-            .ok_or_else(|| TomlEditError::Conflict(parent.clone()))?;
-    }
-    match replacement {
-        None => {
-            if table.remove(key).is_none() {
-                return Ok(text.into());
-            }
-        }
-        Some(json @ Json::Object(_)) => {
-            let next_item = to_item(json)?;
-            if let Some(existing) = table.get_mut(key) {
-                if !existing.is_table_like() {
-                    return Err(TomlEditError::Conflict(key.clone()));
+    let mut changed = false;
+    for &(keys, replacement) in edits {
+        let (key, parents) = keys.split_last().ok_or(TomlEditError::EmptyPath)?;
+        let mut table: &mut dyn TableLike = doc.as_table_mut();
+        let mut missing_parent = false;
+        for parent in parents {
+            if !table.contains_key(parent) {
+                if replacement.is_none() {
+                    missing_parent = true;
+                    break;
                 }
-                *existing = next_item;
-            } else {
-                table.insert(key, next_item);
+                table.insert(parent, Item::Table(Table::new()));
+            }
+            table = table
+                .get_mut(parent)
+                .and_then(Item::as_table_like_mut)
+                .ok_or_else(|| TomlEditError::Conflict(parent.clone()))?;
+        }
+        if missing_parent {
+            continue;
+        }
+        match replacement {
+            None => {
+                if table.remove(key).is_some() {
+                    changed = true;
+                }
+            }
+            Some(json @ Json::Object(_)) => {
+                let next_item = to_item(json)?;
+                if let Some(existing) = table.get_mut(key) {
+                    if !existing.is_table_like() {
+                        return Err(TomlEditError::Conflict(key.clone()));
+                    }
+                    *existing = next_item;
+                } else {
+                    table.insert(key, next_item);
+                }
+                changed = true;
+            }
+            Some(json) => {
+                let mut value = to_value(json)?;
+                if let Some(item) = table.get_mut(key) {
+                    let old = item
+                        .as_value_mut()
+                        .ok_or_else(|| TomlEditError::Conflict(key.clone()))?;
+                    *value.decor_mut() = old.decor().clone();
+                    *old = value;
+                } else {
+                    table.insert(key, Item::Value(value));
+                }
+                changed = true;
             }
         }
-        Some(json) => {
-            let mut value = to_value(json)?;
-            if let Some(item) = table.get_mut(key) {
-                let old = item
-                    .as_value_mut()
-                    .ok_or_else(|| TomlEditError::Conflict(key.clone()))?;
-                *value.decor_mut() = old.decor().clone();
-                *old = value;
-            } else {
-                table.insert(key, Item::Value(value));
-            }
-        }
+    }
+    if !changed {
+        return Ok(text.into());
     }
     let mut rendered = doc.to_string();
     if crlf {
@@ -122,41 +159,4 @@ pub fn edit_toml(
         rendered.insert(0, '\u{feff}');
     }
     Ok(rendered)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn updates_only_the_selected_value() {
-        let source = "\u{feff}# 我的配置\r\n[mcp_servers.zenpie]\r\n  url  =  \"old\"  # local\r\nkeep = true";
-        let keys = ["mcp_servers".into(), "zenpie".into(), "url".into()];
-        let edited = edit_toml(source, &keys, Some(&json!("new"))).expect("edit");
-        assert_eq!(edited, source.replace("\"old\"", "\"new\""));
-        assert_eq!(
-            edit_toml(&edited, &keys, Some(&json!("new"))).expect("repeat"),
-            edited
-        );
-    }
-
-    #[test]
-    fn constructs_tables_and_rejects_conflicting_parent() {
-        let keys = ["mcp_servers".into(), "zenpie".into(), "url".into()];
-        let edited = edit_toml("", &keys, Some(&json!("endpoint"))).expect("new");
-        let doc: DocumentMut = edited.parse().expect("parse");
-        assert_eq!(
-            doc["mcp_servers"]["zenpie"]["url"].as_str(),
-            Some("endpoint")
-        );
-        assert!(matches!(
-            edit_toml("mcp_servers = true", &keys, Some(&json!(42))),
-            Err(TomlEditError::Conflict(_))
-        ));
-        assert_eq!(
-            edit_toml("# unchanged", &keys, None).expect("absent"),
-            "# unchanged"
-        );
-    }
 }

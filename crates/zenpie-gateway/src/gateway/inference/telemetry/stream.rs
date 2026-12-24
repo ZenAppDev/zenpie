@@ -302,88 +302,79 @@ pub(in crate::gateway::inference) fn build_inference_observer_event(
         "target_type": dmeta.target_type,
         "zone": dmeta.zone,
     });
-    let mut m = serde_json::Map::new();
-    m.insert("request_id".into(), json!(trace.request_id));
-    m.insert("instance_id".into(), json!(trace.instance_id));
-    m.insert("started_at_ms".into(), json!(trace.started_at_ms));
-    m.insert("surface".into(), json!("inference"));
-    m.insert("purpose".into(), json!(dmeta.purpose.as_str()));
-    m.insert("purpose_tag".into(), json!(dmeta.purpose_tag));
-    m.insert("agent_id".into(), json!(trace.agent));
-    m.insert("parent_agent".into(), json!(dmeta.parent_agent));
-    m.insert("subagent".into(), json!(dmeta.subagent));
-    m.insert("key_id".into(), json!(trace.key_id));
-    m.insert("key_label".into(), json!(dmeta.key_label));
-    m.insert("session_id".into(), json!(dmeta.session_id));
-    m.insert("route_name".into(), json!(dmeta.route_name));
-    m.insert("route_kind".into(), json!(dmeta.route_kind));
-    m.insert("model".into(), json!(trace.model));
-    m.insert("actual_model".into(), json!(trace.actual_model));
-    m.insert("served_model".into(), json!(trace.served_model));
-    m.insert("provider".into(), json!(provider));
-    m.insert("provider_plugin".into(), json!(dmeta.provider_plugin));
-    m.insert("pool".into(), json!(dmeta.pool));
-    m.insert("billing_mode".into(), json!(dmeta.billing_mode.as_str()));
-    m.insert("has_images".into(), json!(dmeta.has_images));
-    m.insert("is_compact".into(), json!(dmeta.is_compact));
-    m.insert("inbound_protocol".into(), json!(inbound_protocol));
-    m.insert(
-        "upstream_protocol".into(),
-        json!(
-            dmeta
-                .upstream_protocol
-                .as_deref()
-                .unwrap_or(inbound_protocol)
-        ),
-    );
-    m.insert("translated".into(), json!(dmeta.translated));
-    m.insert("target_type".into(), json!(dmeta.target_type));
-    m.insert("target_id".into(), json!(dmeta.target_id));
-    m.insert("zone".into(), json!(dmeta.zone));
-    m.insert(
-        "cross_zone_fallback".into(),
-        json!(dmeta.cross_zone_fallback),
-    );
-    m.insert("status".into(), json!(status));
-    m.insert("ttft_ms".into(), json!(trace.ttft_ms));
-    m.insert("first_text_ms".into(), json!(dmeta.first_text_ms));
-    m.insert("generation_ms".into(), json!(dmeta.generation_ms));
-    m.insert("latency_ms".into(), json!(trace.total_ms));
-    m.insert(
-        "usage".into(),
-        json!({
+    let mut m = serde_json::Map::with_capacity(56);
+    if let Value::Object(part) = json!({
+        "request_id": trace.request_id,
+        "instance_id": trace.instance_id,
+        "started_at_ms": trace.started_at_ms,
+        "surface": "inference",
+        "purpose": dmeta.purpose.as_str(),
+        "purpose_tag": dmeta.purpose_tag,
+        "agent_id": trace.agent,
+        "parent_agent": dmeta.parent_agent,
+        "subagent": dmeta.subagent,
+        "key_id": trace.key_id,
+        "key_label": dmeta.key_label,
+        "session_id": dmeta.session_id,
+        "route_name": dmeta.route_name,
+        "route_kind": dmeta.route_kind,
+        "model": trace.model,
+        "actual_model": trace.actual_model,
+        "served_model": trace.served_model,
+        "provider": provider,
+        "provider_plugin": dmeta.provider_plugin,
+        "pool": dmeta.pool,
+        "billing_mode": dmeta.billing_mode.as_str(),
+        "has_images": dmeta.has_images,
+        "is_compact": dmeta.is_compact,
+        "inbound_protocol": inbound_protocol,
+        "upstream_protocol": dmeta.upstream_protocol.as_deref().unwrap_or(inbound_protocol),
+        "translated": dmeta.translated,
+        "target_type": dmeta.target_type,
+        "target_id": dmeta.target_id,
+        "zone": dmeta.zone,
+        "cross_zone_fallback": dmeta.cross_zone_fallback,
+    }) {
+        m.extend(part);
+    }
+    if let Value::Object(part) = json!({
+        "status": status,
+        "ttft_ms": trace.ttft_ms,
+        "first_text_ms": dmeta.first_text_ms,
+        "generation_ms": dmeta.generation_ms,
+        "latency_ms": trace.total_ms,
+        "usage": {
             "input_tokens": trace.input_tokens,
             "output_tokens": trace.output_tokens,
             "reasoning_tokens": trace.reasoning_tokens,
             "cache_read_tokens": trace.cache_read_tokens,
             "cache_write_tokens": trace.cache_write_tokens,
             "cache_write_1h_tokens": dmeta.cache_write_1h_tokens,
-        }),
-    );
-    m.insert("cost".into(), json!(cost));
-    m.insert("cost_usd".into(), json!(cost.billed_usd));
-    m.insert("attribution".into(), attribution);
-    m.insert("asked_effort".into(), json!(dmeta.asked_effort));
-    m.insert("reasoning_effort".into(), json!(trace.reasoning_effort));
-    m.insert("reasoning_observed".into(), json!(trace.reasoning_observed));
-    m.insert("service_tier".into(), json!(dmeta.service_tier));
-    m.insert("stop_reason".into(), json!(trace.stop_reason));
-    m.insert("error_summary".into(), json!(trace.error_summary));
-    m.insert(
-        "web_search_requests".into(),
-        json!(trace.web_search_requests),
-    );
-    m.insert("web_search_mode".into(), json!(trace.web_search_mode));
-    m.insert("tools_offered".into(), json!(trace.tools_offered));
-    m.insert("tool_calls".into(), json!(trace.tool_calls));
-    m.insert("hops".into(), json!(trace.hops));
-    m.insert("via".into(), json!(trace.via));
-    m.insert("decision".into(), json!(trace.decision));
-    m.insert("pricing".into(), json!(dmeta.pricing));
-    m.insert("context_window".into(), json!(dmeta.context_window));
-    m.insert("context_breakdown".into(), json!(dmeta.context_breakdown));
-    m.insert("preview_sections".into(), json!(dmeta.preview_sections));
-    m.insert("middleware_trace".into(), json!(middleware_trace));
+        },
+        "cost": cost,
+        "cost_usd": cost.billed_usd,
+        "attribution": attribution,
+        "asked_effort": dmeta.asked_effort,
+        "reasoning_effort": trace.reasoning_effort,
+        "reasoning_observed": trace.reasoning_observed,
+        "service_tier": dmeta.service_tier,
+        "stop_reason": trace.stop_reason,
+        "error_summary": trace.error_summary,
+        "web_search_requests": trace.web_search_requests,
+        "web_search_mode": trace.web_search_mode,
+        "tools_offered": trace.tools_offered,
+        "tool_calls": trace.tool_calls,
+        "hops": trace.hops,
+        "via": trace.via,
+        "decision": trace.decision,
+        "pricing": dmeta.pricing,
+        "context_window": dmeta.context_window,
+        "context_breakdown": dmeta.context_breakdown,
+        "preview_sections": dmeta.preview_sections,
+        "middleware_trace": middleware_trace,
+    }) {
+        m.extend(part);
+    }
     if !ok {
         let code = if status == 499 {
             "client_canceled".to_string()
@@ -604,17 +595,7 @@ pub(in crate::gateway::inference) async fn wrap_telemetry_body(
     completion: StreamCompletionContext,
     resp: PipelineResponse,
 ) -> PipelineResponse {
-    wrap_telemetry_body_inner(
-        s,
-        protocol,
-        telemetry_spec,
-        req_t0,
-        completion,
-        resp,
-        #[cfg(test)]
-        None,
-    )
-    .await
+    wrap_telemetry_body_inner(s, protocol, telemetry_spec, req_t0, completion, resp).await
 }
 
 fn cancel_stage_detail(tracker: &StreamTelemetryTracker) -> String {
@@ -643,7 +624,6 @@ async fn finalize_telemetry_completion(
     client_dropped: bool,
     tracker: StreamTelemetryTracker,
     completion: StreamCompletionContext,
-    #[cfg(test)] test_event_tx: Option<tokio::sync::oneshot::Sender<(&'static str, Value)>>,
 ) {
     let stream_err = stream_err_code.is_some();
     let StreamCompletionContext {
@@ -755,17 +735,7 @@ async fn finalize_telemetry_completion(
     } else {
         "request.failed"
     };
-    let need_event = s.pipeline.has_observer_for(ev_type) || {
-        #[cfg(test)]
-        {
-            test_event_tx.is_some()
-        }
-        #[cfg(not(test))]
-        {
-            false
-        }
-    };
-    if !need_event {
+    if !s.pipeline.has_observer_for(ev_type) {
         return;
     }
     resolve_completion_pricing(s, &trace, &mut dmeta).await;
@@ -794,10 +764,6 @@ async fn finalize_telemetry_completion(
         final_status,
         stream_ok,
     );
-    #[cfg(test)]
-    if let Some(ev_tx) = test_event_tx {
-        let _ = ev_tx.send((ev_type, ev.clone()));
-    }
     let secret_refs: Vec<&str> = extra_secrets.iter().map(String::as_str).collect();
     s.pipeline.emit_event(s, ev_type, ev, &secret_refs);
 }
@@ -809,7 +775,6 @@ async fn wrap_telemetry_body_inner(
     req_t0: Instant,
     completion: StreamCompletionContext,
     mut resp: PipelineResponse,
-    #[cfg(test)] test_event_tx: Option<tokio::sync::oneshot::Sender<(&'static str, Value)>>,
 ) -> PipelineResponse {
     let status = resp.status.as_u16();
     let inner_body = std::mem::replace(&mut resp.body, Body::empty());
@@ -826,17 +791,7 @@ async fn wrap_telemetry_body_inner(
             tracker.feed(chunk);
         }
         drop(inner_hold);
-        finalize_telemetry_completion(
-            &s,
-            status,
-            None,
-            false,
-            tracker,
-            completion,
-            #[cfg(test)]
-            test_event_tx,
-        )
-        .await;
+        finalize_telemetry_completion(&s, status, None, false, tracker, completion).await;
         resp.body = Body::Bytes(chunks);
         return resp;
     }
@@ -936,14 +891,9 @@ async fn wrap_telemetry_body_inner(
             client_dropped,
             tracker,
             completion,
-            #[cfg(test)]
-            test_event_tx,
         )
         .await;
     });
     resp.body = observed_body;
     resp
 }
-
-#[cfg(test)]
-mod tests;

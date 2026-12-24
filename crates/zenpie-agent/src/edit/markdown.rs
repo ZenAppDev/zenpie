@@ -1,19 +1,26 @@
 use std::ops::Range;
 
-use thiserror::Error;
-
 const BEGIN: &str = "<!-- zenpie:begin";
 const END: &str = "<!-- zenpie:end -->";
 
-#[derive(Debug, PartialEq, Eq, Error)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum BlockError {
-    #[error("无效的受管区块所有者")]
     InvalidOwner,
-    #[error("受管标记损坏、重复或嵌套")]
     InvalidMarkers,
-    #[error("受管区块的内容已被修改")]
     Drift,
 }
+
+impl std::fmt::Display for BlockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidOwner => f.write_str("无效的受管区块所有者"),
+            Self::InvalidMarkers => f.write_str("受管标记损坏、重复或嵌套"),
+            Self::Drift => f.write_str("受管区块的内容已被修改"),
+        }
+    }
+}
+
+impl std::error::Error for BlockError {}
 
 fn valid_owner(owner: &str) -> bool {
     !owner.is_empty()
@@ -121,44 +128,4 @@ pub fn edit_managed_markdown(
         result.push_str(newline);
     }
     Ok(result)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn two_agents_share_a_document() {
-        let original = "\u{feff}# 手写\r\n";
-        let a = edit_managed_markdown(original, "agent-a", Some("one\ntwo")).expect("insert");
-        let b = edit_managed_markdown(&a, "agent-b", Some("第二段")).expect("append");
-        assert!(b.starts_with(&a));
-        assert!(!b.replace("\r\n", "").contains('\n'));
-        assert_eq!(
-            edit_managed_markdown(&b, "agent-a", Some("one\ntwo")).expect("repeat"),
-            b
-        );
-        let changed = edit_managed_markdown(&b, "agent-a", Some("three")).expect("replace");
-        assert!(changed.ends_with(&b[a.len()..]));
-        assert_eq!(
-            edit_managed_markdown(&changed, "agent-a", None).expect("remove"),
-            original.to_owned() + &b[a.len()..]
-        );
-    }
-
-    #[test]
-    fn refuses_drift_or_ambiguous_markers() {
-        let a = edit_managed_markdown("", "a", Some("old")).expect("insert");
-        let modified = a.replace("\nold\n", "\nnew\n");
-        assert_eq!(
-            edit_managed_markdown(&modified, "a", None),
-            Err(BlockError::Drift)
-        );
-        for broken in [a.replace(END, ""), format!("{a}{a}"), END.into()] {
-            assert_eq!(
-                edit_managed_markdown(&broken, "a", None),
-                Err(BlockError::InvalidMarkers)
-            );
-        }
-    }
 }

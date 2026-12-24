@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -41,16 +42,12 @@ fn cache_path(cache_dir: &Path, source: &str) -> PathBuf {
     cache_dir.join("discovery").join(format!("{source}.json"))
 }
 
-fn load_cache(cache_dir: &Path, source: &str) -> IndexCache {
-    zenpie_x::load_cache_json(&cache_path(cache_dir, source)).unwrap_or_default()
+fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DiscoveryError> {
+    zenpie_x::atomic_write(path, &zenpie_x::json::to_vec(value).map_err(io)?).map_err(io)
 }
 
-fn save_cache(cache_dir: &Path, source: &str, c: &IndexCache) -> Result<(), DiscoveryError> {
-    zenpie_x::atomic_write(
-        &cache_path(cache_dir, source),
-        &zenpie_x::json::to_vec(c).map_err(io)?,
-    )
-    .map_err(io)
+fn load_cache(cache_dir: &Path, source: &str) -> IndexCache {
+    zenpie_x::load_cache_json(&cache_path(cache_dir, source)).unwrap_or_default()
 }
 
 pub fn remove_source_cache(cache_dir: &Path, source: &str) {
@@ -80,11 +77,10 @@ pub fn read_cached_index(
         remove_source_cache(cache_dir, &source.id);
         return None;
     };
-    let stale = now.saturating_sub(cache.fetched_at) >= fresh_ttl_secs;
     Some(CachedIndex {
         index,
         fetched_at: cache.fetched_at,
-        stale,
+        stale: now.saturating_sub(cache.fetched_at) >= fresh_ttl_secs,
         rate_limit_until: cache.rate_limit_until,
         etag: cache.etag,
     })
@@ -124,7 +120,6 @@ impl IndexSyncCoordinator {
                 rate_limit_until: cached.rate_limit_until,
             });
         }
-
         self.in_flight
             .run(
                 &source.id,
@@ -150,6 +145,13 @@ pub async fn fetch_index(
     .await
 }
 
+fn header_u64(resp: &reqwest::Response, name: &str) -> Option<u64> {
+    resp.headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+}
+
 async fn fetch_index_inner(
     client: &reqwest::Client,
     source: &Source,
@@ -158,31 +160,25 @@ async fn fetch_index_inner(
     timeout: Duration,
 ) -> Result<FetchedIndex, DiscoveryError> {
     let mut cache = load_cache(cache_dir, &source.id);
+    let from_cache = |c: &IndexCache, outcome| -> Result<FetchedIndex, DiscoveryError> {
+        Ok(FetchedIndex {
+            index: RegistryIndex::parse(c.body.as_bytes(), source)?,
+            outcome,
+            fetched_at: c.fetched_at,
+            rate_limit_until: c.rate_limit_until,
+        })
+    };
     if let Some(until) = cache.rate_limit_until
         && now < until
         && !cache.body.is_empty()
-        && let Ok(index) = RegistryIndex::parse(cache.body.as_bytes(), source)
+        && let Ok(hit) = from_cache(&cache, FetchOutcome::Offline)
     {
-        return Ok(FetchedIndex {
-            index,
-            outcome: FetchOutcome::Offline,
-            fetched_at: cache.fetched_at,
-            rate_limit_until: Some(until),
-        });
+        return Ok(hit);
     }
-
     let mut req = client.get(&source.index_url).timeout(timeout);
     if let Some(etag) = cache.etag.as_deref().filter(|_| !cache.body.is_empty()) {
         req = req.header("if-none-match", etag);
     }
-    let from_cache = |cache: &IndexCache, outcome| -> Result<FetchedIndex, DiscoveryError> {
-        Ok(FetchedIndex {
-            index: RegistryIndex::parse(cache.body.as_bytes(), source)?,
-            outcome,
-            fetched_at: cache.fetched_at,
-            rate_limit_until: cache.rate_limit_until,
-        })
-    };
     let resp = match req.send().await {
         Ok(r) => r,
         Err(e) if !cache.body.is_empty() => {
@@ -192,29 +188,19 @@ async fn fetch_index_inner(
         Err(e) => return Err(DiscoveryError::Http(e.to_string())),
     };
     let status = resp.status().as_u16();
+    let path = cache_path(cache_dir, &source.id);
     if status == 304 && !cache.body.is_empty() {
         cache.fetched_at = now;
         cache.rate_limit_until = None;
-        let _ = save_cache(cache_dir, &source.id, &cache);
+        let _ = save_json(&path, &cache);
         return from_cache(&cache, FetchOutcome::NotModified);
     }
     if status == 403 || status == 429 {
-        let reset_at = resp
-            .headers()
-            .get("x-ratelimit-reset")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<u64>().ok())
-            .or_else(|| {
-                resp.headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .map(|secs| now.saturating_add(secs))
-            });
-        let until = reset_at.unwrap_or_else(|| now.saturating_add(60));
+        let reset_at = header_u64(&resp, "x-ratelimit-reset")
+            .or_else(|| header_u64(&resp, "retry-after").map(|s| now.saturating_add(s)));
         if !cache.body.is_empty() {
-            cache.rate_limit_until = Some(until);
-            let _ = save_cache(cache_dir, &source.id, &cache);
+            cache.rate_limit_until = Some(reset_at.unwrap_or_else(|| now.saturating_add(60)));
+            let _ = save_json(&path, &cache);
             if let Ok(fallback) = from_cache(&cache, FetchOutcome::Offline) {
                 return Ok(fallback);
             }
@@ -242,16 +228,18 @@ async fn fetch_index_inner(
         .await
         .map_err(|e| DiscoveryError::Http(e.to_string()))?;
     let index = RegistryIndex::parse(&body, source)?;
-    cache.etag = etag;
-    cache.body = String::from_utf8_lossy(&body).into_owned();
-    cache.revision = index.revision;
-    cache.fetched_at = now;
-    cache.rate_limit_until = None;
-    save_cache(cache_dir, &source.id, &cache)?;
+    cache = IndexCache {
+        etag,
+        body: String::from_utf8_lossy(&body).into_owned(),
+        revision: index.revision,
+        fetched_at: now,
+        rate_limit_until: None,
+    };
+    save_json(&path, &cache)?;
     Ok(FetchedIndex {
         index,
         outcome: FetchOutcome::Fetched,
-        fetched_at: cache.fetched_at,
+        fetched_at: now,
         rate_limit_until: None,
     })
 }
@@ -340,105 +328,91 @@ impl UpdateSummaryCache {
         host_version: Version,
         policy: &HostPolicy,
     ) -> String {
-        let mut buf = Vec::with_capacity(512);
-        buf.extend_from_slice(b"schema:");
-        buf.extend_from_slice(&Self::SCHEMA_VERSION.to_le_bytes());
-        buf.extend_from_slice(b"\nhost:");
-        buf.extend_from_slice(host_version.to_string().as_bytes());
-        buf.extend_from_slice(if policy.allow_dylib_plugins {
-            b"|dylib:1\n"
-        } else {
-            b"|dylib:0\n"
-        });
-
-        let mut sorted_installed: Vec<(&Manifest, Option<&InstallState>)> = installed.to_vec();
-        sorted_installed.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id).then(a.version.cmp(&b.version)));
-        for (m, state) in sorted_installed {
-            buf.extend_from_slice(b"p:");
-            buf.extend_from_slice(m.id.as_bytes());
-            buf.extend_from_slice(b"|");
-            buf.extend_from_slice(m.version.as_bytes());
-            buf.extend_from_slice(b"|");
-            buf.extend_from_slice(normalize_repository(&m.repository).as_bytes());
-            buf.extend_from_slice(b"|slots:");
-            let slots: BTreeSet<(String, String)> = m
+        let mut s = String::with_capacity(512);
+        let _ = writeln!(
+            s,
+            "schema:{}\nhost:{host_version}|dylib:{}",
+            Self::SCHEMA_VERSION,
+            u8::from(policy.allow_dylib_plugins)
+        );
+        let mut sorted = installed.to_vec();
+        sorted.sort_by(|(a, _), (b, _)| a.id.cmp(&b.id).then(a.version.cmp(&b.version)));
+        for (m, state) in sorted {
+            let slots: BTreeSet<_> = m
                 .modules
                 .iter()
                 .map(|md| {
                     (
-                        md.slot.as_str().to_string(),
+                        md.slot.as_str(),
                         format!("{:?}", md.cardinality).to_lowercase(),
                     )
                 })
                 .collect();
+            let _ = write!(
+                s,
+                "p:{}|{}|{}|slots:",
+                m.id,
+                m.version,
+                normalize_repository(&m.repository)
+            );
             for (slot, card) in slots {
-                buf.extend_from_slice(slot.as_bytes());
-                buf.extend_from_slice(b":");
-                buf.extend_from_slice(card.as_bytes());
-                buf.extend_from_slice(b",");
+                let _ = write!(s, "{slot}:{card},");
             }
             match state {
                 Some(st) => {
-                    buf.extend_from_slice(b"|st:");
-                    buf.extend_from_slice(st.origin_kind.as_bytes());
-                    buf.extend_from_slice(b"|");
-                    buf.extend_from_slice(st.source_id.as_deref().unwrap_or("").as_bytes());
-                    buf.extend_from_slice(b"|");
-                    buf.extend_from_slice(normalize_repository(&st.repository).as_bytes());
-                    buf.extend_from_slice(if st.pinned { b"|pin:1\n" } else { b"|pin:0\n" });
+                    let _ = writeln!(
+                        s,
+                        "|st:{}|{}|{}|pin:{}",
+                        st.origin_kind,
+                        st.source_id.as_deref().unwrap_or(""),
+                        normalize_repository(&st.repository),
+                        u8::from(st.pinned)
+                    );
                 }
-                None => buf.extend_from_slice(b"|st:none\n"),
+                None => {
+                    let _ = writeln!(s, "|st:none");
+                }
             }
         }
-
         for (src_id, idx) in indexes {
-            buf.extend_from_slice(b"s:");
-            buf.extend_from_slice(src_id.as_bytes());
-            buf.extend_from_slice(b"|");
-            buf.extend_from_slice(normalize_repository(&idx.repository).as_bytes());
-            buf.extend_from_slice(b"|");
-            buf.extend_from_slice(&idx.revision.to_le_bytes());
-            buf.extend_from_slice(b"\n");
+            let _ = writeln!(
+                s,
+                "s:{src_id}|{}|{}",
+                normalize_repository(&idx.repository),
+                idx.revision
+            );
             let mut entries: Vec<&RegistryEntry> = idx.plugins.iter().collect();
             entries.sort_by(|a, b| a.id.cmp(&b.id));
             for e in entries {
-                buf.extend_from_slice(b"e:");
-                buf.extend_from_slice(e.id.as_bytes());
-                buf.extend_from_slice(b"|");
-                buf.extend_from_slice(e.version.as_bytes());
-                buf.extend_from_slice(b"|");
-                buf.extend_from_slice(e.abi_version.as_bytes());
-                buf.extend_from_slice(b"|");
-                buf.extend_from_slice(e.min_host_version.as_deref().unwrap_or("").as_bytes());
-                buf.extend_from_slice(b"|");
-                buf.extend_from_slice(format!("{:?}", e.kind).as_bytes());
-                buf.extend_from_slice(b"|t:");
                 let mut targets: Vec<&str> = e.targets.iter().map(String::as_str).collect();
                 targets.sort_unstable();
-                for t in targets {
-                    buf.extend_from_slice(t.as_bytes());
-                    buf.extend_from_slice(b",");
-                }
-                buf.extend_from_slice(b"|sl:");
                 let slots: BTreeSet<(&str, &str)> = e
                     .slots
                     .iter()
-                    .map(|s| (s.slot.as_str(), s.cardinality.as_str()))
+                    .map(|sl| (sl.slot.as_str(), sl.cardinality.as_str()))
                     .collect();
+                let _ = write!(
+                    s,
+                    "e:{}|{}|{}|{}|{:?}|t:{}|sl:",
+                    e.id,
+                    e.version,
+                    e.abi_version,
+                    e.min_host_version.as_deref().unwrap_or(""),
+                    e.kind,
+                    targets.join(",")
+                );
                 for (slot, card) in slots {
-                    buf.extend_from_slice(slot.as_bytes());
-                    buf.extend_from_slice(b":");
-                    buf.extend_from_slice(card.as_bytes());
-                    buf.extend_from_slice(b",");
+                    let _ = write!(s, "{slot}:{card},");
                 }
-                buf.extend_from_slice(b"|sum:");
-                buf.extend_from_slice(e.summary.as_deref().unwrap_or("").as_bytes());
-                buf.extend_from_slice(b"|cl:");
-                buf.extend_from_slice(e.changelog_url.as_deref().unwrap_or("").as_bytes());
-                buf.extend_from_slice(b"\n");
+                let _ = writeln!(
+                    s,
+                    "|sum:{}|cl:{}",
+                    e.summary.as_deref().unwrap_or(""),
+                    e.changelog_url.as_deref().unwrap_or("")
+                );
             }
         }
-        package::sha256_hex(&buf)
+        package::sha256_hex(s.as_bytes())
     }
 
     pub fn load_matching(cache_dir: &Path, fingerprint: &str) -> Option<Self> {
@@ -448,8 +422,7 @@ impl UpdateSummaryCache {
     }
 
     pub fn save(&self, cache_dir: &Path) -> Result<(), DiscoveryError> {
-        let bytes = zenpie_x::json::to_vec(self).map_err(io)?;
-        zenpie_x::atomic_write(&update_summary_path(cache_dir), &bytes).map_err(io)
+        save_json(&update_summary_path(cache_dir), self)
     }
 
     pub fn invalidate(cache_dir: &Path) {
@@ -477,6 +450,14 @@ fn package_lru_path(cache_dir: &Path) -> PathBuf {
     cache_dir.join("packages").join(".lru.json")
 }
 
+fn load_lru(cache_dir: &Path) -> PackageLruIndex {
+    zenpie_x::load_cache_json(&package_lru_path(cache_dir)).unwrap_or_default()
+}
+
+fn save_lru(cache_dir: &Path, lru: &PackageLruIndex) {
+    let _ = save_json(&package_lru_path(cache_dir), lru);
+}
+
 pub fn package_cache_get(cache_dir: &Path, expected_sha256: &str) -> Option<Vec<u8>> {
     let sha = expected_sha256.to_ascii_lowercase();
     if !valid_sha256_hex(&sha) {
@@ -488,25 +469,20 @@ pub fn package_cache_get(cache_dir: &Path, expected_sha256: &str) -> Option<Vec<
     if actual != sha {
         tracing::warn!(sha = %sha, actual = %actual, "归档缓存 SHA-256 校验失败，已自动清理");
         let _ = zenpie_x::remove_if_exists(&path);
-        let mut lru: PackageLruIndex =
-            zenpie_x::load_cache_json(&package_lru_path(cache_dir)).unwrap_or_default();
+        let mut lru = load_lru(cache_dir);
         lru.entries.remove(&sha);
-        if let Ok(b) = zenpie_x::json::to_vec(&lru) {
-            let _ = zenpie_x::atomic_write(&package_lru_path(cache_dir), &b);
-        }
+        save_lru(cache_dir, &lru);
         return None;
     }
     let now = zenpie_x::now_unix_secs();
-    let mut lru: PackageLruIndex =
-        zenpie_x::load_cache_json(&package_lru_path(cache_dir)).unwrap_or_default();
-    let needs_lru_update = lru.entries.get(&sha).is_none_or(|(last_ts, len)| {
-        now.saturating_sub(*last_ts) >= 3600 || *len != bytes.len() as u64
-    });
-    if needs_lru_update {
+    let mut lru = load_lru(cache_dir);
+    if lru
+        .entries
+        .get(&sha)
+        .is_none_or(|(ts, len)| now.saturating_sub(*ts) >= 3600 || *len != bytes.len() as u64)
+    {
         lru.entries.insert(sha, (now, bytes.len() as u64));
-        if let Ok(b) = zenpie_x::json::to_vec(&lru) {
-            let _ = zenpie_x::atomic_write(&package_lru_path(cache_dir), &b);
-        }
+        save_lru(cache_dir, &lru);
     }
     Some(bytes)
 }
@@ -530,52 +506,29 @@ pub fn package_cache_put(
             actual,
         });
     }
-    let path = package_file_path(cache_dir, &sha);
-    zenpie_x::atomic_write(&path, bytes).map_err(io)?;
-
+    zenpie_x::atomic_write(&package_file_path(cache_dir, &sha), bytes).map_err(io)?;
     let now = zenpie_x::now_unix_secs();
-    let mut lru: PackageLruIndex =
-        zenpie_x::load_cache_json(&package_lru_path(cache_dir)).unwrap_or_default();
+    let mut lru = load_lru(cache_dir);
     lru.entries.insert(sha.clone(), (now, bytes.len() as u64));
-
     lru.entries
         .retain(|k, _| package_file_path(cache_dir, k).is_file());
-
-    let stale_keys: Vec<String> = lru
+    let mut total: u64 = lru.entries.values().map(|(_, len)| *len).sum();
+    let mut victims: Vec<(u64, String, u64)> = lru
         .entries
         .iter()
-        .filter(|(k, (ts, _))| {
-            *k != &sha && now.saturating_sub(*ts) > DEFAULT_PACKAGE_CACHE_STALE_SECS
-        })
-        .map(|(k, _)| k.clone())
+        .filter(|(k, _)| *k != &sha)
+        .map(|(k, (ts, len))| (*ts, k.clone(), *len))
         .collect();
-    for k in stale_keys {
+    victims.sort_by_key(|(ts, _, _)| *ts);
+    for (ts, k, len) in victims {
+        if now.saturating_sub(ts) <= DEFAULT_PACKAGE_CACHE_STALE_SECS && total <= max_bytes {
+            break;
+        }
         let _ = zenpie_x::remove_if_exists(&package_file_path(cache_dir, &k));
         lru.entries.remove(&k);
+        total = total.saturating_sub(len);
     }
-
-    let mut total: u64 = lru.entries.values().map(|(_, len)| *len).sum();
-    if total > max_bytes {
-        let mut victims: Vec<(u64, String, u64)> = lru
-            .entries
-            .iter()
-            .filter(|(k, _)| *k != &sha)
-            .map(|(k, (ts, len))| (*ts, k.clone(), *len))
-            .collect();
-        victims.sort_by_key(|(ts, _, _)| *ts);
-        for (_, k, len) in victims {
-            if total <= max_bytes {
-                break;
-            }
-            let _ = zenpie_x::remove_if_exists(&package_file_path(cache_dir, &k));
-            lru.entries.remove(&k);
-            total = total.saturating_sub(len);
-        }
-    }
-
-    if let Ok(b) = zenpie_x::json::to_vec(&lru) {
-        let _ = zenpie_x::atomic_write(&package_lru_path(cache_dir), &b);
-    }
+    save_lru(cache_dir, &lru);
     Ok(())
 }
 

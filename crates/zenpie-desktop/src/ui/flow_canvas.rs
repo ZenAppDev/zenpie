@@ -1,0 +1,252 @@
+pub use view::FlowCanvasView;
+
+pub const CANVAS_STAGE_HEIGHT_PX: f32 = 224.0;
+
+pub const MAX_AGENT_NODES: usize = 5;
+
+pub const MAX_PROVIDER_NODES: usize = 5;
+
+pub const LIVE_TPS_WINDOW_MS: u64 = 90_000;
+
+pub const COMPLETION_EXIT_SECS: f32 = 0.8;
+
+pub const LIVE_PULSE_CYCLE_SECS: f32 = 1.15;
+
+pub const HUB_RIPPLE_SECS: f32 = 1.05;
+
+pub const METER_TICK_COUNT: usize = 12;
+
+pub const MAX_CONCURRENT_FLIGHTS: usize = 18;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Vec2 {
+    #[inline]
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    #[inline]
+    pub fn dist_sq(self, other: Self) -> f32 {
+        let dx = self.x - other.x;
+        let dy = self.y - other.y;
+        dx * dx + dy * dy
+    }
+
+    #[inline]
+    pub fn dist(self, other: Self) -> f32 {
+        self.dist_sq(other).sqrt()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CubicBezier {
+    pub p0: Vec2,
+    pub p1: Vec2,
+    pub p2: Vec2,
+    pub p3: Vec2,
+}
+
+impl CubicBezier {
+    pub fn agent_to_hub(agent_port: Vec2, ingress: Vec2) -> Self {
+        let dx = (ingress.x - agent_port.x).max(24.0);
+        Self {
+            p0: agent_port,
+            p1: Vec2::new(agent_port.x + dx * 0.48, agent_port.y),
+            p2: Vec2::new(ingress.x - dx * 0.44, ingress.y),
+            p3: ingress,
+        }
+    }
+
+    pub fn hub_to_provider(egress: Vec2, provider_port: Vec2) -> Self {
+        let dx = (provider_port.x - egress.x).max(24.0);
+        Self {
+            p0: egress,
+            p1: Vec2::new(egress.x + dx * 0.44, egress.y),
+            p2: Vec2::new(provider_port.x - dx * 0.48, provider_port.y),
+            p3: provider_port,
+        }
+    }
+
+    #[inline]
+    pub fn point_at(&self, t: f32) -> Vec2 {
+        let t = t.clamp(0.0, 1.0);
+        let u = 1.0 - t;
+        let uu = u * u;
+        let tt = t * t;
+        let b0 = uu * u;
+        let b1 = 3.0 * uu * t;
+        let b2 = 3.0 * u * tt;
+        let b3 = tt * t;
+        Vec2::new(
+            b0 * self.p0.x + b1 * self.p1.x + b2 * self.p2.x + b3 * self.p3.x,
+            b0 * self.p0.y + b1 * self.p1.y + b2 * self.p2.y + b3 * self.p3.y,
+        )
+    }
+}
+
+#[inline]
+pub fn ease_in_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        let f = -2.0 * t + 2.0;
+        1.0 - (f * f * f) * 0.5
+    }
+}
+
+#[inline]
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let u = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - u * u * u
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodePosition {
+    pub key: String,
+
+    pub port: Vec2,
+
+    pub pill_bounds: (f32, f32, f32, f32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoverTarget {
+    Agent(String),
+    Provider(String),
+    Hub,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowLayout {
+    pub width: f32,
+    pub height: f32,
+    pub hub_center: Vec2,
+    pub hub_radius: f32,
+    pub halo_radius: f32,
+    pub ingress: Vec2,
+    pub egress: Vec2,
+    pub agents: Vec<NodePosition>,
+    pub providers: Vec<NodePosition>,
+}
+
+pub fn lane_y_positions(count: usize, height: f32, pill_h: f32) -> Vec<f32> {
+    if count == 0 {
+        return Vec::new();
+    }
+    if count == 1 {
+        return vec![height * 0.50];
+    }
+    let pad_y = (pill_h * 0.5 + 16.0).min(height * 0.22);
+    let usable = (height - pad_y * 2.0).max(24.0);
+    let ideal_step = pill_h + 12.0;
+    let total_span = (ideal_step * (count - 1) as f32).min(usable);
+    let top_y = (height - total_span) * 0.5;
+    let step = total_span / (count - 1) as f32;
+    (0..count).map(|i| top_y + step * i as f32).collect()
+}
+
+impl FlowLayout {
+    pub fn compute<S: AsRef<str>>(
+        width: f32,
+        height: f32,
+        agent_keys: &[S],
+        provider_keys: &[S],
+    ) -> Self {
+        let w = width.max(360.0);
+        let h = height.max(180.0);
+
+        let hub_center = Vec2::new(w * 0.50, h * 0.50);
+        let hub_radius = (h * 0.172).clamp(32.0, 42.0).min(w * 0.085);
+        let halo_radius = hub_radius * 1.48;
+        let socket_offset = hub_radius + 7.0;
+        let ingress = Vec2::new(hub_center.x - socket_offset, hub_center.y);
+        let egress = Vec2::new(hub_center.x + socket_offset, hub_center.y);
+
+        let side_pad = (w * 0.036).clamp(16.0, 40.0);
+        let max_side_w = (ingress.x - side_pad - 56.0).clamp(112.0, 216.0);
+        let agent_w = (w * 0.19).clamp(124.0, 178.0).min(max_side_w);
+        let provider_w = (w * 0.22).clamp(140.0, 212.0).min(max_side_w);
+
+        let agent_pill_h = if agent_keys.len() >= 5 { 34.0 } else { 38.0 };
+        let provider_pill_h = if provider_keys.len() >= 5 { 38.0 } else { 44.0 };
+        let layout_side =
+            |keys: &[S], pill_h: f32, side_w: f32, is_left: bool| -> Vec<NodePosition> {
+                let ys = lane_y_positions(keys.len(), h, pill_h);
+                let max_bow = (w * 0.014).min(14.0);
+                keys.iter()
+                    .enumerate()
+                    .map(|(i, key)| {
+                        let cy = ys[i];
+                        let norm = if keys.len() <= 1 {
+                            0.0
+                        } else {
+                            (i as f32 / (keys.len() - 1) as f32) * 2.0 - 1.0
+                        };
+                        let bow = (1.0 - norm * norm) * max_bow;
+                        let (left, right, port_x) = if is_left {
+                            let l = (side_pad + bow).max(12.0);
+                            let r = (l + side_w).min(ingress.x - 42.0);
+                            (l, r, r)
+                        } else {
+                            let r = (w - side_pad - bow).min(w - 12.0);
+                            let l = (r - side_w).max(egress.x + 42.0);
+                            (l, r, l)
+                        };
+                        NodePosition {
+                            key: key.as_ref().to_owned(),
+                            port: Vec2::new(port_x, cy),
+                            pill_bounds: (left, cy - pill_h * 0.5, right, cy + pill_h * 0.5),
+                        }
+                    })
+                    .collect()
+            };
+        let agents = layout_side(agent_keys, agent_pill_h, agent_w, true);
+        let providers = layout_side(provider_keys, provider_pill_h, provider_w, false);
+
+        Self {
+            width: w,
+            height: h,
+            hub_center,
+            hub_radius,
+            halo_radius,
+            ingress,
+            egress,
+            agents,
+            providers,
+        }
+    }
+
+    pub fn hit_test(&self, local: Vec2) -> Option<HoverTarget> {
+        for a in &self.agents {
+            let (l, t, r, b) = a.pill_bounds;
+            if local.x >= l - 4.0 && local.x <= r + 8.0 && local.y >= t - 2.0 && local.y <= b + 2.0
+            {
+                return Some(HoverTarget::Agent(a.key.clone()));
+            }
+        }
+        for p in &self.providers {
+            let (l, t, r, b) = p.pill_bounds;
+            if local.x >= l - 8.0 && local.x <= r + 4.0 && local.y >= t - 2.0 && local.y <= b + 2.0
+            {
+                return Some(HoverTarget::Provider(p.key.clone()));
+            }
+        }
+        if local.dist(self.hub_center) <= self.halo_radius {
+            return Some(HoverTarget::Hub);
+        }
+        None
+    }
+}
+
+pub mod engine;
+pub mod paint;
+pub mod scene;
+pub mod scene_nodes;
+pub mod snapshot;
+pub mod view;

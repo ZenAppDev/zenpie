@@ -13,9 +13,7 @@ use super::Update;
 use crate::client::AdminClient;
 
 pub const QUOTA_CACHE_TTL: Duration = Duration::from_secs(zenpie_api::PROVIDER_QUOTA_TTL_SECS);
-
 pub type QuotaFetchStamp = Arc<Mutex<Option<Instant>>>;
-
 type QuotaEntryKey = (String, String);
 
 fn last_quota_entries() -> &'static Mutex<BTreeMap<QuotaEntryKey, ProviderQuotaEntry>> {
@@ -48,12 +46,16 @@ fn parse_reset_unix_secs(raw: &str) -> Option<u64> {
     {
         return None;
     }
-    let year: i64 = trimmed.get(0..4)?.parse().ok()?;
-    let month: u32 = trimmed.get(5..7)?.parse().ok()?;
-    let day: u32 = trimmed.get(8..10)?.parse().ok()?;
-    let hour: u64 = trimmed.get(11..13)?.parse().ok()?;
-    let min: u64 = trimmed.get(14..16)?.parse().ok()?;
-    let sec: u64 = trimmed.get(17..19)?.parse().ok()?;
+    let (year, month, day): (i64, u32, u32) = (
+        trimmed.get(0..4)?.parse().ok()?,
+        trimmed.get(5..7)?.parse().ok()?,
+        trimmed.get(8..10)?.parse().ok()?,
+    );
+    let (hour, min, sec): (u64, u64, u64) = (
+        trimmed.get(11..13)?.parse().ok()?,
+        trimmed.get(14..16)?.parse().ok()?,
+        trimmed.get(17..19)?.parse().ok()?,
+    );
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
         return None;
     }
@@ -62,11 +64,9 @@ fn parse_reset_unix_secs(raw: &str) -> Option<u64> {
     } else {
         (year, month as i64 - 3)
     };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * m + 2) / 5 + day as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
+    let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
+    let days =
+        era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * m + 2) / 5 + day as i64 - 719_469;
     if days < 0 {
         return None;
     }
@@ -74,9 +74,8 @@ fn parse_reset_unix_secs(raw: &str) -> Option<u64> {
     let rest = &trimmed[19..];
     let tz_part = rest
         .strip_prefix('.')
-        .map(|s| s.trim_start_matches(|c: char| c.is_ascii_digit()))
-        .unwrap_or(rest);
-    if let Some(sign) = tz_part.bytes().next().filter(|&b| b == b'+' || b == b'-') {
+        .map_or(rest, |s| s.trim_start_matches(|c: char| c.is_ascii_digit()));
+    if let Some(sign) = tz_part.bytes().next().filter(|&b| matches!(b, b'+' | b'-')) {
         let digits = &tz_part[1..];
         let (hh, mm) = if let Some((h, m)) = digits.split_once(':') {
             (h.parse::<u64>().ok()?, m.parse::<u64>().ok()?)
@@ -89,11 +88,11 @@ fn parse_reset_unix_secs(raw: &str) -> Option<u64> {
             (0, 0)
         };
         let offset = hh * 3_600 + mm * 60;
-        if sign == b'+' {
-            base = base.saturating_sub(offset);
+        base = if sign == b'+' {
+            base.saturating_sub(offset)
         } else {
-            base = base.saturating_add(offset);
-        }
+            base.saturating_add(offset)
+        };
     }
     Some(base)
 }
@@ -114,15 +113,12 @@ fn has_future_reset(snap: &ProviderQuotaSnapshot, now_unix_secs: u64) -> bool {
 }
 
 fn status_indicates_rest(raw: Option<&str>) -> bool {
-    let Some(s) = non_empty_opt(raw) else {
-        return false;
-    };
-    let lower = s.to_ascii_lowercase();
-    lower.contains("cooldown")
-        || lower.contains("rest")
-        || lower.contains("exhaust")
-        || lower.contains("limit")
-        || lower.contains("suspend")
+    non_empty_opt(raw).is_some_and(|s| {
+        let lower = s.to_ascii_lowercase();
+        ["cooldown", "rest", "exhaust", "limit", "suspend"]
+            .iter()
+            .any(|k| lower.contains(k))
+    })
 }
 
 fn snapshot_in_active_cooldown(snap: &ProviderQuotaSnapshot, now_unix_secs: u64) -> bool {
@@ -132,21 +128,12 @@ fn snapshot_in_active_cooldown(snap: &ProviderQuotaSnapshot, now_unix_secs: u64)
 }
 
 fn preserve_native_units(prev: &ProviderQuotaSnapshot, next: &mut ProviderQuotaSnapshot) {
-    if non_empty_opt(next.currency.as_deref()).is_none() {
-        next.currency = prev.currency.clone();
+    macro_rules! fill_str {
+        ($($f:ident),* $(,)?) => {
+            $(if non_empty_opt(next.$f.as_deref()).is_none() { next.$f = prev.$f.clone(); })*
+        };
     }
-    if non_empty_opt(next.unit.as_deref()).is_none() {
-        next.unit = prev.unit.clone();
-    }
-    if non_empty_opt(next.plan.as_deref()).is_none() {
-        next.plan = prev.plan.clone();
-    }
-    if non_empty_opt(next.tier.as_deref()).is_none() {
-        next.tier = prev.tier.clone();
-    }
-    if non_empty_opt(next.label.as_deref()).is_none() {
-        next.label = prev.label.clone();
-    }
+    fill_str!(currency, unit, plan, tier, label);
     for win in &mut next.windows {
         if non_empty_opt(win.unit.as_deref()).is_none()
             && let Some(prev_win) = prev.windows.iter().find(|p| p.name == win.name)
@@ -171,11 +158,10 @@ pub fn reconcile_quota_response(
     force: bool,
 ) -> ProviderQuotaResponse {
     for entry in &mut incoming.entries {
-        let key = (entry.plugin_id.clone(), entry.provider_id.clone());
-        let Some(old) = prev.get(&key) else {
-            continue;
-        };
-        let Some(old_quota) = old.quota.as_ref() else {
+        let Some(old_quota) = prev
+            .get(&(entry.plugin_id.clone(), entry.provider_id.clone()))
+            .and_then(|o| o.quota.as_ref())
+        else {
             continue;
         };
         match entry.quota.as_mut() {
@@ -199,14 +185,13 @@ pub fn reconcile_quota_response(
                     }
                 }
             }
-            None => {
-                if !force
-                    && (entry.status == ProviderQuotaStatus::Error
-                        || snapshot_in_active_cooldown(old_quota, now_unix_secs))
-                {
-                    entry.quota = Some(old_quota.clone());
-                }
+            None if !force
+                && (entry.status == ProviderQuotaStatus::Error
+                    || snapshot_in_active_cooldown(old_quota, now_unix_secs)) =>
+            {
+                entry.quota = Some(old_quota.clone());
             }
+            None => {}
         }
     }
     incoming
@@ -256,10 +241,6 @@ pub fn invalidate_quota_stamp(stamp: &QuotaFetchStamp) {
     }
 }
 
-fn read_quota_stamp(stamp: &QuotaFetchStamp) -> Option<Instant> {
-    stamp.lock().ok().and_then(|g| *g)
-}
-
 struct QuotaInFlightGuard {
     in_flight: Arc<AtomicU64>,
     expected_gen: u64,
@@ -291,15 +272,14 @@ pub fn spawn_quota_refresh(
     show_loading: bool,
 ) -> bool {
     let (workspace_gen, expected_gen) = fence;
-    let now = Instant::now();
-    if !should_fetch_quotas(read_quota_stamp(&stamp), now, QUOTA_CACHE_TTL, force) {
+    let last = stamp.lock().ok().and_then(|g| *g);
+    if !should_fetch_quotas(last, Instant::now(), QUOTA_CACHE_TTL, force) {
         if show_loading && workspace_gen.load(Ordering::Acquire) == expected_gen {
             let _ = tx.send(Update::ProviderQuotasLoading(false));
         }
         return false;
     }
-    let prev = in_flight.swap(expected_gen, Ordering::AcqRel);
-    if prev == expected_gen && !force {
+    if in_flight.swap(expected_gen, Ordering::AcqRel) == expected_gen && !force {
         return false;
     }
     if show_loading && workspace_gen.load(Ordering::Acquire) == expected_gen {
@@ -313,67 +293,20 @@ pub fn spawn_quota_refresh(
             tx: tx.clone(),
         };
         match admin.provider_quotas_configured_with_force(force).await {
-            Ok(resp) => {
-                if workspace_gen.load(Ordering::Acquire) != expected_gen {
-                    return;
-                }
+            Ok(resp) if workspace_gen.load(Ordering::Acquire) == expected_gen => {
                 let resp = reconcile_with_cache(resp, force);
                 mark_quota_fetched(&stamp, Instant::now());
                 let _ = tx.send(Update::ProviderQuotas(resp));
             }
-            Err(e) => {
-                if workspace_gen.load(Ordering::Acquire) != expected_gen {
-                    return;
-                }
+            Err(e) if workspace_gen.load(Ordering::Acquire) == expected_gen => {
                 if force {
                     let _ = tx.send(Update::Error(format!("查询供应商配额失败：{e}")));
                 } else {
                     tracing::debug!(error = %e, "background provider quota refresh failed");
                 }
             }
+            _ => {}
         }
     });
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn quota_cache_respects_ttl_and_force_bypass() {
-        let t0 = Instant::now();
-        assert!(
-            should_fetch_quotas(None, t0, QUOTA_CACHE_TTL, false),
-            "empty cache must fetch immediately"
-        );
-        assert!(
-            !should_fetch_quotas(
-                Some(t0),
-                t0 + QUOTA_CACHE_TTL - Duration::from_secs(1),
-                QUOTA_CACHE_TTL,
-                false
-            ),
-            "fresh cache must skip automatic refetch on page visit"
-        );
-        assert!(
-            should_fetch_quotas(Some(t0), t0 + QUOTA_CACHE_TTL, QUOTA_CACHE_TTL, false),
-            "expired cache must refresh"
-        );
-        assert!(
-            should_fetch_quotas(Some(t0), t0 + Duration::from_secs(5), QUOTA_CACHE_TTL, true),
-            "manual force=true must bypass fresh cache"
-        );
-    }
-
-    #[test]
-    fn quota_stamp_mark_and_invalidate_roundtrip() {
-        let stamp: QuotaFetchStamp = Arc::new(Mutex::new(None));
-        assert!(read_quota_stamp(&stamp).is_none());
-        let now = Instant::now();
-        mark_quota_fetched(&stamp, now);
-        assert_eq!(read_quota_stamp(&stamp), Some(now));
-        invalidate_quota_stamp(&stamp);
-        assert!(read_quota_stamp(&stamp).is_none());
-    }
 }

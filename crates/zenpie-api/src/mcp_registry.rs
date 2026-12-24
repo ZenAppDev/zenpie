@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub struct Search {
     #[serde(alias = "q")]
     pub query: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     pub cursor: Option<String>,
     pub cache_only: bool,

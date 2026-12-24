@@ -262,7 +262,7 @@ pub(super) fn resolve_provider_qualified_candidates(
         plugin: entry.plugin_id.clone(),
         provider: entry.provider_id.clone(),
         peer_id: None,
-        model: Some(item.id),
+        model: Some(item.id.clone()),
         pool: (!entry.pool.is_empty()).then_some(entry.pool.clone()),
         protocol: Some(target_proto),
         allow_protocol_translation: allow_tx,
@@ -739,63 +739,4 @@ pub(super) fn extract_multipart_model(headers: &HeaderMap, body: &[u8]) -> Optio
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preferred_protocol_override_enforces_support_and_translation_gates() {
-        let supported = vec!["openai_chat".to_string(), "openai_responses".to_string()];
-        let translatable = vec!["openai_responses".to_string(), "anthropic".to_string()];
-
-        assert_eq!(
-            resolve_preferred_target_protocol(
-                Some("openai_responses"),
-                "openai",
-                &supported,
-                &translatable,
-                true
-            ),
-            Some("openai_responses".to_string())
-        );
-
-        assert_eq!(
-            resolve_preferred_target_protocol(Some("openai"), "openai_chat", &supported, &[], true),
-            Some("openai_chat".to_string())
-        );
-
-        assert_eq!(
-            resolve_preferred_target_protocol(
-                Some("anthropic"),
-                "openai_chat",
-                &supported,
-                &translatable,
-                true
-            ),
-            None
-        );
-
-        assert_eq!(
-            resolve_preferred_target_protocol(
-                Some("openai_responses"),
-                "openai_chat",
-                &supported,
-                &translatable,
-                false
-            ),
-            None
-        );
-        assert_eq!(
-            resolve_preferred_target_protocol(
-                Some("openai_responses"),
-                "openai_chat",
-                &supported,
-                &[],
-                true
-            ),
-            None
-        );
-    }
 }

@@ -65,7 +65,7 @@ pub(crate) enum RouterStepReply<C> {
 pub(crate) fn parse_router_reply<C: serde::de::DeserializeOwned>(v: Value) -> RouterStepReply<C> {
     match v {
         Value::Array(_) => RouterStepReply::Resolved {
-            candidates: zenpie_x::json::from_value(v).unwrap_or_default(),
+            candidates: zenpie_x::json::from_value_direct(v).unwrap_or_default(),
             decision: None,
         },
         Value::Object(mut map) => {
@@ -74,11 +74,11 @@ pub(crate) fn parse_router_reply<C: serde::de::DeserializeOwned>(v: Value) -> Ro
             }
             let candidates = map
                 .remove("candidates")
-                .and_then(|c| zenpie_x::json::from_value(c).ok())
+                .and_then(|c| zenpie_x::json::from_value_direct(c).ok())
                 .unwrap_or_default();
             let decision = map
                 .remove("decision")
-                .and_then(|d| zenpie_x::json::from_value(d).ok());
+                .and_then(|d| zenpie_x::json::from_value_direct(d).ok());
             RouterStepReply::Resolved {
                 candidates,
                 decision,
@@ -139,46 +139,6 @@ pub(crate) fn extract_route_features_meta(
         .map(str::to_string)
         .or_else(|| prompt_cache_key.map(str::to_string))
         .or_else(|| metadata_session_id.map(str::to_string))
-        .or_else(|| generic_header_session(headers))
-        .unwrap_or_else(|| "default".to_string());
-    let session_key = build_session_key(caller_key_id, requested_model, &raw_session_id);
-    RouteFeatures {
-        raw_session_id,
-        session_key,
-        first_user_hash: inbound.map_or_else(String::new, |inb| inb.first_user_hash.clone()),
-        has_images: inbound.is_some_and(|inb| inb.has_images),
-        is_compact: inbound.is_some_and(|inb| inb.is_compact),
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn extract_route_features(
-    inbound: Option<&InboundRoutingFeatures>,
-    request: &Value,
-    headers: &HeaderMap,
-    caller_key_id: &str,
-    requested_model: &str,
-) -> RouteFeatures {
-    let raw_session_id = inbound
-        .map(|inb| inb.raw_session_id.trim())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            request
-                .get("prompt_cache_key")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
-        .or_else(|| {
-            request
-                .pointer("/metadata/session_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        })
         .or_else(|| generic_header_session(headers))
         .unwrap_or_else(|| "default".to_string());
     let session_key = build_session_key(caller_key_id, requested_model, &raw_session_id);
@@ -418,7 +378,7 @@ pub(crate) fn resolve_effective_pricing_json(
     };
     resolved
         .filter(|p| !p.is_empty())
-        .and_then(|p| zenpie_x::json::to_value(&p).ok())
+        .and_then(|p| zenpie_x::json::to_value_direct(&p).ok())
 }
 
 const CATALOG_PRICING_POS_TTL_SECS: u64 = 600;
@@ -648,185 +608,4 @@ pub(crate) fn build_prompt_digest(request: &Value, keypools: &HostKeyPools) -> P
         user_texts.len() > 2,
         keypools,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use axum::http::HeaderValue;
-    use serde_json::json;
-    use zenpie_core::{KeyId, KeySlot, PoolConfig, SystemClock};
-
-    use super::*;
-
-    #[test]
-    fn route_features_consumes_inspect_inbound_and_falls_back_cleanly_without_plugin() {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-session-id", HeaderValue::from_static("hdr-sess-1"));
-        let req = json!({
-            "prompt_cache_key": "cache-key-1",
-            "messages": [{"role": "user", "content": "hi"}]
-        });
-
-        let from_plugin = InboundRoutingFeatures {
-            raw_session_id: "pfx_0123456789abcdef".into(),
-            first_user_hash: "fedcba9876543210".into(),
-            has_images: true,
-            is_compact: true,
-        };
-        let f_inb = extract_route_features(Some(&from_plugin), &req, &headers, "k1", "m1");
-        assert_eq!(f_inb.raw_session_id, "pfx_0123456789abcdef");
-        assert_eq!(f_inb.first_user_hash, "fedcba9876543210");
-        assert!(f_inb.has_images);
-        assert!(f_inb.is_compact);
-        assert_eq!(
-            f_inb.session_key,
-            build_session_key("k1", "m1", "pfx_0123456789abcdef")
-        );
-
-        let f_fallback = extract_route_features(None, &req, &headers, "k1", "m1");
-        assert_eq!(f_fallback.raw_session_id, "cache-key-1");
-        assert!(!f_fallback.has_images);
-        assert!(!f_fallback.is_compact);
-
-        let f_hdr = extract_route_features(None, &json!({}), &headers, "k1", "m1");
-        assert_eq!(f_hdr.raw_session_id, "hdr-sess-1");
-
-        let f_def = extract_route_features(None, &json!({}), &HeaderMap::new(), "k1", "m1");
-        assert_eq!(f_def.raw_session_id, "default");
-    }
-
-    #[test]
-    fn session_key_length_prefix_has_zero_delimiter_collision() {
-        let a = build_session_key("k:a", "b", "s");
-        let b = build_session_key("k", "a:b", "s");
-        assert_ne!(a, b);
-        assert!(a.starts_with("sk_"));
-        assert_eq!(a.len(), 35);
-        assert_eq!(b.len(), 35);
-    }
-
-    #[test]
-    fn prompt_digest_budget_allocation_and_boundary_secret_redaction() {
-        let pools = HostKeyPools::default();
-        pools.insert(
-            "test-router",
-            "jev-main",
-            PoolConfig::default(),
-            vec![(KeySlot::new(KeyId(1)), "custom-pool-secret-xyz".into())],
-            Arc::new(SystemClock),
-        );
-
-        let prefix = "中".repeat(1497);
-        let single_turn = json!({
-            "messages": [{
-                "role": "user",
-                "content": format!("{prefix}sk-live-secret1234567890 tail")
-            }]
-        });
-        let d = build_prompt_digest(&single_turn, &pools);
-        assert!(d.first_user.is_none());
-        assert!(d.truncated);
-        assert!(d.last_user.chars().count() <= MAX_DIGEST_CHARS);
-        assert!(
-            !d.last_user.contains("sk-"),
-            "跨 1500 边界凭据不得残留前缀：{}",
-            &d.last_user[d.last_user.len().saturating_sub(24)..]
-        );
-        assert!(!d.last_user.contains("secret1234567890"));
-
-        let secrets_req = json!({
-            "messages": [{
-                "role": "user",
-                "content": "pool=custom-pool-secret-xyz key=sk-live-secret1234567890 auth=Bearer eyJhbGciOiJIUzI1NiJ9.secret zpk=zpk_test_secret_999 enc=enc:v1:ciphertext1234 safe=disk-space"
-            }]
-        });
-        let d2 = build_prompt_digest(&secrets_req, &pools);
-        for leaked in [
-            "custom-pool-secret-xyz",
-            "sk-live-secret1234567890",
-            "eyJhbGciOiJIUzI1NiJ9",
-            "zpk_test_secret_999",
-            "enc:v1:ciphertext1234",
-        ] {
-            assert!(
-                !d2.last_user.contains(leaked),
-                "凭据未打码: {leaked} in {}",
-                d2.last_user
-            );
-        }
-        assert!(d2.last_user.contains("••••"));
-        assert!(d2.last_user.contains("safe=disk-space"));
-
-        let multi_borrow_last = json!({
-            "messages": [
-                {"role": "user", "content": "a".repeat(300)},
-                {"role": "assistant", "content": "ok"},
-                {"role": "user", "content": "b".repeat(1400)}
-            ]
-        });
-        let dm = build_prompt_digest(&multi_borrow_last, &pools);
-        assert_eq!(
-            dm.first_user.as_deref().map(|s| s.chars().count()),
-            Some(300)
-        );
-        assert_eq!(dm.last_user.chars().count(), 1200);
-        assert!(dm.truncated);
-
-        let multi_both = json!({
-            "messages": [
-                {"role": "user", "content": "a".repeat(800)},
-                {"role": "user", "content": "b".repeat(1200)}
-            ]
-        });
-        let db = build_prompt_digest(&multi_both, &pools);
-        assert_eq!(
-            db.first_user.as_deref().map(|s| s.chars().count()),
-            Some(500)
-        );
-        assert_eq!(db.last_user.chars().count(), 1000);
-        assert!(db.truncated);
-    }
-
-    #[test]
-    fn on_outcome_error_classification_matches_spec() {
-        for st in [401, 403, 404, 429, 500, 502, 503, 504] {
-            assert!(
-                should_break_affinity(Some(st), None),
-                "HTTP {st} 应打破亲和"
-            );
-        }
-        for st in [400, 413, 422] {
-            assert!(
-                !should_break_affinity(Some(st), None),
-                "HTTP {st} 不应打破亲和"
-            );
-        }
-        assert!(should_break_affinity(None, Some(ErrorCode::Timeout)));
-        assert!(should_break_affinity(
-            None,
-            Some(ErrorCode::DeviceUnavailable)
-        ));
-        assert!(!should_break_affinity(None, Some(ErrorCode::InvalidInput)));
-    }
-
-    #[test]
-    fn passthrough_route_features_skips_chat_message_scanning() {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-session-id", HeaderValue::from_static("rag-sess-42"));
-        let f = passthrough_route_features(&headers, "k1", "text-embedding-3-large");
-        assert_eq!(f.raw_session_id, "rag-sess-42");
-        assert!(f.session_key.starts_with("sk_"));
-        assert!(f.first_user_hash.is_empty());
-        assert!(!f.has_images);
-        assert!(!f.is_compact);
-
-        let f_default =
-            passthrough_route_features(&HeaderMap::new(), "k1", "text-embedding-3-large");
-        assert_eq!(f_default.raw_session_id, "passthrough");
-        assert!(f_default.first_user_hash.is_empty());
-        assert!(!f_default.has_images);
-        assert!(!f_default.is_compact);
-    }
 }

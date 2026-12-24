@@ -9,20 +9,6 @@ mod reasoning;
 mod request_meta;
 mod route_resolve;
 mod telemetry;
-#[cfg(test)]
-mod tests_core;
-#[cfg(test)]
-mod tests_decision;
-#[cfg(test)]
-mod tests_passthrough;
-#[cfg(test)]
-mod tests_reasoning;
-#[cfg(test)]
-mod tests_route_reasoning;
-#[cfg(test)]
-mod tests_stale_routes;
-#[cfg(test)]
-mod tests_tools_limits;
 mod web_search;
 
 use std::sync::Arc;

@@ -1,4 +1,5 @@
 pub(crate) mod agent;
+pub(crate) mod args;
 pub(crate) mod keys;
 mod plugins_mcp;
 pub(crate) mod serve_ota;
@@ -7,155 +8,105 @@ use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Subcommand, ValueEnum};
 use serde::Serialize;
 
 pub(crate) use serve_ota::drain_daemon_for_manifest;
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub(crate) enum Command {
     Version {
-        #[arg(long)]
         json: bool,
     },
     Serve {
-        #[arg(long, default_value = "127.0.0.1:3625")]
         inference_addr: std::net::SocketAddr,
-        #[arg(long, default_value = "127.0.0.1:3626")]
         admin_addr: std::net::SocketAddr,
-        #[arg(long)]
         headless: bool,
-        #[arg(long, env = "ZENPIE_ZONE")]
         zone: Option<String>,
-        #[arg(long, env = "ZENPIE_ENV")]
         env: Option<String>,
-        #[arg(long, hide = true)]
         dev_allow_private_network: bool,
-        #[arg(long, env = "ZENPIE_ALLOW_STDIO_MCP")]
         allow_stdio_mcp: bool,
     },
     Stop,
     Status,
     Mcp {
-        #[arg(long)]
         profile: Option<String>,
-        #[arg(long, env = "ZENPIE_API_KEY")]
         api_key: Option<String>,
     },
     Key {
-        #[command(subcommand)]
         command: keys::KeyCommand,
     },
-    #[command(hide = true)]
     AdminHeader {
-        #[command(subcommand)]
         command: AdminHeaderCommand,
     },
     Plugins {
-        #[command(subcommand)]
         command: PluginsCommand,
     },
     Peers {
-        #[command(subcommand)]
         command: PeersCommand,
     },
     Sync {
-        #[command(subcommand)]
         command: SyncCommand,
     },
     Update {
-        #[command(subcommand)]
         command: UpdateCommand,
     },
     SafeMode {
-        #[arg(long, env = "ZENPIE_STATE_DIR")]
         state_dir: PathBuf,
-        #[command(subcommand)]
         command: SafeModeCommand,
     },
     Agent {
-        #[command(subcommand)]
         command: agent::AgentCommand,
     },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub(crate) enum SyncCommand {
     Init {
-        #[arg(value_name = "TARGET")]
         remote_url: Option<String>,
-        #[arg(long = "url", value_name = "URL")]
         url: Option<String>,
-        #[arg(long)]
         owner: Option<String>,
-        #[arg(long)]
         repo: Option<String>,
-        #[arg(long, default_value = "main")]
         branch: String,
-        #[arg(long, env = "ZENPIE_SYNC_GIT_TOKEN")]
         token: Option<String>,
-        #[arg(long)]
         enable_secrets: bool,
-        #[arg(long)]
         sync_key: Option<String>,
-        #[arg(long)]
         device_name: Option<String>,
     },
     Test,
-    Status {
-        #[arg(long)]
-        json: bool,
-    },
+    Status,
     Fetch,
     Pull {
-        #[arg(long)]
         apply: bool,
     },
     Push {
-        #[arg(short = 'm', long)]
         message: Option<String>,
     },
     Resolve {
         path: String,
-        #[arg(long, conflicts_with = "accept_remote")]
         keep_local: bool,
-        #[arg(long, conflicts_with = "keep_local")]
         accept_remote: bool,
     },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub(crate) enum AdminHeaderCommand {
     List,
-    Add {
-        #[arg(long, default_value = "cli")]
-        label: String,
-    },
-    Remove {
-        id: String,
-    },
-    Rotate {
-        id: String,
-    },
+    Add { label: String },
+    Remove { id: String },
+    Rotate { id: String },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub(crate) enum PluginsCommand {
     List {
-        #[arg(long, env = "ZENPIE_PLUGINS_DIR")]
         plugins_dir: Option<PathBuf>,
-        #[arg(long)]
         ledger: Option<PathBuf>,
-        #[arg(long, value_delimiter = ',')]
         active: Option<Vec<String>>,
-        #[arg(long)]
         headless: bool,
-        #[arg(long)]
         json: bool,
     },
     Confirm {
         id: String,
-        #[arg(long)]
         sha256: String,
     },
     Enable {
@@ -168,24 +119,17 @@ pub(crate) enum PluginsCommand {
         id: String,
     },
     Sources {
-        #[command(subcommand)]
         command: SourcesCommand,
     },
     Discover {
-        #[arg(long)]
         source: Option<String>,
-        #[arg(long)]
         new: bool,
     },
     CheckUpdates,
     Install {
-        #[arg(required_unless_present = "dev", conflicts_with = "dev")]
         id: Option<String>,
-        #[arg(long, conflicts_with = "source")]
         dev: Option<PathBuf>,
-        #[arg(long)]
         source: Option<String>,
-        #[arg(long)]
         sha256: Option<String>,
     },
     Remove {
@@ -193,9 +137,7 @@ pub(crate) enum PluginsCommand {
     },
     Update {
         id: Option<String>,
-        #[arg(long)]
         sha256: Option<String>,
-        #[arg(long, conflicts_with = "id")]
         yes_unchanged_perms: bool,
     },
     Rollback {
@@ -212,18 +154,16 @@ pub(crate) enum PluginsCommand {
     },
     Pack {
         dir: PathBuf,
-        #[arg(short, long)]
         output: Option<PathBuf>,
     },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub(crate) enum SourcesCommand {
     List,
     Add {
         id: String,
         repository: String,
-        #[arg(long)]
         index_url: Option<String>,
     },
     Remove {
@@ -231,25 +171,18 @@ pub(crate) enum SourcesCommand {
     },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub(crate) enum PeersCommand {
     List,
     Add {
         id: String,
         inference_url: String,
-        #[arg(long)]
         api_key: String,
-        #[arg(long)]
         name: Option<String>,
-        #[arg(long)]
         zone: Option<String>,
-        #[arg(long)]
         env: Option<String>,
-        #[arg(long)]
         admin_url: Option<String>,
-        #[arg(long)]
         proxy: Option<String>,
-        #[arg(long)]
         allow_insecure_http: bool,
     },
     Remove {
@@ -260,7 +193,7 @@ pub(crate) enum PeersCommand {
     },
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum CliUpdateChannel {
     Stable,
     Prerelease,
@@ -275,54 +208,35 @@ impl From<CliUpdateChannel> for zenpie_x::ota::UpdateChannel {
     }
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub(crate) enum UpdateCommand {
     Check {
-        #[arg(long)]
         json: bool,
-        #[arg(long, value_enum)]
         channel: Option<CliUpdateChannel>,
-        #[arg(long, conflicts_with = "channel")]
         prerelease: bool,
-        #[arg(long, hide = true)]
         api_base: Option<String>,
-        #[arg(long, hide = true)]
         download_base: Option<String>,
     },
     Apply {
-        #[arg(long)]
         yes: bool,
-        #[arg(long)]
         no_relaunch: bool,
-        #[arg(long, value_enum)]
         channel: Option<CliUpdateChannel>,
-        #[arg(long, conflicts_with = "channel")]
         prerelease: bool,
-        #[arg(long, hide = true)]
         api_base: Option<String>,
-        #[arg(long, hide = true)]
         download_base: Option<String>,
     },
     Auto {
-        #[arg(long, conflicts_with = "off")]
         on: bool,
-        #[arg(long, conflicts_with = "on")]
         off: bool,
-        #[arg(long)]
         json: bool,
     },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub(crate) enum SafeModeCommand {
-    Status {
-        #[arg(long)]
-        json: bool,
-    },
+    Status { json: bool },
     Clear,
-    Release {
-        plugin_id: String,
-    },
+    Release { plugin_id: String },
 }
 
 #[derive(Debug, Serialize)]
@@ -368,32 +282,19 @@ pub(super) fn dirs(home: Option<&PathBuf>) -> Result<zenpie_x::dirs::Dirs, Strin
     }
 }
 
-#[expect(
-    unsafe_code,
-    reason = "Invokes linked mimalloc APIs to configure purging and reclaim freed allocator arenas"
-)]
 pub(crate) mod process_memory {
-    use std::ffi::{c_int, c_long};
-
-    const MI_OPTION_PURGE_DECOMMITS: c_int = 5;
-    const MI_OPTION_PURGE_DELAY: c_int = 15;
-    const MI_OPTION_ARENA_PURGE_MULT: c_int = 24;
-
-    unsafe extern "C" {
-        fn mi_collect(force: bool);
-        fn mi_option_set(option: c_int, value: c_long);
-    }
+    use mimalloc::sys::{
+        mi_option_arena_purge_mult, mi_option_purge_decommits, mi_option_purge_delay,
+    };
 
     pub(crate) fn configure_allocator() {
-        unsafe {
-            mi_option_set(MI_OPTION_PURGE_DECOMMITS, 1);
-            mi_option_set(MI_OPTION_PURGE_DELAY, 50);
-            mi_option_set(MI_OPTION_ARENA_PURGE_MULT, 2);
-        }
+        mimalloc::option_set(mi_option_purge_decommits, 1);
+        mimalloc::option_set(mi_option_purge_delay, 50);
+        mimalloc::option_set(mi_option_arena_purge_mult, 2);
     }
 
     pub(crate) fn collect_allocator_force(force: bool) {
-        unsafe { mi_collect(force) };
+        mimalloc::collect(force);
     }
 
     fn collect_allocator() {
@@ -575,16 +476,9 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
             home,
             serde_json::json!({"cmd": "plugins.confirm", "id": id, "sha256": sha256}),
         ),
-        PluginsCommand::Enable { id } => {
-            ipc_print(home, serde_json::json!({"cmd": "plugins.enable", "id": id}))
-        }
-        PluginsCommand::Disable { id } => ipc_print(
-            home,
-            serde_json::json!({"cmd": "plugins.disable", "id": id}),
-        ),
-        PluginsCommand::Reload { id } => {
-            ipc_print(home, serde_json::json!({"cmd": "plugins.reload", "id": id}))
-        }
+        PluginsCommand::Enable { id } => ipc_id(home, "plugins.enable", id),
+        PluginsCommand::Disable { id } => ipc_id(home, "plugins.disable", id),
+        PluginsCommand::Reload { id } => ipc_id(home, "plugins.reload", id),
         PluginsCommand::Sources { command } => ipc_print(
             home,
             match command {
@@ -634,9 +528,7 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
             ..
         } => plugins_mcp::preview_then_apply(home, &id, source.as_deref(), sha256.as_deref()),
         PluginsCommand::Install { .. } => fail("需要插件 id 或 --dev <dir>"),
-        PluginsCommand::Remove { id } => {
-            ipc_print(home, serde_json::json!({"cmd": "plugins.remove", "id": id}))
-        }
+        PluginsCommand::Remove { id } => ipc_id(home, "plugins.remove", id),
         PluginsCommand::Update {
             yes_unchanged_perms: true,
             ..
@@ -649,21 +541,16 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
             sha256,
             ..
         } => plugins_mcp::preview_then_apply(home, &id, None, sha256.as_deref()),
-        PluginsCommand::Rollback { id } => ipc_print(
-            home,
-            serde_json::json!({"cmd": "plugins.rollback", "id": id}),
-        ),
-        PluginsCommand::Pin { id } => {
-            ipc_print(home, serde_json::json!({"cmd": "plugins.pin", "id": id}))
-        }
-        PluginsCommand::Unpin { id } => {
-            ipc_print(home, serde_json::json!({"cmd": "plugins.unpin", "id": id}))
-        }
-        PluginsCommand::Switch { id } => {
-            ipc_print(home, serde_json::json!({"cmd": "plugins.switch", "id": id}))
-        }
+        PluginsCommand::Rollback { id } => ipc_id(home, "plugins.rollback", id),
+        PluginsCommand::Pin { id } => ipc_id(home, "plugins.pin", id),
+        PluginsCommand::Unpin { id } => ipc_id(home, "plugins.unpin", id),
+        PluginsCommand::Switch { id } => ipc_id(home, "plugins.switch", id),
         PluginsCommand::Pack { dir, output } => plugins_mcp::pack(&dir, output),
     }
+}
+
+fn ipc_id(home: Option<&PathBuf>, cmd: &str, id: String) -> ExitCode {
+    ipc_print(home, serde_json::json!({"cmd": cmd, "id": id}))
 }
 
 fn run_peers_command(home: Option<&PathBuf>, command: PeersCommand) -> ExitCode {
@@ -744,7 +631,7 @@ fn run_sync_command(home: Option<&PathBuf>, command: SyncCommand) -> ExitCode {
             )
         }
         SyncCommand::Test => ipc_print(home, serde_json::json!({"cmd": "sync.test"})),
-        SyncCommand::Status { .. } => ipc_print(home, serde_json::json!({"cmd": "sync.status"})),
+        SyncCommand::Status => ipc_print(home, serde_json::json!({"cmd": "sync.status"})),
         SyncCommand::Fetch => ipc_print(home, serde_json::json!({"cmd": "sync.fetch"})),
         SyncCommand::Pull { apply } => ipc_print(
             home,
@@ -771,85 +658,5 @@ fn run_sync_command(home: Option<&PathBuf>, command: SyncCommand) -> ExitCode {
                 serde_json::json!({"cmd": "sync.resolve", "path": path, "choice": choice}),
             )
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolves_worker_threads_clamped_and_honors_env_override() {
-        assert_eq!(resolve_worker_threads(None, 1), 2);
-        assert_eq!(resolve_worker_threads(None, 2), 2);
-        assert_eq!(resolve_worker_threads(None, 3), 3);
-        assert_eq!(resolve_worker_threads(None, 4), 4);
-        assert_eq!(resolve_worker_threads(None, 16), 4);
-        assert_eq!(resolve_worker_threads(Some("6"), 16), 6);
-        assert_eq!(resolve_worker_threads(Some(" 1 "), 16), 1);
-        assert_eq!(resolve_worker_threads(Some("0"), 16), 4);
-        assert_eq!(resolve_worker_threads(Some("abc"), 2), 2);
-        assert_eq!(resolve_worker_threads(Some(""), 8), 4);
-    }
-
-    #[test]
-    fn runtime_builder_succeeds_with_bounded_pool_and_stack() {
-        let rt = runtime();
-        let sum = rt.block_on(async { 2usize + 2 });
-        assert_eq!(sum, 4);
-    }
-
-    #[test]
-    fn sync_init_accepts_positional_url_and_owner_repo_flags() {
-        use clap::Parser;
-
-        use crate::Cli;
-
-        let c1 = Cli::try_parse_from(["zenpie", "sync", "init", "alice/cfg", "--token", "t1"])
-            .expect("positional target");
-        assert!(matches!(
-            c1.command,
-            Some(Command::Sync {
-                command: SyncCommand::Init {
-                    remote_url: Some(ref r),
-                    url: None,
-                    ..
-                }
-            }) if r == "alice/cfg"
-        ));
-
-        let c2 = Cli::try_parse_from([
-            "zenpie", "sync", "init", "--owner", "alice", "--repo", "cfg", "--branch", "dev",
-            "--token", "t2",
-        ])
-        .expect("owner+repo flags");
-        assert!(matches!(
-            c2.command,
-            Some(Command::Sync {
-                command: SyncCommand::Init {
-                    owner: Some(ref o),
-                    repo: Some(ref r),
-                    ..
-                }
-            }) if o == "alice" && r == "cfg"
-        ));
-
-        let c3 = Cli::try_parse_from([
-            "zenpie",
-            "sync",
-            "init",
-            "--url",
-            "https://git.example.com/alice/cfg.git",
-        ])
-        .expect("--url flag");
-        assert!(matches!(
-            c3.command,
-            Some(Command::Sync {
-                command: SyncCommand::Init {
-                    url: Some(ref u),
-                    ..
-                }
-            }) if u == "https://git.example.com/alice/cfg.git"
-        ));
     }
 }

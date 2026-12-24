@@ -23,33 +23,112 @@ pub struct ResolvedAgentSkills {
 }
 
 #[derive(Debug, Clone)]
-struct DiskSkillRef {
+struct DiskRef {
     entry_rel: String,
     token: String,
     frontmatter_desc: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-struct CatalogSkillEntry {
+struct CatalogSkill {
     id: String,
     summary: String,
     rel_path: String,
-    inline_files: Option<Map<String, Value>>,
-    disk_ref: Option<DiskSkillRef>,
+    inline: Option<Map<String, Value>>,
+    disk: Option<DiskRef>,
 }
 
 #[derive(Debug, Clone)]
 enum CatalogMode {
     Disabled,
-    SettingsFastPath {
-        entries: Vec<CatalogSkillEntry>,
+    Fast {
+        entries: Vec<CatalogSkill>,
         assignments: Vec<Assignment>,
         refs: Arc<SkillRefTable>,
-        skills_root: PathBuf,
+        root: PathBuf,
     },
-    PluginFallback {
-        skills_root: PathBuf,
+    Fallback {
+        root: PathBuf,
     },
+}
+
+fn sfield<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn desc_of(v: &Value) -> Option<String> {
+    v.get("description")
+        .or_else(|| v.get("summary"))
+        .and_then(Value::as_str)
+        .map(collapse_whitespace)
+        .filter(|s| !s.is_empty())
+}
+
+fn inline_of(v: &Value) -> Option<Map<String, Value>> {
+    v.get("files")
+        .and_then(Value::as_object)
+        .and_then(sanitize_skill_files)
+}
+
+fn files_val(inline: Option<Map<String, Value>>, disk: Option<&DiskRef>) -> Option<Value> {
+    if let Some(m) = inline {
+        return Some(Value::Object(m));
+    }
+    disk.map(|d| {
+        Value::Object(Map::from_iter([(
+            d.entry_rel.clone(),
+            Value::String(d.token.clone()),
+        )]))
+    })
+}
+
+fn push_dyn(
+    out: &mut Vec<Value>,
+    name: String,
+    desc: Option<String>,
+    files: Option<Value>,
+    path: Option<String>,
+) -> bool {
+    let mut obj = Map::from_iter([("name".into(), Value::String(name))]);
+    if let Some(d) = desc {
+        obj.insert("description".into(), Value::String(d));
+    }
+    let missing = if let Some(f) = files {
+        obj.insert("files".into(), f);
+        false
+    } else {
+        if let Some(p) = path {
+            obj.insert("path".into(), Value::String(p));
+        }
+        true
+    };
+    out.push(Value::Object(obj));
+    missing
+}
+
+async fn attach_fallback(host: &LocalHost, dyn_val: &mut Value, skill_id: &str) {
+    let body = host
+        .call_skills("load-skill", json!({"skill-id": skill_id}))
+        .await
+        .ok()
+        .and_then(|v| {
+            v.get("body")
+                .and_then(Value::as_str)
+                .filter(|b| !b.trim().is_empty())
+                .map(str::to_string)
+        });
+    if let Some(b) = body
+        && let Some(obj) = dyn_val.as_object_mut()
+    {
+        obj.insert(
+            "files".into(),
+            Value::Object(Map::from_iter([("SKILL.md".into(), Value::String(b))])),
+        );
+        obj.remove("path");
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -65,125 +144,77 @@ impl SharedSkillsCatalog {
     }
 
     pub fn load(host: &LocalHost) -> Self {
-        let Some(skills_plugin_id) = host.skills_hub() else {
-            return Self {
-                mode: CatalogMode::Disabled,
-            };
-        };
-        let skills_root = host.dirs().data.join("skills");
-        let settings = host.settings(&skills_plugin_id, "default");
-        Self::from_settings(&settings, &skills_root)
+        match host.skills_hub() {
+            Some(pid) => Self::from_settings(
+                &host.settings(&pid, "default"),
+                &host.dirs().data.join("skills"),
+            ),
+            None => Self::disabled(),
+        }
     }
 
     pub fn from_settings(settings: &Value, skills_root: &Path) -> Self {
-        let Some(raw_skills) = settings.get("skills").and_then(Value::as_array) else {
+        let Some(raw) = settings
+            .get("skills")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+        else {
             return Self {
-                mode: CatalogMode::PluginFallback {
-                    skills_root: skills_root.to_path_buf(),
+                mode: CatalogMode::Fallback {
+                    root: skills_root.to_path_buf(),
                 },
             };
         };
-        if raw_skills.is_empty() {
-            return Self {
-                mode: CatalogMode::PluginFallback {
-                    skills_root: skills_root.to_path_buf(),
-                },
-            };
-        }
-
         let assignments = assignments_of(settings);
-        let mut refs = SkillRefTable::new();
-        let mut entries = Vec::with_capacity(raw_skills.len());
-
-        for item in raw_skills {
-            let Some(id) = item
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|id| valid_skill_id(id))
-            else {
+        let (mut refs, mut entries) = (SkillRefTable::new(), Vec::with_capacity(raw.len()));
+        for item in raw {
+            let Some(id) = sfield(item, "id").filter(|id| valid_skill_id(id)) else {
                 continue;
             };
-            let origin = item
-                .get("origin")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|o| !o.is_empty())
-                .unwrap_or("local");
+            let origin = sfield(item, "origin").unwrap_or("local");
             let rel_path = item
                 .get("path")
                 .and_then(Value::as_str)
-                .and_then(normalize_skill_dir_rel)
+                .and_then(norm_dir_rel)
                 .unwrap_or_else(|| {
                     if origin == "remote" {
-                        id.to_string()
+                        id.into()
                     } else {
                         format!("local/{id}")
                     }
                 });
-            let summary = item
-                .get("description")
-                .or_else(|| item.get("summary"))
-                .and_then(Value::as_str)
-                .map(collapse_whitespace)
-                .unwrap_or_default();
-            let inline_files = item
-                .get("files")
-                .and_then(Value::as_object)
-                .and_then(sanitize_skill_files);
-
-            let is_dynamic = assignments
+            let summary = desc_of(item).unwrap_or_default();
+            let inline = inline_of(item);
+            let is_dyn = assignments
                 .iter()
-                .find(|a| a.id == id)
-                .is_some_and(|a| a.load_mode == LoadMode::Dynamic);
-
-            let disk_ref = if inline_files.is_none() {
-                register_disk_skill_ref(
-                    &mut refs,
-                    skills_root,
-                    &rel_path,
-                    is_dynamic && summary.is_empty(),
-                )
-            } else {
-                None
-            };
-
-            entries.push(CatalogSkillEntry {
-                id: id.to_string(),
+                .any(|a| a.id == id && a.load_mode == LoadMode::Dynamic);
+            let disk = inline
+                .is_none()
+                .then(|| {
+                    register_disk_ref(
+                        &mut refs,
+                        skills_root,
+                        &rel_path,
+                        is_dyn && summary.is_empty(),
+                    )
+                })
+                .flatten();
+            entries.push(CatalogSkill {
+                id: id.into(),
                 summary,
                 rel_path,
-                inline_files,
-                disk_ref,
+                inline,
+                disk,
             });
         }
-
         Self {
-            mode: CatalogMode::SettingsFastPath {
+            mode: CatalogMode::Fast {
                 entries,
                 assignments,
                 refs: Arc::new(refs),
-                skills_root: skills_root.to_path_buf(),
+                root: skills_root.to_path_buf(),
             },
         }
-    }
-
-    #[cfg(test)]
-    pub fn is_fast_path(&self) -> bool {
-        matches!(self.mode, CatalogMode::SettingsFastPath { .. })
-    }
-
-    #[cfg(test)]
-    pub fn resolve_fast_path_for_agent(&self, agent_id: &str) -> Option<ResolvedAgentSkills> {
-        let CatalogMode::SettingsFastPath {
-            entries,
-            assignments,
-            refs,
-            skills_root,
-        } = &self.mode
-        else {
-            return None;
-        };
-        Some(resolve_settings_fast_path(entries, assignments, refs, skills_root, agent_id).0)
     }
 
     pub async fn resolve_for_agent(
@@ -193,112 +224,76 @@ impl SharedSkillsCatalog {
     ) -> Result<ResolvedAgentSkills, String> {
         match &self.mode {
             CatalogMode::Disabled => Ok(ResolvedAgentSkills::default()),
-            CatalogMode::SettingsFastPath {
+            CatalogMode::Fast {
                 entries,
                 assignments,
                 refs,
-                skills_root,
+                root,
             } => {
-                let (mut resolved, fallback_candidates) =
-                    resolve_settings_fast_path(entries, assignments, refs, skills_root, agent_id);
-                for (idx, entry_id) in fallback_candidates {
-                    let Some(body) = load_skill_body_fallback(host, &entry_id).await else {
-                        continue;
-                    };
-                    if let Some(obj) = resolved.dynamic_skills[idx].as_object_mut() {
-                        let mut files = Map::new();
-                        files.insert("SKILL.md".into(), Value::String(body));
-                        obj.insert("files".into(), Value::Object(files));
-                        obj.remove("path");
-                    }
+                let (mut resolved, fbs) = resolve_fast(entries, assignments, refs, root, agent_id);
+                for (idx, eid) in fbs {
+                    attach_fallback(host, &mut resolved.dynamic_skills[idx], &eid).await;
                 }
                 Ok(resolved)
             }
-            CatalogMode::PluginFallback { skills_root } => {
-                let index = host
+            CatalogMode::Fallback { root } => {
+                let idx = host
                     .call_skills("list-index", json!({"scope": {"agent": agent_id}}))
                     .await
                     .map_err(|e| e.to_string())?;
-                Ok(resolve_skills_from_index(host, &index, skills_root).await)
+                Ok(resolve_skills_from_index(host, &idx, root).await)
             }
         }
     }
 }
 
-fn resolve_settings_fast_path(
-    entries: &[CatalogSkillEntry],
+fn resolve_fast(
+    entries: &[CatalogSkill],
     assignments: &[Assignment],
     refs: &Arc<SkillRefTable>,
-    skills_root: &Path,
+    root: &Path,
     agent_id: &str,
 ) -> (ResolvedAgentSkills, Vec<(usize, String)>) {
-    let mut skills = Vec::new();
-    let mut dynamic_skills = Vec::new();
-    let mut seen_dynamic = BTreeSet::new();
-    let mut fallback_candidates = Vec::new();
-
-    for entry in entries {
-        let (visible, mode) = match assignments.iter().find(|a| a.id == entry.id) {
-            Some(a) => (a.visible_to(Some(agent_id)), a.load_mode),
-            None => (true, LoadMode::Static),
-        };
-        if !visible {
+    let (mut skills, mut dyn_skills, mut seen, mut fbs) =
+        (Vec::new(), Vec::new(), BTreeSet::new(), Vec::new());
+    for e in entries {
+        let (vis, mode) = assignments
+            .iter()
+            .find(|a| a.id == e.id)
+            .map_or((true, LoadMode::Static), |a| {
+                (a.visible_to(Some(agent_id)), a.load_mode)
+            });
+        if !vis {
             continue;
         }
-        match mode {
-            LoadMode::Static => {
-                if let Some(files) = &entry.inline_files {
-                    skills.push(json!({"name": entry.id, "files": files}));
-                } else if let Some(dref) = &entry.disk_ref {
-                    let mut files = Map::new();
-                    files.insert(dref.entry_rel.clone(), Value::String(dref.token.clone()));
-                    skills.push(json!({"name": entry.id, "files": Value::Object(files)}));
-                }
+        let files = files_val(e.inline.clone(), e.disk.as_ref());
+        if mode == LoadMode::Static {
+            if let Some(f) = files {
+                skills.push(json!({"name": e.id, "files": f}));
             }
-            LoadMode::Dynamic | _ => {
-                let Some(dyn_name) = sanitize_dynamic_skill_name(&entry.id) else {
-                    continue;
-                };
-                if !seen_dynamic.insert(dyn_name.clone()) {
-                    continue;
-                }
-                let description = (!entry.summary.is_empty())
-                    .then(|| entry.summary.clone())
-                    .or_else(|| {
-                        entry
-                            .disk_ref
-                            .as_ref()
-                            .and_then(|d| d.frontmatter_desc.clone())
-                    });
-                let mut obj = Map::new();
-                obj.insert("name".into(), Value::String(dyn_name));
-                if let Some(desc) = description {
-                    obj.insert("description".into(), Value::String(desc));
-                }
-                if let Some(files) = &entry.inline_files {
-                    obj.insert("files".into(), Value::Object(files.clone()));
-                } else if let Some(dref) = &entry.disk_ref {
-                    let mut files = Map::new();
-                    files.insert(dref.entry_rel.clone(), Value::String(dref.token.clone()));
-                    obj.insert("files".into(), Value::Object(files));
-                } else {
-                    fallback_candidates.push((dynamic_skills.len(), entry.id.clone()));
-                    obj.insert(
-                        "path".into(),
-                        Value::String(resolved_skill_md_path(skills_root, &entry.rel_path)),
-                    );
-                }
-                dynamic_skills.push(Value::Object(obj));
-            }
+            continue;
+        }
+        let Some(name) = sanitize_dynamic_skill_name(&e.id) else {
+            continue;
+        };
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let desc = (!e.summary.is_empty())
+            .then(|| e.summary.clone())
+            .or_else(|| e.disk.as_ref().and_then(|d| d.frontmatter_desc.clone()));
+        let path = files.is_none().then(|| skill_md_path(root, &e.rel_path));
+        if push_dyn(&mut dyn_skills, name, desc, files, path) {
+            fbs.push((dyn_skills.len() - 1, e.id.clone()));
         }
     }
     (
         ResolvedAgentSkills {
             skills,
-            dynamic_skills,
+            dynamic_skills: dyn_skills,
             refs: Arc::clone(refs),
         },
-        fallback_candidates,
+        fbs,
     )
 }
 
@@ -311,179 +306,104 @@ pub async fn resolve_skills_from_index(
     let Some(items) = index.get("skills").and_then(Value::as_array) else {
         return resolved;
     };
-
-    let mut orig_by_sanitized: Vec<(String, String)> = Vec::new();
-    let mut seen = BTreeSet::new();
-    for skill in items {
-        if skill.get("load_mode").and_then(Value::as_str) != Some("dynamic") {
-            continue;
-        }
-        let Some(orig_id) = skill_identifier(skill) else {
-            continue;
-        };
-        let Some(name) = sanitize_dynamic_skill_name(orig_id) else {
-            continue;
-        };
-        if seen.insert(name.clone()) {
-            orig_by_sanitized.push((name, orig_id.to_string()));
+    let (mut map, mut seen) = (Vec::new(), BTreeSet::new());
+    for s in items
+        .iter()
+        .filter(|s| s.get("load_mode").and_then(Value::as_str) == Some("dynamic"))
+    {
+        if let Some(orig) = skill_id(s)
+            && let Some(name) = sanitize_dynamic_skill_name(orig)
+            && seen.insert(name.clone())
+        {
+            map.push((name, orig.to_string()));
         }
     }
-
-    for dyn_val in &mut resolved.dynamic_skills {
-        let Some(obj) = dyn_val.as_object_mut() else {
-            continue;
-        };
-        if obj.contains_key("files") {
+    for dv in &mut resolved.dynamic_skills {
+        if dv.get("files").is_some() {
             continue;
         }
-        let Some(name) = obj.get("name").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some((_, orig_id)) = orig_by_sanitized.iter().find(|(n, _)| n == name) else {
-            continue;
-        };
-        if let Some(body) = load_skill_body_fallback(host, orig_id).await {
-            let mut files = Map::new();
-            files.insert("SKILL.md".into(), Value::String(body));
-            obj.insert("files".into(), Value::Object(files));
-            obj.remove("path");
+        if let Some(name) = dv.get("name").and_then(Value::as_str)
+            && let Some((_, orig)) = map.iter().find(|(n, _)| n == name)
+        {
+            attach_fallback(host, dv, orig).await;
         }
     }
     resolved
 }
 
 pub fn resolve_skills_from_index_pure(index: &Value, skills_root: &Path) -> ResolvedAgentSkills {
-    let mut skills = Vec::new();
-    let mut dynamic_skills = Vec::new();
-    let mut refs = SkillRefTable::new();
-    let mut seen_dynamic = BTreeSet::new();
-
     let Some(items) = index.get("skills").and_then(Value::as_array) else {
         return ResolvedAgentSkills::default();
     };
-
-    for skill in items {
-        let mode = skill.get("load_mode").and_then(Value::as_str);
-        let Some(orig_id) = skill_identifier(skill) else {
+    let (mut skills, mut dyn_skills, mut refs, mut seen) = (
+        Vec::new(),
+        Vec::new(),
+        SkillRefTable::new(),
+        BTreeSet::new(),
+    );
+    for s in items {
+        let Some(orig) = skill_id(s) else {
             continue;
         };
-        let inline_files = skill
-            .get("files")
-            .and_then(Value::as_object)
-            .and_then(sanitize_skill_files);
-        let raw_path = skill
-            .get("path")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control));
-
-        match mode {
+        let inline = inline_of(s);
+        let raw_path = sfield(s, "path").filter(|p| !p.chars().any(char::is_control));
+        match s.get("load_mode").and_then(Value::as_str) {
             Some("static") => {
-                if let Some(files) = inline_files {
-                    skills.push(json!({
-                        "name": orig_id,
-                        "files": files,
-                    }));
-                } else if let Some(rel) = raw_path.and_then(normalize_skill_dir_rel)
-                    && let Some(dref) = register_disk_skill_ref(&mut refs, skills_root, &rel, false)
-                {
-                    let mut files = Map::new();
-                    files.insert(dref.entry_rel, Value::String(dref.token));
-                    skills.push(json!({
-                        "name": orig_id,
-                        "files": Value::Object(files),
-                    }));
+                let d = inline
+                    .is_none()
+                    .then(|| {
+                        raw_path
+                            .and_then(norm_dir_rel)
+                            .and_then(|r| register_disk_ref(&mut refs, skills_root, &r, false))
+                    })
+                    .flatten();
+                if let Some(f) = files_val(inline, d.as_ref()) {
+                    skills.push(json!({"name": orig, "files": f}));
                 }
             }
             Some("dynamic") => {
-                let Some(name) = sanitize_dynamic_skill_name(orig_id) else {
+                let Some(name) = sanitize_dynamic_skill_name(orig) else {
                     continue;
                 };
-                if !seen_dynamic.insert(name.clone()) {
+                if !seen.insert(name.clone()) {
                     continue;
                 }
-                let explicit_desc = skill
-                    .get("description")
-                    .or_else(|| skill.get("summary"))
-                    .and_then(Value::as_str)
-                    .map(collapse_whitespace)
-                    .filter(|s| !s.is_empty());
-
-                let disk_ref = if inline_files.is_none() {
-                    let candidate_rel = raw_path
-                        .and_then(normalize_skill_dir_rel)
-                        .or_else(|| normalize_skill_dir_rel(orig_id));
-                    candidate_rel.and_then(|rel| {
-                        register_disk_skill_ref(
-                            &mut refs,
-                            skills_root,
-                            &rel,
-                            explicit_desc.is_none(),
-                        )
+                let exp_desc = desc_of(s);
+                let d = inline
+                    .is_none()
+                    .then(|| {
+                        raw_path
+                            .and_then(norm_dir_rel)
+                            .or_else(|| norm_dir_rel(orig))
+                            .and_then(|r| {
+                                register_disk_ref(&mut refs, skills_root, &r, exp_desc.is_none())
+                            })
                     })
-                } else {
-                    None
-                };
-
-                let description = explicit_desc
-                    .or_else(|| disk_ref.as_ref().and_then(|d| d.frontmatter_desc.clone()));
-                let mut obj = Map::new();
-                obj.insert("name".into(), Value::String(name));
-                if let Some(desc) = description {
-                    obj.insert("description".into(), Value::String(desc));
-                }
-                if let Some(files) = inline_files {
-                    obj.insert("files".into(), Value::Object(files));
-                } else if let Some(dref) = disk_ref {
-                    let mut files = Map::new();
-                    files.insert(dref.entry_rel, Value::String(dref.token));
-                    obj.insert("files".into(), Value::Object(files));
-                } else if let Some(rel) = raw_path {
-                    let path_val = if is_safe_skill_rel_path(rel.trim_end_matches('/')) {
-                        resolved_skill_md_path(skills_root, rel.trim_end_matches('/'))
+                    .flatten();
+                let desc = exp_desc.or_else(|| d.as_ref().and_then(|x| x.frontmatter_desc.clone()));
+                let files = files_val(inline, d.as_ref());
+                let path = files.is_none().then_some(raw_path).flatten().map(|rel| {
+                    let t = rel.trim_end_matches('/');
+                    if is_safe_skill_rel_path(t) {
+                        skill_md_path(skills_root, t)
                     } else {
                         rel.to_string()
-                    };
-                    obj.insert("path".into(), Value::String(path_val));
-                }
-                dynamic_skills.push(Value::Object(obj));
+                    }
+                });
+                push_dyn(&mut dyn_skills, name, desc, files, path);
             }
             _ => {}
         }
     }
-
     ResolvedAgentSkills {
         skills,
-        dynamic_skills,
+        dynamic_skills: dyn_skills,
         refs: Arc::new(refs),
     }
 }
 
-async fn load_skill_body_fallback(host: &LocalHost, skill_id: &str) -> Option<String> {
-    let loaded = host
-        .call_skills("load-skill", json!({"skill-id": skill_id}))
-        .await
-        .ok()?;
-    loaded
-        .get("body")
-        .and_then(Value::as_str)
-        .filter(|b| !b.trim().is_empty())
-        .map(str::to_string)
-}
-
-fn skill_identifier(skill: &Value) -> Option<&str> {
-    skill
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            skill
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
+fn skill_id(s: &Value) -> Option<&str> {
+    sfield(s, "id").or_else(|| sfield(s, "name"))
 }
 
 fn valid_skill_id(id: &str) -> bool {
@@ -494,69 +414,50 @@ fn valid_skill_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-fn normalize_skill_dir_rel(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if !is_safe_skill_rel_path(trimmed) || trimmed.chars().any(char::is_control) {
+fn norm_dir_rel(raw: &str) -> Option<String> {
+    let t = raw.trim().trim_end_matches('/');
+    if !is_safe_skill_rel_path(t) || t.chars().any(char::is_control) {
         return None;
     }
-    let parts: Vec<&str> = trimmed.split('/').collect();
-    if parts.is_empty() || parts.len() > MAX_SKILL_DIR_DEPTH {
-        return None;
-    }
-    Some(parts.join("/"))
+    let parts: Vec<&str> = t.split('/').collect();
+    (!parts.is_empty() && parts.len() <= MAX_SKILL_DIR_DEPTH).then(|| parts.join("/"))
 }
 
-fn resolve_skill_dir_path(skills_root: &Path, rel_dir: &str) -> Option<PathBuf> {
-    let norm = normalize_skill_dir_rel(rel_dir)?;
-    let mut cur = skills_root.to_path_buf();
-    for seg in norm.split('/') {
-        cur.push(seg);
-        let meta = fs::symlink_metadata(&cur).ok()?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+fn register_disk_ref(
+    refs: &mut SkillRefTable,
+    root: &Path,
+    rel_dir: &str,
+    read_fm: bool,
+) -> Option<DiskRef> {
+    let mut dir = root.to_path_buf();
+    for seg in norm_dir_rel(rel_dir)?.split('/') {
+        dir.push(seg);
+        let ft = fs::symlink_metadata(&dir).ok()?.file_type();
+        if ft.is_symlink() || !ft.is_dir() {
             return None;
         }
     }
-    Some(cur)
-}
-
-fn register_disk_skill_ref(
-    refs: &mut SkillRefTable,
-    skills_root: &Path,
-    rel_dir: &str,
-    read_frontmatter: bool,
-) -> Option<DiskSkillRef> {
-    let dir = resolve_skill_dir_path(skills_root, rel_dir)?;
-    let entry_rel = find_skill_entry_rel(&dir)?;
-    let token = refs.register_dir(rel_dir, &entry_rel).ok()?;
-    let frontmatter_desc = if read_frontmatter {
-        read_frontmatter_description_head(&dir)
+    let entry_rel = if fs::symlink_metadata(dir.join("SKILL.md"))
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    {
+        "SKILL.md".to_string()
     } else {
-        None
+        first_regular_file(&dir, "", 0)?
     };
-    Some(DiskSkillRef {
+    let token = refs.register_dir(rel_dir, &entry_rel).ok()?;
+    let frontmatter_desc = read_fm.then(|| read_fm_desc(&dir)).flatten();
+    Some(DiskRef {
         entry_rel,
         token,
         frontmatter_desc,
     })
 }
 
-fn find_skill_entry_rel(dir: &Path) -> Option<String> {
-    let skill_md = dir.join("SKILL.md");
-    if let Ok(meta) = fs::symlink_metadata(&skill_md)
-        && !meta.file_type().is_symlink()
-        && meta.file_type().is_file()
-    {
-        return Some("SKILL.md".to_string());
-    }
-    find_first_regular_file(dir, "", 0)
-}
-
-fn find_first_regular_file(dir: &Path, prefix: &str, depth: usize) -> Option<String> {
+fn first_regular_file(dir: &Path, prefix: &str, depth: usize) -> Option<String> {
     if depth > MAX_SKILL_DIR_DEPTH {
         return None;
     }
-    let rd = fs::read_dir(dir).ok()?;
-    let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
+    let mut entries: Vec<_> = fs::read_dir(dir).ok()?.filter_map(Result::ok).collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let Ok(ft) = entry.file_type() else {
@@ -566,16 +467,16 @@ fn find_first_regular_file(dir: &Path, prefix: &str, depth: usize) -> Option<Str
             continue;
         }
         let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
+        let Some(ns) = name
+            .to_str()
+            .filter(|s| !s.is_empty() && !s.starts_with('.') && *s != SKILL_MANIFEST)
+        else {
             continue;
         };
-        if name_str.is_empty() || name_str.starts_with('.') || name_str == SKILL_MANIFEST {
-            continue;
-        }
         let rel = if prefix.is_empty() {
-            name_str.to_string()
+            ns.to_string()
         } else {
-            format!("{prefix}/{name_str}")
+            format!("{prefix}/{ns}")
         };
         if !is_safe_skill_rel_path(&rel) {
             continue;
@@ -584,7 +485,7 @@ fn find_first_regular_file(dir: &Path, prefix: &str, depth: usize) -> Option<Str
             return Some(rel);
         }
         if ft.is_dir()
-            && let Some(found) = find_first_regular_file(&entry.path(), &rel, depth + 1)
+            && let Some(found) = first_regular_file(&entry.path(), &rel, depth + 1)
         {
             return Some(found);
         }
@@ -592,41 +493,36 @@ fn find_first_regular_file(dir: &Path, prefix: &str, depth: usize) -> Option<Str
     None
 }
 
-fn read_frontmatter_description_head(skill_dir: &Path) -> Option<String> {
-    let path = skill_dir.join("SKILL.md");
-    let meta = fs::symlink_metadata(&path).ok()?;
+fn read_fm_desc(dir: &Path) -> Option<String> {
+    let p = dir.join("SKILL.md");
+    let meta = fs::symlink_metadata(&p).ok()?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return None;
     }
-    let file = File::open(&path).ok()?;
     let mut buf = Vec::with_capacity(FRONTMATTER_HEAD_BYTES.min(meta.len() as usize));
-    file.take(FRONTMATTER_HEAD_BYTES as u64)
+    File::open(&p)
+        .ok()?
+        .take(FRONTMATTER_HEAD_BYTES as u64)
         .read_to_end(&mut buf)
         .ok()?;
-    let head = String::from_utf8_lossy(&buf);
-    extract_frontmatter_description(&head)
-}
-
-fn extract_frontmatter_description(skill_md: &str) -> Option<String> {
-    let mut lines = skill_md.lines();
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines = text.lines();
     if lines.next()?.trim() != "---" {
         return None;
     }
     for line in lines {
-        let trimmed = line.trim();
-        if trimmed == "---" || trimmed == "..." {
+        let t = line.trim();
+        if t == "---" || t == "..." {
             break;
         }
-        if let Some(rest) = trimmed.strip_prefix("description:") {
-            let val = rest.trim();
-            let unquoted = if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
-                || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
-            {
-                &val[1..val.len() - 1]
-            } else {
-                val
-            };
-            let norm = collapse_whitespace(unquoted);
+        if let Some(rest) = t.strip_prefix("description:") {
+            let v = rest.trim();
+            let u = v
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| v.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(v);
+            let norm = collapse_whitespace(u);
             if !norm.is_empty() {
                 return Some(norm);
             }
@@ -635,13 +531,13 @@ fn extract_frontmatter_description(skill_md: &str) -> Option<String> {
     None
 }
 
-fn resolved_skill_md_path(skills_root: &Path, rel_dir: &str) -> String {
-    let mut p = skills_root.to_path_buf();
-    for seg in rel_dir.trim_end_matches('/').split('/') {
-        if !seg.is_empty() {
-            p.push(seg);
-        }
-    }
+fn skill_md_path(root: &Path, rel: &str) -> String {
+    let mut p = root.to_path_buf();
+    p.extend(
+        rel.trim_end_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty()),
+    );
     p.push("SKILL.md");
     p.to_string_lossy().replace('\\', "/")
 }

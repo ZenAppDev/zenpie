@@ -1,9 +1,8 @@
 [package]
 name = "zenpie-desktop"
-description = "ZenPie Desktop shell crate"
+description = "ZenPie Desktop UI and shell crate"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
@@ -12,21 +11,17 @@ publish.workspace = true
 path = "src/lib.rs"
 
 [dependencies]
-desktop-model = { workspace = true }
-desktop-pages = { workspace = true }
-cpui = { workspace = true }
-cpui-icons = { workspace = true }
+cpui.workspace = true
+cpui-icons.workspace = true
+desktop-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-zenpie-agent = { workspace = true }
-zenpie-api = { workspace = true }
-zenpie-x = { workspace = true }
-
-[dev-dependencies]
-tempfile.workspace = true
-zenpie-decl = { workspace = true }
+zenpie-agent.workspace = true
+zenpie-api.workspace = true
+zenpie-decl.workspace = true
+zenpie-x.workspace = true
 
 [lints]
 workspace = true

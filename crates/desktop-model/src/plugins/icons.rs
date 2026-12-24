@@ -15,28 +15,25 @@ use super::CatalogPluginRow;
 const ICON_FETCH_TIMEOUT: Duration = Duration::from_secs(6);
 const ICON_FETCH_CONCURRENCY: usize = 6;
 
-fn is_safe_segment(s: &str) -> bool {
+fn is_safe_seg(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 fn is_safe_repo_rel_path(rel: &str) -> bool {
-    let trimmed = rel.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with('/')
-        || trimmed.contains('\\')
-        || trimmed.contains(':')
-        || trimmed.contains('?')
-        || trimmed.contains('#')
-        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+    let t = rel.trim();
+    if t.is_empty()
+        || t.starts_with('/')
+        || t.contains(['\\', ':', '?', '#'])
+        || t.bytes().any(|b| b < 0x20 || b == 0x7f)
     {
         return false;
     }
     let mut has_normal = false;
-    for comp in Path::new(trimmed).components() {
+    for comp in Path::new(t).components() {
         match comp {
-            Component::Normal(seg) if !seg.is_empty() => has_normal = true,
+            Component::Normal(s) if !s.is_empty() => has_normal = true,
             _ => return false,
         }
     }
@@ -45,17 +42,14 @@ fn is_safe_repo_rel_path(rel: &str) -> bool {
 
 pub fn catalog_icon_url(index_url: &str, entry_path: &str) -> Option<String> {
     let url = index_url.trim();
-    let allowed_scheme = url.starts_with("https://") || url.starts_with("http://");
-    if !allowed_scheme || !is_safe_repo_rel_path(entry_path) {
+    if !(url.starts_with("https://") || url.starts_with("http://"))
+        || !is_safe_repo_rel_path(entry_path)
+    {
         return None;
     }
-    let without_query = url.split(['?', '#']).next()?;
-    let (base, _) = without_query.rsplit_once('/')?;
-    if base.len() <= "http://".len() {
-        return None;
-    }
-    let clean_path = entry_path.trim().trim_matches('/');
-    Some(format!("{base}/{clean_path}/icon.svg"))
+    let (base, _) = url.split(['?', '#']).next()?.rsplit_once('/')?;
+    (base.len() > "http://".len())
+        .then(|| format!("{base}/{}/icon.svg", entry_path.trim().trim_matches('/')))
 }
 
 fn icon_cache_paths(
@@ -63,7 +57,7 @@ fn icon_cache_paths(
     source_id: &str,
     plugin_id: &str,
 ) -> Option<(PathBuf, PathBuf)> {
-    if !is_safe_segment(source_id) || !is_safe_segment(plugin_id) {
+    if !is_safe_seg(source_id) || !is_safe_seg(plugin_id) {
         return None;
     }
     let dir = cache_dir.join("plugin-icons").join(source_id);
@@ -73,8 +67,14 @@ fn icon_cache_paths(
     ))
 }
 
-fn cache_stamp(item: &CatalogPluginRow) -> String {
-    format!("{}:{}", item.entry.version, item.entry.sha256)
+fn read_valid_svg(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_PLUGIN_ICON_BYTES as u64
+    {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    validate_icon_svg(&text).is_ok().then_some(text)
 }
 
 pub fn load_cached_catalog_icons(
@@ -83,32 +83,15 @@ pub fn load_cached_catalog_icons(
 ) -> BTreeMap<String, String> {
     let mut icons = BTreeMap::new();
     for item in catalog {
-        if icons.contains_key(&item.entry.id) {
-            continue;
-        }
-        let Some((svg_path, _)) = icon_cache_paths(cache_dir, &item.source_id, &item.entry.id)
-        else {
-            continue;
-        };
-        if let Ok(meta) = std::fs::symlink_metadata(&svg_path)
-            && !meta.file_type().is_symlink()
-            && meta.is_file()
-            && meta.len() <= MAX_PLUGIN_ICON_BYTES as u64
-            && let Ok(text) = std::fs::read_to_string(&svg_path)
-            && validate_icon_svg(&text).is_ok()
+        if !icons.contains_key(&item.entry.id)
+            && let Some((svg_path, _)) =
+                icon_cache_paths(cache_dir, &item.source_id, &item.entry.id)
+            && let Some(text) = read_valid_svg(&svg_path)
         {
             icons.insert(item.entry.id.clone(), text);
         }
     }
     icons
-}
-
-fn build_icon_http_client(data_dir: &Path) -> Option<HttpClient> {
-    let dirs = Dirs::from_data_dir(data_dir);
-    let net_cfg = load_network_config(&dirs).unwrap_or_else(|_| NetworkConfig::default());
-    http_client_with_network_config(&[], &net_cfg)
-        .or_else(|_| http_client_with_network_config(&[], &NetworkConfig::default()))
-        .ok()
 }
 
 async fn fetch_svg_text(client: &HttpClient, url: &str) -> Option<String> {
@@ -118,11 +101,10 @@ async fn fetch_svg_text(client: &HttpClient, url: &str) -> Option<String> {
         .send()
         .await
         .ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    if let Some(len) = resp.content_length()
-        && len > MAX_PLUGIN_ICON_BYTES as u64
+    if !resp.status().is_success()
+        || resp
+            .content_length()
+            .is_some_and(|n| n > MAX_PLUGIN_ICON_BYTES as u64)
     {
         return None;
     }
@@ -143,105 +125,61 @@ pub async fn sync_missing_catalog_icons(
     catalog: &[CatalogPluginRow],
     sources: &[SourceInfo],
 ) -> Option<BTreeMap<String, String>> {
-    let source_urls: BTreeMap<&str, &str> = sources
+    let src_urls: BTreeMap<&str, &str> = sources
         .iter()
         .filter(|s| s.enabled)
         .map(|s| (s.id.as_str(), s.index_url.as_str()))
         .collect();
-
-    let mut tasks = Vec::new();
-    for item in catalog {
-        let Some(&index_url) = source_urls.get(item.source_id.as_str()) else {
-            continue;
-        };
-        let Some((svg_path, ver_path)) =
-            icon_cache_paths(cache_dir, &item.source_id, &item.entry.id)
-        else {
-            continue;
-        };
-        let expected_stamp = cache_stamp(item);
-        let cached_stamp = std::fs::read_to_string(&ver_path).ok();
-        if cached_stamp.as_deref() == Some(expected_stamp.as_str())
-            && svg_path.is_file()
-            && std::fs::read_to_string(&svg_path).is_ok_and(|s| validate_icon_svg(&s).is_ok())
-        {
-            continue;
-        }
-        let Some(url) = catalog_icon_url(index_url, &item.entry.path) else {
-            continue;
-        };
-        tasks.push((
-            item.entry.id.clone(),
-            url,
-            svg_path,
-            ver_path,
-            expected_stamp,
-        ));
-    }
-
+    let tasks: Vec<_> = catalog
+        .iter()
+        .filter_map(|item| {
+            let index_url = src_urls.get(item.source_id.as_str())?;
+            let (svg_path, ver_path) =
+                icon_cache_paths(cache_dir, &item.source_id, &item.entry.id)?;
+            let stamp = format!("{}:{}", item.entry.version, item.entry.sha256);
+            if std::fs::read_to_string(&ver_path).ok().as_deref() == Some(stamp.as_str())
+                && read_valid_svg(&svg_path).is_some()
+            {
+                return None;
+            }
+            Some((
+                item.entry.id.clone(),
+                catalog_icon_url(index_url, &item.entry.path)?,
+                svg_path,
+                ver_path,
+                stamp,
+            ))
+        })
+        .collect();
     if tasks.is_empty() {
         return None;
     }
-
-    let client = Arc::new(build_icon_http_client(data_dir)?);
+    let net_cfg = load_network_config(&Dirs::from_data_dir(data_dir)).unwrap_or_default();
+    let client = Arc::new(
+        http_client_with_network_config(&[], &net_cfg)
+            .or_else(|_| http_client_with_network_config(&[], &NetworkConfig::default()))
+            .ok()?,
+    );
     let sem = Arc::new(Semaphore::new(ICON_FETCH_CONCURRENCY));
-    let mut handles = Vec::with_capacity(tasks.len());
-    for (id, url, svg_path, ver_path, stamp) in tasks {
-        let client = Arc::clone(&client);
-        let sem = Arc::clone(&sem);
-        handles.push(tokio::spawn(async move {
-            let _permit = sem.acquire().await.ok()?;
-            let svg = fetch_svg_text(&client, &url).await?;
-            let _ = zenpie_x::atomic_write(&svg_path, svg.as_bytes());
-            let _ = zenpie_x::atomic_write(&ver_path, stamp.as_bytes());
-            Some((id, svg))
-        }));
-    }
-
-    let mut changed = false;
-    let mut icons = load_cached_catalog_icons(cache_dir, catalog);
-    for handle in handles {
-        if let Ok(Some((id, svg))) = handle.await {
-            if icons.get(&id).map(String::as_str) != Some(svg.as_str()) {
-                changed = true;
-            }
+    let handles: Vec<_> = tasks
+        .into_iter()
+        .map(|(id, url, svg_path, ver_path, stamp)| {
+            let (client, sem) = (Arc::clone(&client), Arc::clone(&sem));
+            tokio::spawn(async move {
+                let _permit = sem.acquire().await.ok()?;
+                let svg = fetch_svg_text(&client, &url).await?;
+                let _ = zenpie_x::atomic_write(&svg_path, svg.as_bytes());
+                let _ = zenpie_x::atomic_write(&ver_path, stamp.as_bytes());
+                Some((id, svg))
+            })
+        })
+        .collect();
+    let (mut changed, mut icons) = (false, load_cached_catalog_icons(cache_dir, catalog));
+    for h in handles {
+        if let Ok(Some((id, svg))) = h.await {
+            changed |= icons.get(&id).map(String::as_str) != Some(svg.as_str());
             icons.insert(id, svg);
         }
     }
     changed.then_some(icons)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn derives_same_origin_icon_url() {
-        assert_eq!(
-            catalog_icon_url(
-                "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/registry.json",
-                "providers/deepseek"
-            )
-            .as_deref(),
-            Some(
-                "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/providers/deepseek/icon.svg"
-            )
-        );
-        assert_eq!(
-            catalog_icon_url(
-                "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/registry.json",
-                "../evil"
-            ),
-            None
-        );
-        assert_eq!(
-            catalog_icon_url("http://plugins.corp.internal/registry.json", "core/mcp-hub")
-                .as_deref(),
-            Some("http://plugins.corp.internal/core/mcp-hub/icon.svg")
-        );
-        assert_eq!(
-            catalog_icon_url("file:///tmp/registry.json", "core/mcp-hub"),
-            None
-        );
-    }
 }

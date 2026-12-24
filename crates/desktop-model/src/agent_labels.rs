@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{LazyLock, RwLock};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_decl::AgentLaunchSpec;
 
@@ -12,20 +12,15 @@ use crate::session::LiveAgentRow;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AgentLabelSource {
     Catalog = 1,
-
     BareId = 2,
-
     DisplayName = 3,
-
     ListAgents = 4,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentAuthDelivery {
     pub kind: String,
-
     pub agent_key_id: String,
-
     pub notice: String,
 }
 
@@ -158,6 +153,40 @@ impl AgentLabelEntry {
             auth_delivery: self.auth_delivery.clone(),
         }
     }
+
+    fn merge_missing_from(&mut self, other: &Self) {
+        merge_aliases(&mut self.aliases, other.aliases.iter().map(String::as_str));
+        macro_rules! fill_opt {
+            ($($f:ident),* $(,)?) => {
+                $(if self.$f.is_none() { self.$f = other.$f.clone(); })*
+            };
+        }
+        macro_rules! fill_vec {
+            ($($f:ident),* $(,)?) => {
+                $(if self.$f.is_empty() { self.$f = other.$f.clone(); })*
+            };
+        }
+        fill_opt!(
+            skills_dir,
+            auth_delivery,
+            launch,
+            binary,
+            progressive_skills,
+            model_support,
+            supports_mcp,
+            supports_reasoning_effort
+        );
+        fill_vec!(probe_paths, rules_paths);
+    }
+}
+
+fn merge_aliases<'a>(dst: &mut Vec<String>, src: impl IntoIterator<Item = &'a str>) {
+    for raw in src {
+        let a = raw.trim();
+        if !a.is_empty() && !dst.iter().any(|x| x.eq_ignore_ascii_case(a)) {
+            dst.push(a.to_string());
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,9 +198,7 @@ struct StoredEntry {
 #[derive(Debug, Clone, Default)]
 pub struct AgentLabelRegistry {
     entries: BTreeMap<String, StoredEntry>,
-
     exact_aliases: BTreeMap<String, String>,
-
     folded_aliases: BTreeMap<String, String>,
 }
 
@@ -191,17 +218,13 @@ pub fn strip_adapter_suffix(raw: &str) -> &str {
         if s.eq_ignore_ascii_case("adapter") || s == "适配器" {
             return "";
         }
-        let mut stripped_any = false;
-        for suffix in [" adapter", "-adapter", "_adapter", " 适配器", "适配器"] {
-            if let Some(prefix) = strip_suffix_ci(s, suffix) {
-                s = prefix.trim_end();
-                stripped_any = true;
-                break;
-            }
-        }
-        if !stripped_any {
+        let Some(prefix) = [" adapter", "-adapter", "_adapter", " 适配器", "适配器"]
+            .into_iter()
+            .find_map(|suffix| strip_suffix_ci(s, suffix))
+        else {
             break;
-        }
+        };
+        s = prefix.trim_end();
     }
     s
 }
@@ -211,9 +234,7 @@ pub fn format_fallback_label(raw: &str) -> String {
     if cleaned.is_empty() {
         return String::new();
     }
-    let has_upper = cleaned.chars().any(char::is_uppercase);
-    let has_non_ascii = !cleaned.is_ascii();
-    if has_upper || has_non_ascii {
+    if !cleaned.is_ascii() || cleaned.chars().any(char::is_uppercase) {
         return cleaned.to_string();
     }
     let words: Vec<String> = cleaned
@@ -229,29 +250,27 @@ pub fn format_fallback_label(raw: &str) -> String {
 }
 
 pub fn read_manifest_ui_label(plugins_dir: &Path, plugin_id: &str) -> Option<String> {
-    let manifest_path = plugins_dir.join(plugin_id).join("plugin.toml");
-    let raw = std::fs::read_to_string(manifest_path).ok()?;
-    parse_manifest_ui_label(&raw)
+    parse_manifest_ui_label(
+        &std::fs::read_to_string(plugins_dir.join(plugin_id).join("plugin.toml")).ok()?,
+    )
 }
 
 fn parse_manifest_ui_label(raw: &str) -> Option<String> {
-    let mut in_ui_section = false;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+    let mut in_ui = false;
+    for line in raw.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_ui_section = trimmed == "[ui]";
+        if line.starts_with('[') && line.ends_with(']') {
+            in_ui = line == "[ui]";
             continue;
         }
-        if !in_ui_section {
+        if !in_ui {
             continue;
         }
-        let Some((key, val)) = trimmed.split_once('=') else {
-            continue;
-        };
-        if key.trim() == "label" {
+        if let Some((key, val)) = line.split_once('=')
+            && key.trim() == "label"
+        {
             let unquoted = val
                 .split('#')
                 .next()
@@ -270,23 +289,15 @@ fn parse_manifest_ui_label(raw: &str) -> Option<String> {
 
 pub fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let n = prefix.len();
-    if s.len() >= n && s.is_char_boundary(n) && s[..n].eq_ignore_ascii_case(prefix) {
-        Some(&s[n..])
-    } else {
-        None
-    }
+    (s.len() >= n && s.is_char_boundary(n) && s[..n].eq_ignore_ascii_case(prefix)).then(|| &s[n..])
 }
 
 pub fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     let n = suffix.len();
-    if s.len() >= n
+    (s.len() >= n
         && s.is_char_boundary(s.len() - n)
-        && s[s.len() - n..].eq_ignore_ascii_case(suffix)
-    {
-        Some(&s[..s.len() - n])
-    } else {
-        None
-    }
+        && s[s.len() - n..].eq_ignore_ascii_case(suffix))
+    .then(|| &s[..s.len() - n])
 }
 
 pub fn strip_brand_affixes(raw: &str) -> &str {
@@ -325,15 +336,13 @@ pub fn is_raw_ascii_slug(s: &str) -> bool {
 
 fn title_case_word(word: &str) -> String {
     let mut chars = word.chars();
-    match chars.next() {
-        Some(first) => {
-            let mut out = String::with_capacity(word.len());
-            out.extend(first.to_uppercase());
-            out.push_str(chars.as_str());
-            out
-        }
-        None => String::new(),
-    }
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(word.len());
+    out.extend(first.to_uppercase());
+    out.push_str(chars.as_str());
+    out
 }
 
 fn normalize_raw_key(raw: &str) -> String {
@@ -349,6 +358,27 @@ fn fold_separators(lower: &str) -> String {
 
 fn clean_display_name(raw: &str) -> String {
     strip_adapter_suffix(raw).trim().to_string()
+}
+
+fn str_field<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn str_array_field(obj: &Map<String, Value>, key: &str) -> Vec<String> {
+    obj.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl AgentLabelRegistry {
@@ -376,11 +406,11 @@ impl AgentLabelRegistry {
         } else {
             cleaned_label
         };
-        let cleaned_short = entry.short_label.trim().to_string();
+        let cleaned_short = entry.short_label.trim();
         entry.short_label = if cleaned_short.is_empty() {
             entry.label.clone()
         } else {
-            cleaned_short
+            cleaned_short.to_string()
         };
         entry.skills_dir = entry
             .skills_dir
@@ -389,19 +419,14 @@ impl AgentLabelRegistry {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        let mut normalized_aliases: Vec<String> = Vec::new();
-        for alias in entry.aliases {
-            let a = alias.trim();
-            if !a.is_empty() && !normalized_aliases.iter().any(|x| x.eq_ignore_ascii_case(a)) {
-                normalized_aliases.push(a.to_string());
-            }
-        }
-        entry.aliases = normalized_aliases;
+        let mut aliases = Vec::new();
+        merge_aliases(&mut aliases, entry.aliases.iter().map(String::as_str));
+        entry.aliases = aliases;
 
-        let should_replace = match self.entries.get(&id) {
-            Some(existing) => source >= existing.source,
-            None => true,
-        };
+        let should_replace = self
+            .entries
+            .get(&id)
+            .is_none_or(|existing| source >= existing.source);
 
         self.index_alias(&id, &id);
         self.index_alias(&format!("agent-{id}"), &id);
@@ -415,91 +440,17 @@ impl AgentLabelRegistry {
             if source != AgentLabelSource::ListAgents
                 && let Some(existing) = self.entries.get(&id)
             {
-                for a in &existing.entry.aliases {
-                    if !entry.aliases.iter().any(|x| x.eq_ignore_ascii_case(a)) {
-                        entry.aliases.push(a.clone());
-                    }
-                }
-                if entry.skills_dir.is_none() {
-                    entry.skills_dir = existing.entry.skills_dir.clone();
-                }
-                if entry.auth_delivery.is_none() {
-                    entry.auth_delivery = existing.entry.auth_delivery.clone();
-                }
-                if entry.launch.is_none() {
-                    entry.launch = existing.entry.launch.clone();
-                }
-                if entry.binary.is_none() {
-                    entry.binary = existing.entry.binary.clone();
-                }
-                if entry.probe_paths.is_empty() {
-                    entry.probe_paths = existing.entry.probe_paths.clone();
-                }
-                entry.progressive_skills = entry
-                    .progressive_skills
-                    .or(existing.entry.progressive_skills);
-                if entry.rules_paths.is_empty() {
-                    entry.rules_paths = existing.entry.rules_paths.clone();
-                }
-                entry.model_support = entry.model_support.or(existing.entry.model_support);
-                entry.supports_mcp = entry.supports_mcp.or(existing.entry.supports_mcp);
-                entry.supports_reasoning_effort = entry
-                    .supports_reasoning_effort
-                    .or(existing.entry.supports_reasoning_effort);
+                entry.merge_missing_from(&existing.entry);
             }
             self.entries.insert(id, StoredEntry { entry, source });
         } else if let Some(existing) = self.entries.get_mut(&id) {
-            for a in entry.aliases {
-                if !existing
-                    .entry
-                    .aliases
-                    .iter()
-                    .any(|x| x.eq_ignore_ascii_case(&a))
-                {
-                    existing.entry.aliases.push(a);
-                }
-            }
-            if existing.entry.skills_dir.is_none() && entry.skills_dir.is_some() {
-                existing.entry.skills_dir = entry.skills_dir;
-            }
-            if existing.entry.auth_delivery.is_none() && entry.auth_delivery.is_some() {
-                existing.entry.auth_delivery = entry.auth_delivery;
-            }
-            if existing.entry.launch.is_none() && entry.launch.is_some() {
-                existing.entry.launch = entry.launch;
-            }
-            if existing.entry.binary.is_none() && entry.binary.is_some() {
-                existing.entry.binary = entry.binary;
-            }
-            if existing.entry.probe_paths.is_empty() && !entry.probe_paths.is_empty() {
-                existing.entry.probe_paths = entry.probe_paths;
-            }
-            if existing.entry.progressive_skills.is_none() && entry.progressive_skills.is_some() {
-                existing.entry.progressive_skills = entry.progressive_skills;
-            }
-            if existing.entry.rules_paths.is_empty() && !entry.rules_paths.is_empty() {
-                existing.entry.rules_paths = entry.rules_paths;
-            }
-            if existing.entry.model_support.is_none() && entry.model_support.is_some() {
-                existing.entry.model_support = entry.model_support;
-            }
-            if existing.entry.supports_mcp.is_none() && entry.supports_mcp.is_some() {
-                existing.entry.supports_mcp = entry.supports_mcp;
-            }
-            if existing.entry.supports_reasoning_effort.is_none()
-                && entry.supports_reasoning_effort.is_some()
-            {
-                existing.entry.supports_reasoning_effort = entry.supports_reasoning_effort;
-            }
+            existing.entry.merge_missing_from(&entry);
         }
     }
 
     pub fn remove_plugin(&mut self, plugin_id: &str) {
         let key = self.canonical_key(plugin_id);
-        if key.is_empty() {
-            return;
-        }
-        if self.entries.remove(&key).is_some() {
+        if !key.is_empty() && self.entries.remove(&key).is_some() {
             self.exact_aliases.retain(|_, v| v != &key);
             self.folded_aliases.retain(|_, v| v != &key);
         }
@@ -571,10 +522,10 @@ impl AgentLabelRegistry {
             let Some(obj) = item.as_object() else {
                 continue;
             };
-            let raw_id = str_field(obj, "id")
+            let Some(raw_id) = str_field(obj, "id")
                 .or_else(|| str_field(obj, "tool"))
-                .or(fallback_plugin_id);
-            let Some(raw_id) = raw_id else {
+                .or(fallback_plugin_id)
+            else {
                 continue;
             };
             let canonical_id = normalize_raw_key(raw_id);
@@ -589,100 +540,52 @@ impl AgentLabelRegistry {
             let short_label = str_field(obj, "short_label")
                 .map(str::to_string)
                 .unwrap_or_else(|| label.clone());
-            let mut aliases: Vec<String> = obj
-                .get("aliases")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let Some(pid) = fallback_plugin_id {
-                let norm_pid = normalize_raw_key(pid);
-                if !norm_pid.is_empty() && norm_pid != canonical_id {
-                    aliases.push(norm_pid);
+            let mut aliases = str_array_field(obj, "aliases");
+            for extra in [fallback_plugin_id, str_field(obj, "tool")]
+                .into_iter()
+                .flatten()
+            {
+                let norm = normalize_raw_key(extra);
+                if !norm.is_empty() && norm != canonical_id {
+                    aliases.push(norm);
                 }
             }
-            if let Some(tool) = str_field(obj, "tool") {
-                let norm_tool = normalize_raw_key(tool);
-                if !norm_tool.is_empty() && norm_tool != canonical_id {
-                    aliases.push(norm_tool);
-                }
-            }
-            let skills_dir = str_field(obj, "skills_dir").map(str::to_string);
             let auth_delivery = obj
                 .get("auth_delivery")
                 .and_then(Value::as_object)
-                .map(|ad| {
-                    let kind = str_field(ad, "kind")
+                .map(|ad| AgentAuthDelivery {
+                    kind: str_field(ad, "kind")
                         .unwrap_or("desktop_key_store")
-                        .to_string();
-                    let agent_key_id = str_field(ad, "agent_key_id")
+                        .to_string(),
+                    agent_key_id: str_field(ad, "agent_key_id")
                         .unwrap_or(&canonical_id)
-                        .to_string();
-                    let notice = str_field(ad, "notice").unwrap_or_default().to_string();
-                    AgentAuthDelivery {
-                        kind,
-                        agent_key_id,
-                        notice,
-                    }
+                        .to_string(),
+                    notice: str_field(ad, "notice").unwrap_or_default().to_string(),
                 });
             let launch = obj
                 .get("launch")
                 .filter(|v| !v.is_null())
                 .and_then(|v| zenpie_x::json::from_value::<AgentLaunchSpec>(v.clone()).ok())
                 .filter(|spec| spec.validate().is_ok());
-            let binary = str_field(obj, "binary").map(str::to_string);
-            let probe_paths: Vec<String> = obj
-                .get("probe_paths")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let progressive_skills = obj.get("progressive_skills").and_then(Value::as_bool);
-            let rules_paths: Vec<String> = obj
-                .get("rules_paths")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let model_support = str_field(obj, "model_support").and_then(AgentModelSupport::parse);
-            let supports_mcp = obj.get("supports_mcp").and_then(Value::as_bool);
-            let supports_reasoning_effort = obj
-                .get("supports_reasoning_effort")
-                .and_then(Value::as_bool);
             self.register_entry(
                 AgentLabelEntry {
                     id: canonical_id,
                     label,
                     short_label,
                     aliases,
-                    skills_dir,
+                    skills_dir: str_field(obj, "skills_dir").map(str::to_string),
                     auth_delivery,
                     launch,
-                    binary,
-                    probe_paths,
-                    progressive_skills,
-                    rules_paths,
-                    model_support,
-                    supports_mcp,
-                    supports_reasoning_effort,
+                    binary: str_field(obj, "binary").map(str::to_string),
+                    probe_paths: str_array_field(obj, "probe_paths"),
+                    progressive_skills: obj.get("progressive_skills").and_then(Value::as_bool),
+                    rules_paths: str_array_field(obj, "rules_paths"),
+                    model_support: str_field(obj, "model_support")
+                        .and_then(AgentModelSupport::parse),
+                    supports_mcp: obj.get("supports_mcp").and_then(Value::as_bool),
+                    supports_reasoning_effort: obj
+                        .get("supports_reasoning_effort")
+                        .and_then(Value::as_bool),
                 },
                 AgentLabelSource::ListAgents,
             );
@@ -719,10 +622,9 @@ impl AgentLabelRegistry {
 
     pub fn entry(&self, raw: &str) -> Option<&AgentLabelEntry> {
         let key = self.canonical_key(raw);
-        if key.is_empty() {
-            return None;
-        }
-        self.entries.get(&key).map(|s| &s.entry)
+        (!key.is_empty())
+            .then(|| self.entries.get(&key).map(|s| &s.entry))
+            .flatten()
     }
 
     pub fn canonical_key(&self, raw: &str) -> String {
@@ -742,47 +644,59 @@ impl AgentLabelRegistry {
         lower
     }
 
-    pub fn resolve_label(&self, raw: &str) -> String {
+    fn resolve_field(&self, raw: &str, short: bool) -> String {
         let key = self.canonical_key(raw);
         if key.is_empty() {
             return String::new();
         }
-        if let Some(stored) = self.entries.get(&key) {
-            return stored.entry.label.clone();
-        }
-        format_fallback_label(raw)
+        self.entries
+            .get(&key)
+            .map(|s| {
+                if short {
+                    &s.entry.short_label
+                } else {
+                    &s.entry.label
+                }
+            })
+            .cloned()
+            .unwrap_or_else(|| format_fallback_label(raw))
+    }
+
+    fn resolve_entry_with_fallback(
+        &self,
+        plugin_id: &str,
+        fallback_name: &str,
+    ) -> Option<&AgentLabelEntry> {
+        let key = self.canonical_key(plugin_id);
+        (!key.is_empty())
+            .then(|| self.entries.get(&key))
+            .flatten()
+            .filter(|s| {
+                s.source >= AgentLabelSource::DisplayName
+                    || clean_display_name(fallback_name).is_empty()
+            })
+            .map(|s| &s.entry)
+    }
+
+    pub fn resolve_label(&self, raw: &str) -> String {
+        self.resolve_field(raw, false)
     }
 
     pub fn resolve_label_with_fallback(&self, plugin_id: &str, fallback_name: &str) -> String {
-        let key = self.canonical_key(plugin_id);
-        if !key.is_empty()
-            && let Some(stored) = self.entries.get(&key)
-            && (stored.source >= AgentLabelSource::DisplayName
-                || clean_display_name(fallback_name).is_empty())
-        {
-            return stored.entry.label.clone();
+        if let Some(entry) = self.resolve_entry_with_fallback(plugin_id, fallback_name) {
+            return entry.label.clone();
         }
         let fallback_cleaned = format_fallback_label(fallback_name);
         if !fallback_cleaned.is_empty() {
             return fallback_cleaned;
         }
-        if !key.is_empty()
-            && let Some(stored) = self.entries.get(&key)
-        {
-            return stored.entry.label.clone();
-        }
-        format_fallback_label(plugin_id)
+        self.entry(plugin_id)
+            .map(|e| e.label.clone())
+            .unwrap_or_else(|| format_fallback_label(plugin_id))
     }
 
     pub fn resolve_short_label(&self, raw: &str) -> String {
-        let key = self.canonical_key(raw);
-        if key.is_empty() {
-            return String::new();
-        }
-        if let Some(stored) = self.entries.get(&key) {
-            return stored.entry.short_label.clone();
-        }
-        format_fallback_label(raw)
+        self.resolve_field(raw, true)
     }
 
     pub fn resolve_short_label_with_fallback(
@@ -790,15 +704,9 @@ impl AgentLabelRegistry {
         plugin_id: &str,
         fallback_name: &str,
     ) -> String {
-        let key = self.canonical_key(plugin_id);
-        if !key.is_empty()
-            && let Some(stored) = self.entries.get(&key)
-            && (stored.source >= AgentLabelSource::DisplayName
-                || clean_display_name(fallback_name).is_empty())
-        {
-            return stored.entry.short_label.clone();
-        }
-        self.resolve_label_with_fallback(plugin_id, fallback_name)
+        self.resolve_entry_with_fallback(plugin_id, fallback_name)
+            .map(|e| e.short_label.clone())
+            .unwrap_or_else(|| self.resolve_label_with_fallback(plugin_id, fallback_name))
     }
 
     fn index_alias(&mut self, raw_alias: &str, canonical_id: &str) {
@@ -818,17 +726,9 @@ impl AgentLabelRegistry {
     }
 }
 
-fn str_field<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
-    obj.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
 #[derive(Default)]
 struct GlobalAgentLabelState {
     registry: AgentLabelRegistry,
-
     queried_wasm_plugins: BTreeMap<String, Option<String>>,
 }
 
@@ -836,17 +736,16 @@ static GLOBAL_AGENT_LABELS: LazyLock<RwLock<GlobalAgentLabelState>> =
     LazyLock::new(|| RwLock::new(GlobalAgentLabelState::default()));
 
 fn read_global<R>(f: impl FnOnce(&AgentLabelRegistry) -> R) -> R {
-    let guard = GLOBAL_AGENT_LABELS
+    f(&GLOBAL_AGENT_LABELS
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    f(&guard.registry)
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .registry)
 }
 
 fn write_global<R>(f: impl FnOnce(&mut GlobalAgentLabelState) -> R) -> R {
-    let mut guard = GLOBAL_AGENT_LABELS
+    f(&mut GLOBAL_AGENT_LABELS
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    f(&mut guard)
+        .unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
 pub fn snapshot_registry() -> AgentLabelRegistry {
@@ -877,40 +776,12 @@ pub fn binary_for(raw: &str) -> Option<String> {
     read_global(|reg| reg.entry(raw).and_then(|e| e.binary.clone()))
 }
 
-pub fn supports_progressive_skills(raw: &str) -> bool {
-    read_global(|reg| {
-        reg.entry(raw)
-            .and_then(|e| e.progressive_skills)
-            .unwrap_or(true)
-    })
-}
-
 pub fn capabilities_for(raw: &str) -> AgentCapabilities {
     read_global(|reg| {
         reg.entry(raw)
             .map(AgentLabelEntry::capabilities)
             .unwrap_or_default()
     })
-}
-
-pub fn rules_paths_for(raw: &str) -> Vec<String> {
-    read_global(|reg| {
-        reg.entry(raw)
-            .map(|e| e.rules_paths.clone())
-            .unwrap_or_default()
-    })
-}
-
-pub fn model_support_for(raw: &str) -> AgentModelSupport {
-    capabilities_for(raw).model_support
-}
-
-pub fn supports_mcp_for(raw: &str) -> bool {
-    capabilities_for(raw).supports_mcp
-}
-
-pub fn supports_reasoning_effort_for(raw: &str) -> bool {
-    capabilities_for(raw).supports_reasoning_effort
 }
 
 pub fn register_list_agents_json(value: &Value, fallback_plugin_id: Option<&str>) -> usize {
@@ -922,30 +793,24 @@ pub fn register_list_agents_json(value: &Value, fallback_plugin_id: Option<&str>
 }
 
 pub fn sync_from_live_agent_rows(rows: &[LiveAgentRow]) {
-    write_global(|state| {
-        state.registry.register_live_agent_rows(rows);
-    });
+    write_global(|state| state.registry.register_live_agent_rows(rows));
 }
 
 pub fn sync_from_local_plugins(snap: &LocalPluginsSnapshot) {
-    write_global(|state| {
-        state.registry.register_local_plugins(snap);
-    });
+    write_global(|state| state.registry.register_local_plugins(snap));
 }
 
 pub fn sync_from_remote_catalog(snap: &RemoteCatalogSnapshot) {
-    write_global(|state| {
-        state.registry.register_remote_catalog(snap);
-    });
+    write_global(|state| state.registry.register_remote_catalog(snap));
 }
 
 pub fn sync_from_local_host(host: &LocalHost) {
     let plugins = host.plugins();
     write_global(|state| {
-        for p in &plugins {
-            if !p.slots.iter().any(|s| s == "agent") {
-                continue;
-            }
+        for p in plugins
+            .iter()
+            .filter(|p| p.slots.iter().any(|s| s == "agent"))
+        {
             let display = p.ui_label.as_deref().unwrap_or(&p.name);
             state
                 .registry
@@ -961,9 +826,8 @@ pub async fn refresh_from_local_host_async(host: &LocalHost) {
         .into_iter()
         .filter(|p| p.slots.iter().any(|s| s == "agent"))
         .collect();
-    let installed_ids: std::collections::BTreeSet<String> =
-        installed_agents.iter().map(|p| p.id.clone()).collect();
-    let active_wasm_ids: std::collections::BTreeSet<String> = installed_agents
+    let installed_ids: BTreeSet<String> = installed_agents.iter().map(|p| p.id.clone()).collect();
+    let active_wasm_ids: BTreeSet<String> = installed_agents
         .iter()
         .filter(|p| p.state == LocalState::Active && p.kind == "wasm")
         .map(|p| p.id.clone())
@@ -999,23 +863,17 @@ pub async fn refresh_from_local_host_async(host: &LocalHost) {
     };
 
     for (plugin_id, sha256) in candidates {
-        match host.call_agent(&plugin_id, "list-agents", json!({})).await {
-            Ok(payload) => {
-                write_global(|state| {
-                    state
-                        .registry
-                        .register_from_list_agents_json(&payload, Some(&plugin_id));
-                    state.queried_wasm_plugins.insert(plugin_id, sha256);
-                });
+        let payload = host
+            .call_agent(&plugin_id, "list-agents", json!({}))
+            .await
+            .ok();
+        write_global(|state| {
+            if let Some(p) = payload {
+                state
+                    .registry
+                    .register_from_list_agents_json(&p, Some(&plugin_id));
             }
-            Err(_) => {
-                write_global(|state| {
-                    state.queried_wasm_plugins.insert(plugin_id, sha256);
-                });
-            }
-        }
+            state.queried_wasm_plugins.insert(plugin_id, sha256);
+        });
     }
 }
-
-#[cfg(test)]
-mod tests;

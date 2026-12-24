@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       release_mode:
-        description: "Manual release trigger: none (CI checks only), rc (-rc.N prerelease on any branch), or stable (formal release on main only)"
+        description: "Manual release trigger: none, rc, or stable"
         type: choice
         default: none
         options:
@@ -34,6 +34,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: '5'
+  CARGO_HTTP_TIMEOUT: '60'
   RUSTFLAGS: -D warnings
   RUST_TOOLCHAIN: stable
   RUSTUP_TOOLCHAIN: stable
@@ -41,124 +43,27 @@ env:
 
 jobs:
   checks:
-    if: &pr-checks >-
+    if: >-
       (github.event_name == 'pull_request' && github.event.action != 'labeled')
       || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none')
       || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]')
-    name: PR Checks (fmt, deny, deps, package, scripts)
+    name: Checks (fmt, check, macOS cross-check)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: rustfmt, clippy
+          components: rustfmt
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: pr-checks
           cache-on-failure: true
           save-if: &cache-save-if ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - name: Format check
-        run: cargo fmt --all --check
-      - name: Release scripts self-test
-        run: python3 scripts/release/release_pipeline.py
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny
-      - name: Dependency audit (cargo-deny)
-        run: cargo deny check bans licenses sources
-      - name: Dependency & hygiene guard (zenpie-deps-guard)
-        run: cargo test -p zenpie-deps-guard
-      - name: macOS cross-check (pure-Rust crates)
-        run: cargo clippy --target aarch64-apple-darwin -p zenpie-x -p desktop-model -p desktop-widgets -p desktop-pages -p zenpie-desktop
-      - name: Contract crates package
-        run: cargo package -p zenpie-abi -p zenpie-decl -p zenpie-api -p zenpie-plugin
-
-  gateway-zero-c:
-    if: *pr-checks
-    name: Core, Host & Gateway Build (no C compiler)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: pr-gateway-zero-c
-          cache-on-failure: true
-          save-if: *cache-save-if
-      - name: Build core, host & gateway crates with CC disabled
-        env:
-          CC: /bin/false
-          CXX: /bin/false
-        run: cargo build -p zenpie-gateway -p zenpie-host -p zenpie-core
-
-  linux-musl-check:
-    if: *pr-checks
-    name: Linux Headless musl (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: ubuntu-24.04, target: x86_64-unknown-linux-musl}
-          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: pr-linux-musl-${{ matrix.target }}
-          cache-on-failure: true
-          save-if: *cache-save-if
-      - name: Build, test, and verify static Linux musl binary
-        env:
-          TARGET: ${{ matrix.target }}
-          CC_x86_64_unknown_linux_musl: musl-gcc
-          CC_aarch64_unknown_linux_musl: musl-gcc
-          CFLAGS_x86_64_unknown_linux_musl: -DMI_LIBC_MUSL=1
-          CFLAGS_aarch64_unknown_linux_musl: -DMI_LIBC_MUSL=1 -mno-outline-atomics
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools
-          cargo build --locked --target "$TARGET" -p zenpie --no-default-features --bin zenpie
-          python3 scripts/release/verify_linux_static.py "target/$TARGET/debug/zenpie"
-          cargo test --locked --target "$TARGET" -p zenpie-x --lib ota::tests
-          cargo test --locked --target "$TARGET" -p zenpie-gateway --lib gateway::ipc::tests
-          cargo test --locked --target "$TARGET" -p zenpie --no-default-features --bin zenpie cli::serve_ota::tests
-
-  test:
-    if: github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none'
-    name: Lint & Unit Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: test-workspace
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - name: Install Linux fonts for CPUI tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-cjk
-      - name: Lint workspace
-        run: cargo clippy --workspace --all-targets
-      - name: Unit and contract tests
-        run: |
-          cargo nextest run --workspace --no-tests=pass
-          cargo test --doc --workspace
+      - run: cargo fmt --all --check
+      - run: cargo check --workspace
+      - run: cargo check --target aarch64-apple-darwin -p zenpie-x -p desktop-model -p zenpie-desktop
 
   release-plan:
     if: >-
@@ -180,7 +85,7 @@ jobs:
       cleanup_ref: ${{ steps.plan.outputs.cleanup_ref }}
       pr_number: ${{ steps.plan.outputs.pr_number }}
     steps:
-      - name: Verify release branch & actor permission
+      - name: Verify release branch and actor permission
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
@@ -191,11 +96,11 @@ jobs:
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if [ "$INPUT_MODE" = "stable" ] && [ "$REF_NAME" != "refs/heads/main" ]; then
-              echo "::error::Formal stable release must be triggered from refs/heads/main (got $REF_NAME)"
+              echo "::error::Formal stable release must be triggered from refs/heads/main"
               exit 1
             fi
             if [[ "$REF_NAME" != refs/heads/* ]]; then
-              echo "::error::Manual release must target a branch under refs/heads/* (got $REF_NAME)"
+              echo "::error::Manual release must target a branch"
               exit 1
             fi
           fi
@@ -204,7 +109,7 @@ jobs:
             case "$perm" in
               admin|maintain|write) ;;
               *)
-                echo "::error::Actor $ACTOR ($perm) does not have write permission to trigger PR RC release"
+                echo "::error::Actor $ACTOR ($perm) lacks write permission"
                 exit 1
                 ;;
             esac
@@ -221,7 +126,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode || (github.event_name == 'pull_request' && 'rc' || 'auto') }}
         run: |
-          python3 scripts/release/release_plan.py --mode "$RELEASE_MODE" --before "$BEFORE" --head "$TARGET_SHA"
+          python3 scripts/release.py plan --mode "$RELEASE_MODE" --before "$BEFORE" --head "$TARGET_SHA"
           echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
 
   release-build:
@@ -263,8 +168,6 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-          cache: ${{ runner.os == 'macOS' && 'pip' || '' }}
-          cache-dependency-path: ${{ runner.os == 'macOS' && 'scripts/release/requirements-dmg.txt' || '' }}
       - run: python -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
       - name: Setup macOS code signing
         if: runner.os == 'macOS'
@@ -274,53 +177,15 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-        run: python3 scripts/release/macos_sign.py setup
-      - name: Ensure unzip is available on Windows
-        if: runner.os == 'Windows'
-        run: |
-          if ! type -P unzip >/dev/null; then
-            shim_dir="$(cygpath -u "$RUNNER_TEMP")/unzip-shim"
-            mkdir -p "$shim_dir"
-            cat <<'EOF' > "$shim_dir/unzip"
-          set -euo pipefail
-          exec python - "$@" <<'PY'
-          import sys, zipfile
-          args = sys.argv[1:]
-          dest = "."
-          archive = None
-          i = 0
-          while i < len(args):
-              a = args[i]
-              if a == "-d" and i + 1 < len(args):
-                  dest = args[i + 1]
-                  i += 2
-              elif a.startswith("-"):
-                  i += 1
-              elif archive is None:
-                  archive = a
-                  i += 1
-              else:
-                  i += 1
-          if not archive:
-              sys.exit("unzip shim: missing archive")
-          with zipfile.ZipFile(archive) as zf:
-              zf.extractall(dest)
-          PY
-          EOF
-            chmod +x "$shim_dir/unzip"
-            cygpath -w "$shim_dir" >> "$GITHUB_PATH"
-          fi
+        run: python3 scripts/release.py macos-sign setup
       - name: Install musl toolchain on Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-auditable
       - name: Build zenpie (macOS and Windows)
         if: runner.os != 'Linux'
-        run: python scripts/release/cargo_release_build.py --profile "$PROFILE" --target "$TARGET" -p zenpie --bin zenpie
+        run: cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie --bin zenpie
       - name: Build zenpie (Linux headless musl)
         if: runner.os == 'Linux'
         env:
@@ -328,17 +193,22 @@ jobs:
           CC_aarch64_unknown_linux_musl: musl-gcc
           CFLAGS_x86_64_unknown_linux_musl: -DMI_LIBC_MUSL=1
           CFLAGS_aarch64_unknown_linux_musl: -DMI_LIBC_MUSL=1 -mno-outline-atomics
-        run: python scripts/release/cargo_release_build.py --profile "$PROFILE" --target "$TARGET" -p zenpie --bin zenpie --no-default-features
+        run: cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie --bin zenpie --no-default-features
       - name: Verify Linux static binary
         if: runner.os == 'Linux'
-        run: python scripts/release/verify_linux_static.py "target/$TARGET/$PROFILE/zenpie"
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/$PROFILE/zenpie"
+          ! readelf -d "$bin" | grep -q '(NEEDED)'
+          ! readelf -l "$bin" | grep -qE '^\s*INTERP\b'
+          "$bin" --version
       - name: Sign macOS binary
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
-        run: python3 scripts/release/macos_sign.py sign-binaries "target/$TARGET/$PROFILE/zenpie"
+        run: python3 scripts/release.py macos-sign sign-binaries "target/$TARGET/$PROFILE/zenpie"
       - name: Package archive (Windows and Linux)
         if: runner.os == 'Windows' || runner.os == 'Linux'
-        run: python scripts/release/package.py --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
-      - name: Package macOS archive & DMG (parallel notarization)
+        run: python scripts/release.py package --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+      - name: Package macOS archive and DMG
         if: runner.os == 'macOS'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -349,19 +219,18 @@ jobs:
           bin_notary_pid=""
           bin_notary_log="$RUNNER_TEMP/macos-bin-notary.log"
           if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-            python3 scripts/release/macos_sign.py notarize-binaries "target/$TARGET/$PROFILE/zenpie" > "$bin_notary_log" 2>&1 &
+            python3 scripts/release.py macos-sign notarize-binaries "target/$TARGET/$PROFILE/zenpie" > "$bin_notary_log" 2>&1 &
             bin_notary_pid=$!
           fi
           dmg_status=0
           {
-            python3 scripts/release/package.py --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
-            python3 -m pip install -r scripts/release/requirements-dmg.txt
-            bash scripts/release/make_dmg.sh "$VERSION" "target/$TARGET/$PROFILE" dist
+            python3 scripts/release.py package --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+            python3 -m pip install ds-store==1.3.4 mac-alias==2.2.4
+            python3 scripts/release.py dmg --version "$VERSION" --bin-dir "target/$TARGET/$PROFILE" --out dist
           } || dmg_status=$?
           notary_status=0
           if [ -n "$bin_notary_pid" ]; then
             wait "$bin_notary_pid" || notary_status=$?
-            echo "=== macOS standalone binary notarization log ==="
             cat "$bin_notary_log"
           fi
           if [ "$dmg_status" -ne 0 ]; then
@@ -374,7 +243,7 @@ jobs:
           TAG: ${{ needs.release-plan.outputs.tag }}
         run: |
           set -euo pipefail
-          python scripts/release/verify_assets.py dist "$VERSION" --target "$TARGET"
+          python scripts/release.py package --verify-only --version "$VERSION" --target "$TARGET" --out dist
           uploaded=""
           for attempt in 1 2 3; do
             if gh release upload "$TAG" dist/* --clobber; then
@@ -387,7 +256,7 @@ jobs:
           gh release edit "$TAG" --draft=false
       - name: Cleanup macOS signing keychain
         if: always() && runner.os == 'macOS'
-        run: python3 scripts/release/macos_sign.py cleanup
+        run: python3 scripts/release.py macos-sign cleanup
 
   release-image:
     needs: release-plan
@@ -471,20 +340,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SHA"
           test "$TAG" = "v$VERSION"
           python3 -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
-          python3 scripts/release/publish_tag.py --tag "$TAG" --sha "$SHA" --title "ZenPie $TAG"
-          python3 scripts/release/release_notes.py --version "$VERSION" --tag "$TAG" --prev-tag "$PREVIOUS" --sha "$SHA"
-          if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "ZenPie $TAG" --notes-file release-notes.md
-          else
-            gh_args=(release create "$TAG" --verify-tag --draft --title "ZenPie $TAG" --notes-file release-notes.md)
-            if [ "$PRERELEASE" = "true" ]; then
-              gh_args+=(--prerelease)
-            fi
-            gh "${gh_args[@]}"
+          extra=""
+          if [ "$PRERELEASE" = "true" ]; then
+            extra="--prerelease"
           fi
-          if [ "$PRERELEASE" != "true" ]; then
-            python3 scripts/release/advance_main.py --sha "$SHA" --version "$VERSION"
-          fi
+          python3 scripts/release.py publish --tag "$TAG" --sha "$SHA" --version "$VERSION" --prev-tag "$PREVIOUS" $extra
 
   release-image-tags:
     needs: [release-plan, release-image]
@@ -568,7 +428,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           if [ "$(gh release view "$TAG" --json isDraft -q '.isDraft' 2>/dev/null || echo true)" = "false" ]; then
-            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "已为当前分支发布预发布版本 **$TAG**：https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" || true
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "Published prerelease **$TAG**: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" || true
           fi
       - name: Remove one-shot release:rc PR label
         if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository

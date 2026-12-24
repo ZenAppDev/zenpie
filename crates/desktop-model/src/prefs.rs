@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection};
+use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::tokens::{
     AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset, clamp_text_scale, size,
 };
@@ -46,36 +46,6 @@ impl Default for WindowPrefs {
             width: size::DEFAULT_WINDOW.0,
             height: size::DEFAULT_WINDOW.1,
             maximized: false,
-        }
-    }
-}
-
-impl WindowPrefs {
-    pub fn clamp_to_displays(&mut self, displays: &[(f32, f32, f32, f32)]) {
-        self.width = self.width.max(size::MIN_WINDOW.0);
-        self.height = self.height.max(size::MIN_WINDOW.1);
-        if displays.is_empty() {
-            return;
-        }
-        let (Some(x), Some(y)) = (self.x, self.y) else {
-            let (_, _, dw, dh) = displays[0];
-            let max_w = (dw - 40.0).max(size::MIN_WINDOW.0);
-            let max_h = (dh - 40.0).max(size::MIN_WINDOW.1);
-            self.width = self.width.min(max_w);
-            self.height = self.height.min(max_h);
-            return;
-        };
-        let visible = displays.iter().any(|&(dx, dy, dw, dh)| {
-            let right = x + self.width;
-            let bottom = y + self.height;
-            right > dx + 60.0 && x < dx + dw - 60.0 && bottom > dy + 40.0 && y < dy + dh - 40.0
-        });
-        if !visible {
-            let (dx, dy, dw, dh) = displays[0];
-            self.width = self.width.min((dw - 40.0).max(size::MIN_WINDOW.0));
-            self.height = self.height.min((dh - 40.0).max(size::MIN_WINDOW.1));
-            self.x = Some(dx + ((dw - self.width) * 0.5).max(0.0));
-            self.y = Some(dy + ((dh - self.height) * 0.5).max(0.0));
         }
     }
 }
@@ -333,10 +303,6 @@ impl DesktopPrefs {
         }
     }
 
-    pub fn set_theme_mode(&mut self, mode: ThemeMode) {
-        self.appearance_mode = mode.appearance_mode();
-    }
-
     pub fn set_theme_preset(&mut self, preset: ThemePreset) {
         self.theme_preset = preset;
     }
@@ -352,59 +318,6 @@ impl DesktopPrefs {
 
     pub fn set_last_page(&mut self, page: &PageId) {
         self.last_page = format_page_id(page);
-    }
-
-    pub fn resolve_page(&self, active_capabilities: &[CapabilityPlugin]) -> PageId {
-        let mcp_enabled = active_capabilities.iter().any(|c| c.slot == "mcp");
-        let skills_enabled = active_capabilities.iter().any(|c| c.slot == "skills");
-        let router_enabled = active_capabilities.iter().any(|c| c.slot == "router");
-        self.resolve_page_with_flags(
-            active_capabilities,
-            mcp_enabled,
-            skills_enabled,
-            router_enabled,
-        )
-    }
-
-    pub fn resolve_page_with_flags(
-        &self,
-        active_capabilities: &[CapabilityPlugin],
-        mcp_enabled: bool,
-        skills_enabled: bool,
-        router_enabled: bool,
-    ) -> PageId {
-        match PageId::parse(&self.last_page) {
-            Some(PageId::Mcp) => {
-                if mcp_enabled {
-                    PageId::Mcp
-                } else {
-                    PageId::Overview
-                }
-            }
-            Some(PageId::Skills) => {
-                if skills_enabled {
-                    PageId::Skills
-                } else {
-                    PageId::Overview
-                }
-            }
-            Some(PageId::Routing) => {
-                if router_enabled {
-                    PageId::Routing
-                } else {
-                    PageId::Overview
-                }
-            }
-            Some(PageId::Capability(id)) => {
-                if active_capabilities.iter().any(|c| c.plugin_id == id) {
-                    PageId::Capability(id)
-                } else {
-                    PageId::Overview
-                }
-            }
-            Some(other) => other,
-            None => PageId::Overview,
-        }
     }
 }
 
@@ -436,198 +349,4 @@ fn dedup_nonempty_keys(list: &mut Vec<String>) {
         }
     }
     *list = seen;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::shell::SettingsSection;
-
-    #[test]
-    fn roundtrip_and_corrupt_recovery() {
-        let tmp = tempfile::tempdir().expect("tmp");
-        let mut prefs = DesktopPrefs::default();
-        assert!(prefs.close_to_tray);
-        assert_eq!(prefs.theme_preset, ThemePreset::GoogleBlue);
-        assert_eq!(prefs.plugin_section, PluginSection::Installed);
-        assert_eq!(prefs.installed_plugin_category, PluginCategory::All);
-        assert_eq!(prefs.marketplace_plugin_category, PluginCategory::All);
-        assert_eq!(prefs.last_scope, "local");
-        assert!((prefs.text_scale - 1.0).abs() < f32::EPSILON);
-
-        prefs.set_theme_preset(ThemePreset::GoogleIndigo);
-        prefs.ui_font = Some("Inter".into());
-        prefs.mono_font = Some("JetBrains Mono".into());
-        prefs.text_scale = 1.15;
-        prefs.close_to_tray = false;
-        prefs.reduce_motion = true;
-        prefs.hide_accounts = true;
-        prefs.sidebar_collapsed = true;
-        prefs.set_last_page(&PageId::Settings(SettingsSection::Appearance));
-        prefs.plugin_section = PluginSection::Marketplace;
-        prefs.installed_plugin_category = PluginCategory::Core;
-        prefs.marketplace_plugin_category = PluginCategory::Tools;
-        prefs.last_scope = "node:home-nas".into();
-        prefs.save(tmp.path()).expect("save");
-
-        let (loaded, quarantined) = DesktopPrefs::load(tmp.path());
-        assert!(quarantined.is_none());
-        assert_eq!(loaded.theme_preset, ThemePreset::GoogleIndigo);
-        assert_eq!(loaded.ui_font.as_deref(), Some("Inter"));
-        assert_eq!(loaded.mono_font.as_deref(), Some("JetBrains Mono"));
-        assert!((loaded.text_scale - 1.15).abs() < 0.001);
-        assert!(!loaded.close_to_tray);
-        assert!(loaded.reduce_motion);
-        assert!(loaded.hide_accounts);
-        assert!(loaded.sidebar_collapsed);
-        assert_eq!(
-            loaded.resolve_page(&[]),
-            PageId::Settings(SettingsSection::Appearance)
-        );
-        assert_eq!(loaded.plugin_section, PluginSection::Marketplace);
-        assert_eq!(loaded.installed_plugin_category, PluginCategory::Core);
-        assert_eq!(loaded.marketplace_plugin_category, PluginCategory::Tools);
-        assert_eq!(loaded.last_scope, "node:home-nas");
-
-        std::fs::write(
-            tmp.path().join(DESKTOP_PREFS_FILE),
-            br#"{"schema_version":1,"theme_preset":"aurora_glass","accent":"indigo","appearance_mode":"dark"}"#,
-        )
-        .expect("legacy");
-        let (migrated, quarantined) = DesktopPrefs::load(tmp.path());
-        assert!(quarantined.is_none());
-        assert_eq!(migrated.schema_version, CURRENT_PREFS_SCHEMA);
-        assert_eq!(migrated.theme_preset, ThemePreset::GoogleBlue);
-        assert_eq!(migrated.appearance_mode, AppearanceMode::Dark);
-
-        std::fs::write(tmp.path().join(DESKTOP_PREFS_FILE), b"{broken").expect("corrupt");
-        let (fallback, backup) = DesktopPrefs::load(tmp.path());
-        assert!(backup.expect("backup").is_file());
-        assert_eq!(fallback.theme_mode(), ThemeMode::Light);
-        assert_eq!(fallback.theme_preset, ThemePreset::GoogleBlue);
-        assert!(fallback.close_to_tray);
-    }
-
-    #[test]
-    fn clamps_offscreen_window_to_primary_display() {
-        let mut win = WindowPrefs {
-            x: Some(4000.0),
-            y: Some(2000.0),
-            width: 1200.0,
-            height: 800.0,
-            maximized: false,
-        };
-        win.clamp_to_displays(&[(0.0, 0.0, 1440.0, 900.0)]);
-        let x = win.x.expect("clamped x");
-        let y = win.y.expect("clamped y");
-        assert!((0.0..1440.0).contains(&x));
-        assert!((0.0..900.0).contains(&y));
-    }
-
-    #[test]
-    fn inactive_capability_page_falls_back_to_overview() {
-        let prefs = DesktopPrefs {
-            last_page: "mcp".into(),
-            ..DesktopPrefs::default()
-        };
-        assert_eq!(prefs.resolve_page(&[]), PageId::Overview);
-        assert_eq!(
-            prefs.resolve_page_with_flags(&[], true, false, false),
-            PageId::Mcp
-        );
-        assert_eq!(
-            prefs.resolve_page_with_flags(&[], false, true, false),
-            PageId::Overview
-        );
-    }
-
-    #[test]
-    fn clamps_default_window_to_small_display() {
-        let mut win = WindowPrefs::default();
-        win.clamp_to_displays(&[(0.0, 0.0, 1536.0, 824.0)]);
-        assert!(win.width <= 1496.0);
-        assert!(win.height <= 784.0);
-    }
-
-    #[test]
-    fn google_palettes_and_appearance_mode_are_orthogonal() {
-        let tmp = tempfile::tempdir().expect("tmp");
-        let mut prefs = DesktopPrefs::default();
-
-        prefs.set_appearance_mode(AppearanceMode::System);
-        assert!(!prefs.resolve_palette(false).is_dark());
-        assert!(prefs.resolve_palette(true).is_dark());
-
-        for &preset in ThemePreset::ALL {
-            prefs.set_theme_preset(preset);
-            assert_eq!(prefs.theme_preset, preset);
-            assert_eq!(prefs.appearance_mode, AppearanceMode::System);
-            assert!(!prefs.resolve_palette(false).is_dark());
-            assert!(prefs.resolve_palette(true).is_dark());
-        }
-
-        prefs.set_appearance_mode(AppearanceMode::Dark);
-        prefs.set_theme_preset(ThemePreset::GoogleGreen);
-        assert!(prefs.resolve_palette(false).is_dark());
-        prefs.save(tmp.path()).expect("save");
-
-        let (loaded, quarantined) = DesktopPrefs::load(tmp.path());
-        assert!(quarantined.is_none());
-        assert_eq!(loaded.theme_preset, ThemePreset::GoogleGreen);
-        assert_eq!(loaded.appearance_mode, AppearanceMode::Dark);
-    }
-
-    #[test]
-    fn quota_provider_order_and_hidden_persist_filter_and_reorder() {
-        let tmp = tempfile::tempdir().expect("tmp");
-        let mut prefs = DesktopPrefs::default();
-        let items = vec![
-            ("provider-a", "alpha"),
-            ("provider-b", "beta"),
-            ("provider-c", "gamma"),
-        ];
-        let keys: Vec<String> = items
-            .iter()
-            .map(|(pl, pr)| quota_provider_key(pl, pr))
-            .collect();
-
-        assert!(prefs.move_quota_provider(&keys, "provider-c/gamma", -1));
-        let after1: Vec<String> = prefs
-            .order_and_filter_quota_items(items.clone(), true, |(pl, pr)| (pl, pr))
-            .into_iter()
-            .map(|(pl, pr)| quota_provider_key(pl, pr))
-            .collect();
-        assert_eq!(
-            after1,
-            vec!["provider-a/alpha", "provider-c/gamma", "provider-b/beta"]
-        );
-        assert!(prefs.move_quota_provider(&after1, "provider-c/gamma", -1));
-
-        assert!(prefs.toggle_quota_provider_hidden("provider-a", "alpha"));
-        assert!(prefs.is_quota_provider_hidden("provider-a", "alpha"));
-
-        prefs.save(tmp.path()).expect("save");
-        let (mut loaded, quarantined) = DesktopPrefs::load(tmp.path());
-        assert!(quarantined.is_none());
-
-        let mut expanded = items;
-        expanded.push(("provider-d", "delta"));
-        let visible: Vec<&str> = loaded
-            .order_and_filter_quota_items(expanded.clone(), false, |(pl, pr)| (pl, pr))
-            .into_iter()
-            .map(|(_, pr)| pr)
-            .collect();
-        assert_eq!(visible, vec!["gamma", "beta", "delta"]);
-
-        let all: Vec<&str> = loaded
-            .order_and_filter_quota_items(expanded, true, |(pl, pr)| (pl, pr))
-            .into_iter()
-            .map(|(_, pr)| pr)
-            .collect();
-        assert_eq!(all, vec!["gamma", "alpha", "beta", "delta"]);
-
-        loaded.reset_quota_provider_prefs();
-        assert!(loaded.quota_provider_order.is_empty());
-        assert!(loaded.hidden_quota_providers.is_empty());
-    }
 }

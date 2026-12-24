@@ -79,10 +79,11 @@ struct PluginVolatileStore {
     total_bytes: usize,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct PersistentEntry {
     version: u64,
     cas_framed: bool,
+    cached: Option<Option<Vec<u8>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -212,63 +213,118 @@ impl DirStorage {
     }
 
     fn read_persistent(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError> {
-        let map = self
-            .persistent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let map_key = (plugin_id.to_string(), key.to_string());
+        {
+            let map = self
+                .persistent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(meta) = map.get(&map_key)
+                && let Some(cached) = &meta.cached
+            {
+                return Ok(cached.as_ref().map(|payload| {
+                    if meta.cas_framed {
+                        frame_cas(meta.version, payload)
+                    } else {
+                        payload.clone()
+                    }
+                }));
+            }
+        }
         let raw = match std::fs::read(self.path(plugin_id, key)) {
             Ok(v) => v,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut map = self
+                    .persistent
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let entry = map.entry(map_key).or_default();
+                entry.cached = Some(None);
+                return Ok(None);
+            }
             Err(e) => return Err(io_err(&e)),
         };
         let payload = strip_legacy_cas_prefix(&raw);
-        let entry = map.get(&(plugin_id.to_string(), key.to_string())).copied();
-        if let Some(meta) = entry
-            && meta.cas_framed
-        {
-            Ok(Some(frame_cas(meta.version, payload)))
-        } else if payload.len() == raw.len() {
-            Ok(Some(raw))
+        let payload_vec = if payload.len() == raw.len() {
+            raw
         } else {
-            Ok(Some(payload.to_vec()))
-        }
-    }
-
-    fn write_persistent(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError> {
-        let (expected_ver, cas_framed, payload) = parse_cas_input(data)?;
+            payload.to_vec()
+        };
         let mut map = self
             .persistent
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let entry = map.entry(map_key).or_default();
+        let out = if entry.cas_framed {
+            frame_cas(entry.version, &payload_vec)
+        } else {
+            payload_vec.clone()
+        };
+        entry.cached = Some(Some(payload_vec));
+        Ok(Some(out))
+    }
+
+    fn write_persistent(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError> {
+        let (expected_ver, cas_framed, payload) = parse_cas_input(data)?;
         let map_key = (plugin_id.to_string(), key.to_string());
-        let actual_ver = map.get(&map_key).map_or(0, |e| e.version);
-        if let Some(expected) = expected_ver
-            && actual_ver != expected
-        {
-            return Err(PluginError::new(
-                ErrorCode::StateMismatch,
-                "持久化存储键并发版本冲突",
-            ));
+        if let Some(expected) = expected_ver {
+            let mut map = self
+                .persistent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let actual_ver = map.get(&map_key).map_or(0, |e| e.version);
+            if actual_ver != expected {
+                return Err(PluginError::new(
+                    ErrorCode::StateMismatch,
+                    "持久化存储键并发版本冲突",
+                ));
+            }
+            zenpie_x::atomic_write(&self.path(plugin_id, key), payload).map_err(|e| io_err(&e))?;
+            map.insert(
+                map_key,
+                PersistentEntry {
+                    version: actual_ver.wrapping_add(1).max(1),
+                    cas_framed,
+                    cached: Some(Some(payload.to_vec())),
+                },
+            );
+            return Ok(());
         }
         zenpie_x::atomic_write(&self.path(plugin_id, key), payload).map_err(|e| io_err(&e))?;
-        let next_version = actual_ver.wrapping_add(1).max(1);
+        let mut map = self
+            .persistent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let next_version = map
+            .get(&map_key)
+            .map_or(0, |e| e.version)
+            .wrapping_add(1)
+            .max(1);
         map.insert(
             map_key,
             PersistentEntry {
                 version: next_version,
                 cas_framed,
+                cached: Some(Some(payload.to_vec())),
             },
         );
         Ok(())
     }
 
     fn delete_persistent(&self, plugin_id: &str, key: &str) -> Result<(), PluginError> {
+        zenpie_x::remove_if_exists(&self.path(plugin_id, key)).map_err(|e| io_err(&e))?;
         let mut map = self
             .persistent
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        zenpie_x::remove_if_exists(&self.path(plugin_id, key)).map_err(|e| io_err(&e))?;
-        map.remove(&(plugin_id.to_string(), key.to_string()));
+        map.insert(
+            (plugin_id.to_string(), key.to_string()),
+            PersistentEntry {
+                version: 0,
+                cas_framed: false,
+                cached: Some(None),
+            },
+        );
         Ok(())
     }
 }

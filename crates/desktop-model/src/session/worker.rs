@@ -8,12 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::client::{
-    AdminClient, ClientError, EventStream, build_http_client, build_ws_http_client,
-};
-pub(in crate::session) use switch::BgWorkerMsg;
-use switch::{FullRefreshParams, SwitchJobParams, spawn_full_refresh, spawn_switch_bootstrap};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::time::Instant;
 use zenpie_agent::LocalHost;
 use zenpie_api::PeerInfo;
 use zenpie_x::ota::UpdateState;
@@ -24,9 +20,9 @@ use ota_bg::{
     spawn_background_ota_check,
 };
 use startup::drain_pending_shutdown_commands;
-#[cfg(test)]
-pub use startup::wait_startup_retry_backoff_with_opener;
 pub use startup::{StartupBackoffOutcome, startup_retry_delay_secs, wait_startup_retry_backoff};
+pub(in crate::session) use switch::BgWorkerMsg;
+use switch::{FullRefreshParams, SwitchJobParams, spawn_full_refresh, spawn_switch_bootstrap};
 
 use super::agent_autosync::AutoResyncContext;
 use super::commands::{CommandFlow, dispatch_command};
@@ -46,6 +42,9 @@ use super::views::{
 };
 use super::{Command, InstanceConnectionState, SessionWakeSlot, Update, WorkspaceTarget};
 use crate::autostart;
+use crate::client::{
+    AdminClient, ClientError, EventStream, build_http_client, build_ws_http_client,
+};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, FederationError};
 use crate::matrix::Matrix;
@@ -54,7 +53,6 @@ use crate::prefs::DesktopPrefs;
 use crate::updater::{DesktopUpdater, IdleAutoUpdateGuard, UpdatePreferences};
 
 pub const PERIODIC_OTA_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
-
 pub const PERIODIC_PLUGIN_SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 pub fn should_run_periodic_ota_check(
@@ -90,8 +88,8 @@ pub fn classify_sse_event(event: &str) -> SseAction {
         "monitor.updated" => SseAction::Monitor,
         "logs.changed" => SseAction::Logs,
         "storage.changed" => SseAction::Storage,
-        "observer.health_changed" => SseAction::Pipeline,
-        "peer.state_changed" => SseAction::Peers,
+        "observer.health_changed" | "pipeline.updated" | "protocol.updated" => SseAction::Pipeline,
+        "peer.state_changed" | "peer.catalog_changed" => SseAction::Peers,
         "hello" | "resync" => SseAction::Full {
             refresh_traces: true,
         },
@@ -118,13 +116,17 @@ pub fn classify_sse_event(event: &str) -> SseAction {
         | "plugin.removed"
         | "plugin.sources_changed"
         | "plugin.exclusive_switched"
-        | "peer.catalog_changed"
-        | "pipeline.updated"
-        | "protocol.updated"
         | "sync.status_changed" => SseAction::Full {
             refresh_traces: false,
         },
         _ => SseAction::Ignore,
+    }
+}
+
+async fn sleep_until_opt(deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -155,10 +157,10 @@ pub struct WorkspaceRuntime {
     pub updater: Option<DesktopUpdater>,
     pub ota_bg_tx: UnboundedSender<OtaBgEvent>,
     pub idle_ota_guard: IdleAutoUpdateGuard,
-    pub idle_ota_earliest_at: Option<tokio::time::Instant>,
+    pub idle_ota_earliest_at: Option<Instant>,
     pub ui_busy: Arc<AtomicBool>,
     pub wake_slot: SessionWakeSlot,
-    pub last_user_cmd_at: tokio::time::Instant,
+    pub last_user_cmd_at: Instant,
     pub manual_check_in_flight: bool,
     pub pending_manual_download: bool,
     pub restarting_for_update: bool,
@@ -178,11 +180,11 @@ pub struct WorkspaceRuntime {
         Option<tokio::task::JoinHandle<(u64, Result<EventStream, ClientError>)>>,
     pub pending_monitor_task: Option<tokio::task::JoinHandle<()>>,
     pub pending_full_refresh_task: Option<tokio::task::JoinHandle<()>>,
-    pub sse_debounce_at: Option<tokio::time::Instant>,
+    pub sse_debounce_at: Option<Instant>,
     pub pending_full_refresh: Option<(bool, Option<String>)>,
-    pub last_monitor_at: Option<tokio::time::Instant>,
+    pub last_monitor_at: Option<Instant>,
     pub stream: Option<EventStream>,
-    pub sse_reconnect_at: Option<tokio::time::Instant>,
+    pub sse_reconnect_at: Option<Instant>,
 }
 
 impl WorkspaceRuntime {
@@ -191,34 +193,53 @@ impl WorkspaceRuntime {
     }
 
     pub fn active_local_host(&self) -> Option<&LocalHost> {
-        if self.active_workspace.is_local() {
-            Some(&self.host)
-        } else {
-            None
-        }
+        self.active_workspace.is_local().then_some(&self.host)
     }
 
     pub fn active_local_host_arc(&self) -> Option<Arc<LocalHost>> {
-        if self.active_workspace.is_local() {
-            Some(Arc::clone(&self.host))
-        } else {
-            None
-        }
+        self.active_workspace
+            .is_local()
+            .then(|| Arc::clone(&self.host))
     }
 
     pub fn ui_host_for_plugin(&self, plugin_id: &str) -> Option<Arc<LocalHost>> {
-        if self.active_workspace.is_local() || plugin_id == "skills" {
-            Some(Arc::clone(&self.host))
-        } else {
-            None
-        }
+        (self.active_workspace.is_local() || plugin_id == "skills").then(|| Arc::clone(&self.host))
     }
 
     pub fn active_local_logs_dir(&self) -> Option<&Path> {
+        self.active_workspace.is_local().then_some(&self.dirs.logs)
+    }
+
+    fn trace_nodes_slice(&self) -> &[DesktopNodeRecord] {
         if self.active_workspace.is_local() {
-            Some(&self.dirs.logs)
+            &self.managed_nodes
         } else {
-            None
+            &[]
+        }
+    }
+
+    fn mark_active_disconnected(&mut self) {
+        if self.active_workspace.is_local() {
+            self.local_connection = InstanceConnectionState::Disconnected;
+        } else if let Some(id) = self.active_workspace.remote_id()
+            && let Some(h) = self.remote_health.get_mut(id)
+        {
+            h.online = false;
+        }
+    }
+
+    fn abort_pending_tasks(&mut self) {
+        if let Some(h) = self.pending_switch_task.take() {
+            h.abort();
+        }
+        if let Some(h) = self.pending_sse_connect.take() {
+            h.abort();
+        }
+        if let Some(h) = self.pending_monitor_task.take() {
+            h.abort();
+        }
+        if let Some(h) = self.pending_full_refresh_task.take() {
+            h.abort();
         }
     }
 
@@ -259,17 +280,14 @@ impl WorkspaceRuntime {
                 self.local_connection = InstanceConnectionState::from_safe_mode(st.safe_mode);
                 self.local_version = Some(st.version);
             }
-            _ => {
-                self.local_connection = InstanceConnectionState::Disconnected;
-            }
+            _ => self.local_connection = InstanceConnectionState::Disconnected,
         }
     }
 
     pub async fn refresh_local_peers(&mut self) {
-        if self.local_daemon_stopped {
-            return;
-        }
-        if let Ok(peers) = self.local_admin.peers().await {
+        if !self.local_daemon_stopped
+            && let Ok(peers) = self.local_admin.peers().await
+        {
             self.local_peers = peers;
         }
     }
@@ -315,9 +333,12 @@ impl WorkspaceRuntime {
                 None,
             ),
             WorkspaceTarget::Remote(id) => {
-                let Some(record) = self.managed_nodes.iter().find(|r| r.id == *id).cloned() else {
-                    return Err(FederationError::UnknownNode(id.clone()).to_string());
-                };
+                let record = self
+                    .managed_nodes
+                    .iter()
+                    .find(|r| r.id == *id)
+                    .cloned()
+                    .ok_or_else(|| FederationError::UnknownNode(id.clone()).to_string())?;
                 let (Some(admin_url), Some(admin_key)) =
                     (record.admin_url.clone(), record.admin_key.clone())
                 else {
@@ -341,18 +362,7 @@ impl WorkspaceRuntime {
             }
         };
 
-        if let Some(h) = self.pending_switch_task.take() {
-            h.abort();
-        }
-        if let Some(h) = self.pending_sse_connect.take() {
-            h.abort();
-        }
-        if let Some(h) = self.pending_monitor_task.take() {
-            h.abort();
-        }
-        if let Some(h) = self.pending_full_refresh_task.take() {
-            h.abort();
-        }
+        self.abort_pending_tasks();
         let next_gen = self.workspace_gen.fetch_add(1, Ordering::AcqRel) + 1;
         self.last_applied_revision.store(0, Ordering::Release);
         self.sse_debounce_at = None;
@@ -414,7 +424,7 @@ pub async fn run(
     ));
     let fallback_logs_dir = zenpie_x::dirs::Dirs::resolve(None).ok().map(|d| d.logs);
 
-    let daemon_path = exe.clone();
+    let daemon_path = exe;
     let mut start_attempt: u32 = 0;
     let ctl = loop {
         match DaemonCtl::start(&DaemonOptions::new(daemon_path.clone())).await {
@@ -465,9 +475,8 @@ pub async fn run(
         crate::win_install::windows_install_info(&dirs),
     ));
     let _ = tx.send(Update::CliInstallInfo(crate::cli_install::inspect(&dirs)));
-    let config_dir = dirs.config.clone();
-    let data_dir = dirs.data.clone();
-    let cache_dir = dirs.cache.clone();
+    let (config_dir, data_dir, cache_dir) =
+        (dirs.config.clone(), dirs.data.clone(), dirs.cache.clone());
     let local_inference_url = ctl.inference_url().to_string();
     let local_admin = ctl.admin().clone();
 
@@ -494,7 +503,6 @@ pub async fn run(
         data_dir.clone(),
         cache_dir.clone(),
     );
-
     let managed_nodes = load_managed_nodes(data_dir.clone()).await;
     let initial_local_status = local_admin.status().await.ok();
     let initial_local_connection = initial_local_status
@@ -516,18 +524,16 @@ pub async fn run(
         || UpdatePreferences::load_from_dirs(&dirs).auto_update_plugins,
         |u| u.prefs().auto_update_plugins,
     )));
-    let (ota_bg_tx, mut ota_bg_rx) = unbounded_channel::<OtaBgEvent>();
-    let (bg_tx, mut bg_rx) = unbounded_channel::<BgWorkerMsg>();
+    let (ota_bg_tx, mut ota_bg_rx) = unbounded_channel();
+    let (bg_tx, mut bg_rx) = unbounded_channel();
     let remote_http = build_http_client(None, true).unwrap_or_else(|_| local_admin.http.clone());
     let remote_ws_http =
         build_ws_http_client(true).unwrap_or_else(|_| local_admin.ws_http().clone());
-    let workspace_gen = Arc::new(AtomicU64::new(1));
-    let last_applied_revision = Arc::new(AtomicU64::new(0));
 
     let mut rt = WorkspaceRuntime {
         dirs: dirs.clone(),
-        config_dir: config_dir.clone(),
-        data_dir: data_dir.clone(),
+        config_dir,
+        data_dir,
         cache_dir,
         daemon_path,
         autostart_cfg,
@@ -540,7 +546,7 @@ pub async fn run(
         local_connection: initial_local_connection,
         local_version: initial_local_version,
         local_peers,
-        host: Arc::clone(&host),
+        host,
         active_workspace: WorkspaceTarget::Local,
         admin: local_admin,
         inference_url: local_inference_url,
@@ -554,7 +560,7 @@ pub async fn run(
         idle_ota_earliest_at: None,
         ui_busy,
         wake_slot,
-        last_user_cmd_at: tokio::time::Instant::now(),
+        last_user_cmd_at: Instant::now(),
         manual_check_in_flight: false,
         pending_manual_download: false,
         restarting_for_update: false,
@@ -566,8 +572,8 @@ pub async fn run(
         models_fresh_in_flight: Arc::new(AtomicU64::new(0)),
         last_models_fresh_check: Arc::new(Mutex::new(None)),
         agent_autosync_lock: Arc::new(tokio::sync::Mutex::new(())),
-        workspace_gen,
-        last_applied_revision,
+        workspace_gen: Arc::new(AtomicU64::new(1)),
+        last_applied_revision: Arc::new(AtomicU64::new(0)),
         bg_tx,
         pending_switch_task: None,
         pending_sse_connect: None,
@@ -609,15 +615,14 @@ pub async fn run(
     if recovered_after_retry {
         let _ = tx.send(Update::Notice("本地服务已就绪".into()));
     }
-
     if !initial_scope.is_local()
         && let Err(err) = rt.switch_workspace(initial_scope, false, tx).await
     {
         let _ = tx.send(Update::Notice(format!("{err}，已自动切回本机服务")));
     }
 
-    let mut startup_deferred_at = Some(tokio::time::Instant::now() + Duration::from_millis(1500));
-    let (probe_tx, mut probe_rx) = unbounded_channel::<(String, RemoteHealthEntry)>();
+    let mut startup_deferred_at = Some(Instant::now() + Duration::from_millis(1500));
+    let (probe_tx, mut probe_rx) = unbounded_channel();
     if !rt.managed_nodes.is_empty() {
         spawn_initial_managed_probes(&rt.managed_nodes, &rt.local_admin, &probe_tx);
     }
@@ -632,7 +637,6 @@ pub async fn run(
     let mut ota_check_interval = tokio::time::interval(PERIODIC_OTA_CHECK_INTERVAL);
     ota_check_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ota_check_interval.tick().await;
-
     let mut plugin_sync_interval = tokio::time::interval(PERIODIC_PLUGIN_SYNC_INTERVAL);
     plugin_sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     plugin_sync_interval.tick().await;
@@ -646,120 +650,74 @@ pub async fn run(
         if !local_intentionally_stopped
             && rt.stream.is_none()
             && rt.pending_sse_connect.is_none()
-            && rt
-                .sse_reconnect_at
-                .is_none_or(|at| tokio::time::Instant::now() >= at)
+            && rt.sse_reconnect_at.is_none_or(|at| Instant::now() >= at)
         {
-            let ws_gen = rt.current_gen();
-            let admin = rt.admin.clone();
+            let (ws_gen, admin) = (rt.current_gen(), rt.admin.clone());
             rt.pending_sse_connect = Some(tokio::spawn(async move {
-                let res = match tokio::time::timeout(Duration::from_secs(5), admin.events()).await {
-                    Ok(r) => r,
-                    Err(_) => Err(ClientError::Http(
-                        "连接实时事件流超时，正在自动重试…".into(),
-                    )),
-                };
+                let res = tokio::time::timeout(Duration::from_secs(5), admin.events())
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(ClientError::Http(
+                            "连接实时事件流超时，正在自动重试…".into(),
+                        ))
+                    });
                 (ws_gen, res)
             }));
         }
         let reconnect_deadline = rt.sse_reconnect_at;
         let debounce_deadline = rt.sse_debounce_at;
-        let has_stream = rt.stream.is_some();
-        let has_sse_connect = rt.pending_sse_connect.is_some();
-        let has_active_inflight = has_stream && !active_inflight_ids.is_empty();
-        let idle_ota_deadline = next_idle_ota_deadline(&rt, has_active_inflight);
+        let (has_stream, has_sse_connect) = (rt.stream.is_some(), rt.pending_sse_connect.is_some());
+        let idle_ota_deadline =
+            next_idle_ota_deadline(&rt, has_stream && !active_inflight_ids.is_empty());
         tokio::select! {
             _ = tx.closed() => break,
-            Some(bg_msg) = bg_rx.recv() => {
-                match bg_msg {
-                    BgWorkerMsg::BootstrapFinished {
-                        ws_gen,
-                        remote_id,
-                        health,
-                        revision,
-                        active_inflight,
-                        notice,
-                        error,
-                    } => {
-                        if ws_gen == rt.current_gen() {
-                            rt.pending_switch_task = None;
-                            if revision > 0 {
-                                rt.last_applied_revision.store(revision, Ordering::Release);
-                            }
-                            if !active_inflight.is_empty() {
-                                active_inflight_ids = active_inflight;
-                            }
-                            if let Some(id) = remote_id {
-                                rt.remote_health.insert(id, health);
-                            } else if health.online {
-                                rt.local_connection = InstanceConnectionState::Running;
-                                if let Some(v) = health.version {
-                                    rt.local_version = Some(v);
-                                }
-                            }
-                            rt.emit_workspace_state(tx);
-                            if let Some(msg) = notice {
-                                let _ = tx.send(Update::Notice(msg));
-                            }
-                            if let Some(err) = error {
-                                let _ = tx.send(Update::Error(err));
-                            }
-                        }
+            Some(bg_msg) = bg_rx.recv() => match bg_msg {
+                BgWorkerMsg::BootstrapFinished { ws_gen, remote_id, health, revision, active_inflight, notice, error }
+                    if ws_gen == rt.current_gen() =>
+                {
+                    rt.pending_switch_task = None;
+                    if revision > 0 {
+                        rt.last_applied_revision.store(revision, Ordering::Release);
                     }
-                    BgWorkerMsg::ServersRefreshed {
-                        managed,
-                        local_peers,
-                        local_conn,
-                        local_version,
-                        remote_health,
-                    } => {
-                        rt.managed_nodes = managed;
-                        rt.local_peers = local_peers;
-                        rt.local_connection = local_conn;
-                        if local_version.is_some() {
-                            rt.local_version = local_version;
-                        }
-                        rt.remote_health = remote_health;
+                    if !active_inflight.is_empty() {
+                        active_inflight_ids = active_inflight;
+                    }
+                    if let Some(id) = remote_id {
+                        rt.remote_health.insert(id, health);
+                    } else if health.online {
+                        rt.local_connection = InstanceConnectionState::Running;
+                        if let Some(v) = health.version { rt.local_version = Some(v); }
+                    }
+                    rt.emit_workspace_state(tx);
+                    if let Some(msg) = notice { let _ = tx.send(Update::Notice(msg)); }
+                    if let Some(err) = error { let _ = tx.send(Update::Error(err)); }
+                }
+                BgWorkerMsg::ServersRefreshed { managed, local_peers, local_conn, local_version, remote_health } => {
+                    rt.managed_nodes = managed;
+                    rt.local_peers = local_peers;
+                    rt.local_connection = local_conn;
+                    if local_version.is_some() { rt.local_version = local_version; }
+                    rt.remote_health = remote_health;
+                    rt.emit_workspace_state(tx);
+                }
+                BgWorkerMsg::MonitorFinished { ws_gen, active_inflight } if ws_gen == rt.current_gen() => {
+                    rt.pending_monitor_task = None;
+                    if let Some(ids) = active_inflight { active_inflight_ids = ids; }
+                }
+                BgWorkerMsg::FullRefreshFinished { ws_gen, managed_nodes, local_peers, error }
+                    if ws_gen == rt.current_gen() =>
+                {
+                    rt.pending_full_refresh_task = None;
+                    if let Some(nodes) = managed_nodes { rt.managed_nodes = nodes; }
+                    if let Some(peers) = local_peers { rt.local_peers = peers; }
+                    if rt.active_workspace.is_local() {
+                        last_local_plugins_rev = rt.host.local_plugins_rev();
                         rt.emit_workspace_state(tx);
                     }
-                    BgWorkerMsg::MonitorFinished {
-                        ws_gen,
-                        active_inflight,
-                    } => {
-                        if ws_gen == rt.current_gen() {
-                            rt.pending_monitor_task = None;
-                            if let Some(ids) = active_inflight {
-                                active_inflight_ids = ids;
-                            }
-                        }
-                    }
-                    BgWorkerMsg::FullRefreshFinished {
-                        ws_gen,
-                        managed_nodes,
-                        local_peers,
-                        error,
-                    } => {
-                        if ws_gen == rt.current_gen() {
-                            rt.pending_full_refresh_task = None;
-                            if let Some(nodes) = managed_nodes {
-                                rt.managed_nodes = nodes;
-                            }
-                            if let Some(peers) = local_peers {
-                                rt.local_peers = peers;
-                            }
-                            if rt.active_workspace.is_local() {
-                                last_local_plugins_rev = rt.host.local_plugins_rev();
-                                rt.emit_workspace_state(tx);
-                            }
-                            if let Some(err) = error
-                                && tx.send(Update::Error(err)).is_err()
-                            {
-                                break;
-                            }
-                        }
-                    }
+                    if let Some(err) = error && tx.send(Update::Error(err)).is_err() { break; }
                 }
-            }
+                _ => {}
+            },
             sse_res = async {
                 match rt.pending_sse_connect.as_mut() {
                     Some(handle) => handle.await,
@@ -767,9 +725,7 @@ pub async fn run(
                 }
             }, if has_sse_connect => {
                 rt.pending_sse_connect = None;
-                if let Ok((ws_gen, res)) = sse_res
-                    && ws_gen == rt.current_gen()
-                {
+                if let Ok((ws_gen, res)) = sse_res && ws_gen == rt.current_gen() {
                     match res {
                         Ok(s) => {
                             rt.stream = Some(s);
@@ -782,55 +738,29 @@ pub async fn run(
                                 });
                             }
                             let _ = tx.send(Update::SseConnected(true));
-                            let admin = rt.admin.clone();
-                            let wgen = Arc::clone(&rt.workspace_gen);
-                            let tx_clone = tx.clone();
-                            let bg_tx = rt.bg_tx.clone();
+                            let (admin, wgen, tx_c, bg_tx) = (rt.admin.clone(), Arc::clone(&rt.workspace_gen), tx.clone(), rt.bg_tx.clone());
                             tokio::spawn(async move {
                                 let mut ids = BTreeSet::new();
-                                super::runtime_views::reconcile_inflight_snapshot(
-                                    &admin, &mut ids, &tx_clone,
-                                )
-                                .await;
+                                super::runtime_views::reconcile_inflight_snapshot(&admin, &mut ids, &tx_c).await;
                                 if wgen.load(Ordering::Acquire) == ws_gen {
-                                    let _ = bg_tx.send(BgWorkerMsg::MonitorFinished {
-                                        ws_gen,
-                                        active_inflight: Some(ids),
-                                    });
+                                    let _ = bg_tx.send(BgWorkerMsg::MonitorFinished { ws_gen, active_inflight: Some(ids) });
                                 }
                             });
                         }
                         Err(e) => {
-                            if rt.active_workspace.is_local() {
-                                rt.local_connection = InstanceConnectionState::Disconnected;
-                            } else if let Some(id) = rt.active_workspace.remote_id()
-                                && let Some(h) = rt.remote_health.get_mut(id)
-                            {
-                                h.online = false;
-                            }
+                            rt.mark_active_disconnected();
                             let _ = tx.send(Update::SseConnected(false));
                             let _ = tx.send(Update::ActiveConnectionLost);
-                            if tx.send(Update::Error(e.to_string())).is_err() {
-                                break;
-                            }
-                            rt.sse_reconnect_at =
-                                Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                            if tx.send(Update::Error(e.to_string())).is_err() { break; }
+                            rt.sse_reconnect_at = Some(Instant::now() + Duration::from_secs(2));
                         }
                     }
                 }
             }
-            _ = async {
-                if let Some(at) = debounce_deadline {
-                    tokio::time::sleep_until(at).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            }, if debounce_deadline.is_some() => {
+            _ = sleep_until_opt(debounce_deadline), if debounce_deadline.is_some() => {
                 rt.sse_debounce_at = None;
                 if let Some((refresh_traces, ev_name)) = rt.pending_full_refresh.take() {
-                    if let Some(h) = rt.pending_full_refresh_task.take() {
-                        h.abort();
-                    }
+                    if let Some(h) = rt.pending_full_refresh_task.take() { h.abort(); }
                     let is_local = rt.active_workspace.is_local();
                     if is_local {
                         super::commands_sync::reload_local_prefs(&mut rt, tx);
@@ -856,31 +786,11 @@ pub async fn run(
                     }));
                 }
             }
-            _ = async {
-                if let Some(at) = idle_ota_deadline {
-                    tokio::time::sleep_until(at).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            }, if idle_ota_deadline.is_some() => {
-                if maybe_auto_apply_when_idle(&mut rt, tx).await {
-                    break;
-                }
+            _ = sleep_until_opt(idle_ota_deadline), if idle_ota_deadline.is_some() => {
+                if maybe_auto_apply_when_idle(&mut rt, tx).await { break; }
             }
-            _ = async {
-                if let Some(at) = reconnect_deadline {
-                    tokio::time::sleep_until(at).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            }, if !has_stream && !has_sse_connect => {}
-            _ = async {
-                if let Some(at) = startup_deferred_at {
-                    tokio::time::sleep_until(at).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            }, if startup_deferred_at.is_some() => {
+            _ = sleep_until_opt(reconnect_deadline), if !has_stream && !has_sse_connect => {}
+            _ = sleep_until_opt(startup_deferred_at), if startup_deferred_at.is_some() => {
                 startup_deferred_at = None;
                 if !local_intentionally_stopped {
                     spawn_catalog_sync(rt.make_sync_ctx(tx), false, false);
@@ -922,22 +832,16 @@ pub async fn run(
                 }
                 spawn_catalog_sync(rt.make_sync_ctx(tx), false, false);
             }
-            Some(bg) = ota_bg_rx.recv() => {
-                handle_ota_bg_event(&mut rt, bg, tx);
-            }
+            Some(bg) = ota_bg_rx.recv() => handle_ota_bg_event(&mut rt, bg, tx),
             req = commands.recv() => {
                 let Some(cmd) = req else { break };
-                rt.last_user_cmd_at = tokio::time::Instant::now();
+                rt.last_user_cmd_at = Instant::now();
                 let prev_workspace = rt.active_workspace.clone();
                 if Box::pin(dispatch_command(&mut rt, cmd, tx)).await == CommandFlow::Break {
                     break;
                 }
-                if rt.active_workspace != prev_workspace {
-                    active_inflight_ids.clear();
-                }
-                if rt.active_workspace.is_local() {
-                    last_local_plugins_rev = rt.host.local_plugins_rev();
-                }
+                if rt.active_workspace != prev_workspace { active_inflight_ids.clear(); }
+                if rt.active_workspace.is_local() { last_local_plugins_rev = rt.host.local_plugins_rev(); }
             }
             ev = async {
                 match rt.stream.as_mut() {
@@ -947,9 +851,7 @@ pub async fn run(
             }, if has_stream => match ev {
                 Some(Ok(e)) => match classify_sse_event(&e.event) {
                     SseAction::RequestPhase => {
-                        if let Ok(flight) =
-                            zenpie_x::json::from_value::<zenpie_api::InFlightRequest>(e.data)
-                        {
+                        if let Ok(flight) = zenpie_x::json::from_value::<zenpie_api::InFlightRequest>(e.data) {
                             if flight.phase.is_terminal() {
                                 active_inflight_ids.remove(&flight.request_id);
                             } else if !flight.request_id.trim().is_empty() {
@@ -959,47 +861,24 @@ pub async fn run(
                         }
                     }
                     SseAction::Monitor => {
-                        let now = tokio::time::Instant::now();
-                        let throttled = rt
-                            .last_monitor_at
-                            .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(1500));
+                        let now = Instant::now();
+                        let throttled = rt.last_monitor_at.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(1500));
                         if !throttled && rt.pending_monitor_task.is_none() {
                             rt.last_monitor_at = Some(now);
                             let ws_gen = rt.current_gen();
-                            let admin = rt.admin.clone();
-                            let active_host = rt.active_local_host_arc();
-                            let trace_nodes: Vec<DesktopNodeRecord> = if rt.active_workspace.is_local() {
-                                rt.managed_nodes.clone()
-                            } else {
-                                Vec::new()
-                            };
-                            let tx_clone = tx.clone();
-                            let bg_tx = rt.bg_tx.clone();
-                            let quota_in_flight = Arc::clone(&rt.quota_in_flight);
-                            let last_quota_fetch = Arc::clone(&rt.last_quota_fetch);
-                            let wgen = Arc::clone(&rt.workspace_gen);
+                            let (admin, active_host, trace_nodes) = (rt.admin.clone(), rt.active_local_host_arc(), rt.trace_nodes_slice().to_vec());
+                            let (tx_c, bg_tx, q_in, q_last, wgen) = (
+                                tx.clone(),
+                                rt.bg_tx.clone(),
+                                Arc::clone(&rt.quota_in_flight),
+                                Arc::clone(&rt.last_quota_fetch),
+                                Arc::clone(&rt.workspace_gen),
+                            );
                             rt.pending_monitor_task = Some(tokio::spawn(async move {
-                                let ids = push_monitor_views(
-                                    &admin,
-                                    active_host.as_deref(),
-                                    &trace_nodes,
-                                    &tx_clone,
-                                )
-                                .await;
+                                let ids = push_monitor_views(&admin, active_host.as_deref(), &trace_nodes, &tx_c).await;
                                 if wgen.load(Ordering::Acquire) == ws_gen {
-                                    spawn_quota_refresh(
-                                        admin,
-                                        tx_clone,
-                                        quota_in_flight,
-                                        last_quota_fetch,
-                                        (wgen, ws_gen),
-                                        false,
-                                        false,
-                                    );
-                                    let _ = bg_tx.send(BgWorkerMsg::MonitorFinished {
-                                        ws_gen,
-                                        active_inflight: ids,
-                                    });
+                                    spawn_quota_refresh(admin, tx_c, q_in, q_last, (wgen, ws_gen), false, false);
+                                    let _ = bg_tx.send(BgWorkerMsg::MonitorFinished { ws_gen, active_inflight: ids });
                                 }
                             }));
                         }
@@ -1014,27 +893,10 @@ pub async fn run(
                         }
                     }
                     SseAction::Logs => {
-                        let trace_nodes: &[DesktopNodeRecord] = if rt.active_workspace.is_local() {
-                            &rt.managed_nodes
-                        } else {
-                            &[]
-                        };
-                        if let Some(ids) = push_monitor_views(
-                            &rt.admin,
-                            rt.active_local_host(),
-                            trace_nodes,
-                            tx,
-                        )
-                        .await
-                        {
+                        if let Some(ids) = push_monitor_views(&rt.admin, rt.active_local_host(), rt.trace_nodes_slice(), tx).await {
                             active_inflight_ids = ids;
                         }
-                        let files = load_workspace_log_files(
-                            &rt.admin,
-                            rt.active_local_logs_dir(),
-                        )
-                        .await;
-                        let _ = tx.send(Update::LogFiles(files));
+                        let _ = tx.send(Update::LogFiles(load_workspace_log_files(&rt.admin, rt.active_local_logs_dir()).await));
                     }
                     SseAction::Storage => {
                         if let Ok(stats) = rt.admin.storage_stats().await {
@@ -1047,45 +909,26 @@ pub async fn run(
                         }
                     }
                     SseAction::Full { refresh_traces } => {
-                        if e.event == "hello" && rt.pending_switch_task.is_some() {
-                            continue;
-                        }
+                        if e.event == "hello" && rt.pending_switch_task.is_some() { continue; }
                         let applied_rev = rt.last_applied_revision.load(Ordering::Acquire);
-                        if e.event == "hello" && e.revision > 0 && e.revision <= applied_rev {
-                            continue;
-                        }
-                        if e.revision > 0 && e.revision <= applied_rev && !refresh_traces {
+                        if e.revision > 0 && e.revision <= applied_rev && (e.event == "hello" || !refresh_traces) {
                             continue;
                         }
                         let prev_traces = rt.pending_full_refresh.as_ref().is_some_and(|p| p.0);
-                        rt.pending_full_refresh = Some((
-                            refresh_traces || prev_traces,
-                            Some(e.event.clone()),
-                        ));
-                        rt.sse_debounce_at =
-                            Some(tokio::time::Instant::now() + Duration::from_millis(80));
+                        rt.pending_full_refresh = Some((refresh_traces || prev_traces, Some(e.event)));
+                        rt.sse_debounce_at = Some(Instant::now() + Duration::from_millis(80));
                     }
                     SseAction::Ignore => {}
                 },
                 _ => {
                     rt.stream = None;
                     active_inflight_ids.clear();
-                    rt.sse_reconnect_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                    rt.sse_reconnect_at = Some(Instant::now() + Duration::from_secs(2));
                     let _ = tx.send(Update::SseConnected(false));
-                    if !(rt.active_workspace.is_local() && rt.local_daemon_stopped)
-                        && !matches!(
-                            tokio::time::timeout(Duration::from_millis(800), rt.admin.status())
-                                .await,
-                            Ok(Ok(_))
-                        )
+                    if !local_intentionally_stopped
+                        && !matches!(tokio::time::timeout(Duration::from_millis(800), rt.admin.status()).await, Ok(Ok(_)))
                     {
-                        if rt.active_workspace.is_local() {
-                            rt.local_connection = InstanceConnectionState::Disconnected;
-                        } else if let Some(id) = rt.active_workspace.remote_id()
-                            && let Some(h) = rt.remote_health.get_mut(id)
-                        {
-                            h.online = false;
-                        }
+                        rt.mark_active_disconnected();
                         let _ = tx.send(Update::ActiveConnectionLost);
                     }
                 }

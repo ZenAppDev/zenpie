@@ -27,14 +27,6 @@ pub(super) struct NsRect {
 }
 
 impl NsRect {
-    #[cfg(test)]
-    pub(super) const fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
-        Self {
-            origin: NsPoint { x, y },
-            size: NsSize { width, height },
-        }
-    }
-
     pub(super) fn is_finite_positive(self) -> bool {
         self.origin.x.is_finite()
             && self.origin.y.is_finite()

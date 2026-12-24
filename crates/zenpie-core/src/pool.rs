@@ -80,14 +80,23 @@ impl Default for PoolConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AcquireError {
-    #[error("池内没有可用的 Key（全部冷却中）")]
     Exhausted,
-    #[error("池内没有有效 Key")]
     NoUsableKey,
 }
+
+impl std::fmt::Display for AcquireError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exhausted => f.write_str("池内没有可用的 Key（全部冷却中）"),
+            Self::NoUsableKey => f.write_str("池内没有有效 Key"),
+        }
+    }
+}
+
+impl std::error::Error for AcquireError {}
 
 const MAX_COOLDOWN: Duration = Duration::from_secs(365 * 86_400);
 

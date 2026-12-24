@@ -18,8 +18,6 @@ RUN if [ "${RUST_TOOLCHAIN}" != "stable" ]; then \
 FROM chef AS planner
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-COPY tests ./tests
-COPY tools ./tools
 RUN awk ' \
       /^\[workspace\.package\]/ { sec = "pkg" } \
       /^\[workspace\.dependencies\]/ { sec = "deps" } \

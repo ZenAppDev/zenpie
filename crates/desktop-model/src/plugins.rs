@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use crate::client::AdminClient;
 use serde_json::Value;
-use thiserror::Error;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
     PluginState, PluginSyncRequest, PluginUpdateStatus, RegistryEntryInfo, SourceInfo,
@@ -43,24 +42,33 @@ impl PluginHost {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum PluginCenterError {
-    #[error("后台服务请求失败：{0}")]
     Gateway(String),
 
-    #[error("本机插件环境异常：{0}")]
     Local(String),
 
-    #[error("本机插件环境未就绪")]
     LocalUnavailable,
 
-    #[error("安装包校验摘要已变化，请重新打开确认框核对")]
     ConfirmMismatch,
 
-    #[error("数据解析失败：{0}")]
     Decode(String),
 }
+
+impl std::fmt::Display for PluginCenterError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Gateway(v0) => write!(f, "后台服务请求失败：{v0}"),
+            Self::Local(v0) => write!(f, "本机插件环境异常：{v0}"),
+            Self::LocalUnavailable => f.write_str("本机插件环境未就绪"),
+            Self::ConfirmMismatch => f.write_str("安装包校验摘要已变化，请重新打开确认框核对"),
+            Self::Decode(v0) => write!(f, "数据解析失败：{v0}"),
+        }
+    }
+}
+
+impl std::error::Error for PluginCenterError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledPluginRow {
@@ -633,37 +641,5 @@ impl PluginCenter {
             update_count: local.update_count,
             new_count: remote.new_count,
         })
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod test_support {
-    use serde_json::Value;
-    use zenpie_api::PluginUpdateStatus;
-
-    use super::{InstalledPluginRow, PluginHost};
-
-    pub(crate) fn sample_row(
-        pinned: bool,
-        update: Option<PluginUpdateStatus>,
-    ) -> InstalledPluginRow {
-        InstalledPluginRow {
-            id: "provider-zenmux".into(),
-            name: "ZenMux".into(),
-            version: "1.0.1".into(),
-            kind: "wasm".into(),
-            slots: vec!["provider".into()],
-            host: PluginHost::Gateway,
-            source: "official".into(),
-            enabled: true,
-            active: true,
-            state_label: "已激活".into(),
-            sha256: Some("oldsha".into()),
-            update,
-            can_rollback: false,
-            pinned,
-            pending_reasons: Vec::new(),
-            capabilities: Value::Null,
-        }
     }
 }

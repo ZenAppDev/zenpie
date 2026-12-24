@@ -1,0 +1,263 @@
+use crate::hub::{CustomProviderPresetsMeta, ProviderStdInstance};
+use serde_json::Value;
+use zenpie_api::ProviderModelItem;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModelCapabilityFilter {
+    #[default]
+    All,
+    Enabled,
+    Reasoning,
+    Vision,
+    ImageGen,
+    VideoGen,
+    WebSearch,
+}
+
+impl ModelCapabilityFilter {
+    pub const ALL: [Self; 7] = [
+        Self::All,
+        Self::Enabled,
+        Self::Reasoning,
+        Self::Vision,
+        Self::ImageGen,
+        Self::VideoGen,
+        Self::WebSearch,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Enabled => "已启用",
+            Self::Reasoning => "深度思考",
+            Self::Vision => "视觉理解",
+            Self::ImageGen => "图像生成",
+            Self::VideoGen => "视频生成",
+            Self::WebSearch => "联网搜索",
+        }
+    }
+}
+
+pub fn cap_bool(caps: Option<&Value>, keys: &[&str]) -> Option<bool> {
+    let obj = caps?.as_object()?;
+    for &k in keys {
+        if let Some(v) = obj.get(k).and_then(Value::as_bool) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+pub fn cap_array_contains(caps: Option<&Value>, array_keys: &[&str], needle: &str) -> bool {
+    let Some(obj) = caps.and_then(Value::as_object) else {
+        return false;
+    };
+    for &ak in array_keys {
+        if let Some(arr) = obj.get(ak).and_then(Value::as_array)
+            && arr.iter().any(|v| {
+                v.as_str()
+                    .is_some_and(|s| s.to_ascii_lowercase().contains(needle))
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn cap_input_supports_image(caps: Option<&Value>) -> bool {
+    if cap_array_contains(caps, &["input_modalities"], "image") {
+        return true;
+    }
+    let Some(input) = caps.and_then(|c| c.get("input")) else {
+        return false;
+    };
+    match input {
+        Value::Array(arr) => arr.iter().any(|v| {
+            v.as_str()
+                .is_some_and(|s| s.to_ascii_lowercase().contains("image"))
+        }),
+        Value::Object(map) => map.get("image").and_then(Value::as_bool) == Some(true),
+        _ => false,
+    }
+}
+
+pub fn model_has_reasoning(m: &ProviderModelItem) -> bool {
+    if !m.reasoning_efforts.is_empty() {
+        return true;
+    }
+    cap_bool(m.capabilities.as_ref(), &["reasoning", "thinking"]).unwrap_or(false)
+}
+
+pub fn model_has_image_gen(m: &ProviderModelItem) -> bool {
+    if let Some(v) = cap_bool(m.capabilities.as_ref(), &["image_generation", "image_gen"]) {
+        return v;
+    }
+    m.supports_output_modality("image") || m.media_kinds().contains(&"image")
+}
+
+pub fn model_has_video_gen(m: &ProviderModelItem) -> bool {
+    if let Some(v) = cap_bool(m.capabilities.as_ref(), &["video_generation", "video_gen"]) {
+        return v;
+    }
+    m.supports_output_modality("video") || m.media_kinds().contains(&"video")
+}
+
+pub fn model_has_vision(m: &ProviderModelItem) -> bool {
+    if let Some(v) = cap_bool(m.capabilities.as_ref(), &["vision"]) {
+        return v;
+    }
+    if cap_input_supports_image(m.capabilities.as_ref()) {
+        return true;
+    }
+    if m.is_media_only_model() {
+        return false;
+    }
+    if let Some(v) = cap_bool(m.capabilities.as_ref(), &["images", "image", "multimodal"]) {
+        return v;
+    }
+    cap_array_contains(m.capabilities.as_ref(), &["modalities"], "image")
+}
+
+pub fn model_has_web_search(m: &ProviderModelItem) -> bool {
+    if let Some(v) = cap_bool(
+        m.capabilities.as_ref(),
+        &["web_search", "search", "grounding"],
+    ) {
+        return v;
+    }
+    m.web_search
+        .as_ref()
+        .is_some_and(|ws| !ws.protocols.is_empty())
+}
+
+pub fn canonical_provider_protocol_key(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "openai" | "openai_chat" | "openai-chat" | "chat" | "chat_completions"
+        | "chat.completions" => "openai".into(),
+        "openai_responses" | "openai-responses" | "responses" => "openai_responses".into(),
+        "anthropic" | "anthropic_messages" | "anthropic-messages" | "messages" => {
+            "anthropic".into()
+        }
+        "gemini" | "google" | "google_gemini" | "google-gemini" => "gemini".into(),
+        other => other.to_string(),
+    }
+}
+
+pub fn push_unique_protocol(out: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let key = canonical_provider_protocol_key(trimmed);
+    if !key.is_empty()
+        && !out
+            .iter()
+            .any(|existing| canonical_provider_protocol_key(existing) == key)
+    {
+        out.push(key);
+    }
+}
+
+pub fn explicit_instance_protocols_from_settings(
+    settings: &Value,
+    instance_id: &str,
+) -> Vec<String> {
+    let extract = |entry: &Value| -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(arr) = entry.get("protocols").and_then(Value::as_array) {
+            for item in arr.iter().filter_map(Value::as_str) {
+                push_unique_protocol(&mut out, item);
+            }
+        }
+        out
+    };
+    if let Some(entry) = settings
+        .get("instances")
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(instance_id))
+    {
+        let found = extract(entry);
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    if let Some(arr) = settings.get("instances").and_then(Value::as_array)
+        && let Some(entry) = arr.iter().find(|v| {
+            v.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.trim() == instance_id)
+        })
+    {
+        let found = extract(entry);
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    let quick_id = settings
+        .get("provider_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("custom");
+    if quick_id.eq_ignore_ascii_case(instance_id) {
+        return extract(settings);
+    }
+    Vec::new()
+}
+
+pub fn resolve_custom_instance_protocols(
+    inst: &ProviderStdInstance,
+    settings: &Value,
+    presets: Option<&CustomProviderPresetsMeta>,
+    models_protocols: &[String],
+) -> Vec<String> {
+    let explicit = explicit_instance_protocols_from_settings(settings, &inst.id);
+    let mut out = Vec::new();
+    if !explicit.is_empty() {
+        for p in &explicit {
+            push_unique_protocol(&mut out, p);
+        }
+        push_unique_protocol(&mut out, &inst.protocol);
+    } else {
+        push_unique_protocol(&mut out, &inst.protocol);
+        if let Some(meta) = presets {
+            let clean_url = inst.base_url.trim().trim_end_matches('/');
+            for preset in meta
+                .templates
+                .iter()
+                .chain(meta.presets.iter())
+                .chain(meta.builtins.iter())
+            {
+                let id_match = preset.id.eq_ignore_ascii_case(&inst.id);
+                let url_match = !clean_url.is_empty()
+                    && preset
+                        .base_url
+                        .trim()
+                        .trim_end_matches('/')
+                        .eq_ignore_ascii_case(clean_url);
+                if id_match || url_match {
+                    for p in &preset.protocols {
+                        push_unique_protocol(&mut out, p);
+                    }
+                }
+            }
+        }
+        if canonical_provider_protocol_key(&inst.protocol) == "gemini"
+            && inst
+                .base_url
+                .trim()
+                .trim_end_matches('/')
+                .ends_with("/v1beta/openai")
+        {
+            push_unique_protocol(&mut out, "openai");
+        }
+    }
+    for p in models_protocols {
+        push_unique_protocol(&mut out, p);
+    }
+    if out.is_empty() {
+        out.push("openai".into());
+    }
+    out
+}

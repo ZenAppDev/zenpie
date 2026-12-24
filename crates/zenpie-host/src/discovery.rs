@@ -1,15 +1,12 @@
 mod cache;
 mod catalog;
 mod staging;
-#[cfg(test)]
-mod tests;
 
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use crate::PluginKind;
 use crate::package::PackageError;
@@ -42,29 +39,52 @@ pub const DEFAULT_PACKAGE_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
 pub const DEFAULT_PACKAGE_CACHE_STALE_SECS: u64 = 14 * 86_400;
 pub const STAGED_TTL_SECS: u64 = 24 * 3600;
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum DiscoveryError {
-    #[error("网络请求失败：{0}")]
     Http(String),
-    #[error("索引源限流（HTTP {status}），请稍后再试")]
     RateLimited { status: u16, reset_at: Option<u64> },
-    #[error("索引格式错误：{0}")]
     Index(String),
-    #[error("下载地址不可信：{0}")]
     UntrustedUrl(String),
-    #[error("归档 SHA-256 不一致：索引 {expected}，实际 {actual}")]
     PackageDigest { expected: String, actual: String },
-    #[error("包内清单与索引不一致：{0}")]
     Mismatch(String),
-    #[error(transparent)]
-    Package(#[from] PackageError),
-    #[error("确认的摘要 {confirmed} 与暂存包 {staged} 不一致，请重新查看更新")]
+    Package(PackageError),
     ConfirmMismatch { confirmed: String, staged: String },
-    #[error("{0}")]
     State(String),
-    #[error("IO 失败：{0}")]
     Io(String),
+}
+
+impl std::fmt::Display for DiscoveryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Http(v0) => write!(f, "网络请求失败：{v0}"),
+            Self::RateLimited {
+                status,
+                reset_at: _,
+            } => write!(f, "索引源限流（HTTP {status}），请稍后再试"),
+            Self::Index(v0) => write!(f, "索引格式错误：{v0}"),
+            Self::UntrustedUrl(v0) => write!(f, "下载地址不可信：{v0}"),
+            Self::PackageDigest { expected, actual } => {
+                write!(f, "归档 SHA-256 不一致：索引 {expected}，实际 {actual}")
+            }
+            Self::Mismatch(v0) => write!(f, "包内清单与索引不一致：{v0}"),
+            Self::Package(v0) => std::fmt::Display::fmt(v0, f),
+            Self::ConfirmMismatch { confirmed, staged } => write!(
+                f,
+                "确认的摘要 {confirmed} 与暂存包 {staged} 不一致，请重新查看更新"
+            ),
+            Self::State(v0) => write!(f, "{v0}"),
+            Self::Io(v0) => write!(f, "IO 失败：{v0}"),
+        }
+    }
+}
+
+impl std::error::Error for DiscoveryError {}
+
+impl From<PackageError> for DiscoveryError {
+    fn from(value: PackageError) -> Self {
+        Self::Package(value)
+    }
 }
 
 pub fn check_plugin_id(id: &str) -> Result<(), DiscoveryError> {

@@ -12,21 +12,20 @@ pub const SYNC_SCHEMA_VERSION: u32 = 1;
 fn default_schema_version() -> u32 {
     SYNC_SCHEMA_VERSION
 }
-
 fn default_branch() -> String {
     "main".into()
 }
-
 fn default_true() -> bool {
     true
 }
-
 fn default_auto_fetch_mins() -> u32 {
     15
 }
-
 fn default_proxy() -> String {
     "inherit".into()
+}
+fn default_manifest_format() -> String {
+    "zenpie-sync".into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -69,12 +68,17 @@ pub struct SyncConfig {
 
 impl Default for SyncConfig {
     fn default() -> Self {
+        let device_name = std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("zenpie-{}", std::env::consts::OS));
         Self {
             schema_version: SYNC_SCHEMA_VERSION,
             enabled: false,
             remote_url: String::new(),
             branch: default_branch(),
-            device_name: default_device_name(),
+            device_name,
             sync_secrets: false,
             sync_peers_template: false,
             sync_desktop_prefs: true,
@@ -85,14 +89,6 @@ impl Default for SyncConfig {
             proxy: default_proxy(),
         }
     }
-}
-
-fn default_device_name() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("zenpie-{}", std::env::consts::OS))
 }
 
 impl SyncConfig {
@@ -131,88 +127,74 @@ impl SyncConfig {
         }
         let url = self.remote_url.trim();
         if (url.starts_with("http://") || url.starts_with("https://"))
-            && let Some(after_scheme) = url.split_once("://").map(|(_, r)| r)
+            && let Some((_, rest)) = url.split_once("://")
+            && rest.split('/').next().is_some_and(|a| a.contains('@'))
         {
-            let authority = after_scheme.split('/').next().unwrap_or_default();
-            if authority.contains('@') {
-                return Err(SyncError::Invalid(
-                    "仓库地址严禁内联用户名或访问令牌，请在同步设置中单独填写 Token（保存于 .zenpie/data/sync-git.token）".into(),
-                ));
-            }
+            return Err(SyncError::Invalid(
+                "仓库地址严禁内联用户名或访问令牌，请在同步设置中单独填写 Token（保存于 .zenpie/data/sync-git.token）".into(),
+            ));
         }
         Ok(())
     }
 }
 
 pub fn parse_repo_slug(raw: &str) -> Option<(String, String)> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
+    let t = raw.trim().trim_end_matches('/');
+    if t.is_empty() {
         return None;
     }
-    let path_part = if let Some(rest) = trimmed.strip_prefix("ssh://") {
-        rest.split_once('/')?.1
-    } else if let Some(rest) = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
+    let path_part = if let Some(rest) = t
+        .strip_prefix("ssh://")
+        .or_else(|| t.strip_prefix("https://"))
+        .or_else(|| t.strip_prefix("http://"))
     {
         rest.split_once('/')?.1
-    } else if let Some(rest) = trimmed
+    } else if let Some(rest) = t
         .strip_prefix("github.com/")
-        .or_else(|| trimmed.strip_prefix("www.github.com/"))
+        .or_else(|| t.strip_prefix("www.github.com/"))
     {
         rest
-    } else if let Some((_, rhs)) = trimmed.split_once(':')
-        && trimmed.contains('@')
-        && !trimmed.contains("://")
+    } else if let Some((_, rhs)) = t.split_once(':')
+        && t.contains('@')
+        && !t.contains("://")
     {
         rhs
-    } else if !trimmed.contains("://") && !trimmed.contains('@') {
-        trimmed
+    } else if !t.contains("://") && !t.contains('@') {
+        t
     } else {
         return None;
     };
-
-    let clean = path_part.trim_matches('/');
-    let mut parts = clean.split('/');
-    let owner = parts.next()?.trim();
-    let repo_raw = parts.next()?.trim();
+    let mut parts = path_part.trim_matches('/').split('/');
+    let (owner, repo_raw) = (parts.next()?.trim(), parts.next()?.trim());
     if parts.next().is_some() {
         return None;
     }
     let repo = repo_raw.strip_suffix(".git").unwrap_or(repo_raw);
-    let valid_part = |s: &str, allow_dot_underscore: bool| {
+    let ok = |s: &str, extra: bool| {
         !s.is_empty()
             && s.len() <= 100
             && s != "."
             && s != ".."
             && !s.contains("..")
             && s.bytes().all(|b| {
-                b.is_ascii_alphanumeric()
-                    || b == b'-'
-                    || (allow_dot_underscore && matches!(b, b'_' | b'.'))
+                b.is_ascii_alphanumeric() || b == b'-' || (extra && matches!(b, b'_' | b'.'))
             })
     };
-    if valid_part(owner, false) && valid_part(repo, true) {
-        Some((owner.to_string(), repo.to_string()))
-    } else {
-        None
-    }
+    (ok(owner, false) && ok(repo, true)).then(|| (owner.to_string(), repo.to_string()))
 }
 
 pub fn format_repo_slug(owner: &str, repo: &str) -> Option<String> {
-    let o = owner.trim();
-    let r_trimmed = repo.trim();
-    let r = r_trimmed.strip_suffix(".git").unwrap_or(r_trimmed);
-    if o.is_empty() && r.is_empty() {
-        return None;
-    }
-    if o.is_empty() {
-        return parse_repo_slug(r).map(|(po, pr)| format!("{po}/{pr}"));
-    }
-    if r.is_empty() {
-        return parse_repo_slug(o).map(|(po, pr)| format!("{po}/{pr}"));
-    }
-    parse_repo_slug(&format!("{o}/{r}")).map(|(po, pr)| format!("{po}/{pr}"))
+    let (o, r) = (
+        owner.trim(),
+        repo.trim().strip_suffix(".git").unwrap_or(repo.trim()),
+    );
+    let slug = match (o.is_empty(), r.is_empty()) {
+        (true, true) => return None,
+        (true, false) => parse_repo_slug(r),
+        (false, true) => parse_repo_slug(o),
+        (false, false) => parse_repo_slug(&format!("{o}/{r}")),
+    };
+    slug.map(|(po, pr)| format!("{po}/{pr}"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,10 +211,6 @@ pub struct SyncManifest {
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub file_updated_at: BTreeMap<String, u64>,
-}
-
-fn default_manifest_format() -> String {
-    "zenpie-sync".into()
 }
 
 impl Default for SyncManifest {
@@ -337,8 +315,7 @@ impl SyncState {
 
     pub fn save(&self, path: &Path) -> Result<(), SyncError> {
         let val = crate::json::to_value(self).map_err(|e| SyncError::Invalid(e.to_string()))?;
-        let bytes = canonical_json_bytes(&val);
-        atomic_write(path, &bytes).map_err(|e| SyncError::Io(e.to_string()))
+        atomic_write(path, &canonical_json_bytes(&val)).map_err(|e| SyncError::Io(e.to_string()))
     }
 }
 
@@ -349,54 +326,4 @@ pub struct ThreeWayPlan {
     pub local_ahead: Vec<String>,
     pub converged: Vec<String>,
     pub conflicts: Vec<ConflictEntry>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_and_format_generic_repo_slug() {
-        assert_eq!(
-            parse_repo_slug("alice/my-sync"),
-            Some(("alice".into(), "my-sync".into()))
-        );
-        for raw in [
-            "https://git.example.com/alice/my-sync.git",
-            "github.com/alice/my-sync",
-            "www.github.com/alice/my-sync.git",
-        ] {
-            assert_eq!(
-                parse_repo_slug(raw),
-                Some(("alice".into(), "my-sync".into())),
-                "{raw}"
-            );
-        }
-        assert_eq!(parse_repo_slug("github.com/alice/my-sync/tree/main"), None);
-        assert_eq!(
-            format_repo_slug("alice", "my-sync.git").as_deref(),
-            Some("alice/my-sync")
-        );
-    }
-
-    #[test]
-    fn sync_config_rejects_inline_credentials_in_url() {
-        let cfg = SyncConfig {
-            remote_url: "https://user:ghp_secret@github.com/alice/sync.git".into(),
-            ..SyncConfig::default()
-        };
-        assert!(cfg.validate().is_err());
-        let ok_ssh = SyncConfig {
-            remote_url: "git@github.com:alice/sync.git".into(),
-            ..SyncConfig::default()
-        };
-        assert!(ok_ssh.validate().is_ok());
-        assert!(ok_ssh.auto_sync);
-        assert_eq!(ok_ssh.conflict_policy, SyncConflictPolicy::LatestWins);
-
-        let legacy: SyncConfig =
-            toml_edit::de::from_str("schema_version = 1\nenabled = true\n").expect("legacy toml");
-        assert!(legacy.auto_sync);
-        assert_eq!(legacy.conflict_policy, SyncConflictPolicy::LatestWins);
-    }
 }

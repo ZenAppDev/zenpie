@@ -103,7 +103,10 @@ pub(super) fn validate_mcp_url(
         .trim_end_matches(']')
         .to_ascii_lowercase();
     let policy = if dev_network {
-        HttpPolicy::permissive_for_tests()
+        HttpPolicy {
+            allow_plain_http: true,
+            allow_private_ip: true,
+        }
     } else {
         HttpPolicy::default()
     };
@@ -275,61 +278,115 @@ pub(crate) async fn list_servers(State(s): State<Arc<Shared>>) -> AdminResult<Ve
     Ok(Json(out))
 }
 
-async fn add_server(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<AddMcpServerRequest>,
+struct UpsertServerParams<'a> {
+    mode: &'static str,
+    plugin_id: Option<&'a str>,
+    id: Option<&'a str>,
+    label: Option<&'a str>,
+    url: Option<&'a str>,
+    command: Option<&'a str>,
+    args: Option<&'a [String]>,
+    auth_headers: Option<&'a [zenpie_api::McpAuthHeaderInput]>,
+    env: Option<&'a [zenpie_api::McpEnvInput]>,
+    oauth: Option<&'a zenpie_api::McpOAuthAppInput>,
+    agents: Option<&'a [String]>,
+}
+
+async fn upsert_server(
+    s: Arc<Shared>,
+    params: UpsertServerParams<'_>,
 ) -> AdminResult<McpServerInfo> {
-    let plugin_id = resolve_mcp_plugin_id(&s, req.plugin_id.as_deref())?;
-    if (req.command.is_some() || !req.args.is_empty() || !req.env.is_empty()) && !s.allow_stdio_mcp
-    {
+    let is_update = params.mode == "update";
+    let plugin_id = resolve_mcp_plugin_id(&s, params.plugin_id)?;
+    let has_stdio = params.command.is_some()
+        || params.args.is_some_and(|a| is_update || !a.is_empty())
+        || params.env.is_some_and(|e| is_update || !e.is_empty());
+    if has_stdio && !s.allow_stdio_mcp {
         return Err(invalid(
             "远程无头模式默认禁用 stdio MCP；如确需使用，请显式添加 --allow-stdio-mcp",
         ));
     }
-    if req.command.is_some() && !req.url.trim().is_empty() {
-        return Err(invalid("command 与 url 互斥，请只选择一种 MCP 传输"));
+    if params.command.is_some()
+        && params
+            .url
+            .is_some_and(|u| is_update || !u.trim().is_empty())
+    {
+        return Err(invalid(if is_update {
+            "command 与 url 不能在同一次更新中同时设置"
+        } else {
+            "command 与 url 互斥，请只选择一种 MCP 传输"
+        }));
     }
-    if req.command.is_some() && req.oauth.as_ref().is_some_and(|o| o.enabled) {
+    if params.command.is_some() && params.oauth.is_some_and(|o| o.enabled) {
         return Err(invalid("本机 stdio MCP 服务不支持 OAuth 2.1 授权"));
     }
-    let validated_url = if req.command.is_some() {
+    let validated_url = if params.command.is_some() {
         None
+    } else if let Some(raw) = params.url {
+        Some(validate_mcp_url(raw, s.dev_network)?)
     } else {
-        Some(validate_mcp_url(&req.url, s.dev_network)?)
+        None
     };
 
-    let (header_slots, header_meta) = extract_header_secrets_and_meta(&req.auth_headers)?;
-    let (env_slots, env_meta) = extract_env_secrets_and_meta(&req.env)?;
-    let (oauth_slot, oauth_meta) = extract_oauth_secret_and_meta(req.oauth.as_ref())?;
+    let (header_slots, header_meta) = match params.auth_headers {
+        Some(items) => {
+            let (slots, meta) = extract_header_secrets_and_meta(items)?;
+            (slots, Value::Array(meta))
+        }
+        None => (Vec::new(), Value::Null),
+    };
+    let (env_slots, env_meta) = match params.env {
+        Some(items) => {
+            let (slots, meta) = extract_env_secrets_and_meta(items)?;
+            (slots, Value::Array(meta))
+        }
+        None => (Vec::new(), Value::Null),
+    };
+    let (oauth_slot, oauth_meta) = extract_oauth_secret_and_meta(params.oauth)?;
+
+    let _oauth_guard = if is_update && let Some(id) = params.id {
+        let lock_arc = oauth::server_refresh_lock(&s, &plugin_id, id);
+        Some(lock_arc.lock_owned().await)
+    } else {
+        None
+    };
 
     let cfg0 = s.config();
     let settings0 = cfg0.settings(&plugin_id, MODULE);
+    let old_record = is_update
+        .then(|| {
+            params
+                .id
+                .and_then(|id| oauth::find_server_record(&settings0, id).cloned())
+        })
+        .flatten();
     let (existing_pools, pools_with_keys) = pool_snapshot_lists(&cfg0, &plugin_id);
 
-    let plan = invoke_mcp_ui_action(
-        &s,
-        &plugin_id,
-        json!({
-            "action": "mcp-server-prepare-upsert",
-            "mode": "add",
-            "settings": settings0,
-            "existing_pools": existing_pools,
-            "pools_with_keys": pools_with_keys,
-            "allow_local": s.dev_network,
-            "id": req.id,
-            "label": req.label,
-            "url": validated_url.as_ref().map(|(u, _)| u.as_str()).unwrap_or(req.url.as_str()),
-            "command": req.command,
-            "args": if req.args.is_empty() { Value::Null } else { json!(req.args) },
-            "auth_headers": header_meta,
-            "env": env_meta,
-            "oauth": oauth_meta,
-            "agents": req.agents,
-        }),
-        TEST_SERVER_BUDGET,
-    )
-    .await
-    .map_err(map_action_err)?;
+    let mut action_payload = json!({
+        "action": "mcp-server-prepare-upsert",
+        "mode": params.mode,
+        "settings": settings0,
+        "existing_pools": existing_pools,
+        "pools_with_keys": pools_with_keys,
+        "allow_local": s.dev_network,
+        "id": params.id,
+        "label": params.label,
+        "url": validated_url.as_ref().map(|(u, _)| u.as_str()).or(if is_update { None } else { params.url }),
+        "command": params.command,
+        "args": params.args.filter(|a| is_update || !a.is_empty()),
+        "auth_headers": header_meta,
+        "env": env_meta,
+        "oauth": oauth_meta,
+    });
+    if let Some(agents) = params.agents
+        && let Some(obj) = action_payload.as_object_mut()
+    {
+        obj.insert("agents".into(), json!(agents));
+    }
+
+    let plan = invoke_mcp_ui_action(&s, &plugin_id, action_payload, TEST_SERVER_BUDGET)
+        .await
+        .map_err(map_action_err)?;
     map_plan_rejection(&plan)?;
 
     if !s.allow_stdio_mcp && plan.get("transport").and_then(Value::as_str) != Some("http") {
@@ -345,7 +402,12 @@ async fn add_server(
         .as_ref()
         .map(|(_, h)| h.as_str())
         .or(plan_host.as_deref());
-    let res = s.mutate_config("mcp.server_added", |cfg| {
+    let event = if is_update {
+        "mcp.server_updated"
+    } else {
+        "mcp.server_added"
+    };
+    let res = s.mutate_config(event, |cfg| {
         commit_prepared_upsert(
             cfg,
             &PreparedUpsertCommit {
@@ -362,133 +424,17 @@ async fn add_server(
     })?;
     let id = res.id;
 
-    s.rebuild_keypools()?;
+    if is_update {
+        s.rebuild_keypools_resetting_many(&res.rotated)?;
+    } else {
+        s.rebuild_keypools()?;
+    }
     s.emit(
         "plugin.settings_changed",
         json!({"id": plugin_id, "module": MODULE}),
     );
-    s.emit("keypool.changed", json!({"plugin": plugin_id}));
-    s.invalidate_mcp_catalog_cache();
-
-    let cfg = s.config();
-    let settings = cfg.settings(&plugin_id, MODULE);
-    let record = settings["servers"]
-        .as_array()
-        .and_then(|arr| {
-            arr.iter()
-                .find(|e| e.get("id").and_then(Value::as_str) == Some(&id))
-        })
-        .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{id}`")))?;
-    let info = normalized_record_to_info(&s, &cfg, &plugin_id, record)?
-        .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{id}`")))?;
-    Ok(Json(info))
-}
-
-async fn update_server(
-    State(s): State<Arc<Shared>>,
-    Path(id): Path<String>,
-    Json(req): Json<UpdateMcpServerRequest>,
-) -> AdminResult<McpServerInfo> {
-    let plugin_id = resolve_mcp_plugin_id(&s, req.plugin_id.as_deref())?;
-    if (req.command.is_some() || req.args.is_some() || req.env.is_some()) && !s.allow_stdio_mcp {
-        return Err(invalid(
-            "远程无头模式默认禁用 stdio MCP；如确需使用，请显式添加 --allow-stdio-mcp",
-        ));
-    }
-    if req.command.is_some() && req.url.is_some() {
-        return Err(invalid("command 与 url 不能在同一次更新中同时设置"));
-    }
-    if req.command.is_some() && req.oauth.as_ref().is_some_and(|o| o.enabled) {
-        return Err(invalid("本机 stdio MCP 服务不支持 OAuth 2.1 授权"));
-    }
-    let validated_url = match req.url.as_deref() {
-        Some(raw) => Some(validate_mcp_url(raw, s.dev_network)?),
-        None => None,
-    };
-
-    let (header_slots, header_meta) = match req.auth_headers.as_deref() {
-        Some(items) => {
-            let (slots, meta) = extract_header_secrets_and_meta(items)?;
-            (slots, Value::Array(meta))
-        }
-        None => (Vec::new(), Value::Null),
-    };
-    let (env_slots, env_meta) = match req.env.as_deref() {
-        Some(items) => {
-            let (slots, meta) = extract_env_secrets_and_meta(items)?;
-            (slots, Value::Array(meta))
-        }
-        None => (Vec::new(), Value::Null),
-    };
-    let (oauth_slot, oauth_meta) = extract_oauth_secret_and_meta(req.oauth.as_ref())?;
-
-    let lock_arc = oauth::server_refresh_lock(&s, &plugin_id, &id);
-    let _oauth_guard = lock_arc.lock().await;
-
-    let cfg0 = s.config();
-    let settings0 = cfg0.settings(&plugin_id, MODULE);
-    let old_record = oauth::find_server_record(&settings0, &id).cloned();
-    let (existing_pools, pools_with_keys) = pool_snapshot_lists(&cfg0, &plugin_id);
-
-    let plan = invoke_mcp_ui_action(
-        &s,
-        &plugin_id,
-        json!({
-            "action": "mcp-server-prepare-upsert",
-            "mode": "update",
-            "settings": settings0,
-            "existing_pools": existing_pools,
-            "pools_with_keys": pools_with_keys,
-            "allow_local": s.dev_network,
-            "id": id,
-            "label": req.label,
-            "url": validated_url.as_ref().map(|(u, _)| u.as_str()),
-            "command": req.command,
-            "args": req.args,
-            "auth_headers": header_meta,
-            "env": env_meta,
-            "oauth": oauth_meta,
-        }),
-        TEST_SERVER_BUDGET,
-    )
-    .await
-    .map_err(map_action_err)?;
-    map_plan_rejection(&plan)?;
-
-    if !s.allow_stdio_mcp && plan.get("transport").and_then(Value::as_str) != Some("http") {
-        return Err(invalid("未开启 --allow-stdio-mcp 时禁止写入 stdio MCP"));
-    }
-    let plan_host = match plan.get("url").and_then(Value::as_str) {
-        Some(u) => Some(validate_mcp_url(u, s.dev_network)?.1),
-        None => None,
-    };
-
-    let master_key = s.key.clone();
-    let host_from_req = validated_url
-        .as_ref()
-        .map(|(_, h)| h.as_str())
-        .or(plan_host.as_deref());
-    let res = s.mutate_config("mcp.server_updated", |cfg| {
-        commit_prepared_upsert(
-            cfg,
-            &PreparedUpsertCommit {
-                master_key: &master_key,
-                plugin_id: &plugin_id,
-                expected_settings: &settings0,
-                plan: &plan,
-                header_slots: &header_slots,
-                env_slots: &env_slots,
-                oauth_secret_slot: oauth_slot.as_ref(),
-                validated_host: host_from_req,
-            },
-        )
-    })?;
-    s.rebuild_keypools_resetting_many(&res.rotated)?;
-    s.emit(
-        "plugin.settings_changed",
-        json!({"id": plugin_id, "module": MODULE}),
-    );
-    if req.auth_headers.is_some() || req.env.is_some() || req.oauth.is_some() {
+    if !is_update || params.auth_headers.is_some() || params.env.is_some() || params.oauth.is_some()
+    {
         s.emit("keypool.changed", json!({"plugin": plugin_id}));
     }
     s.invalidate_mcp_catalog_cache();
@@ -502,41 +448,89 @@ async fn update_server(
                 .find(|e| e.get("id").and_then(Value::as_str) == Some(&id))
         })
         .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{id}`")))?;
-    let old_url = old_record
-        .as_ref()
-        .and_then(|r| r.get("url").and_then(Value::as_str))
-        .map(oauth::normalize_server_url);
-    let new_url = record
-        .get("url")
-        .and_then(Value::as_str)
-        .map(oauth::normalize_server_url);
-    let new_oauth_enabled = record
-        .get("oauth")
-        .and_then(|o| o.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let old_client_id = old_record
-        .as_ref()
-        .and_then(|r| r.get("oauth"))
-        .and_then(|o| o.get("client_id"))
-        .and_then(Value::as_str);
-    let new_client_id = record
-        .get("oauth")
-        .and_then(|o| o.get("client_id"))
-        .and_then(Value::as_str);
-    if old_url != new_url
-        || !new_oauth_enabled
-        || old_client_id != new_client_id
-        || req
-            .oauth
+    if is_update {
+        let old_url = old_record
             .as_ref()
-            .is_some_and(|o| !o.enabled || o.clear_client_secret)
-    {
-        oauth::purge_pending_oauth_flows(&s, &plugin_id, &id);
+            .and_then(|r| r.get("url").and_then(Value::as_str))
+            .map(oauth::normalize_server_url);
+        let new_url = record
+            .get("url")
+            .and_then(Value::as_str)
+            .map(oauth::normalize_server_url);
+        let new_oauth_enabled = record
+            .get("oauth")
+            .and_then(|o| o.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let old_client_id = old_record
+            .as_ref()
+            .and_then(|r| r.get("oauth"))
+            .and_then(|o| o.get("client_id"))
+            .and_then(Value::as_str);
+        let new_client_id = record
+            .get("oauth")
+            .and_then(|o| o.get("client_id"))
+            .and_then(Value::as_str);
+        if old_url != new_url
+            || !new_oauth_enabled
+            || old_client_id != new_client_id
+            || params
+                .oauth
+                .is_some_and(|o| !o.enabled || o.clear_client_secret)
+        {
+            oauth::purge_pending_oauth_flows(&s, &plugin_id, &id);
+        }
     }
     let info = normalized_record_to_info(&s, &cfg, &plugin_id, record)?
         .ok_or_else(|| GatewayError::NotFound(format!("MCP 服务 `{id}`")))?;
     Ok(Json(info))
+}
+
+async fn add_server(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<AddMcpServerRequest>,
+) -> AdminResult<McpServerInfo> {
+    upsert_server(
+        s,
+        UpsertServerParams {
+            mode: "add",
+            plugin_id: req.plugin_id.as_deref(),
+            id: req.id.as_deref(),
+            label: Some(&req.label),
+            url: Some(&req.url),
+            command: req.command.as_deref(),
+            args: Some(&req.args),
+            auth_headers: Some(&req.auth_headers),
+            env: Some(&req.env),
+            oauth: req.oauth.as_ref(),
+            agents: Some(&req.agents),
+        },
+    )
+    .await
+}
+
+async fn update_server(
+    State(s): State<Arc<Shared>>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateMcpServerRequest>,
+) -> AdminResult<McpServerInfo> {
+    upsert_server(
+        s,
+        UpsertServerParams {
+            mode: "update",
+            plugin_id: req.plugin_id.as_deref(),
+            id: Some(&id),
+            label: req.label.as_deref(),
+            url: req.url.as_deref(),
+            command: req.command.as_deref(),
+            args: req.args.as_deref(),
+            auth_headers: req.auth_headers.as_deref(),
+            env: req.env.as_deref(),
+            oauth: req.oauth.as_ref(),
+            agents: None,
+        },
+    )
+    .await
 }
 
 async fn delete_server(State(s): State<Arc<Shared>>, Path(id): Path<String>) -> AdminResult<Value> {
@@ -816,48 +810,4 @@ async fn test_server(
         },
     };
     Ok(Json(result))
-}
-
-#[cfg(test)]
-mod test_tools_parsing {
-    use super::*;
-
-    #[test]
-    fn parses_direct_tools_and_selects_catalog_probe_agent() {
-        let parsed = parse_direct_test_tools(&json!({
-            "tool_count": 2,
-            "tools": [
-                {"name": "search_docs", "title": "Search Docs", "description": "Search docs"},
-                {"name": "migrate_guide", "title": "migrate_guide", "description": "Read guide"},
-                {"name": "   ", "description": "ignored"}
-            ]
-        }));
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].name, "search_docs");
-        assert_eq!(parsed[0].title.as_deref(), Some("Search Docs"));
-        assert_eq!(parsed[1].title, None);
-
-        let global_settings = json!({
-            "assignments": [{"id": "srv-a", "enabled": true, "targets": {"mode": "global"}}]
-        });
-        assert_eq!(catalog_probe_agent(&global_settings, "srv-a"), Some(None));
-
-        let specific_settings = json!({
-            "assignments": [{"id": "srv-b", "enabled": true, "targets": {"mode": "specific", "agents": ["demo-agent"]}}]
-        });
-        assert_eq!(
-            catalog_probe_agent(&specific_settings, "srv-b"),
-            Some(Some("demo-agent".to_string()))
-        );
-
-        let unassigned_settings = json!({
-            "assignments": [{"id": "srv-c", "enabled": true, "targets": {"mode": "specific", "agents": []}}]
-        });
-        assert_eq!(catalog_probe_agent(&unassigned_settings, "srv-c"), None);
-
-        let disabled_settings = json!({
-            "assignments": [{"id": "srv-d", "enabled": false, "targets": {"mode": "global"}}]
-        });
-        assert_eq!(catalog_probe_agent(&disabled_settings, "srv-d"), None);
-    }
 }

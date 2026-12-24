@@ -6,27 +6,19 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use zenpie_x::ipc::Endpoint;
 
-#[cfg(test)]
-pub use zenpie_x::daemon::derive_admin_key_paths;
 pub use zenpie_x::daemon::{
     any_loopback_port_in_use, collect_loopback_addrs, extract_status_addrs,
-    extract_status_admin_addr, extract_status_pid, is_loopback_port_in_use,
+    extract_status_admin_addr, extract_status_pid,
 };
 
 use super::{DaemonError, io};
 
 const GRACEFUL_STOP_BUDGET: Duration = Duration::from_secs(4);
-
 const IPC_STOP_CONFIRM_WAIT: Duration = Duration::from_millis(350);
-
 const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
-
 const WINDOWS_IMAGE_UNMAP_BUDGET: Duration = Duration::from_secs(3);
-
 const ATTACHED_EXIT_SETTLE: Duration = Duration::from_millis(200);
-
 const IPC_CALL_TIMEOUT: Duration = Duration::from_secs(5);
-
 const IPC_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug)]
@@ -36,6 +28,18 @@ pub enum IpcProbe {
     Stopping,
     Busy,
     NotRunning,
+}
+
+pub(super) async fn sleep_ms(ms: u64) {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+}
+
+pub(super) fn stop_target(status: &Value) -> (Vec<SocketAddr>, Option<u32>, Option<String>) {
+    (
+        extract_status_addrs(status),
+        extract_status_pid(status),
+        extract_status_admin_addr(status),
+    )
 }
 
 pub fn classify_ipc_err_message(msg: &str) -> IpcProbe {
@@ -50,6 +54,11 @@ pub fn classify_ipc_err_message(msg: &str) -> IpcProbe {
     }
 }
 
+fn decode_envelope(raw: &[u8]) -> Result<Option<Result<Value, String>>, zenpie_x::json::JsonError> {
+    let mut v: Value = zenpie_x::json::from_slice(raw)?;
+    Ok(zenpie_x::ipc::take_envelope_response(&mut v))
+}
+
 pub async fn probe_ipc_state(endpoint: &Endpoint) -> IpcProbe {
     let raw =
         match zenpie_x::ipc::call_with_timeout(endpoint, br#"{"cmd":"status"}"#, IPC_PROBE_TIMEOUT)
@@ -58,9 +67,6 @@ pub async fn probe_ipc_state(endpoint: &Endpoint) -> IpcProbe {
             Ok(raw) => raw,
             Err(e) => {
                 return match e.kind() {
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
-                        IpcProbe::NotRunning
-                    }
                     std::io::ErrorKind::TimedOut => IpcProbe::Busy,
                     std::io::ErrorKind::BrokenPipe
                     | std::io::ErrorKind::ConnectionReset
@@ -69,13 +75,11 @@ pub async fn probe_ipc_state(endpoint: &Endpoint) -> IpcProbe {
                 };
             }
         };
-    let Ok(mut v) = zenpie_x::json::from_slice::<Value>(&raw) else {
-        return IpcProbe::Stopping;
-    };
-    match zenpie_x::ipc::take_envelope_response(&mut v) {
-        Some(Ok(ok)) => IpcProbe::Ready(ok),
-        Some(Err(msg)) => classify_ipc_err_message(&msg),
-        None => IpcProbe::Busy,
+    match decode_envelope(&raw) {
+        Ok(Some(Ok(ok))) => IpcProbe::Ready(ok),
+        Ok(Some(Err(msg))) => classify_ipc_err_message(&msg),
+        Ok(None) => IpcProbe::Busy,
+        Err(_) => IpcProbe::Stopping,
     }
 }
 
@@ -84,19 +88,16 @@ pub async fn ipc(endpoint: &Endpoint, req: Value) -> Result<Value, DaemonError> 
     let raw = zenpie_x::ipc::call_with_timeout(endpoint, &bytes, IPC_CALL_TIMEOUT)
         .await
         .map_err(|e| DaemonError::Ipc(format!("{}：{e}", endpoint.display())))?;
-    let mut v: Value =
-        zenpie_x::json::from_slice(&raw).map_err(|e| DaemonError::Ipc(e.to_string()))?;
-    match zenpie_x::ipc::take_envelope_response(&mut v) {
+    match decode_envelope(&raw).map_err(|e| DaemonError::Ipc(e.to_string()))? {
         Some(Ok(ok)) => Ok(ok),
         Some(Err(msg)) => Err(DaemonError::Ipc(msg)),
         None => Err(DaemonError::Ipc("响应格式错误".into())),
     }
 }
 
-pub fn block_on_current_thread<T, F>(fut: F) -> Result<T, DaemonError>
-where
-    F: Future<Output = Result<T, DaemonError>>,
-{
+pub fn block_on_current_thread<T, F: Future<Output = Result<T, DaemonError>>>(
+    fut: F,
+) -> Result<T, DaemonError> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -119,10 +120,6 @@ pub fn force_terminate_daemon_pid(pid: u32) -> bool {
     zenpie_x::process::force_terminate_pid(pid)
 }
 
-async fn is_daemon_pid_still_alive(pid: Option<u32>) -> bool {
-    zenpie_x::daemon::is_daemon_pid_alive(pid).await
-}
-
 pub async fn wait_graceful_or_force_terminate(
     endpoint: &Endpoint,
     prev_addrs: &[SocketAddr],
@@ -132,32 +129,29 @@ pub async fn wait_graceful_or_force_terminate(
     waited_for_live_child: bool,
 ) -> Result<(), DaemonError> {
     let started = tokio::time::Instant::now();
-    let grace = deadline.min(GRACEFUL_STOP_BUDGET);
-    let graceful_res = wait_for_endpoint_released(
+    let graceful = wait_for_endpoint_released(
         endpoint,
         prev_addrs,
         prev_pid,
         bin_path,
-        grace,
+        deadline.min(GRACEFUL_STOP_BUDGET),
         waited_for_live_child,
     )
     .await;
-
-    let still_alive = !waited_for_live_child && is_daemon_pid_still_alive(prev_pid).await;
-    if graceful_res.is_ok() && !still_alive {
+    let still_alive =
+        !waited_for_live_child && zenpie_x::daemon::is_daemon_pid_alive(prev_pid).await;
+    if graceful.is_ok() && !still_alive {
         return Ok(());
     }
-
     if let Some(pid) = prev_pid.filter(|&p| p != 0 && p != std::process::id()) {
         tracing::warn!(
             pid,
-            graceful_ok = graceful_res.is_ok(),
+            graceful_ok = graceful.is_ok(),
             still_alive,
             "local zenpie daemon did not exit cleanly within grace period; force-terminating PID"
         );
         let _ = tokio::task::spawn_blocking(move || force_terminate_daemon_pid(pid)).await;
     }
-
     let remaining = deadline
         .saturating_sub(started.elapsed())
         .max(Duration::from_secs(2));
@@ -167,13 +161,11 @@ pub async fn wait_graceful_or_force_terminate(
 pub fn is_windows_image_locked(path: &Path) -> bool {
     #[cfg(windows)]
     {
-        if !path.is_file() {
-            return false;
-        }
-        match std::fs::OpenOptions::new().write(true).open(path) {
-            Ok(_) => false,
-            Err(e) => matches!(e.raw_os_error(), Some(32) | Some(33)),
-        }
+        path.is_file()
+            && matches!(
+                std::fs::OpenOptions::new().write(true).open(path),
+                Err(e) if matches!(e.raw_os_error(), Some(32 | 33))
+            )
     }
     #[cfg(not(windows))]
     {
@@ -186,49 +178,43 @@ pub fn is_same_exe_as_current(path: &Path) -> bool {
     let Ok(cur) = std::env::current_exe() else {
         return false;
     };
-    let cur_canon = std::fs::canonicalize(&cur).unwrap_or(cur);
-    let path_canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let (cur_c, path_c) = (
+        std::fs::canonicalize(&cur).unwrap_or(cur),
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+    );
     if cfg!(windows) {
-        crate::win_install::normalize_windows_path(&cur_canon)
-            == crate::win_install::normalize_windows_path(&path_canon)
+        crate::win_install::normalize_windows_path(&cur_c)
+            == crate::win_install::normalize_windows_path(&path_c)
     } else {
-        cur_canon == path_canon
+        cur_c == path_c
     }
 }
 
 async fn wait_for_distinct_windows_image_unmapped(
     bin_path: Option<&Path>,
-    remaining_deadline: Duration,
+    remaining: Duration,
 ) -> Option<bool> {
     let bin = bin_path.filter(|b| !is_same_exe_as_current(b))?;
     if !is_windows_image_locked(bin) {
         return None;
     }
-    let unmap_started = tokio::time::Instant::now();
-    let budget = remaining_deadline.min(WINDOWS_IMAGE_UNMAP_BUDGET);
-    while is_windows_image_locked(bin) && unmap_started.elapsed() < budget {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let (started, budget) = (
+        tokio::time::Instant::now(),
+        remaining.min(WINDOWS_IMAGE_UNMAP_BUDGET),
+    );
+    while is_windows_image_locked(bin) && started.elapsed() < budget {
+        sleep_ms(50).await;
     }
     Some(!is_windows_image_locked(bin))
 }
 
 pub async fn is_ipc_endpoint_still_bound(endpoint: &Endpoint) -> bool {
-    match probe_ipc_state(endpoint).await {
-        IpcProbe::Ready(_) | IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
-            return true;
-        }
-        IpcProbe::NotRunning => {}
+    if !matches!(probe_ipc_state(endpoint).await, IpcProbe::NotRunning) {
+        return true;
     }
     #[cfg(windows)]
     {
-        match zenpie_x::ipc::IpcServer::bind(endpoint).await {
-            Ok(server) => {
-                drop(server);
-                false
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => true,
-            Err(_) => false,
-        }
+        matches!(zenpie_x::ipc::IpcServer::bind(endpoint).await, Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
     }
     #[cfg(not(windows))]
     {
@@ -245,59 +231,45 @@ pub async fn wait_for_endpoint_released(
     waited_for_live_child: bool,
 ) -> Result<(), DaemonError> {
     let started = tokio::time::Instant::now();
-    loop {
-        let ipc_busy = is_ipc_endpoint_still_bound(endpoint).await;
-        let mut port_busy = false;
-        if !ipc_busy {
-            for addr in prev_addrs {
-                if is_loopback_port_in_use(*addr).await {
-                    port_busy = true;
-                    break;
-                }
-            }
-        }
-        if !ipc_busy && !port_busy {
-            break;
-        }
+    while is_ipc_endpoint_still_bound(endpoint).await || any_loopback_port_in_use(prev_addrs).await
+    {
         if started.elapsed() >= deadline {
             return Err(DaemonError::NotReady("排空超时".into()));
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        sleep_ms(100).await;
     }
-
-    if !waited_for_live_child {
-        let mut confirmed_exit = false;
-        if let Some(pid) = prev_pid.filter(|&p| p != 0 && p != std::process::id()) {
-            let exit_started = tokio::time::Instant::now();
-            let remaining = deadline.saturating_sub(started.elapsed());
-            let budget = remaining.min(WINDOWS_IMAGE_UNMAP_BUDGET);
-            while exit_started.elapsed() < budget {
-                let alive =
-                    tokio::task::spawn_blocking(move || zenpie_x::ota::replace::is_pid_alive(pid))
-                        .await
-                        .unwrap_or(false);
-                if !alive {
-                    confirmed_exit = true;
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+    if waited_for_live_child {
+        return Ok(());
+    }
+    let remaining = deadline.saturating_sub(started.elapsed());
+    let confirmed = if let Some(pid) = prev_pid.filter(|&p| p != 0 && p != std::process::id()) {
+        let (exit_started, budget) = (
+            tokio::time::Instant::now(),
+            remaining.min(WINDOWS_IMAGE_UNMAP_BUDGET),
+        );
+        let mut exited = false;
+        while exit_started.elapsed() < budget {
+            if !tokio::task::spawn_blocking(move || zenpie_x::ota::replace::is_pid_alive(pid))
+                .await
+                .unwrap_or(false)
+            {
+                exited = true;
+                break;
             }
-        } else if let Some(unmapped) = wait_for_distinct_windows_image_unmapped(
-            bin_path,
-            deadline.saturating_sub(started.elapsed()),
-        )
-        .await
-        {
-            confirmed_exit = unmapped;
+            sleep_ms(50).await;
         }
-        if !confirmed_exit {
-            let remaining = deadline.saturating_sub(started.elapsed());
-            if !remaining.is_zero() {
-                tokio::time::sleep(ATTACHED_EXIT_SETTLE.min(remaining)).await;
-            }
+        exited
+    } else {
+        wait_for_distinct_windows_image_unmapped(bin_path, remaining)
+            .await
+            .unwrap_or(false)
+    };
+    if !confirmed {
+        let left = deadline.saturating_sub(started.elapsed());
+        if !left.is_zero() {
+            tokio::time::sleep(ATTACHED_EXIT_SETTLE.min(left)).await;
         }
     }
-
     Ok(())
 }
 
@@ -308,15 +280,12 @@ pub async fn drain_stale_daemon_for_upgrade(
     bin: &Path,
     deadline: Duration,
 ) -> Result<(), DaemonError> {
-    let prev_addrs = extract_status_addrs(running_status);
-    let prev_pid = extract_status_pid(running_status);
-    let admin_addr = extract_status_admin_addr(running_status);
-    let runtime_dir = data_dir.parent().map(|root| root.join("run"));
+    let (prev_addrs, prev_pid, admin_addr) = stop_target(running_status);
     let ipc_err = ipc(endpoint, json!({"cmd": "stop"})).await.err();
     if (ipc_err.is_some() || matches!(probe_ipc_state(endpoint).await, IpcProbe::Ready(_)))
-        && let Some(run_dir) = runtime_dir.as_deref()
+        && let Some(run_dir) = data_dir.parent().map(|r| r.join("run"))
     {
-        let _ = try_http_admin_shutdown(run_dir, admin_addr.as_deref()).await;
+        let _ = try_http_admin_shutdown(&run_dir, admin_addr.as_deref()).await;
     }
     wait_graceful_or_force_terminate(endpoint, &prev_addrs, prev_pid, Some(bin), deadline, false)
         .await?;
@@ -339,14 +308,18 @@ pub async fn wait_for_starting_daemon(endpoint: &Endpoint, budget: Duration) -> 
             IpcProbe::Ready(_) => return StartingWait::Ready,
             IpcProbe::NotRunning => return StartingWait::Cleared,
             IpcProbe::Stopping => {
-                let remaining = budget.saturating_sub(started.elapsed());
-                let _ =
-                    wait_for_endpoint_released(endpoint, &[], None, None, remaining, false).await;
+                let _ = wait_for_endpoint_released(
+                    endpoint,
+                    &[],
+                    None,
+                    None,
+                    budget.saturating_sub(started.elapsed()),
+                    false,
+                )
+                .await;
                 return StartingWait::Cleared;
             }
-            IpcProbe::Starting | IpcProbe::Busy => {
-                tokio::time::sleep(Duration::from_millis(150)).await;
-            }
+            IpcProbe::Starting | IpcProbe::Busy => sleep_ms(150).await,
         }
     }
     StartingWait::TimedOut
@@ -361,39 +334,28 @@ pub async fn wait_for_ports_or_daemon_before_spawn(
         return false;
     }
     let started = tokio::time::Instant::now();
-    loop {
-        let mut any_busy = false;
-        for addr in addrs {
-            if is_loopback_port_in_use(*addr).await {
-                any_busy = true;
-                break;
-            }
-        }
-        if !any_busy {
-            return false;
-        }
+    while any_loopback_port_in_use(addrs).await {
         if !matches!(probe_ipc_state(endpoint).await, IpcProbe::NotRunning) {
             return true;
         }
         if started.elapsed() >= budget {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        sleep_ms(100).await;
     }
+    false
 }
 
-async fn confirm_ipc_stop_took_effect(endpoint: &Endpoint, budget: Duration) -> bool {
+async fn confirm_ipc_stop(endpoint: &Endpoint, budget: Duration) -> bool {
     let started = tokio::time::Instant::now();
-    loop {
-        if !matches!(probe_ipc_state(endpoint).await, IpcProbe::Ready(_)) {
-            return true;
-        }
-        let remaining = budget.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
+    while matches!(probe_ipc_state(endpoint).await, IpcProbe::Ready(_)) {
+        let left = budget.saturating_sub(started.elapsed());
+        if left.is_zero() {
             return false;
         }
-        tokio::time::sleep(Duration::from_millis(50).min(remaining)).await;
+        tokio::time::sleep(Duration::from_millis(50).min(left)).await;
     }
+    true
 }
 
 pub async fn stop_daemon_on_endpoint(
@@ -403,52 +365,33 @@ pub async fn stop_daemon_on_endpoint(
     deadline: Duration,
 ) -> Result<bool, DaemonError> {
     let started = tokio::time::Instant::now();
-    match probe_ipc_state(endpoint).await {
+    let (prev_addrs, prev_pid, admin_addr, confirm) = match probe_ipc_state(endpoint).await {
         IpcProbe::Ready(status) => {
-            let prev_addrs = extract_status_addrs(&status);
-            let prev_pid = extract_status_pid(&status);
-            let admin_addr = extract_status_admin_addr(&status);
-            let ipc_ok = ipc(endpoint, json!({"cmd": "stop"})).await.is_ok();
-            let need_http_fallback = if !ipc_ok {
-                true
-            } else {
-                !confirm_ipc_stop_took_effect(endpoint, IPC_STOP_CONFIRM_WAIT.min(deadline)).await
-            };
-            if need_http_fallback {
-                let _ = try_http_admin_shutdown(runtime_dir, admin_addr.as_deref()).await;
-            }
-            wait_graceful_or_force_terminate(
-                endpoint,
-                &prev_addrs,
-                prev_pid,
-                bin_path,
-                deadline.saturating_sub(started.elapsed()),
-                false,
-            )
-            .await?;
-            endpoint.cleanup_stale_socket().await;
-            Ok(true)
+            let (a, p, adm) = stop_target(&status);
+            (a, p, adm, true)
         }
-        IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
-            let _ = ipc(endpoint, json!({"cmd": "stop"})).await;
-            let _ = try_http_admin_shutdown(runtime_dir, None).await;
-            wait_graceful_or_force_terminate(
-                endpoint,
-                &[],
-                None,
-                bin_path,
-                deadline.saturating_sub(started.elapsed()),
-                false,
-            )
-            .await?;
-            endpoint.cleanup_stale_socket().await;
-            Ok(true)
-        }
+        IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => (Vec::new(), None, None, false),
         IpcProbe::NotRunning => {
             endpoint.cleanup_stale_socket().await;
-            Ok(false)
+            return Ok(false);
         }
+    };
+    let ipc_ok = ipc(endpoint, json!({"cmd": "stop"})).await.is_ok();
+    if !confirm || !ipc_ok || !confirm_ipc_stop(endpoint, IPC_STOP_CONFIRM_WAIT.min(deadline)).await
+    {
+        let _ = try_http_admin_shutdown(runtime_dir, admin_addr.as_deref()).await;
     }
+    wait_graceful_or_force_terminate(
+        endpoint,
+        &prev_addrs,
+        prev_pid,
+        bin_path,
+        deadline.saturating_sub(started.elapsed()),
+        false,
+    )
+    .await?;
+    endpoint.cleanup_stale_socket().await;
+    Ok(true)
 }
 
 pub async fn stop_running_daemon(
@@ -457,18 +400,19 @@ pub async fn stop_running_daemon(
     deadline: Duration,
 ) -> Result<bool, DaemonError> {
     let started = tokio::time::Instant::now();
-    let endpoint = Endpoint::for_runtime(runtime_dir);
-    let stopped_primary =
-        stop_daemon_on_endpoint(&endpoint, runtime_dir, bin_path, deadline).await?;
-    let legacy_endpoint = Endpoint::for_legacy_runtime(runtime_dir);
-    let remaining = deadline.saturating_sub(started.elapsed());
-    let stopped_legacy = if !remaining.is_zero() {
-        stop_daemon_on_endpoint(&legacy_endpoint, runtime_dir, bin_path, remaining).await?
+    let (ep, legacy) = (
+        Endpoint::for_runtime(runtime_dir),
+        Endpoint::for_legacy_runtime(runtime_dir),
+    );
+    let s1 = stop_daemon_on_endpoint(&ep, runtime_dir, bin_path, deadline).await?;
+    let rem = deadline.saturating_sub(started.elapsed());
+    let s2 = if !rem.is_zero() {
+        stop_daemon_on_endpoint(&legacy, runtime_dir, bin_path, rem).await?
     } else {
-        legacy_endpoint.cleanup_stale_socket().await;
+        legacy.cleanup_stale_socket().await;
         false
     };
-    if !stopped_primary && !stopped_legacy {
+    if !s1 && !s2 {
         let _ = wait_for_distinct_windows_image_unmapped(
             bin_path,
             deadline.saturating_sub(started.elapsed()),

@@ -128,10 +128,9 @@ impl Default for ObserverBinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct PipelineConfig {
-    #[serde(default)]
     pub middlewares: Vec<MiddlewareBinding>,
-    #[serde(default)]
     pub observers: Vec<ObserverBinding>,
 }
 
@@ -202,12 +201,10 @@ pub struct ObserverRuntimeStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct PipelineStatus {
-    #[serde(default)]
     pub middlewares: Vec<MiddlewareRuntimeStatus>,
-    #[serde(default)]
     pub observers: Vec<ObserverRuntimeStatus>,
-    #[serde(default)]
     pub live_body_handles: usize,
 }
 
@@ -261,8 +258,8 @@ fn default_protocol_max_instances() -> usize {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProtocolConfig {
-    #[serde(default)]
     pub lossy_mode: ProtocolLossyMode,
     #[serde(default = "default_true")]
     pub expose_warning_header: bool,
@@ -320,41 +317,33 @@ pub struct ProtocolEndpointSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProtocolCapabilities {
-    #[serde(default)]
     pub schema_version: u32,
-    #[serde(default)]
     pub protocols: Vec<String>,
-    #[serde(default)]
     pub pairs: Vec<ProtocolPair>,
-    #[serde(default)]
     pub endpoints: Vec<ProtocolEndpointSpec>,
-    #[serde(default)]
     pub supports_strict: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub quota_exhausted_markers: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub web_search_markers: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reasoning_markers: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProtocolStatus {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_plugin: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub generation: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<ProtocolCapabilities>,
-    #[serde(default)]
     pub config: ProtocolConfig,
-    #[serde(default)]
     pub active_streams: usize,
-    #[serde(default)]
     pub max_instances: usize,
-    #[serde(default)]
     pub translations_ok: u64,
-    #[serde(default)]
     pub translations_failed: u64,
 }

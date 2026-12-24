@@ -41,47 +41,58 @@ impl OtaDriver {
     pub fn config(&self) -> &OtaConfig {
         &self.config
     }
-
     pub fn dirs(&self) -> &Dirs {
         &self.dirs
     }
-
     pub fn current_exe(&self) -> &Path {
         &self.current_exe
     }
-
     pub fn prefs(&self) -> &UpdatePreferences {
         &self.prefs
     }
-
     pub fn status(&self) -> &OtaStatus {
         &self.status
     }
-
     pub fn status_mut(&mut self) -> &mut OtaStatus {
         &mut self.status
     }
-
     pub fn update_dir(&self) -> PathBuf {
         self.dirs.data.join("update")
     }
-
     pub fn external_manager(&self) -> Option<ExternalPackageManager> {
         detect_external_package_manager(&self.current_exe)
+    }
+
+    fn save_status(&self) {
+        let _ = self.status.save(&self.dirs.data);
+    }
+
+    fn ensure_not_externally_managed(&mut self) -> Result<(), OtaError> {
+        if let Some(mgr) = self.refresh_external_manager_phase() {
+            return Err(OtaError::ManagedExternally {
+                manager: mgr.display_name().to_string(),
+                command: mgr.upgrade_command().to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn unblock(&mut self, version: &str) {
+        BlockedVersions::unblock(&self.dirs.data, version);
+        self.status.blocked_versions.retain(|v| v != version);
     }
 
     pub fn refresh_external_manager_phase(&mut self) -> Option<ExternalPackageManager> {
         let mgr = self.external_manager()?;
         if !matches!(self.status.phase, OtaPhase::ManagedExternally { manager } if manager == mgr) {
             self.status.phase = OtaPhase::ManagedExternally { manager: mgr };
-            let _ = self.status.save(&self.dirs.data);
+            self.save_status();
         }
         Some(mgr)
     }
 
     pub fn reload_from_disk(&mut self) -> Option<PreparedUpdate> {
-        let disk_prefs = UpdatePreferences::load_from_dirs(&self.dirs);
-        self.prefs = disk_prefs;
+        self.prefs = UpdatePreferences::load_from_dirs(&self.dirs);
         self.config.channel = self.prefs.channel;
         self.status = OtaStatus::load(&self.dirs.data);
         if self.status.channel != self.prefs.channel {
@@ -91,24 +102,14 @@ impl OtaDriver {
             return None;
         }
         if let Some(prepared) = self.verify_staged() {
-            let sha = prepared
-                .manifest
-                .entries
-                .first()
-                .map(|e| e.sha256.clone())
-                .unwrap_or_default();
-            self.status.phase = OtaPhase::Ready {
-                version: prepared.version.clone(),
-                sha256: sha.clone(),
-            };
-            self.status.staged_sha256 = Some(sha);
+            self.status.set_ready_from(&prepared);
             return Some(prepared);
         }
         if matches!(self.status.phase, OtaPhase::Ready { .. }) {
             self.status.phase = OtaPhase::Idle;
             self.status.staged_sha256 = None;
             self.status.staged_at = None;
-            let _ = self.status.save(&self.dirs.data);
+            self.save_status();
         }
         None
     }
@@ -131,8 +132,7 @@ impl OtaDriver {
     pub fn adopt_prefs(&mut self, prefs: UpdatePreferences) {
         self.prefs = prefs;
         self.config.channel = self.prefs.channel;
-        let _ =
-            OtaMachine::apply_channel_switch(&self.dirs.data, &mut self.status, self.prefs.channel);
+        OtaMachine::apply_channel_switch(&self.dirs.data, &mut self.status, self.prefs.channel);
     }
 
     pub fn try_acquire_owner(&self) -> Option<OtaLock> {
@@ -155,14 +155,14 @@ impl OtaDriver {
 
     pub fn record_auto_failure(&mut self, err: &OtaError) {
         OtaMachine::record_auto_failure(&mut self.status, err, crate::now_unix_secs());
-        let _ = self.status.save(&self.dirs.data);
+        self.save_status();
     }
 
     pub fn reset_auto_failures(&mut self) {
         self.status.auto_failures = 0;
         self.status.retry_after_unix = None;
         self.status.last_error = None;
-        let _ = self.status.save(&self.dirs.data);
+        self.save_status();
     }
 
     pub async fn check_cached(
@@ -170,16 +170,10 @@ impl OtaDriver {
         client: &HttpClient,
         force: bool,
     ) -> Result<Option<ReleaseOffer>, OtaError> {
-        if let Some(mgr) = self.refresh_external_manager_phase() {
-            return Err(OtaError::ManagedExternally {
-                manager: mgr.display_name().to_string(),
-                command: mgr.upgrade_command().to_string(),
-            });
-        }
+        self.ensure_not_externally_managed()?;
         self.status.phase = OtaPhase::Checking;
         self.status.last_error = None;
-        let _ = self.status.save(&self.dirs.data);
-
+        self.save_status();
         let res =
             check_latest_cached(client, &self.config, &self.dirs.ota_cache_path(), force).await;
         self.record_check_outcome(res, force)
@@ -191,45 +185,43 @@ impl OtaDriver {
         manual: bool,
     ) -> Result<Option<ReleaseOffer>, OtaError> {
         self.status.checked_at = Some(crate::now_unix_secs());
-        match result {
+        let is_ready = matches!(self.status.phase, OtaPhase::Ready { .. });
+        let out = match result {
             Ok(Some(offer)) => {
                 if manual {
-                    BlockedVersions::unblock(&self.dirs.data, &offer.version);
-                    self.status.blocked_versions.retain(|v| v != &offer.version);
+                    self.unblock(&offer.version);
                 } else if BlockedVersions::is_blocked(&self.dirs.data, &offer.version) {
                     self.status.phase = OtaPhase::UpToDate;
                     self.status.offer = None;
-                    let _ = self.status.save(&self.dirs.data);
+                    self.save_status();
                     return Ok(None);
                 }
                 self.status.offer = Some(offer.clone());
                 self.status.last_error = None;
-                if !matches!(self.status.phase, OtaPhase::Ready { .. }) {
+                if !is_ready {
                     self.status.phase = OtaPhase::Available;
                 }
-                let _ = self.status.save(&self.dirs.data);
                 Ok(Some(offer))
             }
             Ok(None) => {
                 self.status.offer = None;
                 self.status.last_error = None;
-                if !matches!(self.status.phase, OtaPhase::Ready { .. }) {
+                if !is_ready {
                     self.status.phase = OtaPhase::UpToDate;
                 }
-                let _ = self.status.save(&self.dirs.data);
                 Ok(None)
             }
             Err(err) => {
-                self.status.last_error = Some(err.to_string());
-                if !matches!(self.status.phase, OtaPhase::Ready { .. }) {
-                    self.status.phase = OtaPhase::Failed {
-                        message: err.to_string(),
-                    };
+                let msg = err.to_string();
+                self.status.last_error = Some(msg.clone());
+                if !is_ready {
+                    self.status.phase = OtaPhase::Failed { message: msg };
                 }
-                let _ = self.status.save(&self.dirs.data);
                 Err(err)
             }
-        }
+        };
+        self.save_status();
+        out
     }
 
     pub async fn download_and_stage_with_progress<F>(
@@ -242,15 +234,9 @@ impl OtaDriver {
     where
         F: Fn(u64, Option<u64>) + Send + Sync + 'static,
     {
-        if let Some(mgr) = self.refresh_external_manager_phase() {
-            return Err(OtaError::ManagedExternally {
-                manager: mgr.display_name().to_string(),
-                command: mgr.upgrade_command().to_string(),
-            });
-        }
+        self.ensure_not_externally_managed()?;
         if manual {
-            BlockedVersions::unblock(&self.dirs.data, &offer.version);
-            self.status.blocked_versions.retain(|v| v != &offer.version);
+            self.unblock(&offer.version);
         }
         if let Some(existing) = self.verify_staged()
             && OtaMachine::should_skip_download_for_fresh_staged(
@@ -261,21 +247,10 @@ impl OtaDriver {
                 manual,
             )
         {
-            let sha = existing
-                .manifest
-                .entries
-                .first()
-                .map(|e| e.sha256.clone())
-                .unwrap_or_default();
-            self.status.phase = OtaPhase::Ready {
-                version: existing.version.clone(),
-                sha256: sha.clone(),
-            };
-            self.status.staged_sha256 = Some(sha);
-            let _ = self.status.save(&self.dirs.data);
+            self.status.set_ready_from(&existing);
+            self.save_status();
             return Ok(existing);
         }
-
         let target_dir = self
             .current_exe
             .parent()
@@ -291,9 +266,9 @@ impl OtaDriver {
             downloaded_bytes: 0,
             total_bytes: None,
         };
-        let _ = self.status.save(&self.dirs.data);
+        self.save_status();
 
-        match download_and_stage_with_progress(
+        let out = match download_and_stage_with_progress(
             client,
             &self.config,
             offer,
@@ -304,31 +279,18 @@ impl OtaDriver {
         .await
         {
             Ok(prepared) => {
-                let sha = prepared
-                    .manifest
-                    .entries
-                    .first()
-                    .map(|e| e.sha256.clone())
-                    .unwrap_or_default();
-                self.status.staged_sha256 = Some(sha.clone());
+                self.status.set_ready_from(&prepared);
                 self.status.staged_at = Some(crate::now_unix_secs());
                 self.status.previous_version = Some(self.config.current_version.clone());
-                self.status.phase = OtaPhase::Ready {
-                    version: prepared.version.clone(),
-                    sha256: sha,
-                };
                 self.status.last_error = None;
-                let _ = self.status.save(&self.dirs.data);
                 Ok(prepared)
             }
             Err(err) => {
-                self.status.last_error = Some(err.to_string());
-                self.status.phase = OtaPhase::Failed {
-                    message: err.to_string(),
-                };
-                let _ = self.status.save(&self.dirs.data);
+                self.status.set_failed(err.to_string());
                 Err(err)
             }
-        }
+        };
+        self.save_status();
+        out
     }
 }

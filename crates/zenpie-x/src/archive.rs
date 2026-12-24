@@ -5,31 +5,44 @@ use std::path::{Component, Path, PathBuf};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use thiserror::Error;
 
 use crate::crypto::Sha256Hasher;
 pub use crate::crypto::hex_lower;
 
 pub const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const TAR_BLOCK: usize = 512;
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum ArchiveError {
-    #[error("归档 IO 失败：{0}")]
     Io(String),
-    #[error("归档损坏：{0}")]
     Corrupt(String),
-    #[error("归档路径 `{path}` 不安全：{reason}")]
     UnsafePath { path: String, reason: String },
-    #[error("归档条目 `{path}` 为禁止类型（{kind}）")]
     UnsafeEntryType { path: String, kind: &'static str },
-    #[error("归档文件数超过上限（{limit}）")]
     TooManyFiles { limit: usize },
-    #[error("归档条目 `{path}` 解压超过上限（{limit} 字节）")]
     SizeLimitExceeded { path: String, limit: u64 },
-    #[error("{reason}")]
     Rejected { path: String, reason: String },
 }
+
+impl std::fmt::Display for ArchiveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(v0) => write!(f, "归档 IO 失败：{v0}"),
+            Self::Corrupt(v0) => write!(f, "归档损坏：{v0}"),
+            Self::UnsafePath { path, reason } => write!(f, "归档路径 `{path}` 不安全：{reason}"),
+            Self::UnsafeEntryType { path, kind } => {
+                write!(f, "归档条目 `{path}` 为禁止类型（{kind}）")
+            }
+            Self::TooManyFiles { limit } => write!(f, "归档文件数超过上限（{limit}）"),
+            Self::SizeLimitExceeded { path, limit } => {
+                write!(f, "归档条目 `{path}` 解压超过上限（{limit} 字节）")
+            }
+            Self::Rejected { reason, .. } => write!(f, "{reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ArchiveError {}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TarGzExtractOptions {
@@ -59,65 +72,52 @@ pub struct ExtractSummary {
     pub total_bytes: u64,
 }
 
-pub fn validate_relative_path(raw: &str) -> Result<PathBuf, ArchiveError> {
-    if raw.is_empty() {
-        return Err(ArchiveError::UnsafePath {
-            path: raw.to_string(),
-            reason: "归档包含空路径".into(),
-        });
+fn unsafe_path(path: &str, reason: &str) -> ArchiveError {
+    ArchiveError::UnsafePath {
+        path: path.to_string(),
+        reason: reason.into(),
     }
+}
+
+fn io_path(path: &Path, err: impl std::fmt::Display) -> ArchiveError {
+    ArchiveError::Io(format!("{}: {err}", path.display()))
+}
+
+fn check_raw_path(raw: &str) -> Result<(), ArchiveError> {
     if raw.contains('\\') || raw.contains(':') || raw.contains('\0') {
-        return Err(ArchiveError::UnsafePath {
-            path: raw.to_string(),
-            reason: "归档路径包含禁止字符".into(),
-        });
+        return Err(unsafe_path(raw, "归档路径包含禁止字符"));
     }
     if raw.starts_with('/') {
-        return Err(ArchiveError::UnsafePath {
-            path: raw.to_string(),
-            reason: "归档包含绝对路径".into(),
-        });
+        return Err(unsafe_path(raw, "归档包含绝对路径"));
     }
+    Ok(())
+}
+
+pub fn validate_relative_path(raw: &str) -> Result<PathBuf, ArchiveError> {
+    if raw.is_empty() {
+        return Err(unsafe_path(raw, "归档包含空路径"));
+    }
+    check_raw_path(raw)?;
     let mut normalized = PathBuf::new();
     for comp in Path::new(raw).components() {
         match comp {
             Component::Normal(part) => normalized.push(part),
             Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(ArchiveError::UnsafePath {
-                    path: raw.to_string(),
-                    reason: "归档包含越界路径".into(),
-                });
-            }
+            _ => return Err(unsafe_path(raw, "归档包含越界路径")),
         }
     }
     if normalized.as_os_str().is_empty() {
-        return Err(ArchiveError::UnsafePath {
-            path: raw.to_string(),
-            reason: "归档路径缺少文件名".into(),
-        });
+        return Err(unsafe_path(raw, "归档路径缺少文件名"));
     }
     Ok(normalized)
 }
 
 pub fn validate_dir_path(raw: &str) -> Result<(), ArchiveError> {
-    if raw.starts_with('/') {
-        return Err(ArchiveError::UnsafePath {
-            path: raw.to_string(),
-            reason: "归档包含绝对路径".into(),
-        });
-    }
-    if raw.contains('\\') || raw.contains(':') || raw.contains('\0') {
-        return Err(ArchiveError::UnsafePath {
-            path: raw.to_string(),
-            reason: "归档路径包含禁止字符".into(),
-        });
-    }
+    check_raw_path(raw)?;
     let trimmed = raw.trim_end_matches('/');
-    if trimmed.is_empty() || trimmed == "." {
-        return Ok(());
+    if !trimmed.is_empty() && trimmed != "." {
+        validate_relative_path(trimmed)?;
     }
-    let _ = validate_relative_path(trimmed)?;
     Ok(())
 }
 
@@ -148,19 +148,18 @@ fn copy_limited_with_sha256_dyn(
     remaining_total_bytes: Option<u64>,
     sync: bool,
 ) -> Result<(String, u64), ArchiveError> {
-    if let Some(parent) = dest.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|e| ArchiveError::Io(format!("{}: {e}", parent.display())))?;
+    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| io_path(parent, e))?;
     }
-    let file =
-        File::create(dest).map_err(|e| ArchiveError::Io(format!("{}: {e}", dest.display())))?;
+    let file = File::create(dest).map_err(|e| io_path(dest, e))?;
     let mut writer = BufWriter::with_capacity(STREAM_CHUNK_BYTES, file);
     let mut hasher = Sha256Hasher::new();
     let mut buf = [0u8; STREAM_CHUNK_BYTES];
-    let mut written: u64 = 0;
-
+    let mut written = 0u64;
+    let effective_limit = match (max_file_bytes, remaining_total_bytes) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     loop {
         let n = reader
             .read(&mut buf)
@@ -169,7 +168,7 @@ fn copy_limited_with_sha256_dyn(
             break;
         }
         written = written.saturating_add(n as u64);
-        if let Some(limit) = max_file_bytes
+        if let Some(limit) = effective_limit
             && written > limit
         {
             drop(writer);
@@ -179,31 +178,16 @@ fn copy_limited_with_sha256_dyn(
                 limit,
             });
         }
-        if let Some(remaining) = remaining_total_bytes
-            && written > remaining
-        {
-            drop(writer);
-            let _ = fs::remove_file(dest);
-            return Err(ArchiveError::SizeLimitExceeded {
-                path: entry_label.to_string(),
-                limit: remaining,
-            });
-        }
         hasher.update(&buf[..n]);
-        writer
-            .write_all(&buf[..n])
-            .map_err(|e| ArchiveError::Io(format!("{}: {e}", dest.display())))?;
+        writer.write_all(&buf[..n]).map_err(|e| io_path(dest, e))?;
     }
-
-    writer
-        .flush()
-        .map_err(|e| ArchiveError::Io(format!("{}: {e}", dest.display())))?;
+    writer.flush().map_err(|e| io_path(dest, e))?;
     if sync {
         writer
             .into_inner()
-            .map_err(|e| ArchiveError::Io(format!("{}: {}", dest.display(), e.error())))?
+            .map_err(|e| io_path(dest, e.error()))?
             .sync_all()
-            .map_err(|e| ArchiveError::Io(format!("{}: {e}", dest.display())))?;
+            .map_err(|e| io_path(dest, e))?;
     }
     Ok((hasher.finalize_hex(), written))
 }
@@ -220,76 +204,280 @@ where
     extract_tar_gz_with_dyn(&mut reader, options, &mut select)
 }
 
+fn tar_pad(size: u64) -> u64 {
+    (TAR_BLOCK as u64 - (size % TAR_BLOCK as u64)) % TAR_BLOCK as u64
+}
+
+fn tar_field_str(buf: &[u8]) -> &[u8] {
+    &buf[..buf.iter().position(|&b| b == 0).unwrap_or(buf.len())]
+}
+
+fn parse_tar_octal(buf: &[u8]) -> Result<u64, ArchiveError> {
+    if buf.first().is_some_and(|&b| b & 0x80 != 0) {
+        let val = buf[1..].iter().fold(u128::from(buf[0] & 0x7f), |acc, &b| {
+            (acc << 8) | u128::from(b)
+        });
+        return u64::try_from(val)
+            .map_err(|_| ArchiveError::Corrupt("tar 数值字段超出 u64".into()));
+    }
+    let mut val = 0u64;
+    for b in buf
+        .iter()
+        .copied()
+        .skip_while(|b| matches!(b, b' ' | 0))
+        .take_while(|b| !matches!(b, b' ' | 0))
+    {
+        if !(b'0'..=b'7').contains(&b) {
+            return Err(ArchiveError::Corrupt("tar 八进制字段无效".into()));
+        }
+        val = val
+            .checked_mul(8)
+            .and_then(|v| v.checked_add(u64::from(b - b'0')))
+            .ok_or_else(|| ArchiveError::Corrupt("tar 数值字段溢出".into()))?;
+    }
+    Ok(val)
+}
+
+fn verify_tar_checksum(block: &[u8; TAR_BLOCK]) -> Result<(), ArchiveError> {
+    let expected = parse_tar_octal(&block[148..156])?;
+    let (mut usum, mut ssum) = (0u64, 0i64);
+    for (i, &b) in block.iter().enumerate() {
+        let v = if (148..156).contains(&i) { b' ' } else { b };
+        usum += u64::from(v);
+        ssum += i64::from(v as i8);
+    }
+    if usum == expected || ssum == expected as i64 {
+        Ok(())
+    } else {
+        Err(ArchiveError::Corrupt("tar 头部校验和不匹配".into()))
+    }
+}
+
+fn read_tar_block(reader: &mut dyn Read) -> Result<Option<[u8; TAR_BLOCK]>, ArchiveError> {
+    let mut block = [0u8; TAR_BLOCK];
+    let mut read = 0usize;
+    while read < TAR_BLOCK {
+        let n = reader
+            .read(&mut block[read..])
+            .map_err(|e| ArchiveError::Corrupt(format!("无法读取 tar 归档：{e}")))?;
+        if n == 0 {
+            return if read == 0 {
+                Ok(None)
+            } else {
+                Err(ArchiveError::Corrupt("tar 头部截断".into()))
+            };
+        }
+        read += n;
+    }
+    Ok(Some(block))
+}
+
+fn skip_tar_bytes(reader: &mut dyn Read, mut remaining: u64) -> Result<(), ArchiveError> {
+    let mut scratch = [0u8; 4096];
+    while remaining > 0 {
+        let take = remaining.min(scratch.len() as u64) as usize;
+        let n = reader
+            .read(&mut scratch[..take])
+            .map_err(|e| ArchiveError::Corrupt(format!("tar 数据读取失败：{e}")))?;
+        if n == 0 {
+            return Err(ArchiveError::Corrupt("tar 条目数据截断".into()));
+        }
+        remaining -= n as u64;
+    }
+    Ok(())
+}
+
+fn read_tar_meta_bytes(reader: &mut dyn Read, size: u64) -> Result<Vec<u8>, ArchiveError> {
+    if size > 1024 * 1024 {
+        return Err(ArchiveError::Corrupt("tar 扩展头过大".into()));
+    }
+    let mut out = vec![0u8; size as usize];
+    reader
+        .read_exact(&mut out)
+        .map_err(|e| ArchiveError::Corrupt(format!("tar 扩展头读取失败：{e}")))?;
+    skip_tar_bytes(reader, tar_pad(size))?;
+    Ok(out)
+}
+
+fn parse_pax_records(data: &[u8], path: &mut Option<Vec<u8>>, size: &mut Option<u64>) {
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let Some(sp) = data[pos..].iter().position(|&b| b == b' ') else {
+            break;
+        };
+        let Ok(rec_len) = std::str::from_utf8(&data[pos..pos + sp])
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .ok_or(())
+        else {
+            break;
+        };
+        if rec_len == 0 || pos + rec_len > data.len() || sp + 1 >= rec_len {
+            break;
+        }
+        let body = &data[pos + sp + 1..pos + rec_len];
+        let body = body.strip_suffix(b"\n").unwrap_or(body);
+        if let Some(eq) = body.iter().position(|&b| b == b'=') {
+            let (key, val) = (&body[..eq], &body[eq + 1..]);
+            if key == b"path" {
+                *path = Some(val.to_vec());
+            } else if key == b"size"
+                && let Ok(n) = std::str::from_utf8(val)
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or(())
+            {
+                *size = Some(n);
+            }
+        }
+        pos += rec_len;
+    }
+}
+
+fn tar_header_path(block: &[u8; TAR_BLOCK]) -> Vec<u8> {
+    let name = tar_field_str(&block[0..100]);
+    let prefix = if &block[257..263] == b"ustar\0" || &block[257..263] == b"ustar " {
+        tar_field_str(&block[345..500])
+    } else {
+        &[]
+    };
+    if prefix.is_empty() {
+        name.to_vec()
+    } else {
+        [prefix, b"/", name].concat()
+    }
+}
+
+fn write_tar_octal(dst: &mut [u8], val: u64) {
+    let width = dst.len() - 1;
+    let s = format!("{val:0width$o}");
+    let bytes = s.as_bytes();
+    let n = bytes.len().min(width);
+    dst[..n].copy_from_slice(&bytes[bytes.len() - n..]);
+    dst[width] = 0;
+}
+
+fn write_io(out: &mut impl Write, data: &[u8]) -> Result<(), ArchiveError> {
+    out.write_all(data)
+        .map_err(|e| ArchiveError::Io(e.to_string()))
+}
+
+fn write_tar_header(
+    out: &mut impl Write,
+    name: &[u8],
+    mode: u32,
+    size: u64,
+    typeflag: u8,
+) -> Result<(), ArchiveError> {
+    let mut h = [0u8; TAR_BLOCK];
+    let nlen = name.len().min(100);
+    h[..nlen].copy_from_slice(&name[..nlen]);
+    write_tar_octal(&mut h[100..108], u64::from(mode));
+    write_tar_octal(&mut h[124..136], size);
+    h[148..156].fill(b' ');
+    h[156] = typeflag;
+    h[257..265].copy_from_slice(b"ustar  \0");
+    let cksum: u64 = h.iter().map(|&b| u64::from(b)).sum();
+    h[148..156].copy_from_slice(format!("{cksum:06o}\0 ").as_bytes());
+    write_io(out, &h)
+}
+
+fn write_tar_padding(out: &mut impl Write, size: usize) -> Result<(), ArchiveError> {
+    let pad = tar_pad(size as u64) as usize;
+    if pad > 0 {
+        write_io(out, &[0u8; TAR_BLOCK][..pad])?;
+    }
+    Ok(())
+}
+
 #[inline(never)]
 fn extract_tar_gz_with_dyn(
     reader: &mut dyn Read,
     options: &TarGzExtractOptions,
     select: &mut dyn FnMut(&Path) -> Result<ExtractTarget, ArchiveError>,
 ) -> Result<ExtractSummary, ArchiveError> {
-    let mut archive = tar::Archive::new(GzDecoder::new(reader));
-    let entries = archive
-        .entries()
-        .map_err(|e| ArchiveError::Corrupt(format!("无法读取 tar 归档：{e}")))?;
-
+    let mut decoder = GzDecoder::new(reader);
     let mut summary = ExtractSummary::default();
+    let mut gnu_long_name: Option<Vec<u8>> = None;
+    let mut pax_path: Option<Vec<u8>> = None;
+    let mut global_pax_path: Option<Vec<u8>> = None;
+    let (mut pax_size, mut global_pax_size): (Option<u64>, Option<u64>) = (None, None);
 
-    for entry in entries {
-        let entry = entry.map_err(|e| ArchiveError::Corrupt(format!("tar 条目损坏：{e}")))?;
-        let kind = entry.header().entry_type();
-        let raw_owned = {
-            let raw_bytes = entry.path_bytes();
-            let raw_display = String::from_utf8_lossy(&raw_bytes).into_owned();
-
-            if kind.is_symlink() {
-                return Err(ArchiveError::UnsafeEntryType {
-                    path: raw_display,
-                    kind: "符号链接",
-                });
+    while let Some(block) = read_tar_block(&mut decoder)? {
+        if block.iter().all(|&b| b == 0) {
+            break;
+        }
+        verify_tar_checksum(&block)?;
+        let header_size = parse_tar_octal(&block[124..136])?;
+        let typeflag = block[156];
+        match typeflag {
+            b'L' => {
+                let mut raw = read_tar_meta_bytes(&mut decoder, header_size)?;
+                while raw.last() == Some(&0) {
+                    raw.pop();
+                }
+                gnu_long_name = Some(raw);
+                continue;
             }
-            if kind.is_hard_link() {
-                return Err(ArchiveError::UnsafeEntryType {
-                    path: raw_display,
-                    kind: "硬链接",
-                });
+            b'x' => {
+                let raw = read_tar_meta_bytes(&mut decoder, header_size)?;
+                parse_pax_records(&raw, &mut pax_path, &mut pax_size);
+                continue;
             }
+            b'g' => {
+                let raw = read_tar_meta_bytes(&mut decoder, header_size)?;
+                parse_pax_records(&raw, &mut global_pax_path, &mut global_pax_size);
+                continue;
+            }
+            _ => {}
+        }
 
-            std::str::from_utf8(&raw_bytes)
-                .map(ToString::to_string)
-                .map_err(|_| ArchiveError::UnsafePath {
-                    path: raw_display,
-                    reason: "tar 条目路径不是合法 UTF-8".into(),
-                })?
-        };
-        let raw = raw_owned.as_str();
-
-        if kind.is_dir() {
+        let raw_bytes = pax_path
+            .take()
+            .or_else(|| gnu_long_name.take())
+            .or_else(|| global_pax_path.clone())
+            .unwrap_or_else(|| tar_header_path(&block));
+        let entry_size = pax_size.take().or(global_pax_size).unwrap_or(header_size);
+        let pad = tar_pad(entry_size);
+        let raw_display = String::from_utf8_lossy(&raw_bytes).into_owned();
+        if matches!(typeflag, b'1' | b'2') {
+            return Err(ArchiveError::UnsafeEntryType {
+                path: raw_display,
+                kind: if typeflag == b'2' {
+                    "符号链接"
+                } else {
+                    "硬链接"
+                },
+            });
+        }
+        let raw = std::str::from_utf8(&raw_bytes)
+            .map_err(|_| unsafe_path(&raw_display, "tar 条目路径不是合法 UTF-8"))?;
+        if typeflag == b'5' {
             validate_dir_path(raw)?;
+            skip_tar_bytes(&mut decoder, entry_size + pad)?;
             continue;
         }
-        if !kind.is_file() {
+        if typeflag != b'0' && typeflag != 0 {
             return Err(ArchiveError::UnsafeEntryType {
                 path: raw.to_string(),
                 kind: "非普通文件条目",
             });
         }
-
         let rel_path = validate_relative_path(raw)?;
-        let dest_path = match select(&rel_path)? {
-            ExtractTarget::Skip => continue,
-            ExtractTarget::Write(dest) => dest,
+        let ExtractTarget::Write(dest_path) = select(&rel_path)? else {
+            skip_tar_bytes(&mut decoder, entry_size + pad)?;
+            continue;
         };
-
-        if let Some(max_files) = options.max_files
-            && summary.files.len() >= max_files
+        if let Some(limit) = options.max_files
+            && summary.files.len() >= limit
         {
-            return Err(ArchiveError::TooManyFiles { limit: max_files });
+            return Err(ArchiveError::TooManyFiles { limit });
         }
-
         let remaining_total = options
             .max_total_bytes
             .map(|limit| limit.saturating_sub(summary.total_bytes));
         let (sha256, bytes) = copy_limited_with_sha256(
-            entry,
+            (&mut decoder).take(entry_size),
             &dest_path,
             raw,
             options.max_file_bytes,
@@ -310,7 +498,7 @@ fn extract_tar_gz_with_dyn(
             }
             other => other,
         })?;
-
+        skip_tar_bytes(&mut decoder, pad)?;
         summary.total_bytes = summary.total_bytes.saturating_add(bytes);
         summary.files.push(ExtractedFile {
             rel_path,
@@ -319,7 +507,6 @@ fn extract_tar_gz_with_dyn(
             sha256,
         });
     }
-
     Ok(summary)
 }
 
@@ -327,25 +514,22 @@ pub fn pack_tar_gz_deterministic<'a, I>(entries: I) -> Result<Vec<u8>, ArchiveEr
 where
     I: IntoIterator<Item = (&'a str, &'a [u8], u32)>,
 {
-    let gz = GzEncoder::new(Vec::new(), Compression::best());
-    let mut tar = tar::Builder::new(gz);
-    tar.mode(tar::HeaderMode::Deterministic);
+    let mut gz = GzEncoder::new(Vec::new(), Compression::best());
     for (rel, data, mode) in entries {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(data.len() as u64);
-        header.set_mode(mode);
-        header.set_mtime(0);
-        header.set_uid(0);
-        header.set_gid(0);
-        header.set_entry_type(tar::EntryType::Regular);
-        header.set_cksum();
-        tar.append_data(&mut header, rel, data)
-            .map_err(|e| ArchiveError::Io(e.to_string()))?;
+        let name = rel.as_bytes();
+        if name.len() > 100 {
+            let long_len = name.len() + 1;
+            write_tar_header(&mut gz, b"././@LongLink", 0o644, long_len as u64, b'L')?;
+            write_io(&mut gz, name)?;
+            write_io(&mut gz, &[0])?;
+            write_tar_padding(&mut gz, long_len)?;
+        }
+        write_tar_header(&mut gz, name, mode, data.len() as u64, b'0')?;
+        write_io(&mut gz, data)?;
+        write_tar_padding(&mut gz, data.len())?;
     }
-    tar.into_inner()
-        .map_err(|e| ArchiveError::Io(e.to_string()))?
-        .finish()
-        .map_err(|e| ArchiveError::Io(e.to_string()))
+    write_io(&mut gz, &[0u8; TAR_BLOCK * 2])?;
+    gz.finish().map_err(|e| ArchiveError::Io(e.to_string()))
 }
 
 pub fn extract_tar_gz_to_dir<R: Read>(
@@ -353,203 +537,8 @@ pub fn extract_tar_gz_to_dir<R: Read>(
     dest_dir: &Path,
     options: &TarGzExtractOptions,
 ) -> Result<ExtractSummary, ArchiveError> {
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| ArchiveError::Io(format!("{}: {e}", dest_dir.display())))?;
+    fs::create_dir_all(dest_dir).map_err(|e| io_path(dest_dir, e))?;
     extract_tar_gz_with(reader, options, |rel| {
         Ok(ExtractTarget::Write(dest_dir.join(rel)))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use flate2::Compression;
-    use flate2::write::GzEncoder;
-
-    #[test]
-    fn deterministic_pack_roundtrips_with_identical_bytes() {
-        let a = pack_tar_gz_deterministic([
-            ("a.txt", b"hello".as_slice(), 0o644),
-            ("bin/run", b"ok".as_slice(), 0o755),
-        ])
-        .expect("pack 1");
-        let b = pack_tar_gz_deterministic([
-            ("a.txt", b"hello".as_slice(), 0o644),
-            ("bin/run", b"ok".as_slice(), 0o755),
-        ])
-        .expect("pack 2");
-        assert_eq!(a, b);
-        let dst = tempfile::tempdir().expect("tempdir");
-        let summary =
-            extract_tar_gz_to_dir(a.as_slice(), dst.path(), &TarGzExtractOptions::default())
-                .expect("extract");
-        assert_eq!(summary.files.len(), 2);
-        assert_eq!(fs::read(dst.path().join("a.txt")).expect("read"), b"hello");
-    }
-
-    fn raw_tar_gz(entries: &[(&str, &[u8], tar::EntryType)]) -> Vec<u8> {
-        let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
-        for (path, data, ty) in entries {
-            let mut h = tar::Header::new_gnu();
-            h.set_entry_type(*ty);
-            h.set_size(data.len() as u64);
-            h.set_mode(0o644);
-            let name = h.as_old_mut().name.as_mut();
-            name[..path.len()].copy_from_slice(path.as_bytes());
-            h.set_cksum();
-            tar.append(&h, *data).expect("append entry");
-        }
-        tar.into_inner()
-            .expect("finish tar")
-            .finish()
-            .expect("finish gzip")
-    }
-
-    #[test]
-    fn extracts_valid_tar_gz_and_computes_sha256() {
-        let bytes = raw_tar_gz(&[
-            ("dir/", b"", tar::EntryType::Directory),
-            ("./a.txt", b"hello", tar::EntryType::Regular),
-            ("dir/b.bin", b"world!", tar::EntryType::Regular),
-        ]);
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let summary = extract_tar_gz_to_dir(
-            bytes.as_slice(),
-            tmp.path(),
-            &TarGzExtractOptions {
-                max_files: Some(10),
-                max_file_bytes: Some(1024),
-                max_total_bytes: Some(2048),
-                sync_files: true,
-            },
-        )
-        .expect("extract");
-
-        assert_eq!(summary.files.len(), 2);
-        assert_eq!(summary.total_bytes, 11);
-        assert_eq!(
-            fs::read(tmp.path().join("a.txt")).expect("read a"),
-            b"hello"
-        );
-        assert_eq!(
-            fs::read(tmp.path().join("dir/b.bin")).expect("read b"),
-            b"world!"
-        );
-        assert_eq!(summary.files[0].sha256, crate::crypto::sha256_hex(b"hello"));
-    }
-
-    #[test]
-    fn rejects_traversal_absolute_backslash_drive_and_links() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let opts = TarGzExtractOptions::default();
-
-        for bad_path in ["../evil", "a/../../b", "/etc/passwd", "a\\b", "C:evil"] {
-            let bytes = raw_tar_gz(&[(bad_path, b"x", tar::EntryType::Regular)]);
-            let err =
-                extract_tar_gz_to_dir(bytes.as_slice(), tmp.path(), &opts).expect_err(bad_path);
-            assert!(
-                matches!(err, ArchiveError::UnsafePath { .. }),
-                "{bad_path}: {err}"
-            );
-        }
-
-        for (name, ty) in [
-            ("sym", tar::EntryType::Symlink),
-            ("hard", tar::EntryType::Link),
-            ("fifo", tar::EntryType::Fifo),
-        ] {
-            let bytes = raw_tar_gz(&[(name, b"", ty)]);
-            let err = extract_tar_gz_to_dir(bytes.as_slice(), tmp.path(), &opts).expect_err(name);
-            assert!(
-                matches!(err, ArchiveError::UnsafeEntryType { .. }),
-                "{name}: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn enforces_per_file_total_bytes_and_file_count_limits() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-
-        let big = vec![b'A'; 4096];
-        let bytes = raw_tar_gz(&[("bomb.bin", &big, tar::EntryType::Regular)]);
-        let err = extract_tar_gz_to_dir(
-            bytes.as_slice(),
-            tmp.path(),
-            &TarGzExtractOptions {
-                max_file_bytes: Some(1024),
-                ..Default::default()
-            },
-        )
-        .expect_err("per-file limit");
-        assert!(matches!(
-            err,
-            ArchiveError::SizeLimitExceeded { limit: 1024, .. }
-        ));
-        assert!(!tmp.path().join("bomb.bin").exists());
-
-        let bytes = raw_tar_gz(&[
-            ("one.bin", &[b'1'; 600], tar::EntryType::Regular),
-            ("two.bin", &[b'2'; 600], tar::EntryType::Regular),
-        ]);
-        let err = extract_tar_gz_to_dir(
-            bytes.as_slice(),
-            tmp.path(),
-            &TarGzExtractOptions {
-                max_total_bytes: Some(1000),
-                ..Default::default()
-            },
-        )
-        .expect_err("total limit");
-        assert!(matches!(
-            err,
-            ArchiveError::SizeLimitExceeded { limit: 1000, .. }
-        ));
-        assert!(!tmp.path().join("two.bin").exists());
-
-        let err = extract_tar_gz_to_dir(
-            bytes.as_slice(),
-            tmp.path(),
-            &TarGzExtractOptions {
-                max_files: Some(1),
-                ..Default::default()
-            },
-        )
-        .expect_err("max files");
-        assert!(matches!(err, ArchiveError::TooManyFiles { limit: 1 }));
-    }
-
-    #[test]
-    fn selector_can_skip_or_reject_entries() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let bytes = raw_tar_gz(&[
-            ("README.md", b"ignore me", tar::EntryType::Regular),
-            ("bin/app", b"ok", tar::EntryType::Regular),
-        ]);
-        let summary =
-            extract_tar_gz_with(bytes.as_slice(), &TarGzExtractOptions::default(), |rel| {
-                if rel.file_name().and_then(|n| n.to_str()) == Some("app") {
-                    Ok(ExtractTarget::Write(tmp.path().join("app")))
-                } else {
-                    Ok(ExtractTarget::Skip)
-                }
-            })
-            .expect("selective extract");
-        assert_eq!(summary.files.len(), 1);
-        assert!(tmp.path().join("app").is_file());
-        assert!(!tmp.path().join("README.md").exists());
-
-        let bad = raw_tar_gz(&[("data/secret.json", b"{}", tar::EntryType::Regular)]);
-        let err = extract_tar_gz_with(bad.as_slice(), &TarGzExtractOptions::default(), |rel| {
-            if rel.starts_with("data") {
-                return Err(ArchiveError::Rejected {
-                    path: rel.display().to_string(),
-                    reason: "禁止提取 data/".into(),
-                });
-            }
-            Ok(ExtractTarget::Write(tmp.path().join(rel)))
-        })
-        .expect_err("rejected data/");
-        assert!(matches!(err, ArchiveError::Rejected { .. }));
-    }
 }

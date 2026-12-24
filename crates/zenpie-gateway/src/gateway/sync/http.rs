@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use crate::gateway::Json;
 use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -14,11 +13,11 @@ use zenpie_api::{
 use zenpie_x::sync::{SyncConfig, SyncError};
 
 use super::{
-    export_gateway_snapshot, import_gateway_snapshot, plugin_transport, sync_fetch, sync_pull,
-    sync_push, sync_resolve, sync_status, sync_test, update_sync_config,
+    export_gateway_snapshot_with_pending, import_gateway_snapshot, plugin_transport, sync_fetch,
+    sync_pull, sync_push, sync_resolve, sync_status, sync_test, update_sync_config,
 };
-use crate::gateway::Shared;
 use crate::gateway::admin::AdminError;
+use crate::gateway::{Json, Shared};
 
 pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
     Router::new()
@@ -34,50 +33,33 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
 }
 
 fn sync_err_to_admin(err: SyncError) -> AdminError {
-    match err {
-        SyncError::PluginNotInstalled => AdminError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "sync_plugin_not_installed",
-            err.to_string(),
-        ),
-        SyncError::Busy => AdminError::new(StatusCode::CONFLICT, "sync_busy", err.to_string()),
-        SyncError::NotConfigured => AdminError::new(
-            StatusCode::BAD_REQUEST,
-            "sync_not_configured",
-            err.to_string(),
-        ),
-        SyncError::HasConflicts(_) => {
-            AdminError::new(StatusCode::CONFLICT, "sync_conflicts", err.to_string())
+    let (status, code) = match &err {
+        SyncError::PluginNotInstalled => {
+            (StatusCode::SERVICE_UNAVAILABLE, "sync_plugin_not_installed")
         }
-        SyncError::DecryptFailed(_) => AdminError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "sync_decrypt_failed",
-            err.to_string(),
-        ),
-        SyncError::UnmappedAbsolutePath(_) => AdminError::new(
-            StatusCode::BAD_REQUEST,
-            "unmapped_absolute_path",
-            err.to_string(),
-        ),
+        SyncError::Busy => (StatusCode::CONFLICT, "sync_busy"),
+        SyncError::NotConfigured => (StatusCode::BAD_REQUEST, "sync_not_configured"),
+        SyncError::HasConflicts(_) => (StatusCode::CONFLICT, "sync_conflicts"),
+        SyncError::DecryptFailed(_) => (StatusCode::UNPROCESSABLE_ENTITY, "sync_decrypt_failed"),
+        SyncError::UnmappedAbsolutePath(_) => (StatusCode::BAD_REQUEST, "unmapped_absolute_path"),
         SyncError::ExcludedPath(_) | SyncError::Invalid(_) => {
-            AdminError::new(StatusCode::BAD_REQUEST, "invalid_input", err.to_string())
+            (StatusCode::BAD_REQUEST, "invalid_input")
         }
-        SyncError::NonFastForward => {
-            AdminError::new(StatusCode::CONFLICT, "non_fast_forward", err.to_string())
-        }
+        SyncError::NonFastForward => (StatusCode::CONFLICT, "non_fast_forward"),
         SyncError::RemoteTransport(_) | SyncError::Io(_) => {
-            AdminError::new(StatusCode::BAD_GATEWAY, "sync_failed", err.to_string())
+            (StatusCode::BAD_GATEWAY, "sync_failed")
         }
-        _ => AdminError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "sync_failed",
-            err.to_string(),
-        ),
-    }
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "sync_failed"),
+    };
+    AdminError::new(status, code, err.to_string())
+}
+
+fn json_res<T>(res: Result<T, SyncError>) -> Result<Json<T>, AdminError> {
+    res.map(Json).map_err(sync_err_to_admin)
 }
 
 async fn api_status(State(s): State<Arc<Shared>>) -> Result<Json<SyncStatus>, AdminError> {
-    sync_status(&s).await.map(Json).map_err(sync_err_to_admin)
+    json_res(sync_status(&s).await)
 }
 
 async fn api_put_config(
@@ -95,19 +77,14 @@ async fn api_put_config(
         req.remote_url = normalized.slug;
         req.branch = normalized.branch;
     }
-    update_sync_config(&s, req)
-        .map(Json)
-        .map_err(sync_err_to_admin)
+    json_res(update_sync_config(&s, req))
 }
 
 async fn api_test(
     State(s): State<Arc<Shared>>,
     Json(req): Json<SyncTestRequest>,
 ) -> Result<Json<SyncTestResult>, AdminError> {
-    sync_test(&s, req)
-        .await
-        .map(Json)
-        .map_err(sync_err_to_admin)
+    json_res(sync_test(&s, req).await)
 }
 
 #[derive(Deserialize, Default)]
@@ -121,51 +98,42 @@ async fn api_export(
     Query(q): Query<ExportQuery>,
 ) -> Result<Json<SyncGatewaySnapshot>, AdminError> {
     let cfg = SyncConfig::load(&s.dirs.sync_config_path()).map_err(sync_err_to_admin)?;
-    export_gateway_snapshot(&s, &cfg, q.include_secrets)
-        .map(Json)
-        .map_err(sync_err_to_admin)
+    json_res(export_gateway_snapshot_with_pending(
+        &s,
+        &cfg,
+        q.include_secrets,
+        &[],
+    ))
 }
 
 async fn api_import(
     State(s): State<Arc<Shared>>,
     Json(req): Json<SyncGatewaySnapshot>,
 ) -> Result<Json<SyncImportResult>, AdminError> {
-    import_gateway_snapshot(&s, &req)
-        .await
-        .map(Json)
-        .map_err(sync_err_to_admin)
+    json_res(import_gateway_snapshot(&s, &req).await)
 }
 
 async fn api_fetch(State(s): State<Arc<Shared>>) -> Result<Json<SyncStatus>, AdminError> {
-    sync_fetch(&s).await.map(Json).map_err(sync_err_to_admin)
+    json_res(sync_fetch(&s).await)
 }
 
 async fn api_pull(
     State(s): State<Arc<Shared>>,
     Json(req): Json<SyncPullRequest>,
 ) -> Result<Json<SyncPullResult>, AdminError> {
-    sync_pull(&s, req.apply)
-        .await
-        .map(Json)
-        .map_err(sync_err_to_admin)
+    json_res(sync_pull(&s, req.apply).await)
 }
 
 async fn api_push(
     State(s): State<Arc<Shared>>,
     Json(req): Json<SyncPushRequest>,
 ) -> Result<Json<SyncPushResult>, AdminError> {
-    sync_push(&s, req.message.as_deref())
-        .await
-        .map(Json)
-        .map_err(sync_err_to_admin)
+    json_res(sync_push(&s, req.message.as_deref()).await)
 }
 
 async fn api_resolve(
     State(s): State<Arc<Shared>>,
     Json(req): Json<SyncResolveRequest>,
 ) -> Result<Json<SyncStatus>, AdminError> {
-    sync_resolve(&s, &req.path, req.choice)
-        .await
-        .map(Json)
-        .map_err(sync_err_to_admin)
+    json_res(sync_resolve(&s, &req.path, req.choice).await)
 }

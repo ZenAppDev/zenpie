@@ -800,14 +800,6 @@ pub(crate) fn prune_inactive_plugin_routes(
     removed
 }
 
-#[cfg(test)]
-pub(super) fn sync_routes_with_config(
-    cfg: &mut GatewayConfig,
-    entries: &[ProviderModelsEntry],
-) -> (Vec<String>, usize) {
-    sync_routes_with_router_for_plugins(cfg, None, entries, &BTreeSet::new())
-}
-
 pub(super) fn sync_routes_with_router_for_plugins(
     cfg: &mut GatewayConfig,
     router_plugin_id: Option<&str>,

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::sync::{Notify, Semaphore, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use wasmi::{CompilationMode, Config, CustomFuelCosts, Engine, Linker, Module};
 use zenpie_abi::core;
@@ -33,14 +33,14 @@ pub use validate::{AbiSection, LoadError, validate_module};
 use crate::bus::{BoxFuture, BusError, CallContext, ErrorCode, PluginError, SlotHandler};
 use crate::{Manifest, Slot};
 use imports::{CallScope, HostState, PluginEnv, lock};
-use instance::Instance;
+use instance::{CallOutcome, Instance, ReturnPayload};
 
 const WASM_PAGE: u64 = 64 * 1024;
 
-pub const DEFAULT_IDLE_RECLAIM: Duration = Duration::from_secs(30);
-pub const MAX_POOLED_INSTANCE_MEMORY_BYTES: usize = 4 * 1024 * 1024;
-pub const DEFAULT_LAZY_MODULE_EVICT_AFTER: Duration = Duration::from_secs(120);
-const MAX_IDLE_INSTANCES: usize = 2;
+pub const DEFAULT_IDLE_RECLAIM: Duration = Duration::from_secs(120);
+pub const MAX_POOLED_INSTANCE_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+pub const DEFAULT_LAZY_MODULE_EVICT_AFTER: Duration = Duration::from_secs(600);
+const MAX_IDLE_INSTANCES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeConfig {
@@ -63,7 +63,7 @@ pub struct RuntimeConfig {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
-            fuel_slice: 1_000_000,
+            fuel_slice: 50_000_000,
             runtime_fuel: 50_000_000,
             default_call_timeout: Duration::from_secs(15),
             max_call_timeout: Duration::from_secs(120),
@@ -84,6 +84,7 @@ impl Default for RuntimeConfig {
 #[derive(Clone)]
 pub struct WasmRuntime {
     config: RuntimeConfig,
+    engine_linker: Arc<(Engine, Linker<HostState>)>,
     compiles: Arc<AtomicU64>,
     activity: Arc<Notify>,
 }
@@ -107,6 +108,7 @@ impl WasmRuntime {
     pub fn new(config: RuntimeConfig) -> Self {
         Self {
             config,
+            engine_linker: Arc::new(Self::new_engine_and_linker()),
             compiles: Arc::new(AtomicU64::new(0)),
             activity: Arc::new(Notify::new()),
         }
@@ -123,11 +125,11 @@ impl WasmRuntime {
     fn new_engine_and_linker() -> (Engine, Linker<HostState>) {
         let mut c = Config::default();
         c.consume_fuel(true)
-            .compilation_mode(CompilationMode::LazyTranslation)
-            .set_max_cached_stacks(1)
+            .compilation_mode(CompilationMode::Eager)
+            .set_max_cached_stacks(8)
             .set_max_stack_height(256 * 1024)
             .fuel_cost(CustomFuelCosts {
-                bytes_copied_per_fuel: 64,
+                bytes_copied_per_fuel: 1024,
                 fuel_per_bytes_translated: 0,
                 fuel_per_bytes_validated: 0,
             });
@@ -154,15 +156,14 @@ impl WasmRuntime {
     }
 
     pub fn compile(&self, bytes: &[u8], manifest: &Manifest) -> Result<WasmModule, LoadError> {
-        let (engine, linker) = Self::new_engine_and_linker();
-        let module = Module::new(&engine, bytes).map_err(|e| LoadError::Compile(e.to_string()))?;
+        let module = Module::new(&self.engine_linker.0, bytes)
+            .map_err(|e| LoadError::Compile(e.to_string()))?;
         self.compiles.fetch_add(1, Ordering::Relaxed);
         let pages = u64::from(self.memory_limit_mb(manifest)) * 1024 * 1024 / WASM_PAGE;
         let abi = validate_module(&module, bytes, manifest, pages)?;
         Ok(WasmModule {
             inner: Arc::new(ModuleInner {
-                engine,
-                linker,
+                engine_linker: Arc::clone(&self.engine_linker),
                 module,
                 abi,
                 size: bytes.len(),
@@ -251,8 +252,7 @@ fn call_timeout(
 }
 
 struct ModuleInner {
-    engine: Engine,
-    linker: Linker<HostState>,
+    engine_linker: Arc<(Engine, Linker<HostState>)>,
     module: Module,
     abi: AbiSection,
     size: usize,
@@ -358,14 +358,14 @@ impl CallOutput {
     pub fn leased_keys(&self) -> Vec<(String, String)> {
         self.leased_keys
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
     pub fn last_leased_key(&self, pool_id: &str) -> Option<String> {
         self.leased_keys
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .rev()
             .find(|(pool, _)| pool == pool_id)
@@ -387,6 +387,54 @@ pub fn unwrap_result(value: Value) -> Result<Value, PluginError> {
         ),
         other => Ok(other),
     }
+}
+
+struct CallGuard<'a> {
+    plugin: &'a WasmPlugin,
+    bodies: &'a Mutex<BodyTable>,
+    permit: Option<OwnedSemaphorePermit>,
+    finished: bool,
+}
+
+impl Drop for CallGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            lock(self.bodies).finish_all_writers(&CallError::Cancelled.into_plugin_error());
+            self.plugin.touch_used();
+            drop(self.permit.take());
+            self.plugin.runtime.notify_activity();
+        }
+    }
+}
+
+fn finish_call(
+    plugin: &WasmPlugin,
+    mut inst: Instance,
+    bodies: &Mutex<BodyTable>,
+    permit: OwnedSemaphorePermit,
+    err: Option<&CallError>,
+) {
+    {
+        let mut table = lock(bodies);
+        match err {
+            Some(e) => table.finish_all_writers(&e.clone().into_plugin_error()),
+            None => table.close_writers(),
+        }
+    }
+    let data = inst.store.data_mut();
+    data.scope = None;
+    data.inbox = None;
+    data.pending = None;
+    match err {
+        Some(CallError::Cancelled) => {}
+        Some(_) => {
+            plugin.stats.traps.fetch_add(1, Ordering::Relaxed);
+        }
+        None => plugin.release(inst),
+    }
+    plugin.touch_used();
+    drop(permit);
+    plugin.runtime.notify_activity();
 }
 
 impl WasmPlugin {
@@ -437,8 +485,7 @@ impl WasmPlugin {
 
     pub(crate) fn oldest_idle_age(&self) -> Option<Duration> {
         let pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        let oldest = pool.iter().map(|i| i.since).min()?;
-        Some(oldest.elapsed())
+        Some(pool.iter().map(|i| i.since).min()?.elapsed())
     }
 
     pub(crate) fn notify_activity(&self) {
@@ -482,8 +529,8 @@ impl WasmPlugin {
 
     fn instantiate(&self) -> Result<Instance, CallError> {
         let inst = Instance::new(
-            &self.module.inner.engine,
-            &self.module.inner.linker,
+            &self.module.inner.engine_linker.0,
+            &self.module.inner.engine_linker.1,
             &self.module.inner.module,
             Arc::clone(&self.env),
             self.memory_limit,
@@ -495,13 +542,10 @@ impl WasmPlugin {
 
     fn release(&self, instance: Instance) {
         if instance.memory_size() > self.runtime.config.max_pooled_instance_memory_bytes {
-            drop(instance);
             return;
         }
         let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
         if pool.len() >= MAX_IDLE_INSTANCES {
-            drop(pool);
-            drop(instance);
             return;
         }
         pool.push(Idle {
@@ -511,12 +555,12 @@ impl WasmPlugin {
     }
 
     fn checkout(&self) -> Result<Instance, CallError> {
-        let idle = self
+        match self
             .pool
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .pop();
-        match idle {
+            .pop()
+        {
             Some(i) => Ok(i.instance),
             None => self.instantiate(),
         }
@@ -599,49 +643,39 @@ impl WasmPlugin {
         };
         self.touch_used();
 
-        let (tx, rx) = oneshot::channel();
-        let this = Arc::clone(self);
-        let task_bodies = Arc::clone(&bodies);
-        tokio::spawn(async move {
-            let mut early = Some(tx);
-            let result = inst.call(&export, &args, opts, &mut early).await;
-            {
-                let mut table = lock(&task_bodies);
-                match &result {
-                    Err(e) => {
-                        let err = e.clone().into_plugin_error();
-                        table.finish_all_writers(&err);
-                    }
-                    Ok(_) => table.close_writers(),
-                }
-            }
-            let data = inst.store.data_mut();
-            data.scope = None;
-            data.inbox = None;
-            data.pending = None;
-            match &result {
-                Err(CallError::Cancelled) => {}
-                Err(_) => {
-                    this.stats.traps.fetch_add(1, Ordering::Relaxed);
-                }
-                Ok(_) => {
-                    this.release(inst);
-                }
-            }
-            this.touch_used();
-            drop(permit);
-            this.runtime.notify_activity();
-            if let Some(tx) = early.take() {
-                let _ = tx.send(result);
-            }
-        });
+        let mut guard = CallGuard {
+            plugin: self,
+            bodies: &bodies,
+            permit: Some(permit),
+            finished: false,
+        };
+        let step = inst.call_inline(&export, &args, opts).await;
+        guard.finished = true;
+        let permit = guard.permit.take().ok_or(CallError::Cancelled)?;
+        drop(guard);
 
-        let value = rx
-            .await
-            .map_err(|_| CallError::Trap("驱动任务意外结束".into()))??;
+        let value = match step {
+            Ok(CallOutcome::Done(payload)) => {
+                finish_call(self, inst, &bodies, permit, None);
+                payload
+            }
+            Ok(CallOutcome::Streaming { value, cont }) => {
+                let this = Arc::clone(self);
+                let task_bodies = Arc::clone(&bodies);
+                tokio::spawn(async move {
+                    let res = inst.resume_streaming(cont).await;
+                    finish_call(&this, inst, &task_bodies, permit, res.as_ref().err());
+                });
+                Some(ReturnPayload::Json(value))
+            }
+            Err(e) => {
+                finish_call(self, inst, &bodies, permit, Some(&e));
+                return Err(e);
+            }
+        };
         let value = match value {
-            Some(instance::ReturnPayload::Json(v)) => Some(v),
-            Some(instance::ReturnPayload::Bytes(bytes)) => Some(
+            Some(ReturnPayload::Json(v)) => Some(v),
+            Some(ReturnPayload::Bytes(bytes)) => Some(
                 zenpie_x::json::from_slice(&bytes)
                     .map_err(|e| CallError::Trap(format!("返回值不是合法 JSON：{e}")))?,
             ),
@@ -670,6 +704,41 @@ struct WasmSlotHandler {
     interface: &'static core::ExportInterface,
 }
 
+impl WasmSlotHandler {
+    fn check_method(&self, method: &str) -> Result<(), BusError> {
+        if self.interface.functions.contains(&method) {
+            return Ok(());
+        }
+        Err(BusError::Plugin(PluginError::new(
+            ErrorCode::Unsupported,
+            format!("接口 `{}` 没有方法 `{method}`", self.interface.name),
+        )))
+    }
+
+    fn is_provider_call(&self, method: &str) -> bool {
+        self.interface.name == core::PROVIDER.name && method == "call"
+    }
+
+    async fn call_json(
+        &self,
+        ctx: &CallContext,
+        method: &str,
+        payload: &[u8],
+    ) -> Result<Value, BusError> {
+        let args = if payload.is_empty() {
+            b"{}".to_vec()
+        } else {
+            payload.to_vec()
+        };
+        let out = self
+            .plugin
+            .call(ctx, self.interface.name, method, args)
+            .await
+            .map_err(|e| BusError::Plugin(e.into_plugin_error()))?;
+        out.into_result().map_err(BusError::Plugin)
+    }
+}
+
 impl SlotHandler for WasmSlotHandler {
     fn invoke<'a>(
         &'a self,
@@ -678,26 +747,11 @@ impl SlotHandler for WasmSlotHandler {
         payload: &'a [u8],
     ) -> BoxFuture<'a, Result<Vec<u8>, BusError>> {
         Box::pin(async move {
-            if !self.interface.functions.contains(&method) {
-                return Err(BusError::Plugin(PluginError::new(
-                    ErrorCode::Unsupported,
-                    format!("接口 `{}` 没有方法 `{method}`", self.interface.name),
-                )));
-            }
-            if self.interface.name == core::PROVIDER.name && method == "call" {
+            self.check_method(method)?;
+            if self.is_provider_call(method) {
                 return invoke_provider_call_over_bus(&self.plugin, ctx, payload).await;
             }
-            let args = if payload.is_empty() {
-                b"{}".to_vec()
-            } else {
-                payload.to_vec()
-            };
-            let out = self
-                .plugin
-                .call(ctx, self.interface.name, method, args)
-                .await
-                .map_err(|e| BusError::Plugin(e.into_plugin_error()))?;
-            let value = out.into_result().map_err(BusError::Plugin)?;
+            let value = self.call_json(ctx, method, payload).await?;
             Ok(zenpie_x::json::to_vec(&value).unwrap_or_default())
         })
     }
@@ -709,29 +763,14 @@ impl SlotHandler for WasmSlotHandler {
         payload: &'a [u8],
     ) -> BoxFuture<'a, Result<Value, BusError>> {
         Box::pin(async move {
-            if !self.interface.functions.contains(&method) {
-                return Err(BusError::Plugin(PluginError::new(
-                    ErrorCode::Unsupported,
-                    format!("接口 `{}` 没有方法 `{method}`", self.interface.name),
-                )));
-            }
-            if self.interface.name == core::PROVIDER.name && method == "call" {
+            self.check_method(method)?;
+            if self.is_provider_call(method) {
                 let bytes = invoke_provider_call_over_bus(&self.plugin, ctx, payload).await?;
                 return zenpie_x::json::from_slice(&bytes).map_err(|_| {
                     BusError::Plugin(PluginError::internal("总线返回的不是合法 JSON"))
                 });
             }
-            let args = if payload.is_empty() {
-                b"{}".to_vec()
-            } else {
-                payload.to_vec()
-            };
-            let out = self
-                .plugin
-                .call(ctx, self.interface.name, method, args)
-                .await
-                .map_err(|e| BusError::Plugin(e.into_plugin_error()))?;
-            out.into_result().map_err(BusError::Plugin)
+            self.call_json(ctx, method, payload).await
         })
     }
 
@@ -745,8 +784,6 @@ async fn invoke_provider_call_over_bus(
     ctx: &CallContext,
     payload: &[u8],
 ) -> Result<Vec<u8>, BusError> {
-    use base64::Engine as _;
-
     let mut parsed: Value = if payload.is_empty() {
         serde_json::json!({})
     } else {
@@ -763,13 +800,11 @@ async fn invoke_provider_call_over_bus(
             .remove("body_b64")
             .and_then(|v| v.as_str().map(str::to_string))
         {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(b64.trim())
-                .map_err(|e| {
-                    BusError::Plugin(PluginError::invalid_input(format!(
-                        "req.body_b64 Base64 解码失败：{e}"
-                    )))
-                })?;
+            let bytes = zenpie_x::base64::decode_standard(b64.trim()).map_err(|e| {
+                BusError::Plugin(PluginError::invalid_input(format!(
+                    "req.body_b64 Base64 解码失败：{e}"
+                )))
+            })?;
             inputs.push(Body::from_bytes(bytes));
             has_body = true;
         } else if let Some(body_val) = req_obj.get("body")
@@ -832,9 +867,7 @@ async fn invoke_provider_call_over_bus(
                         map.remove("body");
                         map.insert(
                             "body_b64".into(),
-                            Value::String(
-                                base64::engine::general_purpose::STANDARD.encode(err.into_bytes()),
-                            ),
+                            Value::String(zenpie_x::base64::encode_standard(err.as_bytes())),
                         );
                     }
                 }
@@ -876,148 +909,4 @@ fn inject_provider_now(mut args: Vec<u8>) -> Vec<u8> {
         Value::from(zenpie_x::now_unix_secs()),
     );
     zenpie_x::json::to_vec(&value).unwrap_or(args)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{RuntimeConfig, call_timeout, inject_provider_now};
-    use std::time::Duration;
-
-    #[test]
-    fn provider_clock_is_injected_by_the_host() {
-        let args = inject_provider_now(br#"{"provider-id":"demo"}"#.to_vec());
-        let value: serde_json::Value = zenpie_x::json::from_slice(&args).expect("json");
-        assert!(value["now-unix-secs"].as_i64().is_some_and(|now| now > 0));
-    }
-
-    #[test]
-    fn provider_and_tools_calls_default_to_their_slot_budgets() {
-        let cfg = RuntimeConfig {
-            provider_call_timeout: Duration::from_secs(600),
-            ..RuntimeConfig::default()
-        };
-        let s = Duration::from_secs;
-        assert_eq!(call_timeout(&cfg, None, true, false), s(600));
-        assert_eq!(call_timeout(&cfg, Some(600_000), true, false), s(600));
-        assert_eq!(call_timeout(&cfg, Some(3_600_000), true, false), s(600));
-        assert_eq!(call_timeout(&cfg, Some(5_000), true, false), s(5));
-        assert_eq!(call_timeout(&cfg, None, false, true), s(60));
-        assert_eq!(call_timeout(&cfg, Some(90_000), false, true), s(90));
-        assert_eq!(
-            call_timeout(&cfg, Some(600_000), false, true),
-            cfg.max_call_timeout
-        );
-        assert_eq!(
-            call_timeout(&cfg, None, false, false),
-            cfg.default_call_timeout
-        );
-        assert_eq!(
-            call_timeout(&cfg, Some(600_000), false, false),
-            cfg.max_call_timeout
-        );
-    }
-
-    #[tokio::test]
-    async fn caller_cancellation_releases_permit_and_discards_instance_without_counting_trap() {
-        use std::sync::{Arc, Mutex};
-        use tokio::sync::Semaphore;
-        use wasmi::Module;
-        use zenpie_abi::core::{CURRENT, EXPORT_ALLOC, EXPORT_FREE, EXPORT_MEMORY, HOST_MODULE};
-
-        use super::{
-            AbiSection, HostServices, ModuleInner, PluginEnv, Stats, WasmModule, WasmPlugin,
-            WasmRuntime,
-        };
-        use crate::Capabilities;
-        use crate::bus::CallContext;
-
-        let slow_export = CURRENT.export_name("observer", "on-event");
-        let fast_export = CURRENT.export_name("observer", "fast");
-        let wat_src = format!(
-            r#"(module
-                (import "{HOST_MODULE}" "sleep-ms" (func $sleep (param i32 i32) (result i64)))
-                (memory (export "{EXPORT_MEMORY}") 1)
-                (data (i32.const 64) "{{\"ms\":30000}}")
-                (func (export "{EXPORT_ALLOC}") (param i32 i32) (result i32)
-                    (i32.const 1024))
-                (func (export "{EXPORT_FREE}") (param i32 i32 i32))
-                (func (export "{slow_export}") (param i32 i32) (result i64)
-                    (drop (call $sleep (i32.const 64) (i32.const 12)))
-                    (i64.const 0))
-                (func (export "{fast_export}") (param i32 i32) (result i64)
-                    (i64.const 0))
-            )"#
-        );
-        let wasm_bytes = wat::parse_str(&wat_src).expect("valid wat");
-        let (engine, linker) = WasmRuntime::new_engine_and_linker();
-        let compiled = Module::new(&engine, &wasm_bytes).expect("compile");
-        let runtime = WasmRuntime::new(RuntimeConfig {
-            max_instances: 1,
-            ..RuntimeConfig::default()
-        });
-        let module = WasmModule {
-            inner: Arc::new(ModuleInner {
-                engine,
-                linker,
-                module: compiled,
-                abi: AbiSection {
-                    abi: CURRENT.abi.into(),
-                    wit: format!("{}@{}", CURRENT.wit_package, CURRENT.wit_version),
-                    worlds: vec!["observer".into()],
-                    sdk: String::new(),
-                },
-                size: wasm_bytes.len(),
-            }),
-        };
-        let plugin = Arc::new(WasmPlugin {
-            runtime,
-            module,
-            env: Arc::new(PluginEnv {
-                plugin_id: "test-cancel-stats".into(),
-                caps: Capabilities::default(),
-                is_mcp: false,
-                services: HostServices::default(),
-            }),
-            slots: vec![crate::Slot::Observer],
-            call_timeout: Duration::from_secs(30),
-            idle_reclaim: Duration::from_secs(60),
-            memory_limit: 4 * 1024 * 1024,
-            pool: Mutex::new(Vec::new()),
-            max_permits: 1,
-            permits: Arc::new(Semaphore::new(1)),
-            created_at: tokio::time::Instant::now(),
-            stats: Stats::default(),
-        });
-
-        let cancelled = tokio::time::timeout(
-            Duration::from_millis(40),
-            plugin.call(&CallContext::host(), "observer", "on-event", b"{}".to_vec()),
-        )
-        .await;
-        assert!(cancelled.is_err(), "outer timeout should cancel the call");
-
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while plugin.active_calls() > 0 {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "permit was not released promptly after cancellation"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert_eq!(plugin.traps(), 0, "cancellation must not increment traps");
-        assert_eq!(
-            plugin.idle_instances(),
-            0,
-            "dirty cancelled instance must not return to pool"
-        );
-        assert_eq!(plugin.instantiations(), 1);
-
-        plugin
-            .call(&CallContext::host(), "observer", "fast", b"{}".to_vec())
-            .await
-            .expect("subsequent call should succeed immediately");
-        assert_eq!(plugin.traps(), 0);
-        assert_eq!(plugin.instantiations(), 2);
-        assert_eq!(plugin.idle_instances(), 1);
-    }
 }

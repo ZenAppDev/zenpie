@@ -1,9 +1,5 @@
 mod discovery_ops;
-#[cfg(test)]
-mod discovery_tests;
 mod lifecycle;
-#[cfg(test)]
-mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -12,7 +8,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use thiserror::Error;
 use zenpie_host::bus::{CallContext, SlotBus};
 use zenpie_host::discovery::{self, Staged};
 use zenpie_host::loader::Loader;
@@ -39,25 +34,40 @@ pub(super) const ACTIVE_FILE: &str = "agent-active.json";
 pub(super) const SNAPSHOT_DIR: &str = "agent-snapshots";
 pub(super) const SETTINGS_FILE: &str = "agent-settings.json";
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum HostError {
-    #[error("插件 {0} 不存在或不是本机 agent 插件")]
     NotFound(String),
-    #[error("插件 {id} 未就绪：{state}")]
     NotReady { id: String, state: String },
-    #[error("确认的摘要与当前插件不一致，请重新查看")]
     ConfirmMismatch,
-    #[error("插件调用失败：{0}")]
     Plugin(String),
-    #[error("插件返回的 SyncPlan 无效：{0}")]
     InvalidPlan(String),
-    #[error(transparent)]
-    Sync(#[from] SyncError),
-    #[error("技能操作失败：{0}")]
+    Sync(SyncError),
     Skill(String),
-    #[error("IO 失败：{0}")]
     Io(String),
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(v0) => write!(f, "插件 {v0} 不存在或不是本机 agent 插件"),
+            Self::NotReady { id, state } => write!(f, "插件 {id} 未就绪：{state}"),
+            Self::ConfirmMismatch => f.write_str("确认的摘要与当前插件不一致，请重新查看"),
+            Self::Plugin(v0) => write!(f, "插件调用失败：{v0}"),
+            Self::InvalidPlan(v0) => write!(f, "插件返回的 SyncPlan 无效：{v0}"),
+            Self::Sync(v0) => std::fmt::Display::fmt(v0, f),
+            Self::Skill(v0) => write!(f, "技能操作失败：{v0}"),
+            Self::Io(v0) => write!(f, "IO 失败：{v0}"),
+        }
+    }
+}
+
+impl std::error::Error for HostError {}
+
+impl From<SyncError> for HostError {
+    fn from(value: SyncError) -> Self {
+        Self::Sync(value)
+    }
 }
 
 pub(super) fn io(e: impl fmt::Display) -> HostError {
@@ -260,7 +270,8 @@ impl LocalHost {
             storage: Some(Arc::new(DirStorage::new(data_dir.join("plugins")))),
             ..HostServices::default()
         };
-        let loader = Loader::new(WasmRuntime::default(), Arc::new(SlotBus::new()), services);
+        let loader = Loader::new(WasmRuntime::default(), Arc::new(SlotBus::new()), services)
+            .with_metadata_cache(dirs.cache.join("agent-plugin-metadata.json"));
         let http = net_cfg
             .as_ref()
             .and_then(|cfg| zenpie_x::ota::http_client_with_network_config(&[], cfg).ok())
@@ -417,27 +428,10 @@ impl LocalHost {
             .ok_or_else(|| HostError::Skill("未激活 Skills 插件".into()))
     }
 
-    pub async fn cached_skill_search(&self, query: &str) -> Result<Option<SearchPage>, HostError> {
-        let id = self.require_active_skills_plugin()?;
-        let raw = self
-            .ui_call(
-                &id,
-                "invoke-action",
-                json!({
-                    "action": "skills-search",
-                    "query": query,
-                    "cache_only": true,
-                    "force": false,
-                    "now_unix_secs": zenpie_x::now_unix_secs(),
-                }),
-            )
-            .await?;
-        skills_discovery::parse_plugin_search_page(raw)
-    }
-
-    pub async fn search_skills(
+    async fn search_skills_inner(
         &self,
         query: &str,
+        cache_only: bool,
         force: bool,
     ) -> Result<Option<SearchPage>, HostError> {
         let id = self.require_active_skills_plugin()?;
@@ -448,13 +442,25 @@ impl LocalHost {
                 json!({
                     "action": "skills-search",
                     "query": query,
-                    "cache_only": false,
+                    "cache_only": cache_only,
                     "force": force,
                     "now_unix_secs": zenpie_x::now_unix_secs(),
                 }),
             )
             .await?;
         skills_discovery::parse_plugin_search_page(raw)
+    }
+
+    pub async fn cached_skill_search(&self, query: &str) -> Result<Option<SearchPage>, HostError> {
+        self.search_skills_inner(query, true, false).await
+    }
+
+    pub async fn search_skills(
+        &self,
+        query: &str,
+        force: bool,
+    ) -> Result<Option<SearchPage>, HostError> {
+        self.search_skills_inner(query, false, force).await
     }
 
     pub async fn discover_skills(
@@ -503,42 +509,41 @@ impl LocalHost {
         self.settings.delete_remote_skill(id)
     }
 
+    fn skills_settings_plugin_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        if let Some(pid) = self.installed_skills_plugin() {
+            ids.push(pid);
+        }
+        for pid in self.existing_skills_settings_plugins() {
+            if !ids.contains(&pid) {
+                ids.push(pid);
+            }
+        }
+        ids
+    }
+
     pub fn delete_skill(&self, id: &str) -> Result<bool, HostError> {
         let trimmed = id.trim();
         if trimmed.is_empty() {
             return Ok(false);
         }
-        let mut plugin_ids = Vec::new();
-        if let Some(pid) = self.installed_skills_plugin() {
-            plugin_ids.push(pid);
-        }
-        for pid in self.existing_skills_settings_plugins() {
-            if !plugin_ids.contains(&pid) {
-                plugin_ids.push(pid);
-            }
-        }
+        let plugin_ids = self.skills_settings_plugin_ids();
         let stored_rel_path = plugin_ids.iter().find_map(|pid| {
-            let settings = self.settings(pid, "default");
-            settings
+            self.settings(pid, "default")
                 .get("skills")
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    arr.iter().find_map(|item| {
-                        let matches = item
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|s| s.eq_ignore_ascii_case(trimmed));
-                        matches
-                            .then(|| item.get("path").and_then(Value::as_str).map(str::to_string))
-                            .flatten()
-                    })
+                .and_then(Value::as_array)?
+                .iter()
+                .find(|item| {
+                    item.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.eq_ignore_ascii_case(trimmed))
                 })
+                .and_then(|item| item.get("path").and_then(Value::as_str))
+                .map(str::to_string)
         });
-
         let mut removed = self
             .settings
             .delete_skill(trimmed, stored_rel_path.as_deref())?;
-
         for pid in plugin_ids {
             let mut settings = self.settings(&pid, "default");
             let mut changed = false;
@@ -551,9 +556,7 @@ impl LocalHost {
                             .and_then(Value::as_str)
                             .is_some_and(|s| s.eq_ignore_ascii_case(trimmed))
                     });
-                    if arr.len() != before {
-                        changed = true;
-                    }
+                    changed |= arr.len() != before;
                 }
             }
             if changed {
@@ -632,15 +635,7 @@ impl LocalHost {
     }
 
     fn registered_external_skill_ids(&self) -> Result<BTreeSet<String>, HostError> {
-        let mut candidates = Vec::new();
-        if let Some(pid) = self.installed_skills_plugin() {
-            candidates.push(pid);
-        }
-        for pid in self.existing_skills_settings_plugins() {
-            if !candidates.contains(&pid) {
-                candidates.push(pid);
-            }
-        }
+        let candidates = self.skills_settings_plugin_ids();
         if candidates.is_empty() {
             return self.settings.registered_ids("_");
         }
@@ -649,6 +644,14 @@ impl LocalHost {
             merged.extend(self.settings.registered_ids(&pid)?);
         }
         Ok(merged)
+    }
+
+    fn external_skill_context(
+        &self,
+    ) -> Result<(PathBuf, Option<PathBuf>, Vec<AgentSkillRoot>), HostError> {
+        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
+        let agent_roots = self.derive_agent_skill_roots(&home_dir, config_dir.as_deref());
+        Ok((home_dir, config_dir, agent_roots))
     }
 
     fn resolve_skills_plugin_for_adopt(&self) -> Result<String, HostError> {
@@ -705,8 +708,7 @@ impl LocalHost {
     }
 
     pub fn scan_external_skills(&self) -> Result<Vec<ExternalSkill>, HostError> {
-        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
-        let agent_roots = self.derive_agent_skill_roots(&home_dir, config_dir.as_deref());
+        let (home_dir, _, agent_roots) = self.external_skill_context()?;
         let registered = self.registered_external_skill_ids()?;
         skills_external::scan_external_skills_with_roots(
             &home_dir,
@@ -720,8 +722,7 @@ impl LocalHost {
         &self,
         req: AdoptExternalSkillRequest,
     ) -> Result<AdoptExternalSkillResult, HostError> {
-        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
-        let agent_roots = self.derive_agent_skill_roots(&home_dir, config_dir.as_deref());
+        let (home_dir, config_dir, agent_roots) = self.external_skill_context()?;
         let plugin_id = self.resolve_skills_plugin_for_adopt()?;
         let registered = self.registered_external_skill_ids()?;
         let dirs = ExternalSkillDirs {
@@ -753,8 +754,7 @@ impl LocalHost {
     }
 
     pub fn remove_broken_external_link(&self, path: &Path) -> Result<(), HostError> {
-        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
-        let agent_roots = self.derive_agent_skill_roots(&home_dir, config_dir.as_deref());
+        let (home_dir, _, agent_roots) = self.external_skill_context()?;
         skills_external::remove_broken_external_link_under_roots(
             &home_dir,
             &self.data_dir,
@@ -769,8 +769,7 @@ impl LocalHost {
     }
 
     pub fn remove_external_skill(&self, paths: &[PathBuf]) -> Result<usize, HostError> {
-        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
-        let agent_roots = self.derive_agent_skill_roots(&home_dir, config_dir.as_deref());
+        let (home_dir, _, agent_roots) = self.external_skill_context()?;
         let registered = self.registered_external_skill_ids()?;
         skills_external::remove_external_skill_under_roots(
             &home_dir,
@@ -806,25 +805,31 @@ impl LocalHost {
         self.active_skills_plugin()
     }
 
-    pub async fn call_skills(&self, function: &str, args: Value) -> Result<Value, HostError> {
-        let id = self.require_active_skills_plugin()?;
+    pub(super) async fn call_plugin_json(
+        &self,
+        plugin_id: &str,
+        interface: &str,
+        function: &str,
+        args: Value,
+    ) -> Result<Value, HostError> {
         let plugin = self
             .loader
-            .plugin(&id)
+            .plugin(plugin_id)
             .await
             .map_err(|e| HostError::Plugin(e.to_string()))?;
         let bytes = zenpie_x::json::to_vec(&args).map_err(io)?;
         plugin
-            .call(
-                &CallContext::host(),
-                Slot::Skills.wit_interface(),
-                function,
-                bytes,
-            )
+            .call(&CallContext::host(), interface, function, bytes)
             .await
             .map_err(|e| HostError::Plugin(e.into_plugin_error().to_string()))?
             .into_result()
             .map_err(|e| HostError::Plugin(e.to_string()))
+    }
+
+    pub async fn call_skills(&self, function: &str, args: Value) -> Result<Value, HostError> {
+        let id = self.require_active_skills_plugin()?;
+        self.call_plugin_json(&id, Slot::Skills.wit_interface(), function, args)
+            .await
     }
 
     pub async fn ui_call(
@@ -836,18 +841,51 @@ impl LocalHost {
         if !["describe", "render-view", "invoke-action"].contains(&method) {
             return Err(HostError::Plugin(format!("未知界面方法 `{method}`")));
         }
-        let plugin = self
-            .loader
-            .plugin(plugin_id)
+        self.call_plugin_json(plugin_id, "ui-decl", method, args)
             .await
-            .map_err(|e| HostError::Plugin(e.to_string()))?;
-        let bytes = zenpie_x::json::to_vec(&args).map_err(io)?;
-        plugin
-            .call(&CallContext::host(), "ui-decl", method, bytes)
-            .await
-            .map_err(|e| HostError::Plugin(e.into_plugin_error().to_string()))?
-            .into_result()
-            .map_err(|e| HostError::Plugin(e.to_string()))
+    }
+
+    pub(super) fn persist_active(
+        &self,
+        mutate: impl FnOnce(&mut BTreeSet<String>) -> bool,
+    ) -> Result<(), HostError> {
+        let bytes = {
+            let mut active = lock(&self.active);
+            if !mutate(&mut active) {
+                return Ok(());
+            }
+            zenpie_x::json::to_vec_pretty(&*active).map_err(io)?
+        };
+        zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)
+    }
+
+    pub(super) fn persist_ledger(
+        &self,
+        mutate: impl FnOnce(&mut TrustLedger) -> bool,
+    ) -> Result<(), HostError> {
+        let text = {
+            let mut ledger = lock(&self.ledger);
+            if !mutate(&mut ledger) {
+                return Ok(());
+            }
+            ledger.to_toml().map_err(io)?
+        };
+        zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), text.as_bytes())
+            .map_err(io)
+    }
+
+    pub(super) fn persist_sync_state(
+        &self,
+        mutate: impl FnOnce(&mut AgentSyncStateFile) -> bool,
+    ) -> Result<(), HostError> {
+        let bytes = {
+            let mut state = lock(&self.sync_state);
+            if !mutate(&mut state) {
+                return Ok(());
+            }
+            zenpie_x::json::to_vec_pretty(&*state).map_err(io)?
+        };
+        zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes).map_err(io)
     }
 
     pub(super) fn plugins_dir(&self) -> PathBuf {

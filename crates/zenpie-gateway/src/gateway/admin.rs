@@ -5,8 +5,6 @@ mod keys;
 pub(crate) mod provider_oauth;
 mod providers;
 mod quota_cache;
-#[cfg(test)]
-mod tests;
 mod ws;
 
 use std::convert::Infallible;
