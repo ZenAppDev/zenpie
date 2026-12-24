@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-24
+
 ### Changed
 
 - 全仓精简 30%+ 代码量（`cargo fmt` 后总行数 `292,137 -> 204,200`，`-30.10%`；非空非纯括号实质 Rust 行 `220,459 -> 153,838`，`-30.22%`），并将 `desktop-widgets` 与 `desktop-pages` 合并回 `crates/zenpie-desktop/src/ui/`。
@@ -588,7 +590,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/ZenAppDev/zenpie/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/ZenAppDev/zenpie/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ZenAppDev/zenpie/compare/v0.1.9...v0.2.0
