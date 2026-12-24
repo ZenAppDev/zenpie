@@ -120,6 +120,27 @@ pub(super) unsafe fn msg_id_ptr(
 }
 
 #[inline]
+pub(super) unsafe fn msg_id_ptr_ptr(
+    receiver: *mut c_void,
+    selector: *mut c_void,
+    arg1: *const c_void,
+    arg2: *const c_void,
+) -> *mut c_void {
+    let f = unsafe {
+        std::mem::transmute::<
+            *const (),
+            unsafe extern "C" fn(
+                *mut c_void,
+                *mut c_void,
+                *const c_void,
+                *const c_void,
+            ) -> *mut c_void,
+        >(objc_msgSend as *const ())
+    };
+    unsafe { f(receiver, selector, arg1, arg2) }
+}
+
+#[inline]
 pub(super) unsafe fn msg_id_usize(
     receiver: *mut c_void,
     selector: *mut c_void,
@@ -212,6 +233,22 @@ pub(super) unsafe fn msg_void_ptr(
         >(objc_msgSend as *const ())
     };
     unsafe { f(receiver, selector, arg) };
+}
+
+#[inline]
+pub(super) unsafe fn msg_void_ptr_usize(
+    receiver: *mut c_void,
+    selector: *mut c_void,
+    arg1: *const c_void,
+    arg2: usize,
+) {
+    let f = unsafe {
+        std::mem::transmute::<
+            *const (),
+            unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void, usize),
+        >(objc_msgSend as *const ())
+    };
+    unsafe { f(receiver, selector, arg1, arg2) };
 }
 
 #[inline]
@@ -321,6 +358,16 @@ pub(super) unsafe fn msg_u32(receiver: *mut c_void, selector: *mut c_void) -> u3
 pub(super) unsafe fn msg_i32(receiver: *mut c_void, selector: *mut c_void) -> i32 {
     let f = unsafe {
         std::mem::transmute::<*const (), unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32>(
+            objc_msgSend as *const (),
+        )
+    };
+    unsafe { f(receiver, selector) }
+}
+
+#[inline]
+pub(super) unsafe fn msg_isize(receiver: *mut c_void, selector: *mut c_void) -> isize {
+    let f = unsafe {
+        std::mem::transmute::<*const (), unsafe extern "C" fn(*mut c_void, *mut c_void) -> isize>(
             objc_msgSend as *const (),
         )
     };
