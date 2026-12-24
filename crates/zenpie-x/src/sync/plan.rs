@@ -286,6 +286,8 @@ pub struct SyncState {
     pub pending_agent_active: Vec<String>,
     #[serde(default)]
     pub pending_sync_agents: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agents: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for SyncState {
@@ -304,6 +306,7 @@ impl Default for SyncState {
             pending_install_plugins: Vec::new(),
             pending_agent_active: Vec::new(),
             pending_sync_agents: Vec::new(),
+            agents: BTreeMap::new(),
         }
     }
 }
@@ -314,7 +317,21 @@ impl SyncState {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), SyncError> {
-        let val = crate::json::to_value(self).map_err(|e| SyncError::Invalid(e.to_string()))?;
+        let mut merged = self.clone();
+        if path.is_file() {
+            merged.agents = Self::load(path).agents;
+        }
+        let val = crate::json::to_value(&merged).map_err(|e| SyncError::Invalid(e.to_string()))?;
+        atomic_write(path, &canonical_json_bytes(&val)).map_err(|e| SyncError::Io(e.to_string()))
+    }
+
+    pub fn save_agents(
+        path: &Path,
+        agents: BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), SyncError> {
+        let mut state = Self::load(path);
+        state.agents = agents;
+        let val = crate::json::to_value(&state).map_err(|e| SyncError::Invalid(e.to_string()))?;
         atomic_write(path, &canonical_json_bytes(&val)).map_err(|e| SyncError::Io(e.to_string()))
     }
 }

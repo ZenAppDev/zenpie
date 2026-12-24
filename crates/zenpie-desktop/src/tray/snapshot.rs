@@ -129,8 +129,8 @@ fn capture_agent_disk_stamp(dirs: &Dirs) -> LocalAgentDiskStamp {
     LocalAgentDiskStamp {
         state_files: [
             FileStamp::of(&dirs.data.join("agent-active.json")),
-            FileStamp::of(&dirs.data.join("agent-trust-ledger.toml")),
-            FileStamp::of(&dirs.agent_sync_state_path()),
+            FileStamp::of(&dirs.trust_ledger_path()),
+            FileStamp::of(&dirs.sync_state_path()),
             FileStamp::of_with_content(&plugins_dir.join(".local-rev")),
         ],
         plugins_dir: FileStamp::of(&plugins_dir),
@@ -273,7 +273,7 @@ fn build_agent_items_with_traffic(
     traffic_agents: &BTreeMap<String, Option<String>>,
 ) -> Vec<TrayAgentItem> {
     let policies = load_agent_sync_policies(&dirs.config);
-    let disk_synced = load_disk_synced_agent_ids(&dirs.agent_sync_state_path());
+    let disk_synced = load_disk_synced_agent_ids(&dirs.sync_state_path());
     let default_route = router
         .and_then(|r| {
             r.default_route

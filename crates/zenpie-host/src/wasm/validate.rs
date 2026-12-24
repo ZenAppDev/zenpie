@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use wasmi::{ExternType, Module, ValType};
 use zenpie_abi::core::{
-    self, AbiGeneration, CUSTOM_SECTION, CoreSig, CoreType, EXPORT_ALLOC, EXPORT_FREE,
-    EXPORT_MEMORY, SIG_ALLOC, SIG_FREE, SIG_JSON, World,
+    self, CUSTOM_SECTION, CoreSig, CoreType, EXPORT_ALLOC, EXPORT_FREE, EXPORT_MEMORY, SIG_ALLOC,
+    SIG_FREE, SIG_JSON, World,
 };
 
 use crate::{Manifest, Slot};
@@ -125,12 +125,6 @@ pub struct AbiSection {
     pub sdk: String,
 }
 
-impl AbiSection {
-    pub fn generation(&self) -> Option<&'static AbiGeneration> {
-        core::generation(&self.abi, &self.wit)
-    }
-}
-
 fn core_val_type(t: &CoreType) -> ValType {
     match t {
         CoreType::I32 => ValType::I32,
@@ -224,29 +218,22 @@ pub fn validate_module(
     };
     let section: AbiSection = zenpie_x::json::from_slice(data)
         .map_err(|e| LoadError::AbiSectionInvalid(e.to_string()))?;
-    let generation = match core::generation(&section.abi, &section.wit) {
-        Some(g) if section.abi == manifest.abi_version => g,
-        _ => {
-            return Err(LoadError::AbiIncompatible {
-                abi: section.abi,
-                wit: section.wit,
-                manifest: manifest.abi_version.clone(),
-            });
-        }
-    };
+    if section.abi != core::ABI_VERSION
+        || section.wit != core::WIT_PACKAGE
+        || section.abi != manifest.abi_version
+    {
+        return Err(LoadError::AbiIncompatible {
+            abi: section.abi,
+            wit: section.wit,
+            manifest: manifest.abi_version.clone(),
+        });
+    }
     let declared: BTreeSet<&str> = section.worlds.iter().map(String::as_str).collect();
     let required = required_worlds(manifest);
     for (slot, world) in &required {
         if !declared.contains(world.name) {
             return Err(LoadError::AbiWorldMissing {
                 slot: slot.as_str().to_string(),
-            });
-        }
-        if !core::world_supported_in_generation(world.name, generation) {
-            return Err(LoadError::AbiIncompatible {
-                abi: section.abi,
-                wit: section.wit,
-                manifest: manifest.abi_version.clone(),
             });
         }
     }
@@ -261,13 +248,13 @@ pub fn validate_module(
             module: m.to_string(),
             name: n.to_string(),
         };
-        if generation.is_local_probe(m) && !local_allowed {
+        if core::is_local_probe(m) && !local_allowed {
             return Err(unknown());
         }
-        if m == generation.host_module && n == "mcp-stdio-call" && !mcp_stdio_allowed {
+        if m == core::HOST_MODULE && n == "mcp-stdio-call" && !mcp_stdio_allowed {
             return Err(unknown());
         }
-        let entry = generation.import(m, n).ok_or_else(unknown)?;
+        let entry = core::import(m, n).ok_or_else(unknown)?;
         if !func_matches(import.ty(), entry.sig) {
             return Err(LoadError::AbiImportSignature {
                 module: m.to_string(),
@@ -311,7 +298,7 @@ pub fn validate_module(
                 ui_validated = true;
             }
             for f in iface.functions {
-                let name = generation.export_name(iface.name, f);
+                let name = core::export_name(iface.name, f);
                 let ty =
                     export_ty(&name).ok_or_else(|| LoadError::AbiExportMissing(name.clone()))?;
                 if !func_matches(&ty, SIG_JSON) {
@@ -322,7 +309,7 @@ pub fn validate_module(
     }
     if wants_ui && !ui_validated {
         for f in core::UI_DECL.functions {
-            let name = generation.export_name(core::UI_DECL.name, f);
+            let name = core::export_name(core::UI_DECL.name, f);
             let ty = export_ty(&name).ok_or_else(|| LoadError::AbiExportMissing(name.clone()))?;
             if !func_matches(&ty, SIG_JSON) {
                 return Err(LoadError::AbiExportSignature(name));

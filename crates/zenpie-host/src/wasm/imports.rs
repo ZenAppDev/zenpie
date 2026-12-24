@@ -8,8 +8,7 @@ use tokio::sync::mpsc::error::TrySendError;
 use wasmi::errors::HostError;
 use wasmi::{Caller, Engine, Error, Linker, Memory, StoreLimits};
 use zenpie_abi::core::{
-    ABI_MODULE, CURRENT, GENERATIONS, HOST_MODULE, LOCAL_PROBE_MODULE, MAX_MESSAGE_BYTES,
-    STATUS_NONE,
+    ABI_MODULE, HOST_MODULE, LOCAL_PROBE_MODULE, MAX_MESSAGE_BYTES, STATUS_NONE,
 };
 
 use super::body::{Body, BodyTable, TryNextChunk};
@@ -710,16 +709,6 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
             Err(Error::host(Suspend))
         },
     )?;
-
-    for g in GENERATIONS.iter().filter(|g| **g != CURRENT) {
-        for (from, to) in [
-            (HOST_MODULE, g.host_module),
-            (LOCAL_PROBE_MODULE, g.local_probe_module),
-            (ABI_MODULE, g.abi_module),
-        ] {
-            l.alias_module(from, to)?;
-        }
-    }
 
     Ok(l)
 }

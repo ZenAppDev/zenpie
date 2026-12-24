@@ -165,7 +165,6 @@ pub(super) struct SyncWorker {
     pub(super) host: Option<Arc<LocalHost>>,
     pub(super) host_stamp: LocalAgentDiskStamp,
     pub(super) updater: Option<DesktopUpdater>,
-    pub(super) ota_owner_lock: Option<zenpie_x::ota::OtaLock>,
     pub(super) idle_ota_guard: IdleAutoUpdateGuard,
     pub(super) idle_ota_earliest_at: Option<tokio::time::Instant>,
     pub(super) cached_update_prefs: Option<UpdatePreferences>,
@@ -201,7 +200,6 @@ impl SyncWorker {
             host: None,
             host_stamp: LocalAgentDiskStamp::default(),
             updater: None,
-            ota_owner_lock: None,
             idle_ota_guard: IdleAutoUpdateGuard::default(),
             idle_ota_earliest_at: None,
             cached_update_prefs,
@@ -302,7 +300,6 @@ impl SyncWorker {
         self.host = open_local_host_refreshed(&self.dirs).await;
         self.host_stamp = capture_agent_disk_stamp_async(&self.dirs).await;
 
-        self.ensure_ota_owner_lock();
         if !DesktopUpdater::auto_disabled()
             && let Ok(mut u) = DesktopUpdater::for_current_process_dirs(self.dirs.clone())
         {
@@ -865,7 +862,6 @@ impl SyncWorker {
     ) {
         self.stream = None;
         self.host = None;
-        self.ota_owner_lock = None;
         self.updater = None;
         let active_admin = self.admin.take();
         if scope.should_stop_daemon(self.owned_daemon)

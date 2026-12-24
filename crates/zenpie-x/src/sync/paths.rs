@@ -20,13 +20,11 @@ const WIN_RESERVED: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
-const FORBIDDEN_EXACT: [&str; 21] = [
+const FORBIDDEN_EXACT: [&str; 19] = [
     "data/instance.json",
     "instance.json",
     "data/trust-ledger.toml",
     "trust-ledger.toml",
-    "data/agent-trust-ledger.toml",
-    "agent-trust-ledger.toml",
     "data/master.key",
     "master.key",
     "data/sync.key",

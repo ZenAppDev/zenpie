@@ -170,37 +170,10 @@ pub(super) fn safe_mode(state_dir: PathBuf, command: SafeModeCommand) -> ExitCod
     }
 }
 
-pub(super) fn preview_dev_then_apply(
-    home: Option<&PathBuf>,
-    dir: &Path,
-    sha256: Option<&str>,
-) -> ExitCode {
-    let abs = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let diff = match ipc(
-        home,
-        serde_json::json!({"cmd": "plugins.preview-dev", "dir": abs.to_string_lossy()}),
-    ) {
-        Ok(d) => d,
-        Err(e) => return fail(e),
-    };
-    let Some(confirmed) = sha256 else {
-        eprintln!("请核对下方的权限变更，确认后传入 --sha256 <new_combined_sha256> 完成安装：");
-        return print_json(&diff);
-    };
-    let Some(id) = diff.get("id").and_then(serde_json::Value::as_str) else {
-        return fail("预览响应缺少插件 id");
-    };
-    ipc_print(
-        home,
-        serde_json::json!({"cmd": "plugins.apply", "id": id, "sha256": confirmed}),
-    )
-}
-
-pub(super) fn preview_then_apply(
+pub(super) fn install_or_update(
     home: Option<&PathBuf>,
     id: &str,
     source: Option<&str>,
-    sha256: Option<&str>,
 ) -> ExitCode {
     let diff = match ipc(
         home,
@@ -209,13 +182,15 @@ pub(super) fn preview_then_apply(
         Ok(d) => d,
         Err(e) => return fail(e),
     };
-    let Some(confirmed) = sha256 else {
-        eprintln!("请核对下方的权限变更，确认后传入 --sha256 <new_combined_sha256> 完成安装：");
-        return print_json(&diff);
+    let Some(sha256) = diff
+        .get("new_combined_sha256")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return fail("预览响应缺少 new_combined_sha256");
     };
     ipc_print(
         home,
-        serde_json::json!({"cmd": "plugins.apply", "id": id, "sha256": confirmed}),
+        serde_json::json!({"cmd": "plugins.apply", "id": id, "sha256": sha256}),
     )
 }
 

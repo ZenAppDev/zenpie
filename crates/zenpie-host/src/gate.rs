@@ -105,6 +105,27 @@ impl TrustLedger {
     pub fn to_toml(&self) -> Result<String, String> {
         toml_edit::ser::to_string_pretty(self).map_err(|e| e.to_string())
     }
+
+    pub fn load_file(path: &std::path::Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::from_toml(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::new()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub fn mutate_file(
+        path: &std::path::Path,
+        mutate: impl FnOnce(&mut Self) -> bool,
+    ) -> Result<Self, String> {
+        let mut ledger = Self::load_file(path)?;
+        if !mutate(&mut ledger) {
+            return Ok(ledger);
+        }
+        let text = ledger.to_toml()?;
+        zenpie_x::atomic_write_restricted(path, text.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(ledger)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

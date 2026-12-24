@@ -424,11 +424,8 @@ impl Shared {
             .with_crash_guard(Arc::clone(&guard))
             .with_metadata_cache(dirs.cache.join("plugin-metadata.json"))
             .with_allocator_collect_hook(collect_allocator_memory);
-        let ledger = match std::fs::read_to_string(dirs.data.join("trust-ledger.toml")) {
-            Ok(text) => TrustLedger::from_toml(&text).map_err(GatewayError::Config)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => TrustLedger::new(),
-            Err(e) => return Err(GatewayError::Config(e.to_string())),
-        };
+        let ledger =
+            TrustLedger::load_file(&dirs.trust_ledger_path()).map_err(GatewayError::Config)?;
         let _ = zenpie_host::discovery::Staged::cleanup_stale_staging_dirs(
             &dirs.plugins(),
             Duration::from_secs(3600),
@@ -937,13 +934,15 @@ impl Shared {
         self.logs.flush();
     }
 
-    pub(crate) fn save_ledger(&self) -> Result<(), GatewayError> {
-        let text = lock(&self.ledger).to_toml().map_err(GatewayError::Config)?;
-        zenpie_x::atomic_write_restricted(
-            &self.dirs.data.join("trust-ledger.toml"),
-            text.as_bytes(),
-        )
-        .map_err(|e| GatewayError::Config(e.to_string()))
+    pub(crate) fn mutate_ledger(
+        &self,
+        mutate: impl FnOnce(&mut TrustLedger) -> bool,
+    ) -> Result<(), GatewayError> {
+        let mut guard = lock(&self.ledger);
+        let updated = TrustLedger::mutate_file(&self.dirs.trust_ledger_path(), mutate)
+            .map_err(GatewayError::Config)?;
+        *guard = updated;
+        Ok(())
     }
 }
 

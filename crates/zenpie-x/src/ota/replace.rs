@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::{suffixed, unique_stamp};
 
 use super::archive::sha256_file;
-use super::locks::{OtaLock, OtaLockKind, open_lock_file};
+use super::locks::{OtaLock, open_lock_file};
 use super::reconcile::clean_staging_files;
 use super::status::{
     BlockedVersions, OtaPhase, OtaStatus, PendingHealth, STARTUP_HEALTH_TIMEOUT_SECS,
@@ -174,7 +174,7 @@ pub fn apply_manifest_with_options(
         .parent()
         .ok_or_else(|| OtaError::InvalidManifest("清单缺少父目录".into()))?;
     let data_dir = update_dir.parent();
-    let apply_lock = OtaLock::acquire_blocking(update_dir, OtaLockKind::Apply, APPLY_LOCK_TIMEOUT)?;
+    let apply_lock = OtaLock::acquire_blocking(update_dir, APPLY_LOCK_TIMEOUT)?;
     let lock_path = lock_path_for(&manifest.entries[0].target_path);
     let lock_file = open_lock_file(&lock_path).map_err(|e| io_path(&lock_path, e))?;
     lock_file
@@ -231,8 +231,7 @@ pub fn apply_manifest_with_options(
             "新版本 v{} 启动健康检查失败（{} 秒内未确认就绪），已自动回滚",
             manifest.version, STARTUP_HEALTH_TIMEOUT_SECS
         );
-        let _rollback_lock =
-            OtaLock::acquire_blocking(update_dir, OtaLockKind::Apply, APPLY_LOCK_TIMEOUT);
+        let _rollback_lock = OtaLock::acquire_blocking(update_dir, APPLY_LOCK_TIMEOUT);
         restore_backups(&backed_up);
         let _ = crate::remove_if_exists(&PendingHealth::path(data_dir));
         BlockedVersions::block(data_dir, &manifest.version, &reason);

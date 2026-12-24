@@ -604,10 +604,7 @@ impl WasmPlugin {
         table: BodyTable,
         args: Vec<u8>,
     ) -> Result<CallOutput, CallError> {
-        let export = self.module.abi().generation().map_or_else(
-            || core::export_name(interface, function),
-            |g| g.export_name(interface, function),
-        );
+        let export = core::export_name(interface, function);
         let timeout_deadline = Instant::now() + self.call_timeout;
         let deadline = ctx
             .deadline()

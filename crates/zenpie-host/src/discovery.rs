@@ -26,7 +26,7 @@ pub use catalog::{
 pub use staging::{
     Staged, UpdateDiff, apply, check_min_host_version, download, has_rollback_snapshot,
     load_valid_staged, remove_staged_meta, resolve_standalone_release, rollback, save_staged_meta,
-    stage_archive, stage_dir, stage_standalone_archive, validate_download_url,
+    stage_archive, stage_standalone_archive, validate_download_url,
 };
 
 pub const OFFICIAL_SOURCE_ID: &str = "official";

@@ -127,17 +127,14 @@ pub(crate) enum PluginsCommand {
     },
     CheckUpdates,
     Install {
-        id: Option<String>,
-        dev: Option<PathBuf>,
+        id: String,
         source: Option<String>,
-        sha256: Option<String>,
     },
     Remove {
         id: String,
     },
     Update {
         id: Option<String>,
-        sha256: Option<String>,
         yes_unchanged_perms: bool,
     },
     Rollback {
@@ -516,18 +513,9 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
         PluginsCommand::CheckUpdates => {
             ipc_print(home, serde_json::json!({"cmd": "plugins.check-updates"}))
         }
-        PluginsCommand::Install {
-            dev: Some(dir),
-            sha256,
-            ..
-        } => plugins_mcp::preview_dev_then_apply(home, &dir, sha256.as_deref()),
-        PluginsCommand::Install {
-            id: Some(id),
-            source,
-            sha256,
-            ..
-        } => plugins_mcp::preview_then_apply(home, &id, source.as_deref(), sha256.as_deref()),
-        PluginsCommand::Install { .. } => fail("需要插件 id 或 --dev <dir>"),
+        PluginsCommand::Install { id, source } => {
+            plugins_mcp::install_or_update(home, &id, source.as_deref())
+        }
         PluginsCommand::Remove { id } => ipc_id(home, "plugins.remove", id),
         PluginsCommand::Update {
             yes_unchanged_perms: true,
@@ -536,11 +524,9 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
         PluginsCommand::Update { id: None, .. } => {
             fail("请提供插件 id，或传入 --yes-unchanged-perms 一键更新常规插件")
         }
-        PluginsCommand::Update {
-            id: Some(id),
-            sha256,
-            ..
-        } => plugins_mcp::preview_then_apply(home, &id, None, sha256.as_deref()),
+        PluginsCommand::Update { id: Some(id), .. } => {
+            plugins_mcp::install_or_update(home, &id, None)
+        }
         PluginsCommand::Rollback { id } => ipc_id(home, "plugins.rollback", id),
         PluginsCommand::Pin { id } => ipc_id(home, "plugins.pin", id),
         PluginsCommand::Unpin { id } => ipc_id(home, "plugins.unpin", id),

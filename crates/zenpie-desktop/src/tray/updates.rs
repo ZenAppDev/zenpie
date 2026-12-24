@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use zenpie_x::ota::{MAX_AUTO_APPLY_FAILURES, OtaLock, OtaLockKind, OtaMachine, UpdateState};
+use zenpie_x::ota::{MAX_AUTO_APPLY_FAILURES, OtaMachine, UpdateState};
 
 use crate::plugins::PluginCenter;
 use crate::tray_memory::collect_allocator_memory;
@@ -44,15 +44,6 @@ async fn query_gui_ipc_status(runtime_dir: &Path) -> Option<bool> {
 }
 
 impl SyncWorker {
-    pub(super) fn ensure_ota_owner_lock(&mut self) -> bool {
-        if self.ota_owner_lock.is_some() {
-            return true;
-        }
-        self.ota_owner_lock =
-            OtaLock::try_acquire(&self.dirs.data.join("update"), OtaLockKind::Owner);
-        self.ota_owner_lock.is_some()
-    }
-
     pub(super) fn record_initial_update_state(&mut self, u: DesktopUpdater, state: UpdateState) {
         match state {
             UpdateState::Ready(prep) => {
@@ -254,9 +245,6 @@ impl SyncWorker {
         if self.store.read(|s| s.update_phase.is_busy()) {
             return;
         }
-        if !self.ensure_ota_owner_lock() {
-            return;
-        }
         let prefs = self.refresh_cached_update_prefs();
         if !prefs.auto_check {
             return;
@@ -299,9 +287,6 @@ impl SyncWorker {
             || !prefs.auto_check
             || !prefs.auto_apply_when_idle
         {
-            return;
-        }
-        if !self.ensure_ota_owner_lock() {
             return;
         }
         let grace = Duration::from_secs(DEFAULT_IDLE_AUTO_UPDATE_SECS);
@@ -443,7 +428,6 @@ impl SyncWorker {
         };
         match apply_res {
             Ok(armed) => {
-                self.ota_owner_lock = None;
                 armed.keep_until_exit();
                 apply_lock.keep_until_exit();
                 tracing::info!(
@@ -621,7 +605,6 @@ impl SyncWorker {
             };
             match apply_res {
                 Ok(armed) => {
-                    self.ota_owner_lock = None;
                     armed.keep_until_exit();
                     apply_lock.keep_until_exit();
                     self.store.update(|s| {

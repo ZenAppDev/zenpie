@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 插件宿主与 SDK 移除 ABI 1.0 兼容层（`zenpie:plugin/host@1.0.0`），统一仅支持最新 ABI 1.1（`zenpie:plugin/host@1.1.0`）。
+- 简化 CLI `zenpie plugins install` / `update`：移除两步 `--sha256` 确认流程与 `--dev <目录>` 本地安装入口，改为一步直接安装与更新。
+- 精简本机状态与锁文件：合并 `data/agent-trust-ledger.toml` 至 `data/trust-ledger.toml`，合并 `state/agent-sync-state.json` 至 `state/sync-state.json`，并将 OTA 三把锁（`stage.lock` / `apply.lock` / `owner.lock`）合并为单一 `data/update/update.lock`。
+
 ## [0.2.4] - 2026-12-24
 
 ### Added
