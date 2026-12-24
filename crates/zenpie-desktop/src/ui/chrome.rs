@@ -271,7 +271,11 @@ impl ShellView {
         let p = *self.palette();
         let insets = ui.title_bar_insets();
         let left_pad = if insets.left > 0.0 {
-            insets.left
+            if cfg!(target_os = "macos") {
+                insets.left
+            } else {
+                insets.left + 8.0
+            }
         } else if cfg!(target_os = "macos") {
             size::MACOS_TRAFFIC_LIGHTS + 8.0
         } else {

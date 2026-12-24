@@ -10,14 +10,18 @@ use zenpie_desktop::tokens::WindowBackdrop;
 
 use super::macos_objc::{
     AutoreleasePool, class, msg_add_subview_positioned, msg_bool_ptr, msg_id, msg_id_ptr,
-    msg_id_rect, msg_id_usize, msg_rect, msg_usize, msg_void, msg_void_bool, msg_void_f64,
-    msg_void_isize, msg_void_ptr, msg_void_rect, msg_void_usize, ns_string, sel,
+    msg_id_ptr_ptr, msg_id_rect, msg_id_usize, msg_isize, msg_rect, msg_usize, msg_void,
+    msg_void_bool, msg_void_f64, msg_void_isize, msg_void_ptr, msg_void_ptr_usize, msg_void_rect,
+    msg_void_usize, ns_string, sel,
 };
 
 const NS_WINDOW_BELOW: isize = -1;
 const NS_WINDOW_STYLE_MASK_TITLED: usize = 1 << 0;
 const NS_WINDOW_STYLE_MASK_FULL_SIZE_CONTENT_VIEW: usize = 1 << 15;
 const NS_WINDOW_TOOLBAR_STYLE_UNIFIED: isize = 3;
+const NS_TOOLBAR_DISPLAY_MODE_ICON_ONLY: usize = 2;
+const NS_TITLEBAR_SEPARATOR_STYLE_NONE: isize = 1;
+const NS_POST_ASAP: usize = 2;
 const NS_VISUAL_EFFECT_BLENDING_BEHIND_WINDOW: isize = 0;
 const NS_VISUAL_EFFECT_STATE_ACTIVE: isize = 1;
 const NS_VISUAL_EFFECT_MATERIAL_POPOVER: isize = 6;
@@ -25,36 +29,105 @@ const NS_VISUAL_EFFECT_MATERIAL_HUD_WINDOW: isize = 13;
 const NS_VIEW_WIDTH_HEIGHT_SIZABLE: usize = 2 | 16;
 const BACKDROP_VIEW_ID: &CStr = c"ZenPieBackdropEffectView";
 const UNIFIED_TOOLBAR_ID: &CStr = c"ZenPieUnifiedTitlebar";
+const VIEW_FRAME_DID_CHANGE_NOTIFICATION: &CStr = c"NSViewFrameDidChangeNotification";
 
-unsafe fn ensure_unified_titlebar(ns_window: *mut c_void, style_mask: usize) {
+unsafe fn enqueue_content_view_frame_change(content_view: *mut c_void) {
+    let notif_cls = unsafe { class(c"NSNotification") };
+    let queue_cls = unsafe { class(c"NSNotificationQueue") };
+    let name = unsafe { ns_string(VIEW_FRAME_DID_CHANGE_NOTIFICATION) };
+    if notif_cls.is_null() || queue_cls.is_null() || name.is_null() {
+        return;
+    }
+    let notif = unsafe {
+        msg_id_ptr_ptr(
+            notif_cls,
+            sel(c"notificationWithName:object:"),
+            name,
+            content_view,
+        )
+    };
+    let queue = unsafe { msg_id(queue_cls, sel(c"defaultQueue")) };
+    if !notif.is_null() && !queue.is_null() {
+        unsafe {
+            msg_void_ptr_usize(
+                queue,
+                sel(c"enqueueNotification:postingStyle:"),
+                notif,
+                NS_POST_ASAP,
+            );
+        }
+    }
+}
+
+unsafe fn ensure_unified_titlebar(
+    ns_window: *mut c_void,
+    content_view: *mut c_void,
+    style_mask: usize,
+) {
     if (style_mask & NS_WINDOW_STYLE_MASK_TITLED) == 0
         || (style_mask & NS_WINDOW_STYLE_MASK_FULL_SIZE_CONTENT_VIEW) == 0
     {
         return;
     }
+    let set_style_sel = unsafe { sel(c"setToolbarStyle:") };
+    if !unsafe { msg_bool_ptr(ns_window, sel(c"respondsToSelector:"), set_style_sel) } {
+        return;
+    }
+
+    let mut attached_toolbar = false;
     let existing = unsafe { msg_id(ns_window, sel(c"toolbar")) };
     if existing.is_null() {
         let tb_cls = unsafe { class(c"NSToolbar") };
         let tb_id = unsafe { ns_string(UNIFIED_TOOLBAR_ID) };
         if !tb_cls.is_null() && !tb_id.is_null() {
             let alloc = unsafe { msg_id(tb_cls, sel(c"alloc")) };
-            let tb = unsafe { msg_id_ptr(alloc, sel(c"initWithIdentifier:"), tb_id) };
-            if !tb.is_null() {
-                unsafe {
-                    let sep_sel = sel(c"setShowsBaselineSeparator:");
-                    if msg_bool_ptr(tb, sel(c"respondsToSelector:"), sep_sel) {
-                        msg_void_bool(tb, sep_sel, false);
+            if !alloc.is_null() {
+                let tb = unsafe { msg_id_ptr(alloc, sel(c"initWithIdentifier:"), tb_id) };
+                if !tb.is_null() {
+                    unsafe {
+                        msg_void_usize(
+                            tb,
+                            sel(c"setDisplayMode:"),
+                            NS_TOOLBAR_DISPLAY_MODE_ICON_ONLY,
+                        );
+                        let sep_sel = sel(c"setShowsBaselineSeparator:");
+                        if msg_bool_ptr(tb, sel(c"respondsToSelector:"), sep_sel) {
+                            msg_void_bool(tb, sep_sel, false);
+                        }
+                        msg_void_ptr(ns_window, sel(c"setToolbar:"), tb);
+                        let _: *mut c_void = msg_id(tb, sel(c"autorelease"));
                     }
-                    msg_void_ptr(ns_window, sel(c"setToolbar:"), tb);
-                    let _: *mut c_void = msg_id(tb, sel(c"autorelease"));
+                    attached_toolbar = true;
                 }
             }
         }
     }
-    let set_style_sel = unsafe { sel(c"setToolbarStyle:") };
-    if unsafe { msg_bool_ptr(ns_window, sel(c"respondsToSelector:"), set_style_sel) } {
+
+    let style_sel = unsafe { sel(c"toolbarStyle") };
+    let needs_style = !unsafe { msg_bool_ptr(ns_window, sel(c"respondsToSelector:"), style_sel) }
+        || unsafe { msg_isize(ns_window, style_sel) } != NS_WINDOW_TOOLBAR_STYLE_UNIFIED;
+    if needs_style {
         unsafe {
             msg_void_isize(ns_window, set_style_sel, NS_WINDOW_TOOLBAR_STYLE_UNIFIED);
+        }
+    }
+
+    let set_sep_sel = unsafe { sel(c"setTitlebarSeparatorStyle:") };
+    if unsafe { msg_bool_ptr(ns_window, sel(c"respondsToSelector:"), set_sep_sel) } {
+        let sep_sel = unsafe { sel(c"titlebarSeparatorStyle") };
+        let needs_sep = !unsafe { msg_bool_ptr(ns_window, sel(c"respondsToSelector:"), sep_sel) }
+            || unsafe { msg_isize(ns_window, sep_sel) } != NS_TITLEBAR_SEPARATOR_STYLE_NONE;
+        if needs_sep {
+            unsafe {
+                msg_void_isize(ns_window, set_sep_sel, NS_TITLEBAR_SEPARATOR_STYLE_NONE);
+            }
+        }
+    }
+
+    if attached_toolbar {
+        unsafe {
+            msg_void(ns_window, sel(c"layoutIfNeeded"));
+            enqueue_content_view_frame_change(content_view);
         }
     }
 }
@@ -122,9 +195,7 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
         }
         let style_mask = msg_usize(ns_window, sel(c"styleMask"));
         let is_titled = (style_mask & NS_WINDOW_STYLE_MASK_TITLED) != 0;
-        if is_titled {
-            ensure_unified_titlebar(ns_window, style_mask);
-        }
+        ensure_unified_titlebar(ns_window, content_view, style_mask);
         let id_str = ns_string(BACKDROP_VIEW_ID);
         let existing = find_backdrop_view(host_view, id_str);
 
