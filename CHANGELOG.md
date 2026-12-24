@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.5-rc.3] - 2026-12-24
+
 ### Changed
 
 - 插件宿主与 SDK 移除 ABI 1.0 兼容层（`zenpie:plugin/host@1.0.0`），统一仅支持最新 ABI 1.1（`zenpie:plugin/host@1.1.0`）。
@@ -617,7 +619,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.5-rc.3...HEAD
+[0.2.5-rc.3]: https://github.com/ZenAppDev/zenpie/compare/v0.2.5-rc.2...v0.2.5-rc.3
 [0.2.4]: https://github.com/ZenAppDev/zenpie/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/ZenAppDev/zenpie/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/ZenAppDev/zenpie/compare/v0.2.1...v0.2.2
