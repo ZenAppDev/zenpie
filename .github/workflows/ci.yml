@@ -23,6 +23,10 @@ on:
           - none
           - rc
           - stable
+      docker_tag:
+        description: "Rebuild & push Docker image only for an existing tag (e.g. v0.2.4-rc.2)"
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -45,7 +49,7 @@ jobs:
   checks:
     if: >-
       (github.event_name == 'pull_request' && github.event.action != 'labeled')
-      || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none')
+      || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none' && inputs.docker_tag == '')
       || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]')
     name: Checks (fmt, check, macOS cross-check)
     runs-on: ubuntu-latest
@@ -70,13 +74,14 @@ jobs:
       (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
         && (contains(toJSON(github.event.commits.*.message), '[release]')
             || contains(toJSON(github.event.commits.*.message), '[release:rc]')))
-      || (github.event_name == 'workflow_dispatch' && inputs.release_mode != 'none')
+      || (github.event_name == 'workflow_dispatch' && (inputs.release_mode != 'none' || inputs.docker_tag != ''))
       || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
       release: ${{ steps.plan.outputs.release }}
+      docker_only: ${{ steps.plan.outputs.docker_only }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
       sha: ${{ steps.plan.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
@@ -125,8 +130,40 @@ jobs:
           PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
           GH_TOKEN: ${{ github.token }}
           RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode || (github.event_name == 'pull_request' && 'rc' || 'auto') }}
+          DOCKER_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.docker_tag || '' }}
         run: |
+          set -euo pipefail
+          if [ -n "$DOCKER_TAG" ]; then
+            if [ "$RELEASE_MODE" != "none" ]; then
+              echo "::error::docker_tag cannot be combined with release_mode=$RELEASE_MODE"
+              exit 1
+            fi
+            if [[ ! "$DOCKER_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]; then
+              echo "::error::Invalid docker_tag: $DOCKER_TAG"
+              exit 1
+            fi
+            git fetch --quiet origin "refs/tags/$DOCKER_TAG:refs/tags/$DOCKER_TAG"
+            tag_sha=$(git rev-parse --verify "refs/tags/$DOCKER_TAG^{commit}")
+            ver="${DOCKER_TAG#v}"
+            prerelease="false"
+            if [[ "$ver" == *-rc.* ]]; then
+              prerelease="true"
+            fi
+            {
+              echo "release=false"
+              echo "docker_only=true"
+              echo "prerelease=$prerelease"
+              echo "sha=$tag_sha"
+              echo "version=$ver"
+              echo "tag=$DOCKER_TAG"
+              echo "prev_tag="
+              echo "cleanup_ref="
+              echo "pr_number="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           python3 scripts/release.py plan --mode "$RELEASE_MODE" --before "$BEFORE" --head "$TARGET_SHA"
+          echo "docker_only=false" >> "$GITHUB_OUTPUT"
           echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
 
   release-build:
@@ -260,7 +297,7 @@ jobs:
 
   release-image:
     needs: release-plan
-    if: needs.release-plan.outputs.release == 'true'
+    if: needs.release-plan.outputs.release == 'true' || needs.release-plan.outputs.docker_only == 'true'
     name: Release Image (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -275,7 +312,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.release-plan.outputs.sha }}
+          ref: ${{ needs.release-plan.outputs.docker_only == 'true' && needs.release-plan.outputs.tag || needs.release-plan.outputs.sha }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
@@ -301,7 +338,7 @@ jobs:
             org.opencontainers.image.licenses=MIT
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=zenpie-${{ matrix.arch }}-chef-dist
-          cache-to: type=gha,mode=max,scope=zenpie-${{ matrix.arch }}-chef-dist
+          cache-to: type=gha,mode=max,ignore-error=true,scope=zenpie-${{ matrix.arch }}-chef-dist
       - env:
           DIGEST: ${{ steps.build.outputs.digest }}
           ARCH: ${{ matrix.arch }}
@@ -348,7 +385,7 @@ jobs:
 
   release-image-tags:
     needs: [release-plan, release-image]
-    if: needs.release-plan.outputs.release == 'true'
+    if: needs.release-plan.outputs.release == 'true' || needs.release-plan.outputs.docker_only == 'true'
     name: Release Image Tags
     runs-on: ubuntu-latest
     permissions:
