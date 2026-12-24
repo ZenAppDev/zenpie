@@ -57,9 +57,9 @@ pub use state::{compact_host_port, pipeline_status_to_config};
 pub use usage::format_token_count;
 
 const BRAND_ICON_LIGHT_PNG: &[u8] =
-    include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-64.png");
+    include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-128.png");
 const BRAND_ICON_DARK_PNG: &[u8] =
-    include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-dark-64.png");
+    include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-dark-128.png");
 const TRAY_ICON_TEMPLATE_PNG: &[u8] =
     include_bytes!("../../../assets/brand/png/icon/zenpie-tray-template-64.png");
 
