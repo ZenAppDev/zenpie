@@ -17,7 +17,9 @@ use super::reconcile::clean_staging_files;
 use super::status::{
     BlockedVersions, OtaPhase, OtaStatus, PendingHealth, STARTUP_HEALTH_TIMEOUT_SECS,
 };
-use super::{APPLY_ARG, OtaError, PendingManifest, io_path};
+use super::{
+    APPLY_ARG, OtaError, PendingManifest, io_path, resolve_main_app_exe, resolve_tray_helper_exe,
+};
 
 const REPLACE_MAX_RETRIES: u32 = 30;
 const CLEANUP_MAX_RETRIES: u32 = 10;
@@ -223,6 +225,13 @@ pub fn apply_manifest_with_options(
         return Ok(());
     };
     let primary_args: Vec<&str> = manifest.relaunch_args.iter().map(String::as_str).collect();
+    let resolve_relaunch = |target: &Path| {
+        if primary_args.contains(&"--tray") {
+            resolve_tray_helper_exe(target)
+        } else {
+            resolve_main_app_exe(target)
+        }
+    };
     if health_check
         && !already_applied
         && !backed_up.is_empty()
@@ -239,7 +248,8 @@ pub fn apply_manifest_with_options(
         }
         .write(data_dir);
         drop((lock_file, apply_lock));
-        let mut child = spawn_detached_child(&exe, &primary_args)?;
+        let launch_exe = resolve_relaunch(&exe);
+        let mut child = spawn_detached_child(&launch_exe, &primary_args)?;
         if wait_for_startup_health(&mut child, data_dir) {
             cleanup_backups(&backed_up);
             clean_staging_files(update_dir);
@@ -256,7 +266,8 @@ pub fn apply_manifest_with_options(
         let _ = crate::remove_if_exists(&PendingHealth::path(data_dir));
         BlockedVersions::block(data_dir, &manifest.version, &reason);
         clean_staging_files(update_dir);
-        let _ = spawn_detached_child(&exe, &primary_args);
+        let rollback_exe = resolve_relaunch(&exe);
+        let _ = spawn_detached_child(&rollback_exe, &primary_args);
         return Err(OtaError::Replace(reason));
     }
     cleanup_backups(&backed_up);
@@ -266,7 +277,8 @@ pub fn apply_manifest_with_options(
         let _ = status.save(data_dir);
     }
     drop((lock_file, apply_lock));
-    spawn_detached_child(&exe, &primary_args).map(|_| ())
+    let launch_exe = resolve_relaunch(&exe);
+    spawn_detached_child(&launch_exe, &primary_args).map(|_| ())
 }
 
 fn replace_entries(

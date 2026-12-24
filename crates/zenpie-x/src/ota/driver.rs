@@ -23,6 +23,7 @@ pub struct OtaDriver {
 
 impl OtaDriver {
     pub fn new(mut config: OtaConfig, dirs: Dirs, current_exe: PathBuf) -> Self {
+        let current_exe = super::resolve_main_app_exe(&current_exe);
         let prefs = UpdatePreferences::load_from_dirs(&dirs);
         config.channel = prefs.channel;
         if cfg!(target_os = "macos")

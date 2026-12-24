@@ -178,9 +178,11 @@ pub fn is_same_exe_as_current(path: &Path) -> bool {
     let Ok(cur) = std::env::current_exe() else {
         return false;
     };
+    let cur = zenpie_x::ota::resolve_main_app_exe(&cur);
+    let path = zenpie_x::ota::resolve_main_app_exe(path);
     let (cur_c, path_c) = (
         std::fs::canonicalize(&cur).unwrap_or(cur),
-        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        std::fs::canonicalize(&path).unwrap_or(path),
     );
     if cfg!(windows) {
         crate::win_install::normalize_windows_path(&cur_c)

@@ -209,7 +209,7 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
     };
 
     let exe = match std::env::current_exe() {
-        Ok(p) => p,
+        Ok(p) => zenpie_x::ota::resolve_main_app_exe(&p),
         Err(e) => {
             eprintln!("zenpie: 无法确定当前可执行文件路径：{e}");
             return ExitCode::FAILURE;

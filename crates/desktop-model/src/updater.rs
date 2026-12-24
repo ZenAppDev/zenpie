@@ -576,6 +576,8 @@ impl DesktopUpdater {
         current_version: &str,
         current_exe: &Path,
     ) -> PendingUpdate {
+        let current_exe = zenpie_x::ota::resolve_main_app_exe(current_exe);
+        let current_exe = current_exe.as_path();
         let _ = PendingHealth::confirm_healthy(data_dir, current_version);
         let _ = cleanup_stale_stages(&std::env::temp_dir());
         cleanup_previous_binaries(data_dir, std::slice::from_ref(&current_exe.to_path_buf()));

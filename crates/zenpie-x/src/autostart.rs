@@ -15,19 +15,8 @@ pub struct AutostartConfig {
 }
 
 pub fn infer_macos_bundle_id(program: &Path) -> Option<String> {
-    let macos_dir = program.parent()?;
-    if macos_dir.file_name()?.to_str()? != "MacOS" {
-        return None;
-    }
-    let contents_dir = macos_dir.parent()?;
-    if contents_dir.file_name()?.to_str()? != "Contents" {
-        return None;
-    }
-    let app_dir = contents_dir.parent()?;
-    if app_dir.extension()?.to_str()? != "app" {
-        return None;
-    }
-    let plist_text = std::fs::read_to_string(contents_dir.join("Info.plist")).ok()?;
+    let app_dir = crate::ota::macos_app_bundle_root(program)?;
+    let plist_text = std::fs::read_to_string(app_dir.join("Contents").join("Info.plist")).ok()?;
     extract_plist_string_value(&plist_text, "CFBundleIdentifier")
 }
 
@@ -50,8 +39,10 @@ fn extract_plist_string_value(plist_xml: &str, key: &str) -> Option<String> {
 
 impl AutostartConfig {
     pub fn desktop(program: PathBuf) -> Self {
+        let main_exe = crate::ota::resolve_main_app_exe(&program);
         let bundle_id =
-            infer_macos_bundle_id(&program).unwrap_or_else(|| MACOS_APP_BUNDLE_ID.into());
+            infer_macos_bundle_id(&main_exe).unwrap_or_else(|| MACOS_APP_BUNDLE_ID.into());
+        let program = crate::ota::resolve_tray_helper_exe(&main_exe);
         Self {
             label: DESKTOP_LABEL.into(),
             program,
@@ -62,6 +53,7 @@ impl AutostartConfig {
     }
 
     pub fn daemon(program: PathBuf) -> Self {
+        let program = crate::ota::resolve_main_app_exe(&program);
         let associated_bundle_ids = infer_macos_bundle_id(&program).into_iter().collect();
         Self {
             label: DAEMON_LABEL.into(),

@@ -265,8 +265,71 @@ impl AssetFamily {
     }
 }
 
+pub const MACOS_TRAY_HELPER_APP: &str = "ZenPieTray.app";
+pub const MACOS_TRAY_HELPER_BIN: &str = "zenpie";
+
+/// If `exe` is the executable inside an embedded macOS tray helper bundle
+/// (`<App>.app/Contents/Helpers/ZenPieTray.app/Contents/MacOS/zenpie`), resolves it
+/// back to the outer host app executable (`<App>.app/Contents/MacOS/zenpie`).
+pub fn resolve_main_app_exe(exe: &Path) -> PathBuf {
+    let resolved = (|| -> Option<PathBuf> {
+        let macos_dir = exe.parent()?;
+        if macos_dir.file_name()?.to_str()? != "MacOS" {
+            return None;
+        }
+        let helper_contents = macos_dir.parent()?;
+        if helper_contents.file_name()?.to_str()? != "Contents" {
+            return None;
+        }
+        let helper_app = helper_contents.parent()?;
+        if helper_app.file_name()?.to_str()? != MACOS_TRAY_HELPER_APP {
+            return None;
+        }
+        let helpers_dir = helper_app.parent()?;
+        if helpers_dir.file_name()?.to_str()? != "Helpers" {
+            return None;
+        }
+        let outer_contents = helpers_dir.parent()?;
+        if outer_contents.file_name()?.to_str()? != "Contents" {
+            return None;
+        }
+        let outer_app = outer_contents.parent()?;
+        if outer_app.extension()?.to_str()? != "app" {
+            return None;
+        }
+        let candidate = outer_contents.join("MacOS").join(MACOS_TRAY_HELPER_BIN);
+        if candidate.is_file() || outer_contents.join("Info.plist").is_file() {
+            Some(candidate)
+        } else {
+            None
+        }
+    })();
+    resolved.unwrap_or_else(|| exe.to_path_buf())
+}
+
+/// If `exe` belongs to a macOS `.app` bundle that ships an embedded
+/// `Contents/Helpers/ZenPieTray.app/Contents/MacOS/zenpie`, returns the helper binary;
+/// otherwise falls back to `exe` itself (e.g. dev builds, legacy bundles, non-macOS).
+pub fn resolve_tray_helper_exe(exe: &Path) -> PathBuf {
+    let main_exe = resolve_main_app_exe(exe);
+    if let Some(bundle) = macos_app_bundle_root(&main_exe) {
+        let helper = bundle
+            .join("Contents")
+            .join("Helpers")
+            .join(MACOS_TRAY_HELPER_APP)
+            .join("Contents")
+            .join("MacOS")
+            .join(MACOS_TRAY_HELPER_BIN);
+        if helper.is_file() {
+            return helper;
+        }
+    }
+    exe.to_path_buf()
+}
+
 pub fn macos_app_bundle_root(exe: &Path) -> Option<PathBuf> {
-    let macos_dir = exe.parent()?;
+    let main_exe = resolve_main_app_exe(exe);
+    let macos_dir = main_exe.parent()?;
     if macos_dir.file_name()?.to_str()? != "MacOS" {
         return None;
     }
@@ -755,9 +818,41 @@ mod tests {
 
         assert_eq!(macos_app_bundle_root(&exe), None);
 
-        fs::write(app.join("Contents").join("Info.plist"), b"<plist/>").expect("write plist");
+        fs::write(
+            app.join("Contents").join("Info.plist"),
+            b"<plist><dict><key>CFBundleIdentifier</key><string>com.zenappdev.zenpie</string></dict></plist>",
+        )
+        .expect("write plist");
         assert_eq!(macos_app_bundle_root(&exe), Some(app.clone()));
         assert_eq!(macos_app_bundle_root(&dir.join("zenpie")), None);
+        assert_eq!(resolve_tray_helper_exe(&exe), exe);
+
+        let helper_macos = app
+            .join("Contents")
+            .join("Helpers")
+            .join(MACOS_TRAY_HELPER_APP)
+            .join("Contents")
+            .join("MacOS");
+        fs::create_dir_all(&helper_macos).expect("create helper dirs");
+        let helper_exe = helper_macos.join(MACOS_TRAY_HELPER_BIN);
+        fs::write(&helper_exe, b"").expect("create dummy helper exe");
+
+        assert_eq!(resolve_main_app_exe(&helper_exe), exe);
+        assert_eq!(resolve_tray_helper_exe(&exe), helper_exe);
+        assert_eq!(macos_app_bundle_root(&helper_exe), Some(app.clone()));
+
+        let desktop_auto = crate::autostart::AutostartConfig::desktop(exe.clone());
+        assert_eq!(desktop_auto.program, helper_exe);
+        assert_eq!(
+            desktop_auto.associated_bundle_ids,
+            vec!["com.zenappdev.zenpie".to_string()]
+        );
+        let daemon_auto = crate::autostart::AutostartConfig::daemon(helper_exe.clone());
+        assert_eq!(daemon_auto.program, exe);
+        assert_eq!(
+            daemon_auto.associated_bundle_ids,
+            vec!["com.zenappdev.zenpie".to_string()]
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
