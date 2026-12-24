@@ -40,15 +40,25 @@ fn is_safe_repo_rel_path(rel: &str) -> bool {
     has_normal
 }
 
-pub fn catalog_icon_url(index_url: &str, entry_path: &str) -> Option<String> {
+pub fn catalog_icon_url(
+    index_url: &str,
+    entry_icon: Option<&str>,
+    entry_path: &str,
+) -> Option<String> {
     let url = index_url.trim();
-    if !(url.starts_with("https://") || url.starts_with("http://"))
-        || !is_safe_repo_rel_path(entry_path)
-    {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
         return None;
     }
     let (base, _) = url.split(['?', '#']).next()?.rsplit_once('/')?;
-    (base.len() > "http://".len())
+    if base.len() <= "http://".len() {
+        return None;
+    }
+    if let Some(icon) = entry_icon.map(str::trim).filter(|s| !s.is_empty())
+        && is_safe_repo_rel_path(icon)
+    {
+        return Some(format!("{base}/{}", icon.trim_matches('/')));
+    }
+    is_safe_repo_rel_path(entry_path)
         .then(|| format!("{base}/{}/icon.svg", entry_path.trim().trim_matches('/')))
 }
 
@@ -136,7 +146,7 @@ pub async fn sync_missing_catalog_icons(
             let index_url = src_urls.get(item.source_id.as_str())?;
             let (svg_path, ver_path) =
                 icon_cache_paths(cache_dir, &item.source_id, &item.entry.id)?;
-            let stamp = format!("{}:{}", item.entry.version, item.entry.sha256);
+            let stamp = format!("{}:{}", item.entry.version, item.entry.published_at);
             if std::fs::read_to_string(&ver_path).ok().as_deref() == Some(stamp.as_str())
                 && read_valid_svg(&svg_path).is_some()
             {
@@ -144,7 +154,7 @@ pub async fn sync_missing_catalog_icons(
             }
             Some((
                 item.entry.id.clone(),
-                catalog_icon_url(index_url, &item.entry.path)?,
+                catalog_icon_url(index_url, item.entry.icon.as_deref(), &item.entry.path)?,
                 svg_path,
                 ver_path,
                 stamp,

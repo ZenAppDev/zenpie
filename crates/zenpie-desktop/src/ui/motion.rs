@@ -38,7 +38,7 @@ pub fn modal_progress(ui: &mut Ui<'_>, key: impl Hash, open: bool, reduce_motion
     ui.animate_with(
         key,
         if open { 1.0 } else { 0.0 },
-        motion_for(reduce_motion, 0.16),
+        motion_for(reduce_motion, 0.18),
     )
 }
 

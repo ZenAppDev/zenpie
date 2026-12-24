@@ -627,6 +627,21 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         },
     )?;
 
+    l.func_wrap(
+        HOST_MODULE,
+        "asset-read",
+        |mut c: Caller<'_, HostState>, pp: i32, pl: i32| -> Result<i64, Error> {
+            let rel = read_str(&c, pp, pl)?;
+            let env = Arc::clone(&c.data().env);
+            Ok(match read_plugin_asset(&env, &rel) {
+                Ok(Some(v)) if v.is_empty() => 0,
+                Ok(Some(v)) => c.data_mut().put_inbox(v),
+                Ok(None) => STATUS_NONE,
+                Err(e) => c.data_mut().put_err(&e),
+            })
+        },
+    )?;
+
     probe_fn!(l, "path-exists", "virtual-path", |env, pr, path, _args| {
         pr.path_exists(&env.caps, &path).map(Value::Bool)
     });
@@ -707,6 +722,63 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
     }
 
     Ok(l)
+}
+
+fn read_plugin_asset(env: &PluginEnv, rel: &str) -> Result<Option<Vec<u8>>, PluginError> {
+    const MAX_ASSET_BYTES: u64 = 2 * 1024 * 1024;
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.contains(['\\', ':'])
+        || rel.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(PluginError::invalid_input(format!(
+            "无效的资源路径 `{rel}`"
+        )));
+    }
+    let path = std::path::Path::new(rel);
+    let mut has_normal = false;
+    for comp in path.components() {
+        match comp {
+            std::path::Component::Normal(s) if !s.is_empty() => has_normal = true,
+            _ => {
+                return Err(PluginError::invalid_input(format!(
+                    "无效的资源路径 `{rel}`"
+                )));
+            }
+        }
+    }
+    if !has_normal {
+        return Err(PluginError::invalid_input(format!(
+            "无效的资源路径 `{rel}`"
+        )));
+    }
+    let Some(assets_dir) = env.services.assets_dir.as_ref() else {
+        return Ok(None);
+    };
+    let full = assets_dir.join(path);
+    let meta = match std::fs::symlink_metadata(&full) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(PluginError::new(
+                ErrorCode::Internal,
+                format!("读取资源失败：{e}"),
+            ));
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(PluginError::capability_denied(format!(
+            "资源 `{rel}` 不是普通文件"
+        )));
+    }
+    if meta.len() > MAX_ASSET_BYTES {
+        return Err(PluginError::invalid_input(format!(
+            "资源 `{rel}` 超过 {MAX_ASSET_BYTES} 字节上限"
+        )));
+    }
+    std::fs::read(&full)
+        .map(Some)
+        .map_err(|e| PluginError::new(ErrorCode::Internal, format!("读取资源失败：{e}")))
 }
 
 fn storage_guard<'a>(

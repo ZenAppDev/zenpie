@@ -7,7 +7,7 @@ use super::paint::{
     paint_circle_stroke, paint_clamped_label, paint_disc, paint_radial_glow, paint_rounded_pill,
     paint_zenpie_symbol,
 };
-use super::scene::FlowSceneArgs;
+use super::scene::{FlowSceneArgs, NodeIconVisual};
 use super::{HoverTarget, Vec2};
 use crate::ui::components::{c, weight};
 use cpui::{Color, Painter};
@@ -24,10 +24,11 @@ fn paint_node_shell(
     painter: &mut Painter<'_>,
     st: &NodePaintStyle,
     bounds: (f32, f32, f32, f32),
-    (port, dot_y): (Vec2, f32),
+    (port, badge_y): (Vec2, f32),
     is_hov: bool,
     state: &NodeVisualState,
     accent: (Color, Color),
+    icon: Option<&NodeIconVisual>,
 ) -> (f32, f32, f32) {
     let (accent_halo, accent_line) = accent;
     let opacity = if state.is_live || is_hov {
@@ -56,30 +57,76 @@ fn paint_node_shell(
         None,
     );
     let clear = Color::hex(0).alpha(0.0);
-    let dot_pt = Vec2::new(bounds.0 + 13.5, dot_y);
-    if state.is_live {
-        paint_radial_glow(
+    let badge_s = 22.0;
+    let bx0 = bounds.0 + 8.0;
+    let by0 = badge_y - badge_s * 0.5;
+    let badge_bounds = (bx0, by0, bx0 + badge_s, by0 + badge_s);
+    let tint = icon.map_or(st.muted, |ic| ic.tint);
+    let badge_fill = tint.alpha((if st.dark { 0.16 } else { 0.10 }) * opacity);
+    let badge_border = if state.is_live || is_hov {
+        accent_line.alpha((if st.dark { 0.40 } else { 0.30 }) * opacity)
+    } else {
+        tint.alpha((if st.dark { 0.22 } else { 0.14 }) * opacity)
+    };
+    paint_rounded_pill(
+        painter,
+        badge_bounds,
+        6.0,
+        badge_fill,
+        0.8,
+        badge_border,
+        None,
+    );
+    let icon_fg = tint.alpha(opacity);
+    if let Some(parsed) = icon.and_then(|ic| ic.parsed.as_ref()) {
+        let icon_s = 13.5;
+        let ix = bx0 + (badge_s - icon_s) * 0.5;
+        let iy = by0 + (badge_s - icon_s) * 0.5;
+        parsed.paint_in_rect(painter, ix, iy, icon_s, icon_s, icon_fg);
+    } else if let Some(ch) = icon.and_then(|ic| ic.monogram) {
+        let mut buf = [0u8; 4];
+        let glyph = ch.encode_utf8(&mut buf);
+        paint_canvas_label(
             painter,
-            dot_pt,
-            7.5 + 2.8 * state.thinking_intensity,
-            accent_halo.alpha(if st.dark { 0.40 } else { 0.26 }),
-        );
-        paint_disc(painter, dot_pt, 3.6, accent_line, 0.0, clear);
-    } else if state.opacity > 0.05 {
-        paint_disc(
-            painter,
-            dot_pt,
-            3.3,
-            accent_line.alpha(0.45 * opacity),
-            1.1,
-            accent_line.alpha(0.85 * opacity),
+            Vec2::new(bx0 + badge_s * 0.5, badge_y),
+            glyph,
+            CanvasLabelStyle {
+                mono: false,
+                size_px: 10.5,
+                weight: weight(600),
+                color: icon_fg,
+                align: CanvasAlign::Center,
+                tabular: false,
+            },
         );
     } else {
         paint_disc(
             painter,
-            dot_pt,
-            3.0,
-            st.muted.alpha(0.55 * opacity),
+            Vec2::new(bx0 + badge_s * 0.5, badge_y),
+            3.2,
+            st.muted.alpha(0.65 * opacity),
+            0.0,
+            clear,
+        );
+    }
+    if state.is_live {
+        let ind = Vec2::new(bx0 + badge_s - 1.0, by0 + badge_s - 1.0);
+        paint_radial_glow(
+            painter,
+            ind,
+            5.5 + 2.0 * state.thinking_intensity,
+            accent_halo.alpha(if st.dark { 0.42 } else { 0.28 }),
+        );
+        paint_disc(painter, ind, 3.6, st.pill_fill.alpha(1.0), 0.0, clear);
+        paint_disc(painter, ind, 2.5, accent_line, 0.0, clear);
+    } else if state.opacity > 0.05 {
+        let ind = Vec2::new(bx0 + badge_s - 1.0, by0 + badge_s - 1.0);
+        paint_disc(painter, ind, 3.2, st.pill_fill.alpha(opacity), 0.0, clear);
+        paint_disc(
+            painter,
+            ind,
+            2.1,
+            accent_line.alpha(0.75 * opacity),
             0.0,
             clear,
         );
@@ -96,7 +143,7 @@ fn paint_node_shell(
             st.rim.alpha(opacity)
         },
     );
-    (bounds.0 + 24.0, bounds.2, opacity)
+    (bounds.0 + 36.0, bounds.2, opacity)
 }
 
 pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>) {
@@ -342,6 +389,7 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
             is_hov,
             &state,
             resolve_node_accent(&state, &signal),
+            scene.agent_icons.get(idx),
         );
         paint_clamped_label(
             painter,
@@ -374,10 +422,11 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
             painter,
             &node_st,
             pos.pill_bounds,
-            (pos.port, title_y),
+            (pos.port, cy),
             is_hov,
             &state,
             accent,
+            scene.provider_icons.get(idx),
         );
 
         let right_reserve = if let Some(badge) = state.phase_badge.as_deref() {

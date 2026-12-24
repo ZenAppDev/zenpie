@@ -412,6 +412,7 @@ impl Shared {
             keypools: Some(keypools.clone()),
             bus: Some(Arc::clone(&bus)),
             local_probe: None,
+            assets_dir: None,
             allow_stdio_mcp,
         };
         let runtime_cfg = zenpie_host::wasm::RuntimeConfig {

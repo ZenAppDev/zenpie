@@ -4,7 +4,10 @@ use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
 use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
-use crate::ui::components::{c, hairline_h, label, pointer_on_hover, state_layer_hover, weight};
+use crate::ui::components::{
+    c, label, modal_footer_bar, modal_header_bar, modal_window_sized, pointer_on_hover,
+    scroll_column, state_layer_hover, weight,
+};
 use crate::ui::key_sheet::{PendingHubCall, sheet_error_box};
 use cpui::{Color, Ui};
 use cpui_icons::IconName;
@@ -297,8 +300,7 @@ impl ProviderStdOverlayState {
         ));
     }
 
-    pub fn close(&mut self, ui: &mut Ui<'_>) {
-        ui.close_dialog(CUSTOM_STD_DIALOG_KEY);
+    pub fn close(&mut self, _ui: &mut Ui<'_>) {
         self.is_open = false;
         self.clear_pending();
     }
@@ -478,10 +480,7 @@ impl ProviderStdOverlayState {
             }
         }
 
-        if !self.opened_in_ui {
-            ui.open_dialog(CUSTOM_STD_DIALOG_KEY);
-            self.opened_in_ui = true;
-        }
+        self.opened_in_ui = true;
 
         let derived_id =
             derive_std_instance_id(&self.id_text, &self.label_text, &self.base_url_text);
@@ -530,217 +529,199 @@ impl ProviderStdOverlayState {
         let mut save_clicked = false;
         let mut picked_preset: Option<usize> = None;
 
-        ui.dialog(CUSTOM_STD_DIALOG_KEY)
-            .title(dialog_title)
-            .children(|ui| {
-                ui.column().w_fill().gap(16.0).show(|ui| {
-                    hairline_h(ui, p);
+        let modal = modal_window_sized(ui, p, 580.0, 680.0, 1.0, !busy, |ui| {
+            close_clicked |= modal_header_bar(ui, p, dialog_title, None).clicked();
+            scroll_column(ui).px(20.0).py(16.0).gap(16.0).show(|ui| {
+                if let Some(err) = &self.error {
+                    sheet_error_box(ui, p, err);
+                }
 
-                    if let Some(err) = &self.error {
-                        sheet_error_box(ui, p, err);
-                    }
-
-                    if self.is_new && !templates.is_empty() {
-                        let cur_id = self.id_text.trim().to_ascii_lowercase();
-                        ui.column().w_fill().gap(6.0).show(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, "常用供应商模版")
-                                .font_weight(weight(600));
-                            if let Some(idx) = ui
-                                .rich_text(|t| {
-                                    for (idx, preset) in templates.iter().enumerate() {
-                                        if idx > 0 {
-                                            t.text("  ·  ").text_color(c(p.text_tertiary));
-                                        }
-                                        let active = cur_id == preset.id;
-                                        if active {
-                                            t.text("✓ ")
-                                                .text_color(c(p.accent_text))
-                                                .font_weight(weight(600));
-                                        }
-                                        t.link(&preset.label, idx)
-                                            .text_color(c(p.accent_text))
-                                            .font_weight(weight(if active { 600 } else { 400 }));
-                                    }
-                                })
-                                .text_size(type_scale::SUB.0)
-                                .line_height(type_scale::SUB.2 + 4.0)
-                                .w_fill()
-                                .clicked_key()
-                            {
-                                picked_preset = Some(idx);
-                            }
-                        });
-                    }
-
-                    ui.column().w_fill().gap(8.0).show(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "默认接口协议")
+                if self.is_new && !templates.is_empty() {
+                    let cur_id = self.id_text.trim().to_ascii_lowercase();
+                    ui.column().w_fill().gap(6.0).show(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "常用供应商模版")
                             .font_weight(weight(600));
-                        if let Some(idx) =
-                            render_protocol_segment(ui, p, &proto_labels, protocol_idx)
-                            && let Some(next_proto) = proto_ids.get(idx)
-                        {
-                            let next_norm = canonical_provider_protocol_key(next_proto);
-                            let was_single = self.protocols.len() <= 1;
-                            self.protocol = next_norm.clone();
-                            if was_single {
-                                self.protocols = vec![next_norm];
-                            } else {
-                                self.protocols.retain(|x| x != &next_norm);
-                                self.protocols.insert(0, next_norm);
-                            }
-                        }
-
-                        ui.row()
-                            .w_fill()
-                            .pt(2.0)
-                            .items_center()
-                            .flex_wrap()
-                            .gap(6.0)
-                            .show(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::CAPTION,
-                                    p.text_secondary,
-                                    "同时兼容协议（中转服务可多选）：",
-                                );
-                                let hover_bg = state_layer_hover(p, false);
-                                for (p_id, p_lbl) in proto_ids.iter().zip(proto_labels.iter()) {
-                                    let norm = canonical_provider_protocol_key(p_id);
-                                    let is_primary =
-                                        norm == canonical_provider_protocol_key(&self.protocol);
-                                    let active = is_primary
-                                        || self
-                                            .protocols
-                                            .iter()
-                                            .any(|x| canonical_provider_protocol_key(x) == norm);
-                                    let (_, pill_resp) = ui
-                                        .row()
-                                        .h(24.0)
-                                        .px(8.0)
-                                        .rounded(size::COMPACT_CONTROL_RADIUS)
-                                        .bg(c(if active {
-                                            p.primary_container
-                                        } else {
-                                            p.surface_container
-                                        }))
-                                        .border(1.0, c(if active { p.accent } else { p.hairline }))
-                                        .when(!is_primary, |r| r.hover(|h| h.bg(hover_bg)))
-                                        .items_center()
-                                        .gap(4.0)
-                                        .show_with_response(|ui| {
-                                            if active {
-                                                ui.icon(IconName::Check)
-                                                    .size(11.0)
-                                                    .text_color(c(p.accent_text));
-                                            }
-                                            label(
-                                                ui,
-                                                type_scale::CAPTION,
-                                                if active {
-                                                    p.accent_text
-                                                } else {
-                                                    p.text_secondary
-                                                },
-                                                *p_lbl,
-                                            )
-                                            .font_weight(weight(if active { 600 } else { 500 }));
-                                        });
-                                    if !is_primary {
-                                        pointer_on_hover(ui, &pill_resp);
-                                        if pill_resp.clicked() {
-                                            if active {
-                                                self.protocols.retain(|x| {
-                                                    canonical_provider_protocol_key(x) != norm
-                                                });
-                                            } else {
-                                                self.protocols.push(norm);
-                                            }
-                                        }
+                        if let Some(idx) = ui
+                            .rich_text(|t| {
+                                for (idx, preset) in templates.iter().enumerate() {
+                                    if idx > 0 {
+                                        t.text("  ·  ").text_color(c(p.text_tertiary));
                                     }
+                                    let active = cur_id == preset.id;
+                                    if active {
+                                        t.text("✓ ")
+                                            .text_color(c(p.accent_text))
+                                            .font_weight(weight(600));
+                                    }
+                                    t.link(&preset.label, idx)
+                                        .text_color(c(p.accent_text))
+                                        .font_weight(weight(if active { 600 } else { 400 }));
                                 }
-                            });
+                            })
+                            .text_size(type_scale::SUB.0)
+                            .line_height(type_scale::SUB.2 + 4.0)
+                            .w_fill()
+                            .clicked_key()
+                        {
+                            picked_preset = Some(idx);
+                        }
                     });
+                }
 
-                    ui.column().w_fill().gap(14.0).show(|ui| {
-                        label(ui, type_scale::GROUP, p.text_primary, "基本信息");
+                ui.column().w_fill().gap(8.0).show(|ui| {
+                    label(ui, type_scale::SUB, p.text_primary, "默认接口协议")
+                        .font_weight(weight(600));
+                    if let Some(idx) = render_protocol_segment(ui, p, &proto_labels, protocol_idx)
+                        && let Some(next_proto) = proto_ids.get(idx)
+                    {
+                        let next_norm = canonical_provider_protocol_key(next_proto);
+                        let was_single = self.protocols.len() <= 1;
+                        self.protocol = next_norm.clone();
+                        if was_single {
+                            self.protocols = vec![next_norm];
+                        } else {
+                            self.protocols.retain(|x| x != &next_norm);
+                            self.protocols.insert(0, next_norm);
+                        }
+                    }
 
-                        form_field(ui, p, "供应商名称", |ui| {
-                            ui.text_input(&mut self.label_text)
-                                .placeholder("供应商名称，例如 自定义模型网关 / 公司内网模型")
-                                .autofocus()
-                                .w_fill();
-                        });
-
-                        optional_form_field(ui, p, "供应商标识", None, |ui| {
-                            ui.text_input(&mut self.id_text)
-                                .placeholder("留空自动根据名称或域名生成")
-                                .w_fill();
-                            label(ui, type_scale::CAPTION, p.text_tertiary, &id_helper);
-                        });
-
-                        ui.column().w_fill().gap(6.0).show(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(8.0)
-                                .show(|ui| {
-                                    label(
-                                        ui,
-                                        type_scale::SUB,
-                                        p.text_primary,
-                                        "接口地址 (Base URL)",
-                                    )
-                                    .font_weight(weight(500));
-                                    ui.row().items_center().gap(4.0).show(|ui| {
-                                        ui.icon(IconName::Info)
-                                            .size(13.0)
-                                            .text_color(c(p.text_secondary));
+                    ui.row()
+                        .w_fill()
+                        .pt(2.0)
+                        .items_center()
+                        .flex_wrap()
+                        .gap(6.0)
+                        .show(|ui| {
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_secondary,
+                                "同时兼容协议（中转服务可多选）：",
+                            );
+                            let hover_bg = state_layer_hover(p, false);
+                            for (p_id, p_lbl) in proto_ids.iter().zip(proto_labels.iter()) {
+                                let norm = canonical_provider_protocol_key(p_id);
+                                let is_primary =
+                                    norm == canonical_provider_protocol_key(&self.protocol);
+                                let active = is_primary
+                                    || self
+                                        .protocols
+                                        .iter()
+                                        .any(|x| canonical_provider_protocol_key(x) == norm);
+                                let (_, pill_resp) = ui
+                                    .row()
+                                    .h(24.0)
+                                    .px(8.0)
+                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                    .bg(c(if active {
+                                        p.primary_container
+                                    } else {
+                                        p.surface_container
+                                    }))
+                                    .border(1.0, c(if active { p.accent } else { p.hairline }))
+                                    .when(!is_primary, |r| r.hover(|h| h.bg(hover_bg)))
+                                    .items_center()
+                                    .gap(4.0)
+                                    .show_with_response(|ui| {
+                                        if active {
+                                            ui.icon(IconName::Check)
+                                                .size(11.0)
+                                                .text_color(c(p.accent_text));
+                                        }
                                         label(
                                             ui,
                                             type_scale::CAPTION,
-                                            p.text_secondary,
-                                            "自动授权域名访问",
-                                        );
+                                            if active {
+                                                p.accent_text
+                                            } else {
+                                                p.text_secondary
+                                            },
+                                            *p_lbl,
+                                        )
+                                        .font_weight(weight(if active { 600 } else { 500 }));
                                     });
+                                if !is_primary {
+                                    pointer_on_hover(ui, &pill_resp);
+                                    if pill_resp.clicked() {
+                                        if active {
+                                            self.protocols.retain(|x| {
+                                                canonical_provider_protocol_key(x) != norm
+                                            });
+                                        } else {
+                                            self.protocols.push(norm);
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                });
+
+                ui.column().w_fill().gap(14.0).show(|ui| {
+                    label(ui, type_scale::GROUP, p.text_primary, "基本信息");
+
+                    form_field(ui, p, "供应商名称", |ui| {
+                        ui.text_input(&mut self.label_text)
+                            .placeholder("供应商名称，例如 自定义模型网关 / 公司内网模型")
+                            .autofocus()
+                            .w_fill();
+                    });
+
+                    optional_form_field(ui, p, "供应商标识", None, |ui| {
+                        ui.text_input(&mut self.id_text)
+                            .placeholder("留空自动根据名称或域名生成")
+                            .w_fill();
+                        label(ui, type_scale::CAPTION, p.text_tertiary, &id_helper);
+                    });
+
+                    ui.column().w_fill().gap(6.0).show(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(8.0)
+                            .show(|ui| {
+                                label(ui, type_scale::SUB, p.text_primary, "接口地址 (Base URL)")
+                                    .font_weight(weight(500));
+                                ui.row().items_center().gap(4.0).show(|ui| {
+                                    ui.icon(IconName::Info)
+                                        .size(13.0)
+                                        .text_color(c(p.text_secondary));
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        p.text_secondary,
+                                        "自动授权域名访问",
+                                    );
                                 });
-                            ui.text_input(&mut self.base_url_text)
-                                .placeholder(
-                                    "https://api.example.com/v1 或 http://192.168.1.50:8000/v1",
-                                )
+                            });
+                        ui.text_input(&mut self.base_url_text)
+                            .placeholder(
+                                "https://api.example.com/v1 或 http://192.168.1.50:8000/v1",
+                            )
+                            .w_fill();
+                    });
+
+                    if self.is_new {
+                        optional_form_field(ui, p, "API密钥", Some("本地加密保存"), |ui| {
+                            ui.text_input(&mut self.secret_text)
+                                .password()
+                                .revealable()
+                                .placeholder("选填：填写后自动本地加密保存")
                                 .w_fill();
                         });
-
-                        if self.is_new {
-                            optional_form_field(
-                                ui,
-                                p,
-                                "API密钥",
-                                Some("本地加密保存"),
-                                |ui| {
-                                    ui.text_input(&mut self.secret_text)
-                                        .password()
-                                        .revealable()
-                                        .placeholder("选填：填写后自动本地加密保存")
-                                        .w_fill();
-                                },
-                            );
-                        }
-                    });
-
-                    ui.column().w_fill().gap(14.0).show(|ui| {
-                        hairline_h(ui, p);
-                        ui.row().w_fill().justify_end().gap(10.0).show(|ui| {
-                            if ui.button("取消").outline().disabled(busy).clicked() {
-                                close_clicked = true;
-                            }
-                            if ui.button("保存接口").primary().loading(busy).clicked() {
-                                save_clicked = true;
-                            }
-                        });
-                    });
+                    }
                 });
             });
+
+            modal_footer_bar(ui, p, |ui| {
+                if ui.button("取消").outline().disabled(busy).clicked() {
+                    close_clicked = true;
+                }
+                if ui.button("保存接口").primary().loading(busy).clicked() {
+                    save_clicked = true;
+                }
+            });
+        });
 
         if let Some(idx) = picked_preset
             && let Some(preset) = templates.get(idx)
@@ -807,7 +788,7 @@ impl ProviderStdOverlayState {
             }
         }
 
-        if close_clicked || ui.dialog_dismissed(CUSTOM_STD_DIALOG_KEY) {
+        if close_clicked || modal.should_close() {
             self.close(ui);
         }
 

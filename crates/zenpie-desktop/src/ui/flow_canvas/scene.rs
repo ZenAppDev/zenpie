@@ -9,13 +9,23 @@ use super::snapshot::FlowSnapshot;
 use super::{CubicBezier, FlowLayout, HoverTarget, Vec2};
 use crate::tokens::Palette;
 use crate::ui::components::{c, weight};
-use cpui::Painter;
+use crate::ui::svg_icon::ParsedSvgIcon;
+use cpui::{Color, Painter};
+use std::sync::Arc;
 use zenpie_api::RequestPhase;
+
+pub struct NodeIconVisual {
+    pub parsed: Option<Arc<ParsedSvgIcon>>,
+    pub tint: Color,
+    pub monogram: Option<char>,
+}
 
 pub struct FlowSceneArgs<'a> {
     pub palette: Palette,
     pub snapshot: &'a FlowSnapshot,
     pub layout: &'a FlowLayout,
+    pub agent_icons: &'a [NodeIconVisual],
+    pub provider_icons: &'a [NodeIconVisual],
     pub flights: &'a [FlowFlight],
     pub ripples: &'a [HubRipple],
     pub halo_angle_deg: f32,

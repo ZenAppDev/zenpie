@@ -13,14 +13,15 @@ use crate::package::PackageError;
 
 pub use cache::{
     CachedIndex, DiscoverySeen, FetchOutcome, FetchedIndex, IndexSyncCoordinator,
-    UpdateSummaryCache, download_cached, fetch_index, last_seen_state, mark_seen_state,
-    package_cache_get, package_cache_put, read_cached_index, remove_source_cache,
+    UpdateSummaryCache, download_cached, fetch_index, fetch_plugin_detail, last_seen_state,
+    mark_seen_state, package_cache_get, package_cache_put, read_cached_detail, read_cached_index,
+    remove_source_cache,
 };
 pub use catalog::{
     Discovered, InstallState, UpdateStatus, check_update, check_update_with_enabled_sources,
     compatibility, current_target, discover, find_installed_plugin_dir, find_installed_plugins,
     find_replacement_entry, matching_registry_source_for_local, rebind_installed_to_registry,
-    resolve_installed_source_id,
+    release_compatibility, resolve_installed_source_id,
 };
 pub use staging::{
     Staged, UpdateDiff, apply, check_min_host_version, download, has_rollback_snapshot,
@@ -31,8 +32,11 @@ pub use staging::{
 pub const OFFICIAL_SOURCE_ID: &str = "official";
 pub const OFFICIAL_SOURCE_NAME: &str = "ZenPie Official Plugins @ ZenAppDev";
 pub const OFFICIAL_REPOSITORY: &str = "https://github.com/ZenAppDev/zenpie-plugins";
-pub const OFFICIAL_INDEX_URL: &str =
+pub const LEGACY_OFFICIAL_INDEX_URL: &str =
     "https://raw.githubusercontent.com/ZenAppDev/zenpie-plugins/main/registry.json";
+pub const OFFICIAL_INDEX_URL: &str = "https://zenappdev.github.io/zenpie-plugins/index.json";
+pub const REGISTRY_SCHEMA_VERSION: u32 = 2;
+pub const MAX_INDEX_BYTES: u64 = 16 << 20;
 pub const DEFAULT_FRESH_TTL_SECS: u64 = 15 * 60;
 pub const SWR_SYNC_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_PACKAGE_CACHE_MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -152,11 +156,18 @@ impl Default for Sources {
 
 impl Sources {
     pub fn load(path: &Path) -> Result<Self, DiscoveryError> {
-        match std::fs::read_to_string(path) {
-            Ok(t) => toml_edit::de::from_str(&t).map_err(|e| DiscoveryError::Index(e.to_string())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(io(e)),
+        let mut parsed = match std::fs::read_to_string(path) {
+            Ok(t) => toml_edit::de::from_str::<Self>(&t)
+                .map_err(|e| DiscoveryError::Index(e.to_string()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(io(e)),
+        };
+        for src in &mut parsed.sources {
+            if src.id == OFFICIAL_SOURCE_ID && src.index_url.trim() == LEGACY_OFFICIAL_INDEX_URL {
+                src.index_url = OFFICIAL_INDEX_URL.into();
+            }
         }
+        Ok(parsed)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), DiscoveryError> {
@@ -173,6 +184,53 @@ impl Sources {
 pub struct SlotDecl {
     pub slot: String,
     pub cardinality: String,
+}
+
+pub fn is_safe_relative_path(rel: &str) -> bool {
+    let t = rel.trim();
+    if t.is_empty()
+        || t.starts_with('/')
+        || t.contains(['\\', ':', '?', '#'])
+        || t.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return false;
+    }
+    let mut has_normal = false;
+    for comp in Path::new(t).components() {
+        match comp {
+            std::path::Component::Normal(s) if !s.is_empty() => has_normal = true,
+            _ => return false,
+        }
+    }
+    has_normal
+}
+
+pub fn resolve_relative_url(index_url: &str, rel_path: &str) -> Result<String, DiscoveryError> {
+    let url = index_url.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(DiscoveryError::UntrustedUrl(format!(
+            "索引地址不合法：{url}"
+        )));
+    }
+    let trimmed = rel_path.trim().trim_matches('/');
+    if !is_safe_relative_path(trimmed) {
+        return Err(DiscoveryError::Index(format!(
+            "无效的相对路径 `{rel_path}`"
+        )));
+    }
+    let (base, _) = url
+        .split(['?', '#'])
+        .next()
+        .and_then(|s| s.rsplit_once('/'))
+        .ok_or_else(|| DiscoveryError::Index(format!("无法从索引地址推导基路径：{url}")))?;
+    if base.len() <= "http://".len() {
+        return Err(DiscoveryError::Index(format!("索引地址基路径无效：{url}")));
+    }
+    Ok(format!("{base}/{trimmed}"))
+}
+
+fn valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,8 +254,9 @@ pub struct RegistryEntry {
     pub targets: Vec<String>,
     #[serde(default)]
     pub slots: Vec<SlotDecl>,
-    pub download_url: String,
-    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    pub detail: String,
     #[serde(default)]
     pub published_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,6 +267,103 @@ pub struct RegistryEntry {
     pub deprecated: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaces: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginReleaseVersion {
+    pub version: String,
+    pub tag: String,
+    pub abi_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decl_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_host_version: Option<String>,
+    pub kind: PluginKind,
+    #[serde(default)]
+    pub targets: Vec<String>,
+    #[serde(default)]
+    pub slots: Vec<SlotDecl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    pub download_url: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub published_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changelog_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecated: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginDetailIndex {
+    pub schema_version: u32,
+    pub id: String,
+    pub repository: String,
+    #[serde(default)]
+    pub versions: Vec<PluginReleaseVersion>,
+}
+
+impl PluginDetailIndex {
+    pub fn parse(bytes: &[u8], source: &Source, expected_id: &str) -> Result<Self, DiscoveryError> {
+        let detail: Self =
+            zenpie_x::json::from_slice(bytes).map_err(|e| DiscoveryError::Index(e.to_string()))?;
+        if detail.schema_version != REGISTRY_SCHEMA_VERSION {
+            return Err(DiscoveryError::Index(format!(
+                "插件详情 schema_version {} 不受支持",
+                detail.schema_version
+            )));
+        }
+        if !repositories_match(&detail.repository, &source.repository) {
+            return Err(DiscoveryError::Index(format!(
+                "插件详情声明的仓库 {} 与订阅源 {} 不一致",
+                detail.repository, source.repository
+            )));
+        }
+        check_plugin_id(&detail.id)?;
+        if detail.id != expected_id {
+            return Err(DiscoveryError::Index(format!(
+                "插件详情 id {} 与期望 {} 不一致",
+                detail.id, expected_id
+            )));
+        }
+        if detail.versions.is_empty() {
+            return Err(DiscoveryError::Index(format!(
+                "插件 {expected_id} 的详情缺少可用版本"
+            )));
+        }
+        for v in &detail.versions {
+            v.version.parse::<crate::Version>().map_err(|_| {
+                DiscoveryError::Index(format!("插件 {expected_id} 版本号 {} 不合法", v.version))
+            })?;
+            if !valid_sha256_hex(&v.sha256) {
+                return Err(DiscoveryError::Index(format!(
+                    "插件 {expected_id} {} 缺少有效 sha256",
+                    v.version
+                )));
+            }
+        }
+        Ok(detail)
+    }
+
+    pub fn best_compatible(
+        &self,
+        host_version: crate::Version,
+        policy: &crate::HostPolicy,
+    ) -> Option<&PluginReleaseVersion> {
+        let mut parsed: Vec<(crate::Version, &PluginReleaseVersion)> = self
+            .versions
+            .iter()
+            .filter_map(|v| Some((v.version.parse::<crate::Version>().ok()?, v)))
+            .collect();
+        parsed.sort_by(|(a, _), (b, _)| b.cmp(a));
+        parsed
+            .into_iter()
+            .find(|(_, v)| release_compatibility(v, host_version, policy).is_ok())
+            .map(|(_, v)| v)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,7 +382,7 @@ impl RegistryIndex {
     pub fn parse(bytes: &[u8], source: &Source) -> Result<Self, DiscoveryError> {
         let index: Self =
             zenpie_x::json::from_slice(bytes).map_err(|e| DiscoveryError::Index(e.to_string()))?;
-        if index.schema_version != 1 {
+        if index.schema_version != REGISTRY_SCHEMA_VERSION {
             return Err(DiscoveryError::Index(format!(
                 "schema_version {} 不受支持",
                 index.schema_version
@@ -243,6 +399,20 @@ impl RegistryIndex {
             check_plugin_id(&p.id)?;
             for old_id in &p.replaces {
                 check_plugin_id(old_id)?;
+            }
+            if !is_safe_relative_path(&p.detail) {
+                return Err(DiscoveryError::Index(format!(
+                    "插件 {} 的 detail 路径 `{}` 不合法",
+                    p.id, p.detail
+                )));
+            }
+            if let Some(icon) = p.icon.as_deref()
+                && !is_safe_relative_path(icon)
+            {
+                return Err(DiscoveryError::Index(format!(
+                    "插件 {} 的 icon 路径 `{icon}` 不合法",
+                    p.id
+                )));
             }
             if !ids.insert(p.id.as_str()) {
                 return Err(DiscoveryError::Index(format!("索引中 id {} 重复", p.id)));

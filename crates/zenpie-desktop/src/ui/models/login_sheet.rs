@@ -7,7 +7,8 @@ use crate::local_import::{ProbedLocalImport, probe_local_import};
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    ContainerDynExt, hairline_h, label, mono_text, segmented_control, tonal_section, weight,
+    ContainerDynExt, label, modal_footer_bar, modal_header_bar, modal_window_sized, mono_text,
+    scroll_column, segmented_control, tonal_section, weight,
 };
 use crate::ui::key_sheet::{
     PendingHubCall, field_label, open_external_url, sheet_error_box, sheet_ok_box,
@@ -132,8 +133,7 @@ impl ProviderLoginOverlayState {
         };
     }
 
-    pub fn close(&mut self, ui: &mut Ui<'_>) {
-        ui.close_dialog(LOGIN_DIALOG_KEY);
+    pub fn close(&mut self, _ui: &mut Ui<'_>) {
         self.is_open = false;
         self.opened_in_ui = false;
         self.clear_async();
@@ -458,10 +458,7 @@ impl ProviderLoginOverlayState {
         if let Some(done_msg) = self.poll_async(ui, tx) {
             return Some(done_msg);
         }
-        if !self.opened_in_ui {
-            ui.open_dialog(LOGIN_DIALOG_KEY);
-            self.opened_in_ui = true;
-        }
+        self.opened_in_ui = true;
 
         let title = self
             .target
@@ -477,9 +474,9 @@ impl ProviderLoginOverlayState {
             (false, false, false, false);
         let mut switched = None;
 
-        ui.dialog(LOGIN_DIALOG_KEY).title(format!("账号登录 · {title}")).children(|ui| {
-            ui.column().w(460.0).gap(12.0).show(|ui| {
-                hairline_h(ui, p);
+        let modal = modal_window_sized(ui, p, 520.0, 640.0, 1.0, !busy, |ui| {
+            close_clicked |= modal_header_bar(ui, p, format!("账号登录 · {title}"), None).clicked();
+            scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
                 if methods.len() > 1 {
                     let map = self.target.as_ref().map(|t| &t.method_labels);
                     let empty = BTreeMap::new();
@@ -548,45 +545,63 @@ impl ProviderLoginOverlayState {
                     label(ui, type_scale::CAPTION, p.text_tertiary, "该域名会加入此插件的运行时主机白名单，用于以后自动刷新 External IdP 令牌。");
                 }
 
-                let local_mode = self.challenge.as_ref().and_then(|c| c.local_import.as_ref());
-                let has_paste = !self.manual_text.trim().is_empty();
-                let source_ready = local_mode.is_some_and(|l| l.sources.get(self.selected_import_source).is_some_and(|s| s.is_detected()));
-                ui.row().w_fill().pt(4.0).justify_end().gap(8.0).show(|ui| {
-                    if ui.button("关闭").ghost().clicked() {
-                        close_clicked = true;
+            });
+            let local_mode = self
+                .challenge
+                .as_ref()
+                .and_then(|c| c.local_import.as_ref());
+            let has_paste = !self.manual_text.trim().is_empty();
+            let source_ready = local_mode.is_some_and(|l| {
+                l.sources
+                    .get(self.selected_import_source)
+                    .is_some_and(|s| s.is_detected())
+            });
+            modal_footer_bar(ui, p, |ui| {
+                if ui.button("关闭").ghost().clicked() {
+                    close_clicked = true;
+                }
+                if self.challenge.is_none() {
+                    if ui.button("开始登录").primary().loading(busy).clicked() {
+                        start_clicked = true;
                     }
-                    if self.challenge.is_none() {
-                        if ui.button("开始登录").primary().loading(busy).clicked() {
-                            start_clicked = true;
-                        }
-                    } else if local_mode.is_some() {
-                        if ui.button("重新检测").outline().disabled(busy).clicked() {
-                            start_clicked = true;
-                        }
-                        let btn = if self.pending_host_grant.is_some() {
-                            "授权该域名并继续导入"
-                        } else if has_paste {
-                            "导入粘贴内容"
-                        } else {
-                            "确认读取并导入"
-                        };
-                        let enabled = self.pending_host_grant.is_some() || has_paste || source_ready;
-                        if ui.button(btn).primary().disabled(busy || !enabled).loading(busy).clicked() {
-                            if self.pending_host_grant.is_some() || has_paste {
-                                finish_clicked = true;
-                            } else {
-                                local_confirm = true;
-                            }
-                        }
+                } else if local_mode.is_some() {
+                    if ui.button("重新检测").outline().disabled(busy).clicked() {
+                        start_clicked = true;
+                    }
+                    let btn = if self.pending_host_grant.is_some() {
+                        "授权该域名并继续导入"
+                    } else if has_paste {
+                        "导入粘贴内容"
                     } else {
-                        if ui.button("重新获取验证码").outline().disabled(busy).clicked() {
-                            start_clicked = true;
-                        }
-                        if ui.button("立即验证登录").primary().loading(busy).clicked() {
+                        "确认读取并导入"
+                    };
+                    let enabled = self.pending_host_grant.is_some() || has_paste || source_ready;
+                    if ui
+                        .button(btn)
+                        .primary()
+                        .disabled(busy || !enabled)
+                        .loading(busy)
+                        .clicked()
+                    {
+                        if self.pending_host_grant.is_some() || has_paste {
                             finish_clicked = true;
+                        } else {
+                            local_confirm = true;
                         }
                     }
-                });
+                } else {
+                    if ui
+                        .button("重新获取验证码")
+                        .outline()
+                        .disabled(busy)
+                        .clicked()
+                    {
+                        start_clicked = true;
+                    }
+                    if ui.button("立即验证登录").primary().loading(busy).clicked() {
+                        finish_clicked = true;
+                    }
+                }
             });
         });
 
@@ -606,7 +621,7 @@ impl ProviderLoginOverlayState {
         if finish_clicked {
             self.finish_now(tx);
         }
-        if close_clicked || ui.dialog_dismissed(LOGIN_DIALOG_KEY) {
+        if close_clicked || modal.should_close() {
             self.close(ui);
         }
         None

@@ -14,7 +14,9 @@ use super::catalog::{InstallState, UpdateStatus};
 use super::staging::download;
 use super::{
     DEFAULT_PACKAGE_CACHE_MAX_BYTES, DEFAULT_PACKAGE_CACHE_STALE_SECS, DiscoveryError,
-    RegistryEntry, RegistryIndex, SWR_SYNC_TIMEOUT, Source, io, normalize_repository,
+    MAX_INDEX_BYTES, PluginDetailIndex, REGISTRY_SCHEMA_VERSION, RegistryEntry, RegistryIndex,
+    SWR_SYNC_TIMEOUT, Source, check_plugin_id, io, normalize_repository, repositories_match,
+    resolve_relative_url,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,7 +32,8 @@ pub enum FetchOutcome {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct IndexCache {
     etag: Option<String>,
-    body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    index: Option<RegistryIndex>,
     #[serde(default)]
     revision: u64,
     fetched_at: u64,
@@ -38,8 +41,50 @@ struct IndexCache {
     rate_limit_until: Option<u64>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct DetailCache {
+    etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<PluginDetailIndex>,
+    fetched_at: u64,
+}
+
 fn cache_path(cache_dir: &Path, source: &str) -> PathBuf {
     cache_dir.join("discovery").join(format!("{source}.json"))
+}
+
+fn detail_cache_path(cache_dir: &Path, source: &str, plugin_id: &str) -> PathBuf {
+    cache_dir
+        .join("discovery")
+        .join("plugins")
+        .join(source)
+        .join(format!("{plugin_id}.json"))
+}
+
+async fn read_bounded_bytes(
+    mut resp: reqwest::Response,
+    max_bytes: u64,
+    url: &str,
+) -> Result<Vec<u8>, DiscoveryError> {
+    if resp.content_length().is_some_and(|n| n > max_bytes) {
+        return Err(DiscoveryError::Index(format!(
+            "{url} 超过大小上限 {max_bytes} 字节"
+        )));
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| DiscoveryError::Http(e.to_string()))?
+    {
+        if (out.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
+            return Err(DiscoveryError::Index(format!(
+                "{url} 超过大小上限 {max_bytes} 字节"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
 
 fn save_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DiscoveryError> {
@@ -70,13 +115,13 @@ pub fn read_cached_index(
     fresh_ttl_secs: u64,
 ) -> Option<CachedIndex> {
     let cache = load_cache(cache_dir, &source.id);
-    if cache.body.is_empty() {
-        return None;
-    }
-    let Ok(index) = RegistryIndex::parse(cache.body.as_bytes(), source) else {
+    let index = cache.index?;
+    if index.schema_version != REGISTRY_SCHEMA_VERSION
+        || !repositories_match(&index.repository, &source.repository)
+    {
         remove_source_cache(cache_dir, &source.id);
         return None;
-    };
+    }
     Some(CachedIndex {
         index,
         fetched_at: cache.fetched_at,
@@ -84,6 +129,98 @@ pub fn read_cached_index(
         rate_limit_until: cache.rate_limit_until,
         etag: cache.etag,
     })
+}
+
+pub fn read_cached_detail(
+    source: &Source,
+    plugin_id: &str,
+    cache_dir: &Path,
+) -> Option<PluginDetailIndex> {
+    check_plugin_id(plugin_id).ok()?;
+    let cache: DetailCache =
+        zenpie_x::load_cache_json(&detail_cache_path(cache_dir, &source.id, plugin_id))?;
+    let detail = cache.detail?;
+    if detail.schema_version != REGISTRY_SCHEMA_VERSION
+        || detail.id != plugin_id
+        || !repositories_match(&detail.repository, &source.repository)
+    {
+        let _ = zenpie_x::remove_if_exists(&detail_cache_path(cache_dir, &source.id, plugin_id));
+        return None;
+    }
+    Some(detail)
+}
+
+pub async fn fetch_plugin_detail(
+    client: &reqwest::Client,
+    source: &Source,
+    entry: &RegistryEntry,
+    cache_dir: &Path,
+    timeout: Duration,
+) -> Result<PluginDetailIndex, DiscoveryError> {
+    check_plugin_id(&entry.id)?;
+    let url = resolve_relative_url(&source.index_url, &entry.detail)?;
+    let path = detail_cache_path(cache_dir, &source.id, &entry.id);
+    let mut cache: DetailCache = zenpie_x::load_cache_json(&path).unwrap_or_default();
+    let cached_valid = cache.detail.as_ref().is_some_and(|d| {
+        d.schema_version == REGISTRY_SCHEMA_VERSION
+            && d.id == entry.id
+            && repositories_match(&d.repository, &source.repository)
+    });
+    if !cached_valid {
+        cache.detail = None;
+        cache.etag = None;
+    }
+    let mut req = client.get(&url).timeout(timeout);
+    if let Some(etag) = cache.etag.as_deref().filter(|_| cache.detail.is_some()) {
+        req = req.header("if-none-match", etag);
+    }
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some(detail) = cache.detail {
+                tracing::warn!(source = %source.id, plugin = %entry.id, "插件详情拉取失败，使用缓存：{e}");
+                return Ok(detail);
+            }
+            return Err(DiscoveryError::Http(e.to_string()));
+        }
+    };
+    let status = resp.status().as_u16();
+    let now = zenpie_x::now_unix_secs();
+    if status == 304
+        && let Some(detail) = cache.detail
+    {
+        let _ = save_json(
+            &path,
+            &DetailCache {
+                etag: cache.etag,
+                detail: Some(detail.clone()),
+                fetched_at: now,
+            },
+        );
+        return Ok(detail);
+    }
+    if !(200..300).contains(&status) {
+        if let Some(detail) = cache.detail {
+            return Ok(detail);
+        }
+        return Err(DiscoveryError::Http(format!("{url} 返回 {status}")));
+    }
+    let etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let body = read_bounded_bytes(resp, MAX_INDEX_BYTES, &url).await?;
+    let detail = PluginDetailIndex::parse(&body, source, &entry.id)?;
+    let _ = save_json(
+        &path,
+        &DetailCache {
+            etag,
+            detail: Some(detail.clone()),
+            fetched_at: now,
+        },
+    );
+    Ok(detail)
 }
 
 #[derive(Debug, Clone)]
@@ -160,9 +297,17 @@ async fn fetch_index_inner(
     timeout: Duration,
 ) -> Result<FetchedIndex, DiscoveryError> {
     let mut cache = load_cache(cache_dir, &source.id);
-    let from_cache = |c: &IndexCache, outcome| -> Result<FetchedIndex, DiscoveryError> {
-        Ok(FetchedIndex {
-            index: RegistryIndex::parse(c.body.as_bytes(), source)?,
+    let cached_valid = cache.index.as_ref().is_some_and(|idx| {
+        idx.schema_version == REGISTRY_SCHEMA_VERSION
+            && repositories_match(&idx.repository, &source.repository)
+    });
+    if !cached_valid {
+        cache.index = None;
+        cache.etag = None;
+    }
+    let from_cache = |c: &IndexCache, outcome| -> Option<FetchedIndex> {
+        Some(FetchedIndex {
+            index: c.index.clone()?,
             outcome,
             fetched_at: c.fetched_at,
             rate_limit_until: c.rate_limit_until,
@@ -170,47 +315,48 @@ async fn fetch_index_inner(
     };
     if let Some(until) = cache.rate_limit_until
         && now < until
-        && !cache.body.is_empty()
-        && let Ok(hit) = from_cache(&cache, FetchOutcome::Offline)
+        && let Some(hit) = from_cache(&cache, FetchOutcome::Offline)
     {
         return Ok(hit);
     }
     let mut req = client.get(&source.index_url).timeout(timeout);
-    if let Some(etag) = cache.etag.as_deref().filter(|_| !cache.body.is_empty()) {
+    if let Some(etag) = cache.etag.as_deref().filter(|_| cache.index.is_some()) {
         req = req.header("if-none-match", etag);
     }
     let resp = match req.send().await {
         Ok(r) => r,
-        Err(e) if !cache.body.is_empty() => {
-            tracing::warn!(source = %source.id, "索引拉取失败，使用缓存：{e}");
-            return from_cache(&cache, FetchOutcome::Offline);
+        Err(e) => {
+            if let Some(hit) = from_cache(&cache, FetchOutcome::Offline) {
+                tracing::warn!(source = %source.id, "索引拉取失败，使用缓存：{e}");
+                return Ok(hit);
+            }
+            return Err(DiscoveryError::Http(e.to_string()));
         }
-        Err(e) => return Err(DiscoveryError::Http(e.to_string())),
     };
     let status = resp.status().as_u16();
     let path = cache_path(cache_dir, &source.id);
-    if status == 304 && !cache.body.is_empty() {
+    if status == 304
+        && let Some(hit) = from_cache(&cache, FetchOutcome::NotModified)
+    {
         cache.fetched_at = now;
         cache.rate_limit_until = None;
         let _ = save_json(&path, &cache);
-        return from_cache(&cache, FetchOutcome::NotModified);
+        return Ok(hit);
     }
     if status == 403 || status == 429 {
         let reset_at = header_u64(&resp, "x-ratelimit-reset")
             .or_else(|| header_u64(&resp, "retry-after").map(|s| now.saturating_add(s)));
-        if !cache.body.is_empty() {
+        if cache.index.is_some() {
             cache.rate_limit_until = Some(reset_at.unwrap_or_else(|| now.saturating_add(60)));
             let _ = save_json(&path, &cache);
-            if let Ok(fallback) = from_cache(&cache, FetchOutcome::Offline) {
+            if let Some(fallback) = from_cache(&cache, FetchOutcome::Offline) {
                 return Ok(fallback);
             }
         }
         return Err(DiscoveryError::RateLimited { status, reset_at });
     }
     if !(200..300).contains(&status) {
-        if !cache.body.is_empty()
-            && let Ok(fallback) = from_cache(&cache, FetchOutcome::Offline)
-        {
+        if let Some(fallback) = from_cache(&cache, FetchOutcome::Offline) {
             return Ok(fallback);
         }
         return Err(DiscoveryError::Http(format!(
@@ -223,14 +369,11 @@ async fn fetch_index_inner(
         .get("etag")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let body = resp
-        .bytes()
-        .await
-        .map_err(|e| DiscoveryError::Http(e.to_string()))?;
+    let body = read_bounded_bytes(resp, MAX_INDEX_BYTES, &source.index_url).await?;
     let index = RegistryIndex::parse(&body, source)?;
     cache = IndexCache {
         etag,
-        body: String::from_utf8_lossy(&body).into_owned(),
+        index: Some(index.clone()),
         revision: index.revision,
         fetched_at: now,
         rate_limit_until: None,
@@ -406,7 +549,8 @@ impl UpdateSummaryCache {
                 }
                 let _ = writeln!(
                     s,
-                    "|sum:{}|cl:{}",
+                    "|dt:{}|sum:{}|cl:{}",
+                    e.detail,
                     e.summary.as_deref().unwrap_or(""),
                     e.changelog_url.as_deref().unwrap_or("")
                 );

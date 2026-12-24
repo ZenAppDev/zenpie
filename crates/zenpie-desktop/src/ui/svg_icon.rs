@@ -159,6 +159,18 @@ impl ParsedSvgIcon {
         } else {
             (target_size, target_size)
         };
+        self.paint_in_rect(painter, 0.0, 0.0, w, h, current_color);
+    }
+
+    pub fn paint_in_rect(
+        &self,
+        painter: &mut cpui::Painter<'_>,
+        ox: f32,
+        oy: f32,
+        w: f32,
+        h: f32,
+        current_color: Color,
+    ) {
         let (vx, vy, vw, vh) = self.view_box;
         if w <= 0.0 || h <= 0.0 || vw <= 0.0 || vh <= 0.0 {
             return;
@@ -169,8 +181,8 @@ impl ParsedSvgIcon {
             b: 0.0,
             c: 0.0,
             d: s,
-            e: (w - vw * s) * 0.5 - vx * s,
-            f: (h - vh * s) * 0.5 - vy * s,
+            e: ox + (w - vw * s) * 0.5 - vx * s,
+            f: oy + (h - vh * s) * 0.5 - vy * s,
         };
         let mut path = Path::new();
         for shape in &self.shapes {
@@ -315,6 +327,18 @@ pub fn plugin_brand_color(plugin_id: &str) -> Option<u32> {
         "opencode" | "router-core" => 0x8B5CF6,
         "pi" => 0xF97316,
         "zed" => 0x084CCF,
+        "aider" => 0x10B981,
+        "cline" => 0x6366F1,
+        "copilot-cli" => 0x6E40C9,
+        "crush" => 0xEC4899,
+        "cursor" => 0x334155,
+        "gemini-cli" => 0x3186FF,
+        "goose" => 0x0EA5E9,
+        "kimi-cli" => 0x4F6BFF,
+        "kiro-crew" => 0x9046FF,
+        "qwen-cli" => 0x6336E7,
+        "roo" => 0x7C3AED,
+        "trae" => 0x14B8A6,
         "provider-302ai" => 0x8E44AD,
         "provider-aihubmix" | "tools-web-search" => 0x3B82F6,
         "provider-azure" => 0x0078D4,

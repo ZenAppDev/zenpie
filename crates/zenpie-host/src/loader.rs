@@ -202,9 +202,11 @@ impl Shared {
         &self,
         volatile_active: Arc<RwLock<bool>>,
         settings_override: Option<Arc<dyn SettingsProvider>>,
+        assets_dir: PathBuf,
     ) -> HostServices {
         let mut services = self.services.clone();
         services.bus = Some(Arc::clone(&self.bus));
+        services.assets_dir = Some(assets_dir);
         if let Some(s) = settings_override {
             services.settings = Some(s);
         }
@@ -234,9 +236,11 @@ impl Shared {
                 m
             }
         };
-        let plugin =
-            self.runtime
-                .plugin(module, manifest, self.build_services(volatile_active, None));
+        let plugin = self.runtime.plugin(
+            module,
+            manifest,
+            self.build_services(volatile_active, None, dir.join("assets")),
+        );
         plugin
             .warm_up()
             .map_err(|e| LoadError::Instantiate(e.to_string()))?;
@@ -254,7 +258,7 @@ impl Shared {
         Ok(self.runtime.plugin(
             module,
             manifest,
-            self.build_services(volatile_active, settings_override),
+            self.build_services(volatile_active, settings_override, dir.join("assets")),
         ))
     }
 

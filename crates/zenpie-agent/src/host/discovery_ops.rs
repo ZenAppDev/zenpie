@@ -230,9 +230,25 @@ impl LocalHost {
             .get(id)
             .cloned()
             .ok_or_else(|| HostError::NotFound(format!("索引 {source_id} 中的插件 {id}")))?;
-        discovery::compatibility(&entry, host_version(), &self.host_policy)
-            .map_err(HostError::InvalidPlan)?;
-        if !entry
+        let detail = discovery::fetch_plugin_detail(
+            &http,
+            &src,
+            &entry,
+            cache_dir,
+            discovery::SWR_SYNC_TIMEOUT,
+        )
+        .await
+        .map_err(io)?;
+        let release = detail
+            .best_compatible(host_version(), &self.host_policy)
+            .ok_or_else(|| {
+                HostError::InvalidPlan(
+                    discovery::compatibility(&entry, host_version(), &self.host_policy)
+                        .err()
+                        .unwrap_or_else(|| format!("{id} 没有与当前宿主兼容的发布版本")),
+                )
+            })?;
+        if !release
             .slots
             .iter()
             .any(|s| s.slot == "skills" || s.slot == "agent")
@@ -241,10 +257,10 @@ impl LocalHost {
                 "{id} 是网关槽位插件，应由 zenpie 网关安装与管理"
             )));
         }
-        discovery::validate_download_url(&src.repository, &entry.tag, &entry.download_url)
+        discovery::validate_download_url(&src.repository, &release.tag, &release.download_url)
             .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
         let (archive, _) =
-            discovery::download_cached(&http, &entry.download_url, &entry.sha256, cache_dir)
+            discovery::download_cached(&http, &release.download_url, &release.sha256, cache_dir)
                 .await
                 .map_err(io)?;
         let current_sha = current
@@ -258,7 +274,8 @@ impl LocalHost {
             .unwrap_or_default();
         let staged = discovery::stage_archive(
             &archive,
-            &entry,
+            &entry.id,
+            release,
             &src,
             &self.plugins_dir(),
             current.as_ref().map(|m| (m, current_sha.as_str())),

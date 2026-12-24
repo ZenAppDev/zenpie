@@ -563,48 +563,43 @@ fn modal_window_sized_dyn(
     ui: &mut Ui<'_>,
     p: &Palette,
     width: f32,
-    max_height: f32,
+    _max_height: f32,
     progress: f32,
     allow_escape: bool,
     body: &mut dyn FnMut(&mut Ui<'_>),
 ) -> (Response, bool, bool) {
-    let offset_y = 8.0 * (1.0 - progress);
-    let (win_w, win_h) = ui.window_size();
+    let slide_offset_x = 24.0 * (1.0 - progress);
+    let win_w = ui.window_size().0;
     let effective_w = if win_w > 0.0 {
         width.min((win_w - 64.0).max(360.0))
     } else {
         width
     };
-    let effective_h = if win_h > 0.0 {
-        max_height.min((win_h - 64.0).max(320.0))
-    } else {
-        max_height
-    };
     let scrim = super::motion::modal_scrim(p, progress);
     let (blur, oy, shadow_col) = super::motion::overlay_shadow(p);
-    let border_col = c(if p.is_dark() {
-        p.border_strong
-    } else {
-        p.hairline
-    });
 
     let (panel, scrim_resp) = ui
         .overlay(Place::Fill)
-        .center()
-        .p(32.0)
+        .items_end()
         .bg(scrim)
         .show_with_response_ret(|ui| {
-            ui.column()
+            ui.row()
                 .w(effective_w)
-                .h(effective_h)
+                .h_fill()
                 .overflow_hidden()
-                .rounded(size::DIALOG_RADIUS)
                 .bg(c(p.elevated))
-                .border(1.0, border_col)
                 .shadow(blur, oy, shadow_col)
-                .when(offset_y > 0.0, |c| c.offset(0.0, offset_y))
-                .when(progress < 1.0, |c| c.opacity(progress))
-                .show_with_response(|ui| body(ui))
+                .when(slide_offset_x > 0.0, |r| r.offset(slide_offset_x, 0.0))
+                .when(progress < 1.0, |r| r.opacity(progress))
+                .show_with_response(|ui| {
+                    ui.column().w(1.0).h_fill().bg(c(p.hairline));
+                    ui.column()
+                        .fill()
+                        .min_w(0.0)
+                        .max_w((effective_w - 1.0).max(0.0))
+                        .overflow_hidden()
+                        .show(|ui| body(ui));
+                })
                 .1
         });
     let escape_pressed = allow_escape && ui.take_key(Key::Escape);

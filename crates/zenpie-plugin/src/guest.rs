@@ -91,6 +91,8 @@ macro_rules! define_guest_abi {
                 fn host_storage_write(kp: *const u8, kl: usize, dp: *const u8, dl: usize) -> i64;
                 #[link_name = "storage-delete"]
                 fn host_storage_delete(kp: *const u8, kl: usize) -> i64;
+                #[link_name = "asset-read"]
+                fn host_asset_read(pp: *const u8, pl: usize) -> i64;
             }
 
             #[link(wasm_import_module = $probe_mod)]
@@ -305,6 +307,14 @@ macro_rules! define_guest_abi {
 
                 pub fn storage_delete(key: &str) -> Result<(), PluginError> {
                     status(unsafe { host_storage_delete(key.as_ptr(), key.len()) }).map(|_| ())
+                }
+
+                pub fn asset_read(path: &str) -> Result<Option<Vec<u8>>, PluginError> {
+                    match status(unsafe { host_asset_read(path.as_ptr(), path.len()) })? {
+                        None => Ok(None),
+                        Some(0) => Ok(Some(Vec::new())),
+                        Some(n) => Ok(Some(take(n as i64))),
+                    }
                 }
 
                 pub fn path_exists(virtual_path: &str) -> Result<bool, PluginError> {

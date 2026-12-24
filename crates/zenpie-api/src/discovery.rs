@@ -48,8 +48,10 @@ pub struct RegistryEntryInfo {
     pub targets: Vec<String>,
     #[serde(default)]
     pub slots: Vec<RegistrySlot>,
-    pub download_url: String,
-    pub sha256: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub detail: String,
     #[serde(default)]
     pub published_at: String,
     #[serde(default)]
