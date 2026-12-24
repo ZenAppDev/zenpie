@@ -54,6 +54,8 @@ const BRAND_ICON_LIGHT_PNG: &[u8] =
     include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-64.png");
 const BRAND_ICON_DARK_PNG: &[u8] =
     include_bytes!("../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-dark-64.png");
+const TRAY_ICON_TEMPLATE_PNG: &[u8] =
+    include_bytes!("../../../assets/brand/png/icon/zenpie-tray-template-64.png");
 
 pub fn brand_icon_light() -> Option<Bitmap> {
     static ICON: std::sync::OnceLock<Option<Bitmap>> = std::sync::OnceLock::new();
@@ -64,6 +66,12 @@ pub fn brand_icon_light() -> Option<Bitmap> {
 pub fn brand_icon_dark() -> Option<Bitmap> {
     static ICON: std::sync::OnceLock<Option<Bitmap>> = std::sync::OnceLock::new();
     ICON.get_or_init(|| Bitmap::from_png(BRAND_ICON_DARK_PNG).ok())
+        .clone()
+}
+
+pub fn tray_icon_template() -> Option<Bitmap> {
+    static ICON: std::sync::OnceLock<Option<Bitmap>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| Bitmap::from_png(TRAY_ICON_TEMPLATE_PNG).ok())
         .clone()
 }
 
