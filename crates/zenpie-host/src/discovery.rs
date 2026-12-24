@@ -162,10 +162,15 @@ impl Sources {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(io(e)),
         };
+        let mut migrated = false;
         for src in &mut parsed.sources {
             if src.id == OFFICIAL_SOURCE_ID && src.index_url.trim() == LEGACY_OFFICIAL_INDEX_URL {
                 src.index_url = OFFICIAL_INDEX_URL.into();
+                migrated = true;
             }
+        }
+        if migrated {
+            let _ = parsed.save(path);
         }
         Ok(parsed)
     }

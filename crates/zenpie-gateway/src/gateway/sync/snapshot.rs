@@ -90,7 +90,11 @@ pub(crate) fn export_gateway_snapshot_with_pending(
     let path_ctx = PathContext::current(&s.dirs, None);
     let mut files = BTreeMap::new();
 
-    if let Ok(raw) = fs::read_to_string(s.dirs.plugin_sources_path()) {
+    let sources_path = s.dirs.plugin_sources_path();
+    if sources_path.is_file() {
+        let _ = zenpie_host::discovery::Sources::load(&sources_path);
+    }
+    if let Ok(raw) = fs::read_to_string(&sources_path) {
         files.insert(
             "gateway/plugin-sources.toml".into(),
             String::from_utf8_lossy(&normalize_lf(&raw)).into_owned(),
@@ -422,8 +426,10 @@ pub(crate) async fn import_gateway_snapshot(
     let mut imported_secrets = 0usize;
 
     if let Some(sources_toml) = snapshot.files.get("gateway/plugin-sources.toml") {
-        atomic_write(&s.dirs.plugin_sources_path(), &normalize_lf(sources_toml))
+        let sources_path = s.dirs.plugin_sources_path();
+        atomic_write(&sources_path, &normalize_lf(sources_toml))
             .map_err(|e| SyncError::Io(e.to_string()))?;
+        let _ = zenpie_host::discovery::Sources::load(&sources_path);
         applied_files.push("gateway/plugin-sources.toml".into());
     }
 
