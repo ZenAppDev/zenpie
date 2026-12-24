@@ -36,7 +36,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 pub const ABI_VERSION: &str = zenpie_abi::core::ABI_VERSION;
 
-pub const SUPPORTED_ABI_VERSIONS: &[&str] = &["1.1", "1.0"];
+pub const SUPPORTED_ABI_VERSIONS: &[&str] = &[ABI_VERSION];
 
 pub const DECL_VERSION: &str = "1.0";
 

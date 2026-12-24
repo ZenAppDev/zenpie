@@ -11,7 +11,7 @@ use crate::crypto::Sha256Hasher;
 use super::archive::{
     HASH_CHUNK_BYTES, extract_verified_binaries, parse_checksum_sidecar, sha256_file,
 };
-use super::locks::{OtaLock, OtaLockKind};
+use super::locks::OtaLock;
 use super::replace::{copy_file_synced, rename_with_retry};
 use super::status::{OtaPhase, OtaStatus, save_update_json};
 use super::{
@@ -56,7 +56,7 @@ where
         return Err(OtaError::UntrustedUrl(offer.checksum_url.clone()));
     }
     let update_dir = data_dir.join("update");
-    let _stage_lock = OtaLock::try_acquire(&update_dir, OtaLockKind::Stage)
+    let _stage_lock = OtaLock::try_acquire(&update_dir)
         .ok_or_else(|| OtaError::Replace("另一个进程正在下载或暂存更新".into()))?;
     let target_dir = crate::strip_verbatim_prefix(target_dir);
     let checksum_bytes = fetch_small(client, &offer.checksum_url, MAX_CHECKSUM_BYTES).await?;

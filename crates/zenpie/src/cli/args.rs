@@ -457,30 +457,22 @@ fn parse_plugins(cur: &mut Cursor, cli: &mut CliArgs) -> Result<PluginsCommand, 
             Ok(PluginsCommand::Discover { source, new })
         }
         "install" => {
-            let (mut id, mut dev, mut source, mut sha256) = (None, None, None, None);
+            let (mut id, mut source) = (None, None);
             scan_flags!(cur, f, v;
-                "--dev" => dev = Some(PathBuf::from(cur.take(f, v)?)),
                 "--source" => source = Some(cur.take(f, v)?),
-                "--sha256" => sha256 = Some(cur.take(f, v)?),
                 pos if !pos.starts_with('-') => id = Some(pos.to_string()),
             );
-            Ok(PluginsCommand::Install {
-                id,
-                dev,
-                source,
-                sha256,
-            })
+            let id = id.ok_or_else(|| "missing required argument <ID>".to_string())?;
+            Ok(PluginsCommand::Install { id, source })
         }
         "update" => {
-            let (mut id, mut sha256, mut yes_unchanged_perms) = (None, None, false);
-            scan_flags!(cur, f, v;
-                "--sha256" => sha256 = Some(cur.take(f, v)?),
+            let (mut id, mut yes_unchanged_perms) = (None, false);
+            scan_flags!(cur, _f, _v;
                 "--yes-unchanged-perms" => yes_unchanged_perms = true,
                 pos if !pos.starts_with('-') => id = Some(pos.to_string()),
             );
             Ok(PluginsCommand::Update {
                 id,
-                sha256,
                 yes_unchanged_perms,
             })
         }

@@ -2,7 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use super::archive::sha256_file;
-use super::locks::{OtaLock, OtaLockKind};
+use super::locks::{OtaLock, UPDATE_LOCK_FILE};
 use super::replace::{is_pid_alive, lock_path_for, remove_file_brief_retry};
 use super::status::{
     BlockedVersions, InstalledReleaseNotes, OTA_BLOCKED_FILE, OTA_STATUS_FILE, OtaStatus,
@@ -23,10 +23,7 @@ where
     if !update_dir.is_dir() {
         return PendingUpdate::None;
     }
-    let (Some(_stage_lock), Some(_apply_lock)) = (
-        OtaLock::try_acquire(&update_dir, OtaLockKind::Stage),
-        OtaLock::try_acquire(&update_dir, OtaLockKind::Apply),
-    ) else {
+    let Some(_lock) = OtaLock::try_acquire(&update_dir) else {
         return PendingUpdate::None;
     };
     let manifest_path = update_dir.join("manifest.json");
@@ -115,11 +112,7 @@ where
 }
 
 fn is_preserved_update_file(name: &str) -> bool {
-    name == OTA_STATUS_FILE
-        || name == OTA_BLOCKED_FILE
-        || name == OtaLockKind::Stage.file_name()
-        || name == OtaLockKind::Apply.file_name()
-        || name == OtaLockKind::Owner.file_name()
+    name == OTA_STATUS_FILE || name == OTA_BLOCKED_FILE || name == UPDATE_LOCK_FILE
 }
 
 pub fn clean_staging_files(update_dir: &Path) {
@@ -173,9 +166,7 @@ pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
         return;
     };
     let update_dir = data_dir.join("update");
-    if crate::suffixed(first, ".zenpie-update-lock.d").is_dir()
-        || OtaLock::is_locked(&update_dir, OtaLockKind::Apply)
-    {
+    if crate::suffixed(first, ".zenpie-update-lock.d").is_dir() || OtaLock::is_locked(&update_dir) {
         return;
     }
     let lock_path = lock_path_for(first);

@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::Arc;
 
 use crate::gateway::Json;
@@ -134,47 +133,6 @@ impl Shared {
         let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
         let diff = staged.diff.clone();
         lock(&self.staged).insert(id.to_string(), staged);
-        Ok(diff)
-    }
-
-    pub fn preview_dev(&self, dir: &Path) -> Result<UpdateDiff, GatewayError> {
-        if !dir.is_dir() {
-            return Err(GatewayError::Invalid(format!(
-                "插件目录不存在或不是目录：{}",
-                dir.display()
-            )));
-        }
-        let manifest = read_manifest(dir).ok_or_else(|| {
-            GatewayError::Invalid(format!("目录 {} 缺少合法的 plugin.toml", dir.display()))
-        })?;
-        if manifest.modules.iter().any(|m| !m.slot.runs_in_gateway()) {
-            return Err(GatewayError::Invalid(format!(
-                "{} 属于桌面端本地插件，请在 ZenPie 桌面应用中安装与管理",
-                manifest.id
-            )));
-        }
-        let id = manifest.id;
-        discovery::check_plugin_id(&id).map_err(de)?;
-        let installed_dir = self.dirs.plugins().join(&id);
-        let current = read_manifest(&installed_dir);
-        let current_sha = current
-            .as_ref()
-            .and_then(|m| {
-                InstallState::load(&self.dirs.data, &id)
-                    .map(|s| s.combined_sha256)
-                    .or_else(|| zenpie_host::digest_dir(&installed_dir, m).ok())
-            })
-            .unwrap_or_default();
-        let staged = discovery::stage_dir(
-            dir,
-            &self.dirs.plugins(),
-            current.as_ref().map(|m| (m, current_sha.as_str())),
-            &self.host_policy,
-        )
-        .map_err(de)?;
-        let _ = discovery::save_staged_meta(&self.dirs.state, &staged);
-        let diff = staged.diff.clone();
-        lock(&self.staged).insert(id, staged);
         Ok(diff)
     }
 
@@ -410,8 +368,7 @@ impl Shared {
         }
         discovery::remove_staged_meta(&self.dirs.state, id);
         cleanup_staging_dirs(&plugins_dir, id);
-        lock(&self.ledger).revoke(id);
-        self.save_ledger()?;
+        self.mutate_ledger(|ledger| ledger.revoke(id).is_some())?;
         let _ = self.guard.release(id);
         remove_dir_all_resilient(&dir).map_err(de)?;
         if let Some(rec_dir) = record_dir
@@ -473,15 +430,15 @@ impl Shared {
             let bytes = zenpie_x::json::to_vec(t).map_err(de)?;
             zenpie_x::atomic_write(&rollback_root.join("trust.json"), &bytes).map_err(de)?;
         }
-        {
-            let candidate = zenpie_host::Candidate {
-                manifest: staged.manifest.clone(),
-                sha256: staged.state.combined_sha256.clone(),
-                source: staged.state.source_label(),
-            };
-            lock(&self.ledger).confirm(&candidate);
-        }
-        self.save_ledger()?;
+        let candidate = zenpie_host::Candidate {
+            manifest: staged.manifest.clone(),
+            sha256: staged.state.combined_sha256.clone(),
+            source: staged.state.source_label(),
+        };
+        self.mutate_ledger(|ledger| {
+            ledger.confirm(&candidate);
+            true
+        })?;
         let should_enable = !was_installed
             && match enable {
                 Some(true) => true,
@@ -531,13 +488,15 @@ impl Shared {
             .and_then(|b| zenpie_x::json::from_slice(&b).ok());
         let (version, _) =
             discovery::rollback(&self.dirs.plugins(), &self.dirs.data, id).map_err(de)?;
-        match trust {
-            Some(t) => lock(&self.ledger).restore(t),
-            None => {
-                lock(&self.ledger).revoke(id);
+        self.mutate_ledger(|ledger| {
+            match trust {
+                Some(t) => ledger.restore(t),
+                None => {
+                    ledger.revoke(id);
+                }
             }
-        }
-        self.save_ledger()?;
+            true
+        })?;
         self.refresh_plugins().await?;
         InstallState::clear_auto_update_suppression(&self.dirs.data, id);
         self.on_plugin_mutated(

@@ -206,10 +206,6 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 .await
                 .map(|v| json!(v))
                 .map_err(|e| e.to_string()),
-            "plugins.preview-dev" => s
-                .preview_dev(std::path::Path::new(str_arg(&req, "dir")?))
-                .map(|v| json!(v))
-                .map_err(|e| e.to_string()),
             "plugins.apply" => s
                 .apply_staged_with_options(
                     str_arg(&req, "id")?,

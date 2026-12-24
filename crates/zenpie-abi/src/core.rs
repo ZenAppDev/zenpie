@@ -12,63 +12,8 @@ pub const HOST_MODULE: &str = "zenpie:plugin/host@1.1.0";
 
 pub const LOCAL_PROBE_MODULE: &str = "zenpie:plugin/host-local-probe@1.1.0";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AbiGeneration {
-    pub abi: &'static str,
-    pub wit_package: &'static str,
-    pub wit_version: &'static str,
-    pub abi_module: &'static str,
-    pub host_module: &'static str,
-    pub local_probe_module: &'static str,
-}
-
-impl AbiGeneration {
-    pub fn export_name(&self, interface: &str, function: &str) -> String {
-        format!("zenpie:plugin/{interface}@{}#{function}", self.wit_version)
-    }
-
-    pub fn import(&self, module: &str, name: &str) -> Option<&'static CoreFn> {
-        let table = if module == self.host_module {
-            HOST_IMPORTS
-        } else if module == self.local_probe_module {
-            LOCAL_PROBE_IMPORTS
-        } else if module == self.abi_module {
-            ABI_IMPORTS
-        } else {
-            return None;
-        };
-        table.iter().find(|f| f.name == name)
-    }
-
-    pub fn is_local_probe(&self, module: &str) -> bool {
-        module == self.local_probe_module
-    }
-}
-
-pub const CURRENT: AbiGeneration = AbiGeneration {
-    abi: ABI_VERSION,
-    wit_package: WIT_PACKAGE,
-    wit_version: WIT_VERSION,
-    abi_module: ABI_MODULE,
-    host_module: HOST_MODULE,
-    local_probe_module: LOCAL_PROBE_MODULE,
-};
-
-pub const LEGACY_1_0: AbiGeneration = AbiGeneration {
-    abi: "1.0",
-    wit_package: "zenpie:plugin@1.0.0",
-    wit_version: "1.0.0",
-    abi_module: "zenpie:abi@1.0",
-    host_module: "zenpie:plugin/host@1.0.0",
-    local_probe_module: "zenpie:plugin/host-local-probe@1.0.0",
-};
-
-pub const GENERATIONS: &[AbiGeneration] = &[CURRENT, LEGACY_1_0];
-
-pub fn generation(abi: &str, wit: &str) -> Option<&'static AbiGeneration> {
-    GENERATIONS
-        .iter()
-        .find(|g| g.abi == abi && g.wit_package == wit)
+pub fn is_local_probe(module: &str) -> bool {
+    module == LOCAL_PROBE_MODULE
 }
 
 pub const EXPORT_MEMORY: &str = "memory";
@@ -315,14 +260,6 @@ pub const WORLDS: &[World] = &[
     },
 ];
 
-pub fn world_supported_in_generation(world_name: &str, generation: &AbiGeneration) -> bool {
-    if world_name == "protocol-plugin" {
-        generation.abi == "1.1"
-    } else {
-        true
-    }
-}
-
 pub fn world(name: &str) -> Option<&'static World> {
     WORLDS.iter().find(|w| w.name == name)
 }
@@ -336,7 +273,7 @@ pub fn slot_interface(slot: &str) -> Option<&'static ExportInterface> {
 }
 
 pub fn export_name(interface: &str, function: &str) -> String {
-    CURRENT.export_name(interface, function)
+    format!("zenpie:plugin/{interface}@{WIT_VERSION}#{function}")
 }
 
 pub fn parse_export_name(name: &str) -> Option<(&str, &str)> {
@@ -347,7 +284,16 @@ pub fn parse_export_name(name: &str) -> Option<(&str, &str)> {
 }
 
 pub fn import(module: &str, name: &str) -> Option<&'static CoreFn> {
-    CURRENT.import(module, name)
+    let table = if module == HOST_MODULE {
+        HOST_IMPORTS
+    } else if module == LOCAL_PROBE_MODULE {
+        LOCAL_PROBE_IMPORTS
+    } else if module == ABI_MODULE {
+        ABI_IMPORTS
+    } else {
+        return None;
+    };
+    table.iter().find(|f| f.name == name)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use crate::dirs::Dirs;
 
-use super::locks::{ExternalPackageManager, OtaLock, OtaLockKind, detect_external_package_manager};
+use super::locks::{ExternalPackageManager, OtaLock, detect_external_package_manager};
 use super::replace::ensure_target_writable;
 use super::stage::download_and_stage_with_progress;
 use super::status::{BlockedVersions, OtaMachine, OtaPhase, OtaStatus};
@@ -135,12 +135,8 @@ impl OtaDriver {
         OtaMachine::apply_channel_switch(&self.dirs.data, &mut self.status, self.prefs.channel);
     }
 
-    pub fn try_acquire_owner(&self) -> Option<OtaLock> {
-        OtaLock::try_acquire(&self.update_dir(), OtaLockKind::Owner)
-    }
-
-    pub fn try_acquire_apply(&self) -> Option<OtaLock> {
-        OtaLock::try_acquire(&self.update_dir(), OtaLockKind::Apply)
+    pub fn try_acquire_lock(&self) -> Option<OtaLock> {
+        OtaLock::try_acquire(&self.update_dir())
     }
 
     pub fn can_auto_attempt(&self, version: &str) -> bool {

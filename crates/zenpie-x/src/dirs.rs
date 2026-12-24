@@ -71,6 +71,10 @@ impl Dirs {
         self.data.join("plugins")
     }
 
+    pub fn trust_ledger_path(&self) -> PathBuf {
+        self.data.join("trust-ledger.toml")
+    }
+
     pub fn plugin_sources_path(&self) -> PathBuf {
         self.config.join("plugin-sources.toml")
     }
@@ -121,10 +125,6 @@ impl Dirs {
 
     pub fn discovery_seen_path(&self) -> PathBuf {
         self.state.join("discovery-seen.json")
-    }
-
-    pub fn agent_sync_state_path(&self) -> PathBuf {
-        self.state.join("agent-sync-state.json")
     }
 
     pub fn agent_launchers_path(&self) -> PathBuf {

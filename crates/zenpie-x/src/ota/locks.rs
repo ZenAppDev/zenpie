@@ -7,22 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{OtaError, io_path};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OtaLockKind {
-    Stage,
-    Apply,
-    Owner,
-}
-
-impl OtaLockKind {
-    pub const fn file_name(self) -> &'static str {
-        match self {
-            Self::Stage => "stage.lock",
-            Self::Apply => "apply.lock",
-            Self::Owner => "owner.lock",
-        }
-    }
-}
+pub const UPDATE_LOCK_FILE: &str = "update.lock";
 
 pub(crate) fn open_lock_file(path: &Path) -> io::Result<File> {
     if let Some(parent) = path.parent() {
@@ -39,58 +24,40 @@ pub(crate) fn open_lock_file(path: &Path) -> io::Result<File> {
 #[derive(Debug)]
 pub struct OtaLock {
     _file: File,
-    kind: OtaLockKind,
     path: PathBuf,
 }
 
 impl OtaLock {
-    pub fn try_acquire(update_dir: &Path, kind: OtaLockKind) -> Option<Self> {
-        let path = update_dir.join(kind.file_name());
+    pub fn try_acquire(update_dir: &Path) -> Option<Self> {
+        let path = update_dir.join(UPDATE_LOCK_FILE);
         let file = open_lock_file(&path).ok()?;
         file.try_lock().ok()?;
-        Some(Self {
-            _file: file,
-            kind,
-            path,
-        })
+        Some(Self { _file: file, path })
     }
 
-    pub fn acquire_blocking(
-        update_dir: &Path,
-        kind: OtaLockKind,
-        timeout: Duration,
-    ) -> Result<Self, OtaError> {
-        let path = update_dir.join(kind.file_name());
+    pub fn acquire_blocking(update_dir: &Path, timeout: Duration) -> Result<Self, OtaError> {
+        let path = update_dir.join(UPDATE_LOCK_FILE);
         let started = Instant::now();
         loop {
             let file = open_lock_file(&path).map_err(|e| io_path(&path, e))?;
             if file.try_lock().is_ok() {
-                return Ok(Self {
-                    _file: file,
-                    kind,
-                    path,
-                });
+                return Ok(Self { _file: file, path });
             }
             if started.elapsed() >= timeout {
                 return Err(OtaError::Replace(format!(
-                    "获取更新锁 {} 超时",
-                    kind.file_name()
+                    "获取更新锁 {UPDATE_LOCK_FILE} 超时"
                 )));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
     }
 
-    pub fn is_locked(update_dir: &Path, kind: OtaLockKind) -> bool {
+    pub fn is_locked(update_dir: &Path) -> bool {
         OpenOptions::new()
             .read(true)
             .write(true)
-            .open(update_dir.join(kind.file_name()))
+            .open(update_dir.join(UPDATE_LOCK_FILE))
             .is_ok_and(|f| f.try_lock().is_err())
-    }
-
-    pub fn kind(&self) -> OtaLockKind {
-        self.kind
     }
 
     pub fn path(&self) -> &Path {

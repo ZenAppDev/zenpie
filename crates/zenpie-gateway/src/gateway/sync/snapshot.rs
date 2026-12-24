@@ -777,12 +777,8 @@ fn import_desktop_node_keys(
 }
 
 fn trusted_local_plugin_ids(s: &Shared) -> Result<BTreeSet<String>, SyncError> {
-    let ledger = match fs::read_to_string(s.dirs.data.join("agent-trust-ledger.toml")) {
-        Ok(text) => TrustLedger::from_toml(&text)
-            .map_err(|e| SyncError::Invalid(format!("解析 agent-trust-ledger.toml 失败：{e}")))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => TrustLedger::new(),
-        Err(e) => return Err(SyncError::Io(e.to_string())),
-    };
+    let ledger = TrustLedger::load_file(&s.dirs.trust_ledger_path())
+        .map_err(|e| SyncError::Invalid(format!("解析 trust-ledger.toml 失败：{e}")))?;
     let mut trusted = BTreeSet::new();
     for dir in scan_root(&s.dirs.plugins(), &s.host_policy).plugins {
         if !dir

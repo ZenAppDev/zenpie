@@ -402,45 +402,6 @@ pub fn stage_archive(
     )
 }
 
-pub fn stage_dir(
-    src_dir: &Path,
-    plugins_dir: &Path,
-    current: Option<(&Manifest, &str)>,
-    policy: &HostPolicy,
-) -> Result<Staged, DiscoveryError> {
-    let (archive, actual) = package::pack(src_dir)?;
-    let stage_id = std::fs::read_to_string(src_dir.join("plugin.toml"))
-        .ok()
-        .and_then(|t| Manifest::parse(&t).ok())
-        .map(|m| m.id)
-        .ok_or_else(|| DiscoveryError::State("本地目录缺少合法的 plugin.toml".into()))?;
-    check_plugin_id(&stage_id)?;
-    let name = format!("{stage_id}-dev-{}", &actual[..12]);
-    unpack_and_build(
-        &archive,
-        name,
-        actual.clone(),
-        plugins_dir,
-        policy,
-        |_, m| {
-            Ok((
-                m.repository.clone(),
-                owned_current(current),
-                InstallState {
-                    source_id: None,
-                    repository: m.repository,
-                    installed_version: m.version,
-                    installed_tag: None,
-                    package_sha256: Some(actual),
-                    combined_sha256: String::new(),
-                    pinned: false,
-                    origin_kind: "dev_dir".into(),
-                },
-            ))
-        },
-    )
-}
-
 #[derive(Debug, Deserialize)]
 struct StandaloneRelease {
     tag_name: String,

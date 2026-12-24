@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_x::ota::{
-    MAX_AUTO_APPLY_FAILURES, OtaError, OtaLock, OtaLockKind, OtaMachine, PreparedUpdate,
-    ReleaseOffer, UpdatePreferences, UpdateState,
+    MAX_AUTO_APPLY_FAILURES, OtaError, OtaLock, OtaMachine, PreparedUpdate, ReleaseOffer,
+    UpdatePreferences, UpdateState,
 };
 
 use super::WorkspaceRuntime;
@@ -43,17 +43,19 @@ fn ensure_gui_ota_hooks(rt: &WorkspaceRuntime) {
     }));
 }
 
+async fn is_tray_running(runtime_dir: &std::path::Path) -> bool {
+    let ep = zenpie_x::ipc::Endpoint::for_named(runtime_dir, "zenpie-tray");
+    zenpie_x::ipc::call_with_timeout(&ep, br#"{"cmd":"ping"}"#, Duration::from_millis(150))
+        .await
+        .is_ok()
+}
+
 pub fn spawn_background_ota_check(
     updater: &DesktopUpdater,
     dirs: &zenpie_x::dirs::Dirs,
     ota_bg_tx: &UnboundedSender<OtaBgEvent>,
     delay: Option<Duration>,
 ) {
-    let update_dir = dirs.data.join("update");
-    if OtaLock::is_locked(&update_dir, OtaLockKind::Owner) {
-        let _ = ota_bg_tx.send(OtaBgEvent::StatusChanged);
-        return;
-    }
     let (_, bg_cfg, bg_cache) = updater.background_check_params();
     let bg_dirs = dirs.clone();
     let bg_ota_tx = ota_bg_tx.clone();
@@ -61,7 +63,7 @@ pub fn spawn_background_ota_check(
         if let Some(d) = delay {
             tokio::time::sleep(d).await;
         }
-        if OtaLock::is_locked(&bg_dirs.data.join("update"), OtaLockKind::Owner) {
+        if is_tray_running(&bg_dirs.runtime).await {
             let _ = bg_ota_tx.send(OtaBgEvent::StatusChanged);
             return;
         }
@@ -268,7 +270,7 @@ pub fn next_idle_ota_deadline(
     if DesktopUpdater::auto_disabled() || is_ota_apply_in_progress() {
         return None;
     }
-    if OtaLock::is_locked(&rt.dirs.data.join("update"), OtaLockKind::Owner) {
+    if OtaLock::is_locked(&rt.dirs.data.join("update")) {
         return None;
     }
     let u = rt.updater.as_ref()?;
@@ -337,10 +339,9 @@ pub async fn maybe_auto_apply_when_idle(
     if DesktopUpdater::auto_disabled() || is_ota_apply_in_progress() {
         return false;
     }
-    let update_dir = rt.dirs.data.join("update");
-    let Some(_owner_lock) = OtaLock::try_acquire(&update_dir, OtaLockKind::Owner) else {
+    if is_tray_running(&rt.dirs.runtime).await {
         return false;
-    };
+    }
     let now = Instant::now();
     let Some(u) = rt.updater.as_ref() else {
         return false;
@@ -403,7 +404,7 @@ pub async fn maybe_auto_apply_when_idle(
                     Some(tokio::time::Instant::now() + Duration::from_secs(wait));
                 return false;
             }
-            let Some(apply_lock) = OtaApplyLock::try_acquire(&update_dir) else {
+            let Some(apply_lock) = OtaApplyLock::try_acquire(&rt.dirs.data.join("update")) else {
                 return false;
             };
 

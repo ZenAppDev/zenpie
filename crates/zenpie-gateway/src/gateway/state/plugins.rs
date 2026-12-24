@@ -492,8 +492,10 @@ impl Shared {
                 candidate.sha256
             )));
         }
-        lock(&self.ledger).confirm(&candidate);
-        self.save_ledger()?;
+        self.mutate_ledger(|ledger| {
+            ledger.confirm(&candidate);
+            true
+        })?;
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.refresh_plugins().await
     }

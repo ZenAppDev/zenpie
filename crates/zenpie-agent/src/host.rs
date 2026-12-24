@@ -29,7 +29,6 @@ use crate::sync::{
     SyncExecutor, os_keychain,
 };
 
-pub(super) const LEDGER_FILE: &str = "agent-trust-ledger.toml";
 pub(super) const ACTIVE_FILE: &str = "agent-active.json";
 pub(super) const SNAPSHOT_DIR: &str = "agent-snapshots";
 pub(super) const SETTINGS_FILE: &str = "agent-settings.json";
@@ -228,11 +227,7 @@ impl LocalHost {
     pub fn open_with_dirs(dirs: Dirs, probe: FsLocalProbe) -> Result<Self, HostError> {
         let data_dir = dirs.data.clone();
         let probe = probe.with_skills_dir(data_dir.join("skills"));
-        let ledger = match std::fs::read_to_string(data_dir.join(LEDGER_FILE)) {
-            Ok(t) => TrustLedger::from_toml(&t).map_err(io)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => TrustLedger::new(),
-            Err(e) => return Err(io(e)),
-        };
+        let ledger = TrustLedger::load_file(&dirs.trust_ledger_path()).map_err(io)?;
         let active: BTreeSet<String> = std::fs::read(data_dir.join(ACTIVE_FILE))
             .ok()
             .and_then(|b| zenpie_x::json::from_slice(&b).ok())
@@ -248,8 +243,16 @@ impl LocalHost {
                 settings.memory.set(plugin, module, value.clone());
             }
         }
-        let (sync_state, _quarantined): (AgentSyncStateFile, _) =
-            zenpie_x::load_json_or_quarantine(&dirs.agent_sync_state_path());
+        let disk_sync = zenpie_x::sync::SyncState::load(&dirs.sync_state_path());
+        let agents = disk_sync
+            .agents
+            .into_iter()
+            .filter_map(|(k, v)| zenpie_x::json::from_value(v).ok().map(|rec| (k, rec)))
+            .collect();
+        let sync_state = AgentSyncStateFile {
+            schema_version: 1,
+            agents,
+        };
         let host_policy = HostPolicy::default();
         let staged = discovery::load_valid_staged(&dirs.state, &host_policy);
         let net_cfg = zenpie_x::proxy::load_network_config(&dirs).ok();
@@ -863,29 +866,34 @@ impl LocalHost {
         &self,
         mutate: impl FnOnce(&mut TrustLedger) -> bool,
     ) -> Result<(), HostError> {
-        let text = {
-            let mut ledger = lock(&self.ledger);
-            if !mutate(&mut ledger) {
-                return Ok(());
-            }
-            ledger.to_toml().map_err(io)?
-        };
-        zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), text.as_bytes())
-            .map_err(io)
+        let mut ledger = lock(&self.ledger);
+        let updated =
+            TrustLedger::mutate_file(&self.dirs.trust_ledger_path(), mutate).map_err(io)?;
+        *ledger = updated;
+        Ok(())
     }
 
     pub(super) fn persist_sync_state(
         &self,
         mutate: impl FnOnce(&mut AgentSyncStateFile) -> bool,
     ) -> Result<(), HostError> {
-        let bytes = {
+        let agents_json: BTreeMap<String, Value> = {
             let mut state = lock(&self.sync_state);
             if !mutate(&mut state) {
                 return Ok(());
             }
-            zenpie_x::json::to_vec_pretty(&*state).map_err(io)?
+            state
+                .agents
+                .iter()
+                .map(|(k, v)| {
+                    zenpie_x::json::to_value(v)
+                        .map(|val| (k.clone(), val))
+                        .map_err(io)
+                })
+                .collect::<Result<_, _>>()?
         };
-        zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes).map_err(io)
+        zenpie_x::sync::SyncState::save_agents(&self.dirs.sync_state_path(), agents_json)
+            .map_err(io)
     }
 
     pub(super) fn plugins_dir(&self) -> PathBuf {

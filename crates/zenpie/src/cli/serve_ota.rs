@@ -225,10 +225,6 @@ async fn run_headless_idle_ota_loop(
         tokio::select! {
             () = wait_for_shutdown(&mut shutdown_rx) => break,
             _ = check_tick.tick() => {
-                let Some(_owner_lock) = driver.try_acquire_owner() else {
-                    idle_deadline = None;
-                    continue;
-                };
                 if is_desktop_running(&dirs.runtime).await {
                     idle_deadline = None;
                     continue;
@@ -264,9 +260,6 @@ async fn run_headless_idle_ota_loop(
                 }
             }, if has_work => {
                 idle_deadline = None;
-                let Some(_owner_lock) = driver.try_acquire_owner() else {
-                    continue;
-                };
                 if is_desktop_running(&dirs.runtime).await {
                     continue;
                 }
@@ -325,7 +318,7 @@ async fn run_headless_idle_ota_loop(
                 if is_desktop_running(&dirs.runtime).await {
                     continue;
                 }
-                let Some(apply_lock) = driver.try_acquire_apply() else {
+                let Some(apply_lock) = driver.try_acquire_lock() else {
                     idle_deadline = Some(tokio::time::Instant::now() + grace);
                     continue;
                 };
@@ -509,11 +502,8 @@ fn update_cli_inner(home: Option<&PathBuf>, command: UpdateCommand) -> Result<Ex
                     &target_dir,
                 ))
                 .map_err(|e| e.to_string())?;
-            let apply_lock = zenpie_x::ota::OtaLock::try_acquire(
-                &d.data.join("update"),
-                zenpie_x::ota::OtaLockKind::Apply,
-            )
-            .ok_or_else(|| "另一个进程正在应用更新，请稍后再试".to_string())?;
+            let apply_lock = zenpie_x::ota::OtaLock::try_acquire(&d.data.join("update"))
+                .ok_or_else(|| "另一个进程正在应用更新，请稍后再试".to_string())?;
 
             let (gui_running, tray_running) = super::cli_runtime().block_on(async {
                 (

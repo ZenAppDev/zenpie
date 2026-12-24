@@ -21,7 +21,9 @@ pub use auto::{
     should_auto_apply_when_idle,
 };
 pub use driver::OtaDriver;
-pub use locks::{ExternalPackageManager, OtaLock, OtaLockKind, detect_external_package_manager};
+pub use locks::{
+    ExternalPackageManager, OtaLock, UPDATE_LOCK_FILE, detect_external_package_manager,
+};
 pub use reconcile::{
     clean_staging_files, cleanup_previous_binaries, cleanup_stale_stages, reconcile_pending_update,
 };

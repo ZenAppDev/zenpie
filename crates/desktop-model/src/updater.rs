@@ -7,8 +7,8 @@ use zenpie_x::dirs::Dirs;
 use zenpie_x::ota::replace::{ArmedReplacer, ensure_target_writable, spawn_apply_helper};
 use zenpie_x::ota::{
     AssetFamily, BlockedVersions, ExternalPackageManager, HttpClient, MAX_AUTO_APPLY_FAILURES,
-    OtaConfig, OtaDriver, OtaError, OtaLock, OtaLockKind, OtaMachine, OtaPhase, OtaStatus,
-    PendingHealth, PendingUpdate, PreparedUpdate, ReleaseOffer, SemVer, UpdateChannel, UpdateState,
+    OtaConfig, OtaDriver, OtaError, OtaLock, OtaMachine, OtaPhase, OtaStatus, PendingHealth,
+    PendingUpdate, PreparedUpdate, ReleaseOffer, SemVer, UpdateChannel, UpdateState,
     auto_apply_backoff, check_latest, check_latest_cached, cleanup_previous_binaries,
     cleanup_stale_stages, detect_external_package_manager, http_client_with_network_config,
     is_update_disabled, reconcile_pending_update,
@@ -98,7 +98,7 @@ impl OtaApplyLock {
         if OTA_APPLY_IN_PROGRESS.swap(true, Ordering::AcqRel) {
             return None;
         }
-        match OtaLock::try_acquire(update_dir, OtaLockKind::Apply) {
+        match OtaLock::try_acquire(update_dir) {
             Some(lock) => Some(Self {
                 lock: Some(lock),
                 release_on_drop: true,
@@ -313,9 +313,7 @@ impl DesktopUpdater {
         let status = self.driver.status().clone();
         let update_dir = self.driver.update_dir();
         match status.phase {
-            OtaPhase::Downloading { version, .. }
-                if OtaLock::is_locked(&update_dir, OtaLockKind::Stage) =>
-            {
+            OtaPhase::Downloading { version, .. } if OtaLock::is_locked(&update_dir) => {
                 if let Some(offer) = status.offer.as_ref()
                     && offer.version == version
                 {
