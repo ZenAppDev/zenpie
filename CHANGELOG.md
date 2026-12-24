@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.4-rc.2] - 2026-12-24
+
 ### Fixed
 
 - 修复 Wasm 插件首次编译加载时的互斥锁自死锁（`Shared::build` 在 `match` 表达式中持有 `modules` 锁并再次加锁写入），导致含 `eager` 插件的网关启动卡死、端口未监听与桌面端持续提示本地服务未就绪的问题；同步收紧全仓 `match`/`if let` 条件表达式中的锁守卫作用域，启用 `clippy::significant_drop_in_scrutinee = "deny"`，并将 `WORKER_THREAD_STACK_SIZE` 提高至 2 MiB。
@@ -594,7 +596,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.4-rc.2...HEAD
+[0.2.4-rc.2]: https://github.com/ZenAppDev/zenpie/compare/v0.2.4-rc.1...v0.2.4-rc.2
 [0.2.3]: https://github.com/ZenAppDev/zenpie/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/ZenAppDev/zenpie/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/ZenAppDev/zenpie/compare/v0.2.0...v0.2.1
