@@ -1,6 +1,6 @@
 use super::engine::{AnimationCadence, FlowEngine, FlowFlight};
 use super::paint::SignalPalette;
-use super::scene::{FlowSceneArgs, paint_scene};
+use super::scene::{FlowSceneArgs, NodeIconVisual, paint_scene};
 use super::snapshot::{FlowSnapshot, build_snapshot, format_duration_ms_hud};
 use super::{CANVAS_STAGE_HEIGHT_PX, FlowLayout, HoverTarget, METER_TICK_COUNT, Vec2};
 use crate::tokens::{Palette, size, type_scale};
@@ -9,7 +9,11 @@ use crate::ui::components::{
     surface_card, weight,
 };
 use crate::ui::state::LiveMatrix;
+use crate::ui::svg_icon::{
+    parse_svg_icon, plugin_brand_color, plugin_icon_tint, render_plugin_icon,
+};
 use cpui::{Align, Color, Sizing, Ui};
+use cpui_icons::IconName;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 use zenpie_api::RequestPhase;
@@ -182,6 +186,35 @@ impl FlowCanvasView {
         let mut canvas_rect = cpui::Rect::new(0.0, 0.0, 0.0, 0.0);
         let mut canvas_hovered = false;
 
+        let resolve_icon = |plugin_id: Option<&str>, label_text: &str| -> NodeIconVisual {
+            let svg = plugin_id.and_then(|pid| live.plugin_icon_svg(pid));
+            let parsed = svg.and_then(parse_svg_icon);
+            let tint = match plugin_id {
+                Some(pid) if parsed.is_some() => c(plugin_icon_tint(pid, &palette, svg)),
+                Some(pid) => c(plugin_brand_color(pid).unwrap_or(palette.accent_text())),
+                None => c(palette.accent_text()),
+            };
+            let monogram = label_text
+                .chars()
+                .find(|ch| ch.is_alphanumeric())
+                .map(|ch| ch.to_ascii_uppercase());
+            NodeIconVisual {
+                parsed,
+                tint,
+                monogram,
+            }
+        };
+        let agent_icons: Vec<NodeIconVisual> = snapshot
+            .agents
+            .iter()
+            .map(|a| resolve_icon(a.plugin_id.as_deref(), &a.label))
+            .collect();
+        let provider_icons: Vec<NodeIconVisual> = snapshot
+            .providers
+            .iter()
+            .map(|pr| resolve_icon(pr.plugin_id.as_deref(), &pr.label))
+            .collect();
+
         surface_card(ui, &palette).gap(0.0).show(|ui| {
             render_header_bar(
                 ui,
@@ -213,6 +246,8 @@ impl FlowCanvasView {
                                         palette,
                                         snapshot,
                                         layout,
+                                        agent_icons: &agent_icons,
+                                        provider_icons: &provider_icons,
                                         flights,
                                         ripples,
                                         halo_angle_deg: halo_angle,
@@ -228,7 +263,8 @@ impl FlowCanvasView {
             });
             if !snapshot.ticker.is_empty() {
                 hairline_h(ui, &palette);
-                clicked_trace = render_bottom_flow_strip(ui, &palette, snapshot, flights, now_secs);
+                clicked_trace =
+                    render_bottom_flow_strip(ui, &palette, snapshot, flights, live, now_secs);
             }
         });
 
@@ -448,6 +484,7 @@ pub fn render_bottom_flow_strip(
     p: &Palette,
     snapshot: &FlowSnapshot,
     flights: &[FlowFlight],
+    live: &LiveMatrix,
     now_secs: f64,
 ) -> Option<String> {
     let signal = SignalPalette::for_theme(*p);
@@ -523,7 +560,17 @@ pub fn render_bottom_flow_strip(
                                         .text_color(c(p.text_tertiary()))
                                         .truncate();
                                 });
-                                ui.row().w(96.0).show(|ui| {
+                                ui.row().w(112.0).items_center().gap(6.0).show(|ui| {
+                                    let svg = item
+                                        .agent_plugin_id
+                                        .as_deref()
+                                        .and_then(|pid| live.plugin_icon_svg(pid));
+                                    let tint = item
+                                        .agent_plugin_id
+                                        .as_deref()
+                                        .map(|pid| plugin_icon_tint(pid, p, svg))
+                                        .unwrap_or(p.text_secondary);
+                                    render_plugin_icon(ui, svg, IconName::Terminal, 13.0, tint);
                                     ui.text(&item.agent_label)
                                         .text_size(12.0)
                                         .font_weight(weight(500))

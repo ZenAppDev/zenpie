@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::{HostPolicy, Manifest, PluginKind, Version, digest_dir};
 
 use super::{
-    DiscoveryError, OFFICIAL_REPOSITORY, OFFICIAL_SOURCE_ID, RegistryEntry, RegistryIndex, Source,
-    Sources, check_plugin_id, io, normalize_repository, repositories_match,
+    DiscoveryError, OFFICIAL_REPOSITORY, OFFICIAL_SOURCE_ID, PluginReleaseVersion, RegistryEntry,
+    RegistryIndex, Source, Sources, check_plugin_id, io, normalize_repository, repositories_match,
 };
 
 const AUTO_UPDATE_STATE_SCHEMA_VERSION: u32 = 1;
@@ -234,19 +234,21 @@ impl InstallState {
     }
 }
 
-pub fn compatibility(
-    entry: &RegistryEntry,
+fn check_release_compat(
+    abi_version: &str,
+    min_host_version: Option<&str>,
+    kind: PluginKind,
+    targets: &[String],
     host_version: Version,
     policy: &HostPolicy,
 ) -> Result<(), String> {
-    if !crate::version_supported(&entry.abi_version, crate::SUPPORTED_ABI_VERSIONS) {
+    if !crate::version_supported(abi_version, crate::SUPPORTED_ABI_VERSIONS) {
         return Err(format!(
-            "需要 ABI {}，宿主支持 {}",
-            entry.abi_version,
+            "需要 ABI {abi_version}，宿主支持 {}",
             crate::SUPPORTED_ABI_VERSIONS.join(" / ")
         ));
     }
-    if let Some(min) = &entry.min_host_version {
+    if let Some(min) = min_host_version {
         let need: Version = min
             .parse()
             .map_err(|_| format!("min_host_version {min} 不合法"))?;
@@ -254,16 +256,46 @@ pub fn compatibility(
             return Err(format!("需要 ZenPie >= {min}"));
         }
     }
-    if entry.kind == PluginKind::RustDylib {
+    if kind == PluginKind::RustDylib {
         if !policy.allow_dylib_plugins {
             return Err("当前宿主策略不允许原生动态库插件".into());
         }
         let triple = current_target();
-        if !entry.targets.iter().any(|t| t == triple || t == "*") {
+        if !targets.iter().any(|t| t == triple || t == "*") {
             return Err(format!("未发布 {triple} 的原生库"));
         }
     }
     Ok(())
+}
+
+pub fn compatibility(
+    entry: &RegistryEntry,
+    host_version: Version,
+    policy: &HostPolicy,
+) -> Result<(), String> {
+    check_release_compat(
+        &entry.abi_version,
+        entry.min_host_version.as_deref(),
+        entry.kind,
+        &entry.targets,
+        host_version,
+        policy,
+    )
+}
+
+pub fn release_compatibility(
+    rel: &PluginReleaseVersion,
+    host_version: Version,
+    policy: &HostPolicy,
+) -> Result<(), String> {
+    check_release_compat(
+        &rel.abi_version,
+        rel.min_host_version.as_deref(),
+        rel.kind,
+        &rel.targets,
+        host_version,
+        policy,
+    )
 }
 
 pub fn current_target() -> &'static str {

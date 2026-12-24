@@ -61,8 +61,8 @@ fn to_api_discovered(d: Discovered) -> DiscoveredPlugin {
                     cardinality: s.cardinality,
                 })
                 .collect(),
-            download_url: d.entry.download_url,
-            sha256: d.entry.sha256,
+            icon: d.entry.icon,
+            detail: d.entry.detail,
             published_at: d.entry.published_at,
             summary: d.entry.summary,
             changelog_url: d.entry.changelog_url,
@@ -109,22 +109,23 @@ impl Shared {
         {
             return Err(GatewayError::Invalid(format!("插件来源 id `{id}` 不合法")));
         }
+        let is_official_repo = repository
+            .trim_end_matches(".git")
+            .eq_ignore_ascii_case(discovery::OFFICIAL_REPOSITORY);
         let index_url = match index_url {
             Some(u) => u.to_string(),
+            None if is_official_repo => discovery::OFFICIAL_INDEX_URL.to_string(),
             None => match repository.strip_prefix("https://github.com/") {
                 Some(path) => {
-                    format!("https://raw.githubusercontent.com/{path}/main/registry.json")
+                    format!("https://raw.githubusercontent.com/{path}/registry/index.json")
                 }
-                None => format!("{repository}/raw/main/registry.json"),
+                None => format!("{repository}/raw/registry/index.json"),
             },
         };
         let mut all = self.sources()?;
         if all.get(id).is_some() {
             return Err(GatewayError::Invalid(format!("插件来源 {id} 已存在")));
         }
-        let is_official_repo = repository
-            .trim_end_matches(".git")
-            .eq_ignore_ascii_case(discovery::OFFICIAL_REPOSITORY);
         let src = Source {
             id: id.to_string(),
             name: if is_official_repo {

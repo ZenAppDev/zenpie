@@ -5,7 +5,8 @@ use crate::session::Command;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, dot, hairline_h, label, mask_account, mono_text, pointer_on_hover, state_layer_hover,
+    c, dot, hairline_h, label, mask_account, modal_footer_bar, modal_header_bar,
+    modal_window_sized, mono_text, pointer_on_hover, scroll_column, state_layer_hover,
     status_color, status_pill, subtle_pill, tonal_section, weight,
 };
 use crate::ui::key_sheet::{PendingHubCall, open_external_url, sheet_error_box};
@@ -87,11 +88,8 @@ fn labeled_num_field(
 }
 
 impl ProviderKeysTabState {
-    pub fn close_key_dialog(&mut self, ui: &mut Ui<'_>) {
-        if self.dialog_opened_in_ui {
-            ui.close_dialog(KEY_EDITOR_DIALOG_KEY);
-            self.dialog_opened_in_ui = false;
-        }
+    pub fn close_key_dialog(&mut self, _ui: &mut Ui<'_>) {
+        self.dialog_opened_in_ui = false;
         self.active_form = None;
         self.form_error = None;
         self.confirm_delete_in_modal = false;
@@ -105,17 +103,10 @@ impl ProviderKeysTabState {
         snap: &KeysTabSnapshot,
     ) {
         let Some(active_form) = self.active_form.clone() else {
-            if self.dialog_opened_in_ui {
-                ui.close_dialog(KEY_EDITOR_DIALOG_KEY);
-                self.dialog_opened_in_ui = false;
-            }
+            self.dialog_opened_in_ui = false;
             return;
         };
-
-        if !self.dialog_opened_in_ui {
-            ui.open_dialog(KEY_EDITOR_DIALOG_KEY);
-            self.dialog_opened_in_ui = true;
-        }
+        self.dialog_opened_in_ui = true;
 
         let is_edit = matches!(active_form, InlineKeyForm::Edit { .. });
         let busy = self.is_busy();
@@ -143,240 +134,213 @@ impl ProviderKeysTabState {
         let mut submit_clicked = false;
         let mut confirm_delete_id: Option<u64> = None;
 
-        ui.dialog(KEY_EDITOR_DIALOG_KEY)
-            .title(dialog_title)
-            .children(|ui| {
-                ui.column().w_fill().gap(16.0).show(|ui| {
-                    hairline_h(ui, p);
+        let modal = modal_window_sized(ui, p, 520.0, 640.0, 1.0, !busy, |ui| {
+            close_clicked |= modal_header_bar(ui, p, dialog_title, Some(&context_label)).clicked();
+            scroll_column(ui).px(20.0).py(16.0).gap(16.0).show(|ui| {
+                if let Some(err) = &self.form_error {
+                    sheet_error_box(ui, p, err);
+                }
 
-                    if let Some(err) = &self.form_error {
-                        sheet_error_box(ui, p, err);
-                    }
-
-                    if let Some((_, st, health_text, masked)) = &edit_summary {
-                        ui.row()
-                            .w_fill()
-                            .px(12.0)
-                            .py(10.0)
-                            .rounded(size::COMPACT_TRACK_RADIUS)
-                            .bg(c(p.surface_container_low))
-                            .border(1.0, c(p.hairline))
-                            .items_center()
-                            .justify_between()
-                            .gap(10.0)
-                            .show(|ui| {
-                                ui.row().items_center().gap(8.0).show(|ui| {
-                                    dot(ui, p, *st);
-                                    label(ui, type_scale::SUB, status_color(p, *st), health_text)
-                                        .font_weight(weight(600));
-                                    ui.column().w(1.0).h(14.0).bg(c(p.hairline));
-                                    mono_text(ui, p.text_primary, masked);
-                                });
-                                label(ui, type_scale::CAPTION, p.text_secondary, &context_label)
-                                    .truncate();
+                if let Some((_, st, health_text, masked)) = &edit_summary {
+                    ui.row()
+                        .w_fill()
+                        .px(12.0)
+                        .py(10.0)
+                        .rounded(size::COMPACT_TRACK_RADIUS)
+                        .bg(c(p.surface_container_low))
+                        .border(1.0, c(p.hairline))
+                        .items_center()
+                        .justify_between()
+                        .gap(10.0)
+                        .show(|ui| {
+                            ui.row().items_center().gap(8.0).show(|ui| {
+                                dot(ui, p, *st);
+                                label(ui, type_scale::SUB, status_color(p, *st), health_text)
+                                    .font_weight(weight(600));
+                                ui.column().w(1.0).h(14.0).bg(c(p.hairline));
+                                mono_text(ui, p.text_primary, masked);
                             });
-                    } else if is_extra_pool_add {
+                            label(ui, type_scale::CAPTION, p.text_secondary, &context_label)
+                                .truncate();
+                        });
+                } else if is_extra_pool_add {
+                    ui.row()
+                        .w_fill()
+                        .px(12.0)
+                        .py(8.0)
+                        .rounded(size::COMPACT_TRACK_RADIUS)
+                        .bg(c(p.surface_container_low))
+                        .border(1.0, c(p.hairline))
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .show(|ui| {
+                            label(ui, type_scale::CAPTION, p.text_secondary, "归属位置");
+                            label(ui, type_scale::CAPTION, p.text_primary, &context_label)
+                                .font_weight(weight(500))
+                                .truncate();
+                        });
+                }
+
+                ui.column().w_fill().gap(14.0).show(|ui| {
+                    ui.column().w_fill().gap(6.0).show(|ui| {
+                        label(ui, type_scale::SUB, p.text_primary, "备注名称")
+                            .font_weight(weight(500));
+                        let mut label_input = ui
+                            .text_input(&mut self.label_text)
+                            .placeholder(if is_edit {
+                                "例如 主密钥 / 生产环境"
+                            } else {
+                                "例如 主密钥 / 生产环境（留空默认 default）"
+                            })
+                            .w_fill();
+                        if is_edit {
+                            label_input = label_input.autofocus();
+                        }
+                        if label_input.submitted() && !busy {
+                            submit_clicked = true;
+                        }
+                    });
+
+                    ui.column().w_fill().gap(6.0).show(|ui| {
                         ui.row()
                             .w_fill()
-                            .px(12.0)
-                            .py(8.0)
-                            .rounded(size::COMPACT_TRACK_RADIUS)
-                            .bg(c(p.surface_container_low))
-                            .border(1.0, c(p.hairline))
                             .items_center()
                             .justify_between()
                             .gap(8.0)
                             .show(|ui| {
-                                label(ui, type_scale::CAPTION, p.text_secondary, "归属位置");
-                                label(ui, type_scale::CAPTION, p.text_primary, &context_label)
-                                    .font_weight(weight(500))
-                                    .truncate();
-                            });
-                    }
-
-                    ui.column().w_fill().gap(14.0).show(|ui| {
-                        ui.column().w_fill().gap(6.0).show(|ui| {
-                            label(ui, type_scale::SUB, p.text_primary, "备注名称")
-                                .font_weight(weight(500));
-                            let mut label_input = ui
-                                .text_input(&mut self.label_text)
-                                .placeholder(if is_edit {
-                                    "例如 主密钥 / 生产环境"
-                                } else {
-                                    "例如 主密钥 / 生产环境（留空默认 default）"
-                                })
-                                .w_fill();
-                            if is_edit {
-                                label_input = label_input.autofocus();
-                            }
-                            if label_input.submitted() && !busy {
-                                submit_clicked = true;
-                            }
-                        });
-
-                        ui.column().w_fill().gap(6.0).show(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(8.0)
-                                .show(|ui| {
-                                    ui.row().items_center().gap(4.0).show(|ui| {
-                                        label(
-                                            ui,
-                                            type_scale::SUB,
-                                            p.text_primary,
-                                            if is_edit {
-                                                "替换 API 密钥"
-                                            } else {
-                                                "API 密钥"
-                                            },
-                                        )
-                                        .font_weight(weight(500));
+                                ui.row().items_center().gap(4.0).show(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.text_primary,
                                         if is_edit {
-                                            label(
-                                                ui,
-                                                type_scale::CAPTION,
-                                                p.text_tertiary,
-                                                "（选填）",
-                                            );
-                                        }
-                                    });
-                                    ui.row().items_center().gap(4.0).show(|ui| {
-                                        ui.icon(IconName::Info)
-                                            .size(13.0)
-                                            .text_color(c(p.text_secondary));
-                                        label(
-                                            ui,
-                                            type_scale::CAPTION,
-                                            p.text_secondary,
-                                            "本地加密保存",
-                                        );
-                                    });
-                                });
-
-                            let mut sec_input = ui
-                                .text_input(&mut self.secret_text)
-                                .password()
-                                .revealable()
-                                .placeholder(&placeholder)
-                                .w_fill();
-                            if !is_edit {
-                                sec_input = sec_input.autofocus();
-                            }
-                            if sec_input.submitted() && !busy {
-                                submit_clicked = true;
-                            }
-                        });
-                    });
-
-                    ui.column().w_fill().gap(10.0).show(|ui| {
-                        hairline_h(ui, p);
-
-                        let (_, toggle_resp) = ui
-                            .row()
-                            .w_fill()
-                            .py(2.0)
-                            .items_center()
-                            .gap(6.0)
-                            .show_with_response(|ui| {
-                                ui.icon(if self.show_advanced {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .size(14.0)
-                                .text_color(c(p.text_secondary));
-                                label(ui, type_scale::SUB, p.text_primary, "调度设置")
-                                    .font_weight(weight(600));
-                                subtle_pill(ui, p, "多密钥时生效");
-                            });
-                        pointer_on_hover(ui, &toggle_resp);
-                        if toggle_resp.clicked() {
-                            self.show_advanced = !self.show_advanced;
-                        }
-
-                        if self.show_advanced {
-                            ui.row().w_fill().gap(12.0).show(|ui| {
-                                submit_clicked |= labeled_num_field(
-                                    ui,
-                                    p,
-                                    "轮询权重",
-                                    &mut self.weight_text,
-                                    "1",
-                                    "轮询模式下的流量比例（默认 1）",
-                                    busy,
-                                );
-                                submit_clicked |= labeled_num_field(
-                                    ui,
-                                    p,
-                                    "优先顺位",
-                                    &mut self.priority_text,
-                                    "0",
-                                    "顺次优先模式排序，越小越优先",
-                                    busy,
-                                );
-                            });
-                        }
-                    });
-
-                    ui.column().w_fill().gap(14.0).show(|ui| {
-                        hairline_h(ui, p);
-                        ui.row()
-                            .w_fill()
-                            .items_center()
-                            .justify_between()
-                            .gap(10.0)
-                            .show(|ui| {
-                                ui.row().items_center().gap(6.0).show(|ui| {
-                                    if let Some((key_id, _, _, _)) = &edit_summary {
-                                        if self.confirm_delete_in_modal {
-                                            if ui
-                                                .button("确认删除")
-                                                .danger()
-                                                .disabled(busy)
-                                                .clicked()
-                                            {
-                                                confirm_delete_id = Some(*key_id);
-                                            }
-                                            if ui.button("取消").ghost().disabled(busy).clicked()
-                                            {
-                                                self.confirm_delete_in_modal = false;
-                                            }
-                                        } else if ui
-                                            .button("删除此密钥")
-                                            .icon(IconName::Trash)
-                                            .danger()
-                                            .ghost()
-                                            .disabled(busy)
-                                            .clicked()
-                                        {
-                                            self.confirm_delete_in_modal = true;
-                                        }
-                                    }
-                                });
-
-                                ui.row().items_center().gap(10.0).show(|ui| {
-                                    if ui.button("取消").outline().disabled(busy).clicked() {
-                                        close_clicked = true;
-                                    }
-                                    if ui
-                                        .button(if is_edit {
-                                            "保存修改"
+                                            "替换 API 密钥"
                                         } else {
-                                            "添加密钥"
-                                        })
-                                        .primary()
-                                        .loading(busy)
-                                        .clicked()
-                                    {
-                                        submit_clicked = true;
+                                            "API 密钥"
+                                        },
+                                    )
+                                    .font_weight(weight(500));
+                                    if is_edit {
+                                        label(ui, type_scale::CAPTION, p.text_tertiary, "（选填）");
                                     }
                                 });
+                                ui.row().items_center().gap(4.0).show(|ui| {
+                                    ui.icon(IconName::Info)
+                                        .size(13.0)
+                                        .text_color(c(p.text_secondary));
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        p.text_secondary,
+                                        "本地加密保存",
+                                    );
+                                });
                             });
+
+                        let mut sec_input = ui
+                            .text_input(&mut self.secret_text)
+                            .password()
+                            .revealable()
+                            .placeholder(&placeholder)
+                            .w_fill();
+                        if !is_edit {
+                            sec_input = sec_input.autofocus();
+                        }
+                        if sec_input.submitted() && !busy {
+                            submit_clicked = true;
+                        }
                     });
                 });
+
+                ui.column().w_fill().gap(10.0).show(|ui| {
+                    hairline_h(ui, p);
+
+                    let (_, toggle_resp) = ui
+                        .row()
+                        .w_fill()
+                        .py(2.0)
+                        .items_center()
+                        .gap(6.0)
+                        .show_with_response(|ui| {
+                            ui.icon(if self.show_advanced {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(14.0)
+                            .text_color(c(p.text_secondary));
+                            label(ui, type_scale::SUB, p.text_primary, "调度设置")
+                                .font_weight(weight(600));
+                            subtle_pill(ui, p, "多密钥时生效");
+                        });
+                    pointer_on_hover(ui, &toggle_resp);
+                    if toggle_resp.clicked() {
+                        self.show_advanced = !self.show_advanced;
+                    }
+
+                    if self.show_advanced {
+                        ui.row().w_fill().gap(12.0).show(|ui| {
+                            submit_clicked |= labeled_num_field(
+                                ui,
+                                p,
+                                "轮询权重",
+                                &mut self.weight_text,
+                                "1",
+                                "轮询模式下的流量比例（默认 1）",
+                                busy,
+                            );
+                            submit_clicked |= labeled_num_field(
+                                ui,
+                                p,
+                                "优先顺位",
+                                &mut self.priority_text,
+                                "0",
+                                "顺次优先模式排序，越小越优先",
+                                busy,
+                            );
+                        });
+                    }
+                });
             });
+
+            modal_footer_bar(ui, p, |ui| {
+                if let Some((key_id, _, _, _)) = &edit_summary {
+                    if self.confirm_delete_in_modal {
+                        if ui.button("确认删除").danger().disabled(busy).clicked() {
+                            confirm_delete_id = Some(*key_id);
+                        }
+                        if ui.button("取消").ghost().disabled(busy).clicked() {
+                            self.confirm_delete_in_modal = false;
+                        }
+                    } else if ui
+                        .button("删除此密钥")
+                        .icon(IconName::Trash)
+                        .danger()
+                        .ghost()
+                        .disabled(busy)
+                        .clicked()
+                    {
+                        self.confirm_delete_in_modal = true;
+                    }
+                }
+                if ui.button("取消").outline().disabled(busy).clicked() {
+                    close_clicked = true;
+                }
+                if ui
+                    .button(if is_edit {
+                        "保存修改"
+                    } else {
+                        "添加密钥"
+                    })
+                    .primary()
+                    .loading(busy)
+                    .clicked()
+                {
+                    submit_clicked = true;
+                }
+            });
+        });
 
         if let Some(key_id) = confirm_delete_id {
             let _ = tx.send(Command::RemovePoolKey {
@@ -389,7 +353,7 @@ impl ProviderKeysTabState {
             self.close_key_dialog(ui);
         } else if submit_clicked {
             self.submit_inline_form(tx, snap);
-        } else if close_clicked || ui.dialog_dismissed(KEY_EDITOR_DIALOG_KEY) {
+        } else if close_clicked || modal.should_close() {
             self.close_key_dialog(ui);
         }
     }

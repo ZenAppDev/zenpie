@@ -168,6 +168,7 @@ pub const HOST_IMPORTS: &[CoreFn] = &[
     raw("storage-read", &[I32, I32], &[I64]),
     raw("storage-write", &[I32, I32, I32, I32], &[I64]),
     raw("storage-delete", &[I32, I32], &[I64]),
+    raw("asset-read", &[I32, I32], &[I64]),
 ];
 
 pub const LOCAL_PROBE_IMPORTS: &[CoreFn] = &[

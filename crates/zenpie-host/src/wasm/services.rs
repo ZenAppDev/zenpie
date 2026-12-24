@@ -254,6 +254,7 @@ pub struct HostServices {
     pub keypools: Option<Arc<dyn KeyPoolRegistry>>,
     pub bus: Option<Arc<SlotBus>>,
     pub local_probe: Option<Arc<dyn LocalProbe>>,
+    pub assets_dir: Option<std::path::PathBuf>,
     pub allow_stdio_mcp: bool,
 }
 
@@ -271,6 +272,7 @@ impl fmt::Debug for HostServices {
             .field("keypools", &self.keypools.is_some())
             .field("bus", &self.bus.is_some())
             .field("local_probe", &self.local_probe.is_some())
+            .field("assets_dir", &self.assets_dir.is_some())
             .field("allow_stdio_mcp", &self.allow_stdio_mcp)
             .finish()
     }

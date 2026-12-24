@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- 插件宿主新增 `host::asset-read` 只读资产读取导入（ABI 1.0 / 1.1，`assets/` 目录白名单校验与 2 MiB 上限），支持多个声明式插件共享同一套 Core Wasm 运行时。
+- 插件市场索引升级至 v2 拆分结构（`schema_version = 2`）：默认官方源迁移至 GitHub Pages（`https://zenappdev.github.io/zenpie-plugins/index.json`），支持按插件拆分的独立多版本详情（`plugins/<id>.json`）与 ETag 缓存、按宿主版本自动选择最高兼容发布版本，以及独立图标路径解析。
+
+### Changed
+
+- 桌面端全量覆盖层与表单交互（含密钥编辑、自定义供应商、OAuth 登录与 MCP 授权等）从居中对话框卡片恢复为右侧全高滑出抽屉。
+- 概览页「实时流转」拓扑节点与底部流转条接入真实 AI 工具与供应商矢量 SVG 图标（含圆角图标徽章与角落实时状态指示点）。
+
 ### Fixed
 
 - 修复 Wasm 插件首次编译加载时的互斥锁自死锁（`Shared::build` 在 `match` 表达式中持有 `modules` 锁并再次加锁写入），导致含 `eager` 插件的网关启动卡死、端口未监听与桌面端持续提示本地服务未就绪的问题；同步收紧全仓 `match`/`if let` 条件表达式中的锁守卫作用域，启用 `clippy::significant_drop_in_scrutinee = "deny"`，并将 `WORKER_THREAD_STACK_SIZE` 提高至 2 MiB。

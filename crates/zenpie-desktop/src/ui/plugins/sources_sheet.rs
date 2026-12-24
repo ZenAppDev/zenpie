@@ -360,7 +360,7 @@ impl ShellView {
                                             "自定义索引地址（选填）",
                                         );
                                         ui.text_input(&mut drawer.source_index)
-                                            .placeholder("留空将自动读取仓库默认 registry.json")
+                                            .placeholder("留空将自动读取仓库默认 index.json")
                                             .w_fill();
                                         ui.row().w_fill().justify_end().show(|ui| {
                                             if ui

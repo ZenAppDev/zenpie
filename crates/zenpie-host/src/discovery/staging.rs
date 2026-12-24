@@ -9,7 +9,8 @@ use crate::{Capabilities, CapabilityDelta, HostPolicy, Manifest, PluginKind, dig
 
 use super::catalog::{InstallState, find_installed_plugin_dir};
 use super::{
-    DiscoveryError, RegistryEntry, STAGED_TTL_SECS, Source, check_plugin_id, io, repositories_match,
+    DiscoveryError, PluginReleaseVersion, STAGED_TTL_SECS, Source, check_plugin_id, io,
+    repositories_match,
 };
 
 const MAX_SHA256_SIDECAR_BYTES: u64 = 64 * 1024;
@@ -353,16 +354,17 @@ fn owned_current(current: Option<(&Manifest, &str)>) -> Option<(Manifest, String
 
 pub fn stage_archive(
     archive: &[u8],
-    entry: &RegistryEntry,
+    id: &str,
+    release: &PluginReleaseVersion,
     source: &Source,
     plugins_dir: &Path,
     current: Option<(&Manifest, &str)>,
     policy: &HostPolicy,
 ) -> Result<Staged, DiscoveryError> {
-    check_plugin_id(&entry.id)?;
-    validate_download_url(&source.repository, &entry.tag, &entry.download_url)?;
-    let actual = verify_sha256(archive, &entry.sha256)?;
-    let name = format!("{}-{}", entry.id, &actual[..12]);
+    check_plugin_id(id)?;
+    validate_download_url(&source.repository, &release.tag, &release.download_url)?;
+    let actual = verify_sha256(archive, &release.sha256)?;
+    let name = format!("{id}-{}", &actual[..12]);
     unpack_and_build(
         archive,
         name,
@@ -370,10 +372,10 @@ pub fn stage_archive(
         plugins_dir,
         policy,
         |_, m| {
-            if m.id != entry.id || m.version != entry.version {
+            if m.id != id || m.version != release.version {
                 return Err(DiscoveryError::Mismatch(format!(
                     "包内为 {} {}，索引为 {} {}",
-                    m.id, m.version, entry.id, entry.version
+                    m.id, m.version, id, release.version
                 )));
             }
             if !repositories_match(&m.repository, &source.repository) {
@@ -389,7 +391,7 @@ pub fn stage_archive(
                     source_id: Some(source.id.clone()),
                     repository: source.repository.clone(),
                     installed_version: m.version,
-                    installed_tag: Some(entry.tag.clone()),
+                    installed_tag: Some(release.tag.clone()),
                     package_sha256: Some(actual),
                     combined_sha256: String::new(),
                     pinned: false,

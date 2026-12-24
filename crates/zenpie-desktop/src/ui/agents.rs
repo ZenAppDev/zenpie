@@ -568,10 +568,11 @@ impl ShellView {
                 });
             });
 
+            let detail_progress =
+                modal_progress(ui, "agent-detail-modal", modal_row.is_some(), reduce_motion);
             if let Some(sel) = modal_row {
-                let progress = modal_progress(ui, "agent-detail-modal", true, reduce_motion);
                 let entries = entries_for(&canonical_agent_id(&sel.plugin_id));
-                let modal = modal_window_sized(ui, &p, 780.0, 700.0, progress, allow_escape && !sub_open, |ui| {
+                let modal = modal_window_sized(ui, &p, 780.0, 700.0, detail_progress, allow_escape && !sub_open, |ui| {
                     render_agent_detail_card(
                         ui,
                         &p,

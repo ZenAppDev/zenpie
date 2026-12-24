@@ -414,14 +414,19 @@ impl ShellView {
                     });
                 });
 
-                if modal_open && (selected_peer.is_some() || selected_inactive.is_some() || selected_group.is_some()) {
-                    let progress = modal_progress(ui, "provider-detail-modal", true, reduce_motion);
+                let detail_open = modal_open
+                    && (selected_peer.is_some()
+                        || selected_inactive.is_some()
+                        || selected_group.is_some());
+                let detail_progress =
+                    modal_progress(ui, "provider-detail-modal", detail_open, reduce_motion);
+                if detail_open {
                     let modal = modal_window_sized(
                         ui,
                         &p,
                         840.0,
                         700.0,
-                        progress,
+                        detail_progress,
                         allow_provider_escape,
                         |ui| {
                             if let Some(peer) = &selected_peer {

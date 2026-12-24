@@ -3,8 +3,9 @@ use crate::pages::Status;
 use crate::session::Command;
 use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
-    ContainerDynExt, c, hairline_h, info_pill, label, mono_chip, mono_text, status_pill,
-    subtle_pill, tonal_section, weight,
+    ContainerDynExt, c, hairline_h, info_pill, label, modal_footer_bar, modal_header_bar,
+    modal_window_sized, mono_chip, mono_text, scroll_column, status_pill, subtle_pill,
+    tonal_section, weight,
 };
 use crate::ui::key_sheet::mcp_oauth_fields::render_oauth_secret_input_card;
 use crate::ui::key_sheet::{PendingHubCall, field_label, open_external_url, sheet_error_box};
@@ -306,7 +307,6 @@ impl McpOAuthSheetState {
                             }
                             "ok" => {
                                 self.callback_listener = None;
-                                ui.close_dialog(MCP_OAUTH_DIALOG_KEY);
                                 return Some(McpOAuthSheetOutcome::Succeeded {
                                     server_id: self.server.id.clone(),
                                     label: self.server.label.clone(),
@@ -370,10 +370,7 @@ impl McpOAuthSheetState {
         if let Some(done) = self.poll_async(ui, tx) {
             return done;
         }
-        if !self.opened_in_ui {
-            ui.open_dialog(MCP_OAUTH_DIALOG_KEY);
-            self.opened_in_ui = true;
-        }
+        self.opened_in_ui = true;
 
         let busy = self.pending_call.is_some();
         let (
@@ -386,9 +383,9 @@ impl McpOAuthSheetState {
         ) = (false, false, false, false, false, false);
         let title = format!("OAuth 授权登录 · {}", self.server.label);
 
-        ui.dialog(MCP_OAUTH_DIALOG_KEY).title(title).children(|ui| {
-            ui.column().w(480.0).gap(12.0).show(|ui| {
-                hairline_h(ui, p);
+        let modal = modal_window_sized(ui, p, 520.0, 640.0, 1.0, !busy, |ui| {
+            close_now |= modal_header_bar(ui, p, title, None).clicked();
+            scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
                 mono_text(ui, p.text_secondary, &self.server.url).w_fill().selectable();
                 if let Some(st) = &self.status_text {
                     label(ui, type_scale::SUB, p.text_secondary, st).w_fill();
@@ -505,25 +502,29 @@ impl McpOAuthSheetState {
                     });
                 }
 
-                hairline_h(ui, p);
-                ui.row().w_fill().justify_end().gap(8.0).show(|ui| {
-                    close_now |= ui.button("关闭").ghost().clicked();
-                    if self.verification_uri.is_some() && self.pending_host_grant.is_none() {
-                        submit_manual |= ui.button(if busy { "正在验证…" } else { "提交回调地址" })
-                            .primary().disabled(busy || self.manual_callback.trim().is_empty()).clicked();
-                    }
-                });
+            });
+            modal_footer_bar(ui, p, |ui| {
+                close_now |= ui.button("关闭").ghost().clicked();
+                if self.verification_uri.is_some() && self.pending_host_grant.is_none() {
+                    submit_manual |= ui
+                        .button(if busy {
+                            "正在验证…"
+                        } else {
+                            "提交回调地址"
+                        })
+                        .primary()
+                        .disabled(busy || self.manual_callback.trim().is_empty())
+                        .clicked();
+                }
             });
         });
 
-        if close_now {
+        if close_now || modal.should_close() {
             self.callback_listener = None;
-            ui.close_dialog(MCP_OAUTH_DIALOG_KEY);
             return McpOAuthSheetOutcome::Closed;
         }
         if open_edit {
             self.callback_listener = None;
-            ui.close_dialog(MCP_OAUTH_DIALOG_KEY);
             return McpOAuthSheetOutcome::OpenEditServer(Box::new(self.server.clone()));
         }
         if approve_hosts {

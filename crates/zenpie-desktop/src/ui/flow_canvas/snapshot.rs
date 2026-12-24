@@ -55,6 +55,7 @@ pub fn resolve_trace_model_label(tr: &TraceRow) -> Option<String> {
 pub struct AgentNode {
     pub key: String,
     pub label: String,
+    pub plugin_id: Option<String>,
     pub detected: bool,
     pub recent_requests: usize,
 }
@@ -63,6 +64,7 @@ pub struct AgentNode {
 pub struct ProviderNode {
     pub key: String,
     pub label: String,
+    pub plugin_id: Option<String>,
     pub latest_model: Option<String>,
     pub healthy_keys: usize,
     pub total_keys: usize,
@@ -73,6 +75,8 @@ pub struct ProviderNode {
 pub struct TickerItem {
     pub request_id: String,
     pub time_hms: String,
+    pub agent_key: String,
+    pub agent_plugin_id: Option<String>,
     pub agent_label: String,
     pub provider_label: String,
     pub target_label: String,
@@ -336,6 +340,26 @@ pub fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
         }
     };
 
+    let mut agent_plugins: BTreeMap<String, String> = BTreeMap::new();
+    for row in agent_rows {
+        let key = canon_agent(&row.plugin_id);
+        if key != "direct" {
+            agent_plugins
+                .entry(key)
+                .or_insert_with(|| row.plugin_id.clone());
+        }
+    }
+    let resolve_agent_plugin_id = |key: &str| -> Option<String> {
+        if key == "direct" {
+            None
+        } else {
+            agent_plugins
+                .get(key)
+                .cloned()
+                .or_else(|| Some(format!("agent-{key}")))
+        }
+    };
+
     let active_metrics = flow_metrics.filter(|m| m.available);
 
     let mut agent_map: BTreeMap<String, AgentNode> = BTreeMap::new();
@@ -345,8 +369,9 @@ pub fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
             .and_then(|m| m.by_agent.get(&key))
             .map_or(0, |n| n.today_requests as usize);
         let entry = agent_map.entry(key.clone()).or_insert_with(|| AgentNode {
-            key: key.clone(),
+            plugin_id: resolve_agent_plugin_id(&key),
             label: label_agent(&key),
+            key: key.clone(),
             detected: true,
             recent_requests: today_count,
         });
@@ -358,6 +383,7 @@ pub fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
     agents.truncate(MAX_AGENT_NODES);
 
     let mut descriptor_labels: BTreeMap<String, String> = BTreeMap::new();
+    let mut descriptor_plugins: BTreeMap<String, String> = BTreeMap::new();
     let mut aux_pool_keys: HashSet<(String, String)> = HashSet::new();
     for desc in providers {
         let key = canonical_provider_key(if desc.provider_id.trim().is_empty() {
@@ -377,13 +403,26 @@ pub fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
             .or_insert_with(|| display.clone());
         let plugin_key = canonical_provider_key(&desc.plugin_id);
         descriptor_labels
-            .entry(plugin_key)
+            .entry(plugin_key.clone())
             .or_insert_with(|| display.clone());
+        if !desc.plugin_id.trim().is_empty() {
+            descriptor_plugins
+                .entry(key.clone())
+                .or_insert_with(|| desc.plugin_id.clone());
+            descriptor_plugins
+                .entry(plugin_key)
+                .or_insert_with(|| desc.plugin_id.clone());
+        }
         for alias in &desc.aliases {
             let ak = canonical_provider_key(alias);
             descriptor_labels
-                .entry(ak)
+                .entry(ak.clone())
                 .or_insert_with(|| display.clone());
+            if !desc.plugin_id.trim().is_empty() {
+                descriptor_plugins
+                    .entry(ak)
+                    .or_insert_with(|| desc.plugin_id.clone());
+            }
         }
         if let Some(qp) = desc
             .quota_pool
@@ -453,9 +492,18 @@ pub fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
                 .or_else(|| aux_pool_counts.get(&pkey))
                 .copied()
                 .unwrap_or((0, 0));
+            let plugin_id = if pkey == "mcp" {
+                Some("mcp-hub".to_string())
+            } else {
+                descriptor_plugins
+                    .get(&pkey)
+                    .cloned()
+                    .or_else(|| Some(format!("provider-{pkey}")))
+            };
             ProviderNode {
                 key: pkey.clone(),
                 label,
+                plugin_id,
                 latest_model: model_label.clone(),
                 healthy_keys,
                 total_keys,
@@ -506,9 +554,12 @@ pub fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
                 .cloned()
                 .unwrap_or_else(|| friendly_provider_label(&fl.provider_key, None))
         };
+        let agent_key = canon_agent(&fl.agent_key);
         ticker.push(TickerItem {
             request_id: fl.request_id.clone(),
             time_hms: "实时".into(),
+            agent_plugin_id: resolve_agent_plugin_id(&agent_key),
+            agent_key,
             agent_label: label_agent(&fl.agent_key),
             provider_label,
             target_label: if fl.model_label.is_empty() {
@@ -547,9 +598,12 @@ pub fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
         let target_label = resolve_trace_model_label(tr).unwrap_or_else(|| tr.target.clone());
         let is_cancelled = tr.status == 499;
         let is_error = !is_cancelled && (tr.status >= 400 || tr.error_summary.is_some());
+        let agent_key = canon_agent(&tr.agent);
         ticker.push(TickerItem {
             request_id: tr.request_id.clone(),
             time_hms,
+            agent_plugin_id: resolve_agent_plugin_id(&agent_key),
+            agent_key,
             agent_label: label_agent(&tr.agent),
             provider_label,
             target_label,

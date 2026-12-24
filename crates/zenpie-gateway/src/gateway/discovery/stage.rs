@@ -75,9 +75,25 @@ impl Shared {
             .get(id)
             .cloned()
             .ok_or_else(|| GatewayError::NotFound(format!("索引 {source_id} 中的插件 {id}")))?;
-        discovery::compatibility(&entry, host_version(), &self.host_policy)
-            .map_err(GatewayError::Invalid)?;
-        if entry
+        let detail = discovery::fetch_plugin_detail(
+            &http,
+            &src,
+            &entry,
+            &self.dirs.cache,
+            discovery::SWR_SYNC_TIMEOUT,
+        )
+        .await
+        .map_err(de)?;
+        let release = detail
+            .best_compatible(host_version(), &self.host_policy)
+            .ok_or_else(|| {
+                GatewayError::Invalid(
+                    discovery::compatibility(&entry, host_version(), &self.host_policy)
+                        .err()
+                        .unwrap_or_else(|| format!("{id} 没有与当前宿主兼容的发布版本")),
+                )
+            })?;
+        if release
             .slots
             .iter()
             .any(|s| s.slot == "skills" || s.slot == "agent")
@@ -86,12 +102,16 @@ impl Shared {
                 "{id} 属于桌面端本地插件，请在 ZenPie 桌面应用中安装与管理"
             )));
         }
-        discovery::validate_download_url(&src.repository, &entry.tag, &entry.download_url)
+        discovery::validate_download_url(&src.repository, &release.tag, &release.download_url)
             .map_err(de)?;
-        let (archive, _) =
-            discovery::download_cached(&http, &entry.download_url, &entry.sha256, &self.dirs.cache)
-                .await
-                .map_err(de)?;
+        let (archive, _) = discovery::download_cached(
+            &http,
+            &release.download_url,
+            &release.sha256,
+            &self.dirs.cache,
+        )
+        .await
+        .map_err(de)?;
         let current_sha = current
             .as_ref()
             .and_then(|m| {
@@ -103,7 +123,8 @@ impl Shared {
             .unwrap_or_default();
         let staged = discovery::stage_archive(
             &archive,
-            &entry,
+            &entry.id,
+            release,
             &src,
             &self.dirs.plugins(),
             current.as_ref().map(|m| (m, current_sha.as_str())),
