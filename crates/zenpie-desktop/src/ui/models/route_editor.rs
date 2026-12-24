@@ -512,6 +512,11 @@ impl RouteEditorState {
         if self.active_tab == 2 && standalone_alias_count == 0 {
             self.active_tab = 0;
         }
+        if let Some(ref selected_id) = self.selected_direct_model
+            && !snap.direct_models.iter().any(|d| &d.id == selected_id)
+        {
+            self.selected_direct_model = None;
+        }
 
         let (mut set_default, mut toggle_direct_enabled) = (None, None);
         let (mut copy_direct_to_custom, mut create_route_from_selected) = (None, None);
@@ -576,6 +581,12 @@ impl RouteEditorState {
                                     .clearable()
                                     .w_fill();
                             });
+                        } else if self.active_tab == 1
+                            && self.selected_direct_model.is_none()
+                            && let Some(selected) =
+                                self.render_direct_models_toolbar(ui, p, snap, read_only)
+                        {
+                            create_route_from_selected = Some(selected);
                         }
                     });
                 scroll_column(ui).gap(14.0).pb(24.0).show(|ui| match self.active_tab {
@@ -586,7 +597,6 @@ impl RouteEditorState {
                             set_default = out.set_default;
                         }
                         copy_direct_to_custom = out.copy_to_custom;
-                        create_route_from_selected = out.create_route_from_selected;
                         if let Some(ref id) = out.copied_id {
                             ui.copy_text(id);
                             self.record_copied(id);
