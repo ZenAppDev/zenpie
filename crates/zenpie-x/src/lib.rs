@@ -16,6 +16,7 @@ pub mod proxy;
 pub mod shell_wrapper;
 pub mod single_flight;
 pub mod sync;
+pub mod system_font;
 pub mod tls;
 pub mod tmp;
 
