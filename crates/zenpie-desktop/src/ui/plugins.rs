@@ -13,7 +13,7 @@ mod modals;
 mod search;
 mod sources_sheet;
 
-use super::components::{c, filter_chip};
+use super::components::filter_chip;
 use super::svg_icon::{plugin_icon_tint, render_plugin_icon};
 use crate::pages::Status;
 use crate::plugins::{
@@ -74,15 +74,7 @@ pub fn plugin_icon_tile(
     } else {
         p.text_secondary
     };
-    ui.row()
-        .size(36.0, 36.0)
-        .rounded(9.0)
-        .bg(c(p.surface_container_high))
-        .border(1.0, c(p.hairline))
-        .center()
-        .show(|ui| {
-            render_plugin_icon(ui, icon_svg, icon, 18.0, fg);
-        });
+    render_plugin_icon(ui, icon_svg, icon, 26.0, fg);
 }
 
 pub fn is_plugin_quarantined_or_rejected(state_label: &str) -> bool {

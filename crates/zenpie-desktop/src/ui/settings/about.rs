@@ -288,20 +288,20 @@ impl ShellView {
                         .items_center()
                         .gap(16.0)
                         .show(|ui| {
-                            ui.row()
-                                .size(60.0, 60.0)
-                                .rounded(size::SHEET_RADIUS)
-                                .bg(c(p.primary_container))
-                                .center()
-                                .show(|ui| {
-                                    if let Some(bmp) = brand_bmp {
-                                        ui.image(bmp).size(38.0, 38.0);
-                                    } else {
+                            if let Some(bmp) = brand_bmp {
+                                ui.image(bmp).size(60.0, 60.0);
+                            } else {
+                                ui.row()
+                                    .size(60.0, 60.0)
+                                    .rounded(size::SHEET_RADIUS)
+                                    .bg(c(p.primary_container))
+                                    .center()
+                                    .show(|ui| {
                                         ui.icon(IconName::Sparkle)
                                             .size(28.0)
                                             .text_color(c(p.on_primary_container));
-                                    }
-                                });
+                                    });
+                            }
                             ui.column().w_fill().min_w(0.0).gap(6.0).show(|ui| {
                                 ui.row().flex_wrap().items_center().gap(10.0).show(|ui| {
                                     ui.text("ZenPie")

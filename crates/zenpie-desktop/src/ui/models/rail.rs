@@ -148,8 +148,7 @@ pub fn render_provider_card_grid(
                                     &group.plugin_id,
                                     icon_svg,
                                     IconName::Cpu,
-                                    38.0,
-                                    21.0,
+                                    26.0,
                                 );
                                 ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                                     ui.row().w_fill().min_w(0.0).items_center().gap(6.0).show(

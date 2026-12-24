@@ -155,8 +155,7 @@ pub(super) fn render_pipeline_observer_section(
                                                         &obs.plugin_id,
                                                         icon_svg,
                                                         IconName::Diagram,
-                                                        34.0,
-                                                        17.0,
+                                                        24.0,
                                                     );
                                                     ui.column().w_fill().min_w(0.0).gap(2.0).show(
                                                         |ui| {

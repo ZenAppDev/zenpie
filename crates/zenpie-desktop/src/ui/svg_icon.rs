@@ -2,7 +2,6 @@ pub mod path;
 
 use self::path::{PathData, PathSeg, parse_path_d, parse_points_list};
 use super::components::c;
-use crate::ui::components::ContainerDynExt;
 use cpui::{Color, FillRule, LineCap, LineJoin, Path, StrokeStyle, Ui};
 use cpui_icons::IconName;
 use std::collections::HashMap;
@@ -388,17 +387,10 @@ pub fn plugin_icon_badge(
     plugin_id: &str,
     svg: Option<&str>,
     fallback: IconName,
-    box_size: f32,
     icon_size: f32,
 ) {
     let tint = plugin_icon_tint(plugin_id, p, svg);
-    ui.row()
-        .size(box_size, box_size)
-        .rounded((box_size * 0.25).clamp(6.0, 10.0))
-        .bg(c(p.surface_container_high))
-        .border(1.0, c(p.hairline))
-        .center()
-        .show(|ui| render_plugin_icon(ui, svg, fallback, icon_size, tint));
+    render_plugin_icon(ui, svg, fallback, icon_size, tint);
 }
 
 #[derive(Debug)]

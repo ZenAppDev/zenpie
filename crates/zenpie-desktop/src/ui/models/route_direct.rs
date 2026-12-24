@@ -21,11 +21,84 @@ pub struct DirectModelsOutcome {
     pub toggle_enabled: Option<(String, bool)>,
     pub set_default: Option<Option<String>>,
     pub copy_to_custom: Option<DirectModelEntry>,
-    pub create_route_from_selected: Option<Vec<DirectModelEntry>>,
     pub copied_id: Option<String>,
 }
 
 impl RouteEditorState {
+    pub fn render_direct_models_toolbar(
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Palette,
+        snap: &RouteEditorSnapshot,
+        read_only: bool,
+    ) -> Option<Vec<DirectModelEntry>> {
+        self.direct_selected_ids
+            .retain(|id| snap.direct_models.iter().any(|m| m.id == *id));
+        if read_only || snap.direct_models.is_empty() {
+            self.direct_select_mode = false;
+            self.direct_selected_ids.clear();
+        }
+        let selected_count = self.direct_selected_ids.len();
+
+        let (mut enter_select, mut cancel_select, mut create_route) = (false, false, false);
+        let mut created_entries = None;
+
+        ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
+            ui.row().w(260.0).show(|ui| {
+                ui.text_input(&mut self.direct_search_query)
+                    .placeholder("搜索供应商、服务器或模型 ID…")
+                    .icon(IconName::Search)
+                    .clearable()
+                    .w_fill();
+            });
+            if !read_only {
+                ui.row().items_center().gap(6.0).show(|ui| {
+                    if self.direct_select_mode {
+                        if selected_count > 0 {
+                            subtle_pill(ui, p, format!("已选 {selected_count}"));
+                        }
+                        if ui.button("取消").ghost().clicked() {
+                            cancel_select = true;
+                        }
+                        if ui
+                            .button("创建路由")
+                            .primary()
+                            .disabled(selected_count == 0)
+                            .clicked()
+                        {
+                            create_route = true;
+                        }
+                    } else if ui
+                        .button("勾选建组")
+                        .outline()
+                        .disabled(snap.direct_models.is_empty())
+                        .clicked()
+                    {
+                        enter_select = true;
+                    }
+                });
+            }
+        });
+
+        if enter_select || cancel_select {
+            self.direct_select_mode = enter_select;
+            self.direct_selected_ids.clear();
+        } else if create_route {
+            let selected_entries: Vec<DirectModelEntry> = self
+                .direct_selected_ids
+                .iter()
+                .filter_map(|id| snap.direct_models.iter().find(|m| m.id == *id).cloned())
+                .collect();
+            if !selected_entries.is_empty() {
+                created_entries = Some(selected_entries);
+                self.direct_select_mode = false;
+                self.direct_selected_ids.clear();
+            }
+        }
+
+        created_entries
+    }
+
     pub fn render_direct_models_page(
         &mut self,
         ui: &mut Ui<'_>,
@@ -57,7 +130,6 @@ impl RouteEditorState {
             self.direct_select_mode = false;
             self.direct_selected_ids.clear();
         }
-        let selected_count = self.direct_selected_ids.len();
         let q = self.direct_search_query.trim().to_ascii_lowercase();
         let filtered: Vec<&DirectModelEntry> = snap
             .direct_models
@@ -72,80 +144,6 @@ impl RouteEditorState {
                         .is_some_and(|dn| dn.to_ascii_lowercase().contains(&q))
             })
             .collect();
-
-        ui.column().w_fill().gap(3.0).show(|ui| {
-            ui.row().items_center().gap(8.0).show(|ui| {
-                label(ui, type_scale::GROUP, p.text_primary, "直连模型").font_weight(weight(600));
-                subtle_pill(ui, p, snap.direct_models.len());
-            });
-            label(
-                ui,
-                type_scale::CAPTION,
-                p.text_secondary,
-                "直接暴露已启用供应商与远程服务器的模型及路由。",
-            );
-        });
-
-        let (mut enter_select, mut cancel_select, mut create_route) = (false, false, false);
-        ui.row()
-            .w_fill()
-            .items_center()
-            .justify_between()
-            .flex_wrap()
-            .gap(10.0)
-            .show(|ui| {
-                ui.row().w(260.0).show(|ui| {
-                    ui.text_input(&mut self.direct_search_query)
-                        .placeholder("搜索供应商、服务器或模型 ID…")
-                        .icon(IconName::Search)
-                        .clearable()
-                        .w_fill();
-                });
-                if !read_only {
-                    ui.row().items_center().gap(6.0).show(|ui| {
-                        if self.direct_select_mode {
-                            if selected_count > 0 {
-                                subtle_pill(ui, p, format!("已选 {selected_count}"));
-                            }
-                            if ui.button("取消").ghost().clicked() {
-                                cancel_select = true;
-                            }
-                            if ui
-                                .button("创建路线")
-                                .primary()
-                                .disabled(selected_count == 0)
-                                .clicked()
-                            {
-                                create_route = true;
-                            }
-                        } else if ui
-                            .button("勾选建组")
-                            .outline()
-                            .disabled(snap.direct_models.is_empty())
-                            .clicked()
-                        {
-                            enter_select = true;
-                        }
-                    });
-                }
-            });
-
-        if enter_select || cancel_select {
-            self.direct_select_mode = enter_select;
-            self.direct_selected_ids.clear();
-        } else if create_route {
-            let selected_entries: Vec<DirectModelEntry> = self
-                .direct_selected_ids
-                .iter()
-                .filter_map(|id| snap.direct_models.iter().find(|m| m.id == *id).cloned())
-                .collect();
-            if !selected_entries.is_empty() {
-                outcome.create_route_from_selected = Some(selected_entries);
-                self.direct_select_mode = false;
-                self.direct_selected_ids.clear();
-            }
-        }
-        hairline_h(ui, p);
 
         if filtered.is_empty() {
             let (title, desc) = if !q.is_empty() {
