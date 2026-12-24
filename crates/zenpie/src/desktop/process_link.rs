@@ -23,12 +23,13 @@ pub(super) fn ensure_tray_running(runtime: &Path, home: Option<&Path>) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    let tray_exe = zenpie_x::ota::resolve_tray_helper_exe(&exe);
     let mut args = vec![OsString::from("--tray")];
     if let Some(h) = home {
         args.push(OsString::from("--home"));
         args.push(h.as_os_str().to_os_string());
     }
-    if let Err(err) = spawn_detached(&exe, &args, true) {
+    if let Err(err) = spawn_detached(&tray_exe, &args, true) {
         tracing::warn!(error = %err, "后台启动独立托盘进程失败");
     }
 }
@@ -57,6 +58,7 @@ pub(super) fn open_main_window_async(
             let Ok(exe) = std::env::current_exe() else {
                 return;
             };
+            let main_exe = zenpie_x::ota::resolve_main_app_exe(&exe);
             let mut args = vec![OsString::from("--gui")];
             if let Some(h) = home.as_deref() {
                 args.push(OsString::from("--home"));
@@ -74,7 +76,7 @@ pub(super) fn open_main_window_async(
                 args.push(OsString::from("--trace"));
                 args.push(OsString::from(id));
             }
-            if let Err(err) = spawn_detached(&exe, &args, true) {
+            if let Err(err) = spawn_detached(&main_exe, &args, true) {
                 tracing::warn!(error = %err, "拉起独立主界面进程失败");
             }
         });

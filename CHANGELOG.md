@@ -12,6 +12,11 @@
 
 - 修复 Wasm 插件运行时共享全局 `wasmi::Engine` 叠加 `CompilationMode::Eager` 导致 `CodeMap` 只增不减引发的 GB 级内存泄漏：恢复按 `WasmModule` 独立持有 `Engine`/`Linker`、启用 `CompilationMode::LazyTranslation`、收紧空闲实例池与大内存实例缓存上限（`MAX_POOLED_INSTANCE_MEMORY_BYTES = 8 MiB`、`MAX_IDLE_INSTANCES = 2`、`DEFAULT_IDLE_RECLAIM = 30s`、`DEFAULT_LAZY_MODULE_EVICT_AFTER = 120s`）。
 - 修复清理缓存（`clear_cache`）直接清空内存模型索引及后台模型刷新偶发失败将状态置为 `Error` 导致「供应商/模型」直连短暂报 `404` 的问题：改为原地标旧并保留内存可用模型服务，并区分直连格式未命中时的 404 提示文案。
+- 修复 macOS 桌面端冷启动因未安装字体名触发 `cpui-render` 全盘扫描系统/用户字体集合导致启动卡顿 10–16 秒与约 800 MB 内存峰值的问题：新增基于 CoreText 的零依赖字体预检（`zenpie_x::system_font`），在加载与探测精选字体前过滤缺失字体族。
+- 修复 macOS 全高内容视图窗口红黄绿交通灯偏上、与 52pt 顶栏控件不对齐的问题：在 `macos_backdrop` 挂载无底部分隔线的统一风格 `NSToolbar`（`NSWindowToolbarStyleUnified` / `IconOnly`）并同步刷新标题栏内边距，使交通灯与顶栏导航、搜索框垂直居中对齐。
+- 修复未安装目录增强插件或缺少 `recommended` / `is_latest` 元数据的小规模直连聊天供应商（如 DeepSeek）首次添加密钥后初始白名单为空、启用模型数为 `0` 的问题：区分显式不推荐与元数据缺失，对 ≤8 个非日期快照聊天模型的小目录默认预启用，并在首次发现为空目录时跳过写入空 Allowlist。
+- 修复 macOS 主应用与托盘面板分离后 Dock 栏出现双图标，以及关闭主窗口后点击 Dock 图标先消失再滑出的轮转闪烁问题：将托盘隔离为内嵌辅助包 `ZenPie.app/Contents/Helpers/ZenPieTray.app`（独立 `CFBundleIdentifier` 与 `LSUIElement = true`，先内后外签名），主应用 `ZenPie.app` 恢复原生 `Regular` 行为，统一托盘、主界面、开机自启与网关的可执行文件路径解析，并保留运行时 `Accessory` 策略守卫兼容开发态与旧包。
+- 修复 macOS 已签名 `.app` 包执行 OTA 自动更新后因更新助手被拷贝出包外遭 AMFI `SIGKILL` 及单二进制覆盖破坏 `_CodeSignature` 遭 Gatekeeper 拦截导致无法启动的问题：Unix/macOS 下改为原路径运行更新助手并增加启动存活校验；位于 `.app` 包内时自动改用官方签名公证的 `.dmg` 整包原子替换与 `codesign --verify --deep --strict` 验签，同步更新 `Info.plist` 与内嵌辅助包并在健康检查失败时自动回滚。
 
 ## [0.2.4] - 2026-12-24
 

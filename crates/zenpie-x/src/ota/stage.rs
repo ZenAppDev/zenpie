@@ -18,6 +18,8 @@ use super::{
     DOWNLOAD_IDLE_TIMEOUT, MAX_CHECKSUM_BYTES, OtaConfig, OtaError, PendingBinary, PendingManifest,
     PreparedUpdate, ReleaseOffer, brief, io_path, validate_download_url,
 };
+#[cfg(target_os = "macos")]
+use super::{PendingAppBundle, macos_app_bundle_root};
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 const DOWNLOAD_CHANNEL_CAP: usize = 32;
@@ -91,48 +93,70 @@ where
         });
     }
 
-    let extracted_dir = stage_dir.join("extracted");
-    let (archive_clone, is_zip, family, os, max_bin) = (
-        archive_path.clone(),
-        offer.is_zip,
-        cfg.family,
-        cfg.os.clone(),
-        cfg.max_binary_bytes,
-    );
-    let extracted = tokio::task::spawn_blocking(move || {
-        extract_verified_binaries(&archive_clone, is_zip, family, &os, &extracted_dir, max_bin)
-    })
-    .await
-    .map_err(|e| OtaError::Io(format!("解压任务中止：{e}")))??;
-
     fs::create_dir_all(&update_dir).map_err(|e| io_path(&update_dir, e))?;
     let manifest_path = update_dir.join("manifest.json");
     let _ = crate::remove_if_exists(&manifest_path);
 
-    let mut entries = Vec::with_capacity(extracted.len());
-    for bin in extracted {
-        let moving = update_dir.join(format!("{}.moving", bin.name));
-        let pending_file = format!("{}.pending", bin.name);
-        let pending = update_dir.join(&pending_file);
-        copy_file_synced(&bin.path, &moving)?;
-        let verified_sha = sha256_file(&moving)?;
-        if verified_sha != bin.sha256 {
-            let _ = fs::remove_file(&moving);
-            return Err(OtaError::ChecksumMismatch {
-                what: format!("持久化暂存 {}", bin.name),
-                expected: bin.sha256,
-                actual: verified_sha,
+    let (entries, app_bundle) = if offer.asset_name.ends_with(".dmg") {
+        #[cfg(target_os = "macos")]
+        {
+            let (archive_clone, stage_clone, update_clone, target_clone) = (
+                archive_path.clone(),
+                stage_dir.clone(),
+                update_dir.clone(),
+                target_dir.clone(),
+            );
+            tokio::task::spawn_blocking(move || {
+                stage_macos_dmg(&archive_clone, &stage_clone, &update_clone, &target_clone)
+            })
+            .await
+            .map_err(|e| OtaError::Io(format!("暂存 DMG 任务中止：{e}")))??
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            return Err(OtaError::UnsafeArchive("当前平台不支持 .dmg 更新包".into()));
+        }
+    } else {
+        let extracted_dir = stage_dir.join("extracted");
+        let (archive_clone, is_zip, family, os, max_bin) = (
+            archive_path.clone(),
+            offer.is_zip,
+            cfg.family,
+            cfg.os.clone(),
+            cfg.max_binary_bytes,
+        );
+        let extracted = tokio::task::spawn_blocking(move || {
+            extract_verified_binaries(&archive_clone, is_zip, family, &os, &extracted_dir, max_bin)
+        })
+        .await
+        .map_err(|e| OtaError::Io(format!("解压任务中止：{e}")))??;
+
+        let mut entries = Vec::with_capacity(extracted.len());
+        for bin in extracted {
+            let moving = update_dir.join(format!("{}.moving", bin.name));
+            let pending_file = format!("{}.pending", bin.name);
+            let pending = update_dir.join(&pending_file);
+            copy_file_synced(&bin.path, &moving)?;
+            let verified_sha = sha256_file(&moving)?;
+            if verified_sha != bin.sha256 {
+                let _ = fs::remove_file(&moving);
+                return Err(OtaError::ChecksumMismatch {
+                    what: format!("持久化暂存 {}", bin.name),
+                    expected: bin.sha256,
+                    actual: verified_sha,
+                });
+            }
+            rename_with_retry(&moving, &pending)
+                .map_err(|e| OtaError::Io(format!("落盘 {}: {e}", pending.display())))?;
+            entries.push(PendingBinary {
+                target_path: target_dir.join(&bin.name),
+                name: bin.name,
+                pending_file,
+                sha256: verified_sha,
             });
         }
-        rename_with_retry(&moving, &pending)
-            .map_err(|e| OtaError::Io(format!("落盘 {}: {e}", pending.display())))?;
-        entries.push(PendingBinary {
-            target_path: target_dir.join(&bin.name),
-            name: bin.name,
-            pending_file,
-            sha256: verified_sha,
-        });
-    }
+        (entries, None)
+    };
     crate::atomic_write(&update_dir.join("attempts"), b"0")
         .map_err(|e| OtaError::Io(format!("写入 attempts 失败：{e}")))?;
     let relaunch_target = entries.first().map(|e| e.target_path.clone());
@@ -140,6 +164,7 @@ where
         version: offer.version.clone(),
         family: cfg.family,
         entries,
+        app_bundle,
         relaunch_target,
         relaunch_args: Vec::new(),
         release_notes: offer.release_notes.clone(),
@@ -323,4 +348,143 @@ impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[cfg(target_os = "macos")]
+struct DmgMountGuard(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for DmgMountGuard {
+    fn drop(&mut self) {
+        let ok = std::process::Command::new("hdiutil")
+            .args(["detach", "-quiet"])
+            .arg(&self.0)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            let _ = std::process::Command::new("hdiutil")
+                .args(["detach", "-force", "-quiet"])
+                .arg(&self.0)
+                .status();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn stage_macos_dmg(
+    dmg_path: &Path,
+    stage_dir: &Path,
+    update_dir: &Path,
+    target_dir: &Path,
+) -> Result<(Vec<PendingBinary>, Option<PendingAppBundle>), OtaError> {
+    use std::process::Command;
+
+    let target_exe = target_dir.join("zenpie");
+    let target_bundle = macos_app_bundle_root(&target_exe).ok_or_else(|| {
+        OtaError::InvalidManifest(format!(
+            "当前安装路径 {} 不在 macOS .app 应用包内，无法使用 DMG 更新",
+            target_exe.display()
+        ))
+    })?;
+
+    let mount_dir = stage_dir.join("mnt");
+    fs::create_dir_all(&mount_dir).map_err(|e| io_path(&mount_dir, e))?;
+    let attach = Command::new("hdiutil")
+        .args([
+            "attach",
+            "-nobrowse",
+            "-readonly",
+            "-noautoopen",
+            "-mountpoint",
+        ])
+        .arg(&mount_dir)
+        .arg(dmg_path)
+        .output()
+        .map_err(|e| OtaError::Io(format!("挂载 DMG 失败：{e}")))?;
+    if !attach.status.success() {
+        let stderr = String::from_utf8_lossy(&attach.stderr);
+        return Err(OtaError::UnsafeArchive(format!(
+            "挂载 DMG 失败：{}",
+            brief(stderr.trim())
+        )));
+    }
+    let mount_guard = DmgMountGuard(mount_dir.clone());
+
+    let mounted_app = find_mounted_app_bundle(&mount_dir)?;
+    let verify = Command::new("codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(&mounted_app)
+        .output()
+        .map_err(|e| OtaError::Io(format!("校验应用包签名失败：{e}")))?;
+    if !verify.status.success() {
+        let stderr = String::from_utf8_lossy(&verify.stderr);
+        return Err(OtaError::UnsafeArchive(format!(
+            "DMG 内应用包代码签名校验失败：{}",
+            brief(stderr.trim())
+        )));
+    }
+
+    let pending_dir_name = "ZenPie.app.pending".to_string();
+    let moving_app = update_dir.join("ZenPie.app.moving");
+    let pending_app = update_dir.join(&pending_dir_name);
+    let _ = fs::remove_dir_all(&moving_app);
+    let ditto = Command::new("ditto")
+        .arg(&mounted_app)
+        .arg(&moving_app)
+        .output()
+        .map_err(|e| OtaError::Io(format!("复制应用包失败：{e}")))?;
+    drop(mount_guard);
+    if !ditto.status.success() {
+        let _ = fs::remove_dir_all(&moving_app);
+        let stderr = String::from_utf8_lossy(&ditto.stderr);
+        return Err(OtaError::Io(format!(
+            "复制应用包失败：{}",
+            brief(stderr.trim())
+        )));
+    }
+
+    let _ = fs::remove_dir_all(&pending_app);
+    rename_with_retry(&moving_app, &pending_app)
+        .map_err(|e| OtaError::Io(format!("落盘 {}: {e}", pending_app.display())))?;
+
+    let pending_rel = format!("{pending_dir_name}/Contents/MacOS/zenpie");
+    let pending_bin = update_dir.join(&pending_rel);
+    if !pending_bin.is_file() {
+        let _ = fs::remove_dir_all(&pending_app);
+        return Err(OtaError::UnsafeArchive(
+            "DMG 应用包缺少 Contents/MacOS/zenpie".into(),
+        ));
+    }
+    let sha256 = sha256_file(&pending_bin)?;
+    let entry = PendingBinary {
+        name: "zenpie".into(),
+        pending_file: pending_rel,
+        target_path: target_exe,
+        sha256,
+    };
+    let bundle = PendingAppBundle {
+        pending_dir: pending_dir_name,
+        target_bundle,
+    };
+    Ok((vec![entry], Some(bundle)))
+}
+
+#[cfg(target_os = "macos")]
+fn find_mounted_app_bundle(mount_dir: &Path) -> Result<PathBuf, OtaError> {
+    let preferred = mount_dir.join("ZenPie.app");
+    if preferred.is_dir() && preferred.join("Contents/MacOS/zenpie").is_file() {
+        return Ok(preferred);
+    }
+    for entry in fs::read_dir(mount_dir).map_err(|e| io_path(mount_dir, e))? {
+        let path = entry.map_err(|e| io_path(mount_dir, e))?.path();
+        if path.is_dir()
+            && path.extension().and_then(|s| s.to_str()) == Some("app")
+            && path.join("Contents/MacOS/zenpie").is_file()
+        {
+            return Ok(path);
+        }
+    }
+    Err(OtaError::UnsafeArchive(
+        "DMG 中未找到包含 Contents/MacOS/zenpie 的 .app 应用包".into(),
+    ))
 }

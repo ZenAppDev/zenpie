@@ -329,7 +329,7 @@ pub struct DaemonCtl {
 
 impl DaemonCtl {
     pub fn current_binary() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?;
+        let exe = zenpie_x::ota::resolve_main_app_exe(&std::env::current_exe().ok()?);
         exe.is_file().then_some(exe)
     }
 

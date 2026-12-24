@@ -47,6 +47,18 @@ impl NsRect {
 #[link(name = "objc")]
 unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> *mut c_void;
+    fn objc_allocateClassPair(
+        superclass: *mut c_void,
+        name: *const c_char,
+        extra_bytes: usize,
+    ) -> *mut c_void;
+    fn objc_registerClassPair(cls: *mut c_void);
+    fn class_addMethod(
+        cls: *mut c_void,
+        name: *mut c_void,
+        imp: *const c_void,
+        types: *const c_char,
+    ) -> i8;
     fn sel_registerName(name: *const c_char) -> *mut c_void;
     fn object_getClass(obj: *mut c_void) -> *mut c_void;
     fn class_getName(cls: *const c_void) -> *const c_char;
@@ -76,6 +88,30 @@ impl Drop for AutoreleasePool {
 #[inline]
 pub(super) unsafe fn class(name: &CStr) -> *mut c_void {
     unsafe { objc_getClass(name.as_ptr()) }
+}
+
+#[inline]
+pub(super) unsafe fn allocate_class_pair(
+    superclass: *mut c_void,
+    name: &CStr,
+    extra_bytes: usize,
+) -> *mut c_void {
+    unsafe { objc_allocateClassPair(superclass, name.as_ptr(), extra_bytes) }
+}
+
+#[inline]
+pub(super) unsafe fn register_class_pair(cls: *mut c_void) {
+    unsafe { objc_registerClassPair(cls) };
+}
+
+#[inline]
+pub(super) unsafe fn add_method(
+    cls: *mut c_void,
+    selector: *mut c_void,
+    imp: *const c_void,
+    types: &CStr,
+) -> bool {
+    unsafe { class_addMethod(cls, selector, imp, types.as_ptr()) != 0 }
 }
 
 #[inline]
@@ -249,6 +285,31 @@ pub(super) unsafe fn msg_void_ptr_usize(
         >(objc_msgSend as *const ())
     };
     unsafe { f(receiver, selector, arg1, arg2) };
+}
+
+#[inline]
+pub(super) unsafe fn msg_void_ptr_ptr_ptr_ptr(
+    receiver: *mut c_void,
+    selector: *mut c_void,
+    arg1: *const c_void,
+    arg2: *const c_void,
+    arg3: *const c_void,
+    arg4: *const c_void,
+) {
+    let f = unsafe {
+        std::mem::transmute::<
+            *const (),
+            unsafe extern "C" fn(
+                *mut c_void,
+                *mut c_void,
+                *const c_void,
+                *const c_void,
+                *const c_void,
+                *const c_void,
+            ),
+        >(objc_msgSend as *const ())
+    };
+    unsafe { f(receiver, selector, arg1, arg2, arg3, arg4) };
 }
 
 #[inline]

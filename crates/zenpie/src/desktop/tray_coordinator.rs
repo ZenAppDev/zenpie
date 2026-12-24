@@ -297,6 +297,7 @@ impl TrayCoordinator {
         app.open_window(win, opts);
         #[cfg(target_os = "macos")]
         if kind == TrayPopupKind::Popover {
+            super::macos_activation::ensure_accessory();
             super::macos_activation::activate_app();
         }
         self.sync.refresh_all();

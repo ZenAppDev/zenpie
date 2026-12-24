@@ -270,6 +270,18 @@ fn main() -> ExitCode {
             {
                 #[cfg(target_os = "macos")]
                 if desktop::launched_as_login_item() {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let helper = zenpie_x::ota::resolve_tray_helper_exe(&exe);
+                        if helper != exe
+                            && zenpie_x::process::spawn_detached_and_reap(&helper, |cmd| {
+                                cmd.arg("--tray");
+                                cmd.env_remove("ZENPIE_GUI");
+                            })
+                            .is_ok()
+                        {
+                            return ExitCode::SUCCESS;
+                        }
+                    }
                     return desktop::run_tray(None);
                 }
                 return desktop::run_gui(None, desktop::GuiArgs::default());

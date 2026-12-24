@@ -585,8 +585,16 @@ def cmd_dmg(args: argparse.Namespace) -> int:
         shutil.copy2(ROOT / "assets/brand/icons/zenpie-graphite-light.icns", app / "Contents/Resources/icon.icns")
         os.chmod(app / "Contents/Resources/icon.icns", 0o644)
         m = SEMVER_RC_RE.fullmatch(args.version)
+        bundle_ver = f"{m[1]}.{m[2]}.{m[3]}.{m[4]}" if m else args.version
         with open(app / "Contents/Info.plist", "wb") as f:
-            plistlib.dump({"CFBundleName": "ZenPie", "CFBundleDisplayName": "ZenPie", "CFBundleIdentifier": "com.zenappdev.zenpie", "CFBundleExecutable": "zenpie", "CFBundlePackageType": "APPL", "CFBundleIconFile": "icon.icns", "CFBundleVersion": f"{m[1]}.{m[2]}.{m[3]}.{m[4]}" if m else args.version, "CFBundleShortVersionString": args.version, "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0", "LSEnvironment": {"ZENPIE_GUI": "1"}}, f)
+            plistlib.dump({"CFBundleName": "ZenPie", "CFBundleDisplayName": "ZenPie", "CFBundleIdentifier": "com.zenappdev.zenpie", "CFBundleExecutable": "zenpie", "CFBundlePackageType": "APPL", "CFBundleIconFile": "icon.icns", "CFBundleVersion": bundle_ver, "CFBundleShortVersionString": args.version, "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0", "LSEnvironment": {"ZENPIE_GUI": "1"}}, f)
+        helper = app / "Contents/Helpers/ZenPieTray.app"
+        (helper / "Contents/MacOS").mkdir(parents=True)
+        helper_bin = helper / "Contents/MacOS/zenpie"
+        shutil.copy2(Path(args.bin_dir) / "zenpie", helper_bin)
+        os.chmod(helper_bin, 0o755)
+        with open(helper / "Contents/Info.plist", "wb") as f:
+            plistlib.dump({"CFBundleName": "ZenPie Tray", "CFBundleDisplayName": "ZenPie Tray", "CFBundleIdentifier": "com.zenappdev.zenpie.tray", "CFBundleExecutable": "zenpie", "CFBundlePackageType": "APPL", "CFBundleVersion": bundle_ver, "CFBundleShortVersionString": args.version, "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0", "LSUIElement": True}, f)
         bg1, bg2 = work / "background-1x.tiff", work / "background-2x.tiff"
         run_cmd(["sips", "-z", "512", "768", "-s", "format", "tiff", str(bg_src), "--out", str(bg1)])
         run_cmd(["sips", "-s", "format", "tiff", str(bg_src), "--out", str(bg2)])
@@ -594,10 +602,12 @@ def cmd_dmg(args: argparse.Namespace) -> int:
         identity, keychain = os.environ.get("APPLE_SIGNING_IDENTITY", "").strip(), os.environ.get("APPLE_KEYCHAIN_PATH", "").strip()
         extra = ["--keychain", keychain] if keychain else []
         if identity:
+            run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(helper)])
             run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(app)])
             run_cmd(["codesign", "--verify", "--strict", "--deep", "--verbose=2", str(app)])
         else:
-            run_cmd(["codesign", "--force", "--deep", "--sign", "-", str(app)])
+            run_cmd(["codesign", "--force", "--sign", "-", str(helper)])
+            run_cmd(["codesign", "--force", "--sign", "-", str(app)])
             run_cmd(["codesign", "--verify", "--strict", "--deep", str(app)])
         kb = int(run_cmd(["du", "-sk", str(app)]).stdout.split()[0])
         rw = work / "rw.dmg"

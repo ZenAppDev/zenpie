@@ -291,6 +291,11 @@ impl OtaMachine {
         {
             return None;
         }
+        if let Some(bundle) = manifest.app_bundle.as_ref()
+            && !update_dir.join(&bundle.pending_dir).is_dir()
+        {
+            return None;
+        }
         if manifest.entries.iter().any(|e| {
             let p = update_dir.join(&e.pending_file);
             !p.is_file() || sha256_file(&p).ok().as_deref() != Some(&e.sha256)
