@@ -16,12 +16,48 @@ use super::macos_objc::{
 
 const NS_WINDOW_BELOW: isize = -1;
 const NS_WINDOW_STYLE_MASK_TITLED: usize = 1 << 0;
+const NS_WINDOW_STYLE_MASK_FULL_SIZE_CONTENT_VIEW: usize = 1 << 15;
+const NS_WINDOW_TOOLBAR_STYLE_UNIFIED: isize = 3;
 const NS_VISUAL_EFFECT_BLENDING_BEHIND_WINDOW: isize = 0;
 const NS_VISUAL_EFFECT_STATE_ACTIVE: isize = 1;
 const NS_VISUAL_EFFECT_MATERIAL_POPOVER: isize = 6;
 const NS_VISUAL_EFFECT_MATERIAL_HUD_WINDOW: isize = 13;
 const NS_VIEW_WIDTH_HEIGHT_SIZABLE: usize = 2 | 16;
 const BACKDROP_VIEW_ID: &CStr = c"ZenPieBackdropEffectView";
+const UNIFIED_TOOLBAR_ID: &CStr = c"ZenPieUnifiedTitlebar";
+
+unsafe fn ensure_unified_titlebar(ns_window: *mut c_void, style_mask: usize) {
+    if (style_mask & NS_WINDOW_STYLE_MASK_TITLED) == 0
+        || (style_mask & NS_WINDOW_STYLE_MASK_FULL_SIZE_CONTENT_VIEW) == 0
+    {
+        return;
+    }
+    let existing = unsafe { msg_id(ns_window, sel(c"toolbar")) };
+    if existing.is_null() {
+        let tb_cls = unsafe { class(c"NSToolbar") };
+        let tb_id = unsafe { ns_string(UNIFIED_TOOLBAR_ID) };
+        if !tb_cls.is_null() && !tb_id.is_null() {
+            let alloc = unsafe { msg_id(tb_cls, sel(c"alloc")) };
+            let tb = unsafe { msg_id_ptr(alloc, sel(c"initWithIdentifier:"), tb_id) };
+            if !tb.is_null() {
+                unsafe {
+                    let sep_sel = sel(c"setShowsBaselineSeparator:");
+                    if msg_bool_ptr(tb, sel(c"respondsToSelector:"), sep_sel) {
+                        msg_void_bool(tb, sep_sel, false);
+                    }
+                    msg_void_ptr(ns_window, sel(c"setToolbar:"), tb);
+                    let _: *mut c_void = msg_id(tb, sel(c"autorelease"));
+                }
+            }
+        }
+    }
+    let set_style_sel = unsafe { sel(c"setToolbarStyle:") };
+    if unsafe { msg_bool_ptr(ns_window, sel(c"respondsToSelector:"), set_style_sel) } {
+        unsafe {
+            msg_void_isize(ns_window, set_style_sel, NS_WINDOW_TOOLBAR_STYLE_UNIFIED);
+        }
+    }
+}
 
 unsafe fn find_backdrop_view(content_view: *mut c_void, id_str: *mut c_void) -> *mut c_void {
     let subviews = unsafe { msg_id(content_view, sel(c"subviews")) };
@@ -86,6 +122,9 @@ pub(super) fn apply_backdrop(handle: RawWindowHandle, backdrop: WindowBackdrop, 
         }
         let style_mask = msg_usize(ns_window, sel(c"styleMask"));
         let is_titled = (style_mask & NS_WINDOW_STYLE_MASK_TITLED) != 0;
+        if is_titled {
+            ensure_unified_titlebar(ns_window, style_mask);
+        }
         let id_str = ns_string(BACKDROP_VIEW_ID);
         let existing = find_backdrop_view(host_view, id_str);
 
