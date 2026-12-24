@@ -586,7 +586,7 @@ def cmd_dmg(args: argparse.Namespace) -> int:
         os.chmod(app / "Contents/Resources/icon.icns", 0o644)
         m = SEMVER_RC_RE.fullmatch(args.version)
         with open(app / "Contents/Info.plist", "wb") as f:
-            plistlib.dump({"CFBundleName": "ZenPie", "CFBundleDisplayName": "ZenPie", "CFBundleIdentifier": "com.zenappdev.zenpie", "CFBundleExecutable": "zenpie", "CFBundlePackageType": "APPL", "CFBundleIconFile": "icon.icns", "CFBundleVersion": f"{m[1]}.{m[2]}.{m[3]}.{m[4]}" if m else args.version, "CFBundleShortVersionString": args.version, "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0", "LSEnvironment": {"ZENPIE_GUI": "1"}}, f)
+            plistlib.dump({"CFBundleName": "ZenPie", "CFBundleDisplayName": "ZenPie", "CFBundleIdentifier": "com.zenappdev.zenpie", "CFBundleExecutable": "zenpie", "CFBundlePackageType": "APPL", "CFBundleIconFile": "icon.icns", "CFBundleVersion": f"{m[1]}.{m[2]}.{m[3]}.{m[4]}" if m else args.version, "CFBundleShortVersionString": args.version, "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0", "LSUIElement": True, "LSEnvironment": {"ZENPIE_GUI": "1"}}, f)
         bg1, bg2 = work / "background-1x.tiff", work / "background-2x.tiff"
         run_cmd(["sips", "-z", "512", "768", "-s", "format", "tiff", str(bg_src), "--out", str(bg1)])
         run_cmd(["sips", "-s", "format", "tiff", str(bg_src), "--out", str(bg2)])

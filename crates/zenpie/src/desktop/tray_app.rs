@@ -64,13 +64,15 @@ impl App for TrayApp {
         }
 
         #[cfg(target_os = "macos")]
-        if !self.activation_applied {
-            self.activation_applied = true;
-            super::macos_activation::set_accessory();
-            if let Some(pid) = self.previous_frontmost_pid
-                && pid != std::process::id() as i32
-            {
-                super::macos_activation::activate_pid(pid);
+        {
+            super::macos_activation::ensure_accessory();
+            if !self.activation_applied {
+                self.activation_applied = true;
+                if let Some(pid) = self.previous_frontmost_pid
+                    && pid != std::process::id() as i32
+                {
+                    super::macos_activation::activate_pid(pid);
+                }
             }
         }
 
@@ -243,8 +245,10 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
 
     #[cfg(target_os = "macos")]
     let previous_frontmost_pid = {
+        let prev = super::macos_activation::frontmost_pid();
         super::macos_activation::set_accessory();
-        super::macos_activation::frontmost_pid()
+        super::macos_activation::install_accessory_policy_guard();
+        prev
     };
 
     let tray = TrayCoordinator::new(
