@@ -110,6 +110,11 @@ fn entry_configured(
         || is_anon_in(anon, &entry.plugin_id, &entry.provider_id)
 }
 
+pub(crate) fn entry_has_usable_models(entry: &ProviderModelsEntry) -> bool {
+    entry.status != ProviderModelFetchStatus::Unconfigured
+        && (entry.status == ProviderModelFetchStatus::Ok || !entry.models.is_empty())
+}
+
 fn is_entry_stale(entry: &ProviderModelsEntry, now: u64) -> bool {
     entry.status == ProviderModelFetchStatus::Error
         || entry.fetched_at == 0
@@ -297,11 +302,17 @@ impl ProviderModelsStore {
         ret
     }
 
-    pub(crate) fn clear(&self) {
+    pub(crate) fn invalidate_all(&self) {
         let _persist = lock(&self.persist_lock);
         let mut st = lock(&self.state);
-        *st = StoreState::default();
-        self.publish_flags(&st, FLAG_SNAP | FLAG_ANON);
+        for entry_arc in st.entries.values_mut() {
+            let e = Arc::make_mut(entry_arc);
+            e.fetched_at = 0;
+            e.stale = true;
+        }
+        st.entry_plugin_versions.clear();
+        st.catalog_plugin = None;
+        self.publish_flags(&st, FLAG_SNAP);
         lock(&self.pricing_lookup_cache).clear();
         lock(&self.billing_mode_cache).1.clear();
         drop(st);
@@ -589,7 +600,7 @@ impl ProviderModelsStore {
     ) -> bool {
         let anon = self.anonymous_snapshot();
         self.snapshot_cache.load().values().any(|e| {
-            e.status == ProviderModelFetchStatus::Ok
+            entry_has_usable_models(e)
                 && (active_plugins.is_empty()
                     || (active_plugins.contains(&e.plugin_id) && entry_configured(cfg, &anon, e)))
                 && cfg.is_model_enabled(&e.plugin_id, &e.provider_id, model_id)
@@ -671,7 +682,7 @@ impl ProviderModelsStore {
             self.anonymous_snapshot(),
         );
         let lookup = |e: &Arc<ProviderModelsEntry>, model_id: &str| {
-            (e.status == ProviderModelFetchStatus::Ok
+            (entry_has_usable_models(e)
                 && (active_plugins.is_empty()
                     || (active_plugins.contains(&e.plugin_id) && entry_configured(cfg, &anon, e))))
             .then(|| {

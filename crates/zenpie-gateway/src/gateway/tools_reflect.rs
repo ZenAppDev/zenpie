@@ -6,9 +6,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::get;
 use serde_json::{Value, json};
-use zenpie_api::{
-    NetworkZone, ProviderModelFetchStatus, ReflectedToolInfo, ReflectedToolsResponse, paths,
-};
+use zenpie_api::{NetworkZone, ReflectedToolInfo, ReflectedToolsResponse, paths};
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
 use zenpie_host::wasm::unwrap_result;
 use zenpie_host::{Cardinality, Slot};
@@ -116,7 +114,7 @@ pub(crate) fn available_media_models_for_caller(s: &Shared, caller: Option<&Call
     );
     let mut out = Vec::new();
     for entry in &snap.providers {
-        if entry.status != ProviderModelFetchStatus::Ok {
+        if !crate::gateway::provider_models::entry_has_usable_models(entry) {
             continue;
         }
         let pool = effective_entry_pool(entry);

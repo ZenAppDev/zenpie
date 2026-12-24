@@ -37,10 +37,10 @@ use instance::{CallOutcome, Instance, ReturnPayload};
 
 const WASM_PAGE: u64 = 64 * 1024;
 
-pub const DEFAULT_IDLE_RECLAIM: Duration = Duration::from_secs(120);
-pub const MAX_POOLED_INSTANCE_MEMORY_BYTES: usize = 64 * 1024 * 1024;
-pub const DEFAULT_LAZY_MODULE_EVICT_AFTER: Duration = Duration::from_secs(600);
-const MAX_IDLE_INSTANCES: usize = 8;
+pub const DEFAULT_IDLE_RECLAIM: Duration = Duration::from_secs(30);
+pub const MAX_POOLED_INSTANCE_MEMORY_BYTES: usize = 8 * 1024 * 1024;
+pub const DEFAULT_LAZY_MODULE_EVICT_AFTER: Duration = Duration::from_secs(120);
+const MAX_IDLE_INSTANCES: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeConfig {
@@ -84,7 +84,6 @@ impl Default for RuntimeConfig {
 #[derive(Clone)]
 pub struct WasmRuntime {
     config: RuntimeConfig,
-    engine_linker: Arc<(Engine, Linker<HostState>)>,
     compiles: Arc<AtomicU64>,
     activity: Arc<Notify>,
 }
@@ -108,7 +107,6 @@ impl WasmRuntime {
     pub fn new(config: RuntimeConfig) -> Self {
         Self {
             config,
-            engine_linker: Arc::new(Self::new_engine_and_linker()),
             compiles: Arc::new(AtomicU64::new(0)),
             activity: Arc::new(Notify::new()),
         }
@@ -125,8 +123,8 @@ impl WasmRuntime {
     fn new_engine_and_linker() -> (Engine, Linker<HostState>) {
         let mut c = Config::default();
         c.consume_fuel(true)
-            .compilation_mode(CompilationMode::Eager)
-            .set_max_cached_stacks(8)
+            .compilation_mode(CompilationMode::LazyTranslation)
+            .set_max_cached_stacks(1)
             .set_max_stack_height(256 * 1024)
             .fuel_cost(CustomFuelCosts {
                 bytes_copied_per_fuel: 1024,
@@ -156,14 +154,15 @@ impl WasmRuntime {
     }
 
     pub fn compile(&self, bytes: &[u8], manifest: &Manifest) -> Result<WasmModule, LoadError> {
-        let module = Module::new(&self.engine_linker.0, bytes)
-            .map_err(|e| LoadError::Compile(e.to_string()))?;
+        let (engine, linker) = Self::new_engine_and_linker();
+        let module = Module::new(&engine, bytes).map_err(|e| LoadError::Compile(e.to_string()))?;
         self.compiles.fetch_add(1, Ordering::Relaxed);
         let pages = u64::from(self.memory_limit_mb(manifest)) * 1024 * 1024 / WASM_PAGE;
         let abi = validate_module(&module, bytes, manifest, pages)?;
         Ok(WasmModule {
             inner: Arc::new(ModuleInner {
-                engine_linker: Arc::clone(&self.engine_linker),
+                engine,
+                linker,
                 module,
                 abi,
                 size: bytes.len(),
@@ -252,7 +251,8 @@ fn call_timeout(
 }
 
 struct ModuleInner {
-    engine_linker: Arc<(Engine, Linker<HostState>)>,
+    engine: Engine,
+    linker: Linker<HostState>,
     module: Module,
     abi: AbiSection,
     size: usize,
@@ -529,8 +529,8 @@ impl WasmPlugin {
 
     fn instantiate(&self) -> Result<Instance, CallError> {
         let inst = Instance::new(
-            &self.module.inner.engine_linker.0,
-            &self.module.inner.engine_linker.1,
+            &self.module.inner.engine,
+            &self.module.inner.linker,
             &self.module.inner.module,
             Arc::clone(&self.env),
             self.memory_limit,

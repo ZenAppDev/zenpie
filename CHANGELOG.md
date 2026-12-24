@@ -8,6 +8,11 @@
 - 简化 CLI `zenpie plugins install` / `update`：移除两步 `--sha256` 确认流程与 `--dev <目录>` 本地安装入口，改为一步直接安装与更新。
 - 精简本机状态与锁文件：合并 `data/agent-trust-ledger.toml` 至 `data/trust-ledger.toml`，合并 `state/agent-sync-state.json` 至 `state/sync-state.json`，并将 OTA 三把锁（`stage.lock` / `apply.lock` / `owner.lock`）合并为单一 `data/update/update.lock`。
 
+### Fixed
+
+- 修复 Wasm 插件运行时共享全局 `wasmi::Engine` 叠加 `CompilationMode::Eager` 导致 `CodeMap` 只增不减引发的 GB 级内存泄漏：恢复按 `WasmModule` 独立持有 `Engine`/`Linker`、启用 `CompilationMode::LazyTranslation`、收紧空闲实例池与大内存实例缓存上限（`MAX_POOLED_INSTANCE_MEMORY_BYTES = 8 MiB`、`MAX_IDLE_INSTANCES = 2`、`DEFAULT_IDLE_RECLAIM = 30s`、`DEFAULT_LAZY_MODULE_EVICT_AFTER = 120s`）。
+- 修复清理缓存（`clear_cache`）直接清空内存模型索引及后台模型刷新偶发失败将状态置为 `Error` 导致「供应商/模型」直连短暂报 `404` 的问题：改为原地标旧并保留内存可用模型服务，并区分直连格式未命中时的 404 提示文案。
+
 ## [0.2.4] - 2026-12-24
 
 ### Added

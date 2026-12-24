@@ -115,7 +115,7 @@ fn is_unconfigured_provider_candidate(
     if pm_snap.providers.iter().any(|e| {
         e.plugin_id == plugin
             && e.provider_id == provider
-            && e.status == ProviderModelFetchStatus::Ok
+            && crate::gateway::provider_models::entry_has_usable_models(e)
     }) {
         return false;
     }
@@ -451,7 +451,7 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
     for entry in pm_snap
         .providers
         .iter()
-        .filter(|e| e.status == ProviderModelFetchStatus::Ok)
+        .filter(|e| crate::gateway::provider_models::entry_has_usable_models(e))
     {
         let label = non_empty_or(&entry.label, &entry.provider_id);
         for item in entry

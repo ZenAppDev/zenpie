@@ -40,6 +40,7 @@ use self::routes_sync::{
 };
 pub(crate) use self::store::{
     AUTO_REFRESH_INITIAL_DELAY, ProviderMeta, ProviderModelsStore, RefreshFilter,
+    entry_has_usable_models,
 };
 use self::store::{PROVIDER_LIST_BUDGET, PROVIDER_MODELS_BUDGET};
 use super::admin::{AdminError, AdminResult, parse_provider_descriptors};
