@@ -704,7 +704,11 @@ impl DesktopUpdater {
 
         let (manifest_path, version) = match &mut self.state {
             UpdateState::Ready(p) => {
-                if let Some(first) = p.manifest.entries.first()
+                if let Some(bundle) = p.manifest.app_bundle.as_ref()
+                    && let Some(parent) = bundle.target_bundle.parent()
+                {
+                    ensure_target_writable(parent)?;
+                } else if let Some(first) = p.manifest.entries.first()
                     && let Some(dir) = first.target_path.parent()
                 {
                     ensure_target_writable(dir)?;

@@ -25,6 +25,13 @@ impl OtaDriver {
     pub fn new(mut config: OtaConfig, dirs: Dirs, current_exe: PathBuf) -> Self {
         let prefs = UpdatePreferences::load_from_dirs(&dirs);
         config.channel = prefs.channel;
+        if cfg!(target_os = "macos")
+            && config.os == "macos"
+            && config.arch == "aarch64"
+            && super::macos_app_bundle_root(&current_exe).is_some()
+        {
+            config.prefer_macos_dmg = true;
+        }
         let mut status = OtaStatus::load(&dirs.data);
         status.channel = prefs.channel;
         let mut driver = Self {
@@ -251,7 +258,15 @@ impl OtaDriver {
             .current_exe
             .parent()
             .ok_or_else(|| OtaError::Io("无法确定当前安装目录".into()))?;
-        ensure_target_writable(target_dir)?;
+        let writable_dir = if offer.asset_name.ends_with(".dmg")
+            && let Some(bundle) = super::macos_app_bundle_root(&self.current_exe)
+            && let Some(parent) = bundle.parent()
+        {
+            parent.to_path_buf()
+        } else {
+            target_dir.to_path_buf()
+        };
+        ensure_target_writable(&writable_dir)?;
 
         self.status.offer = Some(offer.clone());
         self.status.downloaded_bytes = 0;

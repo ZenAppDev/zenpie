@@ -265,6 +265,25 @@ impl AssetFamily {
     }
 }
 
+pub fn macos_app_bundle_root(exe: &Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    let app_dir = contents_dir.parent()?;
+    if app_dir.extension()?.to_str()? != "app" {
+        return None;
+    }
+    if !contents_dir.join("Info.plist").is_file() {
+        return None;
+    }
+    Some(app_dir.to_path_buf())
+}
+
 pub fn target_spec(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
     match (os, arch) {
         ("macos", "aarch64") => Some(("aarch64-apple-darwin", "tar.gz")),
@@ -288,6 +307,7 @@ pub struct OtaConfig {
     pub max_archive_bytes: u64,
     pub max_binary_bytes: u64,
     pub allow_http_for_tests: bool,
+    pub prefer_macos_dmg: bool,
 }
 
 impl OtaConfig {
@@ -303,6 +323,7 @@ impl OtaConfig {
             max_archive_bytes: MAX_ARCHIVE_BYTES,
             max_binary_bytes: MAX_BINARY_BYTES,
             allow_http_for_tests: false,
+            prefer_macos_dmg: false,
         }
     }
 
@@ -344,10 +365,18 @@ pub struct PendingBinary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingAppBundle {
+    pub pending_dir: String,
+    pub target_bundle: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingManifest {
     pub version: String,
     pub family: AssetFamily,
     pub entries: Vec<PendingBinary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_bundle: Option<PendingAppBundle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relaunch_target: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -514,6 +543,12 @@ struct OtaLatestCache {
 }
 
 fn expected_asset_name(cfg: &OtaConfig, ver: &SemVer) -> Option<String> {
+    if cfg.prefer_macos_dmg && cfg.os == "macos" && cfg.arch == "aarch64" {
+        return Some(format!(
+            "{}-v{ver}-aarch64-apple-darwin.dmg",
+            cfg.family.prefix()
+        ));
+    }
     let (triple, ext) = target_spec(&cfg.os, &cfg.arch)?;
     Some(format!("{}-v{ver}-{triple}.{ext}", cfg.family.prefix()))
 }
@@ -703,4 +738,106 @@ pub async fn check_latest_cached(
     cache.body = String::from_utf8_lossy(&body).into_owned();
     persist_ota_cache(cache_path, &cache);
     Ok(offer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_app_bundle_root_detects_bundle_with_info_plist() {
+        let dir = std::env::temp_dir().join(format!("zenpie-ota-test-{}", crate::unique_stamp()));
+        let app = dir.join("ZenPie.app");
+        let macos = app.join("Contents").join("MacOS");
+        fs::create_dir_all(&macos).expect("create bundle dirs");
+        let exe = macos.join("zenpie");
+        fs::write(&exe, b"").expect("create dummy exe");
+
+        assert_eq!(macos_app_bundle_root(&exe), None);
+
+        fs::write(app.join("Contents").join("Info.plist"), b"<plist/>").expect("write plist");
+        assert_eq!(macos_app_bundle_root(&exe), Some(app.clone()));
+        assert_eq!(macos_app_bundle_root(&dir.join("zenpie")), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expected_asset_name_prefers_dmg_for_macos_app_bundle() {
+        let ver = SemVer::parse("0.2.5-rc.4").expect("valid semver");
+        let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.2.5-rc.3");
+        cfg.os = "macos".into();
+        cfg.arch = "aarch64".into();
+        cfg.prefer_macos_dmg = false;
+        assert_eq!(
+            expected_asset_name(&cfg, &ver).as_deref(),
+            Some("zenpie-v0.2.5-rc.4-aarch64-apple-darwin.tar.gz")
+        );
+
+        cfg.prefer_macos_dmg = true;
+        assert_eq!(
+            expected_asset_name(&cfg, &ver).as_deref(),
+            Some("zenpie-v0.2.5-rc.4-aarch64-apple-darwin.dmg")
+        );
+    }
+
+    #[test]
+    fn hidden_sibling_prefixes_dot_to_filename() {
+        let p = Path::new("/Applications/ZenPie.app");
+        assert_eq!(
+            replace::hidden_sibling(p, ".zenpie-incoming"),
+            PathBuf::from("/Applications/.ZenPie.app.zenpie-incoming")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_apply_helper_rejects_immediately_exiting_helper() {
+        let dir = std::env::temp_dir().join(format!("zenpie-ota-helper-{}", crate::unique_stamp()));
+        let data_dir = dir.join("data");
+        let update_dir = data_dir.join("update");
+        let target_dir = dir.join("bin");
+        fs::create_dir_all(&update_dir).expect("create update dir");
+        fs::create_dir_all(&target_dir).expect("create target dir");
+
+        let manifest = PendingManifest {
+            version: "0.2.5-rc.4".into(),
+            family: AssetFamily::Zenpie,
+            entries: vec![PendingBinary {
+                name: "zenpie".into(),
+                pending_file: "zenpie.pending".into(),
+                target_path: target_dir.join("zenpie"),
+                sha256: "0".repeat(64),
+            }],
+            app_bundle: None,
+            relaunch_target: Some(target_dir.join("zenpie")),
+            relaunch_args: vec![],
+            release_notes: None,
+            notes_url: None,
+        };
+        let manifest_path = update_dir.join("manifest.json");
+        fs::write(
+            &manifest_path,
+            crate::json::to_vec(&manifest).expect("serialize manifest"),
+        )
+        .expect("write manifest");
+
+        // `/usr/bin/false` exits immediately with non-zero status, simulating AMFI/exec failure.
+        let err = replace::spawn_apply_helper(
+            &data_dir,
+            None,
+            &manifest_path,
+            Path::new("/usr/bin/false"),
+            &[],
+            false,
+            false,
+        )
+        .expect_err("immediately exiting helper must fail");
+        assert!(
+            err.to_string().contains("异常退出"),
+            "unexpected err: {err}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

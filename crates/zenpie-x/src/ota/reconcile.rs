@@ -3,12 +3,14 @@ use std::path::{Path, PathBuf};
 
 use super::archive::sha256_file;
 use super::locks::{OtaLock, UPDATE_LOCK_FILE};
-use super::replace::{is_pid_alive, lock_path_for, remove_file_brief_retry};
+use super::replace::{hidden_sibling, is_pid_alive, lock_path_for, remove_file_brief_retry};
 use super::status::{
     BlockedVersions, InstalledReleaseNotes, OTA_BLOCKED_FILE, OTA_STATUS_FILE, OtaStatus,
     PendingHealth,
 };
-use super::{MAX_PENDING_ATTEMPTS, OtaError, PendingManifest, PendingUpdate, SemVer};
+use super::{
+    MAX_PENDING_ATTEMPTS, OtaError, PendingManifest, PendingUpdate, SemVer, macos_app_bundle_root,
+};
 
 pub fn reconcile_pending_update<F>(
     data_dir: &Path,
@@ -184,6 +186,10 @@ pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
     for target in targets {
         remove_file_brief_retry(&crate::suffixed(target, ".zenpie-previous"));
         remove_file_brief_retry(&crate::suffixed(target, ".zenpie-incoming"));
+        if let Some(bundle) = macos_app_bundle_root(target) {
+            let _ = fs::remove_dir_all(hidden_sibling(&bundle, ".zenpie-previous"));
+            let _ = fs::remove_dir_all(hidden_sibling(&bundle, ".zenpie-incoming"));
+        }
         if let (Some(parent), Some(base_name)) =
             (target.parent(), target.file_name().and_then(|n| n.to_str()))
         {

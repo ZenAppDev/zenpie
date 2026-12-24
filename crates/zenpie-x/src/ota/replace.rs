@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use crate::{suffixed, unique_stamp};
 
+#[cfg(target_os = "macos")]
+use super::PendingAppBundle;
 use super::archive::sha256_file;
 use super::locks::{OtaLock, open_lock_file};
 use super::reconcile::clean_staging_files;
@@ -22,6 +24,8 @@ const CLEANUP_MAX_RETRIES: u32 = 10;
 const COPY_MAX_RETRIES: u32 = 10;
 const BRIEF_CLEANUP_RETRIES: u32 = 5;
 const APPLY_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+const HELPER_STARTUP_CHECK_WINDOW: Duration = Duration::from_millis(150);
+const HELPER_STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(15);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyArgs {
@@ -175,17 +179,33 @@ pub fn apply_manifest_with_options(
         .ok_or_else(|| OtaError::InvalidManifest("清单缺少父目录".into()))?;
     let data_dir = update_dir.parent();
     let apply_lock = OtaLock::acquire_blocking(update_dir, APPLY_LOCK_TIMEOUT)?;
-    let lock_path = lock_path_for(&manifest.entries[0].target_path);
-    let lock_file = open_lock_file(&lock_path).map_err(|e| io_path(&lock_path, e))?;
-    lock_file
-        .lock()
-        .map_err(|e| OtaError::Replace(format!("无法获取更新排他锁：{e}")))?;
+    let lock_file = if manifest.app_bundle.is_some() {
+        None
+    } else {
+        let lock_path = lock_path_for(&manifest.entries[0].target_path);
+        let file = open_lock_file(&lock_path).map_err(|e| io_path(&lock_path, e))?;
+        file.lock()
+            .map_err(|e| OtaError::Replace(format!("无法获取更新排他锁：{e}")))?;
+        Some(file)
+    };
 
     let already_applied = manifest.entries.iter().all(|e| {
         e.target_path.is_file() && sha256_file(&e.target_path).ok().as_deref() == Some(&e.sha256)
     });
     let backed_up = if already_applied {
         Vec::new()
+    } else if let Some(bundle) = manifest.app_bundle.as_ref() {
+        #[cfg(target_os = "macos")]
+        {
+            replace_app_bundle(update_dir, &manifest, bundle)?
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = bundle;
+            return Err(OtaError::Replace(
+                "当前平台不支持 macOS .app 应用包替换".into(),
+            ));
+        }
     } else {
         replace_entries(update_dir, &manifest)?
     };
@@ -342,9 +362,138 @@ fn wait_for_startup_health(child: &mut Child, data_dir: &Path) -> bool {
     !marker.exists()
 }
 
+pub(crate) fn hidden_sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = std::ffi::OsString::from(".");
+    if let Some(file_name) = path.file_name() {
+        name.push(file_name);
+    } else {
+        name.push("zenpie");
+    }
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+#[cfg(target_os = "macos")]
+fn replace_app_bundle(
+    update_dir: &Path,
+    manifest: &PendingManifest,
+    bundle: &PendingAppBundle,
+) -> Result<Vec<(PathBuf, PathBuf, bool)>, OtaError> {
+    let entry = manifest
+        .entries
+        .first()
+        .ok_or_else(|| OtaError::InvalidManifest("清单缺少主二进制条目".into()))?;
+    let pending_app = update_dir.join(&bundle.pending_dir);
+    if !pending_app.is_dir() {
+        return Err(OtaError::InvalidManifest(format!(
+            "暂存应用包目录不存在：{}",
+            pending_app.display()
+        )));
+    }
+    let pending_bin = update_dir.join(&entry.pending_file);
+    verify_sha(
+        &pending_bin,
+        &entry.sha256,
+        format!("暂存应用包二进制 {}", entry.pending_file),
+    )?;
+
+    let target_bundle = &bundle.target_bundle;
+    let incoming = hidden_sibling(target_bundle, ".zenpie-incoming");
+    let previous = hidden_sibling(target_bundle, ".zenpie-previous");
+    let _ = remove_path_with_retry(&incoming, 3);
+    let _ = remove_path_with_retry(&previous, 3);
+
+    let ditto = Command::new("ditto")
+        .arg(&pending_app)
+        .arg(&incoming)
+        .output()
+        .map_err(|e| OtaError::Replace(format!("复制暂存应用包失败：{e}")))?;
+    if !ditto.status.success() {
+        let _ = remove_path_with_retry(&incoming, 3);
+        let stderr = String::from_utf8_lossy(&ditto.stderr);
+        return Err(OtaError::Replace(format!(
+            "复制暂存应用包失败：{}",
+            stderr.trim()
+        )));
+    }
+
+    let incoming_bin = incoming.join("Contents/MacOS/zenpie");
+    if let Err(e) = verify_sha(
+        &incoming_bin,
+        &entry.sha256,
+        format!("目标目录副本 {}", incoming_bin.display()),
+    ) {
+        let _ = remove_path_with_retry(&incoming, 3);
+        return Err(e);
+    }
+
+    let verify = Command::new("codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(&incoming)
+        .output()
+        .map_err(|e| OtaError::Replace(format!("校验新应用包签名失败：{e}")))?;
+    if !verify.status.success() {
+        let _ = remove_path_with_retry(&incoming, 3);
+        let stderr = String::from_utf8_lossy(&verify.stderr);
+        return Err(OtaError::Replace(format!(
+            "新应用包代码签名校验失败：{}",
+            stderr.trim()
+        )));
+    }
+
+    // Clear any inherited quarantine xattr on the notarized bundle copy so Gatekeeper
+    // does not re-prompt on relaunch.
+    let _ = Command::new("xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(&incoming)
+        .status();
+
+    let had = target_bundle.exists();
+    if had && let Err(e) = rename_with_retry(target_bundle, &previous) {
+        let _ = remove_path_with_retry(&incoming, 3);
+        return Err(OtaError::Replace(format!(
+            "备份旧版本 {} 失败：{e}",
+            target_bundle.display()
+        )));
+    }
+    let backed_up = vec![(target_bundle.clone(), previous, had)];
+    if let Err(e) = rename_with_retry(&incoming, target_bundle) {
+        restore_backups(&backed_up);
+        let _ = remove_path_with_retry(&incoming, 3);
+        return Err(OtaError::Replace(format!(
+            "替换应用包 {} 失败：{e}",
+            target_bundle.display()
+        )));
+    }
+    if let Err(e) = verify_sha(
+        &entry.target_path,
+        &entry.sha256,
+        format!("替换后目标 {}", entry.target_path.display()),
+    ) {
+        restore_backups(&backed_up);
+        return Err(e);
+    }
+    Ok(backed_up)
+}
+
+fn remove_path_with_retry(path: &Path, max_retries: u32) -> io::Result<()> {
+    if path.is_dir() {
+        retry_win_lock(
+            max_retries,
+            |_| match fs::remove_dir_all(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            },
+            |_| 200,
+        )
+    } else {
+        remove_file_with_retry(path, max_retries)
+    }
+}
+
 fn restore_backups(backed_up: &[(PathBuf, PathBuf, bool)]) {
     for (target, previous, had) in backed_up.iter().rev() {
-        let _ = remove_file_with_retry(target, 5);
+        let _ = remove_path_with_retry(target, 5);
         if *had && previous.exists() {
             let _ = rename_with_retry(previous, target);
         }
@@ -354,7 +503,7 @@ fn restore_backups(backed_up: &[(PathBuf, PathBuf, bool)]) {
 fn cleanup_backups(backed_up: &[(PathBuf, PathBuf, bool)]) {
     for (_, previous, had) in backed_up {
         if *had {
-            let _ = remove_file_with_retry(previous, CLEANUP_MAX_RETRIES);
+            let _ = remove_path_with_retry(previous, CLEANUP_MAX_RETRIES);
         }
     }
 }
@@ -362,6 +511,7 @@ fn cleanup_backups(backed_up: &[(PathBuf, PathBuf, bool)]) {
 #[derive(Debug)]
 pub struct ArmedReplacer {
     pub artifact: PathBuf,
+    owns_artifact: bool,
     _keep_stdin: Option<ChildStdin>,
     _child: Option<Child>,
 }
@@ -373,7 +523,9 @@ impl ArmedReplacer {
             let _ = child.wait();
         }
         drop(self._keep_stdin.take());
-        let _ = remove_file_with_retry(&self.artifact, BRIEF_CLEANUP_RETRIES);
+        if self.owns_artifact {
+            let _ = remove_file_with_retry(&self.artifact, BRIEF_CLEANUP_RETRIES);
+        }
     }
 
     pub fn keep_until_exit(self) {
@@ -409,7 +561,11 @@ pub fn spawn_apply_helper(
     health_check: bool,
 ) -> Result<ArmedReplacer, OtaError> {
     let manifest = load_manifest(manifest_path)?;
-    if let Some(dir) = manifest
+    if let Some(bundle) = manifest.app_bundle.as_ref() {
+        if let Some(parent) = bundle.target_bundle.parent() {
+            ensure_target_writable(parent)?;
+        }
+    } else if let Some(dir) = manifest
         .entries
         .first()
         .and_then(|e| e.target_path.parent())
@@ -418,13 +574,18 @@ pub fn spawn_apply_helper(
     }
     let update_dir = data_dir.join("update");
     fs::create_dir_all(&update_dir).map_err(|e| io_path(&update_dir, e))?;
-    let helper_path = update_dir.join(format!(
-        "zenpie-update-helper-{}{}",
-        unique_stamp(),
-        if cfg!(windows) { ".exe" } else { "" }
-    ));
-    copy_file_synced(current_exe, &helper_path)?;
-    set_executable_if_unix(&helper_path)?;
+
+    // On Unix/macOS, atomic rename replaces directory entries while the running helper keeps
+    // its open inode; copying a signed macOS .app executable outside its bundle breaks its
+    // Info.plist/CodeResources seal and causes AMFI to SIGKILL the helper on execve.
+    let (helper_path, owns_artifact) = if cfg!(windows) {
+        let copy = update_dir.join(format!("zenpie-update-helper-{}.exe", unique_stamp()));
+        copy_file_synced(current_exe, &copy)?;
+        (copy, true)
+    } else {
+        (current_exe.to_path_buf(), false)
+    };
+
     let pid_list: Vec<String> = wait_pids
         .iter()
         .copied()
@@ -448,9 +609,34 @@ pub fn spawn_apply_helper(
         }
         cmd.stdin(Stdio::piped());
     })
-    .map_err(|e| OtaError::Replace(format!("无法启动更新助手：{e}")))?;
+    .map_err(|e| {
+        if owns_artifact {
+            let _ = remove_file_with_retry(&helper_path, BRIEF_CLEANUP_RETRIES);
+        }
+        OtaError::Replace(format!("无法启动更新助手：{e}"))
+    })?;
+
+    // A healthy apply helper blocks on stdin EOF until this parent exits. Verify briefly
+    // that it survived execve/code-signature validation before returning control to exit.
+    let started = Instant::now();
+    while started.elapsed() < HELPER_STARTUP_CHECK_WINDOW {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if owns_artifact {
+                    let _ = remove_file_with_retry(&helper_path, BRIEF_CLEANUP_RETRIES);
+                }
+                return Err(OtaError::Replace(format!(
+                    "更新助手启动后立即异常退出（{status}）"
+                )));
+            }
+            Ok(None) => std::thread::sleep(HELPER_STARTUP_POLL_INTERVAL),
+            Err(_) => break,
+        }
+    }
+
     Ok(ArmedReplacer {
         artifact: helper_path,
+        owns_artifact,
         _keep_stdin: child.stdin.take(),
         _child: Some(child),
     })
