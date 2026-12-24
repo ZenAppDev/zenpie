@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 
 use axum::body::Bytes;
@@ -39,11 +40,8 @@ impl InboundRequestMeta {
             self.gen_max_output_tokens,
             self.gen_max_output_tokens_snake,
         ];
-        let any_present = caps.iter().any(Option::is_some);
-        if !any_present {
-            return false;
-        }
-        caps.into_iter().flatten().any(|v| v > cap) || self.has_thinking_budget
+        caps.iter().any(Option::is_some)
+            && (caps.into_iter().flatten().any(|v| v > cap) || self.has_thinking_budget)
     }
 }
 
@@ -54,572 +52,636 @@ pub(crate) fn parse_inbound_request_meta(bytes: &[u8]) -> Result<InboundRequestM
     Ok(meta)
 }
 
-fn trim_utf8_prefix_lower(parts: &[String]) -> String {
-    if parts.is_empty() {
-        return String::new();
+fn push_snippet(out: &mut String, text: &str, sep: &str) {
+    if text.is_empty() || out.len() >= 512 {
+        return;
     }
-    let joined = parts.join("\n");
-    let mut end = joined.len().min(512);
-    while end > 0 && !joined.is_char_boundary(end) {
+    if !out.is_empty() {
+        out.push_str(sep);
+    }
+    let rem = 512usize.saturating_sub(out.len());
+    let mut end = text.len().min(rem);
+    while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    joined[..end].to_ascii_lowercase()
+    out.push_str(&text[..end]);
 }
 
-fn append_text_from_value(val: Option<&Value>, out: &mut String) {
-    let Some(val) = val else { return };
-    if let Some(s) = val.as_str() {
-        if !s.is_empty() {
-            out.push_str(s);
-        }
-    } else if let Some(arr) = val.as_array() {
-        for item in arr {
-            if let Some(t) = item.get("text").and_then(Value::as_str)
-                && !t.is_empty()
-            {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(t);
-            }
-            if out.len() >= 512 {
-                break;
-            }
-        }
-    }
+fn drain_seq<'de, A: SeqAccess<'de>>(seq: &mut A) -> Result<(), A::Error> {
+    while seq.next_element::<IgnoredAny>()?.is_some() {}
+    Ok(())
 }
 
-struct RootVisitor;
-
-impl<'de> Visitor<'de> for RootVisitor {
-    type Value = InboundRequestMeta;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a JSON object")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut meta = InboundRequestMeta::default();
-        let mut system_text: Option<String> = None;
-        let mut instructions_text: Option<String> = None;
-        let mut msg_texts: Vec<String> = Vec::new();
-        while let Some(key) = map.next_key::<String>()? {
-            match key.as_str() {
-                "model" => {
-                    meta.model = map
-                        .next_value::<Option<StringOrIgnored>>()?
-                        .and_then(|v| v.0);
-                }
-                "stream" => {
-                    meta.stream = map
-                        .next_value::<Option<BoolOrIgnored>>()?
-                        .is_some_and(|v| v.0);
-                }
-                "service_tier" => {
-                    meta.service_tier = map
-                        .next_value::<Option<StringOrIgnored>>()?
-                        .and_then(|v| v.0)
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty());
-                }
-                "prompt_cache_key" => {
-                    meta.prompt_cache_key = map
-                        .next_value::<Option<StringOrIgnored>>()?
-                        .and_then(|v| v.0)
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty());
-                }
-                "metadata" => {
-                    if let Some(sid) = map.next_value::<MetadataField>()?.session_id {
-                        meta.metadata_session_id = Some(sid);
-                    }
-                }
-                "max_tokens" => {
-                    meta.max_tokens = map.next_value::<MaybeU64>()?.0;
-                }
-                "max_completion_tokens" => {
-                    meta.max_completion_tokens = map.next_value::<MaybeU64>()?.0;
-                }
-                "max_output_tokens" => {
-                    meta.max_output_tokens = map.next_value::<MaybeU64>()?.0;
-                }
-                "thinking_budget" => {
-                    if map.next_value::<MaybeI64>()?.0.is_some_and(|v| v > 0) {
-                        meta.has_thinking_budget = true;
-                    }
-                }
-                "thinking" => {
-                    if map.next_value::<ThinkingField>()?.has_budget {
-                        meta.has_thinking_budget = true;
-                    }
-                }
-                "generationConfig" => {
-                    let gc = map.next_value::<GenConfigField>()?;
-                    meta.gen_max_output_tokens = gc.max_output_camel.or(meta.gen_max_output_tokens);
-                    meta.gen_max_output_tokens_snake =
-                        gc.max_output_snake.or(meta.gen_max_output_tokens_snake);
-                    meta.has_thinking_budget |= gc.has_thinking_budget;
-                }
-                "generation_config" => {
-                    let gc = map.next_value::<GenConfigField>()?;
-                    meta.gen_max_output_tokens = gc.max_output_camel.or(meta.gen_max_output_tokens);
-                    meta.gen_max_output_tokens_snake =
-                        gc.max_output_snake.or(meta.gen_max_output_tokens_snake);
-                    meta.has_thinking_budget |= gc.has_thinking_budget;
-                }
-                "tools" => {
-                    let tools = map.next_value::<ToolsSummary>()?;
-                    meta.tools_len = tools.len;
-                    meta.gemini_tools_count = tools.gemini_count;
-                }
-                "system" => {
-                    let t = map.next_value::<TextSnippetField>()?.0;
-                    system_text = Some(t);
-                }
-                "instructions" => {
-                    if let Some(s) = map
-                        .next_value::<Option<StringOrIgnored>>()?
-                        .and_then(|v| v.0)
-                        && !s.is_empty()
-                    {
-                        instructions_text = Some(s);
-                    }
-                }
-                "messages" => {
-                    msg_texts = map.next_value::<MessagesSnippetField>()?.0;
-                }
-                _ => {
-                    let _ = map.next_value::<IgnoredAny>()?;
-                }
-            }
-        }
-        let mut parts = Vec::with_capacity(3);
-        if let Some(s) = system_text {
-            if !s.is_empty() {
-                parts.push(s);
-            }
-        } else if let Some(inst) = instructions_text {
-            parts.push(inst);
-        }
-        parts.extend(msg_texts);
-        meta.prompt_snippet = trim_utf8_prefix_lower(&parts);
-        Ok(meta)
-    }
+fn drain_map<'de, A: MapAccess<'de>>(map: &mut A) -> Result<(), A::Error> {
+    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+    Ok(())
 }
 
-struct StringOrIgnored(Option<String>);
-impl<'de> Deserialize<'de> for StringOrIgnored {
+macro_rules! ignore_scalars {
+    ($ty:ty, $val:expr) => {
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<$ty, E> {
+            Ok($val)
+        }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<$ty, E> {
+            Ok($val)
+        }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<$ty, E> {
+            Ok($val)
+        }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<$ty, E> {
+            Ok($val)
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<$ty, E> {
+            Ok($val)
+        }
+    };
+}
+
+macro_rules! ignore_all_except_str {
+    () => {
+        ignore_scalars!(Self::Value, None);
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            drain_seq(&mut seq)?;
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            drain_map(&mut map)?;
+            Ok(None)
+        }
+    };
+}
+
+struct CowStr<'de>(Option<Cow<'de, str>>);
+impl<'de> Deserialize<'de> for CowStr<'de> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
         impl<'de> Visitor<'de> for V {
-            type Value = StringOrIgnored;
+            type Value = Option<Cow<'de, str>>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("any json value")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(Some(Cow::Borrowed(v)))
             }
             fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(StringOrIgnored(Some(v.to_string())))
+                Ok(Some(Cow::Owned(v.to_string())))
             }
             fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Ok(StringOrIgnored(Some(v)))
+                Ok(Some(Cow::Owned(v)))
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(StringOrIgnored(None))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(StringOrIgnored(None))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(StringOrIgnored(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(StringOrIgnored(None))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(StringOrIgnored(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(StringOrIgnored(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(StringOrIgnored(None))
-            }
+            ignore_all_except_str!();
         }
-        d.deserialize_any(V)
+        d.deserialize_any(V).map(Self)
     }
 }
 
-struct BoolOrIgnored(bool);
-impl<'de> Deserialize<'de> for BoolOrIgnored {
+struct MaybeKey<'de>(Cow<'de, str>);
+impl<'de> Deserialize<'de> for MaybeKey<'de> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
         impl<'de> Visitor<'de> for V {
-            type Value = BoolOrIgnored;
+            type Value = Cow<'de, str>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any json value")
+                f.write_str("object key")
             }
-            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
-                Ok(BoolOrIgnored(v))
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(Cow::Borrowed(v))
             }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(BoolOrIgnored(false))
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Cow::Owned(v.to_string()))
             }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(BoolOrIgnored(false))
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(Cow::Owned(v))
             }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(BoolOrIgnored(false))
+        }
+        d.deserialize_str(V).map(Self)
+    }
+}
+
+struct MaybeBool(bool);
+impl<'de> Deserialize<'de> for MaybeBool {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = bool;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("bool or ignored")
             }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(BoolOrIgnored(false))
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<bool, E> {
+                Ok(v)
             }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(BoolOrIgnored(false))
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<bool, E> {
+                Ok(false)
             }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(BoolOrIgnored(false))
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<bool, E> {
+                Ok(false)
             }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(BoolOrIgnored(false))
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<bool, E> {
+                Ok(false)
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<bool, E> {
+                Ok(false)
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<bool, E> {
+                Ok(false)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+                drain_seq(&mut seq)?;
+                Ok(false)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+                drain_map(&mut map)?;
+                Ok(false)
+            }
+        }
+        d.deserialize_any(V).map(Self)
+    }
+}
+
+struct MaybeNum(Option<u64>, Option<i64>);
+impl<'de> Deserialize<'de> for MaybeNum {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MaybeNum;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("int or ignored")
+            }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<MaybeNum, E> {
+                Ok(MaybeNum(Some(v), i64::try_from(v).ok()))
+            }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<MaybeNum, E> {
+                Ok(MaybeNum(u64::try_from(v).ok(), Some(v)))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<MaybeNum, E> {
+                Ok(MaybeNum(None, None))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<MaybeNum, E> {
+                Ok(MaybeNum(None, None))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<MaybeNum, E> {
+                Ok(MaybeNum(None, None))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<MaybeNum, E> {
+                Ok(MaybeNum(None, None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<MaybeNum, A::Error> {
+                drain_seq(&mut seq)?;
+                Ok(MaybeNum(None, None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<MaybeNum, A::Error> {
+                drain_map(&mut map)?;
+                Ok(MaybeNum(None, None))
             }
         }
         d.deserialize_any(V)
     }
 }
 
-struct MaybeU64(Option<u64>);
-impl<'de> Deserialize<'de> for MaybeU64 {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let v = Value::deserialize(d)?;
-        Ok(Self(v.as_u64()))
-    }
-}
-
-struct MaybeI64(Option<i64>);
-impl<'de> Deserialize<'de> for MaybeI64 {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let v = Value::deserialize(d)?;
-        Ok(Self(v.as_i64()))
-    }
-}
-
 #[derive(Default)]
-struct MetadataField {
+struct SubObj {
     session_id: Option<String>,
-}
-impl<'de> Deserialize<'de> for MetadataField {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let val = Value::deserialize(d)?;
-        let session_id = val
-            .get("session_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        Ok(Self { session_id })
-    }
-}
-
-#[derive(Default)]
-struct ThinkingField {
-    has_budget: bool,
-}
-impl<'de> Deserialize<'de> for ThinkingField {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let val = Value::deserialize(d)?;
-        let has_budget = val.get("budget_tokens").and_then(Value::as_u64).is_some()
-            || val
-                .get("thinkingBudget")
-                .and_then(Value::as_i64)
-                .is_some_and(|v| v > 0)
-            || val
-                .get("thinking_budget")
-                .and_then(Value::as_i64)
-                .is_some_and(|v| v > 0);
-        Ok(Self { has_budget })
-    }
-}
-
-#[derive(Default)]
-struct GenConfigField {
     max_output_camel: Option<u64>,
     max_output_snake: Option<u64>,
     has_thinking_budget: bool,
 }
-impl<'de> Deserialize<'de> for GenConfigField {
+
+fn read_thinking_map<'de, A: MapAccess<'de>>(map: &mut A) -> Result<bool, A::Error> {
+    let mut has = false;
+    while let Some(k) = map.next_key::<MaybeKey<'de>>()? {
+        match k.0.as_ref() {
+            "budget_tokens" => has |= map.next_value::<MaybeNum>()?.0.is_some(),
+            "thinkingBudget" | "thinking_budget" => {
+                has |= map.next_value::<MaybeNum>()?.1.is_some_and(|v| v > 0);
+            }
+            _ => {
+                let _ = map.next_value::<IgnoredAny>()?;
+            }
+        }
+    }
+    Ok(has)
+}
+
+impl<'de> Deserialize<'de> for SubObj {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let val = Value::deserialize(d)?;
-        let tc = val
-            .get("thinkingConfig")
-            .or_else(|| val.get("thinking_config"));
-        let has_thinking_budget = tc.is_some_and(|t| {
-            t.get("thinkingBudget")
-                .or_else(|| t.get("thinking_budget"))
-                .and_then(Value::as_i64)
-                .is_some_and(|v| v > 0)
-        });
-        Ok(Self {
-            max_output_camel: val.get("maxOutputTokens").and_then(Value::as_u64),
-            max_output_snake: val.get("max_output_tokens").and_then(Value::as_u64),
-            has_thinking_budget,
-        })
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = SubObj;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("object or ignored")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SubObj, A::Error> {
+                let mut out = SubObj::default();
+                while let Some(k) = map.next_key::<MaybeKey<'de>>()? {
+                    match k.0.as_ref() {
+                        "session_id" => {
+                            out.session_id = map
+                                .next_value::<CowStr<'de>>()?
+                                .0
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty());
+                        }
+                        "budget_tokens" => {
+                            out.has_thinking_budget |= map.next_value::<MaybeNum>()?.0.is_some();
+                        }
+                        "thinkingBudget" | "thinking_budget" => {
+                            out.has_thinking_budget |=
+                                map.next_value::<MaybeNum>()?.1.is_some_and(|v| v > 0);
+                        }
+                        "maxOutputTokens" => {
+                            out.max_output_camel = map.next_value::<MaybeNum>()?.0;
+                        }
+                        "max_output_tokens" => {
+                            out.max_output_snake = map.next_value::<MaybeNum>()?.0;
+                        }
+                        "thinkingConfig" | "thinking_config" => {
+                            out.has_thinking_budget |= map.next_value::<ThinkingBudgetField>()?.0;
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            ignore_scalars!(SubObj, SubObj::default());
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<SubObj, E> {
+                Ok(SubObj::default())
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<SubObj, A::Error> {
+                drain_seq(&mut seq)?;
+                Ok(SubObj::default())
+            }
+        }
+        d.deserialize_any(V)
     }
 }
 
-#[derive(Default)]
+struct ThinkingBudgetField(bool);
+impl<'de> Deserialize<'de> for ThinkingBudgetField {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = bool;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("thinking config or ignored")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+                read_thinking_map(&mut map)
+            }
+            ignore_scalars!(bool, false);
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<bool, E> {
+                Ok(false)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+                drain_seq(&mut seq)?;
+                Ok(false)
+            }
+        }
+        d.deserialize_any(V).map(Self)
+    }
+}
+
 struct ToolsSummary {
     len: usize,
     gemini_count: usize,
 }
 impl<'de> Deserialize<'de> for ToolsSummary {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Entry(usize);
+        impl<'de> Deserialize<'de> for Entry {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct V;
+                impl<'de> Visitor<'de> for V {
+                    type Value = usize;
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("tool entry")
+                    }
+                    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<usize, A::Error> {
+                        let mut non_empty = false;
+                        let mut decl_count: Option<usize> = None;
+                        while let Some(k) = map.next_key::<MaybeKey<'de>>()? {
+                            non_empty = true;
+                            if matches!(
+                                k.0.as_ref(),
+                                "functionDeclarations" | "function_declarations"
+                            ) {
+                                let len = map.next_value::<SeqLen>()?.0;
+                                if decl_count.is_none() {
+                                    decl_count = len;
+                                }
+                            } else {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                        Ok(decl_count.unwrap_or(usize::from(non_empty)))
+                    }
+                    ignore_scalars!(usize, 0);
+                    fn visit_str<E: de::Error>(self, _: &str) -> Result<usize, E> {
+                        Ok(0)
+                    }
+                    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
+                        drain_seq(&mut seq)?;
+                        Ok(0)
+                    }
+                }
+                d.deserialize_any(V).map(Self)
+            }
+        }
         struct V;
         impl<'de> Visitor<'de> for V {
             type Value = ToolsSummary;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("tools array or ignored value")
+                f.write_str("tools array or ignored")
             }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut out = ToolsSummary::default();
-                while let Some(item) = seq.next_element::<ToolEntrySummary>()? {
-                    out.len += 1;
-                    out.gemini_count += item.count;
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<ToolsSummary, A::Error> {
+                let mut len = 0usize;
+                let mut gemini_count = 0usize;
+                while let Some(e) = seq.next_element::<Entry>()? {
+                    len += 1;
+                    gemini_count += e.0;
                 }
-                Ok(out)
+                Ok(ToolsSummary { len, gemini_count })
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(ToolsSummary::default())
+            ignore_scalars!(
+                ToolsSummary,
+                ToolsSummary {
+                    len: 0,
+                    gemini_count: 0
+                }
+            );
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<ToolsSummary, E> {
+                Ok(ToolsSummary {
+                    len: 0,
+                    gemini_count: 0,
+                })
             }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(ToolsSummary::default())
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(ToolsSummary::default())
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(ToolsSummary::default())
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(ToolsSummary::default())
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(ToolsSummary::default())
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(ToolsSummary::default())
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ToolsSummary, A::Error> {
+                drain_map(&mut map)?;
+                Ok(ToolsSummary {
+                    len: 0,
+                    gemini_count: 0,
+                })
             }
         }
         d.deserialize_any(V)
     }
 }
 
-struct ToolEntrySummary {
-    count: usize,
-}
-impl<'de> Deserialize<'de> for ToolEntrySummary {
+struct SeqLen(Option<usize>);
+impl<'de> Deserialize<'de> for SeqLen {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
         impl<'de> Visitor<'de> for V {
-            type Value = ToolEntrySummary;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("tool entry")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut non_empty = false;
-                let mut decl_count: Option<usize> = None;
-                while let Some(k) = map.next_key::<String>()? {
-                    non_empty = true;
-                    if k == "functionDeclarations" || k == "function_declarations" {
-                        let len = map.next_value::<SeqLenOrIgnored>()?.0;
-                        if decl_count.is_none() {
-                            decl_count = len;
-                        }
-                    } else {
-                        let _ = map.next_value::<IgnoredAny>()?;
-                    }
-                }
-                let count = decl_count.unwrap_or(usize::from(non_empty));
-                Ok(ToolEntrySummary { count })
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(ToolEntrySummary { count: 0 })
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(ToolEntrySummary { count: 0 })
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(ToolEntrySummary { count: 0 })
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(ToolEntrySummary { count: 0 })
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(ToolEntrySummary { count: 0 })
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(ToolEntrySummary { count: 0 })
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(ToolEntrySummary { count: 0 })
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-struct SeqLenOrIgnored(Option<usize>);
-impl<'de> Deserialize<'de> for SeqLenOrIgnored {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = SeqLenOrIgnored;
+            type Value = Option<usize>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("array or ignored")
             }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Option<usize>, A::Error> {
                 let mut n = 0usize;
                 while seq.next_element::<IgnoredAny>()?.is_some() {
                     n += 1;
                 }
-                Ok(SeqLenOrIgnored(Some(n)))
+                Ok(Some(n))
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(SeqLenOrIgnored(None))
+            ignore_scalars!(Option<usize>, None);
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Option<usize>, E> {
+                Ok(None)
             }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(SeqLenOrIgnored(None))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(SeqLenOrIgnored(None))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(SeqLenOrIgnored(None))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(SeqLenOrIgnored(None))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(SeqLenOrIgnored(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(SeqLenOrIgnored(None))
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Option<usize>, A::Error> {
+                drain_map(&mut map)?;
+                Ok(None)
             }
         }
-        d.deserialize_any(V)
+        d.deserialize_any(V).map(Self)
     }
 }
 
-struct TextSnippetField(String);
-impl<'de> Deserialize<'de> for TextSnippetField {
+struct TextSnippet(String);
+impl<'de> Deserialize<'de> for TextSnippet {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let val = Value::deserialize(d)?;
-        let mut out = String::new();
-        append_text_from_value(Some(&val), &mut out);
-        Ok(Self(out))
-    }
-}
-
-struct MessagesSnippetField(Vec<String>);
-impl<'de> Deserialize<'de> for MessagesSnippetField {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Part(String);
+        impl<'de> Deserialize<'de> for Part {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct V;
+                impl<'de> Visitor<'de> for V {
+                    type Value = String;
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("content part")
+                    }
+                    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<String, A::Error> {
+                        let mut text = String::new();
+                        while let Some(k) = map.next_key::<MaybeKey<'de>>()? {
+                            if k.0.as_ref() == "text" {
+                                if let Some(s) = map.next_value::<CowStr<'de>>()?.0 {
+                                    push_snippet(&mut text, s.as_ref(), " ");
+                                }
+                            } else {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                        Ok(text)
+                    }
+                    ignore_scalars!(String, String::new());
+                    fn visit_str<E: de::Error>(self, _: &str) -> Result<String, E> {
+                        Ok(String::new())
+                    }
+                    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<String, A::Error> {
+                        drain_seq(&mut seq)?;
+                        Ok(String::new())
+                    }
+                }
+                d.deserialize_any(V).map(Self)
+            }
+        }
         struct V;
         impl<'de> Visitor<'de> for V {
-            type Value = MessagesSnippetField;
+            type Value = String;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("text or content array")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<String, E> {
+                let mut out = String::new();
+                push_snippet(&mut out, v, " ");
+                Ok(out)
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<String, E> {
+                let mut out = String::new();
+                push_snippet(&mut out, v, " ");
+                Ok(out)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<String, A::Error> {
+                let mut out = String::new();
+                while let Some(p) = seq.next_element::<Part>()? {
+                    push_snippet(&mut out, &p.0, " ");
+                    if out.len() >= 512 {
+                        drain_seq(&mut seq)?;
+                        break;
+                    }
+                }
+                Ok(out)
+            }
+            ignore_scalars!(String, String::new());
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<String, A::Error> {
+                drain_map(&mut map)?;
+                Ok(String::new())
+            }
+        }
+        d.deserialize_any(V).map(Self)
+    }
+}
+
+struct MessagesSnippet(Vec<String>);
+impl<'de> Deserialize<'de> for MessagesSnippet {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Msg(String);
+        impl<'de> Deserialize<'de> for Msg {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct V;
+                impl<'de> Visitor<'de> for V {
+                    type Value = String;
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("message object")
+                    }
+                    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<String, A::Error> {
+                        let mut content = String::new();
+                        while let Some(k) = map.next_key::<MaybeKey<'de>>()? {
+                            if k.0.as_ref() == "content" {
+                                content = map.next_value::<TextSnippet>()?.0;
+                            } else {
+                                let _ = map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                        Ok(content)
+                    }
+                    ignore_scalars!(String, String::new());
+                    fn visit_str<E: de::Error>(self, _: &str) -> Result<String, E> {
+                        Ok(String::new())
+                    }
+                    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<String, A::Error> {
+                        drain_seq(&mut seq)?;
+                        Ok(String::new())
+                    }
+                }
+                d.deserialize_any(V).map(Self)
+            }
+        }
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Vec<String>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("messages array or ignored")
             }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut out = Vec::new();
-                let mut idx = 0usize;
-                while idx < 2 {
-                    let Some(msg) = seq.next_element::<MessageContentField>()? else {
-                        return Ok(MessagesSnippetField(out));
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<String>, A::Error> {
+                let mut out = Vec::with_capacity(2);
+                for _ in 0..2 {
+                    let Some(m) = seq.next_element::<Msg>()? else {
+                        return Ok(out);
                     };
-                    if !msg.0.is_empty() {
-                        out.push(msg.0);
+                    if !m.0.is_empty() {
+                        out.push(m.0);
                     }
-                    idx += 1;
                 }
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(MessagesSnippetField(out))
+                drain_seq(&mut seq)?;
+                Ok(out)
             }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(MessagesSnippetField(Vec::new()))
+            ignore_scalars!(Vec<String>, Vec::new());
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Vec<String>, E> {
+                Ok(Vec::new())
             }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(MessagesSnippetField(Vec::new()))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(MessagesSnippetField(Vec::new()))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(MessagesSnippetField(Vec::new()))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(MessagesSnippetField(Vec::new()))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(MessagesSnippetField(Vec::new()))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(MessagesSnippetField(Vec::new()))
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Vec<String>, A::Error> {
+                drain_map(&mut map)?;
+                Ok(Vec::new())
             }
         }
-        d.deserialize_any(V)
+        d.deserialize_any(V).map(Self)
     }
 }
 
-struct MessageContentField(String);
-impl<'de> Deserialize<'de> for MessageContentField {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = MessageContentField;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("message object or ignored")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut content = String::new();
-                while let Some(k) = map.next_key::<String>()? {
-                    if k == "content" {
-                        content = map.next_value::<TextSnippetField>()?.0;
-                    } else {
-                        let _ = map.next_value::<IgnoredAny>()?;
+struct RootVisitor;
+impl<'de> Visitor<'de> for RootVisitor {
+    type Value = InboundRequestMeta;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut meta = InboundRequestMeta::default();
+        let mut system_text: Option<String> = None;
+        let mut instructions_text: Option<String> = None;
+        let mut msg_texts: Vec<String> = Vec::new();
+        while let Some(key) = map.next_key::<MaybeKey<'de>>()? {
+            match key.0.as_ref() {
+                "model" => meta.model = map.next_value::<CowStr<'de>>()?.0.map(Cow::into_owned),
+                "stream" => meta.stream = map.next_value::<MaybeBool>()?.0,
+                "service_tier" => {
+                    meta.service_tier = map
+                        .next_value::<CowStr<'de>>()?
+                        .0
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                }
+                "prompt_cache_key" => {
+                    meta.prompt_cache_key = map
+                        .next_value::<CowStr<'de>>()?
+                        .0
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                }
+                "metadata" => {
+                    if let Some(sid) = map.next_value::<SubObj>()?.session_id {
+                        meta.metadata_session_id = Some(sid);
                     }
                 }
-                Ok(MessageContentField(content))
-            }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(MessageContentField(String::new()))
-            }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(MessageContentField(String::new()))
-            }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(MessageContentField(String::new()))
-            }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(MessageContentField(String::new()))
-            }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(MessageContentField(String::new()))
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(MessageContentField(String::new()))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(MessageContentField(String::new()))
+                "max_tokens" => meta.max_tokens = map.next_value::<MaybeNum>()?.0,
+                "max_completion_tokens" => {
+                    meta.max_completion_tokens = map.next_value::<MaybeNum>()?.0
+                }
+                "max_output_tokens" => meta.max_output_tokens = map.next_value::<MaybeNum>()?.0,
+                "thinking_budget" => {
+                    meta.has_thinking_budget |=
+                        map.next_value::<MaybeNum>()?.1.is_some_and(|v| v > 0);
+                }
+                "thinking" => {
+                    meta.has_thinking_budget |= map.next_value::<ThinkingBudgetField>()?.0
+                }
+                "generationConfig" | "generation_config" => {
+                    let gc = map.next_value::<SubObj>()?;
+                    meta.gen_max_output_tokens = gc.max_output_camel.or(meta.gen_max_output_tokens);
+                    meta.gen_max_output_tokens_snake =
+                        gc.max_output_snake.or(meta.gen_max_output_tokens_snake);
+                    meta.has_thinking_budget |= gc.has_thinking_budget;
+                }
+                "tools" => {
+                    let t = map.next_value::<ToolsSummary>()?;
+                    meta.tools_len = t.len;
+                    meta.gemini_tools_count = t.gemini_count;
+                }
+                "system" => system_text = Some(map.next_value::<TextSnippet>()?.0),
+                "instructions" => {
+                    if let Some(s) = map.next_value::<CowStr<'de>>()?.0
+                        && !s.is_empty()
+                    {
+                        instructions_text = Some(s.into_owned());
+                    }
+                }
+                "messages" => msg_texts = map.next_value::<MessagesSnippet>()?.0,
+                _ => {
+                    let _ = map.next_value::<IgnoredAny>()?;
+                }
             }
         }
-        d.deserialize_any(V)
+        let mut snippet = String::with_capacity(128);
+        if let Some(s) = system_text.filter(|s| !s.is_empty()) {
+            push_snippet(&mut snippet, &s, "\n");
+        } else if let Some(inst) = instructions_text {
+            push_snippet(&mut snippet, &inst, "\n");
+        }
+        for m in msg_texts {
+            push_snippet(&mut snippet, &m, "\n");
+        }
+        snippet.make_ascii_lowercase();
+        meta.prompt_snippet = snippet;
+        Ok(meta)
     }
 }
 
@@ -676,10 +738,10 @@ fn scan_json_value_end(bytes: &[u8], start: usize) -> Option<usize> {
         _ => {
             let mut pos = i;
             while pos < bytes.len()
-                && !bytes[pos].is_ascii_whitespace()
-                && bytes[pos] != b','
-                && bytes[pos] != b'}'
-                && bytes[pos] != b']'
+                && !matches!(
+                    bytes[pos],
+                    b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b']'
+                )
             {
                 pos += 1;
             }
@@ -690,9 +752,8 @@ fn scan_json_value_end(bytes: &[u8], start: usize) -> Option<usize> {
 
 pub(crate) fn splice_top_level_model(raw: &Bytes, eff_model: &str) -> Bytes {
     let bytes = raw.as_ref();
-    let encoded_model = match zenpie_x::json::to_vec(&eff_model) {
-        Ok(b) => b,
-        Err(_) => return raw.clone(),
+    let Ok(encoded_model) = zenpie_x::json::to_vec(&eff_model) else {
+        return raw.clone();
     };
     let Some(open) = bytes
         .iter()

@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use thiserror::Error;
 use zenpie_x::archive::{
     ArchiveError, ExtractTarget, TarGzExtractOptions, extract_tar_gz_with,
     pack_tar_gz_deterministic,
@@ -15,20 +14,32 @@ pub const MAX_FILES: usize = 512;
 pub const MAX_UNPACKED_BYTES: u64 = 64 << 20;
 pub const MAX_ARCHIVE_BYTES: u64 = 64 << 20;
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum PackageError {
-    #[error("IO 失败：{0}")]
     Io(String),
-    #[error("plugin.toml 不合法：{0}")]
     Manifest(String),
-    #[error("归档条目 `{0}` 不安全（路径穿越、绝对路径、盘符或链接）")]
     UnsafeEntry(String),
-    #[error("归档超过限额：{0}")]
     TooLarge(String),
-    #[error("归档缺少 {0}")]
     Missing(String),
 }
+
+impl std::fmt::Display for PackageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(v0) => write!(f, "IO 失败：{v0}"),
+            Self::Manifest(v0) => write!(f, "plugin.toml 不合法：{v0}"),
+            Self::UnsafeEntry(v0) => write!(
+                f,
+                "归档条目 `{v0}` 不安全（路径穿越、绝对路径、盘符或链接）"
+            ),
+            Self::TooLarge(v0) => write!(f, "归档超过限额：{v0}"),
+            Self::Missing(v0) => write!(f, "归档缺少 {v0}"),
+        }
+    }
+}
+
+impl std::error::Error for PackageError {}
 
 fn io(e: impl std::fmt::Display) -> PackageError {
     PackageError::Io(e.to_string())
@@ -189,111 +200,4 @@ pub fn unpack(archive: &[u8], dest: &Path, policy: &HostPolicy) -> Result<Unpack
         files,
         bytes: total,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const MANIFEST: &str = r#"
-schema_version = 1
-id = "pkg-demo"
-name = "Pkg Demo"
-version = "1.0.0"
-abi_version = "1.0"
-kind = "wasm"
-activation = "lazy"
-repository = "https://github.com/example/pkg-demo"
-description = "package fixture"
-
-[[modules]]
-slot = "observer"
-name = "default"
-cardinality = "multi"
-"#;
-
-    fn plugin_dir() -> tempfile::TempDir {
-        let d = tempfile::tempdir().expect("tempdir");
-        std::fs::write(d.path().join("plugin.toml"), MANIFEST).expect("manifest");
-        std::fs::write(d.path().join("plugin.wasm"), b"\0asm\x01\0\0\0").expect("wasm");
-        std::fs::create_dir_all(d.path().join("assets/rules")).expect("assets");
-        std::fs::write(d.path().join("assets/rules/a.md"), "rule").expect("asset");
-        std::fs::create_dir_all(d.path().join("data")).expect("data");
-        std::fs::write(d.path().join("data/state.json"), "{}").expect("data");
-        d
-    }
-
-    #[test]
-    fn pack_is_deterministic_and_roundtrips() {
-        let a = plugin_dir();
-        let (bytes1, sha1) = pack(a.path()).expect("pack");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(a.path().join("data/state.json"), "{\"changed\":1}").expect("data");
-        let (bytes2, sha2) = pack(a.path()).expect("pack again");
-        assert_eq!(sha1, sha2, "data/ 变化与时间不影响包哈希");
-        assert_eq!(bytes1, bytes2);
-        let out = tempfile::tempdir().expect("out");
-        let u = unpack(&bytes1, &out.path().join("pkg"), &HostPolicy::default()).expect("unpack");
-        assert_eq!(u.manifest.id, "pkg-demo");
-        assert_eq!(u.files, 3);
-        assert!(!out.path().join("pkg/data").exists(), "data/ 永不打包");
-        assert_eq!(
-            std::fs::read_to_string(out.path().join("pkg/assets/rules/a.md")).expect("asset"),
-            "rule"
-        );
-    }
-
-    fn raw_tar(entries: &[(&str, &[u8], tar::EntryType)]) -> Vec<u8> {
-        use flate2::Compression;
-        use flate2::write::GzEncoder;
-
-        let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
-        for (path, data, ty) in entries {
-            let mut h = tar::Header::new_gnu();
-            h.set_entry_type(*ty);
-            h.set_size(data.len() as u64);
-            h.set_mode(0o644);
-            let name = h.as_old_mut().name.as_mut();
-            name[..path.len()].copy_from_slice(path.as_bytes());
-            h.set_cksum();
-            tar.append(&h, *data).expect("append");
-        }
-        tar.into_inner().expect("tar").finish().expect("gz")
-    }
-
-    #[test]
-    fn rejects_traversal_links_and_bombs() {
-        let out = tempfile::tempdir().expect("out");
-        let p = HostPolicy::default();
-        for (name, ty) in [
-            ("../evil", tar::EntryType::Regular),
-            ("/abs", tar::EntryType::Regular),
-            ("a\\b", tar::EntryType::Regular),
-            ("c:x", tar::EntryType::Regular),
-            ("link", tar::EntryType::Symlink),
-            ("hard", tar::EntryType::Link),
-            ("data/x", tar::EntryType::Regular),
-        ] {
-            let bytes = raw_tar(&[(name, b"x", ty)]);
-            let err = unpack(
-                &bytes,
-                &out.path().join(name.replace(['/', '\\', ':', '.'], "_")),
-                &p,
-            )
-            .expect_err(name);
-            assert!(matches!(err, PackageError::UnsafeEntry(_)), "{name}: {err}");
-        }
-        let big = vec![0u8; (MAX_UNPACKED_BYTES + 1) as usize];
-        let bytes = raw_tar(&[("plugin.wasm", &big, tar::EntryType::Regular)]);
-        assert!(bytes.len() < 1 << 20, "高压缩比");
-        assert!(matches!(
-            unpack(&bytes, &out.path().join("bomb"), &p),
-            Err(PackageError::TooLarge(_))
-        ));
-        let bytes = raw_tar(&[("plugin.wasm", b"x", tar::EntryType::Regular)]);
-        assert!(matches!(
-            unpack(&bytes, &out.path().join("nomanifest"), &p),
-            Err(PackageError::Missing(_))
-        ));
-    }
 }

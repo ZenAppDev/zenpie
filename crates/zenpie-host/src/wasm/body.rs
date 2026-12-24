@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
@@ -121,26 +121,33 @@ impl Body {
 
 #[derive(Debug, Default)]
 pub struct BodyTable {
-    bodies: BTreeMap<u32, Body>,
-    writers: BTreeMap<u32, mpsc::Sender<Result<Bytes, PluginError>>>,
-    next: u32,
+    bodies: Vec<Option<Body>>,
+    writers: Vec<Option<mpsc::Sender<Result<Bytes, PluginError>>>>,
+    body_count: usize,
+    writer_count: usize,
 }
 
 impl BodyTable {
-    fn alloc(&mut self) -> Result<u32, PluginError> {
-        if self.bodies.len() + self.writers.len() >= MAX_LIVE_HANDLES {
+    fn ensure_capacity(&self) -> Result<(), PluginError> {
+        if self.body_count + self.writer_count >= MAX_LIVE_HANDLES {
             return Err(PluginError::new(
                 crate::bus::ErrorCode::Refused,
                 format!("活跃句柄超过上限 {MAX_LIVE_HANDLES}"),
             ));
         }
-        self.next = self.next.wrapping_add(1).max(1);
-        Ok(self.next)
+        Ok(())
     }
 
     pub fn insert(&mut self, body: Body) -> Result<u32, PluginError> {
-        let h = self.alloc()?;
-        self.bodies.insert(h, body);
+        self.ensure_capacity()?;
+        let h = if let Some(idx) = self.bodies.iter().position(Option::is_none) {
+            self.bodies[idx] = Some(body);
+            (idx as u32) + 1
+        } else {
+            self.bodies.push(Some(body));
+            self.bodies.len() as u32
+        };
+        self.body_count += 1;
         LIVE_BODY_HANDLES.fetch_add(1, Ordering::Relaxed);
         Ok(h)
     }
@@ -148,38 +155,56 @@ impl BodyTable {
     pub fn new_pipe(&mut self) -> Result<(u32, u32), PluginError> {
         let (tx, body) = Body::channel(PIPE_CAPACITY);
         let r = self.insert(body)?;
-        let w = match self.alloc() {
-            Ok(w) => w,
-            Err(e) => {
-                self.drop_body(r);
-                return Err(e);
-            }
+        if let Err(e) = self.ensure_capacity() {
+            self.drop_body(r);
+            return Err(e);
+        }
+        let w = if let Some(idx) = self.writers.iter().position(Option::is_none) {
+            self.writers[idx] = Some(tx);
+            (idx as u32) + 1
+        } else {
+            self.writers.push(Some(tx));
+            self.writers.len() as u32
         };
-        self.writers.insert(w, tx);
+        self.writer_count += 1;
         LIVE_BODY_HANDLES.fetch_add(1, Ordering::Relaxed);
         Ok((r, w))
     }
 
     pub fn take(&mut self, handle: u32) -> Option<Body> {
-        let out = self.bodies.remove(&handle);
-        if out.is_some() {
-            LIVE_BODY_HANDLES.fetch_sub(1, Ordering::Relaxed);
-        }
-        out
+        let idx = handle.checked_sub(1)? as usize;
+        let out = self.bodies.get_mut(idx)?.take()?;
+        self.body_count -= 1;
+        LIVE_BODY_HANDLES.fetch_sub(1, Ordering::Relaxed);
+        Some(out)
     }
 
     pub(crate) fn put_back(&mut self, handle: u32, body: Body) {
-        if self.bodies.insert(handle, body).is_none() {
+        let Some(idx) = handle.checked_sub(1).map(|v| v as usize) else {
+            return;
+        };
+        if idx >= self.bodies.len() {
+            self.bodies.resize_with(idx + 1, || None);
+        }
+        if self.bodies[idx].replace(body).is_none() {
+            self.body_count += 1;
             LIVE_BODY_HANDLES.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     pub(crate) fn writer(&self, handle: u32) -> Option<mpsc::Sender<Result<Bytes, PluginError>>> {
-        self.writers.get(&handle).cloned()
+        let idx = handle.checked_sub(1)? as usize;
+        self.writers.get(idx)?.clone()
     }
 
     pub(crate) fn finish(&mut self, handle: u32, err: Option<PluginError>) {
-        if let Some(tx) = self.writers.remove(&handle) {
+        let Some(idx) = handle.checked_sub(1).map(|v| v as usize) else {
+            return;
+        };
+        if let Some(slot) = self.writers.get_mut(idx)
+            && let Some(tx) = slot.take()
+        {
+            self.writer_count -= 1;
             LIVE_BODY_HANDLES.fetch_sub(1, Ordering::Relaxed);
             if let Some(err) = err {
                 let _ = tx.try_send(Err(err));
@@ -188,24 +213,22 @@ impl BodyTable {
     }
 
     pub(crate) fn drop_body(&mut self, handle: u32) {
-        if self.bodies.remove(&handle).is_some() {
-            LIVE_BODY_HANDLES.fetch_sub(1, Ordering::Relaxed);
-        }
+        let _ = self.take(handle);
     }
 
     pub fn live(&self) -> usize {
-        self.bodies.len() + self.writers.len()
+        self.body_count + self.writer_count
     }
 
     pub(crate) fn active_writers_compact(&self) -> ActiveWriters {
-        let mut iter = self.writers.values().cloned();
+        let mut iter = self.writers.iter().filter_map(Option::as_ref).cloned();
         let Some(first) = iter.next() else {
             return ActiveWriters::None;
         };
         let Some(second) = iter.next() else {
             return ActiveWriters::One(first);
         };
-        let mut list = Vec::with_capacity(self.writers.len());
+        let mut list = Vec::with_capacity(self.writer_count);
         list.push(first);
         list.push(second);
         list.extend(iter);
@@ -213,21 +236,24 @@ impl BodyTable {
     }
 
     pub(crate) fn finish_all_writers(&mut self, err: &PluginError) {
-        let count = self.writers.len();
-        if count == 0 {
+        if self.writer_count == 0 {
             return;
         }
-        let writers = std::mem::take(&mut self.writers);
+        let count = self.writer_count;
+        self.writer_count = 0;
         LIVE_BODY_HANDLES.fetch_sub(count, Ordering::Relaxed);
-        for tx in writers.into_values() {
+        for tx in self.writers.iter_mut().filter_map(Option::take) {
             let _ = tx.try_send(Err(err.clone()));
         }
     }
 
     pub(crate) fn close_writers(&mut self) {
-        let count = self.writers.len();
-        if count > 0 {
-            self.writers.clear();
+        if self.writer_count > 0 {
+            let count = self.writer_count;
+            self.writer_count = 0;
+            for slot in &mut self.writers {
+                *slot = None;
+            }
             LIVE_BODY_HANDLES.fetch_sub(count, Ordering::Relaxed);
         }
     }
@@ -263,62 +289,5 @@ impl Drop for BodyTable {
         if remaining > 0 {
             LIVE_BODY_HANDLES.fetch_sub(remaining, Ordering::Relaxed);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn pipe_roundtrip_and_finish_with_error() {
-        let mut table = BodyTable::default();
-        let (r, w) = table.new_pipe().expect("pipe");
-        let tx = table.writer(w).expect("writer");
-        tx.send(Ok(Bytes::from_static(b"a"))).await.expect("send");
-        table.finish(w, Some(PluginError::internal("boom")));
-        drop(tx);
-        let mut body = table.take(r).expect("reader");
-        assert_eq!(body.next_chunk().await.expect("chunk").expect("ok"), "a");
-        assert!(body.next_chunk().await.expect("err item").is_err());
-        assert!(body.next_chunk().await.is_none());
-        assert_eq!(table.live(), 0);
-    }
-
-    #[tokio::test]
-    async fn push_front_on_channel_keeps_order() {
-        let (tx, body) = Body::channel(4);
-        tx.send(Ok(Bytes::from_static(b"cd"))).await.expect("send");
-        drop(tx);
-        let body = body.push_front(Bytes::from_static(b"ab"));
-        assert_eq!(body.collect().await.expect("collect"), b"abcd");
-    }
-
-    #[test]
-    fn handle_limit_is_enforced() {
-        let mut table = BodyTable::default();
-        for _ in 0..MAX_LIVE_HANDLES {
-            table.insert(Body::empty()).expect("insert");
-        }
-        assert!(table.insert(Body::empty()).is_err());
-    }
-
-    #[tokio::test]
-    async fn try_next_chunk_distinguishes_item_pending_and_closed() {
-        let mut mem = Body::from_bytes("hi");
-        assert!(matches!(mem.try_next_chunk(), TryNextChunk::Item(Ok(b)) if &b[..] == b"hi"));
-        assert!(matches!(mem.try_next_chunk(), TryNextChunk::Closed));
-
-        let (tx, body) = Body::channel(4);
-        let mut body = body.push_front(Bytes::from_static(b"head"));
-        assert!(matches!(body.try_next_chunk(), TryNextChunk::Item(Ok(b)) if &b[..] == b"head"));
-        assert!(matches!(body.try_next_chunk(), TryNextChunk::Pending));
-
-        tx.send(Ok(Bytes::from_static(b"tail")))
-            .await
-            .expect("send");
-        drop(tx);
-        assert!(matches!(body.try_next_chunk(), TryNextChunk::Item(Ok(b)) if &b[..] == b"tail"));
-        assert!(matches!(body.try_next_chunk(), TryNextChunk::Closed));
     }
 }

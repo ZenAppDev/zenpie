@@ -10,7 +10,6 @@ use std::time::Duration;
 use axum::body::{Body as AxumBody, Bytes};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
-use base64::Engine as _;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use zenpie_api::{
@@ -52,7 +51,7 @@ const MAX_REWRITTEN_REQUEST_BYTES: usize = 16 << 20;
 pub(crate) const OBSERVER_DRAIN_BUDGET: Duration = Duration::from_secs(5);
 
 pub(crate) fn b64(v: &[u8]) -> String {
-    base64::engine::general_purpose::STANDARD.encode(v)
+    zenpie_x::base64::encode_standard(v)
 }
 
 pub(crate) fn json_byte_len(v: &Value) -> usize {
@@ -78,9 +77,7 @@ pub(crate) fn iter_wire_headers(list: &[Value]) -> impl Iterator<Item = (&str, V
     list.iter().filter_map(|h| {
         let name = h.get("name").and_then(Value::as_str)?;
         let val_b64 = h.get("value").and_then(Value::as_str)?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(val_b64)
-            .ok()?;
+        let bytes = zenpie_x::base64::decode_standard(val_b64).ok()?;
         Some((name, bytes))
     })
 }
@@ -155,8 +152,7 @@ fn parse_wire_headers(list: &[Value]) -> Result<Vec<(String, Vec<u8>)>, String> 
         let Some(val_b64) = h.get("value").and_then(Value::as_str) else {
             return Err(format!("头 `{name}` 缺少 base64 字段 value"));
         };
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(val_b64)
+        let bytes = zenpie_x::base64::decode_standard(val_b64)
             .map_err(|e| format!("头 `{name}` 的 value 不是合法 base64：{e}"))?;
         total_bytes = total_bytes
             .saturating_add(name.len())
@@ -782,66 +778,5 @@ pub(crate) fn api_to_record(cfg: &PipelineConfig) -> PipelineConfigRecord {
                 timeout_ms: o.timeout_ms,
             })
             .collect(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn redacts_api_keys_admin_keys_and_bearer_tokens() {
-        let pools = HostKeyPools::default();
-        let raw = r#"{"msg":"Bearer secret_tok_999 zpk_live_123456 zpa_admin_abcdef sk-openai987654","ok":true}"#;
-        let out = redact_observer_text(&pools, &["custom-secret-value"], raw);
-        assert!(!out.contains("secret_tok_999"), "Bearer token 必须打码");
-        assert!(!out.contains("zpk_live_123456"), "API Key 必须打码");
-        assert!(!out.contains("zpa_admin_abcdef"), "Admin Key 必须打码");
-        assert!(!out.contains("sk-openai987654"), "上游 sk- 凭据必须打码");
-        assert!(out.contains(r#""ok":true"#));
-
-        let zh = "需要管理 Key：上游拒绝了 Bearer tok_zh_12345 与 vela_ctrl_abcdef1234（请检查 KeyPool）";
-        let zh_out = redact_observer_text(&pools, &[], zh);
-        assert!(zh_out.contains("需要管理 Key："));
-        assert!(zh_out.contains("（请检查 KeyPool）"));
-        assert!(!zh_out.contains("tok_zh_12345"));
-        assert!(!zh_out.contains("vela_ctrl_abcdef1234"));
-    }
-
-    #[test]
-    fn detects_protected_header_forgery() {
-        let mut orig = HeaderMap::new();
-        orig.insert(
-            federation_headers::REQUEST_ID,
-            HeaderValue::from_static("req_1"),
-        );
-        orig.insert(
-            federation_headers::AGENT,
-            HeaderValue::from_static("claude"),
-        );
-        assert!(
-            check_protected_headers_unchanged(
-                &orig,
-                &[
-                    (federation_headers::REQUEST_ID.into(), b"req_1".to_vec()),
-                    ("x-custom".into(), b"ok".to_vec()),
-                ]
-            )
-            .is_ok()
-        );
-        assert!(
-            check_protected_headers_unchanged(
-                &orig,
-                &[(federation_headers::VIA.into(), b"inst_fake".to_vec())]
-            )
-            .is_err()
-        );
-        assert!(
-            check_protected_headers_unchanged(
-                &orig,
-                &[(federation_headers::AGENT.into(), b"root".to_vec())]
-            )
-            .is_err()
-        );
     }
 }

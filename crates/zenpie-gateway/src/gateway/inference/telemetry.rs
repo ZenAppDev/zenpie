@@ -8,8 +8,6 @@ use std::time::Instant;
 use serde_json::Value;
 use zenpie_api::{RequestPhase, TraceToolCall};
 
-#[cfg(test)]
-pub(super) use self::eval::count_offered_tools;
 pub(in crate::gateway::inference) use self::eval::extract_served_model_from_bytes;
 use self::eval::{
     all_when_match, build_tool_dedup_key, eval_match_rule, eval_token_candidates,
@@ -95,11 +93,6 @@ fn pick_reported_cost(u: &Value) -> Option<f64> {
 }
 
 impl StreamTelemetryTracker {
-    #[cfg(test)]
-    pub(super) fn new(protocol: InboundProtocol, hint_sse: bool, req_t0: Instant) -> Self {
-        Self::with_spec(protocol, None, hint_sse, req_t0)
-    }
-
     pub(super) fn with_spec(
         protocol: InboundProtocol,
         spec: Option<Arc<TelemetrySpec>>,
@@ -307,7 +300,6 @@ impl StreamTelemetryTracker {
         if self.ttft_ms.is_some()
             && self.served_model.is_some()
             && let Some(spec) = self.spec.as_deref()
-            && (spec.phase_rules.is_empty() || self.current_phase == Some(RequestPhase::Answering))
             && !spec.post_ttft_signal_keys.is_empty()
             && !spec
                 .post_ttft_signal_keys

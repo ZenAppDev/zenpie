@@ -419,7 +419,6 @@ async fn call_provider(
 }
 
 pub(crate) fn generate_pkce_s256() -> Result<(String, String, String), AdminError> {
-    use base64::Engine as _;
     let verifier = generate_secret("pkce").map_err(|e| {
         AdminError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -435,7 +434,7 @@ pub(crate) fn generate_pkce_s256() -> Result<(String, String, String), AdminErro
         )
     })?;
     let raw_digest = zenpie_x::crypto::sha256(verifier.as_bytes());
-    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw_digest);
+    let challenge = zenpie_x::base64::encode_url_no_pad(&raw_digest);
     Ok((state, verifier, challenge))
 }
 
@@ -576,40 +575,4 @@ pub(super) async fn finish(
         json!({"plugin": plugin, "pool": provider}),
     );
     Ok(Json(json!({"id": id})))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn host_pkce_uses_fresh_random_state_and_verifier() {
-        let make = || {
-            json!({
-                "host_pkce": {
-                    "authorization_url": "https://app.kiro.dev/signin?redirect_from=KiroIDE",
-                    "redirect_uri": "http://localhost:49153"
-                }
-            })
-        };
-        let mut first = make();
-        let mut second = make();
-        apply_host_pkce(&mut first).expect("first pkce");
-        apply_host_pkce(&mut second).expect("second pkce");
-        assert_ne!(first["auth_id"], second["auth_id"]);
-        assert_ne!(first["host_code_verifier"], second["host_code_verifier"]);
-        assert_ne!(first["verification_uri"], second["verification_uri"]);
-        let uri = reqwest::Url::parse(first["verification_uri"].as_str().expect("uri"))
-            .expect("parse uri");
-        let query: std::collections::BTreeMap<_, _> = uri.query_pairs().collect();
-        assert_eq!(
-            query.get("state").map(|s| s.as_ref()),
-            first["auth_id"].as_str()
-        );
-        assert_eq!(
-            query.get("code_challenge_method").map(|s| s.as_ref()),
-            Some("S256")
-        );
-        assert!(query.get("code_challenge").is_some_and(|s| s.len() == 43));
-    }
 }

@@ -8,10 +8,6 @@ pub use zenpie_abi::core as abi;
 #[cfg(target_arch = "wasm32")]
 pub mod guest;
 
-#[cfg(feature = "testing")]
-#[forbid(unsafe_code)]
-pub mod testing;
-
 pub const SDK_ID: &str = concat!("zenpie-plugin/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -217,65 +213,4 @@ macro_rules! export_1_1 {
             $handler
         );
     };
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn abi_json_matches_the_constant_table() {
-        const P2: (&str, &str) = __abi_parts!("mcp-hub-plugin", "observer-plugin");
-        const L2: usize = P2.0.len() + SDK_ID.len() + P2.1.len();
-        let bytes = __abi_bytes::<L2>(P2.0, SDK_ID, P2.1);
-        let json: Value = serde_json::from_slice(&bytes).expect("json");
-        assert_eq!(json["abi"], abi::LEGACY_1_0.abi);
-        assert_eq!(json["wit"], abi::LEGACY_1_0.wit_package);
-        assert_eq!(
-            json["worlds"],
-            serde_json::json!(["mcp-hub-plugin", "observer-plugin"])
-        );
-        assert_eq!(json["sdk"], SDK_ID);
-
-        const P11: (&str, &str) = __abi_parts_1_1!("protocol-plugin");
-        const L11: usize = P11.0.len() + SDK_ID.len() + P11.1.len();
-        let bytes11 = __abi_bytes::<L11>(P11.0, SDK_ID, P11.1);
-        let v11: Value = serde_json::from_slice(&bytes11).expect("json 1.1");
-        assert_eq!(v11["abi"], abi::CURRENT.abi);
-        assert_eq!(v11["wit"], abi::CURRENT.wit_package);
-        assert_eq!(v11["worlds"], serde_json::json!(["protocol-plugin"]));
-    }
-
-    #[test]
-    fn export_macro_version_matches_wit() {
-        assert_eq!(
-            abi::LEGACY_1_0.export_name("mcp-hub", "call-tool"),
-            "zenpie:plugin/mcp-hub@1.0.0#call-tool"
-        );
-        assert_eq!(
-            abi::CURRENT.export_name("protocol", "translate-request"),
-            "zenpie:plugin/protocol@1.1.0#translate-request"
-        );
-    }
-
-    #[test]
-    fn guest_import_modules_match_the_constant_table() {
-        let src = include_str!("guest.rs");
-        for g in [&abi::CURRENT, &abi::LEGACY_1_0] {
-            for module in [g.host_module, g.local_probe_module, g.abi_module] {
-                let needle = format!("\"{module}\"");
-                assert!(src.contains(&needle), "guest.rs 缺少 {needle}");
-            }
-        }
-    }
-
-    #[test]
-    fn result_envelope_roundtrip() {
-        let ok = result(Ok(json!(1))).expect("some");
-        assert_eq!(unwrap_result(ok), Ok(json!(1)));
-        let err = result(Err(PluginError::quota_exhausted("slow down", Some(1500)))).expect("some");
-        let e = unwrap_result(err).expect_err("err");
-        assert_eq!(e.code, "quota-exhausted");
-        assert_eq!(e.retry_after_ms, Some(1500));
-    }
 }

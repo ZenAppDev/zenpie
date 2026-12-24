@@ -15,6 +15,14 @@ pub const OTA_PENDING_HEALTH_FILE: &str = "pending-health.json";
 pub const STALE_DOWNLOAD_GRACE_SECS: u64 = 3 * 24 * 3600;
 pub const STARTUP_HEALTH_TIMEOUT_SECS: u64 = 20;
 
+pub(crate) fn save_update_json<T: Serialize>(
+    path: &Path,
+    val: &T,
+    sync: bool,
+) -> Result<(), OtaError> {
+    crate::write_json_pretty(path, val, sync).map_err(|e| OtaError::Io(e.to_string()))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum OtaPhase {
@@ -90,13 +98,8 @@ impl OtaStatus {
     }
 
     pub fn load(data_dir: &Path) -> Self {
-        let path = Self::path(data_dir);
-        let mut status = fs::read(&path)
-            .ok()
-            .and_then(|raw| crate::json::from_slice::<Self>(&raw).ok())
-            .unwrap_or_default();
-        let blocked = BlockedVersions::load(data_dir);
-        for entry in blocked.versions {
+        let mut status: Self = crate::read_json_opt(&Self::path(data_dir)).unwrap_or_default();
+        for entry in BlockedVersions::load(data_dir).versions {
             if !status.blocked_versions.contains(&entry.version) {
                 status.blocked_versions.push(entry.version);
             }
@@ -105,9 +108,43 @@ impl OtaStatus {
     }
 
     pub fn save(&self, data_dir: &Path) -> Result<(), OtaError> {
-        let path = Self::path(data_dir);
-        let bytes = crate::json::to_vec_pretty(self).map_err(|e| OtaError::Io(e.to_string()))?;
-        crate::atomic_write_nosync(&path, &bytes).map_err(|e| OtaError::Io(e.to_string()))
+        save_update_json(&Self::path(data_dir), self, false)
+    }
+
+    pub(crate) fn set_ready_from(&mut self, prepared: &PreparedUpdate) {
+        let sha = prepared
+            .manifest
+            .entries
+            .first()
+            .map(|e| e.sha256.clone())
+            .unwrap_or_default();
+        self.phase = OtaPhase::Ready {
+            version: prepared.version.clone(),
+            sha256: sha.clone(),
+        };
+        self.staged_sha256 = Some(sha);
+    }
+
+    pub(crate) fn set_failed(&mut self, message: String) {
+        self.last_error = Some(message.clone());
+        self.phase = OtaPhase::Failed { message };
+    }
+
+    pub(crate) fn reset_staged(&mut self) {
+        self.phase = OtaPhase::Idle;
+        self.offer = None;
+        self.staged_sha256 = None;
+        self.staged_at = None;
+        self.downloaded_bytes = 0;
+        self.total_bytes = None;
+    }
+
+    pub(crate) fn reset_to_up_to_date(&mut self) {
+        self.reset_staged();
+        self.phase = OtaPhase::UpToDate;
+        self.last_error = None;
+        self.auto_failures = 0;
+        self.retry_after_unix = None;
     }
 }
 
@@ -130,24 +167,18 @@ impl BlockedVersions {
     }
 
     pub fn load(data_dir: &Path) -> Self {
-        let path = Self::path(data_dir);
-        fs::read(&path)
-            .ok()
-            .and_then(|raw| crate::json::from_slice::<Self>(&raw).ok())
-            .unwrap_or_default()
+        crate::read_json_opt(&Self::path(data_dir)).unwrap_or_default()
     }
 
     pub fn save(&self, data_dir: &Path) -> Result<(), OtaError> {
-        let path = Self::path(data_dir);
-        let bytes = crate::json::to_vec_pretty(self).map_err(|e| OtaError::Io(e.to_string()))?;
-        crate::atomic_write(&path, &bytes).map_err(|e| OtaError::Io(e.to_string()))
+        save_update_json(&Self::path(data_dir), self, true)
     }
 
     pub fn is_blocked(data_dir: &Path, version: &str) -> bool {
         Self::load(data_dir)
             .versions
             .iter()
-            .any(|entry| entry.version == version)
+            .any(|e| e.version == version)
     }
 
     pub fn block(data_dir: &Path, version: &str, reason: &str) {
@@ -168,10 +199,7 @@ impl BlockedVersions {
         if !status.blocked_versions.iter().any(|v| v == version) {
             status.blocked_versions.push(version.to_string());
         }
-        status.last_error = Some(reason.to_string());
-        status.phase = OtaPhase::Failed {
-            message: reason.to_string(),
-        };
+        status.set_failed(reason.to_string());
         let _ = status.save(data_dir);
     }
 
@@ -205,32 +233,19 @@ impl PendingHealth {
     }
 
     pub fn write(&self, data_dir: &Path) -> Result<(), OtaError> {
-        let bytes = crate::json::to_vec_pretty(self).map_err(|e| OtaError::Io(e.to_string()))?;
-        crate::atomic_write(&Self::path(data_dir), &bytes).map_err(|e| OtaError::Io(e.to_string()))
+        save_update_json(&Self::path(data_dir), self, true)
     }
 
     pub fn load(data_dir: &Path) -> Option<Self> {
-        let raw = fs::read(Self::path(data_dir)).ok()?;
-        crate::json::from_slice(&raw).ok()
+        crate::read_json_opt(&Self::path(data_dir))
     }
 
     pub fn confirm_healthy(data_dir: &Path, current_version: &str) -> Option<String> {
-        let pending = Self::load(data_dir)?;
-        if pending.target_version != current_version {
-            return None;
-        }
+        let pending = Self::load(data_dir).filter(|p| p.target_version == current_version)?;
         let _ = crate::remove_if_exists(&Self::path(data_dir));
         let mut status = OtaStatus::load(data_dir);
         status.previous_version = Some(pending.previous_version.clone());
-        status.phase = OtaPhase::UpToDate;
-        status.offer = None;
-        status.staged_sha256 = None;
-        status.staged_at = None;
-        status.downloaded_bytes = 0;
-        status.total_bytes = None;
-        status.last_error = None;
-        status.auto_failures = 0;
-        status.retry_after_unix = None;
+        status.reset_to_up_to_date();
         let _ = status.save(data_dir);
         Some(pending.previous_version)
     }
@@ -242,8 +257,8 @@ pub struct OtaMachine;
 impl OtaMachine {
     pub fn normalize_exe_path(path: &Path) -> String {
         let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let simplified = crate::strip_verbatim_prefix(&resolved);
-        let raw = simplified.to_string_lossy();
+        let raw = crate::strip_verbatim_prefix(&resolved);
+        let raw = raw.to_string_lossy();
         if cfg!(windows) {
             raw.replace('/', "\\").to_ascii_lowercase()
         } else {
@@ -263,32 +278,24 @@ impl OtaMachine {
     ) -> Option<PreparedUpdate> {
         let update_dir = data_dir.join("update");
         let manifest_path = update_dir.join("manifest.json");
-        let raw = fs::read(&manifest_path).ok()?;
-        let manifest: PendingManifest = crate::json::from_slice(&raw).ok()?;
-        let cur = SemVer::parse(current_version)?;
-        let target = SemVer::parse(&manifest.version)?;
-        if target <= cur || manifest.entries.is_empty() {
+        let manifest: PendingManifest = crate::read_json_opt(&manifest_path)?;
+        let (cur, target) = (
+            SemVer::parse(current_version)?,
+            SemVer::parse(&manifest.version)?,
+        );
+        if target <= cur
+            || manifest.entries.is_empty()
+            || (target.is_prerelease() && !channel.allows_prereleases())
+            || BlockedVersions::is_blocked(data_dir, &manifest.version)
+            || !Self::target_matches_exe(&manifest.entries.first()?.target_path, current_exe)
+        {
             return None;
         }
-        if target.is_prerelease() && !channel.allows_prereleases() {
+        if manifest.entries.iter().any(|e| {
+            let p = update_dir.join(&e.pending_file);
+            !p.is_file() || sha256_file(&p).ok().as_deref() != Some(&e.sha256)
+        }) {
             return None;
-        }
-        if BlockedVersions::is_blocked(data_dir, &manifest.version) {
-            return None;
-        }
-        let primary = manifest.entries.first()?;
-        if !Self::target_matches_exe(&primary.target_path, current_exe) {
-            return None;
-        }
-        for entry in &manifest.entries {
-            let pending = update_dir.join(&entry.pending_file);
-            if !pending.is_file() {
-                return None;
-            }
-            let actual = sha256_file(&pending).ok()?;
-            if actual != entry.sha256 {
-                return None;
-            }
         }
         Some(PreparedUpdate {
             version: manifest.version.clone(),
@@ -310,33 +317,27 @@ impl OtaMachine {
         if staged.version == offer.version {
             return true;
         }
-        let is_urgent = offer
+        let urgent = offer
             .release_notes
             .as_deref()
-            .is_some_and(|notes| notes.to_ascii_lowercase().contains("[urgent]"));
-        if is_urgent {
-            return false;
-        }
-        staged_at.is_some_and(|at| now_unix.saturating_sub(at) < STALE_DOWNLOAD_GRACE_SECS)
+            .is_some_and(|n| n.to_ascii_lowercase().contains("[urgent]"));
+        !urgent
+            && staged_at.is_some_and(|at| now_unix.saturating_sub(at) < STALE_DOWNLOAD_GRACE_SECS)
     }
 
     pub fn can_auto_attempt(status: &OtaStatus, version: &str, now_unix: u64) -> bool {
-        if status.blocked_versions.iter().any(|v| v == version) {
-            return false;
-        }
-        if status.auto_failures >= MAX_AUTO_APPLY_FAILURES {
-            return false;
-        }
-        status.retry_after_unix.is_none_or(|t| now_unix >= t)
+        !status.blocked_versions.iter().any(|v| v == version)
+            && status.auto_failures < MAX_AUTO_APPLY_FAILURES
+            && status.retry_after_unix.is_none_or(|t| now_unix >= t)
     }
 
     pub fn next_idle_wait_secs(active_requests: u64, idle_secs: u64, grace_secs: u64) -> u64 {
         if active_requests > 0 {
             grace_secs
-        } else if idle_secs < grace_secs {
-            grace_secs.saturating_sub(idle_secs).max(1)
         } else {
-            0
+            grace_secs
+                .saturating_sub(idle_secs)
+                .max(u64::from(idle_secs < grace_secs))
         }
     }
 
@@ -351,8 +352,8 @@ impl OtaMachine {
             return;
         }
         status.auto_failures = status.auto_failures.saturating_add(1);
-        let delay = auto_apply_backoff(status.auto_failures).as_secs();
-        status.retry_after_unix = Some(now_unix.saturating_add(delay));
+        status.retry_after_unix =
+            Some(now_unix.saturating_add(auto_apply_backoff(status.auto_failures).as_secs()));
     }
 
     pub fn apply_channel_switch(
@@ -360,23 +361,20 @@ impl OtaMachine {
         status: &mut OtaStatus,
         next_channel: UpdateChannel,
     ) -> bool {
-        let changed = status.channel != next_channel;
-        if !changed {
+        if status.channel == next_channel {
             return false;
         }
         status.channel = next_channel;
         if !next_channel.allows_prereleases() {
             let update_dir = data_dir.join("update");
-            let manifest_path = update_dir.join("manifest.json");
-            let staged_is_prerelease = fs::read(&manifest_path)
-                .ok()
-                .and_then(|raw| crate::json::from_slice::<PendingManifest>(&raw).ok())
-                .and_then(|m| SemVer::parse(&m.version))
-                .is_some_and(|v| v.is_prerelease());
-            if staged_is_prerelease {
+            let staged_pre =
+                crate::read_json_opt::<PendingManifest>(&update_dir.join("manifest.json"))
+                    .and_then(|m| SemVer::parse(&m.version))
+                    .is_some_and(|v| v.is_prerelease());
+            if staged_pre {
                 clean_staging_files(&update_dir);
             }
-            let phase_is_prerelease = match &status.phase {
+            let phase_pre = match &status.phase {
                 OtaPhase::Ready { version, .. }
                 | OtaPhase::Downloading { version, .. }
                 | OtaPhase::Applying { version } => {
@@ -385,13 +383,8 @@ impl OtaMachine {
                 OtaPhase::Available => status.offer.as_ref().is_some_and(|o| o.is_prerelease),
                 _ => false,
             };
-            if staged_is_prerelease || phase_is_prerelease {
-                status.phase = OtaPhase::Idle;
-                status.offer = None;
-                status.staged_sha256 = None;
-                status.staged_at = None;
-                status.downloaded_bytes = 0;
-                status.total_bytes = None;
+            if staged_pre || phase_pre {
+                status.reset_staged();
             }
         }
         if matches!(

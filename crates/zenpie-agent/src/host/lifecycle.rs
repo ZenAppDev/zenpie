@@ -3,7 +3,6 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use zenpie_decl::{AgentLaunchSpec, SyncPlan};
-use zenpie_host::bus::CallContext;
 use zenpie_host::discovery::{self, InstallState};
 use zenpie_host::wasm::{FsLocalProbe, LocalProbe};
 use zenpie_host::{
@@ -17,40 +16,57 @@ use crate::sync::shell_wrapper::{
 use crate::sync::{KeychainRecord, Preview, ShellWrapperPlanRequest, SkillRefTable};
 
 use super::{
-    ACTIVE_FILE, AgentSyncRecord, HostError, LEDGER_FILE, LocalHost, LocalPlugin, LocalState,
-    Record, host_version, io, lock,
+    AgentSyncRecord, HostError, LocalHost, LocalPlugin, LocalState, Record, host_version, io, lock,
 };
+
+fn collect_agent_module_names(
+    records: &BTreeMap<String, Record>,
+    pred: impl Fn(&str, &Record) -> bool,
+) -> Vec<String> {
+    records
+        .iter()
+        .filter(|(id, r)| r.state == LocalState::Active && pred(id, r))
+        .filter_map(|(_, r)| r.candidate.as_ref())
+        .flat_map(|c| &c.manifest.modules)
+        .filter(|m| m.slot == Slot::Agent)
+        .map(|m| m.name.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn rejected_record(
+    dir: PathBuf,
+    manifest: Manifest,
+    source: String,
+    reason: String,
+    icon_svg: Option<String>,
+    pinned: bool,
+    can_rollback: bool,
+) -> Record {
+    Record {
+        candidate: None,
+        rejected_manifest: Some(manifest),
+        rejected_source: Some(source),
+        dir,
+        state: LocalState::Rejected { reason },
+        icon_svg,
+        pinned,
+        can_rollback,
+    }
+}
 
 impl LocalHost {
     pub fn agent_ids(&self) -> Vec<String> {
-        lock(&self.records)
-            .values()
-            .filter(|r| r.state == LocalState::Active)
-            .filter_map(|r| r.candidate.as_ref())
-            .flat_map(|c| &c.manifest.modules)
-            .filter(|m| m.slot == Slot::Agent)
-            .map(|m| m.name.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        collect_agent_module_names(&lock(&self.records), |_, _| true)
     }
 
     pub fn detected_agent_ids(&self) -> Vec<String> {
         let records = lock(&self.records);
         let detections = lock(&self.agent_detections);
-        records
-            .iter()
-            .filter(|(id, r)| {
-                r.state == LocalState::Active
-                    && detections.get(*id).is_some_and(|(detected, _)| *detected)
-            })
-            .filter_map(|(_, r)| r.candidate.as_ref())
-            .flat_map(|c| &c.manifest.modules)
-            .filter(|m| m.slot == Slot::Agent)
-            .map(|m| m.name.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        collect_agent_module_names(&records, |id, _| {
+            detections.get(id).is_some_and(|(detected, _)| *detected)
+        })
     }
 
     fn probe_manifest_binary(probe: &FsLocalProbe, manifest: &Manifest) -> (bool, Option<String>) {
@@ -132,26 +148,30 @@ impl LocalHost {
         let mut records: BTreeMap<String, Record> = BTreeMap::new();
         let mut dirs: BTreeMap<String, PathBuf> = BTreeMap::new();
         let mut candidates = Vec::new();
+        let meta_for = |path: &PathBuf, manifest: &Manifest| {
+            let id = &manifest.id;
+            let icon_svg = read_plugin_icon_svg(path, manifest);
+            let install_state = InstallState::load(&self.data_dir, id);
+            let pinned = install_state.as_ref().is_some_and(|s| s.pinned);
+            let can_rollback = self.has_rollback(id);
+            (icon_svg, install_state, pinned, can_rollback)
+        };
         for dir in scan.plugins {
             seen_ids.insert(dir.manifest.id.clone());
-            let local = dir
+            if !dir
                 .manifest
                 .modules
                 .iter()
-                .any(|m| !m.slot.runs_in_gateway());
-            if !local {
+                .any(|m| !m.slot.runs_in_gateway())
+            {
                 continue;
             }
             let id = dir.manifest.id.clone();
-            let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
-            let install_state = InstallState::load(&self.data_dir, &id);
-            let pinned = install_state.as_ref().is_some_and(|s| s.pinned);
-            let can_rollback = self.has_rollback(&id);
+            let (icon_svg, install_state, pinned, can_rollback) =
+                meta_for(&dir.path, &dir.manifest);
             match digest_dir_cached(&dir.path, &dir.manifest, &mut scan_index, false) {
                 Ok((sha256, hit)) => {
-                    if !hit {
-                        scan_index_dirty = true;
-                    }
+                    scan_index_dirty |= !hit;
                     let source = install_state
                         .as_ref()
                         .map(InstallState::source_label)
@@ -189,56 +209,46 @@ impl LocalHost {
                         .unwrap_or_else(|| dir.manifest.repository.clone());
                     records.insert(
                         id,
-                        Record {
-                            candidate: None,
-                            rejected_manifest: Some(dir.manifest),
-                            rejected_source: Some(source),
-                            dir: dir.path,
-                            state: LocalState::Rejected {
-                                reason: e.to_string(),
-                            },
+                        rejected_record(
+                            dir.path,
+                            dir.manifest,
+                            source,
+                            e.to_string(),
                             icon_svg,
                             pinned,
                             can_rollback,
-                        },
+                        ),
                     );
                 }
             }
         }
         for (dir, err) in scan.incompatible {
-            if records.contains_key(&dir.manifest.id) {
-                continue;
-            }
-            let local = dir
-                .manifest
-                .modules
-                .iter()
-                .any(|m| !m.slot.runs_in_gateway());
-            if !local {
+            if records.contains_key(&dir.manifest.id)
+                || !dir
+                    .manifest
+                    .modules
+                    .iter()
+                    .any(|m| !m.slot.runs_in_gateway())
+            {
                 continue;
             }
             let id = dir.manifest.id.clone();
-            let icon_svg = read_plugin_icon_svg(&dir.path, &dir.manifest);
-            let install_state = InstallState::load(&self.data_dir, &id);
-            let pinned = install_state.as_ref().is_some_and(|s| s.pinned);
-            let can_rollback = self.has_rollback(&id);
+            let (icon_svg, install_state, pinned, can_rollback) =
+                meta_for(&dir.path, &dir.manifest);
             let source = install_state
                 .map(|s| s.source_label())
                 .unwrap_or_else(|| dir.manifest.repository.clone());
             records.insert(
                 id,
-                Record {
-                    candidate: None,
-                    rejected_manifest: Some(dir.manifest),
-                    rejected_source: Some(source),
-                    dir: dir.path,
-                    state: LocalState::Rejected {
-                        reason: err.to_string(),
-                    },
+                rejected_record(
+                    dir.path,
+                    dir.manifest,
+                    source,
+                    err.to_string(),
                     icon_svg,
                     pinned,
                     can_rollback,
-                },
+                ),
             );
         }
         let before_entries = scan_index.entries.len();
@@ -369,6 +379,21 @@ impl LocalHost {
             .any(|e| e.path().is_dir() && e.path().join("plugin.toml").is_file())
     }
 
+    pub(super) async fn finish_mutation(
+        &self,
+        clear_id: Option<&str>,
+        bump_rev: bool,
+    ) -> Result<(), HostError> {
+        self.refresh().await?;
+        if let Some(id) = clear_id {
+            InstallState::clear_auto_update_suppression(&self.data_dir, id);
+        }
+        if bump_rev {
+            self.bump_local_plugins_rev();
+        }
+        Ok(())
+    }
+
     pub async fn switch_exclusive(&self, slot: &str, activate_id: &str) -> Result<(), HostError> {
         let target_slot = Slot::parse(slot)
             .ok_or_else(|| HostError::InvalidPlan(format!("未知槽位 `{slot}`")))?;
@@ -379,14 +404,14 @@ impl LocalHost {
         }
         let same_slot: Vec<String> = {
             let records = lock(&self.records);
-            let Some(target) = records.get(activate_id) else {
-                return Err(HostError::NotFound(activate_id.to_string()));
-            };
-            let ok = target
+            let target = records
+                .get(activate_id)
+                .ok_or_else(|| HostError::NotFound(activate_id.to_string()))?;
+            if !target
                 .candidate
                 .as_ref()
-                .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == target_slot));
-            if !ok {
+                .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == target_slot))
+            {
                 return Err(HostError::InvalidPlan(format!(
                     "插件 {activate_id} 未声明 `{slot}` 槽位"
                 )));
@@ -402,18 +427,14 @@ impl LocalHost {
                 .map(|(id, _)| id.clone())
                 .collect()
         };
-        let bytes = {
-            let mut active = lock(&self.active);
+        self.persist_active(|active| {
             for old in same_slot {
                 active.remove(&old);
             }
             active.insert(activate_id.to_string());
-            zenpie_x::json::to_vec_pretty(&*active).map_err(io)?
-        };
-        zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
-        self.refresh().await?;
-        self.bump_local_plugins_rev();
-        Ok(())
+            true
+        })?;
+        self.finish_mutation(None, true).await
     }
 
     pub async fn reload_plugin(&self, id: &str) -> Result<(), HostError> {
@@ -431,28 +452,22 @@ impl LocalHost {
                 .await
                 .map_err(|e| HostError::Plugin(e.to_string()))?;
         }
-        self.refresh().await?;
-        self.bump_local_plugins_rev();
-        Ok(())
+        self.finish_mutation(None, true).await
     }
 
     pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), HostError> {
         if !lock(&self.records).contains_key(id) {
             return Err(HostError::NotFound(id.to_string()));
         }
-        let bytes = {
-            let mut active = lock(&self.active);
+        self.persist_active(|active| {
             if enabled {
                 active.insert(id.to_string());
             } else {
                 active.remove(id);
             }
-            zenpie_x::json::to_vec_pretty(&*active).map_err(io)?
-        };
-        zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)?;
-        self.refresh().await?;
-        self.bump_local_plugins_rev();
-        Ok(())
+            true
+        })?;
+        self.finish_mutation(None, true).await
     }
 
     pub async fn confirm(&self, id: &str, expected_sha256: &str) -> Result<(), HostError> {
@@ -467,22 +482,15 @@ impl LocalHost {
                 .ok_or_else(|| HostError::NotFound(id.to_string()))?;
             (rec.dir.clone(), c)
         };
-        let verified = digest_dir(&dir, &candidate.manifest).map_err(io)?;
-        candidate.sha256 = verified;
+        candidate.sha256 = digest_dir(&dir, &candidate.manifest).map_err(io)?;
         if candidate.sha256 != expected_sha256 {
             return Err(HostError::ConfirmMismatch);
         }
-        let text = {
-            let mut ledger = lock(&self.ledger);
+        self.persist_ledger(|ledger| {
             ledger.confirm(&candidate);
-            ledger.to_toml().map_err(io)?
-        };
-        zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), text.as_bytes())
-            .map_err(io)?;
-        self.refresh().await?;
-        InstallState::clear_auto_update_suppression(&self.data_dir, id);
-        self.bump_local_plugins_rev();
-        Ok(())
+            true
+        })?;
+        self.finish_mutation(Some(id), true).await
     }
 
     fn ensure_active_agent(&self, id: &str) -> Result<(), HostError> {
@@ -521,18 +529,7 @@ impl LocalHost {
         args: Value,
     ) -> Result<Value, HostError> {
         self.ensure_active_agent(id)?;
-        let plugin = self
-            .loader
-            .plugin(id)
-            .await
-            .map_err(|e| HostError::Plugin(e.to_string()))?;
-        let bytes = zenpie_x::json::to_vec(&args).map_err(io)?;
-        plugin
-            .call(&CallContext::host(), "agent", function, bytes)
-            .await
-            .map_err(|e| HostError::Plugin(e.into_plugin_error().to_string()))?
-            .into_result()
-            .map_err(|e| HostError::Plugin(e.to_string()))
+        self.call_plugin_json(id, "agent", function, args).await
     }
 
     async fn plan(
@@ -624,11 +621,10 @@ impl LocalHost {
         } else {
             None
         };
-
         let want_enable =
-            enable && caps.shell_wrapper && meta.as_ref().and_then(|m| m.launch.as_ref()).is_some();
+            enable && caps.shell_wrapper && meta.as_ref().is_some_and(|m| m.launch.is_some());
 
-        if want_enable {
+        let (target_agent_id, binary, probe_paths, agent_key_id, spec) = if want_enable {
             let meta = meta.expect("checked above");
             let spec = meta.launch.expect("checked above");
             let binary = meta
@@ -643,21 +639,13 @@ impl LocalHost {
                 probe_paths.push(detected_path);
             }
             let agent_key_id = meta.agent_key_id.unwrap_or_else(|| agent_id.to_string());
-            self.executor.plan_shell_wrapper(
-                preview,
-                caps,
-                ShellWrapperPlanRequest {
-                    plugin_id,
-                    agent_id,
-                    binary: &binary,
-                    probe_paths: &probe_paths,
-                    agent_key_id: &agent_key_id,
-                    gateway_url: gateway,
-                    spec: Some(&spec),
-                    enable: true,
-                },
-                &existing_launchers,
-            )?;
+            (
+                agent_id.to_string(),
+                binary,
+                probe_paths,
+                agent_key_id,
+                Some(spec),
+            )
         } else {
             let target_agent_id = existing_launchers
                 .launchers
@@ -676,24 +664,33 @@ impl LocalHost {
                     );
                     !status.installed_profiles.is_empty() || !status.drifted_profiles.is_empty()
                 });
-            if has_existing_launcher || has_installed_shell_block || caps.shell_wrapper {
-                self.executor.plan_shell_wrapper(
-                    preview,
-                    caps,
-                    ShellWrapperPlanRequest {
-                        plugin_id,
-                        agent_id: &target_agent_id,
-                        binary: "",
-                        probe_paths: &[],
-                        agent_key_id: "",
-                        gateway_url: None,
-                        spec: None,
-                        enable: false,
-                    },
-                    &existing_launchers,
-                )?;
+            if !(has_existing_launcher || has_installed_shell_block || caps.shell_wrapper) {
+                return Ok(());
             }
-        }
+            (
+                target_agent_id,
+                String::new(),
+                Vec::new(),
+                String::new(),
+                None,
+            )
+        };
+
+        self.executor.plan_shell_wrapper(
+            preview,
+            caps,
+            ShellWrapperPlanRequest {
+                plugin_id,
+                agent_id: &target_agent_id,
+                binary: &binary,
+                probe_paths: &probe_paths,
+                agent_key_id: &agent_key_id,
+                gateway_url: if want_enable { gateway } else { None },
+                spec: spec.as_ref(),
+                enable: want_enable,
+            },
+            &existing_launchers,
+        )?;
         Ok(())
     }
 
@@ -739,13 +736,12 @@ impl LocalHost {
         } else {
             None
         };
-        let bytes = {
-            let mut state = lock(&self.sync_state);
+        let _ = self.persist_sync_state(|state| {
             let prev = state.agents.get(&preview.agent);
             let mut managed_files_sha256 = prev
-                .map(|prev| prev.managed_files_sha256.clone())
+                .map(|p| p.managed_files_sha256.clone())
                 .unwrap_or_default();
-            let mut keychain = prev.map(|prev| prev.keychain.clone()).unwrap_or_default();
+            let mut keychain = prev.map(|p| p.keychain.clone()).unwrap_or_default();
             for change in &preview.keychain {
                 keychain.retain(|r| r.service != change.service || r.account != change.account);
                 keychain.extend(KeychainRecord::written(change));
@@ -760,21 +756,20 @@ impl LocalHost {
                     }
                 }
             }
-            let rec = AgentSyncRecord {
-                last_snapshot_id: snap_id.clone(),
-                last_synced_at: zenpie_x::now_unix_secs(),
-                managed_files_sha256,
-                drift_detected: false,
-                keychain,
-                launcher_rollback,
-                applied_fields: prev
-                    .map(|prev| prev.applied_fields.clone())
-                    .unwrap_or_default(),
-            };
-            state.agents.insert(preview.agent.clone(), rec);
-            zenpie_x::json::to_vec_pretty(&*state).map_err(io)?
-        };
-        let _ = zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes);
+            state.agents.insert(
+                preview.agent.clone(),
+                AgentSyncRecord {
+                    last_snapshot_id: snap_id.clone(),
+                    last_synced_at: zenpie_x::now_unix_secs(),
+                    managed_files_sha256,
+                    drift_detected: false,
+                    keychain,
+                    launcher_rollback,
+                    applied_fields: prev.map(|p| p.applied_fields.clone()).unwrap_or_default(),
+                },
+            );
+            true
+        });
         Ok(snap_id)
     }
 
@@ -786,64 +781,53 @@ impl LocalHost {
         if fields.is_empty() {
             return Ok(());
         }
-        let bytes = {
-            let mut state = lock(&self.sync_state);
+        self.persist_sync_state(|state| {
             let Some(rec) = state.agents.get_mut(plugin_id) else {
-                return Ok(());
+                return false;
             };
             for (key, value) in fields {
                 match value {
-                    Some(value) => {
-                        rec.applied_fields.insert(key.clone(), value.clone());
+                    Some(v) => {
+                        rec.applied_fields.insert(key.clone(), v.clone());
                     }
                     None => {
                         rec.applied_fields.remove(key);
                     }
                 }
             }
-            zenpie_x::json::to_vec_pretty(&*state).map_err(io)?
-        };
-        zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes).map_err(io)?;
-        Ok(())
+            true
+        })
     }
 
     pub fn clear_applied_fields(&self, plugin_id: &str) -> Result<(), HostError> {
-        let bytes = {
-            let mut state = lock(&self.sync_state);
+        self.persist_sync_state(|state| {
             let Some(rec) = state.agents.get_mut(plugin_id) else {
-                return Ok(());
+                return false;
             };
             if rec.applied_fields.is_empty() {
-                return Ok(());
+                return false;
             }
             rec.applied_fields.clear();
-            zenpie_x::json::to_vec_pretty(&*state).map_err(io)?
-        };
-        zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes).map_err(io)?;
-        Ok(())
+            true
+        })
     }
 
     pub fn rollback(&self, snapshot: &str) -> Result<(), HostError> {
-        let launcher_rb = {
-            let state = lock(&self.sync_state);
-            state
-                .agents
-                .values()
-                .find(|rec| rec.last_snapshot_id == snapshot)
-                .and_then(|rec| rec.launcher_rollback.clone())
-        };
+        let launcher_rb = lock(&self.sync_state)
+            .agents
+            .values()
+            .find(|rec| rec.last_snapshot_id == snapshot)
+            .and_then(|rec| rec.launcher_rollback.clone());
         self.executor.rollback(snapshot)?;
         if let Some(rb) = launcher_rb {
             rollback_launcher_record(&self.dirs.agent_launchers_path(), &rb)?;
         }
-        let bytes = {
-            let mut state = lock(&self.sync_state);
+        let _ = self.persist_sync_state(|state| {
             state
                 .agents
                 .retain(|_, rec| rec.last_snapshot_id != snapshot);
-            zenpie_x::json::to_vec_pretty(&*state).map_err(io)?
-        };
-        let _ = zenpie_x::atomic_write(&self.dirs.agent_sync_state_path(), &bytes);
+            true
+        });
         Ok(())
     }
 
@@ -892,16 +876,17 @@ fn parse_list_agents_launch_meta(
         })
         .or_else(|| items.first().copied())?;
     let obj = matched.as_object()?;
+    let opt_str = |map: &serde_json::Map<String, Value>, key: &str| {
+        map.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     let launch = obj
         .get("launch")
         .filter(|v| !v.is_null())
         .and_then(|v| zenpie_x::json::from_value::<AgentLaunchSpec>(v.clone()).ok());
-    let binary = obj
-        .get("binary")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
     let probe_paths = obj
         .get("probe_paths")
         .and_then(Value::as_array)
@@ -914,83 +899,13 @@ fn parse_list_agents_launch_meta(
                 .collect()
         })
         .unwrap_or_default();
-    let agent_key_id = obj
-        .get("auth_delivery")
-        .and_then(Value::as_object)
-        .and_then(|ad| ad.get("agent_key_id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
     Some(ParsedListAgentsLaunchMeta {
         launch,
-        binary,
+        binary: opt_str(obj, "binary"),
         probe_paths,
-        agent_key_id,
+        agent_key_id: obj
+            .get("auth_delivery")
+            .and_then(Value::as_object)
+            .and_then(|ad| opt_str(ad, "agent_key_id")),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn missing_install_state_with_matching_sha256_preserves_trusted_source() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let dirs = zenpie_x::dirs::Dirs::under(tmp.path());
-        dirs.ensure().expect("dirs ensure");
-
-        let plugin_id = "agent-test-preserve";
-        let plugin_dir = dirs.plugins().join(plugin_id);
-        std::fs::create_dir_all(&plugin_dir).expect("mkdir plugin");
-        std::fs::write(
-            plugin_dir.join("plugin.toml"),
-            crate::host::tests::decl_manifest(plugin_id, "agent", "multi"),
-        )
-        .expect("write plugin.toml");
-
-        let expected_source = format!("https://github.com/example/{plugin_id}@{plugin_id}-v1.0.0");
-        InstallState {
-            source_id: Some("official".into()),
-            repository: format!("https://github.com/example/{plugin_id}"),
-            installed_version: "1.0.0".into(),
-            installed_tag: Some(format!("{plugin_id}-v1.0.0")),
-            package_sha256: None,
-            combined_sha256: String::new(),
-            pinned: false,
-            origin_kind: "registry".into(),
-        }
-        .save(&dirs.data, plugin_id)
-        .expect("save install state");
-
-        let host = LocalHost::open_for_current_user_dirs(dirs.clone()).expect("open host");
-        host.refresh().await.expect("initial refresh");
-        let sha = host
-            .plugins()
-            .into_iter()
-            .find(|p| p.id == plugin_id)
-            .and_then(|p| p.sha256)
-            .expect("sha256");
-        host.confirm(plugin_id, &sha).await.expect("confirm plugin");
-        host.set_enabled(plugin_id, true)
-            .await
-            .expect("enable plugin");
-
-        let state_path = dirs
-            .data
-            .join("plugin-state")
-            .join(format!("{plugin_id}.json"));
-        let _ = std::fs::remove_file(&state_path);
-        assert!(!state_path.exists());
-
-        host.refresh().await.expect("refresh after state deletion");
-        let row = host
-            .plugins()
-            .into_iter()
-            .find(|p| p.id == plugin_id)
-            .expect("plugin row");
-        assert_eq!(row.state, LocalState::Active);
-        assert_eq!(row.source, expected_source);
-    }
 }

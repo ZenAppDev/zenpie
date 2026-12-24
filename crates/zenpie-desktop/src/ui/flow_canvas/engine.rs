@@ -1,0 +1,650 @@
+use super::snapshot::{
+    canonical_agent_key, canonical_provider_key, long_model_label, short_model_label,
+};
+use super::{
+    COMPLETION_EXIT_SECS, HUB_RIPPLE_SECS, LIVE_PULSE_CYCLE_SECS, MAX_CONCURRENT_FLIGHTS,
+    ease_in_out_cubic, ease_out_cubic,
+};
+use crate::ui::state::usage_state::{TerminalFlight, clean_mcp_tool_name, is_mcp_noise_inflight};
+use std::collections::VecDeque;
+use zenpie_api::{InFlightRequest, RequestPhase};
+
+pub const MAX_ACTIVE_FLIGHT_AGE_MS: u64 = 15 * 60 * 1_000;
+
+pub const FAST_TERMINAL_PULSE_WINDOW_MS: u64 = 2_000;
+
+pub const SEEN_TERMINAL_CAP: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowDirection {
+    Forward,
+
+    Reverse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PulseLeg {
+    IngressOutbound,
+    EgressOutbound,
+    EgressReturn,
+    IngressReturn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RippleKind {
+    Outbound,
+    Return,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimationCadence {
+    ActiveLive,
+
+    Exiting,
+
+    Idle,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowFlight {
+    pub request_id: String,
+    pub agent_key: String,
+    pub provider_key: String,
+    pub model_label: String,
+    pub phase: RequestPhase,
+    pub active_tool: Option<String>,
+    pub output_tokens_est: Option<u64>,
+    pub is_error: bool,
+    pub spawned_at: f64,
+    pub phase_since_secs: f64,
+
+    pub completed_at: Option<f64>,
+}
+
+impl FlowFlight {
+    #[inline]
+    pub fn is_cancelled(&self) -> bool {
+        self.phase == RequestPhase::Cancelled
+    }
+
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        self.completed_at.is_none() && !self.phase.is_terminal()
+    }
+
+    #[inline]
+    pub fn is_exiting(&self, now_secs: f64) -> bool {
+        self.completed_at
+            .is_some_and(|done| (now_secs - done).max(0.0) < f64::from(COMPLETION_EXIT_SECS))
+    }
+
+    #[inline]
+    pub fn is_alive(&self, now_secs: f64) -> bool {
+        self.is_active() || self.is_exiting(now_secs)
+    }
+
+    pub fn opacity(&self, now_secs: f64) -> f32 {
+        let Some(done) = self.completed_at else {
+            return 1.0;
+        };
+        let elapsed = (now_secs - done).max(0.0) as f32;
+        let prog = (elapsed / COMPLETION_EXIT_SECS).clamp(0.0, 1.0);
+        (1.0 - ease_out_cubic(prog)).clamp(0.0, 1.0)
+    }
+
+    pub fn phase_elapsed_secs(&self, now_secs: f64) -> u64 {
+        (now_secs - self.phase_since_secs).max(0.0).floor() as u64
+    }
+
+    pub fn thinking_breath(&self, now_secs: f64) -> f32 {
+        if !self.is_active() || self.phase != RequestPhase::Thinking {
+            return 0.0;
+        }
+        let age = (now_secs - self.phase_since_secs).max(0.0) as f32;
+        0.72 + 0.28 * (age * std::f32::consts::TAU / 1.8).sin()
+    }
+
+    pub fn cycle_t(&self, now_secs: f64) -> f32 {
+        let age = (now_secs - self.spawned_at).max(0.0) as f32;
+        (age % LIVE_PULSE_CYCLE_SECS) / LIVE_PULSE_CYCLE_SECS
+    }
+
+    pub fn pulse_leg(&self, now_secs: f64) -> Option<(PulseLeg, f32)> {
+        if !self.is_active() || self.is_error {
+            return None;
+        }
+        let scaled = self.cycle_t(now_secs) * 4.0;
+        let leg = scaled.floor().min(3.0) as u8;
+        let eased = ease_in_out_cubic(scaled - f32::from(leg));
+        match leg {
+            0 => Some((PulseLeg::IngressOutbound, eased)),
+            1 => Some((PulseLeg::EgressOutbound, eased)),
+            2 => Some((PulseLeg::EgressReturn, 1.0 - eased)),
+            _ => Some((PulseLeg::IngressReturn, 1.0 - eased)),
+        }
+    }
+
+    pub fn phase_badge(&self, now_secs: f64) -> String {
+        if self.is_cancelled() {
+            return "已取消".into();
+        }
+        if self.is_error {
+            return "请求失败".into();
+        }
+        if !self.is_active() {
+            return "已完成".into();
+        }
+        match self.phase {
+            RequestPhase::Routing => "等待响应".into(),
+            RequestPhase::Thinking => {
+                let secs = self.phase_elapsed_secs(now_secs).max(1);
+                format!("思考中 · {secs}s")
+            }
+            RequestPhase::ToolCalling => match self
+                .active_tool
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(tool) => {
+                    let cleaned = clean_mcp_tool_name(tool).unwrap_or_else(|| tool.to_string());
+                    let short = short_model_label(&cleaned).unwrap_or(cleaned);
+                    format!("调用 {short}")
+                }
+                None => "调用工具".into(),
+            },
+            RequestPhase::Answering => match self.output_tokens_est.filter(|&v| v > 0) {
+                Some(toks) => format!("回答中 · {toks} tok"),
+                None => "回答中".into(),
+            },
+            RequestPhase::Completed => "已完成".into(),
+            RequestPhase::Cancelled => "已取消".into(),
+            RequestPhase::Failed => "请求失败".into(),
+            _ => "处理中".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HubRipple {
+    pub spawned_at: f64,
+    pub kind: RippleKind,
+}
+
+impl HubRipple {
+    #[inline]
+    pub fn progress(&self, now_secs: f64) -> Option<f32> {
+        let age = (now_secs - self.spawned_at).max(0.0) as f32;
+        (age <= HUB_RIPPLE_SECS).then(|| ease_out_cubic(age / HUB_RIPPLE_SECS))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NodeVisualState {
+    pub active_intensity: f32,
+    pub thinking_intensity: f32,
+    pub tool_intensity: f32,
+    pub return_intensity: f32,
+    pub error_intensity: f32,
+    pub opacity: f32,
+    pub is_live: bool,
+    pub phase_badge: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SocketFlashState {
+    pub ingress_outbound: f32,
+    pub ingress_return: f32,
+    pub egress_outbound: f32,
+    pub egress_return: f32,
+}
+
+pub fn inflight_provider_key(f: &InFlightRequest) -> String {
+    let raw = f.provider.as_deref().unwrap_or_default().trim();
+    if f.kind == "mcp" {
+        let lower = raw.to_ascii_lowercase();
+        if raw.is_empty()
+            || raw == "—"
+            || raw == "-"
+            || lower == "mcp"
+            || lower.starts_with("mcp-")
+            || lower.starts_with("tools-")
+            || lower.starts_with("mcp:")
+        {
+            return "mcp".into();
+        }
+    }
+    canonical_provider_key(raw)
+}
+
+pub fn is_stale_inflight(item: &InFlightRequest, now_unix_ms: u64) -> bool {
+    item.started_at_ms > 0
+        && now_unix_ms.saturating_sub(item.started_at_ms) > MAX_ACTIVE_FLIGHT_AGE_MS
+}
+
+pub fn clean_flight_target_label(item: &InFlightRequest) -> String {
+    if item.kind == "mcp" {
+        return item
+            .active_tool
+            .as_deref()
+            .and_then(clean_mcp_tool_name)
+            .or_else(|| item.model.as_deref().and_then(clean_mcp_tool_name))
+            .and_then(|clean| long_model_label(&clean))
+            .unwrap_or_default();
+    }
+    item.model
+        .as_deref()
+        .and_then(long_model_label)
+        .or_else(|| {
+            item.active_tool
+                .as_deref()
+                .and_then(clean_mcp_tool_name)
+                .and_then(|clean| long_model_label(&clean))
+        })
+        .unwrap_or_default()
+}
+
+pub fn clean_flight_active_tool(item: &InFlightRequest) -> Option<String> {
+    if item.kind == "mcp" {
+        item.active_tool
+            .as_deref()
+            .and_then(clean_mcp_tool_name)
+            .or_else(|| item.model.as_deref().and_then(clean_mcp_tool_name))
+    } else {
+        item.active_tool.clone()
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct FlowEngine {
+    pub flights: Vec<FlowFlight>,
+    pub ripples: Vec<HubRipple>,
+    pub seen_terminal_ids: VecDeque<String>,
+    pub halo_angle_deg: f32,
+    pub last_tick_secs: Option<f64>,
+}
+
+impl FlowEngine {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record_seen_terminal(&mut self, request_id: &str) {
+        if request_id.is_empty() || self.seen_terminal_ids.iter().any(|id| id == request_id) {
+            return;
+        }
+        self.seen_terminal_ids.push_back(request_id.to_string());
+        while self.seen_terminal_ids.len() > SEEN_TERMINAL_CAP {
+            self.seen_terminal_ids.pop_front();
+        }
+    }
+
+    pub fn sync_inflight(
+        &mut self,
+        inflight: &[InFlightRequest],
+        recent_terminal: &VecDeque<TerminalFlight>,
+        now_secs: f64,
+        now_unix_ms: u64,
+    ) {
+        let mut newly_finished: Vec<String> = Vec::new();
+        for existing in &mut self.flights {
+            if existing.completed_at.is_some() {
+                continue;
+            }
+            let still_running = inflight.iter().any(|f| {
+                f.request_id == existing.request_id
+                    && !f.phase.is_terminal()
+                    && !is_mcp_noise_inflight(f)
+                    && !is_stale_inflight(f, now_unix_ms)
+            });
+            if !still_running {
+                let term = recent_terminal
+                    .iter()
+                    .rev()
+                    .find(|t| t.req.request_id == existing.request_id);
+                let cancelled = term.is_some_and(|t| t.req.phase == RequestPhase::Cancelled);
+                let failed = !cancelled
+                    && term.is_some_and(|t| t.is_error || t.req.phase == RequestPhase::Failed);
+                if let Some(t) = term {
+                    let pkey = inflight_provider_key(&t.req);
+                    if existing.provider_key == "upstream" && !pkey.is_empty() && pkey != "upstream"
+                    {
+                        existing.provider_key = pkey;
+                    }
+                    if existing.model_label.is_empty() {
+                        let label = clean_flight_target_label(&t.req);
+                        if !label.is_empty() {
+                            existing.model_label = label;
+                        }
+                    }
+                }
+                existing.is_error = failed;
+                existing.phase = if cancelled {
+                    RequestPhase::Cancelled
+                } else if failed {
+                    RequestPhase::Failed
+                } else {
+                    RequestPhase::Completed
+                };
+                existing.completed_at = Some(now_secs);
+                newly_finished.push(existing.request_id.clone());
+                if failed {
+                    self.ripples.push(HubRipple {
+                        spawned_at: now_secs,
+                        kind: RippleKind::Error,
+                    });
+                }
+            }
+        }
+        for id in newly_finished {
+            self.record_seen_terminal(&id);
+        }
+
+        for item in inflight {
+            if item.request_id.trim().is_empty()
+                || item.phase.is_terminal()
+                || is_mcp_noise_inflight(item)
+                || is_stale_inflight(item, now_unix_ms)
+                || self
+                    .seen_terminal_ids
+                    .iter()
+                    .any(|id| id == &item.request_id)
+            {
+                continue;
+            }
+            let agent_key = canonical_agent_key(item.agent.as_deref().unwrap_or_default());
+            let provider_key = inflight_provider_key(item);
+            let model_label = clean_flight_target_label(item);
+            let active_tool = clean_flight_active_tool(item);
+            let phase_age_secs = if item.phase_since_ms > 0 {
+                now_unix_ms.saturating_sub(item.phase_since_ms) as f64 / 1000.0
+            } else {
+                0.0
+            };
+
+            if let Some(existing) = self
+                .flights
+                .iter_mut()
+                .find(|f| f.request_id == item.request_id)
+            {
+                let prev_phase = existing.phase;
+                existing.agent_key = agent_key;
+                if !provider_key.is_empty() && provider_key != "upstream" {
+                    existing.provider_key = provider_key;
+                }
+                if !model_label.is_empty() {
+                    existing.model_label = model_label;
+                }
+                let regressed_to_routing =
+                    existing.phase != RequestPhase::Routing && item.phase == RequestPhase::Routing;
+                if !regressed_to_routing {
+                    existing.phase = item.phase;
+                    existing.active_tool = active_tool;
+                    existing.output_tokens_est = item.output_tokens_est;
+                }
+                existing.is_error = false;
+                existing.completed_at = None;
+                if prev_phase != existing.phase {
+                    existing.phase_since_secs = (now_secs - phase_age_secs).max(0.0);
+                    if existing.phase == RequestPhase::Answering {
+                        self.ripples.push(HubRipple {
+                            spawned_at: now_secs,
+                            kind: RippleKind::Return,
+                        });
+                    }
+                }
+            } else {
+                let spawned_age = if item.started_at_ms > 0 {
+                    (now_unix_ms.saturating_sub(item.started_at_ms) as f64 / 1000.0).min(600.0)
+                } else {
+                    0.0
+                };
+                self.flights.push(FlowFlight {
+                    request_id: item.request_id.clone(),
+                    agent_key,
+                    provider_key,
+                    model_label,
+                    phase: item.phase,
+                    active_tool,
+                    output_tokens_est: item.output_tokens_est,
+                    is_error: false,
+                    spawned_at: (now_secs - spawned_age).max(0.0),
+                    phase_since_secs: (now_secs - phase_age_secs).max(0.0),
+                    completed_at: None,
+                });
+                self.ripples.push(HubRipple {
+                    spawned_at: now_secs,
+                    kind: if item.phase == RequestPhase::Answering {
+                        RippleKind::Return
+                    } else {
+                        RippleKind::Outbound
+                    },
+                });
+            }
+        }
+
+        for term in recent_terminal {
+            let req = &term.req;
+            if req.request_id.trim().is_empty()
+                || self
+                    .seen_terminal_ids
+                    .iter()
+                    .any(|id| id == &req.request_id)
+            {
+                continue;
+            }
+            if self.flights.iter().any(|f| f.request_id == req.request_id) {
+                self.record_seen_terminal(&req.request_id);
+                continue;
+            }
+            self.record_seen_terminal(&req.request_id);
+            if is_mcp_noise_inflight(req) {
+                continue;
+            }
+            if term.recorded_at_ms > 0
+                && now_unix_ms.saturating_sub(term.recorded_at_ms) > FAST_TERMINAL_PULSE_WINDOW_MS
+            {
+                continue;
+            }
+            let agent_key = canonical_agent_key(req.agent.as_deref().unwrap_or_default());
+            let provider_key = inflight_provider_key(req);
+            let model_label = clean_flight_target_label(req);
+            let active_tool = clean_flight_active_tool(req);
+            let cancelled = req.phase == RequestPhase::Cancelled;
+            let is_error = !cancelled && (term.is_error || req.phase == RequestPhase::Failed);
+            self.flights.push(FlowFlight {
+                request_id: req.request_id.clone(),
+                agent_key,
+                provider_key,
+                model_label,
+                phase: if cancelled {
+                    RequestPhase::Cancelled
+                } else if is_error {
+                    RequestPhase::Failed
+                } else {
+                    RequestPhase::Completed
+                },
+                active_tool,
+                output_tokens_est: req.output_tokens_est,
+                is_error,
+                spawned_at: now_secs,
+                phase_since_secs: now_secs,
+                completed_at: Some(now_secs),
+            });
+            if !cancelled {
+                self.ripples.push(HubRipple {
+                    spawned_at: now_secs,
+                    kind: if is_error {
+                        RippleKind::Error
+                    } else if req.kind == "mcp" {
+                        RippleKind::Outbound
+                    } else {
+                        RippleKind::Return
+                    },
+                });
+            }
+        }
+
+        if self.flights.len() > MAX_CONCURRENT_FLIGHTS {
+            let excess = self.flights.len() - MAX_CONCURRENT_FLIGHTS;
+            self.flights.drain(0..excess);
+        }
+    }
+
+    pub fn advance(&mut self, now_secs: f64) {
+        let dt = self
+            .last_tick_secs
+            .map(|prev| (now_secs - prev).clamp(0.0, 0.1) as f32)
+            .unwrap_or(0.0);
+        self.last_tick_secs = Some(now_secs);
+
+        self.flights.retain(|f| f.is_alive(now_secs));
+        self.ripples
+            .retain(|r| (now_secs - r.spawned_at).max(0.0) < f64::from(HUB_RIPPLE_SECS));
+
+        if self.has_live_flights() {
+            self.halo_angle_deg = (self.halo_angle_deg + 48.0 * dt) % 360.0;
+        }
+    }
+
+    pub fn has_live_flights(&self) -> bool {
+        self.flights.iter().any(FlowFlight::is_active)
+    }
+
+    pub fn repaint_cadence(&self, now_secs: f64) -> AnimationCadence {
+        if self.has_live_flights()
+            || self
+                .ripples
+                .iter()
+                .any(|r| (now_secs - r.spawned_at).max(0.0) < f64::from(HUB_RIPPLE_SECS))
+        {
+            AnimationCadence::ActiveLive
+        } else if self.flights.iter().any(|f| f.is_exiting(now_secs)) {
+            AnimationCadence::Exiting
+        } else {
+            AnimationCadence::Idle
+        }
+    }
+
+    pub fn halo_angle_deg(&self) -> f32 {
+        self.halo_angle_deg
+    }
+
+    pub fn flights(&self) -> &[FlowFlight] {
+        &self.flights
+    }
+
+    pub fn ripples(&self) -> &[HubRipple] {
+        &self.ripples
+    }
+}
+
+fn node_state_from_flights(
+    flights: &[FlowFlight],
+    now_secs: f64,
+    overwrite_badge: bool,
+    matches: impl Fn(&FlowFlight) -> bool,
+) -> NodeVisualState {
+    let mut st = NodeVisualState::default();
+    for f in flights
+        .iter()
+        .filter(|f| matches(f) && f.is_alive(now_secs))
+    {
+        let op = f.opacity(now_secs);
+        st.opacity = st.opacity.max(op);
+        if f.is_active() {
+            st.is_live = true;
+            if overwrite_badge || st.phase_badge.is_none() {
+                st.phase_badge = Some(f.phase_badge(now_secs));
+            }
+        }
+        if f.is_error {
+            st.error_intensity = st.error_intensity.max(op);
+        } else {
+            match f.phase {
+                RequestPhase::Answering | RequestPhase::Completed => {
+                    st.return_intensity = st.return_intensity.max(op)
+                }
+                RequestPhase::Thinking => {
+                    st.thinking_intensity = st.thinking_intensity.max(f.thinking_breath(now_secs))
+                }
+                RequestPhase::ToolCalling | RequestPhase::Cancelled => {
+                    st.tool_intensity = st.tool_intensity.max(op)
+                }
+                _ => st.active_intensity = st.active_intensity.max(op),
+            }
+        }
+    }
+    st
+}
+
+pub fn agent_state_from_flights(
+    flights: &[FlowFlight],
+    agent_key: &str,
+    now_secs: f64,
+) -> NodeVisualState {
+    node_state_from_flights(flights, now_secs, false, |f| f.agent_key == agent_key)
+}
+
+pub fn provider_state_from_flights(
+    flights: &[FlowFlight],
+    provider_key: &str,
+    now_secs: f64,
+) -> NodeVisualState {
+    node_state_from_flights(flights, now_secs, true, |f| f.provider_key == provider_key)
+}
+
+pub fn socket_flashes_from_flights(flights: &[FlowFlight], now_secs: f64) -> SocketFlashState {
+    let mut s = SocketFlashState::default();
+    for f in flights {
+        if !f.is_alive(now_secs) {
+            continue;
+        }
+        let op = f.opacity(now_secs);
+        match f.phase {
+            RequestPhase::Routing => {
+                s.ingress_outbound = s.ingress_outbound.max(0.75 * op);
+                s.egress_outbound = s.egress_outbound.max(0.65 * op);
+            }
+            RequestPhase::Thinking => {
+                s.egress_outbound = s.egress_outbound.max(0.55 * f.thinking_breath(now_secs));
+            }
+            RequestPhase::ToolCalling => {
+                s.egress_outbound = s.egress_outbound.max(0.80 * op);
+            }
+            RequestPhase::Answering | RequestPhase::Completed => {
+                s.egress_return = s.egress_return.max(0.80 * op);
+                s.ingress_return = s.ingress_return.max(0.80 * op);
+            }
+            RequestPhase::Failed => {
+                s.ingress_outbound = s.ingress_outbound.max(0.60 * op);
+            }
+            _ => {}
+        }
+    }
+    s
+}
+
+pub fn hub_charge_from_flights(flights: &[FlowFlight], now_secs: f64) -> (f32, f32) {
+    let mut outbound: f32 = 0.0;
+    let mut returning: f32 = 0.0;
+    for f in flights {
+        if f.is_error || f.is_cancelled() || !f.is_alive(now_secs) {
+            continue;
+        }
+        let op = f.opacity(now_secs);
+        match f.phase {
+            RequestPhase::Answering | RequestPhase::Completed => {
+                returning = returning.max(0.85 * op);
+            }
+            RequestPhase::Thinking => {
+                outbound = outbound.max(0.65 * f.thinking_breath(now_secs));
+            }
+            _ => {
+                outbound = outbound.max(0.85 * op);
+            }
+        }
+    }
+    (outbound.clamp(0.0, 1.0), returning.clamp(0.0, 1.0))
+}

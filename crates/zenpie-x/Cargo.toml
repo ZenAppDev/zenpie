@@ -3,14 +3,11 @@ name = "zenpie-x"
 description = "三平台系统原语（原子写、目录、IPC、代理、TLS、归档、OTA 与跨设备同步）"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-base64.workspace = true
-dunce.workspace = true
 flate2.workspace = true
 graviola.workspace = true
 reqwest.workspace = true
@@ -19,21 +16,10 @@ rustls-graviola.workspace = true
 rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-subtle.workspace = true
-tar.workspace = true
-tempfile.workspace = true
-thiserror.workspace = true
 tokio.workspace = true
 toml_edit.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
 webpki-roots.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-zip.workspace = true
-
-[dev-dependencies]
-zip.workspace = true
 
 [lints]
 workspace = true

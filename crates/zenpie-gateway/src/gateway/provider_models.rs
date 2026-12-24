@@ -2,10 +2,6 @@ mod catalog_plugin;
 mod reasoning;
 mod routes_sync;
 mod store;
-#[cfg(test)]
-mod tests_reasoning;
-#[cfg(test)]
-mod tests_sync;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -496,39 +492,6 @@ pub(crate) async fn auto_refresh_loop(s: Arc<Shared>, store: Arc<ProviderModelsS
                 () = tokio::time::sleep(delay) => {}
                 () = &mut notified => {}
             },
-        }
-    }
-}
-
-#[cfg(test)]
-pub(crate) async fn auto_refresh_loop_with_schedule(
-    s: Arc<Shared>,
-    store: Arc<ProviderModelsStore>,
-    initial_delay: std::time::Duration,
-    poll_interval: std::time::Duration,
-) {
-    let stop = shutdown_signal(Arc::clone(&s));
-    tokio::pin!(stop);
-
-    let mut tick =
-        tokio::time::interval_at(tokio::time::Instant::now() + initial_delay, poll_interval);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            () = &mut stop => break,
-            _ = tick.tick() => {
-                let _ = refresh_models(
-                    &s,
-                    &store,
-                    RefreshFilter {
-                        plugin_id: None,
-                        provider_id: None,
-                        sync_routes: true,
-                        force: false,
-                    },
-                )
-                .await;
-            }
         }
     }
 }

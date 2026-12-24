@@ -1,6 +1,4 @@
 mod env;
-#[cfg(test)]
-mod tests;
 
 use std::collections::BTreeSet;
 

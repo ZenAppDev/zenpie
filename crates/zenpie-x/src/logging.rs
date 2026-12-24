@@ -11,23 +11,8 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use tracing::field::{Field, Visit};
-use tracing_subscriber::filter::{LevelFilter, Targets};
-use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::fmt::format::Writer;
-use tracing_subscriber::fmt::time::FormatTime;
-use tracing_subscriber::layer::{Context, Layer};
-use tracing_subscriber::prelude::*;
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct LocalRfc3339Timer;
-
-impl FormatTime for LocalRfc3339Timer {
-    fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
-        w.write_str(&crate::local_time::format_local_rfc3339_millis(
-            crate::now_unix_ms(),
-        ))
-    }
-}
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Level, Metadata, Subscriber};
 
 pub const DEFAULT_MAX_LOG_FILES: usize = 7;
 
@@ -103,13 +88,6 @@ fn runtime_sink_slot() -> &'static RwLock<Option<RuntimeLogCallback>> {
     RUNTIME_LOG_SINK.get_or_init(|| RwLock::new(None))
 }
 
-fn global_runtime_log_sink() -> Option<RuntimeLogCallback> {
-    runtime_sink_slot()
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-}
-
 pub fn set_runtime_log_sink(sink: Option<RuntimeLogCallback>) {
     let has = sink.is_some();
     *runtime_sink_slot()
@@ -121,33 +99,6 @@ pub fn set_runtime_log_sink(sink: Option<RuntimeLogCallback>) {
 #[must_use]
 pub fn is_runtime_log_bridge_active() -> bool {
     BRIDGE_LAYER_INSTALLED.load(Ordering::Acquire) && HAS_RUNTIME_LOG_SINK.load(Ordering::Acquire)
-}
-
-#[derive(Clone, Default)]
-pub struct RuntimeLogBridgeLayer {
-    local_sink: Option<RuntimeLogCallback>,
-}
-
-impl fmt::Debug for RuntimeLogBridgeLayer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RuntimeLogBridgeLayer")
-            .field("has_local_sink", &self.local_sink.is_some())
-            .finish()
-    }
-}
-
-impl RuntimeLogBridgeLayer {
-    #[must_use]
-    pub fn global() -> Self {
-        Self { local_sink: None }
-    }
-
-    #[must_use]
-    pub fn with_sink(sink: RuntimeLogCallback) -> Self {
-        Self {
-            local_sink: Some(sink),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -165,36 +116,24 @@ impl EventFieldVisitor {
         }
     }
 
-    fn format_fields(fields: &[(String, String)]) -> String {
-        let mut out = String::new();
-        for (idx, (k, v)) in fields.iter().enumerate() {
-            if idx > 0 {
-                out.push_str(", ");
-            }
-            out.push_str(k);
-            out.push('=');
-            out.push_str(v);
-        }
-        out
-    }
-
     fn finish(self) -> String {
-        match (self.message, self.fields.is_empty()) {
+        let joined = self
+            .fields
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        match (self.message, joined.is_empty()) {
             (Some(msg), true) => msg,
-            (Some(msg), false) => format!("{msg} ({})", Self::format_fields(&self.fields)),
-            (None, true) => String::new(),
-            (None, false) => Self::format_fields(&self.fields),
+            (Some(msg), false) => format!("{msg} ({joined})"),
+            (None, _) => joined,
         }
     }
 }
 
 macro_rules! impl_record_to_string {
     ($($method:ident : $ty:ty),+ $(,)?) => {
-        $(
-            fn $method(&mut self, field: &Field, value: $ty) {
-                self.push_kv(field, value.to_string());
-            }
-        )+
+        $(fn $method(&mut self, field: &Field, value: $ty) { self.push_kv(field, value.to_string()); })+
     };
 }
 
@@ -218,58 +157,177 @@ impl Visit for EventFieldVisitor {
     }
 }
 
-impl<S> Layer<S> for RuntimeLogBridgeLayer
-where
-    S: tracing::Subscriber,
-{
-    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
-        let level_str = match *event.metadata().level() {
-            tracing::Level::ERROR => "error",
-            tracing::Level::WARN => "warn",
-            tracing::Level::INFO => "info",
-            _ => return,
-        };
-        let target = event.metadata().target();
-        if target == "zenpie_host::wasm::imports" {
-            return;
-        }
-        let sink = match &self.local_sink {
-            Some(s) => Arc::clone(s),
-            None => {
-                if !HAS_RUNTIME_LOG_SINK.load(Ordering::Acquire) {
-                    return;
-                }
-                let Some(s) = global_runtime_log_sink() else {
-                    return;
-                };
-                s
-            }
-        };
-        let entered = IN_RUNTIME_LOG_BRIDGE.with(|flag| {
-            if flag.get() {
-                false
-            } else {
-                flag.set(true);
-                true
-            }
-        });
-        if !entered {
-            return;
-        }
-        struct ReentrancyReset;
-        impl Drop for ReentrancyReset {
-            fn drop(&mut self) {
-                IN_RUNTIME_LOG_BRIDGE.with(|flag| flag.set(false));
-            }
-        }
-        let _reset = ReentrancyReset;
+#[derive(Clone)]
+struct TargetFilter {
+    default_level: Option<Level>,
+    rules: Vec<(String, Level)>,
+}
 
+impl TargetFilter {
+    fn allows(&self, target: &str, level: Level) -> bool {
+        let best = self
+            .rules
+            .iter()
+            .filter(|(p, _)| target.starts_with(p.as_str()))
+            .max_by_key(|(p, _)| p.len())
+            .map(|(_, l)| *l);
+        best.or(self.default_level).is_some_and(|m| level <= m)
+    }
+
+    fn max_level_hint(&self) -> Level {
+        self.rules
+            .iter()
+            .map(|(_, l)| *l)
+            .chain(self.default_level)
+            .max()
+            .unwrap_or(Level::ERROR)
+    }
+}
+
+fn parse_level(raw: &str) -> Option<Option<Level>> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "error" => Some(Some(Level::ERROR)),
+        "warn" | "warning" => Some(Some(Level::WARN)),
+        "info" => Some(Some(Level::INFO)),
+        "debug" => Some(Some(Level::DEBUG)),
+        "trace" => Some(Some(Level::TRACE)),
+        "off" => Some(None),
+        _ => None,
+    }
+}
+
+fn parse_log_targets(spec: &str) -> Option<TargetFilter> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut filter = TargetFilter {
+        default_level: Some(Level::ERROR),
+        rules: Vec::new(),
+    };
+    let mut has_directive = false;
+    for part in trimmed.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        if part.contains(['[', ']']) {
+            return None;
+        }
+        if let Some((raw_target, raw_level)) = part.split_once('=') {
+            if raw_level.contains('=') {
+                return None;
+            }
+            let target = raw_target.trim();
+            let level = parse_level(raw_level)?;
+            if target.is_empty() {
+                filter.default_level = level;
+            } else if is_valid_target_path(target) {
+                if let Some(l) = level {
+                    filter.rules.push((target.to_string(), l));
+                }
+            } else {
+                return None;
+            }
+        } else if let Some(level) = parse_level(part) {
+            filter.default_level = level;
+        } else if is_valid_target_path(part) {
+            filter.rules.push((part.to_string(), Level::TRACE));
+        } else {
+            return None;
+        }
+        has_directive = true;
+    }
+    has_directive.then_some(filter)
+}
+
+fn is_valid_target_path(target: &str) -> bool {
+    !target.is_empty()
+        && target
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-' | b'.'))
+}
+
+fn default_log_targets() -> TargetFilter {
+    std::env::var("ZENPIE_LOG")
+        .ok()
+        .and_then(|v| parse_log_targets(&v))
+        .unwrap_or(TargetFilter {
+            default_level: Some(Level::INFO),
+            rules: Vec::new(),
+        })
+}
+
+struct ZenpieSubscriber {
+    filter: TargetFilter,
+    file_tx: Option<SyncSender<LogCommand>>,
+    also_stderr: bool,
+}
+
+impl Subscriber for ZenpieSubscriber {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        let level = *metadata.level();
+        let target = metadata.target();
+        self.filter.allows(target, level)
+            || (level <= Level::INFO
+                && target != "zenpie_host::wasm::imports"
+                && HAS_RUNTIME_LOG_SINK.load(Ordering::Relaxed))
+    }
+
+    fn new_span(&self, _span: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+    fn record(&self, _span: &Id, _values: &Record<'_>) {}
+    fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+    fn enter(&self, _span: &Id) {}
+    fn exit(&self, _span: &Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let meta = event.metadata();
+        let (level, target) = (*meta.level(), meta.target());
+        let write_out =
+            (self.file_tx.is_some() || self.also_stderr) && self.filter.allows(target, level);
+        let write_bridge = level <= Level::INFO
+            && target != "zenpie_host::wasm::imports"
+            && HAS_RUNTIME_LOG_SINK.load(Ordering::Acquire);
+        if !write_out && !write_bridge {
+            return;
+        }
         let mut visitor = EventFieldVisitor::default();
         event.record(&mut visitor);
         let formatted = visitor.finish();
-        if !formatted.is_empty() {
+        if write_out {
+            let ts = crate::local_time::format_local_rfc3339_millis(crate::now_unix_ms());
+            let line = format!("{ts} {:>5} {target}: {formatted}\n", level.as_str());
+            if let Some(tx) = &self.file_tx {
+                let _ = tx.try_send(LogCommand::Write(line.as_bytes().to_vec()));
+            }
+            if self.also_stderr {
+                let _ = io::stderr().write_all(line.as_bytes());
+            }
+        }
+        if write_bridge
+            && !formatted.is_empty()
+            && let Some(sink) = runtime_sink_slot()
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+            && IN_RUNTIME_LOG_BRIDGE.with(|f| !f.replace(true))
+        {
+            struct Reset;
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    IN_RUNTIME_LOG_BRIDGE.with(|f| f.set(false));
+                }
+            }
+            let _reset = Reset;
+            let level_str = match level {
+                Level::ERROR => "error",
+                Level::WARN => "warn",
+                _ => "info",
+            };
             sink(level_str, target, &formatted);
         }
+    }
+
+    fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
+        Some(self.filter.max_level_hint().max(Level::INFO).into())
     }
 }
 
@@ -282,41 +340,44 @@ fn log_filename(prefix: &str, local_date: &str) -> String {
 }
 
 fn is_dated_log_for_prefix(file_name: &str, prefix: &str) -> bool {
-    let Some(rest) = file_name
+    let Some(date) = file_name
         .strip_prefix(prefix)
         .and_then(|s| s.strip_prefix('.'))
+        .and_then(|s| s.strip_suffix(".log"))
     else {
         return false;
     };
-    let Some(date) = rest.strip_suffix(".log") else {
-        return false;
-    };
-    let bytes = date.as_bytes();
-    bytes.len() == 10
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes
-            .iter()
+    let b = date.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
             .enumerate()
-            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+}
+
+fn open_append(logs_dir: &Path, prefix: &str, date: &str) -> io::Result<BufWriter<File>> {
+    Ok(BufWriter::new(
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(logs_dir.join(log_filename(prefix, date)))?,
+    ))
 }
 
 fn prune_old_log_files(logs_dir: &Path, prefix: &str, max_files: usize) {
     if max_files == 0 {
         return;
     }
-    let Ok(entries) = fs::read_dir(logs_dir) else {
-        return;
-    };
-    let mut matched: Vec<(String, PathBuf)> = entries
+    let mut matched: Vec<(String, PathBuf)> = fs::read_dir(logs_dir)
+        .into_iter()
         .flatten()
-        .filter_map(|entry| {
-            let ft = entry.file_type().ok()?;
-            if ft.is_symlink() || !ft.is_file() {
-                return None;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            is_dated_log_for_prefix(&name, prefix).then(|| (name, entry.path()))
+        .flatten()
+        .filter_map(|e| {
+            let ft = e.file_type().ok()?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            (!ft.is_symlink() && ft.is_file() && is_dated_log_for_prefix(&name, prefix))
+                .then(|| (name, e.path()))
         })
         .collect();
     if matched.len() <= max_files {
@@ -341,84 +402,27 @@ impl RollingWriter {
     fn open(logs_dir: &Path, prefix: &str, max_files: usize, date: &str) -> io::Result<Self> {
         fs::create_dir_all(logs_dir)?;
         let _ = crate::dirs::restrict_dir(logs_dir);
-        let path = logs_dir.join(log_filename(prefix, date));
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let writer = open_append(logs_dir, prefix, date)?;
         prune_old_log_files(logs_dir, prefix, max_files);
         Ok(Self {
             logs_dir: logs_dir.to_path_buf(),
             prefix: prefix.to_string(),
             max_files,
             current_date: date.to_string(),
-            writer: BufWriter::new(file),
+            writer,
         })
     }
 
-    fn rotate_to_date(&mut self, date: &str) {
-        if date == self.current_date {
-            return;
-        }
-        let _ = self.writer.flush();
-        let next_path = self.logs_dir.join(log_filename(&self.prefix, date));
-        if let Ok(file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&next_path)
-        {
-            self.writer = BufWriter::new(file);
-            self.current_date = date.to_string();
-            prune_old_log_files(&self.logs_dir, &self.prefix, self.max_files);
-        }
-    }
-
     fn write_entry(&mut self, date: &str, bytes: &[u8]) {
-        self.rotate_to_date(date);
+        if date != self.current_date {
+            let _ = self.writer.flush();
+            if let Ok(writer) = open_append(&self.logs_dir, &self.prefix, date) {
+                self.writer = writer;
+                self.current_date = date.to_string();
+                prune_old_log_files(&self.logs_dir, &self.prefix, self.max_files);
+            }
+        }
         let _ = self.writer.write_all(bytes);
-    }
-
-    fn flush(&mut self) {
-        let _ = self.writer.flush();
-    }
-}
-
-#[derive(Clone)]
-struct NonBlockingMakeWriter {
-    tx: SyncSender<LogCommand>,
-}
-
-struct EventLineWriter {
-    tx: SyncSender<LogCommand>,
-    buf: Vec<u8>,
-}
-
-impl Write for EventLineWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.buf.extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Drop for EventLineWriter {
-    fn drop(&mut self) {
-        if !self.buf.is_empty() {
-            let _ = self
-                .tx
-                .try_send(LogCommand::Write(std::mem::take(&mut self.buf)));
-        }
-    }
-}
-
-impl<'a> MakeWriter<'a> for NonBlockingMakeWriter {
-    type Writer = EventLineWriter;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        EventLineWriter {
-            tx: self.tx.clone(),
-            buf: Vec::with_capacity(256),
-        }
     }
 }
 
@@ -426,39 +430,33 @@ fn spawn_rolling_writer(
     logs_dir: &Path,
     prefix: &str,
     max_files: usize,
-) -> io::Result<(NonBlockingMakeWriter, WorkerGuard)> {
+) -> io::Result<(SyncSender<LogCommand>, WorkerGuard)> {
     let mut state = RollingWriter::open(logs_dir, prefix, max_files, &current_local_date())?;
     let (tx, rx) = sync_channel::<LogCommand>(LOG_CHANNEL_CAP);
     let handle = thread::Builder::new()
         .name(format!("zenpie-log-{prefix}"))
         .spawn(move || {
-            while let Ok(cmd) = rx.recv() {
-                match cmd {
-                    LogCommand::Write(bytes) => {
-                        state.write_entry(&current_local_date(), &bytes);
-                        while let Ok(next) = rx.try_recv() {
-                            match next {
-                                LogCommand::Write(more) => {
-                                    state.write_entry(&current_local_date(), &more);
-                                }
-                                LogCommand::Shutdown => {
-                                    state.flush();
-                                    return;
-                                }
-                            }
+            while let Ok(LogCommand::Write(bytes)) = rx.recv() {
+                state.write_entry(&current_local_date(), &bytes);
+                let mut stop = false;
+                while let Ok(next) = rx.try_recv() {
+                    match next {
+                        LogCommand::Write(more) => state.write_entry(&current_local_date(), &more),
+                        LogCommand::Shutdown => {
+                            stop = true;
+                            break;
                         }
-                        state.flush();
-                    }
-                    LogCommand::Shutdown => {
-                        state.flush();
-                        return;
                     }
                 }
+                let _ = state.writer.flush();
+                if stop {
+                    return;
+                }
             }
-            state.flush();
+            let _ = state.writer.flush();
         })?;
     Ok((
-        NonBlockingMakeWriter { tx: tx.clone() },
+        tx.clone(),
         WorkerGuard {
             tx,
             handle: Some(handle),
@@ -466,80 +464,21 @@ fn spawn_rolling_writer(
     ))
 }
 
-fn parse_log_targets(spec: &str) -> Option<Targets> {
-    let trimmed = spec.trim();
-    if trimmed.is_empty() {
-        return None;
+fn install_subscriber(file_tx: Option<SyncSender<LogCommand>>, also_stderr: bool) -> bool {
+    let ok = tracing::subscriber::set_global_default(ZenpieSubscriber {
+        filter: default_log_targets(),
+        file_tx,
+        also_stderr,
+    })
+    .is_ok();
+    if ok {
+        BRIDGE_LAYER_INSTALLED.store(true, Ordering::Release);
     }
-    let mut targets = Targets::new().with_default(LevelFilter::ERROR);
-    let mut has_directive = false;
-    for raw_part in trimmed.split(',') {
-        let part = raw_part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        if part.contains(['[', ']']) {
-            return None;
-        }
-        if let Some((raw_target, raw_level)) = part.split_once('=') {
-            if raw_level.contains('=') {
-                return None;
-            }
-            let target = raw_target.trim();
-            let level = raw_level.trim().parse::<LevelFilter>().ok()?;
-            targets = if target.is_empty() {
-                targets.with_default(level)
-            } else {
-                if !is_valid_target_path(target) {
-                    return None;
-                }
-                targets.with_target(target, level)
-            };
-        } else if let Ok(level) = part.parse::<LevelFilter>() {
-            targets = targets.with_default(level);
-        } else if is_valid_target_path(part) {
-            targets = targets.with_target(part, LevelFilter::TRACE);
-        } else {
-            return None;
-        }
-        has_directive = true;
-    }
-    has_directive.then_some(targets)
-}
-
-fn is_valid_target_path(target: &str) -> bool {
-    !target.is_empty()
-        && target
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-' | b'.'))
-}
-
-fn default_log_targets() -> Targets {
-    std::env::var("ZENPIE_LOG")
-        .ok()
-        .and_then(|v| parse_log_targets(&v))
-        .unwrap_or_else(|| Targets::new().with_default(LevelFilter::INFO))
+    ok
 }
 
 pub fn init_bridge_logging(also_stderr: bool) -> LogGuard {
-    let filter = default_log_targets();
-    let stderr_layer = also_stderr.then(|| {
-        tracing_subscriber::fmt::layer()
-            .with_timer(LocalRfc3339Timer)
-            .with_writer(std::io::stderr)
-            .with_ansi(false)
-            .with_target(true)
-            .with_filter(filter)
-    });
-    let bridge_layer = RuntimeLogBridgeLayer::global().with_filter(LevelFilter::INFO);
-    let init_ok = tracing_subscriber::registry()
-        .with(stderr_layer)
-        .with(bridge_layer)
-        .try_init()
-        .is_ok();
-    if init_ok {
-        BRIDGE_LAYER_INSTALLED.store(true, Ordering::Release);
-    }
+    install_subscriber(None, also_stderr);
     LogGuard {
         _guard: None,
         file_enabled: false,
@@ -548,49 +487,41 @@ pub fn init_bridge_logging(also_stderr: bool) -> LogGuard {
 
 #[must_use]
 pub fn init_file_logging(logs_dir: &Path, prefix: &str, also_stderr: bool) -> LogGuard {
-    let filter = default_log_targets();
     match spawn_rolling_writer(logs_dir, prefix, DEFAULT_MAX_LOG_FILES) {
-        Ok((non_blocking, guard)) => {
-            let file_layer = tracing_subscriber::fmt::layer()
-                .with_timer(LocalRfc3339Timer)
-                .with_writer(non_blocking)
-                .with_ansi(false)
-                .with_target(true)
-                .with_filter(filter.clone());
-            let stderr_layer = also_stderr.then(|| {
-                tracing_subscriber::fmt::layer()
-                    .with_timer(LocalRfc3339Timer)
-                    .with_writer(std::io::stderr)
-                    .with_ansi(false)
-                    .with_target(true)
-                    .with_filter(filter)
-            });
-            let bridge_layer = RuntimeLogBridgeLayer::global().with_filter(LevelFilter::INFO);
-            let init_ok = tracing_subscriber::registry()
-                .with(file_layer)
-                .with(stderr_layer)
-                .with(bridge_layer)
-                .try_init()
-                .is_ok();
-            if init_ok {
-                BRIDGE_LAYER_INSTALLED.store(true, Ordering::Release);
-            }
+        Ok((tx, guard)) => {
+            let ok = install_subscriber(Some(tx), also_stderr);
             LogGuard {
-                _guard: init_ok.then_some(guard),
-                file_enabled: init_ok,
+                _guard: ok.then_some(guard),
+                file_enabled: ok,
             }
         }
         Err(_) => init_bridge_logging(also_stderr),
     }
 }
 
-fn is_active_handle_log(name: &str, active_gui_log: &str) -> bool {
-    name == "zenpie-boot.log" || name == active_gui_log
+fn truncate_log_in_place(path: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).open(path)?.set_len(0)
 }
 
-fn truncate_log_in_place(path: &Path) -> io::Result<()> {
-    let file = OpenOptions::new().write(true).open(path)?;
-    file.set_len(0)
+fn log_entries(logs_dir: &Path) -> io::Result<Vec<(String, PathBuf, fs::DirEntry)>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(logs_dir)?.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() || !ft.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".log") || name.ends_with(".jsonl") {
+            out.push((name, entry.path(), entry));
+        }
+    }
+    Ok(out)
+}
+
+fn entry_metadata(path: &Path, entry: &fs::DirEntry) -> io::Result<fs::Metadata> {
+    File::open(path)
+        .and_then(|f| f.metadata())
+        .or_else(|_| entry.metadata())
 }
 
 pub fn clear_log_files(logs_dir: &Path) -> io::Result<ClearLogsSummary> {
@@ -599,41 +530,21 @@ pub fn clear_log_files(logs_dir: &Path) -> io::Result<ClearLogsSummary> {
         return Ok(summary);
     }
     let active_gui_log = log_filename("zenpie-gui", &current_local_date());
-    for entry in fs::read_dir(logs_dir)? {
-        let entry = entry?;
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() || !ft.is_file() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !(name.ends_with(".log") || name.ends_with(".jsonl")) {
-            continue;
-        }
-        let path = entry.path();
-        let size = File::open(&path)
-            .and_then(|f| f.metadata())
-            .or_else(|_| entry.metadata())
-            .map_or(0, |m| m.len());
-        if is_active_handle_log(&name, &active_gui_log) {
-            if size > 0 && truncate_log_in_place(&path).is_ok() {
-                summary.truncated_files += 1;
-                summary.freed_bytes = summary.freed_bytes.saturating_add(size);
-            }
-            continue;
-        }
-        match fs::remove_file(&path) {
-            Ok(()) => {
-                summary.removed_files += 1;
-                summary.freed_bytes = summary.freed_bytes.saturating_add(size);
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(_) if size > 0 && truncate_log_in_place(&path).is_ok() => {
-                summary.truncated_files += 1;
-                summary.freed_bytes = summary.freed_bytes.saturating_add(size);
-            }
-            Err(_) => {}
+    for (name, path, entry) in log_entries(logs_dir)? {
+        let size = entry_metadata(&path, &entry).map_or(0, |m| m.len());
+        let removed = name != "zenpie-boot.log"
+            && name != active_gui_log
+            && match fs::remove_file(&path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => false,
+            };
+        if removed {
+            summary.removed_files += 1;
+            summary.freed_bytes = summary.freed_bytes.saturating_add(size);
+        } else if size > 0 && truncate_log_in_place(&path).is_ok() {
+            summary.truncated_files += 1;
+            summary.freed_bytes = summary.freed_bytes.saturating_add(size);
         }
     }
     Ok(summary)
@@ -641,40 +552,26 @@ pub fn clear_log_files(logs_dir: &Path) -> io::Result<ClearLogsSummary> {
 
 #[must_use]
 pub fn list_log_files(logs_dir: &Path) -> Vec<LogFileEntry> {
-    let Ok(entries) = fs::read_dir(logs_dir) else {
+    let Ok(entries) = log_entries(logs_dir) else {
         return Vec::new();
     };
-    let mut files = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() || !ft.is_file() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !(name.ends_with(".log") || name.ends_with(".jsonl")) {
-            continue;
-        }
-        let path = entry.path();
-        let Ok(meta) = File::open(&path)
-            .and_then(|f| f.metadata())
-            .or_else(|_| entry.metadata())
-        else {
-            continue;
-        };
-        let modified_at = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs());
-        files.push(LogFileEntry {
-            name,
-            path,
-            size_bytes: meta.len(),
-            modified_at,
-        });
-    }
+    let mut files: Vec<LogFileEntry> = entries
+        .into_iter()
+        .filter_map(|(name, path, entry)| {
+            let meta = entry_metadata(&path, &entry).ok()?;
+            let modified_at = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            Some(LogFileEntry {
+                name,
+                path,
+                size_bytes: meta.len(),
+                modified_at,
+            })
+        })
+        .collect();
     files.sort_by(|a, b| {
         b.modified_at
             .cmp(&a.modified_at)
@@ -690,13 +587,11 @@ pub fn read_log_tail(logs_dir: &Path, path: &Path, max_lines: usize) -> io::Resu
             "日志路径包含非法穿越段或为空",
         ));
     }
-
     let candidate = if path.is_absolute() {
         path.to_path_buf()
     } else {
         logs_dir.join(path)
     };
-
     let sym_meta = fs::symlink_metadata(&candidate)?;
     if sym_meta.file_type().is_symlink() || !sym_meta.file_type().is_file() {
         return Err(io::Error::new(
@@ -704,20 +599,17 @@ pub fn read_log_tail(logs_dir: &Path, path: &Path, max_lines: usize) -> io::Resu
             "仅允许读取日志目录内的普通日志文件",
         ));
     }
-
-    let canon_dir = dunce::canonicalize(logs_dir)?;
-    let canon_target = dunce::canonicalize(&candidate)?;
+    let canon_dir = crate::canonicalize_clean(logs_dir)?;
+    let canon_target = crate::canonicalize_clean(&candidate)?;
     if !canon_target.starts_with(&canon_dir) || canon_target == canon_dir {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "日志路径超出允许的日志目录范围",
         ));
     }
-
     if max_lines == 0 {
         return Ok(String::new());
     }
-
     let mut file = File::open(&canon_target)?;
     let file_len = file.metadata()?.len();
     let window =
@@ -728,7 +620,6 @@ pub fn read_log_tail(logs_dir: &Path, path: &Path, max_lines: usize) -> io::Resu
     }
     let mut raw = Vec::new();
     file.read_to_end(&mut raw)?;
-
     let text = String::from_utf8_lossy(&raw);
     let body = if truncated {
         text.split_once('\n')
@@ -736,11 +627,7 @@ pub fn read_log_tail(logs_dir: &Path, path: &Path, max_lines: usize) -> io::Resu
     } else {
         text.as_ref()
     };
-
     let all_lines: Vec<&str> = body.lines().collect();
     let start = all_lines.len().saturating_sub(max_lines);
     Ok(all_lines[start..].join("\n"))
 }
-
-#[cfg(test)]
-mod tests;

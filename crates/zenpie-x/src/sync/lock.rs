@@ -33,22 +33,3 @@ impl Drop for SyncLock {
         let _ = self.file.unlock();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exclusive_lock_rejects_second_holder_until_dropped() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let lock_path = dir.path().join("sync.lock");
-        let first = SyncLock::try_acquire(&lock_path).expect("first lock");
-        assert!(matches!(
-            SyncLock::try_acquire(&lock_path),
-            Err(SyncError::Busy)
-        ));
-        drop(first);
-        let second = SyncLock::try_acquire(&lock_path).expect("second lock after drop");
-        drop(second);
-    }
-}

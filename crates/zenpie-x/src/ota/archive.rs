@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use crate::archive::{
     ArchiveError, ExtractTarget, STREAM_CHUNK_BYTES, TarGzExtractOptions, extract_tar_gz_with,
 };
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 use crate::archive::{copy_limited_with_sha256, validate_dir_path, validate_relative_path};
 
-use super::{AssetFamily, MAX_CHECKSUM_BYTES, OtaError};
+use super::{AssetFamily, MAX_CHECKSUM_BYTES, OtaError, io_path};
 
 pub(crate) const HASH_CHUNK_BYTES: usize = STREAM_CHUNK_BYTES;
 
@@ -22,7 +22,7 @@ pub struct ExtractedBinary {
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, OtaError> {
-    crate::crypto::sha256_file(path).map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))
+    crate::crypto::sha256_file(path).map_err(|e| io_path(path, e))
 }
 
 pub fn parse_checksum_sidecar(
@@ -31,9 +31,8 @@ pub fn parse_checksum_sidecar(
 ) -> Result<String, OtaError> {
     if bytes.len() > MAX_CHECKSUM_BYTES {
         return Err(OtaError::InvalidChecksum(format!(
-            "校验文件超过上限（{} > {} 字节）",
-            bytes.len(),
-            MAX_CHECKSUM_BYTES
+            "校验文件超过上限（{} > {MAX_CHECKSUM_BYTES} 字节）",
+            bytes.len()
         )));
     }
     let text = std::str::from_utf8(bytes)
@@ -47,16 +46,16 @@ pub fn parse_checksum_sidecar(
     let digest = parts
         .next()
         .ok_or_else(|| OtaError::InvalidChecksum("缺少 SHA-256 摘要".into()))?;
-    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !crate::is_sha256_hex(digest) {
         return Err(OtaError::InvalidChecksum(format!(
             "SHA-256 格式不合法：{digest}"
         )));
     }
     if let (Some(want), Some(found)) = (expected_filename, parts.next()) {
-        let found_name = found.trim_start_matches('*');
-        if found_name != want {
+        let name = found.trim_start_matches('*');
+        if name != want {
             return Err(OtaError::InvalidChecksum(format!(
-                "校验文件名不匹配：期望 {want}，实际 {found_name}"
+                "校验文件名不匹配：期望 {want}，实际 {name}"
             )));
         }
     }
@@ -84,15 +83,6 @@ fn map_archive_error(err: ArchiveError) -> OtaError {
     }
 }
 
-#[cfg(any(windows, test))]
-fn validate_entry_path(raw: &str) -> Result<String, OtaError> {
-    let rel = validate_relative_path(raw).map_err(map_archive_error)?;
-    rel.file_name()
-        .and_then(|n| n.to_str())
-        .map(ToString::to_string)
-        .ok_or_else(|| OtaError::UnsafeArchive(format!("归档路径缺少文件名：{raw}")))
-}
-
 pub fn extract_verified_binaries(
     archive_path: &Path,
     is_zip: bool,
@@ -101,17 +91,15 @@ pub fn extract_verified_binaries(
     dest_dir: &Path,
     max_binary_bytes: u64,
 ) -> Result<Vec<ExtractedBinary>, OtaError> {
-    let expected: Vec<String> = family.expected_binaries(os);
+    let expected = family.expected_binaries(os);
     let expected_set: BTreeSet<&str> = expected.iter().map(String::as_str).collect();
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| OtaError::Io(format!("{}: {e}", dest_dir.display())))?;
-
+    fs::create_dir_all(dest_dir).map_err(|e| io_path(dest_dir, e))?;
     let mut extracted = if is_zip {
-        #[cfg(any(windows, test))]
+        #[cfg(windows)]
         {
             extract_zip(archive_path, &expected_set, dest_dir, max_binary_bytes)?
         }
-        #[cfg(not(any(windows, test)))]
+        #[cfg(not(windows))]
         {
             return Err(OtaError::UnsafeArchive(
                 "当前平台仅支持 .tar.gz 更新归档".into(),
@@ -120,10 +108,9 @@ pub fn extract_verified_binaries(
     } else {
         extract_tar_gz(archive_path, &expected_set, dest_dir, max_binary_bytes)?
     };
-
-    let found_names: BTreeSet<&str> = extracted.iter().map(|e| e.name.as_str()).collect();
+    let found: BTreeSet<&str> = extracted.iter().map(|e| e.name.as_str()).collect();
     for want in &expected {
-        if !found_names.contains(want.as_str()) {
+        if !found.contains(want.as_str()) {
             return Err(OtaError::UnsafeArchive(format!(
                 "归档缺少必需二进制文件：{want}"
             )));
@@ -144,14 +131,12 @@ fn extract_tar_gz(
     dest_dir: &Path,
     max_binary_bytes: u64,
 ) -> Result<Vec<ExtractedBinary>, OtaError> {
-    let file = File::open(archive_path)
-        .map_err(|e| OtaError::Io(format!("{}: {e}", archive_path.display())))?;
+    let file = File::open(archive_path).map_err(|e| io_path(archive_path, e))?;
     let mut seen = BTreeSet::new();
     let options = TarGzExtractOptions {
-        max_files: None,
         max_file_bytes: Some(max_binary_bytes),
-        max_total_bytes: None,
         sync_files: true,
+        ..TarGzExtractOptions::default()
     };
     let summary = extract_tar_gz_with(BufReader::new(file), &options, |rel| {
         let Some(name) = rel.file_name().and_then(|n| n.to_str()) else {
@@ -172,7 +157,6 @@ fn extract_tar_gz(
         Ok(ExtractTarget::Write(dest_dir.join(name)))
     })
     .map_err(map_archive_error)?;
-
     summary
         .files
         .into_iter()
@@ -181,7 +165,7 @@ fn extract_tar_gz(
                 .rel_path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .map(ToString::to_string)
+                .map(str::to_string)
                 .ok_or_else(|| {
                     OtaError::UnsafeArchive(format!("归档路径缺少文件名：{}", f.rel_path.display()))
                 })?;
@@ -195,36 +179,80 @@ fn extract_tar_gz(
         .collect()
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
+fn read_le<const N: usize>(buf: &[u8], off: usize) -> Result<[u8; N], OtaError> {
+    buf.get(off..off + N)
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| OtaError::UnsafeArchive("zip 头部越界".into()))
+}
+
+#[cfg(windows)]
 fn extract_zip(
     archive_path: &Path,
     expected: &BTreeSet<&str>,
     dest_dir: &Path,
     max_binary_bytes: u64,
 ) -> Result<Vec<ExtractedBinary>, OtaError> {
-    let file = File::open(archive_path)
-        .map_err(|e| OtaError::Io(format!("{}: {e}", archive_path.display())))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| OtaError::UnsafeArchive(format!("无法读取 zip 归档：{e}")))?;
+    use std::io::{Read, Seek, SeekFrom};
 
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for i in 0..archive.len() {
-        let entry = archive
-            .by_index(i)
-            .map_err(|e| OtaError::UnsafeArchive(format!("zip 条目损坏：{e}")))?;
-        if entry.is_symlink() {
+    let io_e = |e: std::io::Error| OtaError::Io(e.to_string());
+    let mut file = File::open(archive_path).map_err(|e| io_path(archive_path, e))?;
+    let file_len = file.metadata().map_err(io_e)?.len();
+    if file_len < 22 {
+        return Err(OtaError::UnsafeArchive("zip 文件过短".into()));
+    }
+    let tail_len = file_len.min(65557) as usize;
+    file.seek(SeekFrom::Start(file_len - tail_len as u64))
+        .map_err(io_e)?;
+    let mut tail = vec![0u8; tail_len];
+    file.read_exact(&mut tail).map_err(io_e)?;
+    let eocd_pos = (0..=tail.len() - 22)
+        .rev()
+        .find(|&i| &tail[i..i + 4] == b"PK\x05\x06")
+        .ok_or_else(|| OtaError::UnsafeArchive("缺少 zip EOCD 记录".into()))?;
+    let entry_count = u16::from_le_bytes(read_le(&tail, eocd_pos + 10)?) as usize;
+    let cd_size = u32::from_le_bytes(read_le(&tail, eocd_pos + 12)?) as usize;
+    let cd_offset = u32::from_le_bytes(read_le(&tail, eocd_pos + 16)?) as u64;
+    if cd_offset.saturating_add(cd_size as u64) > file_len {
+        return Err(OtaError::UnsafeArchive("zip 中央目录越界".into()));
+    }
+    file.seek(SeekFrom::Start(cd_offset)).map_err(io_e)?;
+    let mut cd = vec![0u8; cd_size];
+    file.read_exact(&mut cd).map_err(io_e)?;
+
+    let (mut pos, mut seen, mut out) = (0usize, BTreeSet::new(), Vec::new());
+    for _ in 0..entry_count {
+        if cd.get(pos..pos + 4) != Some(b"PK\x01\x02") {
+            return Err(OtaError::UnsafeArchive("zip 中央目录条目签名无效".into()));
+        }
+        let method = u16::from_le_bytes(read_le(&cd, pos + 10)?);
+        let comp_size = u32::from_le_bytes(read_le(&cd, pos + 20)?) as u64;
+        let name_len = u16::from_le_bytes(read_le(&cd, pos + 28)?) as usize;
+        let extra_len = u16::from_le_bytes(read_le(&cd, pos + 30)?) as usize;
+        let comment_len = u16::from_le_bytes(read_le(&cd, pos + 32)?) as usize;
+        let ext_attr = u32::from_le_bytes(read_le(&cd, pos + 38)?);
+        let local_off = u32::from_le_bytes(read_le(&cd, pos + 42)?) as u64;
+        let name_bytes = cd
+            .get(pos + 46..pos + 46 + name_len)
+            .ok_or_else(|| OtaError::UnsafeArchive("zip 文件名越界".into()))?;
+        let raw = std::str::from_utf8(name_bytes)
+            .map_err(|e| OtaError::UnsafeArchive(format!("zip 条目文件名非法：{e}")))?
+            .to_string();
+        pos += 46 + name_len + extra_len + comment_len;
+
+        if ((ext_attr >> 16) & 0o170000) == 0o120000 {
             return Err(OtaError::UnsafeArchive("zip 归档禁止包含符号链接".into()));
         }
-        let raw = entry
-            .name()
-            .map_err(|e| OtaError::UnsafeArchive(format!("zip 条目文件名非法：{e}")))?
-            .into_owned();
-        if entry.is_dir() {
+        if raw.ends_with('/') {
             validate_dir_path(&raw).map_err(map_archive_error)?;
             continue;
         }
-        let name = validate_entry_path(&raw)?;
+        let name = validate_relative_path(&raw)
+            .map_err(map_archive_error)?
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_string)
+            .ok_or_else(|| OtaError::UnsafeArchive(format!("归档路径缺少文件名：{raw}")))?;
         if !expected.contains(name.as_str()) {
             continue;
         }
@@ -233,10 +261,41 @@ fn extract_zip(
                 "归档包含重复的目标二进制：{name}"
             )));
         }
+
+        let mut lh = [0u8; 30];
+        file.seek(SeekFrom::Start(local_off)).map_err(io_e)?;
+        file.read_exact(&mut lh)
+            .map_err(|e| OtaError::UnsafeArchive(format!("zip 本地头损坏：{e}")))?;
+        if &lh[..4] != b"PK\x03\x04" {
+            return Err(OtaError::UnsafeArchive("zip 本地头签名无效".into()));
+        }
+        let data_off = local_off
+            + 30
+            + u16::from_le_bytes(read_le(&lh, 26)?) as u64
+            + u16::from_le_bytes(read_le(&lh, 28)?) as u64;
+        if data_off.saturating_add(comp_size) > file_len {
+            return Err(OtaError::UnsafeArchive("zip 条目数据越界".into()));
+        }
+        file.seek(SeekFrom::Start(data_off)).map_err(io_e)?;
+        let limited = (&file).take(comp_size);
         let dest = dest_dir.join(&name);
-        let (sha256, bytes) =
-            copy_limited_with_sha256(entry, &dest, &raw, Some(max_binary_bytes), None, true)
-                .map_err(map_archive_error)?;
+        let (sha256, bytes) = match method {
+            0 => copy_limited_with_sha256(limited, &dest, &raw, Some(max_binary_bytes), None, true),
+            8 => copy_limited_with_sha256(
+                flate2::read::DeflateDecoder::new(limited),
+                &dest,
+                &raw,
+                Some(max_binary_bytes),
+                None,
+                true,
+            ),
+            other => {
+                return Err(OtaError::UnsafeArchive(format!(
+                    "不支持的 zip 压缩方式：{other}"
+                )));
+            }
+        }
+        .map_err(map_archive_error)?;
         out.push(ExtractedBinary {
             name,
             path: dest,

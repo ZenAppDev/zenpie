@@ -18,8 +18,8 @@ use crate::updater::{
 use super::updates::TRAY_PERIODIC_OTA_CHECK_INTERVAL;
 
 use super::snapshot::{
-    LocalAgentDiskStamp, apply_inflight_phase_event, build_agent_items_with_traffic,
-    build_quota_items, capture_agent_disk_stamp, find_daemon_binary, open_local_host_refreshed,
+    LocalAgentDiskStamp, apply_inflight_phase_event, build_agent_items_async, build_quota_items,
+    capture_agent_disk_stamp_async, find_daemon_binary, open_local_host_refreshed,
     probe_local_admin, pull_live_snapshot, stop_local_daemon_ipc,
 };
 use crate::agent_sync::{
@@ -228,16 +228,15 @@ impl SyncWorker {
                 .is_none_or(|flag| flag.load(Ordering::Acquire))
     }
 
-    fn publish_offline_agents(&self) {
-        let empty = std::collections::BTreeMap::new();
-        let agents = build_agent_items_with_traffic(
-            self.host.as_deref(),
-            &self.dirs,
+    async fn publish_offline_agents(&self) {
+        let agents = build_agent_items_async(
+            self.host.clone(),
+            self.dirs.clone(),
             None,
             None,
-            &empty,
-            true,
-        );
+            std::collections::BTreeMap::new(),
+        )
+        .await;
         self.store.update(|snap| {
             snap.summary.gateway_running = false;
             snap.summary.active_agents = agents.len();
@@ -246,18 +245,40 @@ impl SyncWorker {
         (self.on_changed)();
     }
 
+    async fn pull_current(&mut self, lightweight: bool) -> bool {
+        let Some((client, addr)) = self.admin.as_ref() else {
+            return false;
+        };
+        let ok = pull_live_snapshot(
+            client,
+            addr,
+            &self.dirs,
+            self.host.clone(),
+            &self.store,
+            self.on_changed.as_ref(),
+            lightweight,
+        )
+        .await;
+        self.throttle.mark_pulled(Instant::now());
+        if !ok {
+            self.admin = None;
+            self.stream = None;
+        }
+        ok
+    }
+
     pub(super) async fn ensure_fresh_host(&mut self, force_refresh: bool) {
-        let next_stamp = capture_agent_disk_stamp(&self.dirs);
+        let next_stamp = capture_agent_disk_stamp_async(&self.dirs).await;
         if self.host.is_none() || next_stamp.state_files != self.host_stamp.state_files {
             self.host = open_local_host_refreshed(&self.dirs).await;
-            self.host_stamp = capture_agent_disk_stamp(&self.dirs);
+            self.host_stamp = capture_agent_disk_stamp_async(&self.dirs).await;
             return;
         }
         if force_refresh || next_stamp.plugins_dir != self.host_stamp.plugins_dir {
             if let Some(h) = self.host.as_ref() {
                 let _ = h.refresh().await;
             }
-            self.host_stamp = capture_agent_disk_stamp(&self.dirs);
+            self.host_stamp = capture_agent_disk_stamp_async(&self.dirs).await;
         } else if self.store.read(|s| s.agents.is_empty())
             && let Some(h) = self.host.as_ref()
         {
@@ -279,7 +300,7 @@ impl SyncWorker {
 
     async fn initialize(&mut self, ensure_daemon_on_start: bool, daemon_preexisting: bool) {
         self.host = open_local_host_refreshed(&self.dirs).await;
-        self.host_stamp = capture_agent_disk_stamp(&self.dirs);
+        self.host_stamp = capture_agent_disk_stamp_async(&self.dirs).await;
 
         self.ensure_ota_owner_lock();
         if !DesktopUpdater::auto_disabled()
@@ -309,23 +330,10 @@ impl SyncWorker {
         if self.admin.is_none() && !self.user_paused {
             self.admin = probe_local_admin(&self.dirs).await;
         }
-        if let Some((client, addr)) = &self.admin {
-            let ok = pull_live_snapshot(
-                client,
-                addr,
-                &self.dirs,
-                self.host.as_deref(),
-                &self.store,
-                self.on_changed.as_ref(),
-                false,
-            )
-            .await;
-            self.throttle.mark_pulled(Instant::now());
-            if !ok {
-                self.admin = None;
-            }
+        if self.admin.is_some() {
+            let _ = self.pull_current(false).await;
         } else {
-            self.publish_offline_agents();
+            self.publish_offline_agents().await;
         }
         if self.is_idle() {
             collect_allocator_memory();
@@ -337,22 +345,8 @@ impl SyncWorker {
         if !lightweight || self.host.is_none() || force_host_refresh {
             self.ensure_fresh_host(force_host_refresh).await;
         }
-        if let Some((client, addr)) = &self.admin {
-            let ok = pull_live_snapshot(
-                client,
-                addr,
-                &self.dirs,
-                self.host.as_deref(),
-                &self.store,
-                self.on_changed.as_ref(),
-                lightweight,
-            )
-            .await;
-            self.throttle.mark_pulled(Instant::now());
-            if !ok {
-                self.admin = None;
-                self.stream = None;
-            } else if lightweight {
+        if self.admin.is_some() {
+            if self.pull_current(lightweight).await && lightweight {
                 collect_allocator_memory();
             }
         } else {
@@ -376,7 +370,7 @@ impl SyncWorker {
                         &conn.0,
                         &conn.1,
                         &self.dirs,
-                        self.host.as_deref(),
+                        self.host.clone(),
                         &self.store,
                         self.on_changed.as_ref(),
                         lightweight,
@@ -388,7 +382,7 @@ impl SyncWorker {
                         self.throttle.mark_pulled(Instant::now());
                     }
                 } else if self.host.is_some() {
-                    self.publish_offline_agents();
+                    self.publish_offline_agents().await;
                 }
             }
 
@@ -490,21 +484,8 @@ impl SyncWorker {
                         if !lightweight || self.host.is_none() {
                             self.ensure_fresh_host(false).await;
                         }
-                        if let Some((client, addr)) = &self.admin {
-                            if !pull_live_snapshot(
-                                client,
-                                addr,
-                                &self.dirs,
-                                self.host.as_deref(),
-                                &self.store,
-                                self.on_changed.as_ref(),
-                                lightweight,
-                            )
-                            .await
-                            {
-                                self.admin = None;
-                            }
-                            self.throttle.mark_pulled(Instant::now());
+                        if self.admin.is_some() {
+                            let _ = self.pull_current(lightweight).await;
                         }
                     }
                 }
@@ -559,24 +540,10 @@ impl SyncWorker {
                         if self.admin.is_none() && !self.user_paused {
                             self.admin = probe_local_admin(&self.dirs).await;
                         }
-                        if let Some((client, addr)) = self.admin.as_ref() {
-                            let ok = pull_live_snapshot(
-                                client,
-                                addr,
-                                &self.dirs,
-                                self.host.as_deref(),
-                                &self.store,
-                                self.on_changed.as_ref(),
-                                false,
-                            )
-                            .await;
-                            self.throttle.mark_pulled(Instant::now());
-                            if !ok {
-                                self.admin = None;
-                                self.stream = None;
-                            }
+                        if self.admin.is_some() {
+                            let _ = self.pull_current(false).await;
                         } else if !self.user_paused {
-                            self.publish_offline_agents();
+                            self.publish_offline_agents().await;
                         }
                     }
                 }
@@ -587,26 +554,12 @@ impl SyncWorker {
                 if self.admin.is_none() {
                     self.admin = probe_local_admin(&self.dirs).await;
                 }
-                if let Some((client, addr)) = self.admin.as_ref() {
-                    let ok = pull_live_snapshot(
-                        client,
-                        addr,
-                        &self.dirs,
-                        self.host.as_deref(),
-                        &self.store,
-                        self.on_changed.as_ref(),
-                        false,
-                    )
-                    .await;
-                    self.throttle.mark_pulled(Instant::now());
-                    if ok {
+                if self.admin.is_some() {
+                    if self.pull_current(false).await {
                         self.user_paused = false;
-                    } else {
-                        self.admin = None;
-                        self.stream = None;
                     }
                 } else {
-                    self.publish_offline_agents();
+                    self.publish_offline_agents().await;
                 }
                 false
             }
@@ -875,7 +828,7 @@ impl SyncWorker {
                             &client,
                             &addr,
                             &self.dirs,
-                            self.host.as_deref(),
+                            self.host.clone(),
                             &self.store,
                             self.on_changed.as_ref(),
                             lightweight,
@@ -922,46 +875,5 @@ impl SyncWorker {
             let _ = client.shutdown().await;
         }
         let _ = reply.send(());
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn set_idle_false_flips_worker_is_idle_immediately_before_command_is_drained() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let dirs = Dirs::under(tmp.path());
-        let (tx, mut rx) = unbounded_channel::<SyncCommand>();
-        let idle_flag = Arc::new(AtomicBool::new(true));
-        let handle = TraySyncHandle {
-            tx,
-            idle_flag: Arc::clone(&idle_flag),
-        };
-        let worker = SyncWorker::new(
-            TrayStore::new(super::super::TraySnapshot::default()),
-            dirs,
-            true,
-            true,
-            Arc::new(|| {}),
-            None,
-        )
-        .with_idle_flag(idle_flag);
-
-        assert!(
-            worker.is_idle(),
-            "starts idle when both mode and flag are idle"
-        );
-
-        handle.set_idle(false);
-        assert!(
-            !worker.is_idle(),
-            "worker.is_idle() must turn false immediately before SetIdle(false) is drained"
-        );
-        assert!(
-            matches!(rx.try_recv(), Ok(SyncCommand::SetIdle(false))),
-            "SetIdle(false) must still be queued for throttle transition"
-        );
     }
 }

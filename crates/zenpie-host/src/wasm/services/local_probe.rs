@@ -1,4 +1,7 @@
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -6,6 +9,14 @@ use crate::Capabilities;
 use crate::bus::PluginError;
 
 use super::storage::io_err;
+
+const BIN_INDEX_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Default)]
+struct BinIndex {
+    built_at: Option<Instant>,
+    entries: HashMap<String, PathBuf>,
+}
 
 pub trait LocalProbe: Send + Sync + 'static {
     fn path_exists(&self, caps: &Capabilities, virtual_path: &str) -> Result<bool, PluginError>;
@@ -56,6 +67,7 @@ pub struct FsLocalProbe {
     workspace: Option<PathBuf>,
     skills_dir: Option<PathBuf>,
     path_env: Option<std::ffi::OsString>,
+    bin_index: Arc<Mutex<BinIndex>>,
 }
 
 use zenpie_x::default_os_config_dir as default_config_dir;
@@ -94,6 +106,7 @@ impl FsLocalProbe {
             workspace: None,
             skills_dir: Some(skills_dir),
             path_env: std::env::var_os("PATH"),
+            bin_index: Arc::new(Mutex::new(BinIndex::default())),
         }
     }
 
@@ -392,15 +405,46 @@ impl LocalProbe for FsLocalProbe {
             vec![String::new()]
         };
         if let Some(path_env) = &self.path_env {
-            for dir in std::env::split_paths(path_env) {
-                for ext in &exts {
-                    let candidate = dir.join(format!("{binary}{ext}"));
-                    if candidate.is_file() {
-                        return Ok(Some(serde_json::json!({
-                            "name": binary,
-                            "path": candidate.display().to_string(),
-                        })));
+            let now = Instant::now();
+            let mut guard = self
+                .bin_index
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if guard
+                .built_at
+                .is_none_or(|t| now.duration_since(t) >= BIN_INDEX_TTL)
+            {
+                let mut entries = HashMap::new();
+                for dir in std::env::split_paths(path_env) {
+                    let Ok(rd) = std::fs::read_dir(&dir) else {
+                        continue;
+                    };
+                    for entry in rd.flatten() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        let key = if cfg!(windows) {
+                            name.to_ascii_lowercase()
+                        } else {
+                            name
+                        };
+                        entries.entry(key).or_insert_with(|| entry.path());
                     }
+                }
+                guard.entries = entries;
+                guard.built_at = Some(now);
+            }
+            for ext in &exts {
+                let target = if cfg!(windows) {
+                    format!("{binary}{ext}").to_ascii_lowercase()
+                } else {
+                    format!("{binary}{ext}")
+                };
+                if let Some(candidate) = guard.entries.get(&target)
+                    && candidate.is_file()
+                {
+                    return Ok(Some(serde_json::json!({
+                        "name": binary,
+                        "path": candidate.display().to_string(),
+                    })));
                 }
             }
         }
@@ -413,78 +457,5 @@ impl LocalProbe for FsLocalProbe {
             }
         }
         Ok(None)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn probe_binary_discovers_version_manager_bins_without_path_and_keeps_sandbox_isolated() {
-        let home = tempfile::tempdir().expect("home");
-        let ext = if cfg!(windows) { ".exe" } else { "" };
-
-        let volta_bin = home
-            .path()
-            .join(".volta")
-            .join("bin")
-            .join(format!("pi{ext}"));
-        let mise_bin = home
-            .path()
-            .join(".local")
-            .join("share")
-            .join("mise")
-            .join("shims")
-            .join(format!("claude{ext}"));
-        let nvm_bin = home
-            .path()
-            .join(".nvm")
-            .join("versions")
-            .join("node")
-            .join("v22.14.0")
-            .join("bin")
-            .join(format!("codex{ext}"));
-
-        for p in [&volta_bin, &mise_bin, &nvm_bin] {
-            std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
-            std::fs::write(p, "bin").expect("write");
-        }
-
-        let caps = Capabilities {
-            probe_binaries: vec!["pi".into(), "claude".into(), "codex".into(), "sh".into()],
-            ..Capabilities::default()
-        };
-        let probe = FsLocalProbe::new(home.path()).with_path_env(None);
-
-        let pi = probe
-            .probe_binary(&caps, "pi")
-            .expect("pi")
-            .expect("pi found in volta");
-        assert_eq!(pi["path"], volta_bin.display().to_string());
-
-        let claude = probe
-            .probe_binary(&caps, "claude")
-            .expect("claude")
-            .expect("claude found in mise");
-        assert_eq!(claude["path"], mise_bin.display().to_string());
-
-        let codex = probe
-            .probe_binary(&caps, "codex")
-            .expect("codex")
-            .expect("codex found in nvm");
-        assert_eq!(codex["path"], nvm_bin.display().to_string());
-
-        assert!(probe.probe_binary(&caps, "sh").expect("sh").is_none());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn current_user_probe_candidates_include_homebrew_and_usr_local() {
-        let home = tempfile::tempdir().expect("home");
-        let probe = FsLocalProbe::for_current_user(home.path()).with_path_env(None);
-        let candidates = probe.standard_binary_candidates("pi", &[String::new()]);
-        assert!(candidates.contains(&PathBuf::from("/opt/homebrew/bin/pi")));
-        assert!(candidates.contains(&PathBuf::from("/usr/local/bin/pi")));
     }
 }

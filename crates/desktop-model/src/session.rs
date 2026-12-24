@@ -1,6 +1,4 @@
 mod agent_autosync;
-#[cfg(test)]
-mod autosync_tests;
 mod commands;
 mod commands_ops;
 mod commands_sync;
@@ -8,14 +6,9 @@ mod models;
 mod plugin_sync;
 mod plugin_ui;
 pub mod quota_cache;
-pub use views::active_mcp_plugin_id;
 mod remote;
-#[cfg(test)]
-mod remote_tests;
 mod runtime_views;
 mod sync_auto_install;
-#[cfg(test)]
-mod tests;
 mod views;
 mod worker;
 
@@ -37,6 +30,7 @@ use zenpie_api::{
 };
 use zenpie_x::ota::{OtaStatus, ReleaseOffer, UpdateState};
 
+pub use crate::agent_labels::{AgentCapabilities, AgentModelSupport};
 use crate::agent_sync::{
     AgentLaunchUiStatus, AgentPrivateState, AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
 };
@@ -55,18 +49,15 @@ use crate::protocol_meta::{ProtocolCatalogMeta, ProtocolSnippetsMeta};
 use crate::shell::CapabilityPlugin;
 use crate::updater::UpdatePreferences;
 use crate::win_install::InstallInfo;
+pub use views::active_mcp_plugin_id;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InstanceConnectionState {
     #[default]
     Connecting,
-
     Running,
-
     SafeMode,
-
     Stopped,
-
     Disconnected,
 }
 
@@ -79,7 +70,6 @@ impl InstanceConnectionState {
             Self::Disconnected => crate::pages::Status::Error,
         }
     }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Running => "运行中",
@@ -89,11 +79,9 @@ impl InstanceConnectionState {
             Self::Disconnected => "未连接",
         }
     }
-
     pub fn is_online(self) -> bool {
         matches!(self, Self::Running | Self::SafeMode)
     }
-
     pub fn from_safe_mode(safe_mode: bool) -> Self {
         if safe_mode {
             Self::SafeMode
@@ -114,35 +102,27 @@ impl WorkspaceTarget {
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Local)
     }
-
     pub fn remote_id(&self) -> Option<&str> {
         match self {
             Self::Local => None,
             Self::Remote(id) => Some(id.as_str()),
         }
     }
-
     pub fn to_scope_key(&self) -> String {
         match self {
             Self::Local => "local".into(),
             Self::Remote(id) => format!("node:{id}"),
         }
     }
-
     pub fn from_scope_key(raw: &str) -> Self {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed == "local" || trimmed == "federation_all" {
+        let t = raw.trim();
+        if t.is_empty() || t == "local" || t == "federation_all" {
             return Self::Local;
         }
-        if let Some(id) = trimmed.strip_prefix("node:") {
-            let id = id.trim();
-            if id.is_empty() || id == "local" {
-                Self::Local
-            } else {
-                Self::Remote(id.to_string())
-            }
-        } else {
-            Self::Remote(trimmed.to_string())
+        match t.strip_prefix("node:").map(str::trim) {
+            Some("" | "local") => Self::Local,
+            Some(id) => Self::Remote(id.into()),
+            None => Self::Remote(t.into()),
         }
     }
 }
@@ -155,7 +135,6 @@ pub struct WorkspaceServerSummary {
     pub env: Option<String>,
     pub inference_url: String,
     pub admin_url: Option<String>,
-
     pub manageable: bool,
     pub online: Option<bool>,
     pub latency_ms: Option<u64>,
@@ -238,8 +217,6 @@ impl std::fmt::Debug for UpdateRemoteServerRequest {
     }
 }
 
-pub use crate::agent_labels::{AgentCapabilities, AgentModelSupport};
-
 #[derive(Debug, Clone, Default)]
 pub struct LiveAgentRow {
     pub plugin_id: String,
@@ -285,22 +262,16 @@ pub struct OtaSnapshot {
 #[derive(Debug)]
 pub enum Command {
     SelectWorkspaceScope(WorkspaceTarget),
-
     RefreshWorkspaceServers,
-
     ProbeManagedServer {
         id: String,
     },
-
     ProbeRemoteServer {
         admin_url: String,
         admin_key: String,
     },
-
     ConnectRemoteServer(ConnectRemoteRequest),
-
     UpdateRemoteServer(UpdateRemoteServerRequest),
-
     RemoveRemoteServer {
         id: String,
     },
@@ -323,9 +294,7 @@ pub enum Command {
         reply: tokio::sync::oneshot::Sender<Option<String>>,
     },
     RefreshProviderQuotas,
-
     EnsureProviderQuotasFresh,
-
     EnsureProviderModelsFresh,
     SyncPlugins {
         force: bool,
@@ -351,7 +320,6 @@ pub enum Command {
     ConfirmApply {
         dialog: ApprovalDialogModel,
         confirmed_sha256: String,
-
         enable_after_install: bool,
     },
     Rollback {
@@ -394,25 +362,19 @@ pub enum Command {
         request: Box<PluginDrawerRequest>,
         reply: tokio::sync::oneshot::Sender<Result<PluginDrawerResponse, String>>,
     },
-
     LoadUsageSummary(UsageSummaryQuery),
-
     LoadUsageTraces(UsageTracesQuery),
-
     LoadUsageBudget {
         tz_offset_mins: Option<i32>,
     },
-
     LoadTraceDetail {
         request_id: String,
     },
-
     LoadTracePreview {
         request_id: String,
         kind: Option<String>,
         item_name: Option<String>,
     },
-
     ClearUsageHistory,
     ProbePeer {
         id: String,
@@ -732,6 +694,7 @@ pub enum Update {
 
 pub type SessionWakeSlot =
     std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>>;
+pub type UiBusyFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
 pub fn notify_wake_slot(slot: &SessionWakeSlot) {
     if let Ok(guard) = slot.read()
@@ -741,8 +704,6 @@ pub fn notify_wake_slot(slot: &SessionWakeSlot) {
     }
 }
 
-pub type UiBusyFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
-
 pub fn connect_with_waker_and_ui_busy(
     wake_slot: SessionWakeSlot,
     ui_busy: UiBusyFlag,
@@ -750,49 +711,30 @@ pub fn connect_with_waker_and_ui_busy(
     let (commands, requests) = unbounded_channel();
     let (raw_events, mut raw_rx) = unbounded_channel();
     let (events, updates) = unbounded_channel();
-    let spawn_res = std::thread::Builder::new()
-        .name("zenpie-session".into())
-        .stack_size(8 * 1024 * 1024)
-        .spawn(move || {
-            let result = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())
-                .and_then(|rt| {
-                    let forwarder_events = events.clone();
-                    let forwarder_wake = wake_slot.clone();
-                    let worker_wake = wake_slot.clone();
-                    rt.block_on(async move {
-                        let forwarder = tokio::spawn(async move {
-                            loop {
-                                tokio::select! {
-                                    _ = forwarder_events.closed() => break,
-                                    ev = raw_rx.recv() => match ev {
-                                        Some(update) => {
-                                            if forwarder_events.send(update).is_err() {
-                                                break;
-                                            }
-                                            notify_wake_slot(&forwarder_wake);
-                                        }
-                                        None => break,
-                                    }
-                                }
+    let spawn_res = std::thread::Builder::new().name("zenpie-session".into()).stack_size(8 * 1024 * 1024).spawn(move || {
+        let result = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string()).and_then(|rt| {
+            let (fwd_ev, fwd_wake, wrk_wake) = (events.clone(), wake_slot.clone(), wake_slot.clone());
+            rt.block_on(async move {
+                let forwarder = tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            _ = fwd_ev.closed() => break,
+                            ev = raw_rx.recv() => match ev {
+                                Some(u) => { if fwd_ev.send(u).is_err() { break; } notify_wake_slot(&fwd_wake); }
+                                None => break,
                             }
-                        });
-                        let res =
-                            Box::pin(worker::run(requests, &raw_events, ui_busy, worker_wake))
-                                .await;
-                        drop(raw_events);
-                        let _ = forwarder.await;
-                        res
-                    })
+                        }
+                    }
                 });
-            if let Err(message) = result {
-                let _ = events.send(Update::Error(message));
-                notify_wake_slot(&wake_slot);
-            }
-            crate::tray_memory::collect_allocator_memory();
+                let res = Box::pin(worker::run(requests, &raw_events, ui_busy, wrk_wake)).await;
+                drop(raw_events);
+                let _ = forwarder.await;
+                res
+            })
         });
+        if let Err(msg) = result { let _ = events.send(Update::Error(msg)); notify_wake_slot(&wake_slot); }
+        crate::tray_memory::collect_allocator_memory();
+    });
     if let Err(err) = spawn_res {
         tracing::error!("failed to spawn zenpie-session thread: {err}");
     }

@@ -176,8 +176,17 @@ async fn handle_socket(socket: WebSocket, state: WsState, key_hash: String) {
             }
             incoming = ws_rx.next() => match incoming {
                 Some(Ok(Message::Binary(data))) => {
-                    let Ok(raw) = unpack_wire(&data) else {
-                        break;
+                    let raw = if data.len() > 16 * 1024 {
+                        let owned = data.to_vec();
+                        let Ok(Ok(unpacked)) = tokio::task::spawn_blocking(move || unpack_wire(&owned)).await else {
+                            break;
+                        };
+                        unpacked
+                    } else {
+                        let Ok(unpacked) = unpack_wire(&data) else {
+                            break;
+                        };
+                        unpacked
                     };
                     let Ok(WsClientFrame::Request { id, method, path, body }) = decode_ws_client_frame(&raw) else {
                         break;
@@ -237,7 +246,15 @@ async fn handle_socket(socket: WebSocket, state: WsState, key_hash: String) {
                                                 status,
                                                 body: bytes.to_vec(),
                                             };
-                                            Message::Binary(pack_wire(encode_ws_server_frame(&frame)).into())
+                                            let encoded = encode_ws_server_frame(&frame);
+                                            let packed = if encoded.len() > 16 * 1024 {
+                                                tokio::task::spawn_blocking(move || pack_wire(encoded))
+                                                    .await
+                                                    .unwrap_or_default()
+                                            } else {
+                                                pack_wire(encoded)
+                                            };
+                                            Message::Binary(packed.into())
                                         }
                                         Err(e) => api_error_response(id, 502, "body_too_large", e.to_string()),
                                     }

@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -9,6 +11,10 @@ use crate::bus::PluginError;
 use crate::wasm::SettingsProvider;
 
 const METADATA_CACHE_SCHEMA_VERSION: u32 = 1;
+
+fn lock_m<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct SettingsDep {
@@ -37,26 +43,54 @@ struct MetadataCacheFile {
 
 pub(super) struct MetadataCache {
     path: Option<PathBuf>,
-    entries: Mutex<BTreeMap<String, MetadataCacheEntry>>,
+    entries: Arc<Mutex<BTreeMap<String, MetadataCacheEntry>>>,
+    flush_scheduled: Arc<AtomicBool>,
 }
 
 impl MetadataCache {
-    pub(super) fn in_memory() -> Self {
+    fn from_parts(path: Option<PathBuf>, entries: BTreeMap<String, MetadataCacheEntry>) -> Self {
         Self {
-            path: None,
-            entries: Mutex::new(BTreeMap::new()),
+            path,
+            entries: Arc::new(Mutex::new(entries)),
+            flush_scheduled: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub(super) fn in_memory() -> Self {
+        Self::from_parts(None, BTreeMap::new())
     }
 
     pub(super) fn open(path: PathBuf) -> Self {
         let entries = zenpie_x::load_cache_json::<MetadataCacheFile>(&path)
-            .filter(|file| file.schema_version == METADATA_CACHE_SCHEMA_VERSION)
-            .map(|file| file.entries)
+            .filter(|f| f.schema_version == METADATA_CACHE_SCHEMA_VERSION)
+            .map(|f| f.entries)
             .unwrap_or_default();
-        Self {
-            path: Some(path),
-            entries: Mutex::new(entries),
+        Self::from_parts(Some(path), entries)
+    }
+
+    fn schedule_flush(&self) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        if self
+            .flush_scheduled
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
         }
+        let (entries, flag) = (Arc::clone(&self.entries), Arc::clone(&self.flush_scheduled));
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            flag.store(false, Ordering::Release);
+            let payload = MetadataCacheFile {
+                schema_version: METADATA_CACHE_SCHEMA_VERSION,
+                entries: lock_m(&entries).clone(),
+            };
+            if let Ok(bytes) = zenpie_x::json::to_vec(&payload) {
+                let _ = zenpie_x::atomic_write(&path, &bytes);
+            }
+        });
     }
 
     fn key(plugin_id: &str, interface: &str, function: &str) -> String {
@@ -74,7 +108,7 @@ impl MetadataCache {
     ) -> Option<Value> {
         let key = Self::key(plugin_id, interface, function);
         let deps = {
-            let map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            let map = lock_m(&self.entries);
             let entry = map.get(&key)?;
             if entry.sha256 != sha256 || entry.args_hash != args_hash {
                 return None;
@@ -87,7 +121,7 @@ impl MetadataCache {
         if !settings_deps_match(plugin_id, &deps, settings) {
             return None;
         }
-        let map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let map = lock_m(&self.entries);
         let entry = map.get(&key)?;
         (entry.sha256 == sha256 && entry.args_hash == args_hash).then(|| entry.value.clone())
     }
@@ -99,62 +133,29 @@ impl MetadataCache {
         function: &str,
         entry: MetadataCacheEntry,
     ) {
-        let snapshot = {
-            let mut map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-            map.insert(Self::key(plugin_id, interface, function), entry);
-            self.path.as_ref().map(|_| map.clone())
+        lock_m(&self.entries).insert(Self::key(plugin_id, interface, function), entry);
+        self.schedule_flush();
+    }
+
+    fn retain_plugin_entries(&self, plugin_id: &str, keep: impl Fn(&MetadataCacheEntry) -> bool) {
+        let prefix = format!("{plugin_id}::");
+        let changed = {
+            let mut map = lock_m(&self.entries);
+            let before = map.len();
+            map.retain(|k, v| !k.starts_with(&prefix) || keep(v));
+            map.len() != before
         };
-        if let (Some(path), Some(entries)) = (self.path.as_deref(), snapshot) {
-            persist_cache(path, entries);
+        if changed {
+            self.schedule_flush();
         }
     }
 
     pub(super) fn remove_plugin(&self, plugin_id: &str) {
-        let prefix = format!("{plugin_id}::");
-        let snapshot = {
-            let mut map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-            let before = map.len();
-            map.retain(|k, _| !k.starts_with(&prefix));
-            (map.len() != before)
-                .then(|| self.path.as_ref().map(|_| map.clone()))
-                .flatten()
-        };
-        if let (Some(path), Some(entries)) = (self.path.as_deref(), snapshot) {
-            persist_cache(path, entries);
-        }
+        self.retain_plugin_entries(plugin_id, |_| false);
     }
 
     pub(super) fn retain_sha(&self, plugin_id: &str, sha256: &str) {
-        let prefix = format!("{plugin_id}::");
-        let snapshot = {
-            let mut map = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-            let before = map.len();
-            map.retain(|k, v| !k.starts_with(&prefix) || v.sha256 == sha256);
-            (map.len() != before)
-                .then(|| self.path.as_ref().map(|_| map.clone()))
-                .flatten()
-        };
-        if let (Some(path), Some(entries)) = (self.path.as_deref(), snapshot) {
-            persist_cache(path, entries);
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
-    }
-}
-
-fn persist_cache(path: &Path, entries: BTreeMap<String, MetadataCacheEntry>) {
-    let payload = MetadataCacheFile {
-        schema_version: METADATA_CACHE_SCHEMA_VERSION,
-        entries,
-    };
-    if let Ok(bytes) = zenpie_x::json::to_vec(&payload) {
-        let _ = zenpie_x::atomic_write(path, &bytes);
+        self.retain_plugin_entries(plugin_id, |v| v.sha256 == sha256);
     }
 }
 
@@ -163,21 +164,14 @@ fn settings_deps_match(
     deps: &[SettingsDep],
     settings: Option<&dyn SettingsProvider>,
 ) -> bool {
-    if deps.is_empty() {
-        return true;
-    }
     let Some(provider) = settings else {
-        return false;
+        return deps.is_empty();
     };
-    for dep in deps {
-        let Ok(current) = provider.settings(plugin_id, &dep.module_id, dep.scope.as_deref()) else {
-            return false;
-        };
-        if hash_json(&current) != dep.value_hash {
-            return false;
-        }
-    }
-    true
+    deps.iter().all(|dep| {
+        provider
+            .settings(plugin_id, &dep.module_id, dep.scope.as_deref())
+            .is_ok_and(|cur| hash_json(&cur) == dep.value_hash)
+    })
 }
 
 pub(super) fn normalize_args_hash(args: &[u8]) -> String {
@@ -194,22 +188,15 @@ fn strip_volatile_fields(value: &mut Value) {
         Value::Object(map) => {
             map.remove("now_unix_secs");
             map.remove("now_unix_ms");
-            for child in map.values_mut() {
-                strip_volatile_fields(child);
-            }
+            map.values_mut().for_each(strip_volatile_fields);
         }
-        Value::Array(items) => {
-            for child in items {
-                strip_volatile_fields(child);
-            }
-        }
+        Value::Array(items) => items.iter_mut().for_each(strip_volatile_fields),
         _ => {}
     }
 }
 
 pub(super) fn hash_json(value: &Value) -> String {
-    let bytes = zenpie_x::json::to_vec(value).unwrap_or_default();
-    zenpie_x::crypto::sha256_hex(&bytes)
+    zenpie_x::crypto::sha256_hex(&zenpie_x::json::to_vec(value).unwrap_or_default())
 }
 
 pub(super) struct RecordingSettings {
@@ -226,10 +213,7 @@ impl RecordingSettings {
     }
 
     pub(super) fn recorded_deps(&self) -> Vec<SettingsDep> {
-        self.recorded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock_m(&self.recorded).clone()
     }
 }
 
@@ -241,19 +225,19 @@ impl SettingsProvider for RecordingSettings {
         scope: Option<&str>,
     ) -> Result<Value, PluginError> {
         let value = self.inner.settings(plugin_id, module_id, scope)?;
-        let dep = SettingsDep {
-            module_id: module_id.to_string(),
-            scope: scope.map(str::to_string),
-            value_hash: hash_json(&value),
-        };
-        let mut recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
+        let hash = hash_json(&value);
+        let mut recorded = lock_m(&self.recorded);
         if let Some(existing) = recorded
             .iter_mut()
-            .find(|d| d.module_id == dep.module_id && d.scope == dep.scope)
+            .find(|d| d.module_id == module_id && d.scope.as_deref() == scope)
         {
-            existing.value_hash = dep.value_hash;
+            existing.value_hash = hash;
         } else {
-            recorded.push(dep);
+            recorded.push(SettingsDep {
+                module_id: module_id.to_string(),
+                scope: scope.map(str::to_string),
+                value_hash: hash,
+            });
         }
         Ok(value)
     }
@@ -263,14 +247,11 @@ pub(super) fn default_settings_deps(
     plugin_id: &str,
     settings: Option<&dyn SettingsProvider>,
 ) -> Vec<SettingsDep> {
-    let Some(provider) = settings else {
-        return Vec::new();
-    };
-    let Ok(val) = provider.settings(plugin_id, "default", None) else {
+    let Some(val) = settings.and_then(|p| p.settings(plugin_id, "default", None).ok()) else {
         return Vec::new();
     };
     vec![SettingsDep {
-        module_id: "default".to_string(),
+        module_id: "default".into(),
         scope: None,
         value_hash: hash_json(&val),
     }]

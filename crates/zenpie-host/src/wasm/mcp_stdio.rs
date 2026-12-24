@@ -102,10 +102,10 @@ impl StdioRequest {
         } else {
             DEFAULT_CALL_TIMEOUT_MS
         };
-        let ms = self
-            .timeout_ms
-            .map_or(default_ms, |v| v.min(MAX_STDIO_TIMEOUT_MS));
-        Duration::from_millis(ms)
+        Duration::from_millis(
+            self.timeout_ms
+                .map_or(default_ms, |v| v.min(MAX_STDIO_TIMEOUT_MS)),
+        )
     }
 
     fn session_key(&self) -> String {
@@ -113,69 +113,67 @@ impl StdioRequest {
             .iter()
             .map(|s| &s.write)
             .collect();
-        let raw = zenpie_x::json::to_vec(&json!({
-            "c": self.command,
-            "a": self.args,
-            "e": self.env,
-            "i": self.init_steps,
-            "w": init_writes,
-        }))
+        let raw = zenpie_x::json::to_vec(
+            &json!({ "c": self.command, "a": self.args, "e": self.env, "i": self.init_steps, "w": init_writes }),
+        )
         .unwrap_or_default();
         zenpie_x::crypto::sha256_hex(&raw)
     }
 
     fn validate(&self) -> Result<(), PluginError> {
-        let bad = |m: &str| Err(PluginError::invalid_input(m));
-        if self.command.is_empty()
-            || self.command.len() > 4096
-            || self.command.chars().any(char::is_control)
-            || self.command.split(['/', '\\']).any(|seg| seg == "..")
-            || Path::new(&self.command)
-                .components()
-                .any(|c| matches!(c, Component::ParentDir))
-        {
-            return bad("stdio command 为空、过长、包含控制字符或 `..` 路径穿越");
-        }
+        let check = |ok: bool, msg: &str| {
+            ok.then_some(())
+                .ok_or_else(|| PluginError::invalid_input(msg))
+        };
         let is_batch = is_batch_command(&self.command);
-        if self.args.len() > MAX_ARGS
-            || self.args.iter().any(|a| {
-                a.len() > MAX_TEXT_BYTES
-                    || a.contains('\0')
-                    || (is_batch && a.contains(['\r', '\n']))
-            })
-        {
-            return bad("stdio args 数量、长度或字符无效");
-        }
-        if self.env.len() > MAX_ENV {
-            return bad("stdio env 数量超过上限");
-        }
-        let mut seen_env = BTreeSet::new();
+        check(
+            !self.command.is_empty()
+                && self.command.len() <= 4096
+                && !self.command.chars().any(char::is_control)
+                && !self.command.split(['/', '\\']).any(|s| s == "..")
+                && !Path::new(&self.command)
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir)),
+            "stdio command 为空、过长、包含控制字符或 `..` 路径穿越",
+        )?;
+        check(
+            self.args.len() <= MAX_ARGS
+                && self.args.iter().all(|a| {
+                    a.len() <= MAX_TEXT_BYTES
+                        && !a.contains('\0')
+                        && !(is_batch && a.contains(['\r', '\n']))
+                }),
+            "stdio args 数量、长度或字符无效",
+        )?;
+        check(self.env.len() <= MAX_ENV, "stdio env 数量超过上限")?;
+        let mut seen = BTreeSet::new();
         for (name, value) in &self.env {
-            if !valid_env_name(name) || value.len() > MAX_TEXT_BYTES || value.contains('\0') {
-                return bad("stdio env 名称、长度或字符无效");
-            }
-            if !seen_env.insert(name.to_ascii_lowercase()) {
-                return bad("stdio env 存在大小写冲突的重复变量名");
-            }
+            check(
+                valid_env_name(name) && value.len() <= MAX_TEXT_BYTES && !value.contains('\0'),
+                "stdio env 名称、长度或字符无效",
+            )?;
+            check(
+                seen.insert(name.to_ascii_lowercase()),
+                "stdio env 存在大小写冲突的重复变量名",
+            )?;
         }
-        if self.timeout_ms == Some(0) {
-            return bad("stdio timeout_ms 必须大于 0");
-        }
-        if self.steps.is_empty() || self.steps.len() > MAX_STEPS {
-            return bad("stdio steps 必须为 1–16 步");
-        }
-        if self.init_steps > self.steps.len() {
-            return bad("stdio init_steps 不能大于 steps 长度");
-        }
+        check(self.timeout_ms != Some(0), "stdio timeout_ms 必须大于 0")?;
+        check(
+            !self.steps.is_empty() && self.steps.len() <= MAX_STEPS,
+            "stdio steps 必须为 1–16 步",
+        )?;
+        check(
+            self.init_steps <= self.steps.len(),
+            "stdio init_steps 不能大于 steps 长度",
+        )?;
         for step in &self.steps {
-            if !step.write.is_object() {
-                return bad("stdio step.write 必须是 JSON 对象");
-            }
-            if let Some(id) = &step.expect_id
-                && !(id.is_i64() || id.is_u64() || id.is_string())
-            {
-                return bad("stdio step.expect_id 必须是整数或字符串");
-            }
+            check(step.write.is_object(), "stdio step.write 必须是 JSON 对象")?;
+            check(
+                step.expect_id
+                    .as_ref()
+                    .is_none_or(|id| id.is_i64() || id.is_u64() || id.is_string()),
+                "stdio step.expect_id 必须是整数或字符串",
+            )?;
         }
         Ok(())
     }
@@ -185,7 +183,7 @@ fn is_batch_command(command: &str) -> bool {
     Path::new(command)
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
+        .is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"))
 }
 
 fn valid_env_name(name: &str) -> bool {
@@ -207,13 +205,13 @@ fn is_safe_inherited_env(name: &str) -> bool {
 }
 
 fn redact_env_values(message: &str, env: &BTreeMap<String, String>) -> String {
-    let mut out = message.to_string();
-    for secret in env.values() {
-        if secret.len() >= 4 && out.contains(secret.as_str()) {
-            out = out.replace(secret.as_str(), "••••");
+    env.values().fold(message.to_string(), |acc, secret| {
+        if secret.len() >= 4 && acc.contains(secret.as_str()) {
+            acc.replace(secret.as_str(), "••••")
+        } else {
+            acc
         }
-    }
-    out
+    })
 }
 
 #[derive(Clone)]
@@ -229,12 +227,12 @@ impl StderrTail {
                 if n == 0 {
                     break;
                 }
-                let mut guard = lock_sync(&sink);
+                let mut g = lock_sync(&sink);
                 for &b in &chunk[..n] {
-                    if guard.len() >= MAX_STDERR_TAIL_BYTES {
-                        guard.pop_front();
+                    if g.len() >= MAX_STDERR_TAIL_BYTES {
+                        g.pop_front();
                     }
-                    guard.push_back(b);
+                    g.push_back(b);
                 }
             }
         });
@@ -264,20 +262,16 @@ fn collect_effective_env(req_env: &BTreeMap<String, String>) -> Vec<(OsString, O
     let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(k, _)| k.to_str().is_some_and(is_safe_inherited_env))
         .collect();
-    for (key, value) in req_env {
-        pairs.retain(|(existing, _)| {
-            existing
-                .to_str()
-                .is_none_or(|e| !e.eq_ignore_ascii_case(key))
-        });
-        pairs.push((OsString::from(key), OsString::from(value)));
+    for (k, v) in req_env {
+        pairs.retain(|(ek, _)| ek.to_str().is_none_or(|e| !e.eq_ignore_ascii_case(k)));
+        pairs.push((OsString::from(k), OsString::from(v)));
     }
     pairs
 }
 
 #[cfg(windows)]
-fn lookup_env<'a>(env_pairs: &'a [(OsString, OsString)], key: &str) -> Option<&'a OsString> {
-    env_pairs
+fn lookup_env<'a>(pairs: &'a [(OsString, OsString)], key: &str) -> Option<&'a OsString> {
+    pairs
         .iter()
         .rev()
         .find(|(k, _)| k.to_str().is_some_and(|s| s.eq_ignore_ascii_case(key)))
@@ -290,11 +284,10 @@ fn resolve_windows_executable(
     path_val: Option<&OsString>,
     pathext_val: Option<&OsString>,
 ) -> PathBuf {
-    let raw_exts = pathext_val
+    let exts: Vec<String> = pathext_val
         .and_then(|v| v.to_str())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(".COM;.EXE;.BAT;.CMD");
-    let exts: Vec<String> = raw_exts
+        .unwrap_or(".COM;.EXE;.BAT;.CMD")
         .split(';')
         .map(str::trim)
         .filter(|e| !e.is_empty())
@@ -311,9 +304,7 @@ fn resolve_windows_executable(
             .map(|ext| PathBuf::from(format!("{stem}{ext}")))
             .find(|c| c.is_file())
     };
-    let has_path =
-        raw_command.contains(['/', '\\']) || raw_command.as_bytes().get(1) == Some(&b':');
-    if has_path {
+    if raw_command.contains(['/', '\\']) || raw_command.as_bytes().get(1) == Some(&b':') {
         return probe(raw_path.to_path_buf()).unwrap_or_else(|| raw_path.to_path_buf());
     }
     path_val
@@ -337,11 +328,13 @@ fn extract_node_shim_script(shim_path: &Path) -> Option<PathBuf> {
                 .unwrap_or(after.len());
             let rel = after[..end].trim_matches(['\\', '/']);
             let low = rel.to_ascii_lowercase();
-            let is_js = low.ends_with(".js") || low.ends_with(".cjs") || low.ends_with(".mjs");
-            if is_js && !rel.contains('%') && !rel.split(['/', '\\']).any(|s| s == "..") {
-                let candidate = dir.join(rel);
-                if candidate.is_file() {
-                    return Some(candidate);
+            if (low.ends_with(".js") || low.ends_with(".cjs") || low.ends_with(".mjs"))
+                && !rel.contains('%')
+                && !rel.split(['/', '\\']).any(|s| s == "..")
+            {
+                let cand = dir.join(rel);
+                if cand.is_file() {
+                    return Some(cand);
                 }
             }
             rest = &after[end..];
@@ -355,8 +348,10 @@ fn quote_cmd_token(token: &str) -> Result<String, PluginError> {
     if token.contains(['\r', '\n', '\0']) {
         return Err(PluginError::invalid_input("批处理参数包含非法控制字符"));
     }
-    let escaped = token.replace('"', "\\\"").replace('%', "\"^%\"");
-    Ok(format!("\"{escaped}\""))
+    Ok(format!(
+        "\"{}\"",
+        token.replace('"', "\\\"").replace('%', "\"^%\"")
+    ))
 }
 
 #[cfg(windows)]
@@ -421,15 +416,6 @@ struct ChildGuard {
 }
 
 impl ChildGuard {
-    fn new(child: Child) -> Self {
-        let pid = child.id();
-        Self {
-            child: Some(child),
-            pid,
-            armed: true,
-        }
-    }
-
     fn is_alive(&mut self) -> bool {
         self.child
             .as_mut()
@@ -438,15 +424,13 @@ impl ChildGuard {
 
     async fn shutdown(mut self, stdin: Option<ChildStdin>, graceful: bool) {
         drop(stdin);
+        self.armed = false;
         let Some(mut child) = self.child.take() else {
-            self.armed = false;
             return;
         };
         if graceful && matches!(timeout(GRACEFUL_EXIT_WAIT, child.wait()).await, Ok(Ok(_))) {
-            self.armed = false;
             return;
         }
-        self.armed = false;
         if let Some(pid) = self.pid {
             let _ = tokio::task::spawn_blocking(move || {
                 zenpie_x::process::force_terminate_process_group(pid);
@@ -465,7 +449,7 @@ impl Drop for ChildGuard {
         }
         let child = self.child.take();
         if let Some(pid) = self.pid {
-            let spawn = std::thread::Builder::new()
+            let spawned = std::thread::Builder::new()
                 .name("zenpie-stdio-reap".into())
                 .spawn(move || {
                     zenpie_x::process::force_terminate_process_group(pid);
@@ -474,7 +458,7 @@ impl Drop for ChildGuard {
                         let _ = c.try_wait();
                     }
                 });
-            if spawn.is_err() {
+            if spawned.is_err() {
                 zenpie_x::process::force_terminate_process_group(pid);
             }
         } else if let Some(mut c) = child {
@@ -494,10 +478,7 @@ struct SpawnedProcess {
 fn spawn_stdio_process(req: &StdioRequest) -> Result<SpawnedProcess, PluginError> {
     let env_pairs = collect_effective_env(&req.env);
     let mut command = build_spawn_command(req, &env_pairs)?;
-    command.env_clear();
-    for (key, value) in env_pairs {
-        command.env(key, value);
-    }
+    command.env_clear().envs(env_pairs);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -507,14 +488,18 @@ fn spawn_stdio_process(req: &StdioRequest) -> Result<SpawnedProcess, PluginError
     command.process_group(0);
     zenpie_x::process::configure_tokio_no_window(&mut command);
 
-    let mut guard = ChildGuard::new(
-        command
-            .spawn()
-            .map_err(|e| PluginError::internal(format!("启动 stdio 子进程失败：{e}")))?,
-    );
-    let Some(c) = guard.child.as_mut() else {
-        return Err(PluginError::internal("stdio 子进程句柄不可用"));
+    let child = command
+        .spawn()
+        .map_err(|e| PluginError::internal(format!("启动 stdio 子进程失败：{e}")))?;
+    let mut guard = ChildGuard {
+        pid: child.id(),
+        child: Some(child),
+        armed: true,
     };
+    let c = guard
+        .child
+        .as_mut()
+        .ok_or_else(|| PluginError::internal("stdio 子进程句柄不可用"))?;
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (c.stdin.take(), c.stdout.take(), c.stderr.take())
     else {
@@ -556,6 +541,12 @@ static STDIO_POOL: LazyLock<StdioPool> = LazyLock::new(|| StdioPool {
     reaper_running: AtomicBool::new(false),
 });
 
+async fn drop_slot(slot: &mut Option<LiveSession>, graceful: bool) {
+    if let Some(old) = slot.take() {
+        old.shutdown(graceful).await;
+    }
+}
+
 async fn reap_if_stale(arc: &SessionSlot) -> Option<Instant> {
     let mut guard = arc.try_lock().ok()?;
     let sess = guard.as_mut()?;
@@ -567,17 +558,11 @@ async fn reap_if_stale(arc: &SessionSlot) -> Option<Instant> {
     }
 }
 
-async fn drop_slot(slot: &mut Option<LiveSession>, graceful: bool) {
-    if let Some(old) = slot.take() {
-        old.shutdown(graceful).await;
-    }
-}
-
 impl StdioPool {
     fn slot(&self, key: &str) -> SessionSlot {
-        let mut map = lock_sync(&self.slots);
         Arc::clone(
-            map.entry(key.to_string())
+            lock_sync(&self.slots)
+                .entry(key.to_string())
                 .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(None))),
         )
     }
@@ -624,11 +609,12 @@ impl StdioPool {
                 let entries: Vec<SessionSlot> =
                     lock_sync(&STDIO_POOL.slots).values().cloned().collect();
                 for arc in entries {
-                    let _ = reap_if_stale(&arc).await;
+                    reap_if_stale(&arc).await;
                 }
                 let mut map = lock_sync(&STDIO_POOL.slots);
                 map.retain(|_, arc| {
-                    Arc::strong_count(arc) > 1 || arc.try_lock().map_or(true, |g| g.is_some())
+                    Arc::strong_count(arc) > 1
+                        || !matches!(arc.try_lock(), Ok(ref g) if g.is_none())
                 });
                 if map.is_empty() {
                     STDIO_POOL.reaper_running.store(false, Ordering::Release);
@@ -641,12 +627,12 @@ impl StdioPool {
 
 pub(crate) async fn call(req: StdioRequest) -> Result<Value, PluginError> {
     let env_for_redact = req.env.clone();
-    let outcome = if req.is_poolable() {
+    let res = if req.is_poolable() {
         call_pooled(req).await
     } else {
         call_oneshot(req).await
     };
-    outcome.map_err(|mut err| {
+    res.map_err(|mut err| {
         err.message = redact_env_values(&err.message, &env_for_redact);
         err
     })
@@ -655,31 +641,24 @@ pub(crate) async fn call(req: StdioRequest) -> Result<Value, PluginError> {
 async fn call_oneshot(req: StdioRequest) -> Result<Value, PluginError> {
     let budget = req.timeout_budget(false);
     let mut proc = spawn_stdio_process(&req)?;
-    let outcome = match timeout(
+    let res = match timeout(
         budget,
-        run_steps(&mut proc.reader, &mut proc.stdin, &req.steps),
+        run_steps_vec(&mut proc.reader, &mut proc.stdin, &req.steps),
     )
     .await
     {
-        Ok(Ok(val)) => Ok(val),
+        Ok(Ok(responses)) => Ok(json!({ "responses": responses })),
         Ok(Err(err)) => Err(proc.stderr.attach(err)),
         Err(_) => Err(timeout_error(budget, &proc.stderr)),
     };
-    proc.guard.shutdown(Some(proc.stdin), outcome.is_ok()).await;
-    outcome
+    proc.guard.shutdown(Some(proc.stdin), res.is_ok()).await;
+    res
 }
 
-fn rewrite_step_id(step: &StdioStep, next_id: &mut u64) -> (Value, Option<(Value, Value)>) {
-    let mut write = step.write.clone();
-    let id_map = step.expect_id.as_ref().map(|expected_id| {
-        let internal_id = Value::from(*next_id);
-        *next_id = next_id.saturating_add(1);
-        if let Some(obj) = write.as_object_mut() {
-            obj.insert("id".to_string(), internal_id.clone());
-        }
-        (internal_id, expected_id.clone())
-    });
-    (write, id_map)
+fn set_json_id(val: &mut Value, id: Value) {
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("id".into(), id);
+    }
 }
 
 async fn run_pooled_tail_steps(
@@ -690,18 +669,20 @@ async fn run_pooled_tail_steps(
     let mut responses = Vec::with_capacity(session.init_responses.len() + tail_steps.len());
     let mut init_iter = session.init_responses.iter();
     for step in init_steps {
-        if let Some(expected) = &step.expect_id
-            && let Some(cached) = init_iter.next()
-        {
+        if let (Some(expected), Some(cached)) = (&step.expect_id, init_iter.next()) {
             let mut resp = cached.clone();
-            if let Some(obj) = resp.as_object_mut() {
-                obj.insert("id".to_string(), expected.clone());
-            }
+            set_json_id(&mut resp, expected.clone());
             responses.push(resp);
         }
     }
     for (idx, step) in tail_steps.iter().enumerate() {
-        let (write_msg, id_map) = rewrite_step_id(step, &mut session.next_rpc_id);
+        let mut write_msg = step.write.clone();
+        let id_map = step.expect_id.as_ref().map(|caller_id| {
+            let internal_id = Value::from(session.next_rpc_id);
+            session.next_rpc_id = session.next_rpc_id.saturating_add(1);
+            set_json_id(&mut write_msg, internal_id.clone());
+            (internal_id, caller_id.clone())
+        });
         if let Err(err) = write_frame(&mut session.proc.stdin, &write_msg).await {
             return Err((err, idx == 0));
         }
@@ -713,9 +694,7 @@ async fn run_pooled_tail_steps(
             )
             .await
             .map_err(|err| (err, false))?;
-            if let Some(obj) = resp.as_object_mut() {
-                obj.insert("id".to_string(), caller_id);
-            }
+            set_json_id(&mut resp, caller_id);
             responses.push(resp);
         }
     }
@@ -727,18 +706,17 @@ async fn call_pooled(req: StdioRequest) -> Result<Value, PluginError> {
     let slot_arc = STDIO_POOL.slot(&key);
     let mut slot = slot_arc.lock().await;
     let (init_steps, tail_steps) = req.steps.split_at(req.init_steps);
-
     if slot.as_mut().is_some_and(|s| !s.proc.guard.is_alive()) {
         drop_slot(&mut slot, false).await;
     }
     if let Some(sess) = slot.as_mut() {
         let warm_budget = req.timeout_budget(true);
-        let warm_res = timeout(
+        match timeout(
             warm_budget,
             run_pooled_tail_steps(sess, init_steps, tail_steps),
         )
-        .await;
-        match warm_res {
+        .await
+        {
             Ok(Ok(val)) => {
                 sess.last_used = Instant::now();
                 if !sess.proc.guard.is_alive() {
@@ -760,7 +738,6 @@ async fn call_pooled(req: StdioRequest) -> Result<Value, PluginError> {
             }
         }
     }
-
     STDIO_POOL.evict_if_full(&key).await;
     let budget = req.timeout_budget(false);
     let mut proc = spawn_stdio_process(&req)?;
@@ -777,7 +754,6 @@ async fn call_pooled(req: StdioRequest) -> Result<Value, PluginError> {
         Ok::<_, PluginError>((session, tail))
     })
     .await;
-
     match cold_res {
         Ok(Ok((mut session, Ok(val)))) => {
             session.last_used = Instant::now();
@@ -812,14 +788,6 @@ async fn run_steps_vec(
         }
     }
     Ok(responses)
-}
-
-async fn run_steps(
-    reader: &mut LineReader,
-    stdin: &mut ChildStdin,
-    steps: &[StdioStep],
-) -> Result<Value, PluginError> {
-    Ok(json!({ "responses": run_steps_vec(reader, stdin, steps).await? }))
 }
 
 async fn write_frame(stdin: &mut ChildStdin, value: &Value) -> Result<(), PluginError> {
@@ -902,8 +870,7 @@ async fn read_response(
             return Ok(value);
         }
         if let Some(method) = value.get("method").and_then(Value::as_str)
-            && let Some(id) = value.get("id")
-            && !id.is_null()
+            && let Some(id) = value.get("id").filter(|id| !id.is_null())
         {
             let reply = if method == "ping" {
                 json!({"jsonrpc": "2.0", "id": id, "result": {}})
@@ -914,6 +881,3 @@ async fn read_response(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

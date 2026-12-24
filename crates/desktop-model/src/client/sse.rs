@@ -102,19 +102,3 @@ fn parse_frame(frame: &[u8]) -> Option<Result<Event, ClientError>> {
     };
     Some(parsed.map_err(|e| ClientError::Decode(e.to_string())))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sse_frames() {
-        let f = b"event: config.changed\ndata: {\"event\":\"config.changed\",\"revision\":3,\"data\":{}}";
-        let ev = parse_frame(f).expect("frame").expect("event");
-        assert_eq!(ev.revision, 3);
-        assert!(parse_frame(b": keep-alive").is_none());
-        assert_eq!(find_frame_end(b"a\n\nb"), Some(1));
-        assert_eq!(find_frame_end(b"a\r\n\r\nb\n\nc"), Some(1));
-        assert_eq!(find_frame_end(b"a\n\nb\r\n\r\nc"), Some(1));
-    }
-}

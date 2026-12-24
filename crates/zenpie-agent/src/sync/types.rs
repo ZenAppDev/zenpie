@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 use zenpie_x::crypto::sha256_hex;
 
 use super::keychain::KeychainChange;
@@ -12,26 +11,35 @@ pub const SKILL_MANIFEST: &str = ".zenpie-managed.json";
 
 pub const DYNAMIC_SKILLS_ROUTER_NAME: &str = "zenpie-skills";
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum SyncError {
-    #[error("路径被拒绝：{0}")]
     Denied(String),
-    #[error("{path}：{reason}")]
     Edit { path: String, reason: String },
-    #[error("{0} 已被手动修改，已暂停自动覆盖")]
     Drift(String),
-    #[error("确认的摘要与预览不一致，请重新预览")]
     ConfirmMismatch,
-    #[error("{0} 在预览后被修改，请重新预览")]
     Stale(String),
-    #[error("快照 {0} 不存在或已损坏")]
     Snapshot(String),
-    #[error("不支持的操作：{0}")]
     Unsupported(String),
-    #[error("IO 失败：{0}")]
     Io(String),
 }
+
+impl std::fmt::Display for SyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Denied(v0) => write!(f, "路径被拒绝：{v0}"),
+            Self::Edit { path, reason } => write!(f, "{path}：{reason}"),
+            Self::Drift(v0) => write!(f, "{v0} 已被手动修改，已暂停自动覆盖"),
+            Self::ConfirmMismatch => f.write_str("确认的摘要与预览不一致，请重新预览"),
+            Self::Stale(v0) => write!(f, "{v0} 在预览后被修改，请重新预览"),
+            Self::Snapshot(v0) => write!(f, "快照 {v0} 不存在或已损坏"),
+            Self::Unsupported(v0) => write!(f, "不支持的操作：{v0}"),
+            Self::Io(v0) => write!(f, "IO 失败：{v0}"),
+        }
+    }
+}
+
+impl std::error::Error for SyncError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

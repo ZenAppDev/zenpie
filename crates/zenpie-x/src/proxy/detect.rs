@@ -1,4 +1,4 @@
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 use std::process::Command;
 #[cfg(any(windows, target_os = "macos"))]
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -21,7 +21,7 @@ impl ProxyEndpoints {
     }
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos"))]
 fn normalize_os_proxy_url(raw: &str, default_scheme: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -105,78 +105,7 @@ pub(super) fn read_env_proxy_settings() -> ProxyEndpoints {
     }
 }
 
-#[cfg(any(windows, test))]
-pub(super) fn parse_windows_internet_settings(
-    reg_stdout: &str,
-    env_no_proxy: Option<&str>,
-) -> Option<ProxyEndpoints> {
-    let mut enabled = false;
-    let mut server: Option<String> = None;
-    let mut override_raw: Option<String> = None;
-
-    for line in reg_stdout.lines() {
-        let trimmed = line.trim();
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        if tokens.len() < 3 {
-            continue;
-        }
-        let name = tokens[0];
-        let val_type = tokens[1];
-        if !val_type.starts_with("REG_") {
-            continue;
-        }
-        let value = tokens[2..].join(" ");
-        if name.eq_ignore_ascii_case("ProxyEnable") {
-            let parsed = value
-                .strip_prefix("0x")
-                .or_else(|| value.strip_prefix("0X"))
-                .and_then(|h| u32::from_str_radix(h, 16).ok())
-                .or_else(|| value.parse::<u32>().ok())
-                .unwrap_or(0);
-            enabled = parsed != 0;
-        } else if name.eq_ignore_ascii_case("ProxyServer") {
-            server = Some(value);
-        } else if name.eq_ignore_ascii_case("ProxyOverride") {
-            override_raw = Some(value);
-        }
-    }
-
-    if !enabled {
-        return None;
-    }
-    let server = server?;
-    let server = server.trim();
-    if server.is_empty() {
-        return None;
-    }
-
-    let mut out = ProxyEndpoints {
-        http: None,
-        https: None,
-        all: None,
-        no_proxy: normalize_no_proxy(override_raw.as_deref(), env_no_proxy),
-    };
-    if server.contains('=') {
-        for seg in server.split(';') {
-            let Some((scheme, addr)) = seg.trim().split_once('=') else {
-                continue;
-            };
-            match scheme.trim().to_ascii_lowercase().as_str() {
-                "http" => out.http = normalize_os_proxy_url(addr, "http"),
-                "https" => out.https = normalize_os_proxy_url(addr, "http"),
-                "socks" | "socks5" if out.all.is_none() => {
-                    out.all = normalize_os_proxy_url(addr, "socks5h");
-                }
-                _ => {}
-            }
-        }
-    } else {
-        out.all = normalize_os_proxy_url(server, "http");
-    }
-    (!out.is_empty()).then_some(out)
-}
-
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn format_host_port_proxy(host: &str, port: Option<u16>, default_scheme: &str) -> Option<String> {
     let host = host.trim();
     if host.is_empty() {
@@ -197,7 +126,7 @@ fn format_host_port_proxy(host: &str, port: Option<u16>, default_scheme: &str) -
     normalize_os_proxy_url(&addr, default_scheme)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub(super) fn parse_macos_scutil_proxy(
     scutil_stdout: &str,
     env_no_proxy: Option<&str>,
@@ -284,21 +213,143 @@ fn cached_os_proxy(
     type CacheEntry = (Instant, Option<(&'static str, ProxyEndpoints)>);
     static CACHE: OnceLock<Mutex<Option<CacheEntry>>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| Mutex::new(None));
-    let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
-    let raw = if let Some((ts, cached)) = guard.as_ref()
-        && now.duration_since(*ts) < OS_PROXY_CACHE_TTL
     {
-        cached.clone()
-    } else {
-        let fresh = probe();
-        *guard = Some((now, fresh.clone()));
-        fresh
-    };
-    raw.map(|(src, mut ep)| {
+        let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((ts, cached)) = guard.as_ref()
+            && now.duration_since(*ts) < OS_PROXY_CACHE_TTL
+        {
+            return cached.clone().map(|(src, mut ep)| {
+                ep.no_proxy = normalize_no_proxy(ep.no_proxy.as_deref(), env_no_proxy);
+                (src, ep)
+            });
+        }
+    }
+    let fresh = probe();
+    {
+        let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some((Instant::now(), fresh.clone()));
+    }
+    fresh.map(|(src, mut ep)| {
         ep.no_proxy = normalize_no_proxy(ep.no_proxy.as_deref(), env_no_proxy);
         (src, ep)
     })
+}
+
+#[cfg(windows)]
+fn read_hkcu_internet_settings() -> Option<ProxyEndpoints> {
+    use std::ffi::c_void;
+    const HKEY_CURRENT_USER: isize = -2147483647i32 as isize;
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+    const RRF_RT_REG_EXPAND_SZ: u32 = 0x0000_0004;
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+    #[link(name = "advapi32")]
+    #[expect(unsafe_code)]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            hkey: *mut c_void,
+            lp_sub_key: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+    let read_dword = |name: &str| -> Option<u32> {
+        let wname = wide(name);
+        let mut val = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        #[expect(unsafe_code)]
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER as *mut c_void,
+                subkey.as_ptr(),
+                wname.as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut val as *mut u32).cast::<c_void>(),
+                &mut size,
+            )
+        };
+        (rc == 0).then_some(val)
+    };
+    let read_sz = |name: &str| -> Option<String> {
+        let wname = wide(name);
+        let mut size = 0u32;
+        #[expect(unsafe_code)]
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER as *mut c_void,
+                subkey.as_ptr(),
+                wname.as_ptr(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        if rc != 0 || size < 2 {
+            return None;
+        }
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        let mut bytes = (buf.len() * 2) as u32;
+        #[expect(unsafe_code)]
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER as *mut c_void,
+                subkey.as_ptr(),
+                wname.as_ptr(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast::<c_void>(),
+                &mut bytes,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
+    };
+
+    if read_dword("ProxyEnable").unwrap_or(0) == 0 {
+        return None;
+    }
+    let server = read_sz("ProxyServer")?;
+    let server = server.trim();
+    if server.is_empty() {
+        return None;
+    }
+    let override_raw = read_sz("ProxyOverride");
+    let mut out = ProxyEndpoints {
+        http: None,
+        https: None,
+        all: None,
+        no_proxy: normalize_no_proxy(override_raw.as_deref(), None),
+    };
+    if server.contains('=') {
+        for seg in server.split(';') {
+            let Some((scheme, addr)) = seg.trim().split_once('=') else {
+                continue;
+            };
+            match scheme.trim().to_ascii_lowercase().as_str() {
+                "http" => out.http = normalize_os_proxy_url(addr, "http"),
+                "https" => out.https = normalize_os_proxy_url(addr, "http"),
+                "socks" | "socks5" if out.all.is_none() => {
+                    out.all = normalize_os_proxy_url(addr, "socks5h");
+                }
+                _ => {}
+            }
+        }
+    } else {
+        out.all = normalize_os_proxy_url(server, "http");
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 #[cfg(windows)]
@@ -306,19 +357,7 @@ pub(super) fn detect_os_system_proxy(
     env_no_proxy: Option<&str>,
 ) -> Option<(&'static str, ProxyEndpoints)> {
     cached_os_proxy(env_no_proxy, || {
-        let mut cmd = Command::new("reg.exe");
-        cmd.args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-        ])
-        .stdin(std::process::Stdio::null());
-        crate::process::configure_no_window(&mut cmd);
-        let out = cmd.output().ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        parse_windows_internet_settings(&String::from_utf8_lossy(&out.stdout), None)
-            .map(|s| ("windows-wininet", s))
+        read_hkcu_internet_settings().map(|s| ("windows-wininet", s))
     })
 }
 

@@ -1,19 +1,21 @@
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+#[cfg(unix)]
+use std::process::Command;
+use std::process::{Child, ChildStdin, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::{suffixed, unique_stamp};
 
 use super::archive::sha256_file;
-use super::locks::{OtaLock, OtaLockKind};
+use super::locks::{OtaLock, OtaLockKind, open_lock_file};
 use super::reconcile::clean_staging_files;
 use super::status::{
     BlockedVersions, OtaPhase, OtaStatus, PendingHealth, STARTUP_HEALTH_TIMEOUT_SECS,
 };
-use super::{APPLY_ARG, OtaError, PendingManifest};
+use super::{APPLY_ARG, OtaError, PendingManifest, io_path};
 
 const REPLACE_MAX_RETRIES: u32 = 30;
 const CLEANUP_MAX_RETRIES: u32 = 10;
@@ -55,62 +57,45 @@ where
     if !list.iter().any(|a| a.as_os_str() == apply_os) {
         return Ok(None);
     }
-    let mut manifest: Option<PathBuf> = None;
-    let mut wait_pids: Vec<u32> = Vec::new();
-    let mut runtime_dir: Option<PathBuf> = None;
-    let mut relaunch = false;
-    let mut health_check = false;
+    let (mut manifest, mut runtime_dir) = (None, None);
+    let mut wait_pids = Vec::new();
+    let (mut relaunch, mut health_check) = (false, false);
     let mut it = list.into_iter();
+    let push_pids = |list: &mut Vec<u32>, raw: &str, flag: &str| -> Result<(), String> {
+        for seg in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let pid = seg
+                .parse::<u32>()
+                .map_err(|_| format!("{flag} `{seg}` 不是有效整数"))?;
+            if pid != 0 && !list.contains(&pid) {
+                list.push(pid);
+            }
+        }
+        Ok(())
+    };
     while let Some(arg) = it.next() {
         if arg.as_os_str() == apply_os {
             continue;
         }
         match arg.to_str() {
             Some("--manifest") => {
-                let v = it
-                    .next()
-                    .ok_or_else(|| "--manifest 缺少路径参数".to_string())?;
-                manifest = Some(PathBuf::from(v));
+                manifest = Some(PathBuf::from(it.next().ok_or("--manifest 缺少路径参数")?));
             }
             Some("--runtime-dir") => {
-                let v = it
-                    .next()
-                    .ok_or_else(|| "--runtime-dir 缺少路径参数".to_string())?;
-                runtime_dir = Some(PathBuf::from(v));
+                runtime_dir = Some(PathBuf::from(
+                    it.next().ok_or("--runtime-dir 缺少路径参数")?,
+                ));
             }
-            Some("--wait-pid") => {
-                let v = it.next().ok_or_else(|| "--wait-pid 缺少 PID".to_string())?;
-                let s = v.to_string_lossy();
-                let pid = s
-                    .parse::<u32>()
-                    .map_err(|_| format!("--wait-pid `{s}` 不是有效整数"))?;
-                if pid != 0 && !wait_pids.contains(&pid) {
-                    wait_pids.push(pid);
-                }
-            }
-            Some("--wait-pids") => {
-                let v = it
-                    .next()
-                    .ok_or_else(|| "--wait-pids 缺少 PID 列表".to_string())?;
-                let s = v.to_string_lossy();
-                for seg in s.split(',').filter(|p| !p.trim().is_empty()) {
-                    let pid = seg
-                        .trim()
-                        .parse::<u32>()
-                        .map_err(|_| format!("--wait-pids `{seg}` 不是有效整数"))?;
-                    if pid != 0 && !wait_pids.contains(&pid) {
-                        wait_pids.push(pid);
-                    }
-                }
+            Some(flag @ ("--wait-pid" | "--wait-pids")) => {
+                let v = it.next().ok_or_else(|| format!("{flag} 缺少 PID"))?;
+                push_pids(&mut wait_pids, &v.to_string_lossy(), flag)?;
             }
             Some("--relaunch") => relaunch = true,
             Some("--health-check") => health_check = true,
             _ => {}
         }
     }
-    let manifest = manifest.ok_or_else(|| format!("{APPLY_ARG} 需要 --manifest <path>"))?;
     Ok(Some(ApplyArgs {
-        manifest,
+        manifest: manifest.ok_or_else(|| format!("{APPLY_ARG} 需要 --manifest <path>"))?,
         wait_pids,
         runtime_dir,
         relaunch,
@@ -120,30 +105,24 @@ where
 
 pub fn run_apply_helper(args: &ApplyArgs, wait_stdin_eof: bool) -> Result<(), OtaError> {
     if wait_stdin_eof {
-        let mut sink = Vec::new();
-        let _ = io::stdin().read_to_end(&mut sink);
+        let _ = io::stdin().read_to_end(&mut Vec::new());
     }
     for &pid in &args.wait_pids {
         wait_for_pid_exit(pid);
     }
     let res = apply_manifest_with_options(&args.manifest, args.relaunch, args.health_check);
-    record_apply_diagnostic(&args.manifest, &res);
-    res
-}
-
-fn record_apply_diagnostic(manifest_path: &Path, res: &Result<(), OtaError>) {
-    let Some(dir) = manifest_path.parent() else {
-        return;
-    };
-    let diag = dir.join("last-apply-error.txt");
-    match res {
-        Ok(()) => {
-            let _ = crate::remove_if_exists(&diag);
-        }
-        Err(e) => {
-            let _ = crate::atomic_write(&diag, format!("{e}\n").as_bytes());
+    if let Some(dir) = args.manifest.parent() {
+        let diag = dir.join("last-apply-error.txt");
+        match &res {
+            Ok(()) => {
+                let _ = crate::remove_if_exists(&diag);
+            }
+            Err(e) => {
+                let _ = crate::atomic_write(&diag, format!("{e}\n").as_bytes());
+            }
         }
     }
+    res
 }
 
 pub fn lock_path_for(target: &Path) -> PathBuf {
@@ -151,16 +130,30 @@ pub fn lock_path_for(target: &Path) -> PathBuf {
 }
 
 pub fn ensure_target_writable(target_dir: &Path) -> Result<(), OtaError> {
-    let probe = tempfile::Builder::new()
-        .prefix(".zenpie-write-probe-")
-        .tempfile_in(target_dir)
-        .map_err(|e| {
-            OtaError::TargetNotWritable(format!(
-                "安装目录 {} 不可写（请移至可写路径或手动下载安装）：{e}",
-                target_dir.display()
-            ))
-        })?;
-    drop(probe);
+    crate::tmp::TempFile::create_in(target_dir, ".zenpie-write-probe-").map_err(|e| {
+        OtaError::TargetNotWritable(format!(
+            "安装目录 {} 不可写（请移至可写路径或手动下载安装）：{e}",
+            target_dir.display()
+        ))
+    })?;
+    Ok(())
+}
+
+fn load_manifest(path: &Path) -> Result<PendingManifest, OtaError> {
+    let raw = fs::read(path).map_err(|e| io_path(path, e))?;
+    crate::json::from_slice(&raw)
+        .map_err(|e| OtaError::InvalidManifest(format!("解析清单失败：{e}")))
+}
+
+fn verify_sha(path: &Path, expected: &str, what: String) -> Result<(), OtaError> {
+    let actual = sha256_file(path)?;
+    if actual != expected {
+        return Err(OtaError::ChecksumMismatch {
+            what,
+            expected: expected.to_string(),
+            actual,
+        });
+    }
     Ok(())
 }
 
@@ -173,10 +166,7 @@ pub fn apply_manifest_with_options(
     relaunch: bool,
     health_check: bool,
 ) -> Result<(), OtaError> {
-    let raw = fs::read(manifest_path)
-        .map_err(|e| OtaError::Io(format!("{}: {e}", manifest_path.display())))?;
-    let manifest: PendingManifest = crate::json::from_slice(&raw)
-        .map_err(|e| OtaError::InvalidManifest(format!("解析清单失败：{e}")))?;
+    let manifest = load_manifest(manifest_path)?;
     if manifest.entries.is_empty() {
         return Err(OtaError::InvalidManifest("清单没有待替换二进制".into()));
     }
@@ -184,173 +174,57 @@ pub fn apply_manifest_with_options(
         .parent()
         .ok_or_else(|| OtaError::InvalidManifest("清单缺少父目录".into()))?;
     let data_dir = update_dir.parent();
-
     let apply_lock = OtaLock::acquire_blocking(update_dir, OtaLockKind::Apply, APPLY_LOCK_TIMEOUT)?;
-
     let lock_path = lock_path_for(&manifest.entries[0].target_path);
-    if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| OtaError::Io(format!("{}: {e}", parent.display())))?;
-    }
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|e| OtaError::Io(format!("{}: {e}", lock_path.display())))?;
+    let lock_file = open_lock_file(&lock_path).map_err(|e| io_path(&lock_path, e))?;
     lock_file
         .lock()
         .map_err(|e| OtaError::Replace(format!("无法获取更新排他锁：{e}")))?;
 
     let already_applied = manifest.entries.iter().all(|e| {
-        e.target_path.is_file()
-            && sha256_file(&e.target_path)
-                .map(|actual| actual == e.sha256)
-                .unwrap_or(false)
+        e.target_path.is_file() && sha256_file(&e.target_path).ok().as_deref() == Some(&e.sha256)
     });
-
-    let mut backed_up: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
-    if !already_applied {
-        let mut pairs: Vec<(PathBuf, PathBuf, String)> = Vec::with_capacity(manifest.entries.len());
-        for entry in &manifest.entries {
-            let pending = update_dir.join(&entry.pending_file);
-            let actual = sha256_file(&pending)?;
-            if actual != entry.sha256 {
-                return Err(OtaError::ChecksumMismatch {
-                    what: format!("暂存文件 {}", entry.pending_file),
-                    expected: entry.sha256.clone(),
-                    actual,
-                });
-            }
-            pairs.push((pending, entry.target_path.clone(), entry.sha256.clone()));
-        }
-
-        let mut incoming_paths = Vec::with_capacity(pairs.len());
-        for (pending, target, expected_sha) in &pairs {
-            let incoming = suffixed(target, ".zenpie-incoming");
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| OtaError::Io(format!("{}: {e}", parent.display())))?;
-            }
-            copy_file_synced(pending, &incoming)?;
-            let actual = sha256_file(&incoming)?;
-            if actual != *expected_sha {
-                for p in &incoming_paths {
-                    let _ = fs::remove_file(p);
-                }
-                let _ = fs::remove_file(&incoming);
-                return Err(OtaError::ChecksumMismatch {
-                    what: format!("同目录副本 {}", incoming.display()),
-                    expected: expected_sha.clone(),
-                    actual,
-                });
-            }
-            set_executable_if_unix(&incoming)?;
-            incoming_paths.push(incoming);
-        }
-
-        let mut replace_err: Option<OtaError> = None;
-        for ((_, target, expected_sha), incoming) in pairs.iter().zip(incoming_paths.iter()) {
-            if target.is_dir() {
-                replace_err = Some(OtaError::Replace(format!(
-                    "目标路径 {} 是目录而非可执行文件",
-                    target.display()
-                )));
-                break;
-            }
-            let default_previous = suffixed(target, ".zenpie-previous");
-            let _ = remove_file_with_retry(&default_previous, 3);
-            let previous = if cfg!(windows) && default_previous.exists() {
-                suffixed(target, &format!(".zenpie-previous.{}", unique_stamp()))
-            } else {
-                default_previous
-            };
-            let had_existing = target.exists();
-            if had_existing && let Err(e) = rename_with_retry(target, &previous) {
-                replace_err = Some(OtaError::Replace(format!(
-                    "备份旧版本 {} 失败：{e}",
-                    target.display()
-                )));
-                break;
-            }
-            backed_up.push((target.clone(), previous, had_existing));
-            if let Err(e) = rename_with_retry(incoming, target) {
-                replace_err = Some(OtaError::Replace(format!(
-                    "替换目标 {} 失败：{e}",
-                    target.display()
-                )));
-                break;
-            }
-            match sha256_file(target) {
-                Ok(actual) if actual == *expected_sha => {}
-                Ok(actual) => {
-                    replace_err = Some(OtaError::ChecksumMismatch {
-                        what: format!("替换后目标 {}", target.display()),
-                        expected: expected_sha.clone(),
-                        actual,
-                    });
-                    break;
-                }
-                Err(e) => {
-                    replace_err = Some(e);
-                    break;
-                }
-            }
-        }
-
-        if let Some(err) = replace_err {
-            restore_backups(&backed_up);
-            for incoming in &incoming_paths {
-                let _ = fs::remove_file(incoming);
-            }
-            return Err(err);
-        }
-    }
-
-    if !relaunch {
-        cleanup_backups(&backed_up);
-        drop(lock_file);
-        drop(apply_lock);
-        return Ok(());
-    }
-
-    let relaunch_target = manifest
-        .relaunch_target
-        .clone()
-        .or_else(|| manifest.entries.first().map(|e| e.target_path.clone()));
-    let Some(exe) = relaunch_target else {
-        cleanup_backups(&backed_up);
-        drop(lock_file);
-        drop(apply_lock);
-        return Ok(());
+    let backed_up = if already_applied {
+        Vec::new()
+    } else {
+        replace_entries(update_dir, &manifest)?
     };
 
+    let exe = relaunch
+        .then(|| {
+            manifest
+                .relaunch_target
+                .clone()
+                .or_else(|| manifest.entries.first().map(|e| e.target_path.clone()))
+        })
+        .flatten();
+    let Some(exe) = exe else {
+        cleanup_backups(&backed_up);
+        return Ok(());
+    };
     let primary_args: Vec<&str> = manifest.relaunch_args.iter().map(String::as_str).collect();
-    let should_verify_health = health_check && !already_applied && !backed_up.is_empty();
-
-    if should_verify_health && let Some(data_dir) = data_dir {
+    if health_check
+        && !already_applied
+        && !backed_up.is_empty()
+        && let Some(data_dir) = data_dir
+    {
         let prev_ver = OtaStatus::load(data_dir)
             .previous_version
             .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-        let pending = PendingHealth {
+        let _ = PendingHealth {
             target_version: manifest.version.clone(),
             previous_version: prev_ver,
             target_exe: exe.clone(),
             created_at: crate::now_unix_secs(),
-        };
-        let _ = pending.write(data_dir);
-        drop(lock_file);
-        drop(apply_lock);
-
+        }
+        .write(data_dir);
+        drop((lock_file, apply_lock));
         let mut child = spawn_detached_child(&exe, &primary_args)?;
-        let healthy = wait_for_startup_health(&mut child, data_dir);
-        if healthy {
+        if wait_for_startup_health(&mut child, data_dir) {
             cleanup_backups(&backed_up);
             clean_staging_files(update_dir);
             return Ok(());
         }
-
         let _ = child.kill();
         let _ = child.wait();
         let reason = format!(
@@ -363,21 +237,93 @@ pub fn apply_manifest_with_options(
         let _ = crate::remove_if_exists(&PendingHealth::path(data_dir));
         BlockedVersions::block(data_dir, &manifest.version, &reason);
         clean_staging_files(update_dir);
-        let _ = spawn_detached(&exe, &primary_args);
+        let _ = spawn_detached_child(&exe, &primary_args);
         return Err(OtaError::Replace(reason));
     }
-
     cleanup_backups(&backed_up);
     if let Some(data_dir) = data_dir {
         let mut status = OtaStatus::load(data_dir);
         status.phase = OtaPhase::UpToDate;
         let _ = status.save(data_dir);
     }
-    drop(lock_file);
-    drop(apply_lock);
+    drop((lock_file, apply_lock));
+    spawn_detached_child(&exe, &primary_args).map(|_| ())
+}
 
-    spawn_detached(&exe, &primary_args)?;
-    Ok(())
+fn replace_entries(
+    update_dir: &Path,
+    manifest: &PendingManifest,
+) -> Result<Vec<(PathBuf, PathBuf, bool)>, OtaError> {
+    let mut incoming_paths = Vec::with_capacity(manifest.entries.len());
+    for entry in &manifest.entries {
+        let pending = update_dir.join(&entry.pending_file);
+        verify_sha(
+            &pending,
+            &entry.sha256,
+            format!("暂存文件 {}", entry.pending_file),
+        )?;
+        let incoming = suffixed(&entry.target_path, ".zenpie-incoming");
+        if let Some(parent) = entry.target_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| io_path(parent, e))?;
+        }
+        copy_file_synced(&pending, &incoming)?;
+        if let Err(e) = verify_sha(
+            &incoming,
+            &entry.sha256,
+            format!("同目录副本 {}", incoming.display()),
+        ) {
+            for p in &incoming_paths {
+                let _ = fs::remove_file(p);
+            }
+            let _ = fs::remove_file(&incoming);
+            return Err(e);
+        }
+        set_executable_if_unix(&incoming)?;
+        incoming_paths.push(incoming);
+    }
+    let mut backed_up = Vec::with_capacity(manifest.entries.len());
+    let swap_res = (|| -> Result<(), OtaError> {
+        for (entry, incoming) in manifest.entries.iter().zip(incoming_paths.iter()) {
+            let target = &entry.target_path;
+            if target.is_dir() {
+                return Err(OtaError::Replace(format!(
+                    "目标路径 {} 是目录而非可执行文件",
+                    target.display()
+                )));
+            }
+            let default_prev = suffixed(target, ".zenpie-previous");
+            let _ = remove_file_with_retry(&default_prev, 3);
+            let prev = if cfg!(windows) && default_prev.exists() {
+                suffixed(target, &format!(".zenpie-previous.{}", unique_stamp()))
+            } else {
+                default_prev
+            };
+            let had = target.exists();
+            if had {
+                rename_with_retry(target, &prev).map_err(|e| {
+                    OtaError::Replace(format!("备份旧版本 {} 失败：{e}", target.display()))
+                })?;
+            }
+            backed_up.push((target.clone(), prev, had));
+            rename_with_retry(incoming, target).map_err(|e| {
+                OtaError::Replace(format!("替换目标 {} 失败：{e}", target.display()))
+            })?;
+            verify_sha(
+                target,
+                &entry.sha256,
+                format!("替换后目标 {}", target.display()),
+            )?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = swap_res {
+        restore_backups(&backed_up);
+        for p in &incoming_paths {
+            let _ = fs::remove_file(p);
+        }
+        return Err(e);
+    }
+    Ok(backed_up)
 }
 
 fn wait_for_startup_health(child: &mut Child, data_dir: &Path) -> bool {
@@ -388,7 +334,7 @@ fn wait_for_startup_health(child: &mut Child, data_dir: &Path) -> bool {
         if !marker.exists() {
             return true;
         }
-        if let Ok(Some(_status)) = child.try_wait() {
+        if let Ok(Some(_)) = child.try_wait() {
             std::thread::sleep(Duration::from_millis(300));
             return !marker.exists();
         }
@@ -398,17 +344,17 @@ fn wait_for_startup_health(child: &mut Child, data_dir: &Path) -> bool {
 }
 
 fn restore_backups(backed_up: &[(PathBuf, PathBuf, bool)]) {
-    for (target, previous, had_existing) in backed_up.iter().rev() {
+    for (target, previous, had) in backed_up.iter().rev() {
         let _ = remove_file_with_retry(target, 5);
-        if *had_existing && previous.exists() {
+        if *had && previous.exists() {
             let _ = rename_with_retry(previous, target);
         }
     }
 }
 
 fn cleanup_backups(backed_up: &[(PathBuf, PathBuf, bool)]) {
-    for (_, previous, had_existing) in backed_up {
-        if *had_existing {
+    for (_, previous, had) in backed_up {
+        if *had {
             let _ = remove_file_with_retry(previous, CLEANUP_MAX_RETRIES);
         }
     }
@@ -463,28 +409,23 @@ pub fn spawn_apply_helper(
     relaunch: bool,
     health_check: bool,
 ) -> Result<ArmedReplacer, OtaError> {
-    let raw = fs::read(manifest_path)
-        .map_err(|e| OtaError::Io(format!("{}: {e}", manifest_path.display())))?;
-    let manifest: PendingManifest = crate::json::from_slice(&raw)
-        .map_err(|e| OtaError::InvalidManifest(format!("解析清单失败：{e}")))?;
-    if let Some(first) = manifest.entries.first()
-        && let Some(dir) = first.target_path.parent()
+    let manifest = load_manifest(manifest_path)?;
+    if let Some(dir) = manifest
+        .entries
+        .first()
+        .and_then(|e| e.target_path.parent())
     {
         ensure_target_writable(dir)?;
     }
-
     let update_dir = data_dir.join("update");
-    fs::create_dir_all(&update_dir)
-        .map_err(|e| OtaError::Io(format!("{}: {e}", update_dir.display())))?;
-    let helper_name = if cfg!(windows) {
-        format!("zenpie-update-helper-{}.exe", unique_stamp())
-    } else {
-        format!("zenpie-update-helper-{}", unique_stamp())
-    };
-    let helper_path = update_dir.join(helper_name);
+    fs::create_dir_all(&update_dir).map_err(|e| io_path(&update_dir, e))?;
+    let helper_path = update_dir.join(format!(
+        "zenpie-update-helper-{}{}",
+        unique_stamp(),
+        if cfg!(windows) { ".exe" } else { "" }
+    ));
     copy_file_synced(current_exe, &helper_path)?;
     set_executable_if_unix(&helper_path)?;
-
     let pid_list: Vec<String> = wait_pids
         .iter()
         .copied()
@@ -492,7 +433,6 @@ pub fn spawn_apply_helper(
         .map(|pid| pid.to_string())
         .collect();
     let runtime_buf = runtime_dir.map(Path::to_path_buf);
-
     let mut child = crate::process::spawn_detached_with(&helper_path, |cmd| {
         cmd.arg(APPLY_ARG).arg("--manifest").arg(manifest_path);
         if let Some(rt) = runtime_buf.as_deref() {
@@ -510,41 +450,47 @@ pub fn spawn_apply_helper(
         cmd.stdin(Stdio::piped());
     })
     .map_err(|e| OtaError::Replace(format!("无法启动更新助手：{e}")))?;
-    let keep_stdin = child.stdin.take();
     Ok(ArmedReplacer {
         artifact: helper_path,
-        _keep_stdin: keep_stdin,
+        _keep_stdin: child.stdin.take(),
         _child: Some(child),
     })
 }
 
-fn copy_file_synced(src: &Path, dst: &Path) -> Result<(), OtaError> {
-    for attempt in 0..=COPY_MAX_RETRIES {
-        let res = (|| -> io::Result<()> {
-            let mut reader = File::open(src)?;
-            let mut writer = File::create(dst)?;
-            io::copy(&mut reader, &mut writer)?;
-            writer.sync_all()
-        })();
-        match res {
+fn is_retryable_windows_lock(e: &io::Error) -> bool {
+    cfg!(windows)
+        && (e.kind() == io::ErrorKind::PermissionDenied
+            || matches!(e.raw_os_error(), Some(5 | 32 | 33)))
+}
+
+fn retry_win_lock(
+    max_retries: u32,
+    mut op: impl FnMut(u32) -> io::Result<()>,
+    delay_ms: impl Fn(u32) -> u64,
+) -> io::Result<()> {
+    for attempt in 0..=max_retries {
+        match op(attempt) {
             Ok(()) => return Ok(()),
-            Err(e) if is_retryable_windows_lock(&e) && attempt < COPY_MAX_RETRIES => {
-                std::thread::sleep(Duration::from_millis(100));
+            Err(e) if is_retryable_windows_lock(&e) && attempt < max_retries => {
+                std::thread::sleep(Duration::from_millis(delay_ms(attempt)));
             }
-            Err(e) => {
-                return Err(OtaError::Io(format!(
-                    "拷贝 {} -> {}: {e}",
-                    src.display(),
-                    dst.display()
-                )));
-            }
+            Err(e) => return Err(e),
         }
     }
-    Err(OtaError::Io(format!(
-        "拷贝 {} -> {} 重试耗尽",
-        src.display(),
-        dst.display()
-    )))
+    Err(io::Error::other("重试耗尽"))
+}
+
+pub(crate) fn copy_file_synced(src: &Path, dst: &Path) -> Result<(), OtaError> {
+    retry_win_lock(
+        COPY_MAX_RETRIES,
+        |_| {
+            let (mut r, mut w) = (File::open(src)?, File::create(dst)?);
+            io::copy(&mut r, &mut w)?;
+            w.sync_all()
+        },
+        |_| 100,
+    )
+    .map_err(|e| OtaError::Io(format!("拷贝 {} -> {}: {e}", src.display(), dst.display())))
 }
 
 fn set_executable_if_unix(path: &Path) -> Result<(), OtaError> {
@@ -552,69 +498,39 @@ fn set_executable_if_unix(path: &Path) -> Result<(), OtaError> {
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-            .map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))?;
+            .map_err(|e| io_path(path, e))?;
     }
     let _ = path;
     Ok(())
 }
 
-fn is_retryable_windows_lock(e: &io::Error) -> bool {
-    cfg!(windows)
-        && (e.kind() == io::ErrorKind::PermissionDenied
-            || matches!(e.raw_os_error(), Some(32) | Some(33) | Some(5)))
-}
-
 pub(crate) fn rename_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
-    let mut last_err = None;
-    for attempt in 0..=REPLACE_MAX_RETRIES {
-        match fs::rename(src, dst) {
-            Ok(()) => return Ok(()),
-            Err(e) if is_retryable_windows_lock(&e) && attempt < REPLACE_MAX_RETRIES => {
-                last_err = Some(e);
-                let delay_ms = (50u64.saturating_mul(u64::from(attempt + 1))).min(250);
-                std::thread::sleep(Duration::from_millis(delay_ms));
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| io::Error::other("重命名重试耗尽")))
+    retry_win_lock(
+        REPLACE_MAX_RETRIES,
+        |_| fs::rename(src, dst),
+        |a| (50u64.saturating_mul(u64::from(a + 1))).min(250),
+    )
 }
-
-#[cfg(windows)]
-#[expect(
-    clippy::permissions_set_readonly_false,
-    reason = "Windows-only FILE_ATTRIBUTE_READONLY clear; Unix branch is a no-op"
-)]
-fn clear_windows_readonly(path: &Path) {
-    if let Ok(meta) = fs::metadata(path) {
-        let mut perms = meta.permissions();
-        if perms.readonly() {
-            perms.set_readonly(false);
-            let _ = fs::set_permissions(path, perms);
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn clear_windows_readonly(_path: &Path) {}
 
 fn remove_file_backoff(path: &Path, max_retries: u32, delay_ms: u64) -> io::Result<()> {
-    let mut last_err = None;
-    for attempt in 0..=max_retries {
-        match fs::remove_file(path) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) if is_retryable_windows_lock(&e) && attempt < max_retries => {
-                if attempt == 0 {
-                    clear_windows_readonly(path);
+    retry_win_lock(
+        max_retries,
+        |attempt| match fs::remove_file(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => {
+                if attempt == 0
+                    && cfg!(windows)
+                    && is_retryable_windows_lock(&e)
+                    && let Ok(meta) = fs::metadata(path)
+                {
+                    crate::clear_readonly_single(path, &meta);
                 }
-                last_err = Some(e);
-                std::thread::sleep(Duration::from_millis(delay_ms));
+                Err(e)
             }
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last_err.unwrap_or_else(|| io::Error::other("删除重试耗尽")))
+            ok => ok,
+        },
+        |_| delay_ms,
+    )
 }
 
 pub(crate) fn remove_file_with_retry(path: &Path, max_retries: u32) -> io::Result<()> {
@@ -630,31 +546,6 @@ fn spawn_detached_child(exe: &Path, args: &[&str]) -> Result<Child, OtaError> {
         cmd.args(args);
     })
     .map_err(|e| OtaError::Replace(format!("无法重新拉起 {}: {e}", exe.display())))
-}
-
-fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), OtaError> {
-    spawn_detached_child(exe, args).map(|_| ())
-}
-
-#[cfg(any(windows, test))]
-pub(crate) fn parse_tasklist_csv_has_pid(stdout: &str, pid: u32) -> bool {
-    let want = pid.to_string();
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix('"') else {
-            continue;
-        };
-        let Some((_, after_img)) = rest.split_once("\",\"") else {
-            continue;
-        };
-        let Some((pid_col, _)) = after_img.split_once('"') else {
-            continue;
-        };
-        if pid_col == want {
-            return true;
-        }
-    }
-    false
 }
 
 fn wait_for_pid_exit(pid: u32) {
@@ -677,12 +568,6 @@ fn is_unix_zombie_state(state: &str) -> bool {
     )
 }
 
-#[cfg(target_os = "linux")]
-fn parse_linux_proc_stat_state(stat: &str) -> Option<&str> {
-    let rparen = stat.rfind(')')?;
-    stat.get(rparen + 1..)?.split_whitespace().next()
-}
-
 pub fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -691,17 +576,18 @@ pub fn is_pid_alive(pid: u32) -> bool {
         return true;
     }
     #[cfg(target_os = "linux")]
-    {
-        match fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(stat) => {
-                return parse_linux_proc_stat_state(&stat)
-                    .is_some_and(|state| !is_unix_zombie_state(state));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound && Path::new("/proc/self").exists() => {
-                return false;
-            }
-            Err(_) => {}
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => {
+            return stat
+                .rfind(')')
+                .and_then(|i| stat.get(i + 1..))
+                .and_then(|s| s.split_whitespace().next())
+                .is_some_and(|state| !is_unix_zombie_state(state));
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound && Path::new("/proc/self").exists() => {
+            return false;
+        }
+        Err(_) => {}
     }
     #[cfg(unix)]
     {
@@ -712,11 +598,10 @@ pub fn is_pid_alive(pid: u32) -> bool {
             .stderr(Stdio::null())
             .output()
         {
-            if !out.status.success() {
-                return false;
-            }
             let state = String::from_utf8_lossy(&out.stdout);
-            return !state.trim().is_empty() && !is_unix_zombie_state(&state);
+            return out.status.success()
+                && !state.trim().is_empty()
+                && !is_unix_zombie_state(&state);
         }
         Command::new("kill")
             .args(["-0", &pid_str])
@@ -724,20 +609,29 @@ pub fn is_pid_alive(pid: u32) -> bool {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .is_ok_and(|s| s.success())
     }
     #[cfg(windows)]
     {
-        let mut cmd = Command::new("tasklist");
-        cmd.args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .stdin(Stdio::null());
-        crate::process::configure_no_window(&mut cmd);
-        cmd.output()
-            .map(|o| {
-                o.status.success()
-                    && parse_tasklist_csv_has_pid(&String::from_utf8_lossy(&o.stdout), pid)
-            })
-            .unwrap_or(false)
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const STILL_ACTIVE: u32 = 259;
+        #[link(name = "kernel32")]
+        #[expect(unsafe_code)]
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit_handle: i32, pid: u32) -> *mut std::ffi::c_void;
+            fn GetExitCodeProcess(handle: *mut std::ffi::c_void, exit_code: *mut u32) -> i32;
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        }
+        #[expect(unsafe_code)]
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(handle, &mut code);
+            CloseHandle(handle);
+            ok != 0 && code == STILL_ACTIVE
+        }
     }
 }

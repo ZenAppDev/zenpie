@@ -20,6 +20,43 @@ enum AgentAction {
     OpenAgentsPage,
 }
 
+fn ctx_chip(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    idle_bg: cpui::Color,
+    label: &str,
+    selected: bool,
+    tabular: bool,
+) -> bool {
+    let hover = state_layer_hover(p, selected);
+    let (_, resp) = ui
+        .row()
+        .h(22.0)
+        .px(8.0)
+        .rounded_full()
+        .bg(if selected {
+            c(p.primary_container)
+        } else {
+            idle_bg
+        })
+        .hover(|s| s.bg(hover))
+        .items_center()
+        .show_with_response(|ui| {
+            ui.text(label)
+                .text_size(11.0)
+                .font_weight(weight(if selected { 600 } else { 500 }))
+                .tabular_nums(tabular)
+                .text_color(c(if selected {
+                    p.on_primary_container
+                } else {
+                    p.text_primary
+                }))
+                .truncate();
+        });
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
+}
+
 impl TrayPopoverView {
     pub(super) fn render_agents_tab(&mut self, ui: &mut Ui<'_>, p: &Palette, snap: &TraySnapshot) {
         let primary_hover = state_layer_hover(p, true);
@@ -72,9 +109,7 @@ impl TrayPopoverView {
                                 .truncate();
                         });
                     pointer_on_hover(ui, &resp);
-                    if resp.clicked() {
-                        open_clicked = true;
-                    }
+                    open_clicked = resp.clicked();
                 });
             if open_clicked {
                 self.emit(TrayEvent::OpenMainWindow(Some(PageId::Agents)));
@@ -87,7 +122,7 @@ impl TrayPopoverView {
             paginate_slice(&snap.agents, self.agents_page, AGENTS_PER_PAGE);
         self.agents_page = page;
         let picker_agent = self.context_picker_agent.clone();
-        let mut action: Option<AgentAction> = None;
+        let mut action = None;
         let mut pager_action = PagerAction::None;
 
         ui.column().w_fill().gap(8.0).show(|ui| {
@@ -126,7 +161,6 @@ impl TrayPopoverView {
                         .tabular_nums(true)
                         .text_color(c(p.text_tertiary))
                         .truncate();
-
                     ui.row().items_center().gap(8.0).show(|ui| {
                         pager_action = Self::render_pager(ui, p, page, total_pages);
                         let (_, link_resp) = ui.row().items_center().show_with_response(|ui| {
@@ -164,14 +198,11 @@ impl TrayPopoverView {
                     self.dismiss(ui);
                 }
                 AgentAction::ToggleCtxPicker(pid) => {
-                    if self.context_picker_agent.as_deref() == Some(pid.as_str()) {
-                        self.context_picker_agent = None;
-                    } else {
-                        self.context_picker_agent = Some(pid);
-                    }
+                    self.context_picker_agent =
+                        (self.context_picker_agent.as_deref() != Some(pid.as_str())).then_some(pid);
                 }
                 AgentAction::SetContextCap { agent_id, cap } => {
-                    self.apply_agent_context_cap(agent_id, cap);
+                    self.apply_agent_context_cap(agent_id, cap)
                 }
                 AgentAction::OpenAgentsPage => {
                     self.emit(TrayEvent::OpenMainWindow(Some(PageId::Agents)));
@@ -238,7 +269,6 @@ impl TrayPopoverView {
                                 .truncate();
                             });
                         });
-
                         if !agent.active_model.trim().is_empty() {
                             ui.row().max_w(164.0).min_w(0.0).items_center().show(|ui| {
                                 ui.text(&agent.active_model)
@@ -262,11 +292,16 @@ impl TrayPopoverView {
                     );
                     let ctx_active = ctx_open || agent.context_cap.is_some();
                     let ctx_hover = state_layer_hover(p, ctx_active);
-                    let ctx_label = match (agent.context_cap, agent.global_context_cap) {
-                        (Some(cap), _) => format_tray_context_cap(cap),
-                        (None, Some(gcap)) => format_tray_context_cap(gcap),
-                        (None, None) => "默认".to_string(),
-                    };
+                    let ctx_label = agent
+                        .context_cap
+                        .or(agent.global_context_cap)
+                        .map(format_tray_context_cap)
+                        .unwrap_or_else(|| "默认".into());
+                    let fg = c(if ctx_active {
+                        p.on_primary_container
+                    } else {
+                        p.text_secondary
+                    });
                     let (_, pill_resp) = ui
                         .row()
                         .h(22.0)
@@ -285,11 +320,7 @@ impl TrayPopoverView {
                                 .text_size(11.0)
                                 .font_weight(weight(if ctx_active { 600 } else { 500 }))
                                 .tabular_nums(true)
-                                .text_color(c(if ctx_active {
-                                    p.on_primary_container
-                                } else {
-                                    p.text_secondary
-                                }))
+                                .text_color(fg)
                                 .truncate();
                             ui.icon(if ctx_open {
                                 IconName::ChevronUp
@@ -309,7 +340,6 @@ impl TrayPopoverView {
                     }
                 }
             });
-
         action
     }
 
@@ -322,8 +352,7 @@ impl TrayPopoverView {
             p.surface_container_high,
             if p.is_dark() { 0.62 } else { 0.78 },
         );
-        let chip_idle_bg = c_alpha(p.canvas, if p.is_dark() { 0.76 } else { 0.92 });
-        let is_default = agent.context_cap.is_none();
+        let chip_idle = c_alpha(p.canvas, if p.is_dark() { 0.76 } else { 0.92 });
         let mut picked = None;
 
         ui.column().w_fill().show(|ui| {
@@ -341,72 +370,20 @@ impl TrayPopoverView {
                         .text_size(11.0)
                         .text_color(c(p.text_tertiary))
                         .truncate();
-
                     ui.row().w_fill().items_center().gap(4.0).show(|ui| {
-                        let def_hover = state_layer_hover(p, is_default);
-                        let (_, def_resp) = ui
-                            .row()
-                            .h(22.0)
-                            .px(8.0)
-                            .rounded_full()
-                            .bg(if is_default {
-                                c(p.primary_container)
-                            } else {
-                                chip_idle_bg
-                            })
-                            .hover(|s| s.bg(def_hover))
-                            .items_center()
-                            .show_with_response(|ui| {
-                                ui.text("默认")
-                                    .text_size(11.0)
-                                    .font_weight(weight(if is_default { 600 } else { 500 }))
-                                    .text_color(c(if is_default {
-                                        p.on_primary_container
-                                    } else {
-                                        p.text_primary
-                                    }))
-                                    .truncate();
-                            });
-                        pointer_on_hover(ui, &def_resp);
-                        if def_resp.clicked() {
+                        if ctx_chip(ui, p, chip_idle, "默认", agent.context_cap.is_none(), false)
+                        {
                             picked = Some(AgentAction::SetContextCap {
                                 agent_id: agent.agent_id.clone(),
                                 cap: None,
                             });
                         }
-
                         for &(chip_label, tokens) in TRAY_CONTEXT_PRESETS {
-                            let selected = crate::tray::matches_context_cap_preset(
+                            let sel = crate::tray::matches_context_cap_preset(
                                 agent.context_cap,
                                 Some(tokens),
                             );
-                            let chip_hover = state_layer_hover(p, selected);
-                            let (_, chip_resp) = ui
-                                .row()
-                                .h(22.0)
-                                .px(8.0)
-                                .rounded_full()
-                                .bg(if selected {
-                                    c(p.primary_container)
-                                } else {
-                                    chip_idle_bg
-                                })
-                                .hover(|s| s.bg(chip_hover))
-                                .items_center()
-                                .show_with_response(|ui| {
-                                    ui.text(chip_label)
-                                        .text_size(11.0)
-                                        .font_weight(weight(if selected { 600 } else { 500 }))
-                                        .tabular_nums(true)
-                                        .text_color(c(if selected {
-                                            p.on_primary_container
-                                        } else {
-                                            p.text_primary
-                                        }))
-                                        .truncate();
-                                });
-                            pointer_on_hover(ui, &chip_resp);
-                            if chip_resp.clicked() {
+                            if ctx_chip(ui, p, chip_idle, chip_label, sel, true) {
                                 picked = Some(AgentAction::SetContextCap {
                                     agent_id: agent.agent_id.clone(),
                                     cap: Some(tokens),
@@ -416,7 +393,6 @@ impl TrayPopoverView {
                     });
                 });
         });
-
         picked
     }
 

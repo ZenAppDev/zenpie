@@ -139,30 +139,6 @@ impl PipelineManager {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn install_test_observer_sink(
-        &self,
-        events: &[&str],
-    ) -> mpsc::UnboundedReceiver<Value> {
-        let (tx, mut rx) = mpsc::channel::<Arc<ObserverEvent>>(64);
-        let (out_tx, out_rx) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Some(ev) = rx.recv().await {
-                if let Ok(val) = zenpie_x::json::from_slice::<Value>(&ev.wire_args) {
-                    let _ = out_tx.send(val);
-                }
-            }
-        });
-        let target = ObserverTarget {
-            plugin_id: "test-observer".to_string(),
-            events: events.iter().map(|s| (*s).to_string()).collect(),
-            tx,
-            metrics: Arc::new(ObserverMetrics::default()),
-        };
-        self.obs_targets.store(Arc::new(vec![target]));
-        out_rx
-    }
-
     fn rebuild_targets(&self, workers: &BTreeMap<String, ObserverWorker>) {
         let mut targets = Vec::with_capacity(workers.len());
         for (id, w) in workers {

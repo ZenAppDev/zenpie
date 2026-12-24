@@ -1,22 +1,37 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use thiserror::Error;
-
 use crate::{Cardinality, Slot};
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EntityError {
-    #[error("槽位 `{}` 下的实体 `{entity_id}` 已由插件 `{owner}` 注册", .slot.as_str())]
     Conflict {
         slot: Slot,
         entity_id: String,
         owner: String,
     },
-    #[error("槽位 `{}` 是独占槽位，不注册实体 id", .0.as_str())]
     NotMultiSlot(Slot),
 }
+
+impl std::fmt::Display for EntityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict {
+                slot,
+                entity_id,
+                owner,
+            } => write!(
+                f,
+                "槽位 `{}` 下的实体 `{entity_id}` 已由插件 `{owner}` 注册",
+                slot.as_str()
+            ),
+            Self::NotMultiSlot(v0) => write!(f, "槽位 `{}` 是独占槽位，不注册实体 id", v0.as_str()),
+        }
+    }
+}
+
+impl std::error::Error for EntityError {}
 
 #[derive(Debug, Default)]
 pub struct EntityRegistry {

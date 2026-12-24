@@ -1,12 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use zenpie_api::{
     InferenceModelItem, ModelPolicyDto, PoolStatus, ProviderModelFetchStatus, ProviderModelItem,
     ProviderModelsEntry, ProviderModelsResponse,
 };
 
 use super::AgentModelDetail;
+pub use super::efforts::{
+    DEFAULT_REASONING_EFFORT, REASONING_EFFORT_FIELD, default_supported_effort,
+    explicit_agent_effort, highest_supported_effort, reconcile_effort_for_model,
+    resolve_effective_agent_effort, resolve_sync_reasoning_effort, sync_effort_update,
+};
 use super::protocols::{
     collect_known_pure_passthrough_ids, extract_json_protocols,
     is_inference_model_pure_passthrough, is_provider_entry_configured,
@@ -14,185 +19,179 @@ use super::protocols::{
 };
 use crate::model_names::{agent_display_name, bare_id, disambiguate_duplicate_names};
 
-fn capabilities_supports_images(capabilities: &Option<Value>) -> Option<bool> {
-    let caps = capabilities.as_ref()?.as_object()?;
-    if let Some(img) = caps
-        .get("input")
+fn sfield<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn bfield(v: &Value, k: &str, def: bool) -> bool {
+    v.get(k).and_then(Value::as_bool).unwrap_or(def)
+}
+
+fn non_empty<'a>(s: &'a str, fb: &'a str) -> &'a str {
+    if s.trim().is_empty() { fb } else { s }
+}
+
+fn push_uniq(seen: &mut BTreeSet<String>, out: &mut Vec<String>, raw: &str) {
+    let t = raw.trim();
+    if !t.is_empty() && !seen.contains(t) {
+        seen.insert(t.to_string());
+        out.push(t.to_string());
+    }
+}
+
+fn sorted_aliases(obj: &Map<String, Value>) -> Vec<(&str, Option<&str>)> {
+    let mut pairs: Vec<(&str, Option<&str>)> = obj
+        .get("aliases")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| {
+            let key = k.trim();
+            (!key.is_empty()).then_some((key, v.as_str().map(str::trim)))
+        })
+        .collect();
+    pairs.sort_unstable_by_key(|(k, _)| *k);
+    pairs
+}
+
+fn routes_of(s: Option<&Value>) -> impl Iterator<Item = &Value> {
+    s.and_then(|v| v.get("routes"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+fn arr_of<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
+    v.get(k).and_then(Value::as_array).into_iter().flatten()
+}
+
+fn entry_active(
+    e: &ProviderModelsEntry,
+    keypools: Option<&[PoolStatus]>,
+    active_plugins: Option<&BTreeSet<String>>,
+) -> bool {
+    active_plugins.is_none_or(|a| a.contains(&e.plugin_id))
+        && is_provider_entry_configured(e, keypools)
+}
+
+fn item_usable(e: &ProviderModelsEntry, m: &ProviderModelItem) -> bool {
+    m.enabled && !m.id.trim().is_empty() && !provider_item_is_pure_passthrough(e, m)
+}
+
+fn cap_images(caps: &Option<Value>) -> Option<bool> {
+    let o = caps.as_ref()?.as_object()?;
+    o.get("input")
         .and_then(|i| i.get("image"))
         .and_then(Value::as_bool)
-    {
-        return Some(img);
+        .or_else(|| o.get("vision").and_then(Value::as_bool))
+        .or_else(|| {
+            o.get("modalities")
+                .and_then(|m| m.get("input"))
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter().any(|v| {
+                        v.as_str()
+                            .is_some_and(|s| s.trim().eq_ignore_ascii_case("image"))
+                    })
+                })
+        })
+}
+
+fn min_pos(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a.filter(|&v| v > 0), b.filter(|&v| v > 0)) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, y) => x.or(y),
     }
-    if let Some(vision) = caps.get("vision").and_then(Value::as_bool) {
-        return Some(vision);
-    }
-    if let Some(arr) = caps
-        .get("modalities")
-        .and_then(|m| m.get("input"))
-        .and_then(Value::as_array)
-    {
-        return Some(arr.iter().any(|v| {
-            v.as_str()
-                .is_some_and(|s| s.trim().eq_ignore_ascii_case("image"))
-        }));
-    }
-    None
 }
 
 pub fn merge_gateway_models(
     live_models: &[String],
     router_settings: Option<&Value>,
 ) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    let mut push = |m: &str| {
-        let trimmed = m.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
-            out.push(trimmed.to_string());
-        }
-    };
-
-    let passthrough_ids = collect_known_pure_passthrough_ids(router_settings, None);
-
-    let default_route = router_settings
-        .and_then(|s| s.get("default_route"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !passthrough_ids.contains(*s));
-
-    let mut route_names = BTreeSet::new();
-    let mut redundant_aliases = BTreeSet::new();
-    let mut fallback = Vec::new();
-    if let Some(settings) = router_settings {
-        for route in settings
-            .get("routes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(name) = route
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                route_names.insert(name.to_string());
-                if !passthrough_ids.contains(name) {
-                    fallback.push(name.to_string());
-                }
+    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    let pt = collect_known_pure_passthrough_ids(router_settings, None);
+    let def_route = router_settings
+        .and_then(|s| sfield(s, "default_route"))
+        .filter(|s| !pt.contains(*s));
+    let (mut rnames, mut redundant, mut fallback) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
+    if let Some(obj) = router_settings.and_then(Value::as_object) {
+        for name in routes_of(router_settings).filter_map(|r| sfield(r, "name")) {
+            rnames.insert(name);
+            if !pt.contains(name) {
+                fallback.push(name.to_string());
             }
         }
-        if let Some(aliases) = settings.get("aliases").and_then(Value::as_object) {
-            let mut alias_pairs: Vec<(&str, Option<&str>)> = aliases
-                .iter()
-                .filter_map(|(k, v)| {
-                    let key = k.trim();
-                    (!key.is_empty()).then_some((key, v.as_str().map(str::trim)))
-                })
-                .collect();
-            alias_pairs.sort_unstable_by_key(|(k, _)| *k);
-            for (alias, target) in alias_pairs {
-                if passthrough_ids.contains(alias)
-                    || target.is_some_and(|t| passthrough_ids.contains(t))
-                {
-                    redundant_aliases.insert(alias.to_string());
-                    continue;
-                }
-                let points_to_existing_route = target.is_some_and(|t| route_names.contains(t));
-                if points_to_existing_route && default_route != Some(alias) {
-                    redundant_aliases.insert(alias.to_string());
-                    continue;
-                }
+        for (alias, target) in sorted_aliases(obj) {
+            let blocked = pt.contains(alias) || target.is_some_and(|t| pt.contains(t));
+            let dup = target.is_some_and(|t| rnames.contains(t)) && def_route != Some(alias);
+            if blocked || dup {
+                redundant.insert(alias);
+            } else {
                 fallback.push(alias.to_string());
             }
         }
-        for model in settings
-            .get("models")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(id) = model
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && !passthrough_ids.contains(*s))
-            {
-                fallback.push(id.to_string());
-            }
-        }
+        fallback.extend(
+            obj.get("models")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.as_str().map(str::trim))
+                .filter(|s| !s.is_empty() && !pt.contains(*s))
+                .map(str::to_string),
+        );
     }
-
-    if let Some(def) = default_route
+    if let Some(def) = def_route
         && ((live_models.is_empty() && (fallback.is_empty() || fallback.iter().any(|m| m == def)))
             || live_models
                 .iter()
-                .any(|m| m.trim() == def && !passthrough_ids.contains(m.trim())))
+                .any(|m| m.trim() == def && !pt.contains(m.trim())))
     {
-        push(def);
+        push_uniq(&mut seen, &mut out, def);
     }
-
-    if !live_models.is_empty() {
-        for m in live_models {
-            let trimmed = m.trim();
-            if redundant_aliases.contains(trimmed) || passthrough_ids.contains(trimmed) {
-                continue;
+    if live_models.is_empty() {
+        for m in &fallback {
+            if !pt.contains(m.as_str()) {
+                push_uniq(&mut seen, &mut out, m);
             }
-            push(trimmed);
         }
     } else {
-        for m in &fallback {
-            if !passthrough_ids.contains(m.as_str()) {
-                push(m);
+        for m in live_models {
+            let t = m.trim();
+            if !redundant.contains(t) && !pt.contains(t) {
+                push_uniq(&mut seen, &mut out, t);
             }
         }
     }
-
     out
 }
 
 fn direct_provider_models(
-    provider_models: &ProviderModelsResponse,
+    pm: &ProviderModelsResponse,
     keypools: Option<&[PoolStatus]>,
-    active_provider_plugins: Option<&BTreeSet<String>>,
+    active_plugins: Option<&BTreeSet<String>>,
 ) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for entry in &provider_models.providers {
-        if active_provider_plugins.is_some_and(|active| !active.contains(&entry.plugin_id))
-            || !is_provider_entry_configured(entry, keypools)
+    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    for e in pm
+        .providers
+        .iter()
+        .filter(|e| entry_active(e, keypools, active_plugins))
+    {
+        for m in e
+            .models
+            .iter()
+            .filter(|m| item_usable(e, m) && !m.is_media_only_model())
         {
-            continue;
-        }
-        for item in &entry.models {
-            if !item.enabled
-                || item.id.trim().is_empty()
-                || item.is_media_only_model()
-                || provider_item_is_pure_passthrough(entry, item)
-            {
-                continue;
-            }
-            let qualified = format!("{}/{}", entry.provider_id, item.id.trim());
-            if seen.insert(qualified.clone()) {
-                out.push(qualified);
-            }
+            push_uniq(
+                &mut seen,
+                &mut out,
+                &format!("{}/{}", e.provider_id, m.id.trim()),
+            );
         }
     }
     out
-}
-
-#[cfg(test)]
-pub fn merge_live_or_fallback_models(
-    live_models: Option<&[String]>,
-    router_settings: Option<&Value>,
-    provider_models: Option<&ProviderModelsResponse>,
-) -> Vec<String> {
-    merge_live_or_fallback_models_with_plugins(
-        live_models,
-        router_settings,
-        provider_models,
-        None,
-        None,
-    )
 }
 
 pub fn merge_live_or_fallback_models_with_plugins(
@@ -202,41 +201,39 @@ pub fn merge_live_or_fallback_models_with_plugins(
     keypools: Option<&[PoolStatus]>,
     active_provider_plugins: Option<&BTreeSet<String>>,
 ) -> Vec<String> {
-    let inactive_routes = router_settings
-        .map(|router| {
-            collect_inactive_route_ids(router, provider_models, keypools, active_provider_plugins)
-        })
+    let inactive = router_settings
+        .map(|r| collect_inactive_route_ids(r, provider_models, keypools, active_provider_plugins))
         .unwrap_or_default();
     if let Some(live) = live_models {
-        let passthrough_ids = collect_known_pure_passthrough_ids(router_settings, provider_models);
-        let filtered_live: Vec<String> = live
+        let pt = collect_known_pure_passthrough_ids(router_settings, provider_models);
+        let filtered: Vec<String> = live
             .iter()
             .filter(|id| {
-                let trimmed = id.trim();
-                !passthrough_ids.contains(trimmed) && !inactive_routes.contains(trimmed)
+                let t = id.trim();
+                !pt.contains(t) && !inactive.contains(t)
             })
             .cloned()
             .collect();
-        if filtered_live.is_empty() {
-            return Vec::new();
-        }
-        return merge_gateway_models(&filtered_live, router_settings);
+        return if filtered.is_empty() {
+            Vec::new()
+        } else {
+            merge_gateway_models(&filtered, router_settings)
+        };
     }
     if let Some(pm) = provider_models {
-        if let Some(router) = router_settings {
-            let (_, filtered) =
-                available_agent_models_with_context(router, pm, keypools, active_provider_plugins);
-            return filtered;
-        }
-        return direct_provider_models(pm, keypools, active_provider_plugins);
+        return match router_settings {
+            Some(r) => {
+                available_agent_models_with_context(r, pm, keypools, active_provider_plugins).1
+            }
+            None => direct_provider_models(pm, keypools, active_provider_plugins),
+        };
     }
-    let fallback = merge_gateway_models(&[], router_settings);
-    if inactive_routes.is_empty() {
-        fallback
+    let fb = merge_gateway_models(&[], router_settings);
+    if inactive.is_empty() {
+        fb
     } else {
-        fallback
-            .into_iter()
-            .filter(|id| !inactive_routes.contains(id.trim()))
+        fb.into_iter()
+            .filter(|id| !inactive.contains(id.trim()))
             .collect()
     }
 }
@@ -245,16 +242,16 @@ pub fn apply_agent_default_model(
     mut models: Vec<String>,
     default_model: Option<&str>,
 ) -> Vec<String> {
-    let Some(preferred) = default_model.map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(pref) = default_model.map(str::trim).filter(|s| !s.is_empty()) else {
         return models;
     };
-    if let Some(pos) = models.iter().position(|m| m == preferred) {
+    if let Some(pos) = models.iter().position(|m| m == pref) {
         if pos > 0 {
             let item = models.remove(pos);
             models.insert(0, item);
         }
     } else {
-        models.insert(0, preferred.to_string());
+        models.insert(0, pref.to_string());
     }
     models
 }
@@ -263,7 +260,7 @@ pub fn available_agent_models(
     router_settings: &Value,
     provider_models: &ProviderModelsResponse,
 ) -> (Option<String>, Vec<String>) {
-    available_agent_models_with_keypools(router_settings, provider_models, None)
+    available_agent_models_with_context(router_settings, provider_models, None, None)
 }
 
 pub fn available_agent_models_with_keypools(
@@ -283,11 +280,14 @@ pub fn collect_inactive_route_ids(
     if provider_models.is_none() && keypools.is_none() && active_provider_plugins.is_none() {
         return BTreeSet::new();
     }
-    let empty_pm = ProviderModelsResponse::default();
-    let pm = provider_models.unwrap_or(&empty_pm);
-    let (_, _, inactive) =
-        evaluate_router_models(router_settings, pm, keypools, active_provider_plugins);
-    inactive
+    let empty = ProviderModelsResponse::default();
+    evaluate_router_models(
+        router_settings,
+        provider_models.unwrap_or(&empty),
+        keypools,
+        active_provider_plugins,
+    )
+    .2
 }
 
 pub fn available_agent_models_with_context(
@@ -296,333 +296,187 @@ pub fn available_agent_models_with_context(
     keypools: Option<&[PoolStatus]>,
     active_provider_plugins: Option<&BTreeSet<String>>,
 ) -> (Option<String>, Vec<String>) {
-    let (default_route, models, _) = evaluate_router_models(
+    let (def, models, _) = evaluate_router_models(
         router_settings,
         provider_models,
         keypools,
         active_provider_plugins,
     );
-    (default_route, models)
+    (def, models)
 }
 
 fn evaluate_router_models(
     router_settings: &Value,
-    provider_models: &ProviderModelsResponse,
+    pm: &ProviderModelsResponse,
     keypools: Option<&[PoolStatus]>,
-    active_provider_plugins: Option<&BTreeSet<String>>,
+    active_plugins: Option<&BTreeSet<String>>,
 ) -> (Option<String>, Vec<String>, BTreeSet<String>) {
-    let raw_default = router_settings
-        .get("default_route")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-
-    let has_catalog = !provider_models.providers.is_empty();
-    let mut entries_by_pair: BTreeMap<(&str, &str), &ProviderModelsEntry> = BTreeMap::new();
-    let mut entries_by_provider: BTreeMap<&str, Vec<&ProviderModelsEntry>> = BTreeMap::new();
-    let mut known_model_enabled: BTreeMap<&str, bool> = BTreeMap::new();
-
-    for entry in &provider_models.providers {
-        if active_provider_plugins.is_some_and(|active| !active.contains(&entry.plugin_id)) {
-            continue;
-        }
-        entries_by_pair.insert(
-            (entry.plugin_id.as_str(), entry.provider_id.as_str()),
-            entry,
-        );
-        entries_by_provider
-            .entry(entry.provider_id.as_str())
-            .or_default()
-            .push(entry);
-        let configured = is_provider_entry_configured(entry, keypools);
-        for item in &entry.models {
-            let id = item.id.trim();
-            if id.is_empty() {
-                continue;
-            }
-            let active =
-                configured && item.enabled && !provider_item_is_pure_passthrough(entry, item);
-            let slot = known_model_enabled.entry(id).or_insert(false);
-            if active {
-                *slot = true;
+    let raw_def = sfield(router_settings, "default_route").map(str::to_string);
+    let has_cat = !pm.providers.is_empty();
+    let mut by_pair: BTreeMap<(&str, &str), &ProviderModelsEntry> = BTreeMap::new();
+    let mut by_prov: BTreeMap<&str, Vec<&ProviderModelsEntry>> = BTreeMap::new();
+    let mut known_on: BTreeMap<&str, bool> = BTreeMap::new();
+    for e in pm
+        .providers
+        .iter()
+        .filter(|e| active_plugins.is_none_or(|a| a.contains(&e.plugin_id)))
+    {
+        by_pair.insert((&e.plugin_id, &e.provider_id), e);
+        by_prov.entry(&e.provider_id).or_default().push(e);
+        let cfg = is_provider_entry_configured(e, keypools);
+        for m in &e.models {
+            let id = m.id.trim();
+            if !id.is_empty() {
+                *known_on.entry(id).or_insert(false) |= cfg && item_usable(e, m);
             }
         }
     }
-
-    let provider_prefixed_model_active = |target: &str| -> Option<bool> {
-        let (prefix, rest) = target.split_once('/')?;
-        let entries = entries_by_provider.get(prefix)?;
-        Some(entries.iter().any(|entry| {
-            is_provider_entry_configured(entry, keypools)
-                && entry.models.iter().any(|m| {
-                    m.id.trim() == rest && m.enabled && !provider_item_is_pure_passthrough(entry, m)
-                })
+    let prefixed_on = |target: &str| -> Option<bool> {
+        let (p, rest) = target.split_once('/')?;
+        Some(by_prov.get(p)?.iter().any(|e| {
+            is_provider_entry_configured(e, keypools)
+                && e.models
+                    .iter()
+                    .any(|m| m.id.trim() == rest && item_usable(e, m))
         }))
     };
-
-    let candidate_is_active = |cand: &Value, route_name: &str, auto_discovered: bool| -> bool {
-        let explicit_protos = extract_json_protocols(cand);
-        if is_pure_passthrough_protocols(&explicit_protos) {
+    let cand_on = |c: &Value, rname: &str, auto: bool| -> bool {
+        let protos = extract_json_protocols(c);
+        if is_pure_passthrough_protocols(&protos) {
             return false;
         }
-        let is_peer = cand.get("target").and_then(Value::as_str) == Some("peer")
-            || cand.get("plugin").and_then(Value::as_str) == Some("peer");
-        if is_peer {
+        if sfield(c, "target") == Some("peer") || sfield(c, "plugin") == Some("peer") {
             return true;
         }
-        let plugin = cand
-            .get("plugin")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim();
-        let provider = cand
-            .get("provider")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim();
-        if provider.is_empty() {
+        let plugin = sfield(c, "plugin").unwrap_or_default();
+        let Some(prov) = sfield(c, "provider") else {
             return false;
-        }
-        if !plugin.is_empty()
-            && active_provider_plugins.is_some_and(|active| !active.contains(plugin))
-        {
-            return false;
-        }
-        let up_model = cand
-            .get("model")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(route_name);
-
-        let matched_entry: Option<&ProviderModelsEntry> = if !plugin.is_empty() {
-            entries_by_pair.get(&(plugin, provider)).copied()
-        } else {
-            entries_by_provider
-                .get(provider)
-                .and_then(|list| list.first().copied())
         };
-
-        if let Some(entry) = matched_entry {
-            if !is_provider_entry_configured(entry, keypools) {
-                return false;
-            }
-            if let Some(item) = entry.models.iter().find(|m| m.id.trim() == up_model) {
-                if !item.enabled {
-                    return false;
-                }
-                if explicit_protos.is_empty() && provider_item_is_pure_passthrough(entry, item) {
-                    return false;
-                }
-                return true;
-            }
-            if entry.selection_mode.eq_ignore_ascii_case("allowlist") {
-                return false;
-            }
-            if auto_discovered
-                && entry.status == ProviderModelFetchStatus::Ok
-                && !entry.models.is_empty()
-            {
-                return false;
-            }
-            if explicit_protos.is_empty() && is_pure_passthrough_protocols(&entry.protocols) {
-                return false;
-            }
-            return true;
+        if !plugin.is_empty() && active_plugins.is_some_and(|a| !a.contains(plugin)) {
+            return false;
         }
-
-        if has_catalog {
+        let up = sfield(c, "model").unwrap_or(rname);
+        let matched = if !plugin.is_empty() {
+            by_pair.get(&(plugin, prov)).copied()
+        } else {
+            by_prov.get(prov).and_then(|l| l.first().copied())
+        };
+        if let Some(e) = matched {
+            if !is_provider_entry_configured(e, keypools) {
+                return false;
+            }
+            if let Some(m) = e.models.iter().find(|m| m.id.trim() == up) {
+                return m.enabled
+                    && !(protos.is_empty() && provider_item_is_pure_passthrough(e, m));
+            }
+            return !e.selection_mode.eq_ignore_ascii_case("allowlist")
+                && !(auto && e.status == ProviderModelFetchStatus::Ok && !e.models.is_empty())
+                && !(protos.is_empty() && is_pure_passthrough_protocols(&e.protocols));
+        }
+        if has_cat {
             return false;
         }
         if let Some(pools) = keypools
             && !plugin.is_empty()
         {
-            let pool = cand
-                .get("pool")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(provider);
+            let pool = sfield(c, "pool").unwrap_or(prov);
             if let Some(kp) = pools
                 .iter()
-                .find(|kp| kp.plugin == plugin && (kp.pool == pool || kp.pool == provider))
+                .find(|k| k.plugin == plugin && (k.pool == pool || k.pool == prov))
             {
                 return !kp.keys.is_empty();
             }
-            if !pools.is_empty() || auto_discovered {
+            if !pools.is_empty() || auto {
                 return false;
             }
         }
-        !(auto_discovered && !plugin.is_empty())
+        !(auto && !plugin.is_empty())
     };
 
-    let mut all_route_names = BTreeSet::new();
-    let mut active_route_names = BTreeSet::new();
-    let mut inactive_route_names = BTreeSet::new();
-    let mut active_routes = Vec::new();
-    let mut redundant_aliases = BTreeSet::new();
-    let mut active_aliases = Vec::new();
-
-    let disabled_direct_models: BTreeSet<String> = router_settings
-        .get("disabled_direct_models")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-
+    let disabled: BTreeSet<&str> = arr_of(router_settings, "disabled_direct_models")
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let (mut all_r, mut on_r_set, mut off_r) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let (mut on_r, mut red_a, mut on_a) = (Vec::new(), BTreeSet::new(), Vec::new());
     if let Some(obj) = router_settings.as_object() {
-        for route in obj
-            .get("routes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let Some(name) = route.get("name").and_then(Value::as_str).map(str::trim) else {
+        for r in routes_of(Some(router_settings)) {
+            let Some(name) = sfield(r, "name") else {
                 continue;
             };
-            if name.is_empty() {
-                continue;
-            }
-            all_route_names.insert(name.to_string());
-            let route_enabled = route
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
-            let auto_discovered = route
-                .get("auto_discovered")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let is_active = route_enabled
-                && match route.get("candidates").and_then(Value::as_array) {
-                    Some(cands) if !cands.is_empty() => cands
-                        .iter()
-                        .any(|c| candidate_is_active(c, name, auto_discovered)),
+            all_r.insert(name);
+            let auto = bfield(r, "auto_discovered", false);
+            let active = bfield(r, "enabled", true)
+                && match r.get("candidates").and_then(Value::as_array) {
+                    Some(cs) if !cs.is_empty() => cs.iter().any(|c| cand_on(c, name, auto)),
                     _ => {
-                        let route_protos = extract_json_protocols(route);
-                        !is_pure_passthrough_protocols(&route_protos)
-                            && known_model_enabled.get(name).copied().unwrap_or(true)
+                        !is_pure_passthrough_protocols(&extract_json_protocols(r))
+                            && known_on.get(name).copied().unwrap_or(true)
                     }
                 };
-            if is_active {
-                active_route_names.insert(name.to_string());
-                active_routes.push(name.to_string());
+            if active {
+                on_r_set.insert(name);
+                on_r.push(name);
             } else {
-                inactive_route_names.insert(name.to_string());
+                off_r.insert(name.to_string());
             }
         }
-        if let Some(aliases) = obj.get("aliases").and_then(Value::as_object) {
-            let mut pairs: Vec<(&str, Option<&str>)> = aliases
-                .iter()
-                .filter_map(|(k, v)| {
-                    let alias = k.trim();
-                    (!alias.is_empty()).then_some((alias, v.as_str().map(str::trim)))
-                })
-                .collect();
-            pairs.sort_unstable_by_key(|(k, _)| *k);
-            for (alias, target) in pairs {
-                let target_is_local_route = target.is_some_and(|t| all_route_names.contains(t));
-                if target_is_local_route {
-                    if target.is_some_and(|t| inactive_route_names.contains(t)) {
-                        inactive_route_names.insert(alias.to_string());
-                    }
-                    redundant_aliases.insert(alias.to_string());
-                    continue;
+        for (alias, target) in sorted_aliases(obj) {
+            if target.is_some_and(|t| all_r.contains(t)) {
+                if target.is_some_and(|t| off_r.contains(t)) {
+                    off_r.insert(alias.to_string());
                 }
-                let target_disabled = target.is_some_and(|t| {
-                    if let Some(&enabled) = known_model_enabled.get(t) {
-                        return !enabled;
-                    }
-                    provider_prefixed_model_active(t).is_some_and(|active| !active)
-                });
-                if target_disabled {
-                    inactive_route_names.insert(alias.to_string());
-                    redundant_aliases.insert(alias.to_string());
-                    continue;
-                }
-                active_aliases.push(alias.to_string());
+                red_a.insert(alias);
+            } else if target.is_some_and(|t| {
+                known_on
+                    .get(t)
+                    .map_or_else(|| prefixed_on(t) == Some(false), |&e| !e)
+            }) {
+                off_r.insert(alias.to_string());
+                red_a.insert(alias);
+            } else {
+                on_a.push(alias);
             }
         }
     }
-
-    let default_is_active = |def: &str| -> bool {
-        if disabled_direct_models.contains(def) {
+    let gw_def = raw_def.filter(|d| {
+        if disabled.contains(d.as_str()) {
             return false;
         }
-        if all_route_names.contains(def) {
-            return active_route_names.contains(def);
+        if all_r.contains(d.as_str()) {
+            return on_r_set.contains(d.as_str());
         }
-        if let Some(&enabled) = known_model_enabled.get(def) {
-            return enabled;
+        if let Some(&e) = known_on.get(d.as_str()) {
+            return e;
         }
-        if let Some(active) = provider_prefixed_model_active(def) {
-            return active;
+        if let Some(a) = prefixed_on(d) {
+            return a;
         }
-        !has_catalog || active_aliases.iter().any(|a| a == def)
-    };
-
-    let gateway_default = raw_default.filter(|def| default_is_active(def));
-
-    let mut seen = BTreeSet::new();
-    let mut models = Vec::new();
-    let mut push = |raw: &str| {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
-            models.push(trimmed.to_string());
-        }
-    };
-
-    if let Some(def) = gateway_default.as_deref() {
-        push(def);
+        !has_cat || on_a.contains(&d.as_str())
+    });
+    let (mut seen, mut models) = (BTreeSet::new(), Vec::new());
+    if let Some(def) = gw_def.as_deref() {
+        push_uniq(&mut seen, &mut models, def);
     }
-    for name in &active_routes {
-        push(name);
+    for n in on_r.into_iter().chain(on_a) {
+        push_uniq(&mut seen, &mut models, n);
     }
-    for alias in &active_aliases {
-        push(alias);
-    }
-
-    for entry in &provider_models.providers {
-        if active_provider_plugins.is_some_and(|active| !active.contains(&entry.plugin_id))
-            || !is_provider_entry_configured(entry, keypools)
-        {
-            continue;
-        }
-        for item in &entry.models {
-            if !item.enabled || provider_item_is_pure_passthrough(entry, item) {
-                continue;
-            }
-            let id = item.id.trim();
-            if id.is_empty() {
-                continue;
-            }
-            let qualified = format!("{}/{}", entry.provider_id, id);
-            if disabled_direct_models.contains(&qualified) {
-                inactive_route_names.insert(qualified);
-                continue;
-            }
-            if !redundant_aliases.contains(&qualified) {
-                push(&qualified);
+    for e in pm
+        .providers
+        .iter()
+        .filter(|e| entry_active(e, keypools, active_plugins))
+    {
+        for m in e.models.iter().filter(|m| item_usable(e, m)) {
+            let q = format!("{}/{}", e.provider_id, m.id.trim());
+            if disabled.contains(q.as_str()) {
+                off_r.insert(q);
+            } else if !red_a.contains(q.as_str()) {
+                push_uniq(&mut seen, &mut models, &q);
             }
         }
     }
-
-    (gateway_default, models, inactive_route_names)
-}
-
-fn min_positive(a: Option<u64>, b: Option<u64>) -> Option<u64> {
-    match (a.filter(|&v| v > 0), b.filter(|&v| v > 0)) {
-        (Some(x), Some(y)) => Some(x.min(y)),
-        (Some(x), None) => Some(x),
-        (None, Some(y)) => Some(y),
-        (None, None) => None,
-    }
+    (gw_def, models, off_r)
 }
 
 pub fn cap_model_limits(
@@ -631,22 +485,24 @@ pub fn cap_model_limits(
     native_ctx: Option<u64>,
     native_out: Option<u64>,
 ) -> (Option<u64>, Option<u64>) {
-    let policy_cap = model_policy.and_then(|p| p.effective_context_cap(agent_id));
-    let native_ctx = native_ctx.filter(|&v| v > 0);
-    let native_out = native_out.filter(|&v| v > 0);
-    let effective_ctx = match (native_ctx, policy_cap) {
-        (Some(n), Some(c)) => Some(n.min(c)),
-        (Some(n), None) => Some(n),
-        (None, _) => None,
-    };
-    let output_bound = min_positive(effective_ctx, policy_cap);
-    let effective_out = match (native_out, output_bound) {
-        (Some(out), Some(bound)) => Some(out.min(bound)),
-        (Some(out), None) => Some(out),
-        (None, _) => None,
-    };
-    (effective_ctx, effective_out)
+    let cap = model_policy.and_then(|p| p.effective_context_cap(agent_id));
+    let ctx = native_ctx
+        .filter(|&v| v > 0)
+        .map(|n| cap.map_or(n, |c| n.min(c)));
+    let bound = min_pos(ctx, cap);
+    let out = native_out
+        .filter(|&v| v > 0)
+        .map(|o| bound.map_or(o, |b| o.min(b)));
+    (ctx, out)
 }
+
+struct RouteOverride {
+    display_name: Option<String>,
+    max_context_tokens: Option<u64>,
+    reasoning_efforts: Vec<String>,
+}
+
+type CatRef<'a> = (&'a str, &'a str, &'a ProviderModelItem);
 
 pub fn build_agent_model_details(
     models: &[String],
@@ -656,187 +512,141 @@ pub fn build_agent_model_details(
     model_policy: Option<&ModelPolicyDto>,
     agent_id: Option<&str>,
 ) -> Vec<AgentModelDetail> {
-    let passthrough_ids = collect_known_pure_passthrough_ids(router_settings, provider_models);
-    let inactive_routes = router_settings
-        .map(|router| collect_inactive_route_ids(router, provider_models, None, None))
+    let pt = collect_known_pure_passthrough_ids(router_settings, provider_models);
+    let inactive = router_settings
+        .map(|r| collect_inactive_route_ids(r, provider_models, None, None))
         .unwrap_or_default();
-    let has_catalog = provider_models.is_some_and(|pm| !pm.providers.is_empty());
-    let live_by_id: BTreeMap<&str, &InferenceModelItem> = live_items
-        .iter()
-        .map(|item| (item.id.as_str(), item))
-        .collect();
+    let has_cat = provider_models.is_some_and(|pm| !pm.providers.is_empty());
+    let live_map: BTreeMap<&str, &InferenceModelItem> =
+        live_items.iter().map(|i| (i.id.as_str(), i)).collect();
 
-    let mut provider_labels: BTreeMap<&str, String> = BTreeMap::new();
-    let mut pm_by_provider_model: BTreeMap<(&str, &str), (&str, &str, &ProviderModelItem)> =
-        BTreeMap::new();
-    let mut pm_by_bare: BTreeMap<&str, Vec<(&str, &str, &ProviderModelItem)>> = BTreeMap::new();
-    if let Some(pm) = provider_models {
-        for entry in &pm.providers {
-            if entry.status == ProviderModelFetchStatus::Unconfigured {
-                continue;
-            }
-            let lbl = if entry.label.trim().is_empty() {
-                entry.provider_id.clone()
-            } else {
-                entry.label.clone()
-            };
-            provider_labels
-                .entry(entry.provider_id.as_str())
-                .or_insert_with(|| lbl.clone());
-            for item in &entry.models {
-                if !item.enabled || provider_item_is_pure_passthrough(entry, item) {
-                    continue;
-                }
-                pm_by_provider_model.insert(
-                    (entry.provider_id.as_str(), item.id.as_str()),
-                    (entry.provider_id.as_str(), entry.label.as_str(), item),
-                );
-                pm_by_bare.entry(item.id.as_str()).or_default().push((
-                    entry.provider_id.as_str(),
-                    entry.label.as_str(),
-                    item,
-                ));
-            }
+    let mut p_labels: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut pm_pair: BTreeMap<(&str, &str), CatRef<'_>> = BTreeMap::new();
+    let mut pm_bare: BTreeMap<&str, Vec<CatRef<'_>>> = BTreeMap::new();
+    for e in provider_models
+        .into_iter()
+        .flat_map(|pm| &pm.providers)
+        .filter(|e| e.status != ProviderModelFetchStatus::Unconfigured)
+    {
+        p_labels
+            .entry(&e.provider_id)
+            .or_insert(non_empty(&e.label, &e.provider_id));
+        for m in e
+            .models
+            .iter()
+            .filter(|m| m.enabled && !provider_item_is_pure_passthrough(e, m))
+        {
+            let row = (e.provider_id.as_str(), e.label.as_str(), m);
+            pm_pair.insert((&e.provider_id, &m.id), row);
+            pm_bare.entry(&m.id).or_default().push(row);
         }
     }
 
-    struct RouteMetaOverride {
-        display_name: Option<String>,
-        max_context_tokens: Option<u64>,
-        reasoning_efforts: Vec<String>,
-    }
-    let mut route_candidates: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    let mut route_overrides: BTreeMap<String, RouteMetaOverride> = BTreeMap::new();
-    for r in router_settings
-        .and_then(|s| s.get("routes"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(name) = r
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+    let mut r_cands: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    let mut r_ovrs: BTreeMap<&str, RouteOverride> = BTreeMap::new();
+    for r in routes_of(router_settings) {
+        let Some(name) = sfield(r, "name") else {
             continue;
         };
-        let display_name = r
-            .get("display_name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let max_ctx = r
+        let display_name = sfield(r, "display_name").map(str::to_string);
+        let max_context_tokens = r
             .get("max_context_tokens")
             .and_then(Value::as_u64)
             .filter(|&v| v > 0);
-        let explicit_raw: Vec<String> = r
-            .get("reasoning_efforts")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+        let raw_eff: Vec<String> = arr_of(r, "reasoning_efforts")
             .filter_map(|v| v.as_str().map(str::to_string))
             .collect();
-        let explicit = zenpie_api::normalize_effort_list(&explicit_raw);
-        if display_name.is_some() || max_ctx.is_some() || !explicit.is_empty() {
-            route_overrides.insert(
-                name.to_string(),
-                RouteMetaOverride {
+        let reasoning_efforts = zenpie_api::normalize_effort_list(&raw_eff);
+        if display_name.is_some() || max_context_tokens.is_some() || !reasoning_efforts.is_empty() {
+            r_ovrs.insert(
+                name,
+                RouteOverride {
                     display_name,
-                    max_context_tokens: max_ctx,
-                    reasoning_efforts: explicit,
+                    max_context_tokens,
+                    reasoning_efforts,
                 },
             );
         }
-        let cands: Vec<(String, String)> = r
-            .get("candidates")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+        let cs: Vec<(&str, &str)> = arr_of(r, "candidates")
             .filter_map(|c| {
-                if c.get("enabled").and_then(Value::as_bool) == Some(false) {
+                if !bfield(c, "enabled", true) {
                     return None;
                 }
-                let prov = c.get("provider").and_then(Value::as_str)?.trim();
-                if prov.is_empty() || (has_catalog && !provider_labels.contains_key(prov)) {
-                    return None;
-                }
-                let up = c
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(name);
-                Some((prov.to_string(), up.to_string()))
+                let prov = sfield(c, "provider")?;
+                (!has_cat || p_labels.contains_key(prov))
+                    .then(|| (prov, sfield(c, "model").unwrap_or(name)))
             })
             .collect();
-        if !cands.is_empty() {
-            route_candidates.insert(name.to_string(), cands);
+        if !cs.is_empty() {
+            r_cands.insert(name, cs);
         }
     }
 
-    let apply_limits =
-        |native_ctx: Option<u64>, native_out: Option<u64>| -> (Option<u64>, Option<u64>) {
-            cap_model_limits(model_policy, agent_id, native_ctx, native_out)
-        };
-
-    let detail_from_catalog_item = |model_id: &str,
-                                    prov_id: &str,
-                                    lbl_raw: &str,
-                                    item: &ProviderModelItem|
-     -> AgentModelDetail {
-        let lbl = if lbl_raw.trim().is_empty() {
-            prov_id.to_string()
-        } else {
-            lbl_raw.to_string()
-        };
-        let display_name = agent_display_name(model_id, Some(prov_id), Some(&lbl), Some(item));
-        let (max_tokens, max_output_tokens) = apply_limits(
-            item.limit.as_ref().and_then(|l| l.context),
-            item.limit.as_ref().and_then(|l| l.output),
+    let mk = |id: &str,
+              prov: Option<String>,
+              plbl: Option<String>,
+              named: Option<&ProviderModelItem>,
+              ovr: Option<&RouteOverride>,
+              ctx: Option<u64>,
+              out: Option<u64>,
+              eff: Vec<String>,
+              img: Option<bool>| {
+        let display_name = ovr
+            .and_then(|o| o.display_name.clone())
+            .or_else(|| agent_display_name(id, prov.as_deref(), plbl.as_deref(), named));
+        let (max_tokens, max_output_tokens) = cap_model_limits(
+            model_policy,
+            agent_id,
+            ovr.and_then(|o| o.max_context_tokens).or(ctx),
+            out,
         );
         AgentModelDetail {
-            id: model_id.to_string(),
+            id: id.to_string(),
             display_name,
-            provider: Some(prov_id.to_string()),
-            provider_label: Some(lbl),
+            provider: prov,
+            provider_label: plbl,
             max_tokens,
             max_output_tokens,
-            reasoning_efforts: zenpie_api::normalize_effort_list(&item.reasoning_efforts),
-            supports_images: capabilities_supports_images(&item.capabilities),
+            reasoning_efforts: eff,
+            supports_images: img,
         }
     };
+    let from_cat = |id: &str, pid: &str, lbl: &str, m: &ProviderModelItem| {
+        mk(
+            id,
+            Some(pid.into()),
+            Some(non_empty(lbl, pid).into()),
+            Some(m),
+            None,
+            m.limit.as_ref().and_then(|l| l.context),
+            m.limit.as_ref().and_then(|l| l.output),
+            zenpie_api::normalize_effort_list(&m.reasoning_efforts),
+            cap_images(&m.capabilities),
+        )
+    };
 
-    let mut details: Vec<_> = models
+    let mut details: Vec<AgentModelDetail> = models
         .iter()
-        .filter(|raw| {
-            let id = raw.trim();
-            if id.is_empty() || inactive_routes.contains(id) {
-                return false;
-            }
-            if let Some(live) = live_by_id.get(id) {
-                return !is_inference_model_pure_passthrough(live, &passthrough_ids);
-            }
-            !passthrough_ids.contains(id)
+        .map(|s| s.trim())
+        .filter(|id| {
+            !id.is_empty()
+                && !inactive.contains(*id)
+                && live_map.get(*id).map_or(!pt.contains(*id), |l| {
+                    !is_inference_model_pure_passthrough(l, &pt)
+                })
         })
         .map(|id| {
-            let id = id.trim();
-            if let Some(live) = live_by_id.get(id) {
-                let (provider, provider_label) = if !live.providers.is_empty() {
-                    let first_prov = live.providers[0].provider.clone();
-                    let labels: Vec<String> = live
+            if let Some(live) = live_map.get(id) {
+                let (prov, plbl) = if !live.providers.is_empty() {
+                    let lbls: Vec<&str> = live
                         .providers
                         .iter()
-                        .map(|p| {
-                            if !p.label.trim().is_empty() {
-                                p.label.clone()
-                            } else {
-                                p.provider.clone()
-                            }
-                        })
+                        .map(|p| non_empty(&p.label, &p.provider))
                         .collect();
-                    (Some(first_prov), Some(labels.join(" → ")))
+                    (
+                        Some(live.providers[0].provider.clone()),
+                        Some(lbls.join(" → ")),
+                    )
                 } else if let Some(peer) = live.owned_by.strip_prefix("peer:") {
                     (Some(live.owned_by.clone()), Some(format!("Peer: {peer}")))
                 } else if !live.owned_by.is_empty() && live.owned_by != "zenpie" {
@@ -844,183 +654,125 @@ pub fn build_agent_model_details(
                 } else {
                     (None, None)
                 };
-                let mut native_ctx = live.limit.as_ref().and_then(|l| l.context);
-                let mut max_output = live.limit.as_ref().and_then(|l| l.output);
-                let mut catalog_items: Vec<&ProviderModelItem> = Vec::new();
-                for p in &live.providers {
-                    let up_id = id.strip_prefix(&format!("{}/", p.provider)).unwrap_or(id);
-                    if let Some((_, _, item)) = pm_by_provider_model
-                        .get(&(p.provider.as_str(), up_id))
-                        .or_else(|| pm_by_provider_model.get(&(p.provider.as_str(), id)))
-                    {
-                        catalog_items.push(*item);
-                    }
-                }
-                if catalog_items.is_empty()
-                    && let Some(cands) = route_candidates.get(id)
-                {
-                    for (prov, up_model) in cands {
-                        if let Some((_, _, item)) =
-                            pm_by_provider_model.get(&(prov.as_str(), up_model.as_str()))
-                        {
-                            catalog_items.push(*item);
-                        }
-                    }
-                }
-                if catalog_items.is_empty() {
-                    if let Some((prefix, rest)) = id.split_once('/')
-                        && let Some((_, _, item)) = pm_by_provider_model.get(&(prefix, rest))
-                    {
-                        catalog_items.push(*item);
-                    } else if let Some(matches) = pm_by_bare.get(id) {
-                        for (_, _, item) in matches {
-                            catalog_items.push(*item);
-                        }
-                    }
-                }
-                if let Some(primary) = catalog_items.first() {
-                    native_ctx =
-                        min_positive(native_ctx, primary.limit.as_ref().and_then(|l| l.context));
-                    max_output =
-                        min_positive(max_output, primary.limit.as_ref().and_then(|l| l.output));
-                }
-                let ovr = route_overrides.get(id);
-                if let Some(explicit_ctx) = ovr.and_then(|o| o.max_context_tokens) {
-                    native_ctx = Some(explicit_ctx);
-                }
-                let (max_tokens, max_output_tokens) = apply_limits(native_ctx, max_output);
-                let mut reasoning_efforts =
-                    zenpie_api::normalize_effort_list(&live.reasoning_efforts);
-                if reasoning_efforts.is_empty()
-                    && let Some(explicit) = ovr.filter(|o| !o.reasoning_efforts.is_empty())
-                {
-                    reasoning_efforts = explicit.reasoning_efforts.clone();
-                }
-                if reasoning_efforts.is_empty() {
-                    let mut fallback_efforts = Vec::new();
-                    for item in &catalog_items {
-                        fallback_efforts.extend(item.reasoning_efforts.iter().cloned());
-                    }
-                    reasoning_efforts = zenpie_api::normalize_effort_list(&fallback_efforts);
-                }
-                let named_item = provider.as_deref().and_then(|pid| {
-                    let bare = bare_id(id, pid);
-                    pm_by_provider_model.get(&(pid, bare)).map(|(_, _, m)| *m)
-                });
-                let display_name = ovr.and_then(|o| o.display_name.clone()).or_else(|| {
-                    agent_display_name(
-                        id,
-                        provider.as_deref(),
-                        provider_label.as_deref(),
-                        named_item,
-                    )
-                });
-                let supports_images = catalog_items
+                let mut items: Vec<&ProviderModelItem> = live
+                    .providers
                     .iter()
-                    .find_map(|item| capabilities_supports_images(&item.capabilities));
-                return AgentModelDetail {
-                    id: id.to_string(),
-                    display_name,
-                    provider,
-                    provider_label,
-                    max_tokens,
-                    max_output_tokens,
-                    reasoning_efforts,
-                    supports_images,
-                };
-            }
-
-            if let Some((prefix, rest)) = id.split_once('/')
-                && let Some((prov_id, lbl_raw, item)) = pm_by_provider_model.get(&(prefix, rest))
-            {
-                return detail_from_catalog_item(id, prov_id, lbl_raw, item);
-            }
-
-            if let Some(cands) = route_candidates.get(id) {
-                let first_prov = cands[0].0.clone();
-                let mut labels = Vec::new();
-                let mut native_ctx = None;
-                let mut max_output = None;
-                let mut efforts = Vec::new();
-                let mut supports_images: Option<bool> = None;
-                for (prov, up_model) in cands {
-                    let lbl = provider_labels
-                        .get(prov.as_str())
-                        .cloned()
-                        .unwrap_or_else(|| prov.clone());
-                    if !labels.contains(&lbl) {
-                        labels.push(lbl);
+                    .filter_map(|p| {
+                        pm_pair
+                            .get(&(p.provider.as_str(), bare_id(id, &p.provider)))
+                            .or_else(|| pm_pair.get(&(p.provider.as_str(), id)))
+                            .map(|(_, _, m)| *m)
+                    })
+                    .collect();
+                if items.is_empty()
+                    && let Some(cs) = r_cands.get(id)
+                {
+                    items.extend(
+                        cs.iter()
+                            .filter_map(|pair| pm_pair.get(pair).map(|(_, _, m)| *m)),
+                    );
+                }
+                if items.is_empty() {
+                    if let Some(pair) = id.split_once('/') {
+                        if let Some((_, _, m)) = pm_pair.get(&pair) {
+                            items.push(*m);
+                        }
+                    } else if let Some(ms) = pm_bare.get(id) {
+                        items.extend(ms.iter().map(|(_, _, m)| *m));
                     }
-                    if let Some((_, _, item)) =
-                        pm_by_provider_model.get(&(prov.as_str(), up_model.as_str()))
-                    {
-                        if native_ctx.is_none() {
-                            native_ctx = item.limit.as_ref().and_then(|l| l.context);
-                        }
-                        if max_output.is_none() {
-                            max_output = item.limit.as_ref().and_then(|l| l.output);
-                        }
-                        for e in &item.reasoning_efforts {
-                            if !efforts.contains(e) {
-                                efforts.push(e.clone());
+                }
+                let (mut ctx, mut out) = (
+                    live.limit.as_ref().and_then(|l| l.context),
+                    live.limit.as_ref().and_then(|l| l.output),
+                );
+                if let Some(f) = items.first() {
+                    ctx = min_pos(ctx, f.limit.as_ref().and_then(|l| l.context));
+                    out = min_pos(out, f.limit.as_ref().and_then(|l| l.output));
+                }
+                let ovr = r_ovrs.get(id);
+                let mut eff = zenpie_api::normalize_effort_list(&live.reasoning_efforts);
+                if eff.is_empty()
+                    && let Some(o) = ovr.filter(|o| !o.reasoning_efforts.is_empty())
+                {
+                    eff = o.reasoning_efforts.clone();
+                }
+                if eff.is_empty() {
+                    let raw: Vec<String> = items
+                        .iter()
+                        .flat_map(|m| m.reasoning_efforts.iter().cloned())
+                        .collect();
+                    eff = zenpie_api::normalize_effort_list(&raw);
+                }
+                let named = prov
+                    .as_deref()
+                    .and_then(|p| pm_pair.get(&(p, bare_id(id, p))).map(|(_, _, m)| *m));
+                return mk(
+                    id,
+                    prov,
+                    plbl,
+                    named,
+                    ovr,
+                    ctx,
+                    out,
+                    eff,
+                    items.iter().find_map(|m| cap_images(&m.capabilities)),
+                );
+            }
+            if let Some(pair) = id.split_once('/')
+                && let Some((pid, lbl, m)) = pm_pair.get(&pair)
+            {
+                return from_cat(id, pid, lbl, m);
+            }
+            if let Some(cs) = r_cands.get(id) {
+                let (mut lbls, mut raw_eff) = (Vec::new(), Vec::new());
+                let (mut ctx, mut out, mut img) = (None, None, None);
+                for pair in cs {
+                    let lbl = p_labels.get(pair.0).copied().unwrap_or(pair.0);
+                    if !lbls.contains(&lbl) {
+                        lbls.push(lbl);
+                    }
+                    if let Some((_, _, m)) = pm_pair.get(pair) {
+                        ctx = ctx.or_else(|| m.limit.as_ref().and_then(|l| l.context));
+                        out = out.or_else(|| m.limit.as_ref().and_then(|l| l.output));
+                        for e in &m.reasoning_efforts {
+                            if !raw_eff.contains(e) {
+                                raw_eff.push(e.clone());
                             }
                         }
-                        match capabilities_supports_images(&item.capabilities) {
-                            Some(true) => supports_images = Some(true),
-                            Some(false) if supports_images.is_none() => {
-                                supports_images = Some(false);
-                            }
+                        match cap_images(&m.capabilities) {
+                            Some(true) => img = Some(true),
+                            Some(false) if img.is_none() => img = Some(false),
                             _ => {}
                         }
                     }
                 }
-                let combined_label = labels.join(" → ");
-                let named_item = pm_by_provider_model
-                    .get(&(first_prov.as_str(), cands[0].1.as_str()))
-                    .map(|(_, _, m)| *m);
-                let ovr = route_overrides.get(id);
-                let display_name = ovr.and_then(|o| o.display_name.clone()).or_else(|| {
-                    agent_display_name(id, Some(&first_prov), Some(&combined_label), named_item)
-                });
-                if let Some(explicit_ctx) = ovr.and_then(|o| o.max_context_tokens) {
-                    native_ctx = Some(explicit_ctx);
-                }
-                let (max_tokens, max_output_tokens) = apply_limits(native_ctx, max_output);
-                let reasoning_efforts = ovr
+                let ovr = r_ovrs.get(id);
+                let eff = ovr
                     .filter(|o| !o.reasoning_efforts.is_empty())
                     .map(|o| o.reasoning_efforts.clone())
-                    .unwrap_or_else(|| zenpie_api::normalize_effort_list(&efforts));
-                return AgentModelDetail {
-                    id: id.to_string(),
-                    display_name,
-                    provider: Some(first_prov),
-                    provider_label: Some(combined_label),
-                    max_tokens,
-                    max_output_tokens,
-                    reasoning_efforts,
-                    supports_images,
-                };
+                    .unwrap_or_else(|| zenpie_api::normalize_effort_list(&raw_eff));
+                let named = pm_pair.get(&cs[0]).map(|(_, _, m)| *m);
+                return mk(
+                    id,
+                    Some(cs[0].0.into()),
+                    Some(lbls.join(" → ")),
+                    named,
+                    ovr,
+                    ctx,
+                    out,
+                    eff,
+                    img,
+                );
             }
-
-            if let Some(matches) = pm_by_bare.get(id)
-                && let Some((prov_id, lbl_raw, item)) = matches.first()
-            {
-                return detail_from_catalog_item(id, prov_id, lbl_raw, item);
+            if let Some((pid, lbl, m)) = pm_bare.get(id).and_then(|ms| ms.first()) {
+                return from_cat(id, pid, lbl, m);
             }
-
             AgentModelDetail {
                 id: id.to_string(),
                 ..AgentModelDetail::default()
             }
         })
         .collect();
-
     disambiguate_duplicate_names(&mut details);
     details
 }
-
-pub use super::efforts::{
-    DEFAULT_REASONING_EFFORT, REASONING_EFFORT_FIELD, default_supported_effort,
-    explicit_agent_effort, highest_supported_effort, reconcile_effort_for_model,
-    resolve_effective_agent_effort, resolve_sync_reasoning_effort, sync_effort_update,
-};

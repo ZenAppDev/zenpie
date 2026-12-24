@@ -44,50 +44,39 @@ pub fn clamp_effort(desired: &str, supported: &[String]) -> Option<String> {
     if norm.is_empty() || norm == "default" {
         return None;
     }
-    if let Some(matched) = supported
-        .iter()
-        .find(|s| s.trim().eq_ignore_ascii_case(&norm))
-    {
-        return Some(matched.trim().to_string());
-    }
-    if norm == "off"
-        && let Some(matched) = supported
+    let find = |target: &str| {
+        supported
             .iter()
-            .find(|s| s.trim().eq_ignore_ascii_case("none"))
-    {
-        return Some(matched.trim().to_string());
+            .map(|s| s.trim())
+            .find(|s| s.eq_ignore_ascii_case(target))
+            .map(str::to_string)
+    };
+    if let Some(m) = find(&norm) {
+        return Some(m);
     }
-    if norm == "none"
-        && let Some(matched) = supported
-            .iter()
-            .find(|s| s.trim().eq_ignore_ascii_case("off"))
-    {
-        return Some(matched.trim().to_string());
+    let alias = match norm.as_str() {
+        "off" => Some("none"),
+        "none" => Some("off"),
+        _ => None,
+    };
+    if let Some(m) = alias.and_then(find) {
+        return Some(m);
     }
     let want_rank = effort_rank(&norm)?;
-    let wants_off = matches!(norm.as_str(), "off" | "none");
-    let mut best: Option<(usize, usize, &str)> = None;
-    for candidate in supported {
-        let trimmed = candidate.trim();
-        let cand_lower = trimmed.to_ascii_lowercase();
-        if !wants_off && matches!(cand_lower.as_str(), "off" | "none") {
-            continue;
-        }
-        let Some(rank) = effort_rank(&cand_lower) else {
-            continue;
-        };
-        let dist = want_rank.abs_diff(rank);
-        match best {
-            None => best = Some((dist, rank, trimmed)),
-            Some((best_dist, best_rank, _))
-                if dist < best_dist || (dist == best_dist && rank > best_rank) =>
-            {
-                best = Some((dist, rank, trimmed));
+    let wants_off = alias.is_some();
+    supported
+        .iter()
+        .filter_map(|candidate| {
+            let trimmed = candidate.trim();
+            let low = trimmed.to_ascii_lowercase();
+            if !wants_off && matches!(low.as_str(), "off" | "none") {
+                return None;
             }
-            _ => {}
-        }
-    }
-    best.map(|(_, _, s)| s.to_string())
+            let rank = effort_rank(&low)?;
+            Some((want_rank.abs_diff(rank), rank, trimmed))
+        })
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)))
+        .map(|(_, _, s)| s.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -102,60 +91,56 @@ pub enum ProviderQuotaStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ProviderQuotaWindow {
-    #[serde(default)]
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub used: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_percent: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining_resets: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
-    #[serde(default)]
     pub aside: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ProviderQuotaSnapshot {
-    #[serde(
-        default,
-        alias = "provider_id",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(alias = "provider_id", skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub account_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub healthy: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub balance: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub display: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub top_up: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bonus: Option<f64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<ProviderQuotaWindow>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<Value>,
 }
 
@@ -178,10 +163,9 @@ pub struct ProviderQuotaEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ProviderQuotaResponse {
-    #[serde(default)]
     pub fetched_at: u64,
-    #[serde(default)]
     pub entries: Vec<ProviderQuotaEntry>,
 }
 
@@ -199,10 +183,11 @@ pub enum ProviderModelFetchStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ProviderModelLimit {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<u64>,
 }
 
@@ -262,6 +247,13 @@ impl Default for ProviderModelItem {
     }
 }
 
+fn is_media_tag(s: &str) -> bool {
+    matches!(
+        s.trim().to_ascii_lowercase().as_str(),
+        "images" | "image" | "videos" | "video"
+    )
+}
+
 impl ProviderModelItem {
     pub fn output_modalities(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -271,40 +263,29 @@ impl ProviderModelItem {
                 out.push(norm);
             }
         };
+        let mut push_arr = |arr: &[Value]| {
+            for item in arr.iter().filter_map(Value::as_str) {
+                push(item);
+            }
+        };
         if let Some(caps) = &self.capabilities {
             if let Some(arr) = caps.get("output_modalities").and_then(Value::as_array) {
-                for item in arr {
-                    if let Some(s) = item.as_str() {
-                        push(s);
-                    }
-                }
+                push_arr(arr);
             }
             match caps.get("output") {
-                Some(Value::Array(arr)) => {
-                    for item in arr {
-                        if let Some(s) = item.as_str() {
-                            push(s);
-                        }
-                    }
-                }
+                Some(Value::Array(arr)) => push_arr(arr),
                 Some(Value::Object(map)) => {
-                    for (k, v) in map {
-                        if v.as_bool() == Some(true) {
-                            push(k);
-                        }
+                    for (k, _) in map.iter().filter(|(_, v)| v.as_bool() == Some(true)) {
+                        push(k);
                     }
                 }
                 _ => {}
             }
         }
-        for api in self.supported_apis.iter().chain(self.protocols.iter()) {
+        for api in self.supported_apis.iter().chain(&self.protocols) {
             match api.trim().to_ascii_lowercase().as_str() {
-                "images" | "image" => {
-                    push("image");
-                }
-                "videos" | "video" => {
-                    push("video");
-                }
+                "images" | "image" => push("image"),
+                "videos" | "video" => push("video"),
                 _ => {}
             }
         }
@@ -325,13 +306,13 @@ impl ProviderModelItem {
     pub fn media_kinds(&self) -> Vec<&'static str> {
         let mut kinds = Vec::new();
         for (kind, alias) in [("image", "images"), ("video", "videos")] {
-            let match_tag = |s: &str| {
+            let hit = |s: &str| {
                 let low = s.trim().to_ascii_lowercase();
                 low == kind || low == alias || low.contains(kind)
             };
             if self.supports_output_modality(kind)
-                || self.protocols.iter().any(|p| match_tag(p))
-                || self.supported_apis.iter().any(|a| match_tag(a))
+                || self.protocols.iter().any(|p| hit(p))
+                || self.supported_apis.iter().any(|a| hit(a))
             {
                 kinds.push(kind);
             }
@@ -341,27 +322,17 @@ impl ProviderModelItem {
 
     pub fn pricing(&self) -> Option<crate::ModelPricing> {
         let caps = self.capabilities.as_ref()?;
-        let raw = caps.get("pricing").or_else(|| caps.get("cost"))?;
-        crate::ModelPricing::from_json(raw)
+        crate::ModelPricing::from_json(caps.get("pricing").or_else(|| caps.get("cost"))?)
     }
 
     pub fn is_media_only_model(&self) -> bool {
         let mods = self.output_modalities();
-        let has_media = mods.iter().any(|m| m == "image" || m == "video");
-        let has_text = mods.iter().any(|m| m == "text");
-        if has_media && !has_text {
+        if mods.iter().any(|m| m == "image" || m == "video") && !mods.iter().any(|m| m == "text") {
             return true;
         }
-        let is_media_tag = |s: &str| {
-            matches!(
-                s.trim().to_ascii_lowercase().as_str(),
-                "images" | "image" | "videos" | "video"
-            )
-        };
-        if !self.protocols.is_empty() && self.protocols.iter().all(|p| is_media_tag(p)) {
-            return true;
-        }
-        !self.supported_apis.is_empty() && self.supported_apis.iter().all(|a| is_media_tag(a))
+        (!self.protocols.is_empty() && self.protocols.iter().all(|p| is_media_tag(p)))
+            || (!self.supported_apis.is_empty()
+                && self.supported_apis.iter().all(|a| is_media_tag(a)))
     }
 }
 
@@ -478,12 +449,13 @@ pub struct InferenceModelItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ModelPolicyDto {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub global_max_context_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub per_agent_max_context_tokens: BTreeMap<String, u64>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub per_agent_reasoning_effort: BTreeMap<String, String>,
 }
 
@@ -501,24 +473,13 @@ pub fn canonical_agent_policy_key(raw: &str) -> String {
             prev_hyphen = false;
         }
     }
-    while slug.ends_with('-') {
-        slug.pop();
-    }
-    let mut stem = slug.as_str();
-    loop {
-        if let Some(rest) = stem.strip_prefix("agent-")
-            && !rest.is_empty()
-        {
-            stem = rest;
-            continue;
-        }
-        if let Some(rest) = stem.strip_suffix("-agent")
-            && !rest.is_empty()
-        {
-            stem = rest;
-            continue;
-        }
-        break;
+    let mut stem = slug.trim_end_matches('-');
+    while let Some(rest) = stem
+        .strip_prefix("agent-")
+        .or_else(|| stem.strip_suffix("-agent"))
+        .filter(|r| !r.is_empty())
+    {
+        stem = rest;
     }
     stem.to_string()
 }
@@ -618,22 +579,21 @@ impl ModelPolicyDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ProviderModelsResponse {
-    #[serde(default)]
     pub ttl_secs: u64,
-    #[serde(default)]
     pub updated_at: u64,
-    #[serde(default)]
     pub providers: Vec<ProviderModelsEntry>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub routes_added: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RefreshProviderModelsRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
     #[serde(default = "default_true")]
     pub sync_routes: bool,
@@ -649,43 +609,56 @@ impl Default for RefreshProviderModelsRequest {
     }
 }
 
+fn fill_opt<T: Clone>(dst: &mut Option<T>, src: &Option<T>) {
+    if dst.is_none() {
+        *dst = src.clone();
+    }
+}
+
+fn opt_str(obj: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ModelPricingTier {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<f64>,
     #[serde(
-        default,
         alias = "cached_input",
         alias = "input_cache_read",
         skip_serializing_if = "Option::is_none"
     )]
     pub cache_read: Option<f64>,
-    #[serde(
-        default,
-        alias = "input_cache_write",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(alias = "input_cache_write", skip_serializing_if = "Option::is_none")]
     pub cache_write: Option<f64>,
     #[serde(
-        default,
         alias = "input_cache_write_1h",
         skip_serializing_if = "Option::is_none"
     )]
     pub cache_write_1h: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<f64>,
 }
 
 impl ModelPricingTier {
     pub fn is_empty(&self) -> bool {
-        self.input.is_none()
-            && self.output.is_none()
-            && self.cache_read.is_none()
-            && self.cache_write.is_none()
-            && self.cache_write_1h.is_none()
-            && self.reasoning.is_none()
+        [
+            self.input,
+            self.output,
+            self.cache_read,
+            self.cache_write,
+            self.cache_write_1h,
+            self.reasoning,
+        ]
+        .iter()
+        .all(Option::is_none)
     }
 
     pub fn sanitized(&self) -> Self {
@@ -701,47 +674,34 @@ impl ModelPricingTier {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ModelPricing {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<f64>,
     #[serde(
-        default,
         alias = "cached_input",
         alias = "input_cache_read",
         skip_serializing_if = "Option::is_none"
     )]
     pub cache_read: Option<f64>,
-    #[serde(
-        default,
-        alias = "input_cache_write",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(alias = "input_cache_write", skip_serializing_if = "Option::is_none")]
     pub cache_write: Option<f64>,
     #[serde(
-        default,
         alias = "input_cache_write_1h",
         skip_serializing_if = "Option::is_none"
     )]
     pub cache_write_1h: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<f64>,
-    #[serde(
-        default,
-        alias = "context_over_200k",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(alias = "context_over_200k", skip_serializing_if = "Option::is_none")]
     pub over_200k: Option<Box<ModelPricingTier>>,
-    #[serde(
-        default,
-        alias = "context_over_272k",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(alias = "context_over_272k", skip_serializing_if = "Option::is_none")]
     pub over_272k: Option<Box<ModelPricingTier>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 }
 
@@ -783,14 +743,25 @@ fn parse_tier_json(v: &Value) -> Option<ModelPricingTier> {
     (!tier.is_empty()).then_some(tier)
 }
 
+fn sanitize_opt_tier(t: &Option<Box<ModelPricingTier>>) -> Option<Box<ModelPricingTier>> {
+    t.as_deref()
+        .map(ModelPricingTier::sanitized)
+        .filter(|t| !t.is_empty())
+        .map(Box::new)
+}
+
 impl ModelPricing {
     pub fn is_empty(&self) -> bool {
-        self.input.is_none()
-            && self.output.is_none()
-            && self.cache_read.is_none()
-            && self.cache_write.is_none()
-            && self.cache_write_1h.is_none()
-            && self.reasoning.is_none()
+        [
+            self.input,
+            self.output,
+            self.cache_read,
+            self.cache_write,
+            self.cache_write_1h,
+            self.reasoning,
+        ]
+        .iter()
+        .all(Option::is_none)
             && self
                 .over_200k
                 .as_deref()
@@ -804,28 +775,12 @@ impl ModelPricing {
     pub fn from_json(v: &Value) -> Option<Self> {
         let obj = v.as_object()?;
         let base = parse_tier_json(v).unwrap_or_default();
-        let over_200k = obj
-            .get("over_200k")
-            .or_else(|| obj.get("context_over_200k"))
-            .and_then(parse_tier_json)
-            .map(Box::new);
-        let over_272k = obj
-            .get("over_272k")
-            .or_else(|| obj.get("context_over_272k"))
-            .and_then(parse_tier_json)
-            .map(Box::new);
-        let currency = obj
-            .get("currency")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let source = obj
-            .get("source")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        let parse_over = |k1, k2| {
+            obj.get(k1)
+                .or_else(|| obj.get(k2))
+                .and_then(parse_tier_json)
+                .map(Box::new)
+        };
         let pricing = Self {
             input: base.input,
             output: base.output,
@@ -833,45 +788,25 @@ impl ModelPricing {
             cache_write: base.cache_write,
             cache_write_1h: base.cache_write_1h,
             reasoning: base.reasoning,
-            over_200k,
-            over_272k,
-            currency,
-            source,
+            over_200k: parse_over("over_200k", "context_over_200k"),
+            over_272k: parse_over("over_272k", "context_over_272k"),
+            currency: opt_str(obj, "currency"),
+            source: opt_str(obj, "source"),
         };
         (!pricing.is_empty()).then_some(pricing)
     }
 
     pub fn merge_fallback(&mut self, fallback: &Self) {
-        if self.input.is_none() {
-            self.input = fallback.input;
-        }
-        if self.output.is_none() {
-            self.output = fallback.output;
-        }
-        if self.cache_read.is_none() {
-            self.cache_read = fallback.cache_read;
-        }
-        if self.cache_write.is_none() {
-            self.cache_write = fallback.cache_write;
-        }
-        if self.cache_write_1h.is_none() {
-            self.cache_write_1h = fallback.cache_write_1h;
-        }
-        if self.reasoning.is_none() {
-            self.reasoning = fallback.reasoning;
-        }
-        if self.over_200k.is_none() {
-            self.over_200k = fallback.over_200k.clone();
-        }
-        if self.over_272k.is_none() {
-            self.over_272k = fallback.over_272k.clone();
-        }
-        if self.currency.is_none() {
-            self.currency = fallback.currency.clone();
-        }
-        if self.source.is_none() {
-            self.source = fallback.source.clone();
-        }
+        fill_opt(&mut self.input, &fallback.input);
+        fill_opt(&mut self.output, &fallback.output);
+        fill_opt(&mut self.cache_read, &fallback.cache_read);
+        fill_opt(&mut self.cache_write, &fallback.cache_write);
+        fill_opt(&mut self.cache_write_1h, &fallback.cache_write_1h);
+        fill_opt(&mut self.reasoning, &fallback.reasoning);
+        fill_opt(&mut self.over_200k, &fallback.over_200k);
+        fill_opt(&mut self.over_272k, &fallback.over_272k);
+        fill_opt(&mut self.currency, &fallback.currency);
+        fill_opt(&mut self.source, &fallback.source);
     }
 
     pub fn with_source(mut self, source: &str) -> Self {
@@ -887,18 +822,8 @@ impl ModelPricing {
             cache_write: sanitize_rate(self.cache_write),
             cache_write_1h: sanitize_rate(self.cache_write_1h),
             reasoning: sanitize_rate(self.reasoning),
-            over_200k: self
-                .over_200k
-                .as_deref()
-                .map(ModelPricingTier::sanitized)
-                .filter(|t| !t.is_empty())
-                .map(Box::new),
-            over_272k: self
-                .over_272k
-                .as_deref()
-                .map(ModelPricingTier::sanitized)
-                .filter(|t| !t.is_empty())
-                .map(Box::new),
+            over_200k: sanitize_opt_tier(&self.over_200k),
+            over_272k: sanitize_opt_tier(&self.over_272k),
             currency: self.currency.clone(),
             source: self.source.clone(),
         }
@@ -920,30 +845,20 @@ pub struct UsageCostInput<'a> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UsageCostBreakdown {
-    #[serde(default)]
     pub billed_usd: f64,
-    #[serde(default)]
     pub list_usd: f64,
-    #[serde(default)]
     pub input_usd: f64,
-    #[serde(default)]
     pub output_usd: f64,
-    #[serde(default)]
     pub cache_read_usd: f64,
-    #[serde(default)]
     pub cache_write_usd: f64,
-    #[serde(default)]
     pub cache_write_1h_usd: f64,
-    #[serde(default)]
     pub reasoning_usd: f64,
-    #[serde(default)]
     pub cache_saved_usd: f64,
-    #[serde(default)]
     pub billing_mode: crate::BillingMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pricing_source: Option<String>,
-    #[serde(default)]
     pub has_pricing: bool,
 }
 
@@ -992,45 +907,24 @@ pub fn calculate_usage_cost(
         None
     };
 
-    let r_in = tier
-        .and_then(|t| t.input)
-        .or(pricing.input)
-        .filter(|x| x.is_finite() && *x >= 0.0)
-        .unwrap_or(0.0);
-    let r_out = tier
-        .and_then(|t| t.output)
-        .or(pricing.output)
-        .filter(|x| x.is_finite() && *x >= 0.0)
-        .unwrap_or(0.0);
-    let r_cache_r = tier
-        .and_then(|t| t.cache_read)
-        .or(pricing.cache_read)
-        .filter(|x| x.is_finite() && *x >= 0.0)
-        .unwrap_or(r_in);
-    let r_cache_w = tier
-        .and_then(|t| t.cache_write)
-        .or(pricing.cache_write)
-        .filter(|x| x.is_finite() && *x >= 0.0)
-        .unwrap_or(r_in);
-    let r_cache_w_1h = tier
-        .and_then(|t| t.cache_write_1h)
-        .or(pricing.cache_write_1h)
-        .filter(|x| x.is_finite() && *x >= 0.0)
-        .unwrap_or_else(|| {
-            if input
-                .model_id
-                .is_some_and(|m| m.to_ascii_lowercase().contains("claude-"))
-            {
-                r_in * 2.0
-            } else {
-                r_cache_w
-            }
-        });
-    let r_reason = tier
-        .and_then(|t| t.reasoning)
-        .or(pricing.reasoning)
-        .filter(|x| x.is_finite() && *x >= 0.0)
-        .unwrap_or(r_out);
+    let rate = |f: fn(&ModelPricingTier) -> Option<f64>, base: Option<f64>| {
+        sanitize_rate(tier.and_then(f).or(base))
+    };
+    let r_in = rate(|t| t.input, pricing.input).unwrap_or(0.0);
+    let r_out = rate(|t| t.output, pricing.output).unwrap_or(0.0);
+    let r_cache_r = rate(|t| t.cache_read, pricing.cache_read).unwrap_or(r_in);
+    let r_cache_w = rate(|t| t.cache_write, pricing.cache_write).unwrap_or(r_in);
+    let r_cache_w_1h = rate(|t| t.cache_write_1h, pricing.cache_write_1h).unwrap_or_else(|| {
+        if input
+            .model_id
+            .is_some_and(|m| m.to_ascii_lowercase().contains("claude-"))
+        {
+            r_in * 2.0
+        } else {
+            r_cache_w
+        }
+    });
+    let r_reason = rate(|t| t.reasoning, pricing.reasoning).unwrap_or(r_out);
 
     let cache_write_1h = input.cache_write_1h_tokens.min(total_cache_write);
     let cache_write_5m = total_cache_write.saturating_sub(cache_write_1h);

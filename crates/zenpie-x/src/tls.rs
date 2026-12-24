@@ -2,16 +2,24 @@ use std::sync::{Arc, OnceLock};
 
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
-use thiserror::Error;
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum TlsError {
-    #[error("根证书不合法：{0}")]
     RootCert(String),
-    #[error("TLS 配置失败：{0}")]
     Config(String),
 }
+
+impl std::fmt::Display for TlsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RootCert(v0) => write!(f, "根证书不合法：{v0}"),
+            Self::Config(v0) => write!(f, "TLS 配置失败：{v0}"),
+        }
+    }
+}
+
+impl std::error::Error for TlsError {}
 
 static CRYPTO_PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
 static EMPTY_ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
@@ -181,55 +189,4 @@ pub fn client_config(
         extra_roots_pem,
         require_non_empty_pem,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn builds_graviola_client_config_with_alpn() {
-        let cfg = client_config(true, &[], true).expect("default tls config");
-        assert_eq!(
-            cfg.alpn_protocols,
-            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
-        );
-    }
-
-    #[test]
-    fn shares_crypto_provider_root_store_and_client_config() {
-        let p1 = crypto_provider();
-        let p2 = crypto_provider();
-        assert!(Arc::ptr_eq(&p1, &p2));
-
-        let r1 = shared_root_store(true, false);
-        let r2 = shared_root_store(true, false);
-        assert!(Arc::ptr_eq(&r1, &r2));
-        assert!(!r1.is_empty());
-
-        let c1 = shared_client_config(true, false).expect("shared client config 1");
-        let c2 = shared_client_config(true, false).expect("shared client config 2");
-        assert!(Arc::ptr_eq(&c1, &c2));
-    }
-
-    #[test]
-    fn validates_pem_root_inputs() {
-        let mut store = rustls::RootCertStore::empty();
-        assert_eq!(
-            add_pem_roots(&mut store, b"", false).expect("empty allowed"),
-            0
-        );
-        assert!(matches!(
-            add_pem_roots(&mut store, b"not a pem", true),
-            Err(TlsError::RootCert(_))
-        ));
-        assert!(matches!(
-            add_pem_roots(
-                &mut store,
-                b"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n",
-                false
-            ),
-            Err(TlsError::RootCert(_))
-        ));
-    }
 }

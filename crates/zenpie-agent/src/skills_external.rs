@@ -127,40 +127,32 @@ fn expand_agent_skills_virtual_path(
     config_dir: Option<&Path>,
 ) -> Option<PathBuf> {
     let trimmed = raw.trim();
-    let without_glob = trimmed
+    let p = trimmed
         .strip_suffix("/**")
         .or_else(|| trimmed.strip_suffix("/*"))
         .unwrap_or(trimmed)
         .trim_end_matches('/');
-
-    let (base, rest) = if let Some(r) = without_glob.strip_prefix("~/") {
-        (home_dir, r)
-    } else if let Some(r) = without_glob.strip_prefix("$HOME/") {
+    let (base, rest) = if let Some(r) = p.strip_prefix("~/").or_else(|| p.strip_prefix("$HOME/")) {
         (home_dir, r)
     } else {
-        let r = without_glob.strip_prefix("$CONFIG_DIR/")?;
-        (config_dir?, r)
+        (config_dir?, p.strip_prefix("$CONFIG_DIR/")?)
     };
-
     if rest.is_empty() || rest.contains('\\') {
         return None;
     }
     let segments: Vec<&str> = rest.split('/').collect();
     if segments
         .iter()
-        .any(|s| s.is_empty() || *s == "." || *s == ".." || s.contains(':'))
+        .any(|s| s.is_empty() || matches!(*s, "." | "..") || s.contains(':'))
+        || !matches!(segments.last().copied(), Some("skills" | "prompts"))
     {
         return None;
     }
-    if !matches!(segments.last().copied(), Some("skills" | "prompts")) {
-        return None;
-    }
-
-    let mut path = base.to_path_buf();
-    for seg in segments {
-        path.push(seg);
-    }
-    Some(path)
+    Some(
+        segments
+            .into_iter()
+            .fold(base.to_path_buf(), |acc, s| acc.join(s)),
+    )
 }
 
 pub fn extract_agent_skill_roots(
@@ -299,125 +291,119 @@ fn normalize_skill_slug(raw: &str) -> Result<String, HostError> {
     Ok(cleaned)
 }
 
-fn is_link_entry(path: &Path, lmeta: &fs::Metadata) -> (bool, Option<String>) {
-    let link_target = fs::read_link(path).ok().map(|p| p.display().to_string());
-    let is_symlink = lmeta.file_type().is_symlink() || link_target.is_some();
-    (is_symlink, link_target)
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        (meta.file_attributes() & 0x0400) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
-fn inspect_skill_dir_walk(
-    dir: &Path,
-    depth: usize,
-    count_files: bool,
-    visited: &mut BTreeSet<PathBuf>,
-    is_empty: &mut bool,
-    count: &mut usize,
-    bytes: &mut u64,
-) {
-    let want_count = count_files && *count < MAX_FILES && *bytes < MAX_BYTES as u64;
-    let want_empty = *is_empty;
-    if !want_empty && !want_count {
-        return;
+fn is_link_entry(path: &Path, lmeta: &fs::Metadata) -> (bool, Option<String>) {
+    if !is_reparse_point(lmeta) {
+        return (false, None);
     }
-    let Ok(rd) = fs::read_dir(dir) else {
-        *is_empty = false;
-        return;
-    };
-    for entry in rd {
-        let Ok(entry) = entry else {
-            *is_empty = false;
-            continue;
-        };
-        let path = entry.path();
-        let Ok(lmeta) = fs::symlink_metadata(&path) else {
-            *is_empty = false;
-            continue;
-        };
-        let is_link = lmeta.file_type().is_symlink() || fs::read_link(&path).is_ok();
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        let skip_count = name_str == ".git" || name_str == SKILL_MANIFEST;
-        let entry_count = want_count && !skip_count;
+    let link_target = fs::read_link(path).ok().map(|p| p.display().to_string());
+    (true, link_target)
+}
 
-        if is_link {
-            *is_empty = false;
-            if entry_count && let Ok(meta) = fs::metadata(&path) {
-                if meta.is_dir() {
-                    let canon = canonical_or_self(&path);
-                    if visited.insert(canon.clone()) {
-                        inspect_skill_dir_walk(
-                            &path,
-                            depth + 1,
-                            true,
-                            visited,
-                            is_empty,
-                            count,
-                            bytes,
-                        );
-                        visited.remove(&canon);
+struct DirWalk {
+    visited: BTreeSet<PathBuf>,
+    is_empty: bool,
+    count: usize,
+    bytes: u64,
+}
+
+impl DirWalk {
+    fn visit_subdir(&mut self, path: &Path, depth: usize, count_files: bool) {
+        let canon = canonical_or_self(path);
+        if self.visited.insert(canon.clone()) {
+            self.walk(path, depth + 1, count_files);
+            self.visited.remove(&canon);
+        }
+    }
+
+    fn walk(&mut self, dir: &Path, depth: usize, count_files: bool) {
+        let want_count = count_files && self.count < MAX_FILES && self.bytes < MAX_BYTES as u64;
+        if !self.is_empty && !want_count {
+            return;
+        }
+        let Ok(rd) = fs::read_dir(dir) else {
+            self.is_empty = false;
+            return;
+        };
+        for entry in rd {
+            let Ok(entry) = entry else {
+                self.is_empty = false;
+                continue;
+            };
+            let path = entry.path();
+            let Ok(lmeta) = fs::symlink_metadata(&path) else {
+                self.is_empty = false;
+                continue;
+            };
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            let entry_count = want_count && name_str != ".git" && name_str != SKILL_MANIFEST;
+
+            if is_reparse_point(&lmeta) {
+                self.is_empty = false;
+                if entry_count && let Ok(meta) = fs::metadata(&path) {
+                    if meta.is_dir() {
+                        self.visit_subdir(&path, depth, true);
+                    } else if meta.is_file() {
+                        self.count = self.count.saturating_add(1);
+                        self.bytes = self.bytes.saturating_add(meta.len());
                     }
-                } else if meta.is_file() {
-                    *count = count.saturating_add(1);
-                    *bytes = bytes.saturating_add(meta.len());
                 }
-            }
-        } else if lmeta.is_dir() {
-            if *is_empty && depth >= MAX_EMPTY_DIR_DEPTH {
-                *is_empty = false;
-            }
-            let recurse_empty = *is_empty && depth < MAX_EMPTY_DIR_DEPTH;
-            let recurse_count = entry_count && *count < MAX_FILES && *bytes < MAX_BYTES as u64;
-            if recurse_empty || recurse_count {
-                let canon = canonical_or_self(&path);
-                if visited.insert(canon.clone()) {
-                    inspect_skill_dir_walk(
-                        &path,
-                        depth + 1,
-                        entry_count,
-                        visited,
-                        is_empty,
-                        count,
-                        bytes,
-                    );
-                    visited.remove(&canon);
+            } else if lmeta.is_dir() {
+                if self.is_empty && depth >= MAX_EMPTY_DIR_DEPTH {
+                    self.is_empty = false;
                 }
+                let recurse_count =
+                    entry_count && self.count < MAX_FILES && self.bytes < MAX_BYTES as u64;
+                if (self.is_empty && depth < MAX_EMPTY_DIR_DEPTH) || recurse_count {
+                    self.visit_subdir(&path, depth, entry_count);
+                }
+            } else if lmeta.is_file() {
+                self.is_empty = false;
+                if entry_count {
+                    self.count = self.count.saturating_add(1);
+                    self.bytes = self.bytes.saturating_add(lmeta.len());
+                }
+            } else {
+                self.is_empty = false;
             }
-        } else if lmeta.is_file() {
-            *is_empty = false;
-            if entry_count {
-                *count = count.saturating_add(1);
-                *bytes = bytes.saturating_add(lmeta.len());
-            }
-        } else {
-            *is_empty = false;
         }
     }
 }
 
 fn inspect_skill_dir_bounded(dir: &Path) -> (bool, usize, u64) {
-    let mut is_empty = true;
-    let mut count = 0usize;
-    let mut bytes = 0u64;
-    let mut visited = BTreeSet::new();
     let Ok(meta) = fs::symlink_metadata(dir) else {
         return (false, 0, 0);
     };
-    if meta.file_type().is_symlink() || fs::read_link(dir).is_ok() || !meta.is_dir() {
+    if is_reparse_point(&meta) || !meta.is_dir() {
         return (false, 0, 0);
     }
+    let mut visited = BTreeSet::new();
     if let Ok(canon) = fs::canonicalize(dir) {
         visited.insert(canon);
     }
-    inspect_skill_dir_walk(
-        dir,
-        0,
-        true,
-        &mut visited,
-        &mut is_empty,
-        &mut count,
-        &mut bytes,
-    );
-    (is_empty, count, bytes)
+    let mut state = DirWalk {
+        visited,
+        is_empty: true,
+        count: 0,
+        bytes: 0,
+    };
+    state.walk(dir, 0, true);
+    (state.is_empty, state.count, state.bytes)
 }
 
 fn prune_stale_adopt_staging_dirs(local_root: &Path) {
@@ -517,6 +503,85 @@ pub fn scan_external_skills(
     scan_external_skills_with_roots(home_dir, data_dir, &[], registered_ids)
 }
 
+fn broken_external_skill(
+    id: String,
+    primary_path: PathBuf,
+    origin: ExternalSkillOrigin,
+    reason: String,
+    already_in_library: bool,
+) -> ExternalSkill {
+    ExternalSkill {
+        name: id.clone(),
+        id,
+        description: String::new(),
+        primary_path,
+        origins: vec![origin],
+        status: ExternalSkillStatus::BrokenLink { reason },
+        file_count: 0,
+        total_bytes: 0,
+        already_in_library,
+        skill_md_preview: None,
+    }
+}
+
+fn inspect_skill_md(
+    skill_md_path: &Path,
+    id: &str,
+) -> (String, String, ExternalSkillStatus, Option<String>) {
+    let invalid = |reason: String, preview: Option<String>| {
+        (
+            id.to_string(),
+            String::new(),
+            ExternalSkillStatus::InvalidSkill { reason },
+            preview,
+        )
+    };
+    if !fs::metadata(skill_md_path).is_ok_and(|m| m.is_file()) {
+        return invalid("缺少 SKILL.md".into(), None);
+    }
+    let text = match read_skill_md_header(skill_md_path) {
+        Ok(t) => t,
+        Err(e) => return invalid(e.to_string(), None),
+    };
+    if text.trim().is_empty() {
+        return invalid("SKILL.md 内容为空".into(), None);
+    }
+    let preview = Some(truncate_utf8(&text, PREVIEW_MAX_BYTES));
+    match parse_frontmatter_lenient(&text) {
+        Ok(Some(fm)) => (
+            fm.name.unwrap_or_else(|| id.to_string()),
+            fm.description.unwrap_or_default(),
+            ExternalSkillStatus::Unmanaged,
+            preview,
+        ),
+        Ok(None) => (
+            id.to_string(),
+            String::new(),
+            ExternalSkillStatus::Unmanaged,
+            preview,
+        ),
+        Err(e) => invalid(e.to_string(), preview),
+    }
+}
+
+fn remove_link_entry(path: &Path, label: &str) -> Result<(), HostError> {
+    fs::remove_dir(path)
+        .or_else(|_| fs::remove_file(path))
+        .map_err(|e| err(format!("{label} {} 失败: {e}", path.display())))
+}
+
+fn is_registered_name(registered_ids: &BTreeSet<String>, raw_name: &str) -> bool {
+    let id = normalize_skill_slug(raw_name).unwrap_or_else(|_| raw_name.to_string());
+    registered_ids.contains(&raw_name.to_ascii_lowercase())
+        || registered_ids.contains(&id.to_ascii_lowercase())
+}
+
+fn skill_entry_name(path: &Path) -> Result<&str, HostError> {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| err("无效技能目录名"))
+}
+
 pub fn scan_external_skills_with_roots(
     home_dir: &Path,
     data_dir: &Path,
@@ -544,7 +609,6 @@ pub fn scan_external_skills_with_roots(
                 continue;
             };
             let (is_symlink, link_target) = is_link_entry(&entry_path, &lmeta);
-
             let origin = ExternalSkillOrigin {
                 source_label: root.source_label.clone(),
                 agent_id: root.agent_id.clone(),
@@ -552,62 +616,33 @@ pub fn scan_external_skills_with_roots(
                 is_symlink,
                 link_target: link_target.clone(),
             };
-
             let id = normalize_skill_slug(&raw_name).unwrap_or_else(|_| raw_name.clone());
-            if root.is_local_pool
-                && (registered_ids.contains(&raw_name.to_ascii_lowercase())
-                    || registered_ids.contains(&id.to_ascii_lowercase()))
-            {
+            if root.is_local_pool && is_registered_name(registered_ids, &raw_name) {
                 continue;
             }
+            let already_in_library = registered_ids.contains(&id.to_ascii_lowercase());
 
             if is_symlink {
-                let target_meta = fs::metadata(&entry_path);
-                match target_meta {
-                    Err(e) => {
-                        let reason = match &link_target {
-                            Some(t) => format!("目标不存在或无法访问（指向 {t}）：{e}"),
-                            None => format!("悬空符号链接或失效联接点：{e}"),
-                        };
-                        broken.push(ExternalSkill {
-                            id: id.clone(),
-                            name: id.clone(),
-                            description: String::new(),
-                            primary_path: entry_path,
-                            origins: vec![origin],
-                            status: ExternalSkillStatus::BrokenLink { reason },
-                            file_count: 0,
-                            total_bytes: 0,
-                            already_in_library: registered_ids.contains(&id.to_ascii_lowercase()),
-                            skill_md_preview: None,
-                        });
-                        continue;
-                    }
-                    Ok(meta) if !meta.is_dir() => {
-                        continue;
-                    }
-                    Ok(_) => {
-                        if let Err(e) = fs::read_dir(&entry_path) {
-                            let reason = match &link_target {
-                                Some(t) => format!("链接目标无法读取（指向 {t}）：{e}"),
-                                None => format!("链接目标无法读取：{e}"),
-                            };
-                            broken.push(ExternalSkill {
-                                id: id.clone(),
-                                name: id.clone(),
-                                description: String::new(),
-                                primary_path: entry_path,
-                                origins: vec![origin],
-                                status: ExternalSkillStatus::BrokenLink { reason },
-                                file_count: 0,
-                                total_bytes: 0,
-                                already_in_library: registered_ids
-                                    .contains(&id.to_ascii_lowercase()),
-                                skill_md_preview: None,
-                            });
-                            continue;
-                        }
-                    }
+                let reason = match fs::metadata(&entry_path) {
+                    Err(e) => Some(match &link_target {
+                        Some(t) => format!("目标不存在或无法访问（指向 {t}）：{e}"),
+                        None => format!("悬空符号链接或失效联接点：{e}"),
+                    }),
+                    Ok(meta) if !meta.is_dir() => continue,
+                    Ok(_) => fs::read_dir(&entry_path).err().map(|e| match &link_target {
+                        Some(t) => format!("链接目标无法读取（指向 {t}）：{e}"),
+                        None => format!("链接目标无法读取：{e}"),
+                    }),
+                };
+                if let Some(reason) = reason {
+                    broken.push(broken_external_skill(
+                        id,
+                        entry_path,
+                        origin,
+                        reason,
+                        already_in_library,
+                    ));
+                    continue;
                 }
             } else if !lmeta.is_dir() {
                 continue;
@@ -622,12 +657,7 @@ pub fn scan_external_skills_with_roots(
                 if !existing.origins.iter().any(|o| o.path == origin.path) {
                     existing.origins.push(origin);
                 }
-                if !is_symlink
-                    && existing
-                        .origins
-                        .first()
-                        .is_some_and(|first| first.is_symlink)
-                {
+                if !is_symlink && existing.origins.first().is_some_and(|o| o.is_symlink) {
                     existing.primary_path = entry_path;
                 }
                 continue;
@@ -649,66 +679,8 @@ pub fn scan_external_skills_with_roots(
                 continue;
             }
 
-            let skill_md_path = entry_path.join("SKILL.md");
-            let skill_md_meta = fs::metadata(&skill_md_path);
-            let (name, description, status, skill_md_preview) = match skill_md_meta {
-                Ok(m) if m.is_file() => match read_skill_md_header(&skill_md_path) {
-                    Ok(text) => {
-                        if text.trim().is_empty() {
-                            (
-                                id.clone(),
-                                String::new(),
-                                ExternalSkillStatus::InvalidSkill {
-                                    reason: "SKILL.md 内容为空".into(),
-                                },
-                                None,
-                            )
-                        } else {
-                            let preview = Some(truncate_utf8(&text, PREVIEW_MAX_BYTES));
-                            match parse_frontmatter_lenient(&text) {
-                                Ok(Some(fm)) => (
-                                    fm.name.unwrap_or_else(|| id.clone()),
-                                    fm.description.unwrap_or_default(),
-                                    ExternalSkillStatus::Unmanaged,
-                                    preview,
-                                ),
-                                Ok(None) => (
-                                    id.clone(),
-                                    String::new(),
-                                    ExternalSkillStatus::Unmanaged,
-                                    preview,
-                                ),
-                                Err(e) => (
-                                    id.clone(),
-                                    String::new(),
-                                    ExternalSkillStatus::InvalidSkill {
-                                        reason: e.to_string(),
-                                    },
-                                    preview,
-                                ),
-                            }
-                        }
-                    }
-                    Err(e) => (
-                        id.clone(),
-                        String::new(),
-                        ExternalSkillStatus::InvalidSkill {
-                            reason: e.to_string(),
-                        },
-                        None,
-                    ),
-                },
-                _ => (
-                    id.clone(),
-                    String::new(),
-                    ExternalSkillStatus::InvalidSkill {
-                        reason: "缺少 SKILL.md".into(),
-                    },
-                    None,
-                ),
-            };
-
-            let already_in_library = registered_ids.contains(&id.to_ascii_lowercase());
+            let (name, description, status, skill_md_preview) =
+                inspect_skill_md(&entry_path.join("SKILL.md"), &id);
             merged.insert(
                 canonical,
                 ExternalSkill {
@@ -762,8 +734,7 @@ pub fn remove_broken_external_link_under_roots(
     }
     let lmeta = fs::symlink_metadata(path)
         .map_err(|e| err(format!("无法访问路径 {}: {e}", path.display())))?;
-    let (is_symlink, _) = is_link_entry(path, &lmeta);
-    if !is_symlink {
+    if !is_link_entry(path, &lmeta).0 {
         return Err(err(format!(
             "路径 {} 不是符号链接或联接点，拒绝清理",
             path.display()
@@ -777,20 +748,26 @@ pub fn remove_broken_external_link_under_roots(
             path.display()
         )));
     }
-    fs::remove_dir(path)
-        .or_else(|_| fs::remove_file(path))
-        .map_err(|e| err(format!("清理失效链接 {} 失败: {e}", path.display())))
+    remove_link_entry(path, "清理失效链接")
 }
 
 fn is_valid_skill_dir(dir: &Path) -> bool {
-    let skill_md_path = dir.join("SKILL.md");
-    let Ok(text) = read_skill_md_header(&skill_md_path) else {
-        return false;
-    };
-    if text.trim().is_empty() {
-        return false;
+    read_skill_md_header(&dir.join("SKILL.md"))
+        .is_ok_and(|text| !text.trim().is_empty() && parse_frontmatter_lenient(&text).is_ok())
+}
+
+fn remove_skill_path(
+    path: &Path,
+    is_symlink: bool,
+    link_label: &str,
+    dir_label: &str,
+) -> Result<(), HostError> {
+    if is_symlink {
+        remove_link_entry(path, link_label)
+    } else {
+        zenpie_x::remove_dir_all_resilient(path)
+            .map_err(|e| err(format!("{dir_label} {} 失败: {e}", path.display())))
     }
-    parse_frontmatter_lenient(&text).is_ok()
 }
 
 pub fn remove_invalid_local_skill_under(
@@ -810,21 +787,14 @@ pub fn remove_invalid_local_skill_under(
             path.display()
         )));
     }
-    let raw_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| err("无效技能目录名"))?;
+    let raw_name = skill_entry_name(path)?;
     if raw_name.is_empty() || raw_name.starts_with('.') {
         return Err(err(format!(
             "路径 {} 是隐藏或内部暂存目录，拒绝删除",
             path.display()
         )));
     }
-    let id = normalize_skill_slug(raw_name).unwrap_or_else(|_| raw_name.to_string());
-    if registered_ids.contains(&raw_name.to_ascii_lowercase())
-        || registered_ids.contains(&id.to_ascii_lowercase())
-        || path.join(SKILL_MANIFEST).exists()
-    {
+    if is_registered_name(registered_ids, raw_name) || path.join(SKILL_MANIFEST).exists() {
         return Err(err(format!(
             "目录 {} 属于已登记或受管技能，拒绝删除",
             path.display()
@@ -832,7 +802,7 @@ pub fn remove_invalid_local_skill_under(
     }
     let lmeta = fs::symlink_metadata(path)
         .map_err(|e| err(format!("无法访问路径 {}: {e}", path.display())))?;
-    let (is_symlink, _) = is_link_entry(path, &lmeta);
+    let is_symlink = is_link_entry(path, &lmeta).0;
     if !is_symlink && !lmeta.is_dir() {
         return Err(err(format!("路径 {} 不是目录，拒绝删除", path.display())));
     }
@@ -842,14 +812,12 @@ pub fn remove_invalid_local_skill_under(
             path.display()
         )));
     }
-    if is_symlink {
-        fs::remove_dir(path)
-            .or_else(|_| fs::remove_file(path))
-            .map_err(|e| err(format!("清理无效本地技能链接 {} 失败: {e}", path.display())))
-    } else {
-        zenpie_x::remove_dir_all_resilient(path)
-            .map_err(|e| err(format!("删除无效本地技能目录 {} 失败: {e}", path.display())))
-    }
+    remove_skill_path(
+        path,
+        is_symlink,
+        "清理无效本地技能链接",
+        "删除无效本地技能目录",
+    )
 }
 
 pub fn remove_external_skill_under_roots(
@@ -870,19 +838,16 @@ pub fn remove_external_skill_under_roots(
         if !seen.insert(path.clone()) {
             continue;
         }
-        let matching_root = roots
+        let Some(root) = roots
             .iter()
-            .find(|root| is_direct_child_of_any_root(path, std::slice::from_ref(root)));
-        let Some(root) = matching_root else {
+            .find(|root| is_direct_child_of_any_root(path, std::slice::from_ref(root)))
+        else {
             return Err(err(format!(
                 "路径 {} 不在已知外部技能根目录下，拒绝删除",
                 path.display()
             )));
         };
-        let raw_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| err("无效技能目录名"))?;
+        let raw_name = skill_entry_name(path)?;
         if raw_name.is_empty()
             || raw_name.starts_with('.')
             || raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME)
@@ -897,7 +862,7 @@ pub fn remove_external_skill_under_roots(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(err(format!("无法访问路径 {}: {e}", path.display()))),
         };
-        let (is_symlink, _) = is_link_entry(path, &lmeta);
+        let is_symlink = is_link_entry(path, &lmeta).0;
         if !is_symlink && !lmeta.is_dir() {
             return Err(err(format!("路径 {} 不是目录，拒绝删除", path.display())));
         }
@@ -907,16 +872,11 @@ pub fn remove_external_skill_under_roots(
                 path.display()
             )));
         }
-        if root.is_local_pool {
-            let id = normalize_skill_slug(raw_name).unwrap_or_else(|_| raw_name.to_string());
-            if registered_ids.contains(&raw_name.to_ascii_lowercase())
-                || registered_ids.contains(&id.to_ascii_lowercase())
-            {
-                return Err(err(format!(
-                    "目录 {} 属于已登记的受管技能，请在技能库详情中删除",
-                    path.display()
-                )));
-            }
+        if root.is_local_pool && is_registered_name(registered_ids, raw_name) {
+            return Err(err(format!(
+                "目录 {} 属于已登记的受管技能，请在技能库详情中删除",
+                path.display()
+            )));
         }
         validated.push((path.clone(), is_symlink));
     }
@@ -926,19 +886,32 @@ pub fn remove_external_skill_under_roots(
     }
 
     validated.sort_by_key(|(_, is_symlink)| !*is_symlink);
-    let mut removed = 0usize;
+    let count = validated.len();
     for (path, is_symlink) in validated {
-        if is_symlink {
-            fs::remove_dir(&path)
-                .or_else(|_| fs::remove_file(&path))
-                .map_err(|e| err(format!("删除外部技能链接 {} 失败: {e}", path.display())))?;
-        } else {
-            zenpie_x::remove_dir_all_resilient(&path)
-                .map_err(|e| err(format!("删除外部技能目录 {} 失败: {e}", path.display())))?;
-        }
-        removed += 1;
+        remove_skill_path(&path, is_symlink, "删除外部技能链接", "删除外部技能目录")?;
     }
-    Ok(removed)
+    Ok(count)
+}
+
+fn upsert_json_by_id(
+    obj: &mut serde_json::Map<String, Value>,
+    key: &str,
+    id: &str,
+    item: Value,
+) -> Result<(), HostError> {
+    let arr = obj
+        .entry(key.to_string())
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| err(format!("设置字段 {key} 不是数组")))?;
+    arr.retain(|entry| {
+        !entry
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|old| old.eq_ignore_ascii_case(id))
+    });
+    arr.push(item);
+    Ok(())
 }
 
 pub(crate) fn upsert_adopted_skill_settings(
@@ -956,42 +929,27 @@ pub(crate) fn upsert_adopted_skill_settings(
     let obj = settings
         .as_object_mut()
         .ok_or_else(|| err("技能设置不是 JSON 对象"))?;
-
-    let skills = obj
-        .entry("skills".to_string())
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or_else(|| err("设置字段 skills 不是数组"))?;
-    skills.retain(|item| {
-        !item
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|old| old.eq_ignore_ascii_case(id))
-    });
-    skills.push(json!({
-        "id": id,
-        "name": name,
-        "summary": description,
-        "origin": "local",
-        "path": managed_rel_path,
-        "source": {
-            "kind": "local",
-            "adopted_from": adopted_from_logical,
-        },
-    }));
-
-    let assignments = obj
-        .entry("assignments".to_string())
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or_else(|| err("设置字段 assignments 不是数组"))?;
-    assignments.retain(|item| {
-        !item
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|old| old.eq_ignore_ascii_case(id))
-    });
-    assignments.push(zenpie_x::json::to_value(assignment).map_err(io_err)?);
-
+    upsert_json_by_id(
+        obj,
+        "skills",
+        id,
+        json!({
+            "id": id,
+            "name": name,
+            "summary": description,
+            "origin": "local",
+            "path": managed_rel_path,
+            "source": {
+                "kind": "local",
+                "adopted_from": adopted_from_logical,
+            },
+        }),
+    )?;
+    upsert_json_by_id(
+        obj,
+        "assignments",
+        id,
+        zenpie_x::json::to_value(assignment).map_err(io_err)?,
+    )?;
     Ok(settings)
 }

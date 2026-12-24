@@ -3,7 +3,6 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use crate::{Capabilities, Cardinality, Manifest, PluginKind, Slot};
 
@@ -185,9 +184,16 @@ impl Version {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("`{0}` 不是合法的版本号")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvalidVersion(pub String);
+
+impl std::fmt::Display for InvalidVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "`{}` 不是合法的版本号", self.0)
+    }
+}
+
+impl std::error::Error for InvalidVersion {}
 
 impl FromStr for Version {
     type Err = InvalidVersion;
@@ -216,18 +222,36 @@ impl fmt::Display for Version {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GateRejection {
-    #[error("插件 id 在多个目录中重复出现")]
     DuplicatePluginId,
-    #[error("需要宿主版本 >= {required}，当前是 {actual}")]
     HostTooOld { required: Version, actual: Version },
-    #[error("min_host_version `{value}` 不是合法的版本号")]
     InvalidMinHostVersion { value: String },
-    #[error("独占槽位 `{}` 同时启用了多个插件：{}", .slot.as_str(), .plugins.join("、"))]
     ExclusiveSlotConflict { slot: Slot, plugins: Vec<String> },
 }
+
+impl std::fmt::Display for GateRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DuplicatePluginId => f.write_str("插件 id 在多个目录中重复出现"),
+            Self::HostTooOld { required, actual } => {
+                write!(f, "需要宿主版本 >= {required}，当前是 {actual}")
+            }
+            Self::InvalidMinHostVersion { value } => {
+                write!(f, "min_host_version `{value}` 不是合法的版本号")
+            }
+            Self::ExclusiveSlotConflict { slot, plugins } => write!(
+                f,
+                "独占槽位 `{}` 同时启用了多个插件：{}",
+                slot.as_str(),
+                plugins.join("、")
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GateRejection {}
 
 impl GateRejection {
     pub const fn code(&self) -> &'static str {

@@ -11,34 +11,27 @@ pub(super) async fn auto_install_pending_plugins(s: &Arc<Shared>, pending: &mut 
     }
     let source_ids: Vec<String> = s
         .sources()
-        .map(|sources| {
-            sources
-                .sources
+        .map(|src| {
+            src.sources
                 .into_iter()
-                .filter(|source| source.enabled)
-                .map(|source| source.id)
+                .filter(|x| x.enabled)
+                .map(|x| x.id)
                 .collect()
         })
         .unwrap_or_else(|_| vec!["official".to_string()]);
     let mut remaining = Vec::new();
     for id in pending.drain(..) {
-        if is_active(s, &id) {
-            continue;
-        }
-        if let Some(info) = s.plugin_infos().into_iter().find(|p| p.id == id) {
+        if let Some(info) = find_info(s, &id) {
+            if is_state_active(&info) {
+                continue;
+            }
             if matches!(info.state, PluginState::PendingConfirmation { .. })
                 && let Some(sha) = info.sha256.as_deref()
                 && let Err(err) = s.confirm_plugin(&id, sha).await
             {
                 tracing::warn!(plugin = %id, error = %err, "sync auto-install confirm failed");
             }
-            if !is_active(s, &id)
-                && let Some(slot) = exclusive_slot(&info)
-                && let Err(err) = s.activate_exclusive(&id).await
-            {
-                tracing::warn!(plugin = %id, slot = %slot, error = %err, "sync auto-install exclusive switch failed");
-            }
-            if is_active(s, &id) {
+            if activate_if_exclusive(s, &id, &info).await {
                 continue;
             }
             if matches!(
@@ -62,25 +55,19 @@ pub(super) async fn auto_install_pending_plugins(s: &Arc<Shared>, pending: &mut 
                     continue;
                 }
             };
-            let sha = diff.new_combined_sha256.clone();
-            match s.apply_staged_with_options(&id, &sha, Some(true)).await {
-                Ok(value) => {
-                    if value.get("applied").and_then(Value::as_bool) == Some(false) {
-                        tracing::warn!(plugin = %id, "sync auto-install rolled back");
-                        continue;
-                    }
-                    if let Some(info) = s.plugin_infos().into_iter().find(|p| p.id == id)
-                        && !is_active(s, &id)
-                        && let Some(slot) = exclusive_slot(&info)
-                        && let Err(err) = s.activate_exclusive(&id).await
+            match s
+                .apply_staged_with_options(&id, &diff.new_combined_sha256, Some(true))
+                .await
+            {
+                Ok(val) if val.get("applied").and_then(Value::as_bool) != Some(false) => {
+                    if let Some(info) = find_info(s, &id)
+                        && (is_state_active(&info) || activate_if_exclusive(s, &id, &info).await)
                     {
-                        tracing::warn!(plugin = %id, slot = %slot, error = %err, "sync auto-install exclusive switch failed");
-                    }
-                    if is_active(s, &id) {
                         installed = true;
                         break;
                     }
                 }
+                Ok(_) => tracing::warn!(plugin = %id, "sync auto-install rolled back"),
                 Err(err) => {
                     tracing::warn!(plugin = %id, source = %source_id, error = %err, "sync auto-install apply failed");
                 }
@@ -93,15 +80,26 @@ pub(super) async fn auto_install_pending_plugins(s: &Arc<Shared>, pending: &mut 
     *pending = remaining;
 }
 
-fn exclusive_slot(info: &PluginInfo) -> Option<String> {
-    info.slots
+async fn activate_if_exclusive(s: &Arc<Shared>, id: &str, info: &PluginInfo) -> bool {
+    if find_info(s, id).is_some_and(|p| is_state_active(&p)) {
+        return true;
+    }
+    if let Some(slot) = info
+        .slots
         .iter()
-        .find(|s| matches!(s.slot.as_str(), "mcp" | "router" | "protocol" | "skills"))
-        .map(|s| s.slot.clone())
+        .find(|sl| matches!(sl.slot.as_str(), "mcp" | "router" | "protocol" | "skills"))
+        .map(|sl| sl.slot.as_str())
+        && let Err(err) = s.activate_exclusive(id).await
+    {
+        tracing::warn!(plugin = %id, slot = %slot, error = %err, "sync auto-install exclusive switch failed");
+    }
+    find_info(s, id).is_some_and(|p| is_state_active(&p))
 }
 
-fn is_active(s: &Shared, id: &str) -> bool {
-    s.plugin_infos()
-        .into_iter()
-        .any(|p| p.id == id && matches!(p.state, PluginState::Active { .. }))
+fn find_info(s: &Shared, id: &str) -> Option<PluginInfo> {
+    s.plugin_infos().into_iter().find(|p| p.id == id)
+}
+
+fn is_state_active(info: &PluginInfo) -> bool {
+    matches!(info.state, PluginState::Active { .. })
 }

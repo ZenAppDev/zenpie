@@ -99,7 +99,7 @@ pub(crate) async fn apply_bootstrap_dto(
     {
         dto.router_settings
     } else {
-        zenpie_x::json::to_value(&dto.router_config).unwrap_or(serde_json::Value::Null)
+        zenpie_x::json::to_value_direct(&dto.router_config).unwrap_or(serde_json::Value::Null)
     };
     let _ = tx.send(Update::RouterSettings(router_settings.clone()));
     if !dto.provider_std_settings.is_null() {
@@ -151,16 +151,16 @@ pub(crate) async fn apply_bootstrap_dto(
         let _ = tx.send(Update::Traces(traces));
     }
 
-    if let Ok(st) = zenpie_x::json::from_value(dto.usage_status) {
+    if let Ok(st) = zenpie_x::json::from_value_direct(dto.usage_status) {
         let _ = tx.send(Update::UsageStatus(st));
     }
-    if let Ok(sum) = zenpie_x::json::from_value(dto.usage_summary) {
+    if let Ok(sum) = zenpie_x::json::from_value_direct(dto.usage_summary) {
         let _ = tx.send(Update::UsageSummary(sum));
     }
-    if let Ok(budget) = zenpie_x::json::from_value(dto.usage_budget) {
+    if let Ok(budget) = zenpie_x::json::from_value_direct(dto.usage_budget) {
         let _ = tx.send(Update::UsageBudget(Some(budget)));
     }
-    if let Ok(fm) = zenpie_x::json::from_value(dto.flow_metrics) {
+    if let Ok(fm) = zenpie_x::json::from_value_direct(dto.flow_metrics) {
         let _ = tx.send(Update::FlowMetrics(fm));
     }
 
@@ -283,16 +283,16 @@ pub(crate) fn apply_monitor_dto(
         let _ = tx.send(Update::Traces(traces));
     }
     let _ = tx.send(Update::Pipeline(dto.pipeline));
-    if let Ok(st) = zenpie_x::json::from_value(dto.usage_status) {
+    if let Ok(st) = zenpie_x::json::from_value_direct(dto.usage_status) {
         let _ = tx.send(Update::UsageStatus(st));
     }
-    if let Ok(sum) = zenpie_x::json::from_value(dto.usage_summary) {
+    if let Ok(sum) = zenpie_x::json::from_value_direct(dto.usage_summary) {
         let _ = tx.send(Update::UsageSummary(sum));
     }
-    if let Ok(budget) = zenpie_x::json::from_value(dto.usage_budget) {
+    if let Ok(budget) = zenpie_x::json::from_value_direct(dto.usage_budget) {
         let _ = tx.send(Update::UsageBudget(Some(budget)));
     }
-    if let Ok(fm) = zenpie_x::json::from_value(dto.flow_metrics) {
+    if let Ok(fm) = zenpie_x::json::from_value_direct(dto.flow_metrics) {
         let _ = tx.send(Update::FlowMetrics(fm));
     }
     active_ids

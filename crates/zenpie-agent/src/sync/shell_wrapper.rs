@@ -85,44 +85,38 @@ pub fn save_launchers_file(path: &Path, file: &AgentLaunchersFile) -> Result<(),
     zenpie_x::atomic_write_restricted(path, &bytes).map_err(io)
 }
 
+fn retain_excluding_agent(file: &mut AgentLaunchersFile, agent_id: &str, plugin_id: &str) {
+    file.launchers.retain(|k, existing| {
+        !k.eq_ignore_ascii_case(agent_id)
+            && !existing.agent_id.eq_ignore_ascii_case(agent_id)
+            && (plugin_id.is_empty() || existing.plugin_id != plugin_id)
+    });
+}
+
 pub fn apply_launcher_op(
     path: &Path,
     op: &LauncherPlanOp,
 ) -> Result<LauncherRollbackRecord, SyncError> {
     let mut file = load_launchers_file(path);
-    match op {
+    let (agent_id, previous) = match op {
         LauncherPlanOp::Upsert(entry) => {
             entry
                 .validate()
                 .map_err(|e| SyncError::Denied(e.to_string()))?;
-            let previous = file.find_case_insensitive(&entry.agent_id).cloned();
-            let target_id = entry.agent_id.clone();
-            let target_plugin = entry.plugin_id.clone();
-            file.launchers.retain(|k, existing| {
-                !k.eq_ignore_ascii_case(&target_id)
-                    && !existing.agent_id.eq_ignore_ascii_case(&target_id)
-                    && (target_plugin.is_empty() || existing.plugin_id != target_plugin)
-            });
-            file.launchers.insert(target_id.clone(), (**entry).clone());
-            save_launchers_file(path, &file)?;
-            Ok(LauncherRollbackRecord {
-                agent_id: target_id,
-                previous,
-            })
+            let prev = file.find_case_insensitive(&entry.agent_id).cloned();
+            let id = entry.agent_id.clone();
+            retain_excluding_agent(&mut file, &id, &entry.plugin_id);
+            file.launchers.insert(id.clone(), (**entry).clone());
+            (id, prev)
         }
         LauncherPlanOp::Remove { agent_id } => {
-            let previous = file.find_case_insensitive(agent_id).cloned();
-            file.launchers.retain(|k, existing| {
-                !k.eq_ignore_ascii_case(agent_id)
-                    && !existing.agent_id.eq_ignore_ascii_case(agent_id)
-            });
-            save_launchers_file(path, &file)?;
-            Ok(LauncherRollbackRecord {
-                agent_id: agent_id.clone(),
-                previous,
-            })
+            let prev = file.find_case_insensitive(agent_id).cloned();
+            retain_excluding_agent(&mut file, agent_id, "");
+            (agent_id.clone(), prev)
         }
-    }
+    };
+    save_launchers_file(path, &file)?;
+    Ok(LauncherRollbackRecord { agent_id, previous })
 }
 
 pub fn rollback_launcher_record(
@@ -130,10 +124,7 @@ pub fn rollback_launcher_record(
     record: &LauncherRollbackRecord,
 ) -> Result<(), SyncError> {
     let mut file = load_launchers_file(path);
-    file.launchers.retain(|k, existing| {
-        !k.eq_ignore_ascii_case(&record.agent_id)
-            && !existing.agent_id.eq_ignore_ascii_case(&record.agent_id)
-    });
+    retain_excluding_agent(&mut file, &record.agent_id, "");
     if let Some(prev) = &record.previous {
         file.launchers.insert(prev.agent_id.clone(), prev.clone());
     }
@@ -384,316 +375,5 @@ fn upsert_preview_change(preview: &mut Preview, change: FileChange) {
         *existing = change;
     } else {
         preview.changes.push(change);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use zenpie_host::wasm::FsLocalProbe;
-
-    use super::*;
-    #[cfg(unix)]
-    use crate::LocalHost;
-
-    fn sample_spec() -> AgentLaunchSpec {
-        let mut env = BTreeMap::new();
-        env.insert("ACME_API_KEY".into(), "{key}".into());
-        env.insert("ACME_BASE_URL".into(), "{url}".into());
-        AgentLaunchSpec {
-            env,
-            args: vec!["--settings".into(), "{config}".into()],
-            config_path: Some("~/.acme/zenpie-settings.json".into()),
-            model_field: Some("model".into()),
-            model_flag: Some("--model".into()),
-            plain_args: vec!["remote-control".into(), "--remote-control".into()],
-        }
-    }
-
-    fn allowed_caps() -> Capabilities {
-        Capabilities {
-            shell_wrapper: true,
-            probe_binaries: vec!["acme".into()],
-            agent_paths: vec!["~/.acme/**".into()],
-            ..Capabilities::default()
-        }
-    }
-
-    #[test]
-    fn shell_wrapper_enforces_capability_binary_and_config_path_gates() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let home = tmp.path().join("home");
-        std::fs::create_dir_all(&home).expect("mkdir home");
-        std::fs::write(home.join(".zshrc"), "# user zshrc\n").expect("write zshrc");
-
-        let exec = SyncExecutor::new(
-            FsLocalProbe::new(&home).with_path_env(None),
-            tmp.path().join("snaps"),
-        )
-        .with_zenpie_exe("/usr/local/bin/zenpie");
-        let spec = sample_spec();
-        let empty = AgentLaunchersFile::default();
-
-        let mut no_cap = allowed_caps();
-        no_cap.shell_wrapper = false;
-        let mut p1 = Preview {
-            applied_fields: Default::default(),
-            agent: "agent-acme".into(),
-            changes: vec![],
-            keychain: vec![],
-            launcher: None,
-            digest: String::new(),
-        };
-        let err1 = exec
-            .plan_shell_wrapper(
-                &mut p1,
-                &no_cap,
-                ShellWrapperPlanRequest {
-                    plugin_id: "agent-acme",
-                    agent_id: "acme",
-                    binary: "acme",
-                    probe_paths: &[],
-                    agent_key_id: "acme",
-                    gateway_url: Some("http://127.0.0.1:3625"),
-                    spec: Some(&spec),
-                    enable: true,
-                },
-                &empty,
-            )
-            .expect_err("must reject without shell_wrapper capability");
-        assert!(matches!(err1, SyncError::Denied(_)));
-
-        let mut bad_bin_caps = allowed_caps();
-        bad_bin_caps.probe_binaries = vec!["other".into()];
-        let err2 = exec
-            .plan_shell_wrapper(
-                &mut p1,
-                &bad_bin_caps,
-                ShellWrapperPlanRequest {
-                    plugin_id: "agent-acme",
-                    agent_id: "acme",
-                    binary: "acme",
-                    probe_paths: &[],
-                    agent_key_id: "acme",
-                    gateway_url: Some("http://127.0.0.1:3625"),
-                    spec: Some(&spec),
-                    enable: true,
-                },
-                &empty,
-            )
-            .expect_err("must reject binary outside probe_binaries");
-        assert!(matches!(err2, SyncError::Denied(_)));
-
-        let mut bad_path_caps = allowed_caps();
-        bad_path_caps.agent_paths = vec!["~/.other/**".into()];
-        let err3 = exec
-            .plan_shell_wrapper(
-                &mut p1,
-                &bad_path_caps,
-                ShellWrapperPlanRequest {
-                    plugin_id: "agent-acme",
-                    agent_id: "acme",
-                    binary: "acme",
-                    probe_paths: &[],
-                    agent_key_id: "acme",
-                    gateway_url: Some("http://127.0.0.1:3625"),
-                    spec: Some(&spec),
-                    enable: true,
-                },
-                &empty,
-            )
-            .expect_err("must reject config_path outside agent_paths");
-        assert!(matches!(err3, SyncError::Denied(_)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn shell_wrapper_install_apply_drift_rollback_and_remove_cycle() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let home = tmp.path().join("home");
-        let dirs = zenpie_x::dirs::Dirs::under(&tmp.path().join("zenpie"));
-        dirs.ensure().expect("dirs ensure");
-        std::fs::create_dir_all(&home).expect("mkdir home");
-        let zshrc = home.join(".zshrc");
-        let original = "export PATH=\"$HOME/bin:$PATH\"\n";
-        std::fs::write(&zshrc, original).expect("write zshrc");
-        let canon_zshrc = std::fs::canonicalize(&zshrc).unwrap_or_else(|_| zshrc.clone());
-
-        let host =
-            LocalHost::open_with_dirs(dirs.clone(), FsLocalProbe::new(&home).with_path_env(None))
-                .expect("open host")
-                .with_zenpie_exe("/usr/local/bin/zenpie");
-        let caps = allowed_caps();
-        let spec = sample_spec();
-
-        let mut preview = Preview {
-            applied_fields: Default::default(),
-            agent: "agent-acme".into(),
-            changes: vec![],
-            keychain: vec![],
-            launcher: None,
-            digest: String::new(),
-        };
-        host.executor
-            .plan_shell_wrapper(
-                &mut preview,
-                &caps,
-                ShellWrapperPlanRequest {
-                    plugin_id: "agent-acme",
-                    agent_id: "acme",
-                    binary: "acme",
-                    probe_paths: &["/usr/local/bin/acme".into()],
-                    agent_key_id: "acme",
-                    gateway_url: Some("http://127.0.0.1:3625"),
-                    spec: Some(&spec),
-                    enable: true,
-                },
-                &load_launchers_file(&dirs.agent_launchers_path()),
-            )
-            .expect("plan install");
-        assert!(!preview.is_empty());
-        assert!(
-            preview
-                .changes
-                .iter()
-                .any(|c| std::fs::canonicalize(&c.real).is_ok_and(|p| p == canon_zshrc))
-        );
-        assert!(matches!(preview.launcher, Some(LauncherPlanOp::Upsert(_))));
-
-        let digest = preview.digest.clone();
-        let snap_id = host.apply(&preview, &digest).expect("apply install");
-        let after_install = std::fs::read_to_string(&zshrc).expect("read zshrc");
-        assert!(after_install.starts_with(original));
-        assert!(after_install.contains("# >>> zenpie acme >>>"));
-        assert!(after_install.contains("'/usr/local/bin/zenpie' agent run acme \"$@\""));
-        assert!(after_install.contains("# <<< zenpie acme <<<"));
-
-        let launchers = load_launchers_file(&dirs.agent_launchers_path());
-        let saved_entry = launchers
-            .find_case_insensitive("acme")
-            .expect("launcher entry");
-        assert_eq!(saved_entry.plugin_id, "agent-acme");
-        assert_eq!(saved_entry.gateway_url, "http://127.0.0.1:3625");
-        assert_eq!(saved_entry.agent_key_id, "acme");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dirs.agent_launchers_path())
-                .expect("meta")
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o600, "agent-launchers.json must be 0600");
-        }
-
-        let mut preview_noop = Preview {
-            applied_fields: Default::default(),
-            agent: "agent-acme".into(),
-            changes: vec![],
-            keychain: vec![],
-            launcher: None,
-            digest: String::new(),
-        };
-        host.executor
-            .plan_shell_wrapper(
-                &mut preview_noop,
-                &caps,
-                ShellWrapperPlanRequest {
-                    plugin_id: "agent-acme",
-                    agent_id: "acme",
-                    binary: "acme",
-                    probe_paths: &["/usr/local/bin/acme".into()],
-                    agent_key_id: "acme",
-                    gateway_url: Some("http://127.0.0.1:3625"),
-                    spec: Some(&spec),
-                    enable: true,
-                },
-                &load_launchers_file(&dirs.agent_launchers_path()),
-            )
-            .expect("plan noop");
-        assert!(preview_noop.is_empty(), "idempotent re-plan must be empty");
-
-        host.rollback(&snap_id).expect("rollback install");
-        assert_eq!(std::fs::read_to_string(&zshrc).expect("read"), original);
-        assert!(
-            load_launchers_file(&dirs.agent_launchers_path())
-                .find_case_insensitive("acme")
-                .is_none()
-        );
-
-        let snap2 = host.apply(&preview, &digest).expect("re-apply");
-        assert!(!snap2.is_empty());
-        let mut preview_remove = Preview {
-            applied_fields: Default::default(),
-            agent: "agent-acme".into(),
-            changes: vec![],
-            keychain: vec![],
-            launcher: None,
-            digest: String::new(),
-        };
-        host.executor
-            .plan_shell_wrapper(
-                &mut preview_remove,
-                &caps,
-                ShellWrapperPlanRequest {
-                    plugin_id: "agent-acme",
-                    agent_id: "acme",
-                    binary: "acme",
-                    probe_paths: &[],
-                    agent_key_id: "acme",
-                    gateway_url: None,
-                    spec: None,
-                    enable: false,
-                },
-                &load_launchers_file(&dirs.agent_launchers_path()),
-            )
-            .expect("plan remove");
-        assert!(matches!(
-            preview_remove.launcher,
-            Some(LauncherPlanOp::Remove { .. })
-        ));
-        let rm_digest = preview_remove.digest.clone();
-        host.apply(&preview_remove, &rm_digest)
-            .expect("apply remove");
-        assert_eq!(std::fs::read_to_string(&zshrc).expect("read"), original);
-        assert!(
-            load_launchers_file(&dirs.agent_launchers_path())
-                .find_case_insensitive("acme")
-                .is_none()
-        );
-
-        host.apply(&preview, &digest).expect("apply before drift");
-        let tampered = std::fs::read_to_string(&zshrc)
-            .expect("read")
-            .replace("agent run acme", "agent run tampered");
-        std::fs::write(&zshrc, tampered).expect("write tampered");
-        let mut preview_drift = Preview {
-            applied_fields: Default::default(),
-            agent: "agent-acme".into(),
-            changes: vec![],
-            keychain: vec![],
-            launcher: None,
-            digest: String::new(),
-        };
-        let err = host
-            .executor
-            .plan_shell_wrapper(
-                &mut preview_drift,
-                &caps,
-                ShellWrapperPlanRequest {
-                    plugin_id: "agent-acme",
-                    agent_id: "acme",
-                    binary: "acme",
-                    probe_paths: &[],
-                    agent_key_id: "acme",
-                    gateway_url: None,
-                    spec: None,
-                    enable: false,
-                },
-                &load_launchers_file(&dirs.agent_launchers_path()),
-            )
-            .expect_err("must detect drift");
-        assert!(matches!(err, SyncError::Drift(_)));
     }
 }

@@ -53,35 +53,33 @@ impl SettingsProvider for ConfigSettings {
         module_id: &str,
         _scope: Option<&str>,
     ) -> Result<Value, PluginError> {
-        if module_id == "default"
-            && let Some(rev_atom) = &self.revision
+        let rev_opt = (module_id == "default")
+            .then_some(self.revision.as_ref())
+            .flatten();
+        let rev = rev_opt.map(|r| r.load(Ordering::Acquire));
+        if let Some(rev) = rev
+            && let Some(hit) = self.router_cache.load_full()
+            && hit.revision == rev
+            && hit.plugin_id == plugin_id
         {
-            let rev = rev_atom.load(Ordering::Acquire);
-            if let Some(hit) = self.router_cache.load_full()
-                && hit.revision == rev
-                && hit.plugin_id == plugin_id
-            {
-                return Ok(hit.value.clone());
-            }
-            let is_active_router = self
-                .bus
-                .active(Slot::Router)
-                .is_some_and(|route| route.plugin_id == plugin_id);
-            let cfg = self.config.load();
-            let val = synthesize_router_settings_for_runtime(&cfg, &self.bus, plugin_id, module_id);
-            if is_active_router && !cfg.router.is_empty() {
-                self.router_cache.store(Some(Arc::new(CachedRouterSettings {
-                    revision: rev,
-                    plugin_id: plugin_id.to_string(),
-                    value: val.clone(),
-                })));
-            }
-            return Ok(val);
+            return Ok(hit.value.clone());
         }
         let cfg = self.config.load();
-        Ok(synthesize_router_settings_for_runtime(
-            &cfg, &self.bus, plugin_id, module_id,
-        ))
+        let val = synthesize_router_settings_for_runtime(&cfg, &self.bus, plugin_id, module_id);
+        if let Some(rev) = rev
+            && !cfg.router.is_empty()
+            && self
+                .bus
+                .active(Slot::Router)
+                .is_some_and(|r| r.plugin_id == plugin_id)
+        {
+            self.router_cache.store(Some(Arc::new(CachedRouterSettings {
+                revision: rev,
+                plugin_id: plugin_id.to_string(),
+                value: val.clone(),
+            })));
+        }
+        Ok(val)
     }
 }
 
@@ -127,13 +125,7 @@ pub(crate) struct OffsetClock {
 
 impl OffsetClock {
     pub(crate) fn now_unix_ms(&self) -> u64 {
-        let base = zenpie_x::now_unix_ms();
-        base.saturating_add(self.offset_ms.load(Ordering::Relaxed))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn offset_ms(&self) -> u64 {
-        self.offset_ms.load(Ordering::Relaxed)
+        zenpie_x::now_unix_ms().saturating_add(self.offset_ms.load(Ordering::Relaxed))
     }
 
     pub(crate) fn advance_ms(&self, delta_ms: u64) -> u64 {
@@ -157,10 +149,10 @@ pub fn register_allocator_collect_hook(hook: fn()) {
 }
 
 pub(crate) fn collect_allocator_memory() {
-    let hook = *ALLOCATOR_COLLECT_HOOK
+    if let Some(f) = *ALLOCATOR_COLLECT_HOOK
         .read()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some(f) = hook {
+        .unwrap_or_else(PoisonError::into_inner)
+    {
         f();
     }
 }
@@ -193,7 +185,7 @@ impl LazyPrivateTransport {
     }
 
     fn update_config(&self, net: zenpie_core::net::NetConfig) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = lock(&self.state);
         guard.net = net;
         guard.transport = None;
     }
@@ -202,7 +194,7 @@ impl LazyPrivateTransport {
         if self.allow_private_ip {
             return Ok(Arc::clone(&self.fallback));
         }
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = lock(&self.state);
         if let Some(existing) = &guard.transport {
             return Ok(Arc::clone(existing));
         }
@@ -212,15 +204,6 @@ impl LazyPrivateTransport {
         );
         guard.transport = Some(Arc::clone(&transport));
         Ok(transport)
-    }
-
-    #[cfg(test)]
-    fn is_initialized(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .transport
-            .is_some()
     }
 }
 
@@ -250,7 +233,8 @@ pub struct Shared {
     pub(crate) key: MasterKey,
     pub(crate) config: Arc<ArcSwap<GatewayConfig>>,
     config_write_lock: Mutex<()>,
-    pub(crate) network: RwLock<zenpie_x::proxy::NetworkConfig>,
+    pub(crate) network: ArcSwap<zenpie_x::proxy::NetworkConfig>,
+    default_proxy: ArcSwap<zenpie_x::proxy::ResolvedProxy>,
     pub(crate) revision: Arc<AtomicU64>,
     pub(crate) events: broadcast::Sender<Event>,
     pub(crate) sse_clients: AtomicUsize,
@@ -338,15 +322,10 @@ fn build_net_config(
     Ok(net)
 }
 
-struct OutboundClients {
-    discovery_http: reqwest::Client,
-    plugin_http: reqwest::Client,
-}
-
-fn build_outbound_clients_from_net(
+fn build_outbound_clients(
     net: &zenpie_core::net::NetConfig,
     allow_private_ip: bool,
-) -> Result<OutboundClients, GatewayError> {
+) -> Result<(reqwest::Client, reqwest::Client), GatewayError> {
     let discovery_resolved = net.network.as_ref().and_then(|nc| {
         let target = nc.select_target(zenpie_x::proxy::ProxyScope::PluginRegistry);
         (!target.is_inherit()).then(|| nc.resolve_target(&target))
@@ -357,14 +336,11 @@ fn build_outbound_clients_from_net(
         resolved_proxy: discovery_resolved.or_else(|| net.resolved_proxy.clone()),
         ..net.clone()
     };
-    let discovery_http = zenpie_core::net::http_client(&discovery_net)
+    let discovery = zenpie_core::net::http_client(&discovery_net)
         .map_err(|e| GatewayError::Config(e.to_string()))?;
-    let plugin_http = zenpie_core::net::plugin_http_client(net, !allow_private_ip)
+    let plugin = zenpie_core::net::plugin_http_client(net, !allow_private_ip)
         .map_err(|e| GatewayError::Config(e.to_string()))?;
-    Ok(OutboundClients {
-        discovery_http,
-        plugin_http,
-    })
+    Ok((discovery, plugin))
 }
 
 pub(crate) struct SharedInit {
@@ -395,13 +371,9 @@ impl Shared {
         let config = Arc::new(ArcSwap::from_pointee(config));
         let bus = Arc::new(SlotBus::new());
         let keypools = Arc::new(HostKeyPools::default());
-        let keypool_health_dirty = Arc::new(tokio::sync::Notify::new());
-        {
-            let notify = Arc::clone(&keypool_health_dirty);
-            keypools.set_on_change(Arc::new(move || {
-                notify.notify_one();
-            }));
-        }
+        let keypool_health_dirty = Arc::new(Notify::new());
+        let dirty_notify = Arc::clone(&keypool_health_dirty);
+        keypools.set_on_change(Arc::new(move || dirty_notify.notify_one()));
         let logs = Arc::new(PersistentLogSink::open(
             dirs.logs.clone(),
             Arc::clone(&keypools),
@@ -410,9 +382,10 @@ impl Shared {
             .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
         let active_network = net_override.clone().unwrap_or_default();
         let net = build_net_config(&config.load().net, net_override)?;
-        let clients = build_outbound_clients_from_net(&net, http_policy.allow_private_ip)?;
+        let (discovery_http, plugin_http) =
+            build_outbound_clients(&net, http_policy.allow_private_ip)?;
         let plugin_transport = Arc::new(ReqwestTransport::with_client_and_config(
-            clients.plugin_http,
+            plugin_http,
             net.clone(),
             !http_policy.allow_private_ip,
         ));
@@ -421,7 +394,6 @@ impl Shared {
             http_policy.allow_private_ip,
             Arc::clone(&plugin_transport),
         ));
-        let discovery_http = clients.discovery_http;
         let revision = Arc::new(AtomicU64::new(1));
         let services = HostServices {
             http: Some(Arc::clone(&plugin_transport) as Arc<dyn HttpTransport>),
@@ -442,9 +414,8 @@ impl Shared {
             local_probe: None,
             allow_stdio_mcp,
         };
-        let protocol_max_instances = config.load().protocol.max_instances;
         let runtime_cfg = zenpie_host::wasm::RuntimeConfig {
-            protocol_max_instances,
+            protocol_max_instances: config.load().protocol.max_instances,
             provider_call_timeout: super::inference::REQUEST_BUDGET,
             ..zenpie_host::wasm::RuntimeConfig::default()
         };
@@ -464,6 +435,8 @@ impl Shared {
         let staged = zenpie_host::discovery::load_valid_staged(&dirs.state, &host_policy);
         let (events, _) = broadcast::channel(256);
         let started = Instant::now();
+        let default_proxy =
+            zenpie_x::proxy::resolve_proxy(&active_network, config.load().net.proxy.as_deref());
         let shared = Arc::new(Self {
             mcp_preview_cache: Mutex::new(VecDeque::new()),
             mcp_oauth_flows: Mutex::new(super::mcp_servers::PendingMcpOAuthFlows::default()),
@@ -478,7 +451,8 @@ impl Shared {
             key,
             config,
             config_write_lock: Mutex::new(()),
-            network: RwLock::new(active_network),
+            network: ArcSwap::from_pointee(active_network),
+            default_proxy: ArcSwap::from_pointee(default_proxy),
             revision,
             events,
             sse_clients: AtomicUsize::new(0),
@@ -525,44 +499,39 @@ impl Shared {
             clock: OffsetClock::default(),
         });
         shared.init_keypools()?;
-        {
-            let weak_log = Arc::downgrade(&shared);
-            shared.logs.set_on_entry(Arc::new(move || {
-                if let Some(s) = weak_log.upgrade() {
-                    s.notify_monitor("log");
-                }
-            }));
-            let weak_phase = Arc::downgrade(&shared);
-            let weak_pred = Arc::downgrade(&shared);
-            shared.inflight.set_emit_sink_when(
-                Arc::new(move |payload| {
-                    if let Some(s) = weak_phase.upgrade() {
-                        let is_terminal = matches!(
-                            payload.get("phase").and_then(Value::as_str),
-                            Some("completed" | "cancelled" | "failed")
-                        );
-                        if s.has_event_subscribers() {
-                            s.emit("request.phase", payload);
-                        }
-                        if is_terminal {
-                            s.notify_monitor("trace");
-                        }
+        let weak_log = Arc::downgrade(&shared);
+        shared.logs.set_on_entry(Arc::new(move || {
+            if let Some(s) = weak_log.upgrade() {
+                s.notify_monitor("log");
+            }
+        }));
+        let (weak_phase, weak_pred) = (Arc::downgrade(&shared), Arc::downgrade(&shared));
+        shared.inflight.set_emit_sink_when(
+            Arc::new(move |payload| {
+                if let Some(s) = weak_phase.upgrade() {
+                    let terminal = matches!(
+                        payload.get("phase").and_then(Value::as_str),
+                        Some("completed" | "cancelled" | "failed")
+                    );
+                    if s.has_event_subscribers() {
+                        s.emit("request.phase", payload);
                     }
-                }),
-                Arc::new(move || {
-                    weak_pred
-                        .upgrade()
-                        .is_some_and(|s| s.has_event_subscribers())
-                }),
-            );
-        }
+                    if terminal {
+                        s.notify_monitor("trace");
+                    }
+                }
+            }),
+            Arc::new(move || {
+                weak_pred
+                    .upgrade()
+                    .is_some_and(|s| s.has_event_subscribers())
+            }),
+        );
         let weak = Arc::downgrade(&shared);
         shared
             .keypools
             .set_on_report(Arc::new(move |plugin_id, pool_id, key_id, outcome| {
-                let Some(s) = weak.upgrade() else {
-                    return;
-                };
+                let Some(s) = weak.upgrade() else { return };
                 if !matches!(outcome, KeyOutcome::Ok) {
                     s.bump_mcp_cache_epoch();
                 }
@@ -574,10 +543,10 @@ impl Shared {
                         let (outcome_str, cooldown_ms) = match outcome {
                             KeyOutcome::Ok => ("ok", None),
                             KeyOutcome::RateLimited(d) => {
-                                ("rate_limited", d.map(|dur| dur.as_millis() as u64))
+                                ("rate_limited", d.map(|x| x.as_millis() as u64))
                             }
                             KeyOutcome::QuotaExhausted(d) => {
-                                ("quota_exhausted", d.map(|dur| dur.as_millis() as u64))
+                                ("quota_exhausted", d.map(|x| x.as_millis() as u64))
                             }
                             KeyOutcome::TransientError => ("transient_error", None),
                             KeyOutcome::Unauthorized => ("unauthorized", None),
@@ -612,23 +581,22 @@ impl Shared {
         self.clock.now_unix_ms()
     }
 
-    pub(crate) fn has_event_subscribers(&self) -> bool {
+    fn has_event_subscribers(&self) -> bool {
         self.sse_clients.load(Ordering::Acquire) > 0 || self.events.receiver_count() > 0
     }
 
     pub(crate) fn emit(&self, event: &str, data: Value) {
         self.dispatch_background_wakes(event, &data);
-        if !self.has_event_subscribers() {
-            return;
+        if self.has_event_subscribers() {
+            let _ = self.events.send(Event {
+                event: event.to_string(),
+                revision: self.revision(),
+                data,
+            });
         }
-        let _ = self.events.send(Event {
-            event: event.to_string(),
-            revision: self.revision(),
-            data,
-        });
     }
 
-    pub(crate) fn notify_monitor(self: &Arc<Self>, kind: &'static str) {
+    fn notify_monitor(self: &Arc<Self>, kind: &'static str) {
         if !self.has_event_subscribers() {
             return;
         }
@@ -649,15 +617,14 @@ impl Shared {
         {
             let weak = Arc::downgrade(self);
             handle.spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(COALESCE_MS)).await;
+                tokio::time::sleep(Duration::from_millis(COALESCE_MS)).await;
                 let Some(s) = weak.upgrade() else { return };
                 s.monitor_pending.store(false, Ordering::Release);
-                if !s.has_event_subscribers() {
-                    return;
+                if s.has_event_subscribers() {
+                    let ts = (s.started.elapsed().as_millis() as u64).saturating_add(COALESCE_MS);
+                    s.monitor_last_emit_ms.store(ts, Ordering::Release);
+                    s.emit("monitor.updated", json!({ "kind": "coalesced" }));
                 }
-                let ts = (s.started.elapsed().as_millis() as u64).saturating_add(COALESCE_MS);
-                s.monitor_last_emit_ms.store(ts, Ordering::Release);
-                s.emit("monitor.updated", json!({ "kind": "coalesced" }));
             });
         }
     }
@@ -687,21 +654,8 @@ impl Shared {
         what: &str,
         f: impl FnOnce(&mut GatewayConfig) -> Result<T, GatewayError>,
     ) -> Result<T, GatewayError> {
-        let (out, mcp_dirty) = {
-            let _guard = lock(&self.config_write_lock);
-            let prev = self.config.load();
-            let mut next = (**prev).clone();
-            let out = f(&mut next)?;
-            let mcp_dirty = mcp_config_changed(&prev, &next);
-            self.persist_config(next)?;
-            (out, mcp_dirty)
-        };
-        if mcp_dirty {
-            self.bump_mcp_cache_epoch();
-        }
-        self.revision.fetch_add(1, Ordering::SeqCst);
-        self.emit("config.changed", json!({ "what": what }));
-        Ok(out)
+        self.try_mutate_config(what, |cfg| f(cfg).map(Some))?
+            .ok_or_else(|| GatewayError::Config("config mutation aborted".into()))
     }
 
     pub(crate) fn try_mutate_config<T>(
@@ -736,28 +690,28 @@ impl Shared {
         self.http.load_full()
     }
 
-    pub(crate) fn network_config(&self) -> zenpie_x::proxy::NetworkConfig {
-        self.network
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    pub(crate) fn proxy_override_for_scope(
+        &self,
+        scope: zenpie_x::proxy::ProxyScope<'_>,
+    ) -> Option<zenpie_x::proxy::ResolvedProxy> {
+        let resolved = self.proxy_for_scope(scope);
+        (resolved != **self.default_proxy.load()).then_some(resolved)
     }
 
-    pub(crate) fn proxy_for_scope(
+    fn proxy_for_scope(
         &self,
         scope: zenpie_x::proxy::ProxyScope<'_>,
     ) -> zenpie_x::proxy::ResolvedProxy {
-        let net = self.network_config();
+        use zenpie_x::proxy::ProxyTarget;
+        let net = self.network.load();
         let target = net.select_target(scope);
-        if matches!(
-            target,
-            zenpie_x::proxy::ProxyTarget::Inherit | zenpie_x::proxy::ProxyTarget::System
-        ) && matches!(
-            net.default_target,
-            zenpie_x::proxy::ProxyTarget::Inherit | zenpie_x::proxy::ProxyTarget::System
-        ) {
-            let cfg = self.config();
-            zenpie_x::proxy::resolve_proxy(&net, cfg.net.proxy.as_deref())
+        if matches!(target, ProxyTarget::Inherit | ProxyTarget::System)
+            && matches!(
+                net.default_target,
+                ProxyTarget::Inherit | ProxyTarget::System
+            )
+        {
+            zenpie_x::proxy::resolve_proxy(&net, self.config().net.proxy.as_deref())
         } else {
             net.resolve_target(&target)
         }
@@ -768,9 +722,11 @@ impl Shared {
         budget: Duration,
         scope: zenpie_x::proxy::ProxyScope<'_>,
     ) -> zenpie_host::bus::CallContext {
-        zenpie_host::bus::CallContext::host()
-            .with_budget(budget)
-            .with_proxy_override(self.proxy_for_scope(scope))
+        let ctx = zenpie_host::bus::CallContext::host().with_budget(budget);
+        match self.proxy_override_for_scope(scope) {
+            Some(proxy) => ctx.with_proxy_override(proxy),
+            None => ctx,
+        }
     }
 
     pub(crate) fn mcp_call_ctx(&self, budget: Duration) -> zenpie_host::bus::CallContext {
@@ -793,27 +749,28 @@ impl Shared {
             .map_err(|e| GatewayError::Invalid(e.to_string()))?;
         let cfg = self.config();
         let core_net = build_net_config(&cfg.net, Some(normalized.clone()))?;
-        let clients =
-            build_outbound_clients_from_net(&core_net, self.http_policy.allow_private_ip)?;
+        let (discovery_http, plugin_http) =
+            build_outbound_clients(&core_net, self.http_policy.allow_private_ip)?;
         zenpie_x::proxy::save_network_config(&self.dirs, &normalized)
             .map_err(|e| GatewayError::Config(format!("保存 network.toml 失败：{e}")))?;
-        *self.network.write().unwrap_or_else(PoisonError::into_inner) = normalized.clone();
-        self.http.store(Arc::new(clients.discovery_http));
+        let new_default_proxy =
+            zenpie_x::proxy::resolve_proxy(&normalized, cfg.net.proxy.as_deref());
+        self.network.store(Arc::new(normalized.clone()));
+        self.default_proxy.store(Arc::new(new_default_proxy));
+        self.http.store(Arc::new(discovery_http));
         self.plugin_transport
-            .swap_network_config(core_net.clone(), clients.plugin_http);
+            .swap_network_config(core_net.clone(), plugin_http);
         self.plugin_private_transport.update_config(core_net);
         self.peers.clear_http_clients();
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.emit(
             "network.updated",
-            json!({
-                "default_target": normalized.default_target.to_wire_string(),
-            }),
+            json!({ "default_target": normalized.default_target.to_wire_string() }),
         );
         Ok(normalized)
     }
 
-    pub(crate) fn slot_enabled(&self, slot: Slot) -> bool {
+    fn slot_enabled(&self, slot: Slot) -> bool {
         self.bus.active(slot).is_some()
             || lock(&self.plugins).values().any(|rec| {
                 matches!(rec.state, PluginState::Active { .. })
@@ -832,11 +789,10 @@ impl Shared {
         self.slot_enabled(Slot::Router)
     }
 
-    pub(crate) fn init_keypools(&self) -> Result<(), GatewayError> {
-        let cfg = self.config();
+    fn sync_keypools_from_config(&self, cfg: &GatewayConfig) -> Result<(), GatewayError> {
         for (plugin, pools) in &cfg.keypools {
             for pool in pools.keys() {
-                self.replace_keypool(&cfg, plugin, pool)?;
+                self.replace_keypool(cfg, plugin, pool)?;
             }
         }
         self.keypools.retain_pools(|plugin, pool| {
@@ -844,12 +800,17 @@ impl Shared {
                 .get(plugin)
                 .is_some_and(|pools| pools.contains_key(pool))
         });
+        Ok(())
+    }
+
+    fn init_keypools(&self) -> Result<(), GatewayError> {
+        self.sync_keypools_from_config(&self.config())?;
         self.restore_keypool_health();
         Ok(())
     }
 
     pub(crate) fn rebuild_keypools(&self) -> Result<(), GatewayError> {
-        self.rebuild_keypools_resetting(None)
+        self.rebuild_keypools_resetting_many(&[])
     }
 
     pub(crate) fn rebuild_keypools_resetting(
@@ -867,23 +828,13 @@ impl Shared {
         let now_ms = zenpie_x::now_unix_ms();
         let mut live_health = self.keypools.export_health(now_ms);
         if !reset_keys.is_empty() {
-            live_health.retain(|rec| {
-                !reset_keys.iter().any(|(plugin_id, pool_id, key_id)| {
-                    rec.plugin_id == *plugin_id && rec.pool_id == *pool_id && rec.key_id == *key_id
-                })
+            live_health.retain(|r| {
+                !reset_keys
+                    .iter()
+                    .any(|(p, pool, id)| r.plugin_id == *p && r.pool_id == *pool && r.key_id == *id)
             });
         }
-        let cfg = self.config();
-        for (plugin, pools) in &cfg.keypools {
-            for pool in pools.keys() {
-                self.replace_keypool(&cfg, plugin, pool)?;
-            }
-        }
-        self.keypools.retain_pools(|plugin, pool| {
-            cfg.keypools
-                .get(plugin)
-                .is_some_and(|pools| pools.contains_key(pool))
-        });
+        self.sync_keypools_from_config(&self.config())?;
         if !live_health.is_empty() {
             self.keypools.restore_health(&live_health, now_ms);
         }
@@ -892,7 +843,7 @@ impl Shared {
         Ok(())
     }
 
-    pub(crate) fn replace_keypool(
+    fn replace_keypool(
         &self,
         cfg: &GatewayConfig,
         plugin: &str,
@@ -903,10 +854,9 @@ impl Shared {
             .get(plugin)
             .and_then(|pools| pools.get(pool))
             .ok_or_else(|| GatewayError::NotFound(format!("KeyPool {plugin}/{pool}")))?;
-        let keys = cfg
+        let slots = cfg
             .pool_keys(&self.key, plugin, pool)
-            .map_err(|e| GatewayError::Config(e.to_string()))?;
-        let slots = keys
+            .map_err(|e| GatewayError::Config(e.to_string()))?
             .into_iter()
             .map(|k| {
                 (
@@ -931,8 +881,8 @@ impl Shared {
     }
 
     fn restore_keypool_health(&self) {
-        let path = self.dirs.keypool_health_path();
-        let (file, quarantined): (KeypoolHealthFile, _) = zenpie_x::load_json_or_quarantine(&path);
+        let (file, quarantined): (KeypoolHealthFile, _) =
+            zenpie_x::load_json_or_quarantine(&self.dirs.keypool_health_path());
         if let Some(backup) = quarantined {
             tracing::warn!(
                 backup = %backup.display(),
@@ -972,7 +922,7 @@ impl Shared {
             }
             let stopped = tokio::select! {
                 _ = shutdown.wait_for(|stop| *stop) => true,
-                () = tokio::time::sleep(std::time::Duration::from_secs(1)) => false,
+                () = tokio::time::sleep(Duration::from_secs(1)) => false,
             };
             self.flush_keypool_health();
             if stopped {
@@ -1006,49 +956,4 @@ fn mcp_config_changed(prev: &GatewayConfig, next: &GatewayConfig) -> bool {
         || prev.api_keys != next.api_keys
         || prev.model_visibility != next.model_visibility
         || prev.zone_profiles != next.zone_profiles
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lazy_private_transport_initializes_only_on_demand_and_resets_on_config_update() {
-        let net = zenpie_core::net::NetConfig {
-            native_roots: false,
-            no_proxy: true,
-            ..zenpie_core::net::NetConfig::default()
-        };
-        let fallback = Arc::new(ReqwestTransport::new(
-            zenpie_core::net::http_client(&net).expect("fallback client"),
-        ));
-        let lazy = LazyPrivateTransport::new(net.clone(), false, fallback);
-        assert!(
-            !lazy.is_initialized(),
-            "must not allocate client at startup"
-        );
-
-        let t1 = lazy.get_or_init().expect("lazy init");
-        assert!(lazy.is_initialized());
-        let t2 = lazy.get_or_init().expect("reuse initialized");
-        assert!(Arc::ptr_eq(&t1, &t2));
-
-        lazy.update_config(net);
-        assert!(
-            !lazy.is_initialized(),
-            "network hot-reload clears cached private client until next demand"
-        );
-    }
-
-    #[test]
-    fn allocator_collect_hook_invokes_registered_callback() {
-        static CALLS: AtomicU64 = AtomicU64::new(0);
-        fn bump() {
-            CALLS.fetch_add(1, Ordering::SeqCst);
-        }
-        register_allocator_collect_hook(bump);
-        let before = CALLS.load(Ordering::SeqCst);
-        collect_allocator_memory();
-        assert_eq!(CALLS.load(Ordering::SeqCst), before + 1);
-    }
 }

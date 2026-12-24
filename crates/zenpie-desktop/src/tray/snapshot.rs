@@ -10,15 +10,22 @@ use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
     InFlightRequest, McpServerInfo, ModelPolicyDto, PeerInfo, ProviderQuotaResponse,
     ProviderQuotaStatus, ReflectedToolInfo, RequestPhase, RequestTrace, RouterConfigDto,
-    Status as GatewayStatus,
+    Status as GatewayStatus, UsageStatusDto, UsageSummaryDto,
 };
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::Endpoint;
 
-use crate::agent_labels::AgentModelSupport;
+use crate::agent_labels::{
+    AgentModelSupport, canonical_agent_key, capabilities_for, read_manifest_ui_label,
+    resolve_agent_label, resolve_agent_label_with_fallback, sync_from_local_host,
+};
 use crate::agent_sync::load_agent_sync_policies;
 use crate::daemonctl::{ADMIN_KEY_FILE, DaemonCtl};
-use crate::matrix::{MODULE as MATRIX_MODULE, PEER_PREFIX, active_mcp_capabilities};
+use crate::matrix::{PEER_PREFIX, active_mcp_capabilities};
+use crate::ui::{
+    clean_mcp_tool_name, is_mcp_noise_inflight, is_mcp_noise_request_trace as is_mcp_noise_trace,
+    strip_mcp_tool_prefix,
+};
 
 use super::{
     TrayAgentItem, TrayInFlightItem, TrayMcpItem, TrayQuotaItem, TrayRequestItem, TrayStore,
@@ -28,6 +35,10 @@ use super::{
 #[derive(Debug, Deserialize)]
 struct StoredAdminKey {
     secret: String,
+}
+
+fn non_empty(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
 }
 
 pub(super) async fn probe_local_admin(dirs: &Dirs) -> Option<(AdminClient, String)> {
@@ -47,10 +58,16 @@ pub(super) async fn probe_local_admin(dirs: &Dirs) -> Option<(AdminClient, Strin
         .and_then(serde_json::Value::as_str)
         .unwrap_or("127.0.0.1:3625")
         .to_string();
-    let key_bytes = std::fs::read(dirs.data.join(ADMIN_KEY_FILE)).ok()?;
+    let key_path = dirs.data.join(ADMIN_KEY_FILE);
+    let key_bytes = tokio::task::spawn_blocking(move || std::fs::read(key_path))
+        .await
+        .ok()?
+        .ok()?;
     let key: StoredAdminKey = zenpie_x::json::from_slice(&key_bytes).ok()?;
-    let client = AdminClient::new(format!("http://{admin_addr}"), &key.secret).ok()?;
-    Some((client, inference_addr))
+    Some((
+        AdminClient::new(format!("http://{admin_addr}"), &key.secret).ok()?,
+        inference_addr,
+    ))
 }
 
 fn pretty_provider_name(raw: &str) -> String {
@@ -77,31 +94,28 @@ pub(super) struct FileStamp {
 
 impl FileStamp {
     fn of(path: &Path) -> Self {
-        match std::fs::metadata(path) {
-            Ok(meta) => Self {
+        std::fs::metadata(path).map_or_else(
+            |_| Self::default(),
+            |meta| Self {
                 exists: true,
                 len: meta.len(),
                 modified: meta.modified().ok(),
                 content_hash: None,
             },
-            Err(_) => Self::default(),
-        }
+        )
     }
 
     fn of_with_content(path: &Path) -> Self {
         let mut stamp = Self::of(path);
         if stamp.exists {
-            stamp.content_hash = read_rev_hash(path);
+            stamp.content_hash = std::fs::read(path).ok().map(|bytes| {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                bytes.hash(&mut h);
+                h.finish()
+            });
         }
         stamp
     }
-}
-
-fn read_rev_hash(path: &Path) -> Option<u64> {
-    let bytes = std::fs::read(path).ok()?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    Some(hasher.finish())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -110,45 +124,42 @@ pub(super) struct LocalAgentDiskStamp {
     pub(super) plugins_dir: FileStamp,
 }
 
-pub(super) fn capture_agent_disk_stamp(dirs: &Dirs) -> LocalAgentDiskStamp {
-    let local_rev_path = dirs.plugins().join(".local-rev");
+fn capture_agent_disk_stamp(dirs: &Dirs) -> LocalAgentDiskStamp {
+    let plugins_dir = dirs.plugins();
     LocalAgentDiskStamp {
         state_files: [
             FileStamp::of(&dirs.data.join("agent-active.json")),
             FileStamp::of(&dirs.data.join("agent-trust-ledger.toml")),
             FileStamp::of(&dirs.agent_sync_state_path()),
-            FileStamp::of_with_content(&local_rev_path),
+            FileStamp::of_with_content(&plugins_dir.join(".local-rev")),
         ],
-        plugins_dir: FileStamp::of(&dirs.plugins()),
+        plugins_dir: FileStamp::of(&plugins_dir),
     }
 }
 
+pub(super) async fn capture_agent_disk_stamp_async(dirs: &Dirs) -> LocalAgentDiskStamp {
+    let dirs = dirs.clone();
+    tokio::task::spawn_blocking(move || capture_agent_disk_stamp(&dirs))
+        .await
+        .unwrap_or_default()
+}
+
 fn load_disk_synced_agent_ids(sync_state_path: &Path) -> BTreeSet<String> {
-    let Ok(bytes) = std::fs::read(sync_state_path) else {
-        return BTreeSet::new();
-    };
-    let Ok(val) = zenpie_x::json::from_slice::<serde_json::Value>(&bytes) else {
-        return BTreeSet::new();
-    };
-    val.get("agents")
-        .and_then(serde_json::Value::as_object)
-        .map(|m| m.keys().cloned().collect())
+    std::fs::read(sync_state_path)
+        .ok()
+        .and_then(|bytes| zenpie_x::json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|v| {
+            v.get("agents")?
+                .as_object()
+                .map(|m| m.keys().cloned().collect())
+        })
         .unwrap_or_default()
 }
 
 fn is_meaningful_agent_slug(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    !trimmed.is_empty()
-        && !matches!(
-            trimmed,
-            "—" | "-" | "unknown" | "none" | "local" | "本地客户端"
-        )
+    let t = raw.trim();
+    !t.is_empty() && !matches!(t, "—" | "-" | "unknown" | "none" | "local" | "本地客户端")
 }
-
-use crate::ui::{
-    clean_mcp_tool_name, is_mcp_noise_inflight, is_mcp_noise_request_trace as is_mcp_noise_trace,
-    strip_mcp_tool_prefix,
-};
 
 fn read_agent_icon(dirs: &Dirs, plugin_id: &str) -> Option<String> {
     let svg = std::fs::read_to_string(dirs.plugins().join(plugin_id).join("icon.svg")).ok()?;
@@ -157,304 +168,289 @@ fn read_agent_icon(dirs: &Dirs, plugin_id: &str) -> Option<String> {
 }
 
 fn clean_traffic_model(raw: Option<&str>) -> Option<String> {
-    let m = raw?.trim();
-    if m.is_empty() || matches!(m, "—" | "-" | "MCPs") || m.starts_with("tool:") {
-        None
-    } else {
-        Some(desktop_model::model_names::display_model_name(m))
-    }
+    let m = non_empty(raw)?;
+    (!matches!(m, "—" | "-" | "MCPs") && !m.starts_with("tool:"))
+        .then(|| desktop_model::model_names::display_model_name(m))
 }
 
-pub(super) fn collect_traffic_agents(
+fn collect_traffic_agents(
     traces: &[RequestTrace],
     in_flight: &[InFlightRequest],
 ) -> BTreeMap<String, Option<String>> {
-    let mut seen: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for req in in_flight {
-        if req.phase.is_terminal() || is_mcp_noise_inflight(req) {
-            continue;
-        }
-        let Some(raw_agent) = req.agent.as_deref().filter(|s| is_meaningful_agent_slug(s)) else {
-            continue;
+    let mut seen = BTreeMap::new();
+    let mut record = |agent: Option<&str>, model: Option<String>| {
+        let Some(raw) = agent.filter(|s| is_meaningful_agent_slug(s)) else {
+            return;
         };
-        let key = crate::agent_labels::canonical_agent_key(raw_agent);
+        let key = canonical_agent_key(raw);
         if key.is_empty() {
-            continue;
+            return;
         }
-        let model = clean_traffic_model(req.model.as_deref());
         let entry = seen.entry(key).or_insert(None);
         if entry.is_none() && model.is_some() {
             *entry = model;
         }
+    };
+    for req in in_flight
+        .iter()
+        .filter(|r| !r.phase.is_terminal() && !is_mcp_noise_inflight(r))
+    {
+        record(
+            req.agent.as_deref(),
+            clean_traffic_model(req.model.as_deref()),
+        );
     }
-    for tr in traces {
-        if !tr.via.is_empty() || is_mcp_noise_trace(tr) {
-            continue;
-        }
-        let Some(raw_agent) = tr.agent.as_deref().filter(|s| is_meaningful_agent_slug(s)) else {
-            continue;
-        };
-        let key = crate::agent_labels::canonical_agent_key(raw_agent);
-        if key.is_empty() {
-            continue;
-        }
+    for tr in traces
+        .iter()
+        .filter(|t| t.via.is_empty() && !is_mcp_noise_trace(t))
+    {
         let model = clean_traffic_model(tr.model.as_deref())
             .or_else(|| clean_traffic_model(tr.actual_model.as_deref()))
             .or_else(|| clean_traffic_model(tr.served_model.as_deref()));
-        let entry = seen.entry(key).or_insert(None);
-        if entry.is_none() && model.is_some() {
-            *entry = model;
-        }
+        record(tr.agent.as_deref(), model);
     }
     seen
 }
 
-#[cfg(test)]
-pub(super) fn build_agent_items(
-    host: Option<&LocalHost>,
-    config_dir: &Path,
-    router: Option<&RouterConfigDto>,
-    model_policy: Option<&ModelPolicyDto>,
-) -> Vec<TrayAgentItem> {
-    let dirs = config_dir
-        .parent()
-        .filter(|p| {
-            !p.as_os_str().is_empty()
-                && config_dir.file_name().and_then(|n| n.to_str()) == Some("config")
-        })
-        .map(Dirs::under)
-        .unwrap_or_else(|| Dirs::from_data_dir(config_dir));
-    build_agent_items_with_traffic(
-        host,
-        &dirs,
-        router,
-        model_policy,
-        &BTreeMap::new(),
-        host.is_none(),
-    )
+struct AgentBuildCtx<'a> {
+    dirs: &'a Dirs,
+    default_route: &'a str,
+    model_policy: Option<&'a ModelPolicyDto>,
+    global_cap: Option<u64>,
 }
 
-pub(super) fn build_agent_items_with_traffic(
+fn make_agent_row(
+    ctx: &AgentBuildCtx<'_>,
+    (plugin_id, agent_id, name): (String, String, String),
+    policy_model: Option<&str>,
+    traffic_model: Option<String>,
+    synced: bool,
+    mode_label: String,
+) -> TrayAgentItem {
+    let (active_model, context_cap, global_context_cap) =
+        match capabilities_for(&plugin_id).model_support {
+            AgentModelSupport::None => (String::new(), None, None),
+            AgentModelSupport::Manual => (
+                traffic_model
+                    .map(|m| desktop_model::model_names::display_model_name(&m))
+                    .unwrap_or_else(|| "手动配置".into()),
+                None,
+                None,
+            ),
+            AgentModelSupport::Sync => {
+                let raw = non_empty(policy_model)
+                    .map(str::to_string)
+                    .or(traffic_model)
+                    .unwrap_or_else(|| ctx.default_route.to_string());
+                let cap = ctx
+                    .model_policy
+                    .and_then(|mp| mp.per_agent_max_context_tokens.get(&agent_id).copied());
+                (
+                    desktop_model::model_names::display_model_name(&raw),
+                    cap,
+                    ctx.global_cap,
+                )
+            }
+        };
+    TrayAgentItem {
+        icon_svg: read_agent_icon(ctx.dirs, &plugin_id),
+        id: plugin_id,
+        agent_id,
+        name,
+        active_model,
+        synced,
+        mode_label,
+        context_cap,
+        global_context_cap,
+    }
+}
+
+fn build_agent_items_with_traffic(
     host: Option<&LocalHost>,
     dirs: &Dirs,
     router: Option<&RouterConfigDto>,
     model_policy: Option<&ModelPolicyDto>,
     traffic_agents: &BTreeMap<String, Option<String>>,
-    include_disk_synced_when_host_absent: bool,
 ) -> Vec<TrayAgentItem> {
     let policies = load_agent_sync_policies(&dirs.config);
     let disk_synced = load_disk_synced_agent_ids(&dirs.agent_sync_state_path());
     let default_route = router
-        .and_then(|r| r.default_route.clone())
-        .or_else(|| router.and_then(|r| r.routes.first().map(|rt| rt.name.clone())))
+        .and_then(|r| {
+            r.default_route
+                .clone()
+                .or_else(|| r.routes.first().map(|rt| rt.name.clone()))
+        })
         .unwrap_or_else(|| "默认模型".into());
-    let global_context_cap = model_policy.and_then(|mp| mp.global_max_context_tokens);
-
-    let mut rows: Vec<TrayAgentItem> = Vec::new();
-    let mut included_agent_ids: BTreeSet<String> = BTreeSet::new();
+    let ctx = AgentBuildCtx {
+        dirs,
+        default_route: &default_route,
+        model_policy,
+        global_cap: model_policy.and_then(|mp| mp.global_max_context_tokens),
+    };
+    let mut rows = Vec::new();
+    let mut included = BTreeSet::new();
 
     if let Some(host) = host {
-        crate::agent_labels::sync_from_local_host(host);
+        sync_from_local_host(host);
         let states = host.agent_sync_states();
         let detections = host.detect_agents();
-        for p in host.plugins() {
-            if !p.slots.iter().any(|s| s == "agent") {
-                continue;
-            }
-            let agent_id = crate::agent_labels::canonical_agent_key(&p.id);
+        for p in host
+            .plugins()
+            .into_iter()
+            .filter(|p| p.slots.iter().any(|s| s == "agent"))
+        {
+            let agent_id = canonical_agent_key(&p.id);
             let detected = detections.get(&p.id).is_some_and(|(found, _)| *found);
-            let synced_record = states.contains_key(&p.id) || disk_synced.contains(&p.id);
-            let seen_in_traffic = !agent_id.is_empty() && traffic_agents.contains_key(&agent_id);
-            let eligible = (p.state == LocalState::Active
-                && (detected || synced_record || seen_in_traffic))
-                || (p.enabled && (synced_record || seen_in_traffic));
-            if !eligible {
+            let synced_rec = states.contains_key(&p.id) || disk_synced.contains(&p.id);
+            let seen = !agent_id.is_empty() && traffic_agents.contains_key(&agent_id);
+            if !((p.state == LocalState::Active && (detected || synced_rec || seen))
+                || (p.enabled && (synced_rec || seen)))
+            {
                 continue;
             }
             let policy = policies.get(&p.id).cloned().unwrap_or_default();
-            let caps = crate::agent_labels::capabilities_for(&p.id);
-            let traffic_model = traffic_agents.get(&agent_id).cloned().flatten();
-            let (active_model, context_cap, row_global_context_cap) = match caps.model_support {
-                AgentModelSupport::None => (String::new(), None, None),
-                AgentModelSupport::Manual => {
-                    let model = traffic_model
-                        .map(|m| desktop_model::model_names::display_model_name(&m))
-                        .unwrap_or_else(|| "手动配置".to_string());
-                    (model, None, None)
-                }
-                AgentModelSupport::Sync => {
-                    let raw_active_model = policy
-                        .default_model
-                        .clone()
-                        .filter(|m| !m.trim().is_empty())
-                        .or(traffic_model)
-                        .unwrap_or_else(|| default_route.clone());
-                    let model = desktop_model::model_names::display_model_name(&raw_active_model);
-                    let cap = model_policy
-                        .and_then(|mp| mp.per_agent_max_context_tokens.get(&agent_id).copied());
-                    (model, cap, global_context_cap)
-                }
-            };
-            let icon_svg = read_agent_icon(dirs, &p.id);
-            let synced = synced_record || seen_in_traffic;
-            let mode_label = if synced_record {
-                policy.mode.label().into()
-            } else if seen_in_traffic {
-                "已接入流量".into()
+            let mode = if !synced_rec && seen {
+                "已接入流量"
             } else {
-                policy.mode.label().into()
-            };
-            let display_name =
-                crate::agent_labels::resolve_agent_label_with_fallback(&p.id, &p.name);
-            included_agent_ids.insert(agent_id.clone());
-            rows.push(TrayAgentItem {
-                id: p.id,
-                agent_id,
-                name: display_name,
-                active_model,
-                icon_svg,
-                synced,
-                mode_label,
-                context_cap,
-                global_context_cap: row_global_context_cap,
-            });
+                policy.mode.label()
+            }
+            .into();
+            included.insert(agent_id.clone());
+            rows.push(make_agent_row(
+                &ctx,
+                (
+                    p.id.clone(),
+                    agent_id.clone(),
+                    resolve_agent_label_with_fallback(&p.id, &p.name),
+                ),
+                policy.default_model.as_deref(),
+                traffic_agents.get(&agent_id).cloned().flatten(),
+                synced_rec || seen,
+                mode,
+            ));
         }
     }
 
-    let mut fallback_ids: Vec<(String, Option<String>, bool)> = traffic_agents
+    let mut fallback: Vec<(String, Option<String>, bool)> = traffic_agents
         .iter()
-        .map(|(aid, m)| (aid.clone(), m.clone(), true))
+        .map(|(a, m)| (a.clone(), m.clone(), true))
         .collect();
-    if include_disk_synced_when_host_absent && host.is_none() {
+    if host.is_none() {
         for pid in &disk_synced {
-            let aid = crate::agent_labels::canonical_agent_key(pid);
+            let aid = canonical_agent_key(pid);
             if !aid.is_empty() && !traffic_agents.contains_key(&aid) {
-                fallback_ids.push((aid, None, false));
+                fallback.push((aid, None, false));
             }
         }
     }
-
-    for (agent_id, traffic_model, from_traffic) in fallback_ids {
-        if agent_id.is_empty() || !included_agent_ids.insert(agent_id.clone()) {
+    for (agent_id, traffic_model, from_traffic) in fallback {
+        if agent_id.is_empty() || !included.insert(agent_id.clone()) {
             continue;
         }
         let plugin_id = format!("agent-{agent_id}");
+        let synced_rec = disk_synced.contains(&plugin_id) || disk_synced.contains(&agent_id);
+        if !from_traffic && !synced_rec {
+            continue;
+        }
         let policy = policies
             .get(&plugin_id)
             .or_else(|| policies.get(&agent_id))
             .cloned()
             .unwrap_or_default();
-        let synced_record = disk_synced.contains(&plugin_id) || disk_synced.contains(&agent_id);
-        if !from_traffic && !synced_record {
-            continue;
-        }
-        let caps = crate::agent_labels::capabilities_for(&plugin_id);
-        let (active_model, context_cap, row_global_context_cap) = match caps.model_support {
-            AgentModelSupport::None => (String::new(), None, None),
-            AgentModelSupport::Manual => {
-                let model = traffic_model
-                    .map(|m| desktop_model::model_names::display_model_name(&m))
-                    .unwrap_or_else(|| "手动配置".to_string());
-                (model, None, None)
-            }
-            AgentModelSupport::Sync => {
-                let raw_active_model = policy
-                    .default_model
-                    .clone()
-                    .filter(|m| !m.trim().is_empty())
-                    .or(traffic_model)
-                    .unwrap_or_else(|| default_route.clone());
-                let model = desktop_model::model_names::display_model_name(&raw_active_model);
-                let cap = model_policy
-                    .and_then(|mp| mp.per_agent_max_context_tokens.get(&agent_id).copied());
-                (model, cap, global_context_cap)
-            }
-        };
-        let icon_svg = read_agent_icon(dirs, &plugin_id);
-        let display_name = crate::agent_labels::read_manifest_ui_label(&dirs.plugins(), &plugin_id)
-            .map(|lbl| crate::agent_labels::resolve_agent_label_with_fallback(&plugin_id, &lbl))
-            .unwrap_or_else(|| crate::agent_labels::resolve_agent_label(&agent_id));
-        let mode_label = if synced_record {
-            policy.mode.label().into()
+        let name = read_manifest_ui_label(&dirs.plugins(), &plugin_id)
+            .map(|lbl| resolve_agent_label_with_fallback(&plugin_id, &lbl))
+            .unwrap_or_else(|| resolve_agent_label(&agent_id));
+        let mode = if synced_rec {
+            policy.mode.label()
         } else {
-            "已接入流量".into()
-        };
-        rows.push(TrayAgentItem {
-            id: plugin_id,
-            agent_id,
-            name: display_name,
-            active_model,
-            icon_svg,
-            synced: true,
-            mode_label,
-            context_cap,
-            global_context_cap: row_global_context_cap,
-        });
+            "已接入流量"
+        }
+        .into();
+        rows.push(make_agent_row(
+            &ctx,
+            (plugin_id, agent_id, name),
+            policy.default_model.as_deref(),
+            traffic_model,
+            true,
+            mode,
+        ));
     }
 
     rows.sort_by(|a, b| b.synced.cmp(&a.synced).then_with(|| a.name.cmp(&b.name)));
     rows
 }
 
-pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaItem> {
-    let mut items = Vec::new();
-    for entry in &resp.entries {
-        if entry.status != ProviderQuotaStatus::Ok {
-            continue;
-        }
-        let Some(q) = &entry.quota else {
-            continue;
-        };
-        let label = q
-            .label
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                if entry.label.trim().is_empty() {
-                    pretty_provider_name(&entry.provider_id)
-                } else {
-                    entry.label.clone()
-                }
-            });
-        let primary_win = q.windows.iter().find(|w| !w.aside).or(q.windows.first());
-        let used_pct = primary_win.and_then(|w| {
-            let ratio_pct = match (w.used, w.limit) {
-                (Some(u), Some(l)) if l > 0.0 => Some((u / l) * 100.0),
-                _ => None,
-            };
-            w.usage_percent
-                .or(ratio_pct)
-                .map(|pct| pct.clamp(0.0, 100.0) as f32)
-        });
-        let remaining_text = if let Some(pct) = used_pct {
-            let rem = (100.0 - pct).clamp(0.0, 100.0).round() as u32;
-            format!("剩余 {rem}%")
-        } else if let Some(disp) = q.display.clone().filter(|s| !s.trim().is_empty()) {
-            disp
-        } else if let Some(bal) = q.balance {
-            format!("{bal:.2}")
-        } else {
-            "正常".into()
-        };
-        let reset_hint = primary_win
-            .map(|w| w.name.clone())
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| q.tier.clone().filter(|s| !s.trim().is_empty()));
-        let healthy = q.healthy.unwrap_or(true) && q.warning.is_none();
-        items.push(TrayQuotaItem {
-            plugin_id: entry.plugin_id.clone(),
-            provider_id: entry.provider_id.clone(),
-            label,
-            used_pct,
-            remaining_text,
-            reset_hint,
-            healthy,
-        });
-    }
-    items
+pub(super) async fn build_agent_items_async(
+    host: Option<Arc<LocalHost>>,
+    dirs: Dirs,
+    router: Option<RouterConfigDto>,
+    model_policy: Option<ModelPolicyDto>,
+    traffic_agents: BTreeMap<String, Option<String>>,
+) -> Vec<TrayAgentItem> {
+    tokio::task::spawn_blocking(move || {
+        build_agent_items_with_traffic(
+            host.as_deref(),
+            &dirs,
+            router.as_ref(),
+            model_policy.as_ref(),
+            &traffic_agents,
+        )
+    })
+    .await
+    .unwrap_or_default()
 }
 
-pub(super) fn build_mcp_items(
+pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaItem> {
+    resp.entries
+        .iter()
+        .filter(|e| e.status == ProviderQuotaStatus::Ok)
+        .filter_map(|entry| {
+            let q = entry.quota.as_ref()?;
+            let label = non_empty(q.label.as_deref())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if entry.label.trim().is_empty() {
+                        pretty_provider_name(&entry.provider_id)
+                    } else {
+                        entry.label.clone()
+                    }
+                });
+            let win = q.windows.iter().find(|w| !w.aside).or(q.windows.first());
+            let used_pct = win.and_then(|w| {
+                w.usage_percent
+                    .or_else(|| match (w.used, w.limit) {
+                        (Some(u), Some(l)) if l > 0.0 => Some(u / l * 100.0),
+                        _ => None,
+                    })
+                    .map(|pct| pct.clamp(0.0, 100.0) as f32)
+            });
+            let remaining_text = if let Some(pct) = used_pct {
+                format!("剩余 {}%", (100.0 - pct).clamp(0.0, 100.0).round() as u32)
+            } else if let Some(disp) = non_empty(q.display.as_deref()) {
+                disp.into()
+            } else if let Some(bal) = q.balance {
+                format!("{bal:.2}")
+            } else {
+                "正常".into()
+            };
+            let reset_hint = win
+                .and_then(|w| non_empty(Some(&w.name)))
+                .or_else(|| non_empty(q.tier.as_deref()))
+                .map(str::to_string);
+            Some(TrayQuotaItem {
+                plugin_id: entry.plugin_id.clone(),
+                provider_id: entry.provider_id.clone(),
+                label,
+                used_pct,
+                remaining_text,
+                reset_hint,
+                healthy: q.healthy.unwrap_or(true) && q.warning.is_none(),
+            })
+        })
+        .collect()
+}
+
+fn build_mcp_items(
     mcp_hub_id: &str,
     mcp_settings: &serde_json::Value,
     servers: &[McpServerInfo],
@@ -463,7 +459,7 @@ pub(super) fn build_mcp_items(
     known_agents: &[String],
     gateway_addr: &str,
 ) -> Vec<TrayMcpItem> {
-    let local_mcp_url = format!("{}/mcp", format_endpoint_url(gateway_addr));
+    let local_url = format!("{}/mcp", format_endpoint_url(gateway_addr));
     active_mcp_capabilities(
         mcp_hub_id,
         mcp_settings,
@@ -475,13 +471,13 @@ pub(super) fn build_mcp_items(
     .into_iter()
     .map(|cap| {
         let url = if cap.is_tool_plugin || cap.id.starts_with(PEER_PREFIX) {
-            local_mcp_url.clone()
+            local_url.clone()
         } else {
             servers
                 .iter()
                 .find(|s| s.id == cap.id)
                 .map(McpServerInfo::endpoint)
-                .unwrap_or_else(|| cap.detail.clone())
+                .unwrap_or(cap.detail)
         };
         TrayMcpItem {
             id: cap.id,
@@ -492,75 +488,58 @@ pub(super) fn build_mcp_items(
     .collect()
 }
 
-fn count_skills_in_settings_value(val: &serde_json::Value) -> Option<usize> {
+fn count_skills_in_settings(val: &serde_json::Value) -> Option<usize> {
     let skills = val.get("skills")?;
-    if let Some(arr) = skills.as_array() {
-        Some(
+    skills
+        .as_array()
+        .map(|arr| {
             arr.iter()
-                .filter(|item| item.get("id").and_then(serde_json::Value::as_str).is_some())
-                .count(),
-        )
-    } else {
-        skills.as_object().map(serde_json::Map::len)
-    }
+                .filter(|i| i.get("id").and_then(serde_json::Value::as_str).is_some())
+                .count()
+        })
+        .or_else(|| skills.as_object().map(serde_json::Map::len))
 }
 
-fn count_skills_from_agent_settings_file(data_dir: &Path) -> Option<usize> {
-    let raw = std::fs::read(data_dir.join("agent-settings.json")).ok()?;
-    let saved: std::collections::BTreeMap<
-        String,
-        std::collections::BTreeMap<String, serde_json::Value>,
-    > = zenpie_x::json::from_slice(&raw).ok()?;
-    for mods in saved.values() {
-        if let Some(count) = mods.get("default").and_then(count_skills_in_settings_value) {
-            return Some(count);
-        }
-    }
-    None
-}
-
-fn count_skill_dirs_with_manifest(root: &Path) -> usize {
+fn count_skill_dirs(root: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
     };
-    let mut count = 0usize;
-    for entry in entries.flatten() {
+    entries.flatten().fold(0usize, |acc, entry| {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str.starts_with('.') {
-            continue;
-        }
         let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        if path.join("SKILL.md").is_file() {
-            count += 1;
+        if name_str.starts_with('.') || !path.is_dir() {
+            acc
+        } else if path.join("SKILL.md").is_file() {
+            acc + 1
         } else if name_str == "local" {
-            count += count_skill_dirs_with_manifest(&path);
+            acc + count_skill_dirs(&path)
+        } else {
+            acc
         }
-    }
-    count
+    })
 }
 
-pub(super) fn count_local_skills(dirs: &Dirs, host: Option<&LocalHost>) -> usize {
+fn count_local_skills(dirs: &Dirs, host: Option<&LocalHost>) -> usize {
     if let Some(h) = host
-        && let Some(plugin_id) = h.active_skills_plugin()
+        && let Some(pid) = h.active_skills_plugin()
     {
-        let settings = h.settings(&plugin_id, "default");
-        if let Some(count) = count_skills_in_settings_value(&settings) {
-            return count;
-        }
-        return 0;
+        return count_skills_in_settings(&h.settings(&pid, "default")).unwrap_or(0);
     }
-    if let Some(count) = count_skills_from_agent_settings_file(&dirs.data) {
-        return count;
-    }
-    count_skill_dirs_with_manifest(&dirs.data.join("skills"))
-}
-
-fn format_request_time_hms(started_at_ms: u64) -> String {
-    desktop_pages::ui::format_timestamp_hms(started_at_ms).unwrap_or_else(|| "--:--:--".into())
+    std::fs::read(dirs.data.join("agent-settings.json"))
+        .ok()
+        .and_then(|raw| {
+            zenpie_x::json::from_slice::<BTreeMap<String, BTreeMap<String, serde_json::Value>>>(
+                &raw,
+            )
+            .ok()
+        })
+        .and_then(|saved| {
+            saved
+                .values()
+                .find_map(|m| m.get("default").and_then(count_skills_in_settings))
+        })
+        .unwrap_or_else(|| count_skill_dirs(&dirs.data.join("skills")))
 }
 
 fn format_latency_compact(total_ms: u64) -> String {
@@ -574,48 +553,45 @@ fn format_latency_compact(total_ms: u64) -> String {
 }
 
 fn pretty_agent_label(raw: Option<&str>) -> String {
-    let Some(agent) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return "本地客户端".into();
-    };
-    let resolved = crate::agent_labels::resolve_agent_label(agent);
-    if resolved.is_empty() {
-        "本地客户端".into()
+    non_empty(raw)
+        .map(resolve_agent_label)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "本地客户端".into())
+}
+
+fn req_target(kind: &str, primary: Option<&str>, fallback: Option<&str>, empty: &str) -> String {
+    if kind == "mcp" {
+        primary
+            .and_then(clean_mcp_tool_name)
+            .or_else(|| fallback.and_then(clean_mcp_tool_name))
+            .unwrap_or_else(|| "MCPs".into())
     } else {
-        resolved
+        non_empty(primary.or(fallback))
+            .map(desktop_model::model_names::display_model_name)
+            .unwrap_or_else(|| empty.into())
     }
 }
 
-pub(super) fn inflight_to_tray_item(req: &InFlightRequest) -> TrayInFlightItem {
-    let target = if req.kind == "mcp" {
-        req.active_tool
-            .as_deref()
-            .and_then(clean_mcp_tool_name)
-            .or_else(|| req.model.as_deref().and_then(clean_mcp_tool_name))
-            .unwrap_or_else(|| "MCPs".into())
-    } else {
-        req.model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(desktop_model::model_names::display_model_name)
-            .unwrap_or_else(|| "路由中".to_string())
-    };
+fn inflight_to_tray_item(req: &InFlightRequest) -> TrayInFlightItem {
+    let target = req_target(
+        &req.kind,
+        req.active_tool.as_deref(),
+        req.model.as_deref(),
+        "路由中",
+    );
     let phase_label = match req.phase {
         RequestPhase::Routing => "等待响应".into(),
         RequestPhase::Thinking => "思考中".into(),
-        RequestPhase::ToolCalling => match req
+        RequestPhase::ToolCalling => req
             .active_tool
             .as_deref()
             .map(strip_mcp_tool_prefix)
             .filter(|s| !s.is_empty())
-        {
-            Some(tool) => format!("工具 · {tool}"),
-            None => "调用工具".into(),
-        },
-        RequestPhase::Answering => match req.output_tokens_est {
-            Some(tok) if tok > 0 => format!("回答中 · {} tok", format_compact_tokens(tok)),
-            _ => "回答中".into(),
-        },
+            .map_or_else(|| "调用工具".into(), |t| format!("工具 · {t}")),
+        RequestPhase::Answering => req.output_tokens_est.filter(|&tok| tok > 0).map_or_else(
+            || "回答中".into(),
+            |tok| format!("回答中 · {} tok", format_compact_tokens(tok)),
+        ),
         RequestPhase::Completed => "已完成".into(),
         RequestPhase::Cancelled => "已取消".into(),
         RequestPhase::Failed => "失败".into(),
@@ -664,16 +640,15 @@ pub(super) fn apply_inflight_phase_event(store: &TrayStore, req: InFlightRequest
             changed = true;
         }
         if let Some(raw_agent) = req.agent.as_deref().filter(|s| is_meaningful_agent_slug(s)) {
-            let agent_id = crate::agent_labels::canonical_agent_key(raw_agent);
+            let agent_id = canonical_agent_key(raw_agent);
             if !agent_id.is_empty() && !snap.agents.iter().any(|a| a.agent_id == agent_id) {
-                let active_model =
-                    clean_traffic_model(req.model.as_deref()).unwrap_or_else(|| "默认模型".into());
                 let global_context_cap = snap.agents.first().and_then(|a| a.global_context_cap);
                 snap.agents.push(TrayAgentItem {
                     id: format!("agent-{agent_id}"),
-                    name: crate::agent_labels::resolve_agent_label(&agent_id),
+                    name: resolve_agent_label(&agent_id),
                     agent_id,
-                    active_model,
+                    active_model: clean_traffic_model(req.model.as_deref())
+                        .unwrap_or_else(|| "默认模型".into()),
                     icon_svg: None,
                     synced: true,
                     mode_label: "已接入流量".into(),
@@ -688,7 +663,7 @@ pub(super) fn apply_inflight_phase_event(store: &TrayStore, req: InFlightRequest
     changed
 }
 
-pub(super) fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Vec<TrayRequestItem> {
+fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Vec<TrayRequestItem> {
     traces
         .iter()
         .filter(|t| t.via.is_empty() && !is_mcp_noise_trace(t))
@@ -698,274 +673,241 @@ pub(super) fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Ve
                 t.model
                     .as_deref()
                     .and_then(clean_mcp_tool_name)
-                    .or_else(|| {
-                        t.actual_model
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(String::from)
-                    })
+                    .or_else(|| non_empty(t.actual_model.as_deref()).map(String::from))
                     .unwrap_or_else(|| "MCPs".into())
             } else {
-                t.model
-                    .as_deref()
-                    .or(t.actual_model.as_deref())
-                    .or(t.served_model.as_deref())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(desktop_model::model_names::display_model_name)
-                    .unwrap_or_else(|| "未命名模型".to_string())
+                req_target(
+                    &t.kind,
+                    t.model.as_deref(),
+                    t.actual_model.as_deref().or(t.served_model.as_deref()),
+                    "未命名模型",
+                )
             };
-            let total_tokens = t
+            let tokens = t
                 .input_tokens
                 .unwrap_or(0)
                 .saturating_add(t.output_tokens.unwrap_or(0));
-            let tokens_label = if total_tokens > 0 {
-                Some(format!("{} Token", format_compact_tokens(total_tokens)))
-            } else {
-                None
-            };
-            let tool_call_count: u32 = t
-                .tool_calls
-                .iter()
-                .map(|tc| tc.count)
-                .fold(0u32, u32::saturating_add);
-            let is_cancelled = t.status == 499;
-            let is_error =
-                !is_cancelled && (t.status == 0 || t.status >= 400 || t.error_summary.is_some());
             TrayRequestItem {
                 request_id: t.request_id.clone(),
-                time_label: format_request_time_hms(t.started_at_ms),
+                time_label: crate::ui::usage::format_timestamp_hms(t.started_at_ms)
+                    .unwrap_or_else(|| "--:--:--".into()),
                 target,
                 agent_label: pretty_agent_label(t.agent.as_deref()),
                 latency_label: format_latency_compact(t.total_ms),
                 status: t.status,
-                is_error,
-                tokens_label,
-                tool_call_count,
+                is_error: t.status != 499
+                    && (t.status == 0 || t.status >= 400 || t.error_summary.is_some()),
+                tokens_label: (tokens > 0)
+                    .then(|| format!("{} Token", format_compact_tokens(tokens))),
+                tool_call_count: t
+                    .tool_calls
+                    .iter()
+                    .fold(0u32, |acc, tc| acc.saturating_add(tc.count)),
             }
         })
         .collect()
+}
+
+fn resolve_usage_totals(
+    traces: &[RequestTrace],
+    usage_summary: &serde_json::Value,
+    usage_status: &serde_json::Value,
+) -> (u64, u64, Option<u64>, Option<bool>) {
+    let summary = zenpie_x::json::from_value::<UsageSummaryDto>(usage_summary.clone()).ok();
+    let (reqs, tokens, avg_lat) = match summary {
+        Some(sum) if sum.available => (
+            sum.today_requests,
+            sum.input_tokens.saturating_add(sum.output_tokens),
+            sum.avg_latency_ms.filter(|&ms| ms > 0),
+        ),
+        _ => aggregate_today_usage(traces, zenpie_x::now_unix_ms()),
+    };
+    let avail = zenpie_x::json::from_value::<UsageStatusDto>(usage_status.clone())
+        .ok()
+        .map(|s| s.available);
+    (reqs, tokens, avg_lat, avail)
+}
+
+fn resolve_gateway_addr(status: &GatewayStatus, fallback_addr: &str) -> String {
+    if status.inference_addr.trim().is_empty() {
+        fallback_addr.to_string()
+    } else {
+        status.inference_addr.clone()
+    }
+}
+
+fn apply_status_summary(
+    snap: &mut super::TraySnapshot,
+    status: &GatewayStatus,
+    fallback_addr: &str,
+    today_requests: u64,
+    today_tokens: u64,
+    avg_latency_ms: Option<u64>,
+) -> String {
+    let addr = resolve_gateway_addr(status, fallback_addr);
+    snap.summary.gateway_running = true;
+    snap.summary.gateway_addr = addr.clone();
+    snap.summary.today_requests = today_requests;
+    snap.summary.today_tokens = today_tokens;
+    snap.summary.avg_latency_ms = avg_latency_ms;
+    snap.summary.mcp_enabled = status.mcp_enabled;
+    snap.uptime_secs = status.uptime_secs;
+    if !status.version.trim().is_empty() {
+        snap.version = status.version.clone();
+    }
+    snap.last_synced_secs = Some(zenpie_x::now_unix_secs());
+    addr
+}
+
+fn mark_gateway_offline(store: &TrayStore, notify: &dyn Fn()) {
+    let mut changed = false;
+    store.update(|snap| {
+        if snap.summary.gateway_running || snap.uptime_secs != 0 || !snap.in_flight.is_empty() {
+            snap.summary.gateway_running = false;
+            snap.uptime_secs = 0;
+            snap.in_flight.clear();
+            changed = true;
+        }
+    });
+    if changed {
+        notify();
+    }
 }
 
 pub(super) async fn pull_live_snapshot(
     admin: &AdminClient,
     fallback_addr: &str,
     dirs: &Dirs,
-    host: Option<&LocalHost>,
+    host: Option<Arc<LocalHost>>,
     store: &TrayStore,
     notify: &dyn Fn(),
     lightweight_idle: bool,
 ) -> bool {
-    let Ok(status): Result<GatewayStatus, _> = admin.status().await else {
-        let mut changed = false;
-        store.update(|snap| {
-            if snap.summary.gateway_running || snap.uptime_secs != 0 || !snap.in_flight.is_empty() {
-                snap.summary.gateway_running = false;
-                snap.uptime_secs = 0;
-                snap.in_flight.clear();
-                changed = true;
-            }
-        });
-        if changed {
-            notify();
-        }
-        return false;
-    };
-
-    if !lightweight_idle && let Some(h) = host {
-        crate::agent_labels::refresh_from_local_host_async(h).await;
-    }
-
-    let agents_empty_for_idle = lightweight_idle && store.read(|s| s.agents.is_empty());
-    let (traces_res, inflight_res, usage_status_res, usage_summary_res) = if lightweight_idle {
-        let summary = admin.usage_summary("today").await;
-        let need_traces = agents_empty_for_idle || !matches!(&summary, Ok(s) if s.available);
-        let traces = if need_traces {
-            admin.requests(None, 200).await
-        } else {
-            Ok(Vec::new())
-        };
-        (traces, Err(()), Err(()), summary)
-    } else {
-        let (tr, inf, st, sum) = tokio::join!(
-            admin.requests(None, 200),
-            admin.inflight_requests(),
-            admin.usage_status(),
-            admin.usage_summary("today"),
-        );
-        (tr, inf.map_err(|_| ()), st.map_err(|_| ()), sum)
-    };
-    let traces = traces_res.unwrap_or_default();
-    let (fallback_reqs, fallback_tokens, fallback_latency) =
-        aggregate_today_usage(&traces, zenpie_x::now_unix_ms());
-    let (today_requests, today_tokens, avg_latency_ms) = match usage_summary_res {
-        Ok(ref sum) if sum.available => (
-            sum.today_requests,
-            sum.input_tokens.saturating_add(sum.output_tokens),
-            sum.avg_latency_ms.filter(|&ms| ms > 0),
-        ),
-        _ => (fallback_reqs, fallback_tokens, fallback_latency),
-    };
-    let usage_available = usage_status_res.ok().map(|s| s.available);
-    let inflight_raw = inflight_res.ok();
-    let traffic_agents = collect_traffic_agents(&traces, inflight_raw.as_deref().unwrap_or(&[]));
-    let in_flight = inflight_raw.map(|list| {
-        list.iter()
-            .filter(|r| !r.phase.is_terminal() && !is_mcp_noise_inflight(r))
-            .take(8)
-            .map(inflight_to_tray_item)
-            .collect::<Vec<_>>()
-    });
-    let recent_requests = if lightweight_idle {
-        None
-    } else {
-        Some(build_recent_requests(&traces, 20))
-    };
-    drop(traces);
-
-    let gateway_addr = if status.inference_addr.trim().is_empty() {
-        fallback_addr.to_string()
-    } else {
-        status.inference_addr.clone()
-    };
-
     if lightweight_idle {
-        let idle_agents = if agents_empty_for_idle && !traffic_agents.is_empty() {
-            Some(build_agent_items_with_traffic(
-                host,
-                dirs,
-                None,
-                None,
-                &traffic_agents,
-                true,
-            ))
+        let Ok(mon) = admin.workspace_monitor(Some("today"), None).await else {
+            mark_gateway_offline(store, notify);
+            return false;
+        };
+        let (today_requests, today_tokens, avg_latency_ms, _) =
+            resolve_usage_totals(&mon.traces, &mon.usage_summary, &mon.usage_status);
+        let traffic_agents = collect_traffic_agents(&mon.traces, &mon.inflight);
+        let idle_agents = if store.read(|s| s.agents.is_empty()) && !traffic_agents.is_empty() {
+            Some(build_agent_items_async(host, dirs.clone(), None, None, traffic_agents).await)
         } else {
             None
         };
-        let mut summary_changed = false;
+        let mut changed = false;
         store.update(|snap| {
-            let prev_summary = snap.summary.clone();
-            snap.summary.gateway_running = true;
-            snap.summary.gateway_addr = gateway_addr;
-            snap.summary.today_requests = today_requests;
-            snap.summary.today_tokens = today_tokens;
-            snap.summary.avg_latency_ms = avg_latency_ms;
-            snap.summary.mcp_enabled = status.mcp_enabled;
+            let prev = snap.summary.clone();
+            apply_status_summary(
+                snap,
+                &mon.status,
+                fallback_addr,
+                today_requests,
+                today_tokens,
+                avg_latency_ms,
+            );
             if let Some(agents) = idle_agents {
                 snap.summary.active_agents = agents.len();
                 snap.agents = agents;
-                summary_changed = true;
+                changed = true;
             }
-            snap.uptime_secs = status.uptime_secs;
-            if !status.version.trim().is_empty() {
-                snap.version = status.version.clone();
-            }
-            snap.last_synced_secs = Some(zenpie_x::now_unix_secs());
-            summary_changed |= snap.summary != prev_summary;
+            changed |= snap.summary != prev;
         });
-        if summary_changed {
+        if changed {
             notify();
         }
         return true;
     }
 
-    let (router, model_policy) = tokio::join!(admin.router_config(), admin.model_policy());
-    let router = router.ok();
-    let model_policy = model_policy.ok();
-    let agents = build_agent_items_with_traffic(
-        host,
-        dirs,
-        router.as_ref(),
-        model_policy.as_ref(),
-        &traffic_agents,
-        true,
-    );
-    let active_agents = agents.len();
+    if let Some(h) = host.as_deref() {
+        crate::agent_labels::refresh_from_local_host_async(h).await;
+    }
+    let Ok(boot) = admin.workspace_bootstrap(Some("today"), None).await else {
+        mark_gateway_offline(store, notify);
+        return false;
+    };
+    let (today_requests, today_tokens, avg_latency_ms, usage_available) =
+        resolve_usage_totals(&boot.traces, &boot.usage_summary, &boot.usage_status);
+    let traffic_agents = collect_traffic_agents(&boot.traces, &boot.inflight);
+    let in_flight: Vec<TrayInFlightItem> = boot
+        .inflight
+        .iter()
+        .filter(|r| !r.phase.is_terminal() && !is_mcp_noise_inflight(r))
+        .take(8)
+        .map(inflight_to_tray_item)
+        .collect();
+    let recent_requests = build_recent_requests(&boot.traces, 20);
+    let agents = build_agent_items_async(
+        host.clone(),
+        dirs.clone(),
+        Some(boot.router_config),
+        Some(boot.model_policy),
+        traffic_agents,
+    )
+    .await;
     let known_agents: Vec<String> = agents.iter().map(|a| a.agent_id.clone()).collect();
-
-    let mcp_servers = if status.mcp_enabled {
-        let (plugins_res, servers_res, tools_res, peers_res) = tokio::join!(
-            admin.plugins(),
-            admin.mcp_servers(),
-            admin.mcp_tools(),
-            admin.peers(),
-        );
-        let hub_id = match plugins_res {
-            Ok(plugins) => desktop_model::session::active_mcp_plugin_id(&plugins),
-            Err(_) => None,
-        };
-        if let Some(hub_id) = hub_id {
-            let mcp_settings = admin
-                .settings(&hub_id, MATRIX_MODULE)
-                .await
-                .unwrap_or(serde_json::Value::Null);
-            let servers = servers_res.unwrap_or_default();
-            let reflected_tools = tools_res.map(|r| r.tools).unwrap_or_default();
-            let peers = peers_res.unwrap_or_default();
-            build_mcp_items(
-                &hub_id,
-                &mcp_settings,
-                &servers,
-                &peers,
-                &reflected_tools,
-                &known_agents,
-                &gateway_addr,
-            )
-        } else {
-            Vec::new()
-        }
+    let gateway_addr = resolve_gateway_addr(&boot.status, fallback_addr);
+    let mcp_servers = if boot.status.mcp_enabled {
+        desktop_model::session::active_mcp_plugin_id(&boot.plugins)
+            .map(|hub_id| {
+                build_mcp_items(
+                    &hub_id,
+                    &boot.mcp_settings,
+                    &boot.mcp_servers,
+                    &boot.peers,
+                    &boot.mcp_tools.tools,
+                    &known_agents,
+                    &gateway_addr,
+                )
+            })
+            .unwrap_or_default()
     } else {
         Vec::new()
     };
-    let skills_enabled = match host {
+    let skills_enabled = match host.as_deref() {
         Some(h) if h.has_installed_skills_plugin() => h.active_skills_plugin().is_some(),
-        Some(h) => status.skills_enabled || h.skills_enabled(),
-        None => status.skills_enabled,
+        Some(h) => boot.status.skills_enabled || h.skills_enabled(),
+        None => boot.status.skills_enabled,
     };
     let skills_count = if skills_enabled {
-        count_local_skills(dirs, host)
+        let (dirs, host) = (dirs.clone(), host.clone());
+        tokio::task::spawn_blocking(move || count_local_skills(&dirs, host.as_deref()))
+            .await
+            .unwrap_or(0)
     } else {
         0
     };
 
     store.update(|snap| {
-        snap.summary.gateway_running = true;
-        snap.summary.gateway_addr = gateway_addr;
-        snap.summary.active_agents = active_agents;
-        snap.summary.today_requests = today_requests;
-        snap.summary.today_tokens = today_tokens;
-        snap.summary.avg_latency_ms = avg_latency_ms;
-        snap.summary.mcp_enabled = status.mcp_enabled;
+        apply_status_summary(
+            snap,
+            &boot.status,
+            fallback_addr,
+            today_requests,
+            today_tokens,
+            avg_latency_ms,
+        );
+        snap.summary.active_agents = agents.len();
         snap.summary.skills_enabled = skills_enabled;
-        snap.uptime_secs = status.uptime_secs;
-        if !status.version.trim().is_empty() {
-            snap.version = status.version.clone();
-        }
         snap.agents = agents;
         snap.mcp_servers = mcp_servers;
-        if let Some(live) = in_flight {
-            snap.in_flight = live;
-        }
+        snap.in_flight = in_flight;
         if let Some(avail) = usage_available {
             snap.usage_available = avail;
         }
-        if let Some(reqs) = recent_requests {
-            snap.recent_requests = reqs;
-        }
+        snap.recent_requests = recent_requests;
         snap.skills_count = skills_count;
-        snap.last_synced_secs = Some(zenpie_x::now_unix_secs());
     });
     notify();
     true
 }
 
 pub(super) fn find_daemon_binary(dirs: &Dirs) -> Option<PathBuf> {
-    if let Some(current) = DaemonCtl::current_binary() {
-        return Some(current);
-    }
-    let canonical = crate::win_install::canonical_exe(dirs);
-    canonical.is_file().then_some(canonical)
+    DaemonCtl::current_binary().or_else(|| {
+        let canonical = crate::win_install::canonical_exe(dirs);
+        canonical.is_file().then_some(canonical)
+    })
 }
 
 pub(super) async fn stop_local_daemon_ipc(dirs: &Dirs) -> Result<(), String> {
@@ -980,7 +922,11 @@ pub(super) async fn stop_local_daemon_ipc(dirs: &Dirs) -> Result<(), String> {
 }
 
 pub(super) async fn open_local_host_refreshed(dirs: &Dirs) -> Option<Arc<LocalHost>> {
-    let host = LocalHost::open_for_current_user_dirs(dirs.clone()).ok()?;
+    let dirs = dirs.clone();
+    let host =
+        tokio::task::spawn_blocking(move || LocalHost::open_for_current_user_dirs(dirs).ok())
+            .await
+            .ok()??;
     let _ = host.refresh().await;
     Some(Arc::new(host))
 }

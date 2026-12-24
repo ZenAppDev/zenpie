@@ -251,24 +251,25 @@ impl fmt::Debug for AddPeerRequest {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct UpdatePeerRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub zone: Option<NetworkZone>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub inference_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub admin_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_insecure_http: Option<bool>,
 }
 
@@ -280,7 +281,7 @@ impl fmt::Debug for UpdatePeerRequest {
             .field("env", &self.env)
             .field("inference_url", &self.inference_url)
             .field("admin_url", &self.admin_url)
-            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("api_key", &crate::redacted(&self.api_key))
             .field("proxy", &self.proxy)
             .field("enabled", &self.enabled)
             .field("allow_insecure_http", &self.allow_insecure_http)
@@ -310,22 +311,16 @@ pub enum SyncConflictPolicy {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SyncConfigDto {
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
     pub remote_url: String,
-    #[serde(default)]
     pub github_owner: String,
-    #[serde(default)]
     pub github_repo: String,
     #[serde(default = "default_sync_branch")]
     pub branch: String,
-    #[serde(default)]
     pub device_name: String,
-    #[serde(default)]
     pub sync_secrets: bool,
-    #[serde(default)]
     pub sync_peers_template: bool,
     #[serde(default = "default_true")]
     pub sync_desktop_prefs: bool,
@@ -335,23 +330,18 @@ pub struct SyncConfigDto {
     pub auto_fetch_interval_mins: u32,
     #[serde(default = "default_true")]
     pub auto_sync: bool,
-    #[serde(default)]
     pub conflict_policy: SyncConflictPolicy,
     #[serde(default = "default_sync_proxy")]
     pub proxy: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_key_phrase: Option<String>,
-    #[serde(default)]
     pub generate_sync_key: bool,
-    #[serde(default)]
     pub has_sync_key: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_key_fingerprint: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub git_token: Option<String>,
-    #[serde(default)]
     pub clear_git_token: bool,
-    #[serde(default)]
     pub has_git_token: bool,
 }
 
@@ -396,12 +386,9 @@ impl fmt::Debug for SyncConfigDto {
             .field("auto_fetch_interval_mins", &self.auto_fetch_interval_mins)
             .field("auto_sync", &self.auto_sync)
             .field("conflict_policy", &self.conflict_policy)
-            .field(
-                "sync_key_phrase",
-                &self.sync_key_phrase.as_ref().map(|_| "<redacted>"),
-            )
+            .field("sync_key_phrase", &crate::redacted(&self.sync_key_phrase))
             .field("has_sync_key", &self.has_sync_key)
-            .field("git_token", &self.git_token.as_ref().map(|_| "<redacted>"))
+            .field("git_token", &crate::redacted(&self.git_token))
             .field("has_git_token", &self.has_git_token)
             .finish_non_exhaustive()
     }
@@ -420,7 +407,7 @@ impl fmt::Debug for SyncConfigUpdateResponse {
             .field("config", &self.config)
             .field(
                 "generated_sync_key",
-                &self.generated_sync_key.as_ref().map(|_| "<redacted>"),
+                &crate::redacted(&self.generated_sync_key),
             )
             .finish()
     }
@@ -451,74 +438,66 @@ pub enum SyncResolutionChoice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SyncBackendUiHints {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dialog_title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dialog_description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_placeholder: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repo_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repo_placeholder: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target_placeholder: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub token_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub token_placeholder: Option<String>,
-    #[serde(default)]
     pub supports_owner_repo: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SyncStatus {
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default)]
     pub git_available: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub git_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_plugin_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_plugin_name: Option<String>,
-    #[serde(default)]
     pub config: SyncConfigDto,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_synced_commit: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_synced_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_remote_commit: Option<String>,
-    #[serde(default)]
     pub local_ahead: Vec<String>,
-    #[serde(default)]
     pub remote_ahead: Vec<String>,
-    #[serde(default)]
     pub converged: Vec<String>,
-    #[serde(default)]
     pub conflicts: Vec<SyncConflictItem>,
-    #[serde(default)]
     pub pending_install_plugins: Vec<String>,
-    #[serde(default)]
     pub pending_sync_agents: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub backend_ui: Option<Box<SyncBackendUiHints>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SyncTestRequest {
-    #[serde(default)]
     pub remote_url: String,
     #[serde(default = "default_sync_branch")]
     pub branch: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub git_token: Option<String>,
 }
 
@@ -527,34 +506,29 @@ impl fmt::Debug for SyncTestRequest {
         f.debug_struct("SyncTestRequest")
             .field("remote_url", &self.remote_url)
             .field("branch", &self.branch)
-            .field("git_token", &self.git_token.as_ref().map(|_| "<redacted>"))
+            .field("git_token", &crate::redacted(&self.git_token))
             .finish()
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SyncTestResult {
-    #[serde(default)]
     pub ok: bool,
-    #[serde(default)]
     pub plugin_id: String,
-    #[serde(default)]
     pub slug: String,
-    #[serde(default)]
     pub branch: String,
-    #[serde(default)]
     pub private: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub head_commit: Option<String>,
-    #[serde(default)]
     pub message: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SyncGatewaySnapshot {
-    #[serde(default)]
     pub files: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, String>,
 }
 
@@ -568,56 +542,47 @@ impl fmt::Debug for SyncGatewaySnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SyncImportResult {
-    #[serde(default)]
     pub applied_files: Vec<String>,
-    #[serde(default)]
     pub pending_install_plugins: Vec<String>,
-    #[serde(default)]
     pub imported_secrets: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SyncPullRequest {
-    #[serde(default)]
     pub apply: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SyncPullResult {
-    #[serde(default)]
     pub applied: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
-    #[serde(default)]
     pub applied_files: Vec<String>,
-    #[serde(default)]
     pub remote_ahead: Vec<String>,
-    #[serde(default)]
     pub conflicts: Vec<SyncConflictItem>,
-    #[serde(default)]
     pub pending_install_plugins: Vec<String>,
-    #[serde(default)]
     pub pending_sync_agents: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SyncPushRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct SyncPushResult {
-    #[serde(default)]
     pub pushed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
-    #[serde(default)]
     pub pushed_files: Vec<String>,
-    #[serde(default)]
     pub auto_merged_remote_files: Vec<String>,
-    #[serde(default)]
     pub conflicts: Vec<SyncConflictItem>,
 }
 
@@ -636,14 +601,14 @@ fn default_schema_v1() -> u32 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct AgentRulesDto {
-    #[serde(default)]
     pub exists: bool,
-    #[serde(default)]
     pub content: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AgentSyncPolicyDto {
     #[serde(default = "default_agent_mode")]
     pub mode: String,
@@ -655,21 +620,20 @@ pub struct AgentSyncPolicyDto {
     pub sync_skills: bool,
     #[serde(default = "default_true")]
     pub sync_rules: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hidden_models: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub picked_models: Option<Vec<String>>,
-    #[serde(default)]
     pub tier_rows_hidden: bool,
     #[serde(default = "default_true")]
     pub yolo_mode: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_attribution: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tier_models: BTreeMap<String, String>,
 }
 
@@ -694,10 +658,10 @@ impl Default for AgentSyncPolicyDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AgentPoliciesDto {
     #[serde(default = "default_schema_v1")]
     pub schema_version: u32,
-    #[serde(default)]
     pub policies: BTreeMap<String, AgentSyncPolicyDto>,
 }
 
@@ -728,10 +692,9 @@ pub struct RemoteSkillSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct RemoteSkillsResponse {
-    #[serde(default)]
     pub skills: Vec<RemoteSkillSummary>,
-    #[serde(default)]
     pub assignments: Vec<Assignment>,
 }
 
@@ -743,8 +706,8 @@ pub struct RemoteSkillMarkdownResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct UpdateRemoteSkillAssignmentsRequest {
-    #[serde(default)]
     pub assignments: Vec<Assignment>,
 }
 

@@ -6,29 +6,36 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde_json::{Value, json};
-use zenpie_api::{InFlightRequest, NetworkZone, PipelineSurface, RequestPhase, federation_headers};
+use zenpie_api::{
+    BillingMode, InFlightRequest, NetworkZone, PipelineSurface, RequestPhase, TraceHop,
+    federation_headers,
+};
 use zenpie_host::Slot;
-use zenpie_host::bus::{BoxFuture, CallContext};
+use zenpie_host::bus::{BoxFuture, CallContext, PluginError};
+use zenpie_host::wasm::Body;
 
 use super::auth::{
     Caller, FederationContext, authenticate_for, check_federation_headers_for, pipeline_error_for,
     presented_api_key_for,
 };
-use super::catalog::{attach_pipeline_exhausted, attach_pipeline_request_id, supports_any};
+use super::catalog::{
+    attach_pipeline_exhausted, attach_pipeline_request_id, plugin_error_pipeline, supports_any,
+};
 use super::dispatch_peer::dispatch_peer_candidate;
 use super::dispatch_provider::dispatch_provider_candidate;
 use super::reasoning::{body_mentions_reasoning, inspect_inbound};
 use super::route_resolve::{
-    OutcomeSession, RouteQuery, collect_forward_headers_with_extra, extract_multipart_model,
-    is_multipart_content_type, is_passthrough_candidate_compatible, ms_since,
-    report_clear_affinity, resolve_direct_model_candidates, resolve_matched_route_efforts,
-    resolve_route_candidates, retain_active_provider_candidates, router_needs_message_features,
+    OutcomeArgs, OutcomeSession, RouteCandidate, RouteQuery, collect_forward_headers_with_extra,
+    extract_multipart_model, is_multipart_content_type, is_passthrough_candidate_compatible,
+    ms_since, provider_hop, report_clear_affinity, report_outcome, resolve_direct_model_candidates,
+    resolve_matched_route_efforts, resolve_route_candidates, retain_active_provider_candidates,
+    router_needs_message_features,
 };
 pub(in crate::gateway::inference) use super::telemetry::{
     BillingUsageOverride, BillingUsageSlot, DispatchMeta,
 };
 use super::telemetry::{
-    StreamCompletionContext, build_inference_observer_event, summarize_error_text,
+    ServedModelSlot, StreamCompletionContext, build_inference_observer_event, summarize_error_text,
     wrap_telemetry_body,
 };
 use super::{InboundProtocol, PathModelTarget, web_search};
@@ -37,10 +44,13 @@ use crate::gateway::pipeline::{
     MiddlewareContext, OnRequestOutcome, PipelineRequest, PipelineResponse, fail_closed_response,
     scope_violation_response,
 };
-use crate::gateway::protocol::{normalize_protocol, same_protocol};
+use crate::gateway::protocol::{
+    TranslationError, attach_warning_header, normalize_protocol, same_protocol,
+};
 use crate::gateway::provider_models::active_provider_plugins;
 use crate::gateway::routing::{
     classify_inference_purpose_meta, extract_route_features_meta, passthrough_route_features,
+    should_break_affinity,
 };
 use crate::gateway::trace::{InFlightGuard, TraceBuilder};
 
@@ -121,14 +131,13 @@ async fn proxy_inner(
                 .ok()
                 .and_then(|env| env.model.map(std::borrow::Cow::into_owned))
         }
-        None => match super::request_meta::parse_inbound_request_meta(&body) {
-            Ok(meta) => {
+        None => super::request_meta::parse_inbound_request_meta(&body)
+            .ok()
+            .and_then(|meta| {
                 let m = meta.model.clone();
                 pre_parsed_request = Some(meta);
                 m
-            }
-            Err(_) => None,
-        },
+            }),
     };
 
     let started_ms = tb.trace.started_at_ms;
@@ -148,29 +157,30 @@ async fn proxy_inner(
         output_tokens_est: None,
     });
     {
-        let s_cancel = Arc::clone(&s);
-        let cancel_req_id = fed.request_id.clone();
-        let cancel_agent = effective_agent.clone();
-        let cancel_key_id = caller.key_id.clone();
-        let cancel_proto = protocol.as_str().to_string();
-        let cancel_secret = presented_key.clone();
+        let (s_c, req_id_c, ag_c, key_c, proto_c, sec_c) = (
+            Arc::clone(&s),
+            fed.request_id.clone(),
+            effective_agent.clone(),
+            caller.key_id.clone(),
+            protocol.as_str().to_string(),
+            presented_key.clone(),
+        );
         guard.set_on_drop_cancel(move |total_ms, provider, model| {
-            let zone = s_cancel.config().zone.clone();
-            let secrets: Vec<&str> = cancel_secret.iter().map(String::as_str).collect();
-            s_cancel.pipeline.emit_event(
-                &s_cancel,
+            let secrets: Vec<&str> = sec_c.iter().map(String::as_str).collect();
+            s_c.pipeline.emit_event(
+                &s_c,
                 "request.failed",
                 json!({
-                    "request_id": cancel_req_id,
-                    "instance_id": s_cancel.instance_id(),
+                    "request_id": req_id_c,
+                    "instance_id": s_c.instance_id(),
                     "started_at_ms": started_ms,
                     "surface": "inference",
-                    "agent_id": cancel_agent,
-                    "key_id": cancel_key_id,
+                    "agent_id": ag_c,
+                    "key_id": key_c,
                     "model": model,
                     "provider": provider,
-                    "inbound_protocol": cancel_proto,
-                    "zone": zone,
+                    "inbound_protocol": proto_c,
+                    "zone": s_c.config().zone,
                     "status": 499,
                     "error_code": "client_canceled",
                     "error_summary": "客户端已取消请求（等待响应）",
@@ -221,7 +231,7 @@ async fn proxy_inner(
             headers,
             body,
         };
-        let next_req = match s.pipeline.run_on_request(&s, p_req, initial_mw_ctx).await {
+        match s.pipeline.run_on_request(&s, p_req, initial_mw_ctx).await {
             OnRequestOutcome::Continue { req, ctx, passed } => {
                 passed_mws = passed;
                 mw_rewrote_request = !passed_mws.is_empty();
@@ -229,7 +239,8 @@ async fn proxy_inner(
                     pre_parsed_request = None;
                 }
                 mw_ctx = Some(ctx);
-                Ok((req.headers, req.body))
+                headers = req.headers;
+                body = req.body;
             }
             OnRequestOutcome::ShortCircuit {
                 resp,
@@ -237,8 +248,10 @@ async fn proxy_inner(
                 passed,
                 by,
             } => {
-                let final_resp = s.pipeline.run_on_response(resp, &ctx, passed).await;
-                let final_resp = attach_pipeline_request_id(final_resp, &fed.request_id);
+                let final_resp = attach_pipeline_request_id(
+                    s.pipeline.run_on_response(resp, &ctx, passed).await,
+                    &fed.request_id,
+                );
                 let status = final_resp.status.as_u16();
                 let elapsed = ms_since(req_t0);
                 guard.complete(status < 400, status, elapsed, s.now_ms());
@@ -270,45 +283,44 @@ async fn proxy_inner(
                 return final_resp.into_axum();
             }
             OnRequestOutcome::FailClosed { plugin_id, message } => {
-                let resp = fail_closed_response(&plugin_id, &message);
-                Err(("middleware_failed", plugin_id, message, resp))
+                return fail_middleware_request(
+                    MiddlewareFailCtx {
+                        s: &s,
+                        guard,
+                        req_t0,
+                        request_id: &fed.request_id,
+                        started_ms,
+                        agent: effective_agent.as_deref(),
+                        key_id: &caller.key_id,
+                        model: orig_model.as_deref(),
+                        protocol: protocol.as_str(),
+                        extra_secrets: &extra_secrets,
+                        code: "middleware_failed",
+                        plugin_id: &plugin_id,
+                        message: &message,
+                    },
+                    fail_closed_response(&plugin_id, &message),
+                );
             }
             OnRequestOutcome::ScopeViolation { plugin_id, message } => {
-                let resp = scope_violation_response(&plugin_id, &message);
-                Err(("scope_violation", plugin_id, message, resp))
-            }
-        };
-        match next_req {
-            Ok((next_headers, next_body)) => {
-                headers = next_headers;
-                body = next_body;
-            }
-            Err((code, plugin_id, message, resp)) => {
-                let status = resp.status.as_u16();
-                let elapsed = ms_since(req_t0);
-                guard.complete(false, status, elapsed, s.now_ms());
-                s.pipeline.emit_event(
-                    &s,
-                    "request.failed",
-                    json!({
-                        "request_id": fed.request_id,
-                        "instance_id": s.instance_id(),
-                        "started_at_ms": started_ms,
-                        "surface": "inference",
-                        "agent_id": effective_agent,
-                        "key_id": caller.key_id,
-                        "model": orig_model,
-                        "inbound_protocol": protocol.as_str(),
-                        "status": status,
-                        "error_code": code,
-                        "error_summary": message,
-                        "plugin_id": plugin_id,
-                        "stage": "middleware.on_request",
-                        "latency_ms": elapsed,
-                    }),
-                    &extra_secrets,
+                return fail_middleware_request(
+                    MiddlewareFailCtx {
+                        s: &s,
+                        guard,
+                        req_t0,
+                        request_id: &fed.request_id,
+                        started_ms,
+                        agent: effective_agent.as_deref(),
+                        key_id: &caller.key_id,
+                        model: orig_model.as_deref(),
+                        protocol: protocol.as_str(),
+                        extra_secrets: &extra_secrets,
+                        code: "scope_violation",
+                        plugin_id: &plugin_id,
+                        message: &message,
+                    },
+                    scope_violation_response(&plugin_id, &message),
                 );
-                return attach_pipeline_request_id(resp, &fed.request_id).into_axum();
             }
         }
     }
@@ -405,7 +417,7 @@ async fn proxy_inner(
     let telemetry_spec = s.protocol.telemetry_spec(&s, protocol.as_str()).await;
     let extra_secrets_owned: Vec<String> = presented_key.into_iter().collect();
     guard.clear_on_drop_cancel();
-    let final_resp = wrap_telemetry_body(
+    wrap_telemetry_body(
         Arc::clone(&s),
         protocol.clone(),
         telemetry_spec,
@@ -422,8 +434,52 @@ async fn proxy_inner(
         },
         final_resp,
     )
-    .await;
-    final_resp.into_axum()
+    .await
+    .into_axum()
+}
+
+struct MiddlewareFailCtx<'a> {
+    s: &'a Shared,
+    guard: InFlightGuard,
+    req_t0: Instant,
+    request_id: &'a str,
+    started_ms: u64,
+    agent: Option<&'a str>,
+    key_id: &'a str,
+    model: Option<&'a str>,
+    protocol: &'a str,
+    extra_secrets: &'a [&'a str],
+    code: &'a str,
+    plugin_id: &'a str,
+    message: &'a str,
+}
+
+fn fail_middleware_request(ctx: MiddlewareFailCtx<'_>, resp: PipelineResponse) -> Response {
+    let status = resp.status.as_u16();
+    let elapsed = ms_since(ctx.req_t0);
+    ctx.guard.complete(false, status, elapsed, ctx.s.now_ms());
+    ctx.s.pipeline.emit_event(
+        ctx.s,
+        "request.failed",
+        json!({
+            "request_id": ctx.request_id,
+            "instance_id": ctx.s.instance_id(),
+            "started_at_ms": ctx.started_ms,
+            "surface": "inference",
+            "agent_id": ctx.agent,
+            "key_id": ctx.key_id,
+            "model": ctx.model,
+            "inbound_protocol": ctx.protocol,
+            "status": status,
+            "error_code": ctx.code,
+            "error_summary": ctx.message,
+            "plugin_id": ctx.plugin_id,
+            "stage": "middleware.on_request",
+            "latency_ms": elapsed,
+        }),
+        ctx.extra_secrets,
+    );
+    attach_pipeline_request_id(resp, ctx.request_id).into_axum()
 }
 
 pub(super) fn resolve_peer_target_protocol(
@@ -438,21 +494,17 @@ pub(super) fn resolve_peer_target_protocol(
         return normalize_protocol(p);
     }
     s.peers.with_peer_catalog(peer_id, |cat| {
-        let Some(cat) = cat else {
-            return inbound.to_string();
-        };
-        let Some(entry) = cat.models.iter().find(|m| m.id == remote_model) else {
+        let Some(entry) = cat.and_then(|c| c.models.iter().find(|m| m.id == remote_model)) else {
             return inbound.to_string();
         };
         if entry.protocols.is_empty() || supports_any(&entry.protocols, &[inbound]) {
             return inbound.to_string();
         }
-        for target in translatable_targets {
-            if entry.protocols.iter().any(|p| same_protocol(p, target)) {
-                return target.clone();
-            }
-        }
-        inbound.to_string()
+        translatable_targets
+            .iter()
+            .find(|t| entry.protocols.iter().any(|p| same_protocol(p, t)))
+            .cloned()
+            .unwrap_or_else(|| inbound.to_string())
     })
 }
 
@@ -463,13 +515,8 @@ pub(super) fn peer_catalog_supports_passthrough(
     inbound: &str,
 ) -> bool {
     s.peers.with_peer_catalog(peer_id, |cat| {
-        let Some(cat) = cat else {
-            return true;
-        };
-        let Some(entry) = cat.models.iter().find(|m| m.id == remote_model) else {
-            return true;
-        };
-        entry.protocols.is_empty() || supports_any(&entry.protocols, &[inbound])
+        cat.and_then(|c| c.models.iter().find(|m| m.id == remote_model))
+            .is_none_or(|e| e.protocols.is_empty() || supports_any(&e.protocols, &[inbound]))
     })
 }
 
@@ -537,12 +584,351 @@ pub(super) struct DispatchState<'a> {
     pub(super) tb: &'a mut TraceBuilder,
 }
 
-#[cfg(test)]
-pub(super) async fn proxy_dispatch(
-    s: Arc<Shared>,
-    args: ProxyDispatchArgs<'_>,
-) -> (PipelineResponse, DispatchMeta) {
-    proxy_dispatch_with_guard(s, args, None).await
+impl DispatchState<'_> {
+    pub(super) fn mark_private(&mut self, is_private: bool) {
+        if is_private {
+            self.attempted_private_zone = true;
+        }
+    }
+
+    pub(super) fn fail_hop(
+        &mut self,
+        hop: TraceHop,
+        status: StatusCode,
+        code: &str,
+        msg: impl Into<String>,
+        is_private: bool,
+        target_failure: bool,
+    ) -> CandidateStep {
+        if target_failure {
+            self.had_target_failure = true;
+            self.had_affinity_breaking_failure = true;
+        }
+        self.mark_private(is_private);
+        self.tb.hop(hop);
+        self.last = Some(pipeline_error_for(self.protocol, status, code, msg));
+        CandidateStep::Next
+    }
+
+    pub(super) fn fail_translation_err(
+        &mut self,
+        base_hop: TraceHop,
+        target_protocol: &str,
+        err: TranslationError,
+        is_private: bool,
+    ) -> CandidateStep {
+        let (status, code, msg, detail) = match err {
+            TranslationError::PluginRequired(m) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "protocol_plugin_required",
+                m.clone(),
+                m,
+            ),
+            TranslationError::Rejected(m) => {
+                (StatusCode::BAD_REQUEST, "unsupported_feature", m.clone(), m)
+            }
+            TranslationError::Failed(m) => {
+                let d = format!("protocol_translation_failed: {m}");
+                (StatusCode::BAD_GATEWAY, "translation_failed", m, d)
+            }
+        };
+        let hop = TraceHop {
+            upstream_protocol: Some(target_protocol.to_string()),
+            translated: true,
+            detail: Some(detail),
+            ..base_hop
+        };
+        self.fail_hop(hop, status, code, msg, is_private, false)
+    }
+}
+
+pub(super) struct ProviderFailArgs<'a> {
+    pub(super) candidate: &'a RouteCandidate,
+    pub(super) pe: &'a PluginError,
+    pub(super) detail: &'a str,
+    pub(super) t0: Instant,
+    pub(super) target_protocol: &'a str,
+    pub(super) needs_translation: bool,
+    pub(super) is_private_local: bool,
+    pub(super) has_next: bool,
+    pub(super) allow_stop: bool,
+}
+
+impl DispatchState<'_> {
+    pub(super) async fn fail_provider_plugin(
+        &mut self,
+        args: ProviderFailArgs<'_>,
+    ) -> CandidateStep {
+        let ProviderFailArgs {
+            candidate,
+            pe,
+            detail,
+            t0,
+            target_protocol,
+            needs_translation,
+            is_private_local,
+            has_next,
+            allow_stop,
+        } = args;
+        let aff_break = should_break_affinity(None, Some(pe.code));
+        let retry = !allow_stop || super::route_resolve::retryable(pe.code);
+        self.had_target_failure = true;
+        self.had_affinity_breaking_failure |= aff_break;
+        let clear = (!retry || !has_next) && aff_break;
+        if clear {
+            self.cleared_affinity = true;
+        }
+        self.mark_private(is_private_local);
+        self.tb.hop(TraceHop {
+            latency_ms: ms_since(t0),
+            upstream_protocol: needs_translation.then(|| target_protocol.to_string()),
+            translated: needs_translation,
+            ..provider_hop(candidate, "failed", Some(detail.to_string()))
+        });
+        report_outcome(
+            &self.s,
+            candidate,
+            &self.outcome_session,
+            OutcomeArgs {
+                ok: false,
+                detail,
+                status: None,
+                error_code: Some(pe.code.as_wit()),
+                affinity_break: aff_break,
+                failover_rebind: false,
+                clear_affinity: clear,
+            },
+        )
+        .await;
+        self.last = Some(plugin_error_pipeline(self.protocol, pe));
+        if retry {
+            CandidateStep::Next
+        } else {
+            CandidateStep::Stop
+        }
+    }
+}
+
+pub(super) fn merge_warnings(base: &mut Vec<String>, extra: Vec<String>) {
+    for w in extra {
+        if !base.contains(&w) {
+            base.push(w);
+        }
+    }
+}
+
+pub(super) fn build_base_req_ctx(
+    request_id: &str,
+    protocols: (&str, &str),
+    models: (&str, &str),
+    stream: bool,
+    lossy_mode: &str,
+    agent_id: Option<&str>,
+) -> Value {
+    let (from_protocol, to_protocol) = protocols;
+    let (inbound_model, upstream_model) = models;
+    json!({
+        "schema_version": 1,
+        "request_id": request_id,
+        "from_protocol": from_protocol,
+        "to_protocol": to_protocol,
+        "inbound_model": inbound_model,
+        "upstream_model": upstream_model,
+        "stream": stream,
+        "lossy_mode": lossy_mode,
+        "agent_id": agent_id,
+    })
+}
+
+pub(super) fn build_resp_ctx(
+    request_id: &str,
+    protocols: (&str, &str),
+    models: (&str, &str),
+    stream_ok: bool,
+    lossy_mode: &str,
+    is_error: bool,
+    request_meta: Option<&Value>,
+) -> Value {
+    let (from_protocol, to_protocol) = protocols;
+    let (inbound_model, upstream_model) = models;
+    json!({
+        "schema_version": 1,
+        "request_id": request_id,
+        "from_protocol": from_protocol,
+        "to_protocol": to_protocol,
+        "inbound_model": inbound_model,
+        "upstream_model": upstream_model,
+        "stream": stream_ok,
+        "lossy_mode": lossy_mode,
+        "is_error": is_error,
+        "request_meta": request_meta,
+    })
+}
+
+pub(super) async fn report_candidate_status(
+    s: &Arc<Shared>,
+    candidate: &RouteCandidate,
+    outcome_session: &OutcomeSession,
+    status: u16,
+    detail_prefix: &str,
+    had_target_failure: bool,
+) {
+    let is_ok = status < 400;
+    let rebind = is_ok && had_target_failure;
+    if is_ok && !rebind {
+        let s_bg = Arc::clone(s);
+        let cand_bg = candidate.clone();
+        let sess_bg = outcome_session.clone();
+        let detail = format!("{detail_prefix} {status}");
+        tokio::spawn(async move {
+            report_outcome(
+                &s_bg,
+                &cand_bg,
+                &sess_bg,
+                OutcomeArgs {
+                    ok: true,
+                    detail: &detail,
+                    status: Some(status),
+                    error_code: None,
+                    affinity_break: false,
+                    failover_rebind: false,
+                    clear_affinity: false,
+                },
+            )
+            .await;
+        });
+    } else {
+        let aff_break = !is_ok && should_break_affinity(Some(status), None);
+        let detail = format!("{detail_prefix} {status}");
+        report_outcome(
+            s,
+            candidate,
+            outcome_session,
+            OutcomeArgs {
+                ok: is_ok,
+                detail: &detail,
+                status: Some(status),
+                error_code: None,
+                affinity_break: aff_break,
+                failover_rebind: rebind,
+                clear_affinity: aff_break,
+            },
+        )
+        .await;
+    }
+}
+
+pub(super) async fn report_candidate_retry_status(
+    state: &mut DispatchState<'_>,
+    candidate: &RouteCandidate,
+    status: u16,
+    detail_prefix: &str,
+    hop: TraceHop,
+    is_private: bool,
+) -> CandidateStep {
+    state.had_target_failure = true;
+    state.had_affinity_breaking_failure = true;
+    state.mark_private(is_private);
+    state.tb.hop(hop);
+    report_outcome(
+        &state.s,
+        candidate,
+        &state.outcome_session,
+        OutcomeArgs {
+            ok: false,
+            detail: &format!("{detail_prefix} {status}"),
+            status: Some(status),
+            error_code: None,
+            affinity_break: true,
+            failover_rebind: false,
+            clear_affinity: false,
+        },
+    )
+    .await;
+    CandidateStep::Next
+}
+
+pub(super) struct ProviderDoneArgs<'a> {
+    pub(super) eff_plugin_id: &'a str,
+    pub(super) candidate: &'a RouteCandidate,
+    pub(super) pool: String,
+    pub(super) billing_mode: BillingMode,
+    pub(super) provider_multiplier: f64,
+    pub(super) zone: NetworkZone,
+    pub(super) upstream_protocol: String,
+    pub(super) translated: bool,
+    pub(super) stream: bool,
+    pub(super) pricing: Option<Value>,
+    pub(super) context_window: Option<u64>,
+    pub(super) upstream_served_model: Option<ServedModelSlot>,
+    pub(super) billing_usage_override: Option<BillingUsageSlot>,
+    pub(super) stream_failure_outcome: Option<(RouteCandidate, OutcomeSession)>,
+    pub(super) resp: PipelineResponse,
+}
+
+pub(super) fn provider_done_step(a: ProviderDoneArgs<'_>) -> CandidateStep {
+    CandidateStep::done(
+        a.resp,
+        DispatchMeta {
+            target_type: "provider",
+            target_id: Some(format!("{}:{}", a.eff_plugin_id, a.candidate.provider)),
+            provider_id: Some(a.candidate.provider.clone()),
+            provider_plugin: Some(a.eff_plugin_id.to_string()),
+            pool: Some(a.pool),
+            billing_mode: a.billing_mode,
+            provider_multiplier: a.provider_multiplier,
+            zone: a.zone.as_str().to_string(),
+            cross_zone_fallback: false,
+            upstream_protocol: Some(a.upstream_protocol),
+            translated: a.translated,
+            stream: a.stream,
+            stream_failure_outcome: a.stream_failure_outcome,
+            pricing: a.pricing,
+            context_window: a.context_window,
+            upstream_served_model: a.upstream_served_model,
+            billing_usage_override: a.billing_usage_override,
+            ..DispatchMeta::default()
+        },
+    )
+}
+
+pub(super) fn finish_warning_headers(
+    headers: &mut HeaderMap,
+    base: &mut Vec<String>,
+    extra: Vec<String>,
+    expose: bool,
+) {
+    merge_warnings(base, extra);
+    attach_warning_header(headers, base, expose);
+}
+
+pub(super) fn parse_provider_body_parts(
+    out: &CallOutputAlias,
+    resp: &mut Value,
+) -> (u16, u32, Vec<Value>) {
+    let status = resp
+        .get("status")
+        .and_then(Value::as_u64)
+        .and_then(|s| u16::try_from(s).ok())
+        .unwrap_or(502);
+    let handle = resp
+        .get("body")
+        .and_then(Value::as_u64)
+        .and_then(|h| u32::try_from(h).ok())
+        .unwrap_or(0);
+    let headers = resp
+        .get_mut("headers")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
+        .unwrap_or_default();
+    let _ = out;
+    (status, handle, headers)
+}
+
+pub(super) type CallOutputAlias = zenpie_host::wasm::CallOutput;
+
+pub(super) fn take_provider_body(out: &CallOutputAlias, handle: u32) -> Body {
+    out.take_body(handle).unwrap_or_else(Body::empty)
 }
 
 async fn proxy_dispatch_with_guard(
@@ -677,10 +1063,7 @@ async fn proxy_dispatch_with_guard(
     let stream = if is_passthrough {
         false
     } else {
-        match path_target {
-            Some(g) => g.is_stream(),
-            None => envelope_stream,
-        }
+        path_target.map_or(envelope_stream, PathModelTarget::is_stream)
     };
     let compiled_table = s.protocol.compiled_table(&s).await;
     let has_router_plugin = s.bus.active(Slot::Router).is_some();
@@ -700,7 +1083,7 @@ async fn proxy_dispatch_with_guard(
         (false, false)
     };
     let inspect_ctx = CallContext::host().with_budget(fed.budget);
-    let inspection = if need_param_inspect || need_routing_inspect || want_context {
+    let inspection = if need_param_inspect || need_routing_inspect || want_preview {
         inspect_inbound(
             &s,
             &inspect_ctx,
@@ -798,6 +1181,7 @@ async fn proxy_dispatch_with_guard(
         };
     let mut default_meta = default_meta;
     apply_attribution(&mut default_meta, None, None);
+
     let (mut candidates, mut decision_trace) = if has_router_plugin {
         resolve_route_candidates(
             &s,
@@ -826,8 +1210,7 @@ async fn proxy_dispatch_with_guard(
         .router
         .aliases
         .get(&model)
-        .map(String::as_str)
-        .unwrap_or(model.as_str());
+        .map_or(model.as_str(), String::as_str);
     if candidates.is_empty() {
         candidates = resolve_direct_model_candidates(
             &s,
@@ -894,58 +1277,46 @@ async fn proxy_dispatch_with_guard(
     }
     tb.trace.decision = decision_trace;
     if candidates.is_empty() {
-        if !has_router_plugin {
-            let has_router_rules = cfg_snapshot.router.routes.iter().any(|r| r.name == model)
+        let (status, code, msg) = if !has_router_plugin {
+            let has_rules = cfg_snapshot.router.routes.iter().any(|r| r.name == model)
                 || cfg_snapshot.router.aliases.contains_key(&model);
-            let installed_router_id = s.installed_slot_plugin_id(Slot::Router);
-            if has_router_rules {
-                let msg = if let Some(pid) = installed_router_id {
-                    format!(
+            let installed = s.installed_slot_plugin_id(Slot::Router);
+            if has_rules {
+                let m = match installed {
+                    Some(pid) => format!(
                         "模型路由（{model}）需要启用路由插件：检测到已安装但未启用，请在「插件管理」中启用 {pid}，或使用「供应商/模型」直连名称"
-                    )
-                } else {
-                    format!(
-                        "模型路由（{model}）需要模型路由插件（router 槽位）：请在「插件管理」中安装并启用路由插件，或使用「供应商/模型」直连名称"
-                    )
-                };
-                tb.trace.error_summary = Some(msg.clone());
-                return (
-                    pipeline_error_for(
-                        protocol,
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "router_plugin_required",
-                        msg,
                     ),
-                    default_meta,
-                );
+                    None => format!(
+                        "模型路由（{model}）需要模型路由插件（router 槽位）：请在「插件管理」中安装并启用路由插件，或使用「供应商/模型」直连名称"
+                    ),
+                };
+                (StatusCode::SERVICE_UNAVAILABLE, "router_plugin_required", m)
+            } else {
+                let m = match installed {
+                    Some(pid) => format!(
+                        "没有可用路由：{model}（当前未启用路由插件，可使用「供应商/模型」直连，或在「插件管理」中启用 {pid}）"
+                    ),
+                    None => format!(
+                        "没有可用路由：{model}（当前未启用路由插件，可使用「供应商/模型」直连，或在「插件管理」中安装并启用 router 槽位插件）"
+                    ),
+                };
+                (StatusCode::NOT_FOUND, "model_not_found", m)
             }
-            let msg = match installed_router_id {
-                Some(pid) => format!(
-                    "没有可用路由：{model}（当前未启用路由插件，可使用「供应商/模型」直连，或在「插件管理」中启用 {pid}）"
-                ),
-                None => format!(
-                    "没有可用路由：{model}（当前未启用路由插件，可使用「供应商/模型」直连，或在「插件管理」中安装并启用 router 槽位插件）"
-                ),
-            };
-            tb.trace.error_summary = Some(msg.clone());
-            return (
-                pipeline_error_for(protocol, StatusCode::NOT_FOUND, "model_not_found", msg),
-                default_meta,
-            );
-        }
-        tb.trace.error_summary = Some(format!("没有可用路由：{model}"));
-        return (
-            pipeline_error_for(
-                protocol,
+        } else {
+            (
                 StatusCode::NOT_FOUND,
                 "model_not_found",
                 format!("没有可用路由：{model}"),
-            ),
+            )
+        };
+        tb.trace.error_summary = Some(msg.clone());
+        return (
+            pipeline_error_for(protocol, status, code, msg),
             default_meta,
         );
     }
-    let forward = collect_forward_headers_with_extra(headers, &compiled_table.all_auth_headers);
 
+    let forward = collect_forward_headers_with_extra(headers, &compiled_table.all_auth_headers);
     let route_reasoning_efforts = if is_passthrough {
         Vec::new()
     } else {
@@ -1035,8 +1406,7 @@ async fn proxy_dispatch_with_guard(
                 &mut state, candidate, has_next, guard,
             ))
         };
-        let step = step_fut.await;
-        match step {
+        match step_fut.await {
             CandidateStep::Next => continue,
             CandidateStep::Stop => break,
             CandidateStep::Done(boxed) => {
@@ -1058,14 +1428,10 @@ async fn proxy_dispatch_with_guard(
         report_clear_affinity(&s, &state.outcome_session, "all_candidates_failed").await;
     }
     if !state.attempted_any_candidate && state.last.is_none() {
-        state.tb.trace.error_summary = Some(format!("没有可用路由：{model}"));
+        let msg = format!("没有可用路由：{model}");
+        state.tb.trace.error_summary = Some(msg.clone());
         return (
-            pipeline_error_for(
-                protocol,
-                StatusCode::NOT_FOUND,
-                "model_not_found",
-                format!("没有可用路由：{model}"),
-            ),
+            pipeline_error_for(protocol, StatusCode::NOT_FOUND, "model_not_found", msg),
             default_meta,
         );
     }

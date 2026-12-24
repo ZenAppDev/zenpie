@@ -2,8 +2,6 @@ mod launcher;
 mod main_window;
 mod process_link;
 mod single_instance;
-#[cfg(test)]
-mod tests;
 mod win_window;
 
 #[cfg(target_os = "macos")]

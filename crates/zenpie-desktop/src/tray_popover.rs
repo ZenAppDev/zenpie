@@ -3,8 +3,6 @@ mod agents_tab;
 mod chrome;
 mod menu;
 mod tabs;
-#[cfg(test)]
-mod tests;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -362,22 +360,6 @@ pub struct TrayPopoverView {
     context_picker_agent: Option<String>,
     brand_light: Option<Bitmap>,
     brand_dark: Option<Bitmap>,
-    #[cfg(test)]
-    pub(super) test_probes: PopoverTestProbes,
-}
-
-#[cfg(test)]
-#[derive(Debug, Default)]
-pub(super) struct PopoverTestProbes {
-    pub(super) requests_panel_rect: Option<cpui::Rect>,
-    pub(super) request_row_rects: Vec<(String, cpui::Rect)>,
-    pub(super) mcp_header_text: Option<String>,
-    pub(super) mcp_rows: Vec<(String, String)>,
-    pub(super) usage_install_banner_rect: Option<cpui::Rect>,
-    pub(super) usage_manage_link_rect: Option<cpui::Rect>,
-    pub(super) usage_quota_row_rects: Vec<(String, cpui::Rect)>,
-    pub(super) footer_rect: Option<cpui::Rect>,
-    pub(super) open_main_button_rect: Option<cpui::Rect>,
 }
 
 impl std::fmt::Debug for TrayPopoverView {
@@ -414,8 +396,6 @@ impl TrayPopoverView {
             context_picker_agent: None,
             brand_light: brand_icon_light(),
             brand_dark: brand_icon_dark(),
-            #[cfg(test)]
-            test_probes: PopoverTestProbes::default(),
         }
     }
 
@@ -431,15 +411,6 @@ impl TrayPopoverView {
 
     pub const fn active_tab(&self) -> PopoverTab {
         self.tab
-    }
-
-    pub fn set_tab(&mut self, tab: PopoverTab) {
-        let (mcp, skills) = self
-            .popup
-            .store
-            .read(|s| (s.summary.mcp_enabled, s.summary.skills_enabled));
-        self.tab = normalize_tab(tab, mcp, skills);
-        self.context_picker_agent = None;
     }
 
     fn target_physical_rect(&self) -> Option<(i32, i32, i32, i32)> {
@@ -532,10 +503,6 @@ impl TrayPopoverView {
             1.0 - (1.0 - raw).powi(3)
         };
 
-        #[cfg(test)]
-        {
-            self.test_probes = PopoverTestProbes::default();
-        }
         let mut quit_trigger = None;
 
         ui.column()

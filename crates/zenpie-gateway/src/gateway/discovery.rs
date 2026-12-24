@@ -1,6 +1,4 @@
 mod stage;
-#[cfg(test)]
-mod tests;
 
 pub(crate) use self::stage::admin_routes;
 

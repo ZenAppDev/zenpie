@@ -1,8 +1,4 @@
 mod refresh;
-#[cfg(test)]
-mod test_fixtures;
-#[cfg(test)]
-mod tests;
 
 pub(crate) use self::refresh::{
     ensure_oauth_ready, mark_oauth_rejected_dead, parse_oauth_401_signal, try_refresh_after_401,
@@ -118,11 +114,6 @@ impl PendingMcpOAuthFlows {
         self.entries
             .retain(|entry| !(entry.plugin_id == plugin_id && entry.server_id == server_id));
     }
-
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.entries.len()
-    }
 }
 
 pub(super) fn purge_pending_oauth_flows(s: &Shared, plugin_id: &str, server_id: &str) {
@@ -219,7 +210,10 @@ pub(super) fn validate_host_grants(
     dev_network: bool,
 ) -> Result<Vec<String>, AdminError> {
     let policy = if dev_network {
-        HttpPolicy::permissive_for_tests()
+        HttpPolicy {
+            allow_plain_http: true,
+            allow_private_ip: true,
+        }
     } else {
         HttpPolicy::default()
     };

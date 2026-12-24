@@ -56,10 +56,10 @@ pub fn decode_ws_client_frame(bytes: &[u8]) -> Result<WsClientFrame, String> {
     if kind != FRAME_CLIENT_REQUEST {
         return Err(format!("unknown client frame kind: {kind}"));
     }
-    let id = take_u64(&mut rest, "request id")?;
-    let method_len = usize::from(take_u8(&mut rest, "method len")?);
-    let method = take_utf8(&mut rest, method_len, "method")?;
-    let path_len = usize::try_from(take_u32(&mut rest, "path len")?)
+    let id = u64::from_be_bytes(take_arr(&mut rest, "request id")?);
+    let [method_len] = take_arr(&mut rest, "method len")?;
+    let method = take_utf8(&mut rest, usize::from(method_len), "method")?;
+    let path_len = usize::try_from(u32::from_be_bytes(take_arr(&mut rest, "path len")?))
         .map_err(|_| "path len overflow".to_string())?;
     let path = take_utf8(&mut rest, path_len, "path")?;
     Ok(WsClientFrame::Request {
@@ -95,8 +95,8 @@ pub fn decode_ws_server_frame(bytes: &[u8]) -> Result<WsServerFrame, String> {
         .ok_or_else(|| "empty server frame".to_string())?;
     match kind {
         FRAME_SERVER_RESPONSE => {
-            let id = take_u64(&mut rest, "response id")?;
-            let status = take_u16(&mut rest, "response status")?;
+            let id = u64::from_be_bytes(take_arr(&mut rest, "response id")?);
+            let status = u16::from_be_bytes(take_arr(&mut rest, "response status")?);
             Ok(WsServerFrame::Response {
                 id,
                 status,
@@ -110,36 +110,11 @@ pub fn decode_ws_server_frame(bytes: &[u8]) -> Result<WsServerFrame, String> {
     }
 }
 
-fn take_u8(rest: &mut &[u8], label: &str) -> Result<u8, String> {
-    let (&v, tail) = rest
-        .split_first()
-        .ok_or_else(|| format!("truncated {label}"))?;
-    *rest = tail;
-    Ok(v)
-}
-
-fn take_u16(rest: &mut &[u8], label: &str) -> Result<u16, String> {
-    let slice = take_slice(rest, 2, label)?;
-    let arr: [u8; 2] = slice
+fn take_arr<const N: usize>(rest: &mut &[u8], label: &str) -> Result<[u8; N], String> {
+    let slice = take_slice(rest, N, label)?;
+    slice
         .try_into()
-        .map_err(|_| format!("invalid {label} length"))?;
-    Ok(u16::from_be_bytes(arr))
-}
-
-fn take_u32(rest: &mut &[u8], label: &str) -> Result<u32, String> {
-    let slice = take_slice(rest, 4, label)?;
-    let arr: [u8; 4] = slice
-        .try_into()
-        .map_err(|_| format!("invalid {label} length"))?;
-    Ok(u32::from_be_bytes(arr))
-}
-
-fn take_u64(rest: &mut &[u8], label: &str) -> Result<u64, String> {
-    let slice = take_slice(rest, 8, label)?;
-    let arr: [u8; 8] = slice
-        .try_into()
-        .map_err(|_| format!("invalid {label} length"))?;
-    Ok(u64::from_be_bytes(arr))
+        .map_err(|_| format!("invalid {label} length"))
 }
 
 fn take_slice<'a>(rest: &mut &'a [u8], len: usize, label: &str) -> Result<&'a [u8], String> {

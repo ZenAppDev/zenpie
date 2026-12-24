@@ -83,13 +83,17 @@ impl SlotBus {
     }
 
     pub fn grant(&self, plugin_id: &str, use_slots: &[Slot]) {
-        let mut grants = self.grants.write().unwrap_or_else(PoisonError::into_inner);
-        grants.insert(plugin_id.to_string(), use_slots.iter().copied().collect());
+        self.grants
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(plugin_id.to_string(), use_slots.iter().copied().collect());
     }
 
     pub fn revoke(&self, plugin_id: &str) {
-        let mut grants = self.grants.write().unwrap_or_else(PoisonError::into_inner);
-        grants.remove(plugin_id);
+        self.grants
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(plugin_id);
     }
 
     pub fn activate(
@@ -98,9 +102,7 @@ impl SlotBus {
         plugin_id: &str,
         handler: Arc<dyn SlotHandler>,
     ) -> Result<Option<Retired>, BusError> {
-        self.install(slot, |generation| {
-            Route::ready(slot, plugin_id, generation, handler)
-        })
+        self.install(slot, |g| Route::ready(slot, plugin_id, g, handler))
     }
 
     pub fn activate_lazy(
@@ -109,9 +111,7 @@ impl SlotBus {
         plugin_id: &str,
         factory: HandlerFactory,
     ) -> Result<Option<Retired>, BusError> {
-        self.install(slot, |generation| {
-            Route::lazy(slot, plugin_id, generation, factory)
-        })
+        self.install(slot, |g| Route::lazy(slot, plugin_id, g, factory))
     }
 
     pub fn deactivate(&self, slot: Slot) -> Result<Option<Retired>, BusError> {
@@ -124,8 +124,8 @@ impl SlotBus {
         plugin_id: &str,
         handler: Arc<dyn SlotHandler>,
     ) -> Result<Option<Retired>, BusError> {
-        self.install_multi(slot, plugin_id, |generation| {
-            Route::ready(slot, plugin_id, generation, handler)
+        self.install_multi(slot, plugin_id, |g| {
+            Route::ready(slot, plugin_id, g, handler)
         })
     }
 
@@ -135,8 +135,8 @@ impl SlotBus {
         plugin_id: &str,
         factory: HandlerFactory,
     ) -> Result<Option<Retired>, BusError> {
-        self.install_multi(slot, plugin_id, |generation| {
-            Route::lazy(slot, plugin_id, generation, factory)
+        self.install_multi(slot, plugin_id, |g| {
+            Route::lazy(slot, plugin_id, g, factory)
         })
     }
 
@@ -145,31 +145,23 @@ impl SlotBus {
         slot: Slot,
         plugin_id: &str,
     ) -> Result<Option<Retired>, BusError> {
-        if slot.cardinality() != Cardinality::Multi {
-            return Err(BusError::Plugin(PluginError::invalid_input(format!(
-                "槽位 `{}` 不是多例槽位",
-                slot.as_str()
-            ))));
-        }
+        ensure_multi(slot)?;
         let mut multi = self
             .multi_routes
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        let removed = if let Some(by_plugin) = multi.get_mut(&slot) {
-            let old = by_plugin.remove(plugin_id);
-            if by_plugin.is_empty() {
-                multi.remove(&slot);
-            }
-            old
-        } else {
-            None
+        let (removed, empty) = match multi.get_mut(&slot) {
+            Some(by_plugin) => (by_plugin.remove(plugin_id), by_plugin.is_empty()),
+            None => (None, false),
         };
+        if empty {
+            multi.remove(&slot);
+        }
         Ok(removed.map(Retired::new))
     }
 
     pub fn active(&self, slot: Slot) -> Option<ActiveRoute> {
-        let cell = self.routes.get(exclusive_slot_index(slot)?)?;
-        let route = cell.load_full()?;
+        let route = self.routes.get(exclusive_slot_index(slot)?)?.load_full()?;
         Some(ActiveRoute {
             plugin_id: route.plugin_id.clone(),
             generation: route.generation,
@@ -178,22 +170,18 @@ impl SlotBus {
     }
 
     pub fn active_multi(&self, slot: Slot) -> Vec<String> {
-        let multi = self
-            .multi_routes
+        self.multi_routes
             .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        multi
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&slot)
             .map(|by_plugin| by_plugin.keys().cloned().collect())
             .unwrap_or_default()
     }
 
     pub fn active_multi_generations(&self, slot: Slot) -> Vec<(String, u64)> {
-        let multi = self
-            .multi_routes
+        self.multi_routes
             .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        multi
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&slot)
             .map(|by_plugin| {
                 by_plugin
@@ -208,18 +196,54 @@ impl SlotBus {
         &self.entities
     }
 
-    pub async fn acquire_exclusive(&self, slot: Slot) -> Result<ExclusiveLease, BusError> {
+    fn resolve_exclusive(
+        &self,
+        slot: Slot,
+    ) -> Result<(Arc<Route>, route::InflightGuard), BusError> {
         let cell = self.route_cell(slot)?;
-        let (route, guard) = loop {
+        loop {
             let Some(route) = cell.load_full() else {
                 return Err(BusError::NoActivePlugin(slot));
             };
             let guard = route.enter();
             let current = cell.load();
             if Option::as_ref(&*current).is_some_and(|cur| Arc::ptr_eq(cur, &route)) {
-                break (route, guard);
+                return Ok((route, guard));
             }
+        }
+    }
+
+    fn resolve_multi(
+        &self,
+        slot: Slot,
+        plugin_id: &str,
+    ) -> Result<(Arc<Route>, route::InflightGuard), BusError> {
+        if slot.cardinality() != Cardinality::Multi {
+            return Err(BusError::UnknownSlot(format!(
+                "{}:{plugin_id}",
+                slot.as_str()
+            )));
+        }
+        let multi = self
+            .multi_routes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(route) = multi
+            .get(&slot)
+            .and_then(|by_plugin| by_plugin.get(plugin_id))
+            .cloned()
+        else {
+            return Err(BusError::PluginNotActive {
+                slot,
+                plugin_id: plugin_id.to_string(),
+            });
         };
+        let guard = route.enter();
+        Ok((route, guard))
+    }
+
+    pub async fn acquire_exclusive(&self, slot: Slot) -> Result<ExclusiveLease, BusError> {
+        let (route, guard) = self.resolve_exclusive(slot)?;
         let handler = route.handler().await?;
         Ok(ExclusiveLease::new(
             slot,
@@ -238,10 +262,10 @@ impl SlotBus {
         payload: &[u8],
     ) -> Result<Vec<u8>, BusError> {
         let (parsed, target_id) = parse_raw_slot(slot)?;
-        if let Some(id) = target_id {
-            return self.invoke_multi(ctx, parsed, id, method, payload).await;
+        match target_id {
+            Some(id) => self.invoke_multi(ctx, parsed, id, method, payload).await,
+            None => self.invoke(ctx, parsed, method, payload).await,
         }
-        self.invoke(ctx, parsed, method, payload).await
     }
 
     pub async fn invoke_raw_value(
@@ -252,12 +276,13 @@ impl SlotBus {
         payload: &[u8],
     ) -> Result<serde_json::Value, BusError> {
         let (parsed, target_id) = parse_raw_slot(slot)?;
-        if let Some(id) = target_id {
-            return self
-                .invoke_multi_value(ctx, parsed, id, method, payload)
-                .await;
+        match target_id {
+            Some(id) => {
+                self.invoke_multi_value(ctx, parsed, id, method, payload)
+                    .await
+            }
+            None => self.invoke_value(ctx, parsed, method, payload).await,
         }
-        self.invoke_value(ctx, parsed, method, payload).await
     }
 
     pub async fn invoke_multi_value(
@@ -269,31 +294,8 @@ impl SlotBus {
         payload: &[u8],
     ) -> Result<serde_json::Value, BusError> {
         self.check_grant(ctx, slot)?;
-        if slot.cardinality() != Cardinality::Multi {
-            return Err(BusError::UnknownSlot(format!(
-                "{}:{plugin_id}",
-                slot.as_str()
-            )));
-        }
-        let (route, _guard) = {
-            let multi = self
-                .multi_routes
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
-            let Some(route) = multi
-                .get(&slot)
-                .and_then(|by_plugin| by_plugin.get(plugin_id))
-                .cloned()
-            else {
-                return Err(BusError::PluginNotActive {
-                    slot,
-                    plugin_id: plugin_id.to_string(),
-                });
-            };
-            let guard = route.enter();
-            (route, guard)
-        };
-        self.dispatch_route_value(ctx, route, method, payload).await
+        let (route, _guard) = self.resolve_multi(slot, plugin_id)?;
+        self.dispatch_call(ctx, route, method, payload).await
     }
 
     pub async fn invoke_value(
@@ -304,47 +306,8 @@ impl SlotBus {
         payload: &[u8],
     ) -> Result<serde_json::Value, BusError> {
         self.check_grant(ctx, slot)?;
-        let cell = self.route_cell(slot)?;
-        let (route, _guard) = loop {
-            let Some(route) = cell.load_full() else {
-                return Err(BusError::NoActivePlugin(slot));
-            };
-            let guard = route.enter();
-            let current = cell.load();
-            if Option::as_ref(&*current).is_some_and(|cur| Arc::ptr_eq(cur, &route)) {
-                break (route, guard);
-            }
-        };
-        self.dispatch_route_value(ctx, route, method, payload).await
-    }
-
-    async fn dispatch_route_value(
-        &self,
-        ctx: &CallContext,
-        route: Arc<Route>,
-        method: &str,
-        payload: &[u8],
-    ) -> Result<serde_json::Value, BusError> {
-        if ctx.chain().iter().any(|id| *id == route.plugin_id) {
-            let mut path = ctx.chain().to_vec();
-            path.push(route.plugin_id.clone());
-            return Err(BusError::CycleDetected { path });
-        }
-        if ctx.hops() >= self.max_hops {
-            return Err(BusError::MaxHopsExceeded { max: self.max_hops });
-        }
-        let child = ctx.enter(&route.plugin_id);
-        let call = async {
-            let handler = route.handler().await?;
-            handler.invoke_value(&child, method, payload).await
-        };
-        match child.deadline() {
-            None => call.await,
-            Some(deadline) if deadline <= Instant::now() => Err(BusError::Timeout),
-            Some(deadline) => tokio::time::timeout_at(deadline, call)
-                .await
-                .unwrap_or(Err(BusError::Timeout)),
-        }
+        let (route, _guard) = self.resolve_exclusive(slot)?;
+        self.dispatch_call(ctx, route, method, payload).await
     }
 
     pub async fn invoke_multi(
@@ -356,31 +319,8 @@ impl SlotBus {
         payload: &[u8],
     ) -> Result<Vec<u8>, BusError> {
         self.check_grant(ctx, slot)?;
-        if slot.cardinality() != Cardinality::Multi {
-            return Err(BusError::UnknownSlot(format!(
-                "{}:{plugin_id}",
-                slot.as_str()
-            )));
-        }
-        let (route, _guard) = {
-            let multi = self
-                .multi_routes
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
-            let Some(route) = multi
-                .get(&slot)
-                .and_then(|by_plugin| by_plugin.get(plugin_id))
-                .cloned()
-            else {
-                return Err(BusError::PluginNotActive {
-                    slot,
-                    plugin_id: plugin_id.to_string(),
-                });
-            };
-            let guard = route.enter();
-            (route, guard)
-        };
-        self.dispatch_route(ctx, route, method, payload).await
+        let (route, _guard) = self.resolve_multi(slot, plugin_id)?;
+        self.dispatch_call(ctx, route, method, payload).await
     }
 
     pub async fn invoke(
@@ -391,29 +331,17 @@ impl SlotBus {
         payload: &[u8],
     ) -> Result<Vec<u8>, BusError> {
         self.check_grant(ctx, slot)?;
-        let cell = self.route_cell(slot)?;
-
-        let (route, _guard) = loop {
-            let Some(route) = cell.load_full() else {
-                return Err(BusError::NoActivePlugin(slot));
-            };
-            let guard = route.enter();
-            let current = cell.load();
-            if Option::as_ref(&*current).is_some_and(|cur| Arc::ptr_eq(cur, &route)) {
-                break (route, guard);
-            }
-        };
-
-        self.dispatch_route(ctx, route, method, payload).await
+        let (route, _guard) = self.resolve_exclusive(slot)?;
+        self.dispatch_call(ctx, route, method, payload).await
     }
 
-    async fn dispatch_route(
+    async fn dispatch_call<T: FromBusOutput>(
         &self,
         ctx: &CallContext,
         route: Arc<Route>,
         method: &str,
         payload: &[u8],
-    ) -> Result<Vec<u8>, BusError> {
+    ) -> Result<T, BusError> {
         if ctx.chain().iter().any(|id| *id == route.plugin_id) {
             let mut path = ctx.chain().to_vec();
             path.push(route.plugin_id.clone());
@@ -422,16 +350,15 @@ impl SlotBus {
         if ctx.hops() >= self.max_hops {
             return Err(BusError::MaxHopsExceeded { max: self.max_hops });
         }
-
         let child = ctx.enter(&route.plugin_id);
-        let call = async {
+        let fut = async {
             let handler = route.handler().await?;
-            handler.invoke(&child, method, payload).await
+            T::invoke(&*handler, &child, method, payload).await
         };
         match child.deadline() {
-            None => call.await,
+            None => fut.await,
             Some(deadline) if deadline <= Instant::now() => Err(BusError::Timeout),
-            Some(deadline) => tokio::time::timeout_at(deadline, call)
+            Some(deadline) => tokio::time::timeout_at(deadline, fut)
                 .await
                 .unwrap_or(Err(BusError::Timeout)),
         }
@@ -443,12 +370,7 @@ impl SlotBus {
         plugin_id: &str,
         build: impl FnOnce(u64) -> Route,
     ) -> Result<Option<Retired>, BusError> {
-        if slot.cardinality() != Cardinality::Multi {
-            return Err(BusError::Plugin(PluginError::invalid_input(format!(
-                "槽位 `{}` 不是多例槽位",
-                slot.as_str()
-            ))));
-        }
+        ensure_multi(slot)?;
         let generation = self.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let mut multi = self
             .multi_routes
@@ -498,6 +420,16 @@ impl SlotBus {
     }
 }
 
+fn ensure_multi(slot: Slot) -> Result<(), BusError> {
+    if slot.cardinality() != Cardinality::Multi {
+        return Err(BusError::Plugin(PluginError::invalid_input(format!(
+            "槽位 `{}` 不是多例槽位",
+            slot.as_str()
+        ))));
+    }
+    Ok(())
+}
+
 fn parse_raw_slot(slot: &str) -> Result<(Slot, Option<&str>), BusError> {
     if let Some((slot_name, plugin_id)) = slot.split_once(':') {
         let parsed =
@@ -510,4 +442,35 @@ fn parse_raw_slot(slot: &str) -> Result<(Slot, Option<&str>), BusError> {
     }
     let parsed = Slot::parse(slot).ok_or_else(|| BusError::UnknownSlot(slot.to_string()))?;
     Ok((parsed, None))
+}
+
+trait FromBusOutput: Sized {
+    fn invoke<'a>(
+        handler: &'a dyn SlotHandler,
+        ctx: &'a CallContext,
+        method: &'a str,
+        payload: &'a [u8],
+    ) -> BoxFuture<'a, Result<Self, BusError>>;
+}
+
+impl FromBusOutput for Vec<u8> {
+    fn invoke<'a>(
+        handler: &'a dyn SlotHandler,
+        ctx: &'a CallContext,
+        method: &'a str,
+        payload: &'a [u8],
+    ) -> BoxFuture<'a, Result<Self, BusError>> {
+        handler.invoke(ctx, method, payload)
+    }
+}
+
+impl FromBusOutput for serde_json::Value {
+    fn invoke<'a>(
+        handler: &'a dyn SlotHandler,
+        ctx: &'a CallContext,
+        method: &'a str,
+        payload: &'a [u8],
+    ) -> BoxFuture<'a, Result<Self, BusError>> {
+        handler.invoke_value(ctx, method, payload)
+    }
 }

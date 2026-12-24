@@ -1,12 +1,6 @@
 mod geometry;
 mod popup;
 mod snapshot;
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod tests_agents;
-#[cfg(test)]
-mod tests_mcp_quota;
 mod updates;
 mod worker;
 

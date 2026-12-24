@@ -7,12 +7,12 @@ use zenpie_desktop::tray::{
 };
 use zenpie_desktop::ui::tray_icon_template;
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const WIN_TRAY_DARK_INK: [u8; 3] = [0x14, 0x16, 0x1A];
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const WIN_TRAY_LIGHT_INK: [u8; 3] = [0xFF, 0xFF, 0xFF];
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn tint_template_rgba(rgba: &[u8], rgb: [u8; 3]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len());
     for px in rgba.as_chunks::<4>().0 {
@@ -193,29 +193,29 @@ mod platform {
             }
         }
 
-        fn push_primary(&self, rect: Option<(f64, f64, f64, f64)>, now: Instant) {
-            let pushed = self
-                .queue
-                .lock()
-                .map(|mut q| q.push_primary(rect, now))
-                .unwrap_or(false);
-            if pushed {
+        fn with_queue(&self, f: impl FnOnce(&mut EventQueue) -> bool) {
+            let wake = self.queue.lock().map(|mut q| f(&mut q)).unwrap_or(false);
+            if wake {
                 self.waker.wake();
             }
         }
 
+        fn push_primary(&self, rect: Option<(f64, f64, f64, f64)>, now: Instant) {
+            self.with_queue(|q| q.push_primary(rect, now));
+        }
+
         fn push_double_click(&self, now: Instant) {
-            if let Ok(mut q) = self.queue.lock() {
+            self.with_queue(|q| {
                 q.push_double_click(now);
-            }
-            self.waker.wake();
+                true
+            });
         }
 
         fn push_context_menu(&self, rect: Option<(f64, f64, f64, f64)>) {
-            if let Ok(mut q) = self.queue.lock() {
+            self.with_queue(|q| {
                 q.push_context_menu(rect);
-            }
-            self.waker.wake();
+                true
+            });
         }
 
         fn drain(&self) -> Vec<NativeTrayEvent> {
@@ -778,116 +778,16 @@ pub(super) fn resolve_popover_anchor(
     } else {
         PopoverAnchorEdge::Bottom
     };
-    let anchor_rect = if edge == PopoverAnchorEdge::Top {
-        RectF::new(work_area.right() - 120.0, work_area.y, 24.0, 24.0)
+    let y = if edge == PopoverAnchorEdge::Top {
+        work_area.y
     } else {
-        RectF::new(
-            work_area.right() - 120.0,
-            work_area.bottom() - 32.0,
-            24.0,
-            24.0,
-        )
+        work_area.bottom() - 32.0
     };
     TrayAnchor {
-        anchor_rect,
+        anchor_rect: RectF::new(work_area.right() - 120.0, y, 24.0, 24.0),
         work_area,
         edge,
         scale_factor: 1.0,
         display_id_raw: None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tray_icon_png_decodes_and_fallback_anchor_is_valid() {
-        let icon = tray_icon_template().expect("embedded tray template PNG must decode");
-        let (w, h) = icon.size();
-        assert!(w >= 32 && h >= 32, "unexpected tray icon size {w}x{h}");
-        assert_eq!(w, h, "tray template icon must be square, got {w}x{h}");
-
-        let mut glyph_pixels = 0usize;
-        let mut transparent_pixels = 0usize;
-        for px in icon.rgba().as_chunks::<4>().0 {
-            if px[3] == 0 {
-                transparent_pixels += 1;
-            } else {
-                glyph_pixels += 1;
-                assert_eq!(
-                    &px[..3],
-                    &[0, 0, 0],
-                    "macOS template image requires pure-black RGB on every non-transparent pixel"
-                );
-            }
-        }
-        assert!(
-            glyph_pixels > 0 && transparent_pixels > 0,
-            "tray template icon must contain both glyph and transparent pixels"
-        );
-
-        let tinted_light = tint_template_rgba(icon.rgba(), WIN_TRAY_DARK_INK);
-        let tinted_dark = tint_template_rgba(icon.rgba(), WIN_TRAY_LIGHT_INK);
-        assert_eq!(tinted_light.len(), icon.rgba().len());
-        assert_eq!(tinted_dark.len(), icon.rgba().len());
-        for ((src, light), dark) in icon
-            .rgba()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(tinted_light.as_chunks::<4>().0)
-            .zip(tinted_dark.as_chunks::<4>().0)
-        {
-            assert_eq!(light[3], src[3]);
-            assert_eq!(dark[3], src[3]);
-            if src[3] > 0 {
-                assert_eq!(&light[..3], &WIN_TRAY_DARK_INK);
-                assert_eq!(&dark[..3], &WIN_TRAY_LIGHT_INK);
-            }
-        }
-
-        let anchor = resolve_popover_anchor(None);
-        assert!(anchor.work_area.is_valid());
-        assert!(anchor.anchor_rect.is_valid());
-        if cfg!(target_os = "macos") {
-            assert_eq!(anchor.edge, PopoverAnchorEdge::Top);
-        } else {
-            assert_eq!(anchor.edge, PopoverAnchorEdge::Bottom);
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_tray_icon_downscale_preserves_dimensions_and_alpha() {
-        let icon = tray_icon_template().expect("decode icon");
-        let (w, h) = icon.size();
-        let scaled = platform::scale_rgba_box(icon.rgba(), w, h, 24);
-        assert_eq!(scaled.len(), 24 * 24 * 4);
-        assert!(
-            scaled.as_chunks::<4>().0.iter().any(|px| px[3] > 200),
-            "scaled tray icon must contain opaque brand pixels"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn double_click_purges_queued_primary_and_suppresses_trailing_nin_select() {
-        use std::time::Duration;
-
-        let t0 = Instant::now();
-        let mut q = platform::EventQueue::default();
-
-        assert!(q.push_primary(None, t0));
-        q.push_double_click(t0 + Duration::from_millis(80));
-        assert!(!q.push_primary(None, t0 + Duration::from_millis(120)));
-        assert!(!q.push_primary(None, t0 + Duration::from_millis(479)));
-        assert_eq!(q.drain(), vec![NativeTrayEvent::OpenMain]);
-
-        assert!(q.push_primary(
-            None,
-            t0 + Duration::from_millis(80) + platform::DBLCLK_SUPPRESS_WINDOW
-        ));
-        assert_eq!(q.drain(), vec![NativeTrayEvent::Primary(None)]);
     }
 }

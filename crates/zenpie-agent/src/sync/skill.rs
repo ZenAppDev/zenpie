@@ -85,6 +85,10 @@ pub(super) struct StatCache {
 }
 
 impl StatCache {
+    fn lock_entries(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, StatEntry>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(super) fn hash_file(
         &self,
         path: &Path,
@@ -104,13 +108,9 @@ impl StatCache {
         let stat = FileStat::from_meta(&meta);
         if let Some(st) = stat
             && !st.is_racy_clean(zenpie_x::now_unix_secs())
+            && let Some(hit) = self.lock_entries().get(path).filter(|h| h.stat == st)
         {
-            let guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(hit) = guard.get(path)
-                && hit.stat == st
-            {
-                return Ok(Some((hit.sha256.clone(), st.len, hit.is_binary)));
-            }
+            return Ok(Some((hit.sha256.clone(), st.len, hit.is_binary)));
         }
 
         let (sha256, len, is_binary) = stream_hash_and_probe(path)?;
@@ -131,10 +131,10 @@ impl StatCache {
         let Ok(meta) = fs::symlink_metadata(path) else {
             return;
         };
-        if is_symlink_or_junction(path, &meta) || !meta.file_type().is_file() {
-            return;
-        }
-        if let Some(stat) = FileStat::from_meta(&meta) {
+        if !is_symlink_or_junction(path, &meta)
+            && meta.file_type().is_file()
+            && let Some(stat) = FileStat::from_meta(&meta)
+        {
             self.insert(
                 path.to_path_buf(),
                 StatEntry {
@@ -147,14 +147,11 @@ impl StatCache {
     }
 
     pub(super) fn invalidate(&self, path: &Path) {
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(path);
+        self.lock_entries().remove(path);
     }
 
     fn insert(&self, path: PathBuf, entry: StatEntry) {
-        let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.lock_entries();
         if guard.len() >= MAX_STAT_CACHE_ENTRIES {
             guard.clear();
         }
@@ -604,24 +601,15 @@ impl super::SyncExecutor {
                 .skills_root
                 .as_deref()
                 .ok_or_else(|| SyncError::Denied("受管技能库目录未配置".into()))?;
-
-            if let Some(src_rel) = source {
-                let src_dir = resolve_source_dir_under(skills_root, src_rel)?;
-                let mut budget = WalkBudget {
-                    stat_cache: &self.stat_cache,
-                    skill_files: 0,
-                    skill_bytes: 0,
-                    total_files: &mut total_files,
-                    total_bytes: &mut total_bytes,
-                };
-                walk_source_dir(&src_dir, "", "", 0, &mut budget, &mut desired)?;
-            }
-
-            for (mount_prefix, src_rel) in mounts {
-                let clean_prefix = mount_prefix.trim_end_matches('/');
-                if !is_safe_target_rel_path(clean_prefix) {
+            let sources = source.map(|s| ("", s)).into_iter().chain(
+                mounts
+                    .iter()
+                    .map(|(k, v)| (k.trim_end_matches('/'), v.as_str())),
+            );
+            for (prefix, src_rel) in sources {
+                if !prefix.is_empty() && !is_safe_target_rel_path(prefix) {
                     return Err(SyncError::Denied(format!(
-                        "Skill 挂载前缀 {mount_prefix:?} 不合法"
+                        "Skill 挂载前缀 {prefix:?} 不合法"
                     )));
                 }
                 let src_dir = resolve_source_dir_under(skills_root, src_rel)?;
@@ -632,7 +620,7 @@ impl super::SyncExecutor {
                     total_files: &mut total_files,
                     total_bytes: &mut total_bytes,
                 };
-                walk_source_dir(&src_dir, clean_prefix, "", 0, &mut budget, &mut desired)?;
+                walk_source_dir(&src_dir, prefix, "", 0, &mut budget, &mut desired)?;
             }
         }
 

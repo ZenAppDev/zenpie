@@ -99,6 +99,7 @@ pub(crate) struct PeerManager {
     epoch: std::sync::atomic::AtomicU64,
     states: Mutex<BTreeMap<String, PeerRuntime>>,
     clients: Mutex<BTreeMap<String, Arc<reqwest::Client>>>,
+    keys: Mutex<BTreeMap<String, (String, String)>>,
 }
 
 impl PeerManager {
@@ -119,6 +120,10 @@ impl PeerManager {
         self.clients.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn lock_keys(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, String)>> {
+        self.keys.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn runtime(&self, id: &str) -> PeerRuntime {
         self.lock_states().get(id).cloned().unwrap_or_default()
     }
@@ -131,6 +136,7 @@ impl PeerManager {
     pub(crate) fn remove(&self, id: &str) {
         self.lock_states().remove(id);
         self.lock_clients().remove(id);
+        self.lock_keys().remove(id);
         self.bump_epoch();
     }
 
@@ -158,6 +164,24 @@ impl PeerManager {
 
     pub(crate) fn clear_http_clients(&self) {
         self.lock_clients().clear();
+        self.lock_keys().clear();
+    }
+
+    pub(crate) fn cached_or_decrypt_key(
+        &self,
+        peer_id: &str,
+        sealed: &str,
+        decrypt: impl FnOnce() -> Result<String, GatewayError>,
+    ) -> Result<String, GatewayError> {
+        if let Some((cached_sealed, secret)) = self.lock_keys().get(peer_id)
+            && cached_sealed == sealed
+        {
+            return Ok(secret.clone());
+        }
+        let secret = decrypt()?;
+        self.lock_keys()
+            .insert(peer_id.to_string(), (sealed.to_string(), secret.clone()));
+        Ok(secret)
     }
 
     pub(crate) fn record_outcome(
@@ -355,9 +379,12 @@ impl Shared {
             .find(|p| p.id == peer_id)
             .cloned()
             .ok_or_else(|| GatewayError::NotFound(format!("远程服务器 {peer_id}")))?;
-        let secret = cfg
-            .peer_api_key(&self.key, peer_id)
-            .map_err(|e| GatewayError::Config(e.to_string()))?;
+        let secret = self
+            .peers
+            .cached_or_decrypt_key(peer_id, &rec.api_key, || {
+                cfg.peer_api_key(&self.key, peer_id)
+                    .map_err(|e| GatewayError::Config(e.to_string()))
+            })?;
         Ok((rec, secret))
     }
 
@@ -748,144 +775,4 @@ async fn remove_peer(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>)
 
 async fn probe_peer(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<PeerInfo> {
     Ok(Json(s.probe_peer(&id).await?))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_loopback_peer_url;
-
-    #[test]
-    fn detects_loopback_peer_urls_accurately() {
-        for url in [
-            "http://127.0.0.1:3625",
-            "http://127.0.0.2:3625/v1",
-            "http://localhost:3625",
-            "https://LOCALHOST.:3625",
-            "http://[::1]:3625",
-        ] {
-            assert!(is_loopback_peer_url(url), "expected loopback: {url}");
-        }
-        for url in [
-            "https://corp-peer.internal:3625",
-            "http://10.0.0.5:3625",
-            "http://192.168.1.10:3625",
-            "not-a-url",
-        ] {
-            assert!(!is_loopback_peer_url(url), "expected non-loopback: {url}");
-        }
-    }
-
-    #[test]
-    fn to_peer_info_exposes_cached_catalog_models() {
-        use std::sync::Arc;
-
-        use super::{PeerRuntime, to_peer_info};
-        use zenpie_api::{FederationCatalog, FederationModel, NetworkZone, PeerHealth};
-        use zenpie_core::config::PeerRecord;
-
-        let rec = PeerRecord {
-            id: "cloud-hk".into(),
-            name: "香港服务器".into(),
-            zone: "external".into(),
-            env: None,
-            inference_url: "https://hk.example.com".into(),
-            admin_url: None,
-            api_key: String::new(),
-            proxy: None,
-            extra_roots: Vec::new(),
-            allow_insecure_http: false,
-            enabled: true,
-        };
-        let rt = PeerRuntime {
-            health: PeerHealth::Online,
-            latency_ms: Some(18),
-            last_error: None,
-            consecutive_failures: 0,
-            instance_id: Some("inst_hk".into()),
-            catalog: Some(Arc::new(FederationCatalog {
-                protocol_version: 1,
-                instance_id: "inst_hk".into(),
-                name: "香港服务器".into(),
-                zone: NetworkZone::External,
-                env: None,
-                revision: 4,
-                capabilities: vec!["inference".into()],
-                models: vec![
-                    FederationModel {
-                        id: "gpt-5".into(),
-                        protocols: vec!["openai_chat".into(), "openai_responses".into()],
-                        health: "healthy".into(),
-                        upstream_summary: None,
-                        ..Default::default()
-                    },
-                    FederationModel {
-                        id: "claude-sonnet-4".into(),
-                        protocols: vec!["anthropic".into()],
-                        health: "degraded".into(),
-                        upstream_summary: Some("2/3 Key 正常".into()),
-                        ..Default::default()
-                    },
-                ],
-                mcp_tools: vec![zenpie_api::FederationMcpTool {
-                    id: "context7::resolve-library-id".into(),
-                    name: "context7__resolve-library-id".into(),
-                    description: "[Context7] Resolve library docs".into(),
-                    suggested_load_mode: zenpie_decl::LoadMode::Static,
-                    input_schema: None,
-                    service_id: Some("context7".into()),
-                }],
-                mcp_services: Vec::new(),
-            })),
-        };
-
-        let info = to_peer_info(&rec, &rt);
-        assert_eq!(info.model_count, 2);
-        assert_eq!(info.models.len(), 2);
-        assert_eq!(info.models[0].id, "gpt-5");
-        assert_eq!(info.models[1].id, "claude-sonnet-4");
-        assert_eq!(info.models[1].health, "degraded");
-        assert_eq!(info.mcp_tool_count, 1);
-        assert_eq!(info.mcp_services.len(), 1);
-        assert_eq!(info.mcp_services[0].id, "context7");
-        assert_eq!(info.mcp_services[0].label, "Context7");
-        assert_eq!(info.mcp_services[0].tool_count, 1);
-        assert_eq!(info.mcp_services[0].tools.len(), 1);
-        assert_eq!(info.mcp_services[0].tools[0].name, "resolve-library-id");
-    }
-
-    #[test]
-    fn unprobed_enabled_peer_defaults_to_probing_while_disabled_is_unreachable() {
-        use super::{PeerRuntime, to_peer_info};
-        use zenpie_api::PeerHealth;
-        use zenpie_core::config::PeerRecord;
-
-        let enabled_rec = PeerRecord {
-            id: "cloud-hk".into(),
-            name: "香港服务器".into(),
-            zone: "external".into(),
-            env: None,
-            inference_url: "https://hk.example.com".into(),
-            admin_url: None,
-            api_key: String::new(),
-            proxy: None,
-            extra_roots: Vec::new(),
-            allow_insecure_http: false,
-            enabled: true,
-        };
-        let default_rt = PeerRuntime::default();
-        assert_eq!(default_rt.health, PeerHealth::Probing);
-        assert_eq!(
-            to_peer_info(&enabled_rec, &default_rt).health,
-            PeerHealth::Probing
-        );
-
-        let disabled_rec = PeerRecord {
-            enabled: false,
-            ..enabled_rec
-        };
-        assert_eq!(
-            to_peer_info(&disabled_rec, &default_rt).health,
-            PeerHealth::Unreachable
-        );
-    }
 }

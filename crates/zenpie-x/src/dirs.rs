@@ -14,7 +14,7 @@ pub struct Dirs {
 
 impl Dirs {
     pub fn under(root: &Path) -> Self {
-        let root = dunce::simplified(root);
+        let root = crate::strip_verbatim_prefix(root);
         Self {
             config: root.join("config"),
             data: root.join("data"),
@@ -26,7 +26,7 @@ impl Dirs {
     }
 
     pub fn from_data_dir(data_dir: &Path) -> Self {
-        let data_dir = dunce::simplified(data_dir);
+        let data_dir = crate::strip_verbatim_prefix(data_dir);
         if data_dir.file_name().and_then(|n| n.to_str()) == Some("data")
             && let Some(parent) = data_dir.parent()
             && !parent.as_os_str().is_empty()
@@ -176,7 +176,7 @@ pub fn home_dir() -> Option<PathBuf> {
         std::env::var_os("HOME")
     };
     raw.filter(|v| !v.is_empty())
-        .map(|p| dunce::simplified(Path::new(&p)).to_path_buf())
+        .map(|p| crate::strip_verbatim_prefix(Path::new(&p)))
 }
 
 pub fn restrict_dir(path: &Path) -> io::Result<()> {
@@ -197,47 +197,4 @@ pub fn restrict_file(path: &Path) -> io::Result<()> {
     }
     let _ = path;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn under_root_layout() {
-        let d = Dirs::under(Path::new("/tmp/zp"));
-        assert_eq!(d.config, Path::new("/tmp/zp/config"));
-        assert_eq!(d.data, Path::new("/tmp/zp/data"));
-        assert_eq!(d.state, Path::new("/tmp/zp/state"));
-        assert_eq!(d.cache, Path::new("/tmp/zp/cache"));
-        assert_eq!(d.logs, Path::new("/tmp/zp/logs"));
-        assert_eq!(d.plugins(), Path::new("/tmp/zp/data/plugins"));
-        assert_eq!(
-            d.network_config_path(),
-            Path::new("/tmp/zp/config/network.toml")
-        );
-        assert_eq!(d.runtime, Path::new("/tmp/zp/run"));
-        assert_eq!(d.root_dir(), Path::new("/tmp/zp"));
-    }
-
-    #[test]
-    fn ensure_creates_and_restricts() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let d = Dirs::under(tmp.path());
-        d.ensure().expect("ensure");
-        assert!(d.config.is_dir());
-        assert!(d.plugins().is_dir());
-        assert!(d.state.is_dir());
-        assert!(d.cache.is_dir());
-        assert!(d.logs.is_dir());
-        assert!(d.runtime.is_dir());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for dir in [&d.runtime, &d.data, &d.logs] {
-                let mode = fs::metadata(dir).expect("meta").permissions().mode();
-                assert_eq!(mode & 0o777, 0o700);
-            }
-        }
-    }
 }

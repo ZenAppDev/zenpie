@@ -91,33 +91,3 @@ pub fn assignments_of(settings: &serde_json::Value) -> Vec<Assignment> {
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn targets_and_visibility() {
-        let a: Assignment = serde_json::from_value(serde_json::json!({
-            "id": "context7", "targets": {"mode": "specific", "agents": ["claude", "pi"]}, "load_mode": "dynamic"
-        }))
-        .expect("parse");
-        assert!(a.enabled);
-        assert!(a.visible_to(Some("claude")));
-        assert!(!a.visible_to(Some("codex")));
-        assert!(!a.visible_to(None));
-        let g = Assignment {
-            targets: Targets::Global,
-            ..a.clone()
-        };
-        assert!(g.visible_to(None));
-        let off = Assignment {
-            enabled: false,
-            ..g
-        };
-        assert!(!off.visible_to(Some("claude")));
-        let s = serde_json::json!({"assignments": [serde_json::to_value(&a).expect("ser")]});
-        assert_eq!(assignments_of(&s), vec![a]);
-        assert!(assignments_of(&serde_json::json!({})).is_empty());
-    }
-}

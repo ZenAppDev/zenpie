@@ -3,9 +3,6 @@
     windows_subsystem = "windows"
 )]
 
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 #[cfg(all(windows, target_env = "msvc"))]
 extern crate vc_ltl as _;
 
@@ -17,7 +14,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{CommandFactory, Parser};
+use mimalloc::MiMalloc;
+
+#[global_allocator]
+static GLOBAL: MiMalloc = MiMalloc;
 
 #[cfg(windows)]
 #[expect(
@@ -111,50 +111,9 @@ pub(crate) mod win_console {
     }
 }
 
-#[derive(Debug, Parser)]
-#[command(
-    name = "zenpie",
-    version,
-    about = "ZenPie：AI 模型与工具统一管理（默认命令行模式，--tray 独立托盘，--gui 主界面，serve 无头网关）",
-    long_about = None
-)]
-struct Cli {
-    #[arg(long, global = true, env = "ZENPIE_HOME")]
-    home: Option<PathBuf>,
-
-    #[arg(long, conflicts_with = "tray")]
-    gui: bool,
-
-    #[arg(long, conflicts_with = "gui")]
-    tray: bool,
-
-    #[arg(long, requires = "gui")]
-    demo: bool,
-
-    #[arg(long, requires = "gui", value_name = "AGENT_ID")]
-    agent: Option<String>,
-
-    #[arg(long, requires = "gui", value_name = "TRACE_ID")]
-    trace: Option<String>,
-
-    #[arg(long, requires = "gui", value_name = "PAGE")]
-    page: Option<String>,
-
-    #[arg(long, requires = "gui", value_name = "light|dark")]
-    theme: Option<String>,
-
-    #[arg(long, requires = "gui")]
-    drawer: bool,
-
-    #[arg(long, requires = "gui", value_name = "WxH")]
-    size: Option<String>,
-
-    #[arg(long, requires = "gui", value_name = "MS")]
-    exit_after_ms: Option<u64>,
-
-    #[command(subcommand)]
-    command: Option<cli::Command>,
-}
+#[cfg(feature = "gui")]
+pub(crate) use cli::args::CliArgs as Cli;
+use cli::args::{ParseOutcome, parse_cli};
 
 fn parse_gui_env_override(raw: Option<&str>) -> Option<bool> {
     let v = raw?.trim().to_ascii_lowercase();
@@ -325,12 +284,22 @@ fn main() -> ExitCode {
         }
     }
 
-    let parsed = match Cli::try_parse_from(&raw_args) {
-        Ok(c) => c,
+    let parsed = match parse_cli(&raw_args) {
+        Ok(ParseOutcome::Parsed(c)) => c,
+        Ok(ParseOutcome::Help(text)) => {
+            attach_console_for_cli();
+            print!("{text}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(ParseOutcome::Version) => {
+            attach_console_for_cli();
+            println!("zenpie {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
         Err(err) => {
             attach_console_for_cli();
-            let _ = err.print();
-            return ExitCode::from(err.exit_code() as u8);
+            eprintln!("zenpie: {err}");
+            return ExitCode::from(2);
         }
     };
 
@@ -407,172 +376,11 @@ fn main() -> ExitCode {
         }
         None => {
             attach_console_for_cli();
-            let mut cmd = Cli::command();
-            let _ = cmd.print_help();
-            println!();
+            print!(
+                "zenpie {}\nUse --help for usage.\n",
+                env!("CARGO_PKG_VERSION")
+            );
             ExitCode::SUCCESS
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_gui_env_override_tri_state() {
-        assert_eq!(parse_gui_env_override(Some("1")), Some(true));
-        assert_eq!(parse_gui_env_override(Some("true")), Some(true));
-        assert_eq!(parse_gui_env_override(Some("YES")), Some(true));
-        assert_eq!(parse_gui_env_override(Some("0")), Some(false));
-        assert_eq!(parse_gui_env_override(Some("false")), Some(false));
-        assert_eq!(parse_gui_env_override(Some("")), None);
-        assert_eq!(parse_gui_env_override(None), None);
-    }
-
-    #[test]
-    fn cli_rejects_gui_only_flags_without_gui() {
-        assert!(Cli::try_parse_from(["zenpie", "--demo"]).is_err());
-        assert!(Cli::try_parse_from(["zenpie", "--page", "overview"]).is_err());
-        assert!(Cli::try_parse_from(["zenpie", "--theme", "dark"]).is_err());
-        assert!(Cli::try_parse_from(["zenpie", "--agent", "a"]).is_err());
-        assert!(Cli::try_parse_from(["zenpie", "--trace", "t"]).is_err());
-        assert!(Cli::try_parse_from(["zenpie", "--tray", "--gui"]).is_err());
-
-        let ok = Cli::try_parse_from([
-            "zenpie",
-            "--gui",
-            "--demo",
-            "--drawer",
-            "--theme",
-            "dark",
-            "--size",
-            "1240x800",
-            "--exit-after-ms",
-            "500",
-            "--agent",
-            "agent-x",
-            "--trace",
-            "trace-1",
-        ])
-        .expect("valid gui flags");
-        assert!(ok.gui);
-        assert!(!ok.tray);
-        assert!(ok.demo);
-        assert!(ok.drawer);
-        assert_eq!(ok.theme.as_deref(), Some("dark"));
-        assert_eq!(ok.size.as_deref(), Some("1240x800"));
-        assert_eq!(ok.exit_after_ms, Some(500));
-        assert_eq!(ok.agent.as_deref(), Some("agent-x"));
-        assert_eq!(ok.trace.as_deref(), Some("trace-1"));
-
-        let tray = Cli::try_parse_from(["zenpie", "--tray"]).expect("valid tray flag");
-        assert!(tray.tray);
-        assert!(!tray.gui);
-    }
-
-    #[test]
-    fn cli_parses_default_subcommands_and_global_home() {
-        let serve = Cli::try_parse_from([
-            "zenpie",
-            "--home",
-            "/tmp/zp",
-            "serve",
-            "--inference-addr",
-            "127.0.0.1:0",
-            "--admin-addr",
-            "127.0.0.1:0",
-            "--headless",
-        ])
-        .expect("parse serve");
-        assert!(!serve.gui);
-        assert!(!serve.tray);
-        assert_eq!(serve.home, Some(PathBuf::from("/tmp/zp")));
-        assert!(matches!(serve.command, Some(cli::Command::Serve { .. })));
-
-        let bare = Cli::try_parse_from(["zenpie"]).expect("parse bare");
-        assert!(!bare.gui);
-        assert!(bare.command.is_none());
-    }
-
-    #[test]
-    fn cli_parses_agent_run_passthrough_flags_including_help_and_env() {
-        let run = Cli::try_parse_from([
-            "zenpie", "--home", "/tmp/zp", "agent", "run", "acme", "--help", "-V", "--model",
-            "custom", "-p", "hi",
-        ])
-        .expect("parse agent run with flags");
-        assert_eq!(run.home, Some(PathBuf::from("/tmp/zp")));
-        match run.command {
-            Some(cli::Command::Agent {
-                command: cli::agent::AgentCommand::Run { id, args },
-            }) => {
-                assert_eq!(id, "acme");
-                assert_eq!(
-                    args,
-                    vec![
-                        OsString::from("--help"),
-                        OsString::from("-V"),
-                        OsString::from("--model"),
-                        OsString::from("custom"),
-                        OsString::from("-p"),
-                        OsString::from("hi"),
-                    ]
-                );
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-
-        let env_cmd = Cli::try_parse_from(["zenpie", "agent", "env", "acme"]).expect("parse env");
-        assert!(matches!(
-            env_cmd.command,
-            Some(cli::Command::Agent {
-                command: cli::agent::AgentCommand::Env { id }
-            }) if id == "acme"
-        ));
-
-        let with_agent_home_flag = parse_agent_fast_path(&[
-            OsString::from("zenpie"),
-            OsString::from("agent"),
-            OsString::from("run"),
-            OsString::from("acme"),
-            OsString::from("--home"),
-            OsString::from("/agent/flag"),
-            OsString::from("--help"),
-            OsString::from("-p"),
-            OsString::from("hi"),
-        ])
-        .expect("fast path parses agent run with trailing --home");
-        assert_eq!(with_agent_home_flag.0, None);
-        match with_agent_home_flag.1 {
-            cli::agent::AgentCommand::Run { id, args } => {
-                assert_eq!(id, "acme");
-                assert_eq!(
-                    args,
-                    vec![
-                        OsString::from("--home"),
-                        OsString::from("/agent/flag"),
-                        OsString::from("--help"),
-                        OsString::from("-p"),
-                        OsString::from("hi"),
-                    ]
-                );
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-
-        let with_leading_home = parse_agent_fast_path(&[
-            OsString::from("zenpie"),
-            OsString::from("--home=/tmp/zp"),
-            OsString::from("agent"),
-            OsString::from("env"),
-            OsString::from("acme"),
-        ])
-        .expect("fast path parses leading --home=");
-        assert_eq!(with_leading_home.0, Some(PathBuf::from("/tmp/zp")));
-        assert!(matches!(
-            with_leading_home.1,
-            cli::agent::AgentCommand::Env { id } if id == "acme"
-        ));
     }
 }

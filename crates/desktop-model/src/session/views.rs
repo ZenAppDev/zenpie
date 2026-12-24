@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::client::AdminClient;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
@@ -15,6 +14,7 @@ pub use super::runtime_views::{
     push_monitor_views, push_runtime_views, spawn_external_skills_scan,
 };
 use super::{LiveAgentRow, OtaSnapshot, Update};
+use crate::client::AdminClient;
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore};
 use crate::matrix::{Capability, Matrix, MatrixRow};
 use crate::shell::CapabilityPlugin;
@@ -42,32 +42,25 @@ pub fn derive_remote_agent_ids(
             ids.insert(key);
         }
     };
-
     for row in rows {
         if let zenpie_decl::Targets::Specific { agents } = &row.assignment.targets {
-            for raw in agents {
-                insert(raw);
-            }
+            agents.iter().for_each(|raw| insert(raw));
         }
     }
     if let Some(policies) = agent_policies {
-        for plugin_id in policies.policies.keys() {
-            insert(plugin_id);
-        }
+        policies.policies.keys().for_each(|k| insert(k));
     }
     if let Some(mp) = model_policy {
-        for key in mp
-            .per_agent_max_context_tokens
+        mp.per_agent_max_context_tokens
             .keys()
             .chain(mp.per_agent_reasoning_effort.keys())
-        {
-            insert(key);
-        }
+            .for_each(|k| insert(k));
     }
-    for plugin in plugins {
-        if plugin.slots.iter().any(|s| s.slot == "agent") {
-            insert(&plugin.id);
-        }
+    for plugin in plugins
+        .iter()
+        .filter(|p| p.slots.iter().any(|s| s.slot == "agent"))
+    {
+        insert(&plugin.id);
     }
     ids.into_iter().collect()
 }
@@ -93,9 +86,8 @@ pub async fn snapshot(
                     && p.slots.iter().any(|s| s.slot == "skills")
             })
             .map(|p| p.id.clone());
-        let remote_skills_enabled =
-            active.is_some() || admin.status().await.is_ok_and(|st| st.skills_enabled);
-        if remote_skills_enabled {
+        let enabled = active.is_some() || admin.status().await.is_ok_and(|st| st.skills_enabled);
+        if enabled {
             if let Ok(ref resp) = admin.remote_skills().await {
                 crate::skill_meta::refresh_remote_skill_meta_cache(resp);
             }
@@ -105,14 +97,13 @@ pub async fn snapshot(
         }
     };
     let mut caps = Vec::new();
-    for plugin in &gw_plugins {
-        if !matches!(plugin.state, PluginState::Active { .. }) {
-            continue;
-        }
-        let Some(ui) = plugin.ui.as_ref().filter(|ui| ui.nav_slot == "capability") else {
-            continue;
-        };
-        if let Some(slot) = plugin.slots.iter().find(|s| s.cardinality == "exclusive") {
+    for plugin in gw_plugins
+        .iter()
+        .filter(|p| matches!(p.state, PluginState::Active { .. }))
+    {
+        if let Some(ui) = plugin.ui.as_ref().filter(|u| u.nav_slot == "capability")
+            && let Some(slot) = plugin.slots.iter().find(|s| s.cardinality == "exclusive")
+        {
             caps.push(CapabilityPlugin {
                 label: ui.label.clone().unwrap_or_else(|| plugin.name.clone()),
                 plugin_id: plugin.id.clone(),
@@ -166,10 +157,8 @@ pub fn merge_log_files(
     remote: Vec<LogFileInfo>,
     local: Vec<zenpie_x::logging::LogFileEntry>,
 ) -> Vec<LogFileInfo> {
-    let mut by_name: BTreeMap<String, LogFileInfo> = BTreeMap::new();
-    for item in remote {
-        by_name.insert(item.name.clone(), item);
-    }
+    let mut by_name: BTreeMap<String, LogFileInfo> =
+        remote.into_iter().map(|i| (i.name.clone(), i)).collect();
     for entry in local {
         let info = LogFileInfo {
             name: entry.name.clone(),
@@ -178,17 +167,17 @@ pub fn merge_log_files(
             modified_at: entry.modified_at,
         };
         match by_name.get_mut(&entry.name) {
-            Some(existing) => {
+            Some(existing)
                 if info.modified_at > existing.modified_at
                     || (info.modified_at == existing.modified_at
-                        && info.size_bytes > existing.size_bytes)
-                {
-                    *existing = info;
-                }
+                        && info.size_bytes > existing.size_bytes) =>
+            {
+                *existing = info;
             }
             None => {
                 by_name.insert(entry.name, info);
             }
+            _ => {}
         }
     }
     let mut out: Vec<LogFileInfo> = by_name.into_values().collect();
@@ -205,15 +194,16 @@ pub async fn load_workspace_log_files(
     local_logs_dir: Option<&Path>,
 ) -> Vec<LogFileInfo> {
     let remote = admin.log_files().await.unwrap_or_default();
-    if let Some(logs_dir) = local_logs_dir {
-        let dir = logs_dir.to_path_buf();
-        let local = tokio::task::spawn_blocking(move || zenpie_x::logging::list_log_files(&dir))
-            .await
-            .unwrap_or_default();
-        merge_log_files(remote, local)
-    } else {
-        merge_log_files(remote, Vec::new())
-    }
+    let local = match local_logs_dir {
+        Some(logs_dir) => {
+            let dir = logs_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || zenpie_x::logging::list_log_files(&dir))
+                .await
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    merge_log_files(remote, local)
 }
 
 pub fn list_local_only_log_files(logs_dir: &Path) -> Vec<LogFileInfo> {
@@ -224,14 +214,6 @@ pub fn open_directory_in_explorer(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("无法创建目录 {}：{e}", dir.display()))?;
     zenpie_x::process::open_path_in_file_manager(dir)
         .map_err(|e| format!("无法打开目录 {}：{e}", dir.display()))
-}
-
-#[cfg(test)]
-pub fn parse_status_view(
-    raw: &serde_json::Value,
-    fallback: Option<&StatusView>,
-) -> Option<StatusView> {
-    parse_status_view_owned(raw.clone(), fallback)
 }
 
 fn parse_status_view_owned(
@@ -247,14 +229,13 @@ fn parse_status_view_owned(
     {
         return Some(view);
     }
-    if let Some(obj) = raw.as_object() {
-        let looks_like_status = obj.contains_key("summary")
-            || obj.contains_key("items")
-            || obj.contains_key("notices")
-            || obj.contains_key("tone");
-        if looks_like_status && let Ok(view) = zenpie_x::json::from_value::<StatusView>(raw) {
-            return Some(view);
-        }
+    if raw.as_object().is_some_and(|obj| {
+        ["summary", "items", "notices", "tone"]
+            .iter()
+            .any(|k| obj.contains_key(*k))
+    }) && let Ok(view) = zenpie_x::json::from_value::<StatusView>(raw)
+    {
+        return Some(view);
     }
     fallback.cloned()
 }
@@ -289,12 +270,46 @@ pub async fn read_skill_markdown(
     skill_id: &str,
     rel_path_hint: Option<&str>,
 ) -> Option<String> {
-    if let Some(h) = local_host {
-        h.read_skill_markdown(skill_id, rel_path_hint)
+    match local_host {
+        Some(h) => h
+            .read_skill_markdown(skill_id, rel_path_hint)
             .ok()
-            .flatten()
-    } else {
-        admin.remote_skill_markdown(skill_id).await.ok().flatten()
+            .flatten(),
+        None => admin.remote_skill_markdown(skill_id).await.ok().flatten(),
+    }
+}
+
+async fn ui_call_with_fallback(
+    admin: &AdminClient,
+    local_host: Option<&LocalHost>,
+    plugin_id: &str,
+    method: &str,
+    args: serde_json::Value,
+    allow_skills_fallback: bool,
+) -> Result<serde_json::Value, String> {
+    if let Some(host) = local_host.filter(|h| h.has_plugin(plugin_id)) {
+        return match host.ui_call(plugin_id, method, args.clone()).await {
+            Ok(v) => Ok(v),
+            Err(local_err) => admin
+                .plugin_ui_call(plugin_id, method, &args)
+                .await
+                .map_err(|_| local_err.to_string()),
+        };
+    }
+    match admin.plugin_ui_call(plugin_id, method, &args).await {
+        Ok(v) => Ok(v),
+        Err(gw_err) => {
+            if (allow_skills_fallback || plugin_id != "skills")
+                && let Some(host) = local_host
+                && let Some(fallback_pid) = resolve_local_ui_fallback_plugin(host, plugin_id)
+            {
+                host.ui_call(&fallback_pid, method, args)
+                    .await
+                    .map_err(|_| gw_err.to_string())
+            } else {
+                Err(gw_err.to_string())
+            }
+        }
     }
 }
 
@@ -303,99 +318,27 @@ pub async fn fetch_plugin_ui(
     local_host: Option<&LocalHost>,
     plugin_id: &str,
 ) -> (Option<PluginUiDescribe>, Option<StatusView>, Option<String>) {
-    let local_target = local_host.filter(|h| h.has_plugin(plugin_id));
-    let describe_fut = async {
-        if let Some(host) = local_target {
-            match host
-                .ui_call(
-                    plugin_id,
-                    "describe",
-                    serde_json::json!({ "module": "default" }),
-                )
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|v| {
-                    zenpie_x::json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string())
-                }) {
-                Ok(d) => Ok(d),
-                Err(local_err) => admin
-                    .plugin_ui_describe(plugin_id, "default")
-                    .await
-                    .map_err(|_| local_err),
-            }
-        } else {
-            match admin.plugin_ui_describe(plugin_id, "default").await {
-                Ok(d) => Ok(d),
-                Err(gw_err) => {
-                    if let Some(host) = local_host
-                        && let Some(fallback_pid) =
-                            resolve_local_ui_fallback_plugin(host, plugin_id)
-                    {
-                        host.ui_call(
-                            &fallback_pid,
-                            "describe",
-                            serde_json::json!({ "module": "default" }),
-                        )
-                        .await
-                        .map_err(|_| gw_err.to_string())
-                        .and_then(|v| {
-                            zenpie_x::json::from_value::<PluginUiDescribe>(v)
-                                .map_err(|e| e.to_string())
-                        })
-                    } else {
-                        Err(gw_err.to_string())
-                    }
-                }
-            }
-        }
-    };
-    let render_fut = async {
-        if let Some(host) = local_target {
-            match host
-                .ui_call(
-                    plugin_id,
-                    "render-view",
-                    serde_json::json!({ "module": "default", "query": {} }),
-                )
-                .await
-            {
-                Ok(v) => Ok(v),
-                Err(local_err) => admin
-                    .plugin_ui_render_view(plugin_id, "default", &serde_json::json!({}))
-                    .await
-                    .map_err(|_| local_err.to_string()),
-            }
-        } else {
-            match admin
-                .plugin_ui_render_view(plugin_id, "default", &serde_json::json!({}))
-                .await
-            {
-                Ok(v) => Ok(v),
-                Err(gw_err) => {
-                    if plugin_id == "skills" {
-                        Err(gw_err.to_string())
-                    } else if let Some(host) = local_host
-                        && let Some(fallback_pid) =
-                            resolve_local_ui_fallback_plugin(host, plugin_id)
-                    {
-                        host.ui_call(
-                            &fallback_pid,
-                            "render-view",
-                            serde_json::json!({ "module": "default", "query": {} }),
-                        )
-                        .await
-                        .map_err(|_| gw_err.to_string())
-                    } else {
-                        Err(gw_err.to_string())
-                    }
-                }
-            }
-        }
-    };
-
-    let (describe_res, render_res) = tokio::join!(describe_fut, render_fut);
-
-    let (describe, desc_err) = match describe_res {
+    let (describe_res, render_res) = tokio::join!(
+        ui_call_with_fallback(
+            admin,
+            local_host,
+            plugin_id,
+            "describe",
+            serde_json::json!({ "module": "default" }),
+            true,
+        ),
+        ui_call_with_fallback(
+            admin,
+            local_host,
+            plugin_id,
+            "render-view",
+            serde_json::json!({ "module": "default", "query": {} }),
+            false,
+        ),
+    );
+    let (describe, desc_err) = match describe_res
+        .and_then(|v| zenpie_x::json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string()))
+    {
         Ok(d) => (Some(d), None),
         Err(e) => (None, Some(e)),
     };
@@ -404,11 +347,9 @@ pub async fn fetch_plugin_ui(
         Ok(raw) => (parse_status_view_owned(raw, fallback_status), None),
         Err(e) => (fallback_status.cloned(), Some(e)),
     };
-    let error = if describe.is_none() && status_view.is_none() {
-        desc_err.or(render_err)
-    } else {
-        None
-    };
+    let error = (describe.is_none() && status_view.is_none())
+        .then(|| desc_err.or(render_err))
+        .flatten();
     (describe, status_view, error)
 }
 
@@ -459,8 +400,9 @@ pub async fn live_agent_rows(
         .map(|p| {
             let pid = p.id.clone();
             Box::pin(async move {
-                let res = host.call_agent(&pid, "detect", serde_json::json!({})).await;
-                let mcps = res
+                let mcps = host
+                    .call_agent(&pid, "detect", serde_json::json!({}))
+                    .await
                     .ok()
                     .and_then(|v| crate::agent_sync::parse_detect_private_mcp_servers(&v));
                 (pid, mcps)
@@ -592,6 +534,35 @@ pub async fn push_remote_global_rules(admin: &AdminClient, tx: &UnboundedSender<
     }
 }
 
+fn remote_agent_row(
+    plugins_dir: &Path,
+    plugin_id: String,
+    name: String,
+    version: String,
+    active: bool,
+    policy: crate::agent_sync::AgentSyncPolicy,
+) -> LiveAgentRow {
+    let capabilities = crate::agent_labels::capabilities_for(&plugin_id);
+    LiveAgentRow {
+        rules_support: crate::agent_sync::resolve_rules_support(
+            plugins_dir,
+            &plugin_id,
+            &capabilities.rules_paths,
+        ),
+        private_state: crate::agent_sync::AgentPrivateState::default(),
+        plugin_id,
+        name,
+        version,
+        active,
+        detected: active,
+        binary_path: None,
+        last_snapshot: None,
+        policy,
+        launch_status: None,
+        capabilities,
+    }
+}
+
 pub async fn remote_agent_rows(
     admin: &AdminClient,
     host: &LocalHost,
@@ -601,7 +572,7 @@ pub async fn remote_agent_rows(
     let policies_dto: AgentPoliciesDto = admin.agent_policies().await.unwrap_or_default();
     let plugins_dir = data_dir.join("plugins");
     let mut rows = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for p in host
         .plugins()
         .into_iter()
@@ -613,47 +584,25 @@ pub async fn remote_agent_rows(
             .get(&p.id)
             .map(policy_from_dto)
             .unwrap_or_default();
-        let capabilities = crate::agent_labels::capabilities_for(&p.id);
-        rows.push(LiveAgentRow {
-            rules_support: crate::agent_sync::resolve_rules_support(
-                &plugins_dir,
-                &p.id,
-                &capabilities.rules_paths,
-            ),
-            private_state: crate::agent_sync::AgentPrivateState::default(),
-            plugin_id: p.id,
-            name: p.name,
-            version: p.version,
-            active: p.state == LocalState::Active,
-            detected: p.state == LocalState::Active,
-            binary_path: None,
-            last_snapshot: None,
+        rows.push(remote_agent_row(
+            &plugins_dir,
+            p.id,
+            p.name,
+            p.version,
+            p.state == LocalState::Active,
             policy,
-            launch_status: None,
-            capabilities,
-        });
+        ));
     }
     for (plugin_id, dto) in &policies_dto.policies {
         if seen.insert(plugin_id.clone()) {
-            let capabilities = crate::agent_labels::capabilities_for(plugin_id);
-            rows.push(LiveAgentRow {
-                plugin_id: plugin_id.clone(),
-                name: plugin_id.clone(),
-                version: String::new(),
-                active: true,
-                detected: true,
-                binary_path: None,
-                last_snapshot: None,
-                rules_support: crate::agent_sync::resolve_rules_support(
-                    &plugins_dir,
-                    plugin_id,
-                    &capabilities.rules_paths,
-                ),
-                private_state: crate::agent_sync::AgentPrivateState::default(),
-                policy: policy_from_dto(dto),
-                launch_status: None,
-                capabilities,
-            });
+            rows.push(remote_agent_row(
+                &plugins_dir,
+                plugin_id.clone(),
+                plugin_id.clone(),
+                String::new(),
+                true,
+                policy_from_dto(dto),
+            ));
         }
     }
     crate::agent_labels::sync_from_live_agent_rows(&rows);

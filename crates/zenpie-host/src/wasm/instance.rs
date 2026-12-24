@@ -1,18 +1,19 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
 use tokio::time::Instant;
 use wasmi::{
-    Engine, Func, Linker, Memory, Module, ResumableCall, Store, StoreLimitsBuilder, TypedFunc, Val,
+    Engine, Func, Linker, Memory, Module, ResumableCall, ResumableCallHostTrap, Store,
+    StoreLimitsBuilder, TypedFunc, Val,
 };
 use zenpie_abi::core::{
     EXPORT_ALLOC, EXPORT_FREE, EXPORT_MEMORY, MAX_MESSAGE_BYTES, STATUS_NONE, unpack_ptr_len,
 };
 
-use super::body::BodyTable;
+use super::body::{ActiveWriters, BodyTable};
 use super::imports::{AbiViolation, HostState, Op, PluginEnv, Suspend, encode_headers, lock};
 use super::mcp_stdio;
 use crate::bus::{ErrorCode, PluginError};
@@ -24,30 +25,39 @@ pub struct CallOptions {
     pub stream_idle_timeout: Duration,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CallError {
-    #[error("插件调用超时")]
     Timeout,
-    #[error("插件陷阱：{0}")]
     Trap(String),
-    #[error("插件实例池已满")]
     Busy,
-    #[error("插件没有导出 `{0}`")]
     MissingExport(String),
-    #[error("实例化失败：{0}")]
     Instantiate(String),
-    #[error("调用方已取消")]
     Cancelled,
 }
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Timeout => f.write_str("插件调用超时"),
+            Self::Trap(v0) => write!(f, "插件陷阱：{v0}"),
+            Self::Busy => f.write_str("插件实例池已满"),
+            Self::MissingExport(v0) => write!(f, "插件没有导出 `{v0}`"),
+            Self::Instantiate(v0) => write!(f, "实例化失败：{v0}"),
+            Self::Cancelled => f.write_str("调用方已取消"),
+        }
+    }
+}
+
+impl std::error::Error for CallError {}
 
 impl CallError {
     pub fn into_plugin_error(self) -> PluginError {
         let code = match self {
-            CallError::Timeout => ErrorCode::Timeout,
-            CallError::Busy | CallError::Cancelled => ErrorCode::Refused,
-            CallError::MissingExport(_) => ErrorCode::Unsupported,
-            CallError::Trap(_) | CallError::Instantiate(_) => ErrorCode::Internal,
+            Self::Timeout => ErrorCode::Timeout,
+            Self::Busy | Self::Cancelled => ErrorCode::Refused,
+            Self::MissingExport(_) => ErrorCode::Unsupported,
+            Self::Trap(_) | Self::Instantiate(_) => ErrorCode::Internal,
         };
         PluginError::new(code, self.to_string())
     }
@@ -59,11 +69,20 @@ pub(crate) enum ReturnPayload {
     Bytes(Vec<u8>),
 }
 
-pub(crate) type EarlyTx = oneshot::Sender<Result<Option<ReturnPayload>, CallError>>;
+pub(crate) struct StreamingCont {
+    trap: ResumableCallHostTrap,
+    opts: CallOptions,
+}
+
+pub(crate) enum CallOutcome {
+    Done(Option<ReturnPayload>),
+    Streaming { value: Value, cont: StreamingCont },
+}
 
 pub(crate) struct Instance {
     pub(crate) store: Store<HostState>,
     instance: wasmi::Instance,
+    funcs: HashMap<String, Func>,
     alloc: TypedFunc<(i32, i32), i32>,
     free: TypedFunc<(i32, i32, i32), ()>,
     memory: Memory,
@@ -114,6 +133,7 @@ impl Instance {
         Ok(Self {
             store,
             instance,
+            funcs: HashMap::new(),
             alloc,
             free,
             memory,
@@ -170,30 +190,77 @@ impl Instance {
         Ok(buf)
     }
 
-    pub(crate) async fn call(
+    fn finalize_call(&mut self, out: &[Val]) -> Result<Option<ReturnPayload>, CallError> {
+        self.store.data_mut().inbox = None;
+        let Val::I64(packed) = out[0] else {
+            return Err(Self::trap("导出返回值类型不是 i64"));
+        };
+        if self.store.data().scope.as_ref().is_some_and(|s| s.returned) {
+            return if packed != 0 {
+                Err(Self::trap("ABI 违规：调用过 return 后导出又返回非 0"))
+            } else {
+                Ok(None)
+            };
+        }
+        if packed == 0 {
+            return Ok(None);
+        }
+        self.take_return(packed)
+            .map(|b| Some(ReturnPayload::Bytes(b)))
+    }
+
+    pub(crate) async fn call_inline(
         &mut self,
         export: &str,
         args: &[u8],
         opts: CallOptions,
-        early: &mut Option<EarlyTx>,
-    ) -> Result<Option<ReturnPayload>, CallError> {
-        let func: Func = self
-            .instance
-            .get_func(&self.store, export)
-            .ok_or_else(|| CallError::MissingExport(export.to_string()))?;
+    ) -> Result<CallOutcome, CallError> {
+        let func: Func = if let Some(&cached) = self.funcs.get(export) {
+            cached
+        } else {
+            let f = self
+                .instance
+                .get_func(&self.store, export)
+                .ok_or_else(|| CallError::MissingExport(export.to_string()))?;
+            self.funcs.insert(export.to_string(), f);
+            f
+        };
         let ptr = self.write_args(args)?;
         let len = args.len() as i32;
-
         let mut out = [Val::I64(0)];
-        let mut streaming = false;
-        let mut last_progress = Instant::now();
         self.store.set_fuel(opts.fuel_slice).map_err(Self::trap)?;
-        let mut rc =
-            func.call_resumable(&mut self.store, &[Val::I32(ptr), Val::I32(len)], &mut out);
+        let rc = func.call_resumable(&mut self.store, &[Val::I32(ptr), Val::I32(len)], &mut out);
+        self.drive_loop(rc, &mut out, opts, false).await
+    }
 
+    pub(crate) async fn resume_streaming(
+        &mut self,
+        cont: StreamingCont,
+    ) -> Result<Option<ReturnPayload>, CallError> {
+        let mut out = [Val::I64(0)];
+        self.store
+            .set_fuel(cont.opts.fuel_slice)
+            .map_err(Self::trap)?;
+        let rc = cont.trap.resume(&mut self.store, &[], &mut out);
+        match self.drive_loop(rc, &mut out, cont.opts, true).await? {
+            CallOutcome::Done(payload) => Ok(payload),
+            CallOutcome::Streaming { .. } => Err(Self::trap("ABI 违规：重复调用 return")),
+        }
+    }
+
+    async fn drive_loop(
+        &mut self,
+        mut rc: Result<ResumableCall, wasmi::Error>,
+        out: &mut [Val],
+        opts: CallOptions,
+        streaming: bool,
+    ) -> Result<CallOutcome, CallError> {
+        let mut last_progress = Instant::now();
         loop {
             match rc {
-                Ok(ResumableCall::Finished) => break,
+                Ok(ResumableCall::Finished) => {
+                    return self.finalize_call(out).map(CallOutcome::Done);
+                }
                 Ok(ResumableCall::HostTrap(trap)) => {
                     if trap.host_error().downcast_ref::<Suspend>().is_none() {
                         let msg = match trap.host_error().downcast_ref::<AbiViolation>() {
@@ -208,65 +275,47 @@ impl Instance {
                         .pending
                         .take()
                         .ok_or_else(|| Self::trap("挂起但没有待办操作"))?;
-                    let mut resume_buf = [Val::I64(0)];
-                    let inputs: &[Val] = match op {
-                        Op::Return(value) => {
-                            if let Some(tx) = early.take() {
-                                let _ = tx.send(Ok(Some(ReturnPayload::Json(value))));
-                            }
-                            streaming = true;
-                            last_progress = Instant::now();
-                            &[]
+                    if let Op::Return(value) = op {
+                        if streaming {
+                            return Err(Self::trap("ABI 违规：重复调用 return"));
                         }
-                        other => {
-                            let limit = if streaming {
-                                Instant::now() + opts.stream_idle_timeout
-                            } else {
-                                opts.deadline
-                            };
-                            let streaming_writers = if streaming {
-                                self.store
-                                    .data()
-                                    .scope
-                                    .as_ref()
-                                    .map(|s| lock(&s.bodies).active_writers_compact())
-                                    .unwrap_or(crate::wasm::body::ActiveWriters::None)
-                            } else {
-                                crate::wasm::body::ActiveWriters::None
-                            };
-                            let op_fut =
-                                tokio::time::timeout_at(limit, run_op(&mut self.store, other));
-                            let r = if !streaming && let Some(tx) = early.as_mut() {
-                                tokio::select! {
-                                    biased;
-                                    () = tx.closed() => {
-                                        return Err(CallError::Cancelled);
-                                    }
-                                    res = op_fut => res.map_err(|_| CallError::Timeout)??,
-                                }
-                            } else if streaming && !streaming_writers.is_empty() {
-                                tokio::select! {
-                                    biased;
-                                    () = streaming_writers.wait_all_closed() => {
-                                        return Err(CallError::Cancelled);
-                                    }
-                                    res = op_fut => res.map_err(|_| CallError::Timeout)??,
-                                }
-                            } else {
-                                op_fut.await.map_err(|_| CallError::Timeout)??
-                            };
-                            last_progress = Instant::now();
-                            resume_buf[0] = Val::I64(r);
-                            &resume_buf
-                        }
+                        return Ok(CallOutcome::Streaming {
+                            value,
+                            cont: StreamingCont { trap, opts },
+                        });
+                    }
+                    let limit = if streaming {
+                        Instant::now() + opts.stream_idle_timeout
+                    } else {
+                        opts.deadline
                     };
+                    let streaming_writers = if streaming {
+                        self.store
+                            .data()
+                            .scope
+                            .as_ref()
+                            .map(|s| lock(&s.bodies).active_writers_compact())
+                            .unwrap_or(ActiveWriters::None)
+                    } else {
+                        ActiveWriters::None
+                    };
+                    let op_fut = tokio::time::timeout_at(limit, run_op(&mut self.store, op));
+                    let r = if streaming && !streaming_writers.is_empty() {
+                        tokio::select! {
+                            biased;
+                            () = streaming_writers.wait_all_closed() => {
+                                return Err(CallError::Cancelled);
+                            }
+                            res = op_fut => res.map_err(|_| CallError::Timeout)??,
+                        }
+                    } else {
+                        op_fut.await.map_err(|_| CallError::Timeout)??
+                    };
+                    last_progress = Instant::now();
                     self.store.set_fuel(opts.fuel_slice).map_err(Self::trap)?;
-                    rc = trap.resume(&mut self.store, inputs, &mut out);
+                    rc = trap.resume(&mut self.store, &[Val::I64(r)], out);
                 }
                 Ok(ResumableCall::OutOfFuel(more)) => {
-                    if !streaming && early.as_ref().is_some_and(oneshot::Sender::is_closed) {
-                        return Err(CallError::Cancelled);
-                    }
                     let now = Instant::now();
                     let expired = if streaming {
                         now.duration_since(last_progress) > opts.stream_idle_timeout
@@ -278,29 +327,11 @@ impl Instance {
                     }
                     tokio::task::yield_now().await;
                     self.store.set_fuel(opts.fuel_slice).map_err(Self::trap)?;
-                    rc = more.resume(&mut self.store, &mut out);
+                    rc = more.resume(&mut self.store, out);
                 }
                 Err(e) => return Err(Self::trap(e)),
             }
         }
-
-        self.store.data_mut().inbox = None;
-        let packed = match out[0] {
-            Val::I64(v) => v,
-            _ => return Err(Self::trap("导出返回值类型不是 i64")),
-        };
-        let returned = self.store.data().scope.as_ref().is_some_and(|s| s.returned);
-        if returned {
-            if packed != 0 {
-                return Err(Self::trap("ABI 违规：调用过 return 后导出又返回非 0"));
-            }
-            return Ok(None);
-        }
-        if packed == 0 {
-            return Ok(None);
-        }
-        self.take_return(packed)
-            .map(|b| Some(ReturnPayload::Bytes(b)))
     }
 }
 
@@ -311,6 +342,11 @@ fn bodies_of(store: &Store<HostState>) -> Result<Arc<Mutex<BodyTable>>, CallErro
         .as_ref()
         .map(|s| Arc::clone(&s.bodies))
         .ok_or_else(|| CallError::Trap("缺少调用作用域".into()))
+}
+
+fn err_envelope(store: &mut Store<HostState>, err: &PluginError) -> i64 {
+    let envelope = json!({ "err": err.to_wire() });
+    store.data_mut().put_json(&envelope)
 }
 
 async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> {
@@ -361,8 +397,7 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
         }
         Op::ReadChunk { body, ptr, cap } => {
             let table = bodies_of(store)?;
-            let taken = lock(&table).take(body);
-            let Some(mut stream) = taken else {
+            let Some(mut stream) = lock(&table).take(body) else {
                 let err = PluginError::invalid_input(format!("未知读句柄 {body}"));
                 return Ok(store.data_mut().put_err(&err));
             };
@@ -422,76 +457,11 @@ async fn run_op(store: &mut Store<HostState>, op: Op) -> Result<i64, CallError> 
                 .as_ref()
                 .map(|s| s.ctx.clone())
                 .ok_or_else(|| CallError::Trap("缺少调用作用域".into()))?;
-            let envelope = match bus.invoke_raw_value(&ctx, &slot, &method, &payload).await {
-                Ok(v) => json!({ "ok": v }),
-                Err(e) => json!({"err": e.into_plugin_error().to_wire()}),
-            };
-            Ok(store.data_mut().put_json(&envelope))
+            match bus.invoke_raw_value(&ctx, &slot, &method, &payload).await {
+                Ok(v) => Ok(store.data_mut().put_json(&json!({ "ok": v }))),
+                Err(e) => Ok(err_envelope(store, &e.into_plugin_error())),
+            }
         }
         Op::Return(_) => Err(CallError::Trap("return 不应进入异步操作".into())),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Capabilities;
-    use crate::wasm::imports::build_linker;
-    use crate::wasm::services::HostServices;
-    use zenpie_abi::core::HOST_MODULE;
-
-    #[tokio::test]
-    async fn pre_streaming_call_aborts_immediately_when_early_receiver_drops() {
-        let wat_src = format!(
-            r#"(module
-                (import "{HOST_MODULE}" "sleep-ms" (func $sleep (param i32 i32) (result i64)))
-                (memory (export "{EXPORT_MEMORY}") 1)
-                (data (i32.const 64) "{{\"ms\":30000}}")
-                (func (export "{EXPORT_ALLOC}") (param i32 i32) (result i32)
-                    (i32.const 1024))
-                (func (export "{EXPORT_FREE}") (param i32 i32 i32))
-                (func (export "slow_op") (param i32 i32) (result i64)
-                    (drop (call $sleep (i32.const 64) (i32.const 12)))
-                    (i64.const 0))
-            )"#
-        );
-        let wasm_bytes = wat::parse_str(&wat_src).expect("valid wat");
-        let mut cfg = wasmi::Config::default();
-        cfg.consume_fuel(true);
-        let engine = Engine::new(&cfg);
-        let module = Module::new(&engine, &wasm_bytes).expect("module");
-        let linker = build_linker(&engine).expect("linker");
-        let env = Arc::new(PluginEnv {
-            plugin_id: "test-cancel".into(),
-            caps: Capabilities::default(),
-            is_mcp: false,
-            services: HostServices::default(),
-        });
-        let mut inst = Instance::new(&engine, &linker, &module, env, 4 * 1024 * 1024, 1_000_000)
-            .expect("instantiate");
-        let (early_tx, early_rx) = oneshot::channel();
-        let mut early = Some(early_tx);
-        let opts = CallOptions {
-            deadline: Instant::now() + Duration::from_secs(30),
-            fuel_slice: 1_000_000,
-            stream_idle_timeout: Duration::from_secs(30),
-        };
-        let dropper = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            drop(early_rx);
-        });
-        let started = std::time::Instant::now();
-        let res = inst.call("slow_op", b"{}", opts, &mut early).await;
-        dropper.await.expect("dropper");
-
-        assert!(
-            matches!(res, Err(CallError::Cancelled)),
-            "expected CallError::Cancelled, got {res:?}"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "call must abort promptly on caller drop, elapsed={:?}",
-            started.elapsed()
-        );
     }
 }

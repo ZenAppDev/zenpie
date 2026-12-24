@@ -1,5 +1,5 @@
 use crate::ui::components::ContainerDynExt;
-use cpui::{Rect, Sizing, Ui};
+use cpui::{Color, Rect, Sizing, Ui};
 use cpui_icons::IconName;
 
 use crate::shell::PageId;
@@ -17,23 +17,91 @@ use super::{
     TrayPopoverView, mask_if_hidden, paginate_slice, recent_request_row_height,
 };
 
-fn render_manage_link(ui: &mut Ui<'_>, p: &Palette, hover_bg: cpui::Color) -> (bool, Rect) {
+fn divider(ui: &mut Ui<'_>, p: &Palette, alpha: f32) {
+    ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, alpha));
+}
+
+fn pill_link(
+    ui: &mut Ui<'_>,
+    hover_bg: Color,
+    fg: u32,
+    text: &str,
+    (size, h): (f32, Option<f32>),
+    icon: Option<IconName>,
+    icon_after: bool,
+) -> bool {
     let (_, resp) = ui
         .row()
+        .when_some(h, |r, v| r.h(v))
         .px(8.0)
-        .py(2.0)
+        .when(h.is_none(), |r| r.py(2.0))
         .rounded_full()
         .hover(|s| s.bg(hover_bg))
         .items_center()
+        .when(icon.is_some(), |r| r.gap(4.0))
         .show_with_response(|ui| {
-            ui.text("管理 →")
-                .text_size(12.0)
+            if let Some(ic) = icon
+                && !icon_after
+            {
+                ui.icon(ic).size(12.0).text_color(c(fg));
+            }
+            ui.text(text)
+                .text_size(size)
                 .font_weight(weight(500))
-                .text_color(c(p.accent_text))
+                .line_height(16.0)
+                .text_color(c(fg))
                 .truncate();
+            if let Some(ic) = icon
+                && icon_after
+            {
+                ui.icon(ic).size(12.0).text_color(c(fg));
+            }
         });
     pointer_on_hover(ui, &resp);
-    (resp.clicked(), resp.rect())
+    resp.clicked()
+}
+
+fn badge_pill(
+    ui: &mut Ui<'_>,
+    bg: Color,
+    fg: Color,
+    text: impl std::fmt::Display,
+    (h, px, size, w): (f32, f32, f32, u16),
+) {
+    ui.row()
+        .h(h)
+        .px(px)
+        .rounded_full()
+        .bg(bg)
+        .items_center()
+        .show(|ui| {
+            ui.text(text)
+                .text_size(size)
+                .font_weight(weight(w))
+                .tabular_nums(true)
+                .text_color(fg)
+                .truncate();
+        });
+}
+
+fn step_pager(action: PagerAction, page: &mut usize, total_pages: usize) {
+    match action {
+        PagerAction::Prev if *page > 0 => *page -= 1,
+        PagerAction::Next if *page + 1 < total_pages => *page += 1,
+        _ => {}
+    }
+}
+
+fn empty_notice(ui: &mut Ui<'_>, p: &Palette, title: &str, desc: &str) {
+    ui.text(title)
+        .text_size(13.0)
+        .font_weight(weight(500))
+        .line_height(18.0)
+        .text_color(c(p.text_primary));
+    ui.text(desc)
+        .text_size(12.0)
+        .line_height(16.0)
+        .text_color(c(p.text_secondary));
 }
 
 impl TrayPopoverView {
@@ -45,32 +113,29 @@ impl TrayPopoverView {
             .avg_latency_ms
             .map(|ms| format!("{ms} ms"))
             .unwrap_or_else(|| "—".into());
-
-        let show_install_banner = !snap.usage_available && !snap.demo_mode;
-        let quotas_per_page = if show_install_banner {
+        let show_banner = !snap.usage_available && !snap.demo_mode;
+        let per_page = if show_banner {
             QUOTAS_PER_PAGE_WITH_BANNER
         } else {
             QUOTAS_PER_PAGE
         };
-        let ordered_quotas =
+        let ordered =
             self.popup
                 .prefs
                 .order_and_filter_quota_items(snap.quotas.clone(), false, |q| {
                     (&q.plugin_id, &q.provider_id)
                 });
-        let all_hidden_by_prefs = !snap.quotas.is_empty() && ordered_quotas.is_empty();
-        let (page_quotas, quota_page, quota_total_pages) =
-            paginate_slice(&ordered_quotas, self.quotas_page, quotas_per_page);
+        let all_hidden = !snap.quotas.is_empty() && ordered.is_empty();
+        let (page_quotas, quota_page, total_pages) =
+            paginate_slice(&ordered, self.quotas_page, per_page);
         self.quotas_page = quota_page;
 
-        let mut pager_action = PagerAction::None;
-        let mut refresh_quotas = false;
-        let mut open_plugins = false;
-        let mut open_manage_quotas = false;
+        let (mut pager_action, mut refresh_quotas, mut open_plugins, mut open_manage) =
+            (PagerAction::None, false, false, false);
 
         ui.column()
             .w_fill()
-            .gap(if show_install_banner { 6.0 } else { 8.0 })
+            .gap(if show_banner { 6.0 } else { 8.0 })
             .show(|ui| {
                 Self::tonal_panel(ui, p).show(|ui| {
                     ui.row().w_fill().items_stretch().show(|ui| {
@@ -92,8 +157,8 @@ impl TrayPopoverView {
                     });
                 });
 
-                if show_install_banner {
-                    let (_, banner_resp) = Self::tonal_panel(ui, p).show_with_response(|ui| {
+                if show_banner {
+                    Self::tonal_panel(ui, p).show(|ui| {
                         ui.row()
                             .w_fill()
                             .px(12.0)
@@ -108,38 +173,23 @@ impl TrayPopoverView {
                                     .line_height(15.0)
                                     .text_color(c(p.text_secondary))
                                     .truncate();
-                                let (_, install_resp) = ui
-                                    .row()
-                                    .px(8.0)
-                                    .py(2.0)
-                                    .rounded_full()
-                                    .hover(|s| s.bg(hover_bg))
-                                    .items_center()
-                                    .show_with_response(|ui| {
-                                        ui.text("去安装 →")
-                                            .text_size(11.5)
-                                            .font_weight(weight(500))
-                                            .text_color(c(p.accent_text))
-                                            .truncate();
-                                    });
-                                pointer_on_hover(ui, &install_resp);
-                                if install_resp.clicked() {
-                                    open_plugins = true;
-                                }
+                                open_plugins |= pill_link(
+                                    ui,
+                                    hover_bg,
+                                    p.accent_text,
+                                    "去安装 →",
+                                    (11.5, None),
+                                    None,
+                                    false,
+                                );
                             });
                     });
-                    #[cfg(test)]
-                    {
-                        self.test_probes.usage_install_banner_rect = Some(banner_resp.rect());
-                    }
-                    #[cfg(not(test))]
-                    let _ = banner_resp;
                 }
 
                 ui.row()
                     .w_fill()
                     .h(24.0)
-                    .when(!show_install_banner, |r| r.mt(2.0))
+                    .when(!show_banner, |r| r.mt(2.0))
                     .px(2.0)
                     .items_center()
                     .justify_between()
@@ -150,118 +200,84 @@ impl TrayPopoverView {
                             .line_height(16.0)
                             .text_color(c(p.text_primary))
                             .truncate();
-
                         ui.row().items_center().gap(6.0).show(|ui| {
-                            pager_action = Self::render_pager(ui, p, quota_page, quota_total_pages);
-                            let (manage_clicked, manage_rect) = render_manage_link(ui, p, hover_bg);
-                            #[cfg(test)]
-                            {
-                                self.test_probes.usage_manage_link_rect = Some(manage_rect);
-                            }
-                            #[cfg(not(test))]
-                            let _ = manage_rect;
-                            if manage_clicked {
-                                open_manage_quotas = true;
-                            }
-                            let (_, ref_resp) = ui
-                                .row()
-                                .h(24.0)
-                                .px(8.0)
-                                .rounded_full()
-                                .hover(|s| s.bg(hover_bg))
-                                .items_center()
-                                .gap(4.0)
-                                .show_with_response(|ui| {
-                                    ui.icon(IconName::Refresh)
-                                        .size(12.0)
-                                        .text_color(c(p.accent_text));
-                                    ui.text(if snap.quotas_loading {
-                                        "刷新中…"
-                                    } else {
-                                        "刷新"
-                                    })
-                                    .text_size(12.0)
-                                    .font_weight(weight(500))
-                                    .line_height(16.0)
-                                    .text_color(c(p.accent_text))
-                                    .truncate();
-                                });
-                            pointer_on_hover(ui, &ref_resp);
-                            if ref_resp.clicked() {
-                                refresh_quotas = true;
-                            }
+                            pager_action = Self::render_pager(ui, p, quota_page, total_pages);
+                            open_manage |= pill_link(
+                                ui,
+                                hover_bg,
+                                p.accent_text,
+                                "管理 →",
+                                (12.0, None),
+                                None,
+                                false,
+                            );
+                            refresh_quotas |= pill_link(
+                                ui,
+                                hover_bg,
+                                p.accent_text,
+                                if snap.quotas_loading {
+                                    "刷新中…"
+                                } else {
+                                    "刷新"
+                                },
+                                (12.0, Some(24.0)),
+                                Some(IconName::Refresh),
+                                false,
+                            );
                         });
                     });
 
-                #[cfg(test)]
-                let mut captured_quota_rows: Vec<(String, Rect)> = Vec::new();
                 Self::tonal_panel(ui, p).show(|ui| {
-                    if ordered_quotas.is_empty() {
+                    if ordered.is_empty() {
+                        let (t, d) = if snap.quotas_loading {
+                            (
+                                "正在查询供应商额度…",
+                                "点击右侧「刷新」按需获取各模型供应商剩余额度",
+                            )
+                        } else if all_hidden {
+                            (
+                                "已隐藏全部供应商额度",
+                                if snap.usage_available {
+                                    "点击右侧「管理 →」可在用量页恢复显示或调整顺序"
+                                } else {
+                                    "点击右侧「管理 →」前往模型供应商查看额度与配置"
+                                },
+                            )
+                        } else {
+                            (
+                                "暂无额度进度数据",
+                                "点击右侧「刷新」按需获取各模型供应商剩余额度",
+                            )
+                        };
                         ui.column()
                             .w_fill()
                             .px(14.0)
                             .py(16.0)
                             .items_center()
                             .gap(4.0)
-                            .show(|ui| {
-                                ui.text(if snap.quotas_loading {
-                                    "正在查询供应商额度…"
-                                } else if all_hidden_by_prefs {
-                                    "已隐藏全部供应商额度"
-                                } else {
-                                    "暂无额度进度数据"
-                                })
-                                .text_size(13.0)
-                                .font_weight(weight(500))
-                                .line_height(18.0)
-                                .text_color(c(p.text_primary));
-                                ui.text(if all_hidden_by_prefs {
-                                    if snap.usage_available {
-                                        "点击右侧「管理 →」可在用量页恢复显示或调整顺序"
-                                    } else {
-                                        "点击右侧「管理 →」前往模型供应商查看额度与配置"
-                                    }
-                                } else {
-                                    "点击右侧「刷新」按需获取各模型供应商剩余额度"
-                                })
-                                .text_size(12.0)
-                                .line_height(16.0)
-                                .text_color(c(p.text_secondary));
-                            });
+                            .show(|ui| empty_notice(ui, p, t, d));
                     } else {
                         for (offset, quota) in page_quotas.iter().enumerate() {
                             if offset > 0 {
-                                ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.65));
+                                divider(ui, p, 0.65);
                             }
-                            let row_rect = Self::render_quota_row(ui, p, quota, hide_accounts);
-                            #[cfg(test)]
-                            captured_quota_rows.push((quota.label.clone(), row_rect));
-                            #[cfg(not(test))]
-                            let _ = row_rect;
+                            Self::render_quota_row(ui, p, quota, hide_accounts);
                         }
                     }
                 });
-                #[cfg(test)]
-                {
-                    self.test_probes.usage_quota_row_rects = captured_quota_rows;
-                }
             });
 
-        match pager_action {
-            PagerAction::Prev if self.quotas_page > 0 => self.quotas_page -= 1,
-            PagerAction::Next if self.quotas_page + 1 < quota_total_pages => self.quotas_page += 1,
-            _ => {}
-        }
+        step_pager(pager_action, &mut self.quotas_page, total_pages);
         if refresh_quotas {
             self.emit(TrayEvent::RefreshQuotas);
         }
-        if open_manage_quotas {
-            let target_page = if snap.usage_available {
+        if open_manage {
+            let target = if snap.usage_available {
                 PageId::Usage
             } else {
                 PageId::Providers
             };
-            self.emit(TrayEvent::OpenMainWindow(Some(target_page)));
+            self.emit(TrayEvent::OpenMainWindow(Some(target)));
             self.dismiss(ui);
         } else if open_plugins {
             self.emit(TrayEvent::OpenMainWindow(Some(PageId::Plugins)));
@@ -294,12 +310,7 @@ impl TrayPopoverView {
             });
     }
 
-    fn render_quota_row(
-        ui: &mut Ui<'_>,
-        p: &Palette,
-        quota: &TrayQuotaItem,
-        hide_accounts: bool,
-    ) -> Rect {
+    fn render_quota_row(ui: &mut Ui<'_>, p: &Palette, quota: &TrayQuotaItem, hide_accounts: bool) {
         let masked_label = mask_if_hidden(&quota.label, hide_accounts);
         let pct = quota.used_pct.unwrap_or(0.0).clamp(0.0, 100.0);
         let fill_hex = if !quota.healthy || pct >= 90.0 {
@@ -309,18 +320,16 @@ impl TrayPopoverView {
         } else {
             p.accent
         };
-        let track_color = c(p.surface_container_high);
-        let fill_color = c(fill_hex);
+        let (track_color, fill_color) = (c(p.surface_container_high), c(fill_hex));
 
-        let (_, row_resp) = ui
-            .column()
+        ui.column()
             .w_fill()
             .min_h(if quota.used_pct.is_some() { 44.0 } else { 36.0 })
             .px(14.0)
             .py(7.0)
             .justify_center()
             .gap(5.0)
-            .show_with_response(|ui| {
+            .show(|ui| {
                 ui.row()
                     .w_fill()
                     .items_center()
@@ -352,7 +361,6 @@ impl TrayPopoverView {
                             .text_color(c(p.text_secondary))
                             .truncate();
                     });
-
                 if quota.used_pct.is_some() {
                     ui.canvas(Sizing::FILL, 6.0).paint(move |painter| {
                         let (w, h) = painter.size();
@@ -365,7 +373,6 @@ impl TrayPopoverView {
                     });
                 }
             });
-        row_resp.rect()
     }
 
     pub(super) fn render_requests_tab(
@@ -375,16 +382,14 @@ impl TrayPopoverView {
         snap: &TraySnapshot,
     ) {
         let hover_bg = state_layer_hover(p, false);
-        let live_items: &[TrayInFlightItem] = &snap.in_flight[..snap.in_flight.len().min(3)];
-        let remaining_slots = REQUESTS_VISIBLE_COUNT.saturating_sub(live_items.len());
-        let visible_count = snap.recent_requests.len().min(remaining_slots);
-        let visible_reqs = &snap.recent_requests[..visible_count];
+        let live_items = &snap.in_flight[..snap.in_flight.len().min(3)];
+        let remaining = REQUESTS_VISIBLE_COUNT.saturating_sub(live_items.len());
+        let visible_reqs = &snap.recent_requests[..snap.recent_requests.len().min(remaining)];
         let total_visible = live_items.len() + visible_reqs.len();
-        let fill_full_panel = live_items.is_empty() && visible_reqs.len() == REQUESTS_VISIBLE_COUNT;
+        let fill_full = live_items.is_empty() && visible_reqs.len() == REQUESTS_VISIBLE_COUNT;
         let row_h = recent_request_row_height(self.popup.prefs.text_scale);
-        let mut open_requests = false;
-        let mut open_trace_id: Option<String> = None;
-        let mut open_plugins = false;
+        let (mut open_requests, mut open_plugins) = (false, false);
+        let mut open_trace_id = None;
 
         ui.column().w_fill().h_fill().gap(6.0).show(|ui| {
             ui.row()
@@ -402,54 +407,27 @@ impl TrayPopoverView {
                             .text_color(c(p.text_primary))
                             .truncate();
                         if !snap.in_flight.is_empty() {
-                            ui.row()
-                                .h(18.0)
-                                .px(6.0)
-                                .rounded_full()
-                                .bg(c_alpha(
-                                    p.primary_container,
-                                    if p.is_dark() { 0.78 } else { 0.90 },
-                                ))
-                                .items_center()
-                                .show(|ui| {
-                                    ui.text(format_args!("进行中 {}", snap.in_flight.len()))
-                                        .text_size(10.5)
-                                        .font_weight(weight(600))
-                                        .tabular_nums(true)
-                                        .text_color(c(p.on_primary_container))
-                                        .truncate();
-                                });
+                            badge_pill(
+                                ui,
+                                c_alpha(p.primary_container, if p.is_dark() { 0.78 } else { 0.90 }),
+                                c(p.on_primary_container),
+                                format_args!("进行中 {}", snap.in_flight.len()),
+                                (18.0, 6.0, 10.5, 600),
+                            );
                         }
                     });
-
-                    let (_, all_resp) = ui
-                        .row()
-                        .h(22.0)
-                        .px(8.0)
-                        .rounded_full()
-                        .hover(|s| s.bg(hover_bg))
-                        .items_center()
-                        .gap(3.0)
-                        .show_with_response(|ui| {
-                            ui.text("查看全部")
-                                .text_size(12.0)
-                                .font_weight(weight(500))
-                                .line_height(16.0)
-                                .text_color(c(p.accent_text))
-                                .truncate();
-                            ui.icon(IconName::ChevronRight)
-                                .size(12.0)
-                                .text_color(c(p.accent_text));
-                        });
-                    pointer_on_hover(ui, &all_resp);
-                    if all_resp.clicked() {
-                        open_requests = true;
-                    }
+                    open_requests |= pill_link(
+                        ui,
+                        hover_bg,
+                        p.accent_text,
+                        "查看全部",
+                        (12.0, Some(22.0)),
+                        Some(IconName::ChevronRight),
+                        true,
+                    );
                 });
 
-            #[cfg(test)]
-            let mut captured_rows: Vec<(String, Rect)> = Vec::new();
-            let (_, panel_resp) = Self::tonal_panel(ui, p).h_fill().show_with_response(|ui| {
+            Self::tonal_panel(ui, p).h_fill().show(|ui| {
                 if total_visible == 0 {
                     ui.column()
                         .w_fill()
@@ -460,15 +438,12 @@ impl TrayPopoverView {
                         .gap(6.0)
                         .show(|ui| {
                             if !snap.usage_available && !snap.demo_mode {
-                                ui.text("未安装用量与记录插件")
-                                    .text_size(13.0)
-                                    .font_weight(weight(500))
-                                    .line_height(18.0)
-                                    .text_color(c(p.text_primary));
-                                ui.text("安装后即可记录历史请求与完整上下文组成")
-                                    .text_size(12.0)
-                                    .line_height(16.0)
-                                    .text_color(c(p.text_secondary));
+                                empty_notice(
+                                    ui,
+                                    p,
+                                    "未安装用量与记录插件",
+                                    "安装后即可记录历史请求与完整上下文组成",
+                                );
                                 let (_, go_resp) = ui
                                     .row()
                                     .mt(2.0)
@@ -485,44 +460,31 @@ impl TrayPopoverView {
                                             .text_color(c(p.on_primary_container));
                                     });
                                 pointer_on_hover(ui, &go_resp);
-                                if go_resp.clicked() {
-                                    open_plugins = true;
-                                }
+                                open_plugins |= go_resp.clicked();
                             } else {
-                                ui.text("暂无请求记录")
-                                    .text_size(13.0)
-                                    .font_weight(weight(500))
-                                    .line_height(18.0)
-                                    .text_color(c(p.text_primary));
-                                ui.text("AI 工具经本地网关发起请求后会实时显示在这里")
-                                    .text_size(12.0)
-                                    .line_height(16.0)
-                                    .text_color(c(p.text_secondary));
+                                empty_notice(
+                                    ui,
+                                    p,
+                                    "暂无请求记录",
+                                    "AI 工具经本地网关发起请求后会实时显示在这里",
+                                );
                             }
                         });
                 } else {
-                    let mut rendered_any = false;
+                    let mut any = false;
                     for live in live_items {
-                        if rendered_any {
-                            ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.55));
+                        if any {
+                            divider(ui, p, 0.55);
                         }
-                        rendered_any = true;
-                        if Self::render_inflight_row(ui, p, live, row_h) {
-                            open_requests = true;
-                        }
+                        any = true;
+                        open_requests |= Self::render_inflight_row(ui, p, live, row_h);
                     }
                     for req in visible_reqs {
-                        if rendered_any {
-                            ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.55));
+                        if any {
+                            divider(ui, p, 0.55);
                         }
-                        rendered_any = true;
-                        let (clicked, row_rect) =
-                            Self::render_request_row(ui, p, req, row_h, fill_full_panel);
-                        #[cfg(test)]
-                        captured_rows.push((req.time_label.clone(), row_rect));
-                        #[cfg(not(test))]
-                        let _ = row_rect;
-                        if clicked {
+                        any = true;
+                        if Self::render_request_row(ui, p, req, row_h, fill_full) {
                             if !req.request_id.trim().is_empty() {
                                 open_trace_id = Some(req.request_id.clone());
                             } else {
@@ -532,13 +494,6 @@ impl TrayPopoverView {
                     }
                 }
             });
-            #[cfg(test)]
-            {
-                self.test_probes.requests_panel_rect = Some(panel_resp.rect());
-                self.test_probes.request_row_rects = captured_rows;
-            }
-            #[cfg(not(test))]
-            let _ = panel_resp;
         });
 
         if let Some(req_id) = open_trace_id {
@@ -560,26 +515,20 @@ impl TrayPopoverView {
         row_h: f32,
     ) -> bool {
         let hover_bg = state_layer_hover(p, false);
-        let (dot_hex, pill_bg, pill_fg) = match live.phase {
+        let (dot_hex, bg_a, fg_hex) = match live.phase {
             RequestPhase::Thinking => (
                 0x8B5CF6,
-                c_alpha(0x8B5CF6, if p.is_dark() { 0.24 } else { 0.14 }),
-                c(if p.is_dark() { 0xC4B5FD } else { 0x6D28D9 }),
+                if p.is_dark() { 0.24 } else { 0.14 },
+                if p.is_dark() { 0xC4B5FD } else { 0x6D28D9 },
             ),
-            RequestPhase::ToolCalling | RequestPhase::Cancelled => (
-                p.warn,
-                c_alpha(p.warn, if p.is_dark() { 0.22 } else { 0.14 }),
-                c(p.warn),
-            ),
-            RequestPhase::Answering => (
-                p.ok,
-                c_alpha(p.ok, if p.is_dark() { 0.22 } else { 0.14 }),
-                c(p.ok),
-            ),
+            RequestPhase::ToolCalling | RequestPhase::Cancelled => {
+                (p.warn, if p.is_dark() { 0.22 } else { 0.14 }, p.warn)
+            }
+            RequestPhase::Answering => (p.ok, if p.is_dark() { 0.22 } else { 0.14 }, p.ok),
             _ => (
                 p.accent,
-                c_alpha(p.accent, if p.is_dark() { 0.22 } else { 0.14 }),
-                c(p.accent_text),
+                if p.is_dark() { 0.22 } else { 0.14 },
+                p.accent_text,
             ),
         };
         let (_, resp) = ui
@@ -610,20 +559,13 @@ impl TrayPopoverView {
                             .truncate();
                     });
                 });
-                ui.row()
-                    .h(20.0)
-                    .px(8.0)
-                    .rounded_full()
-                    .bg(pill_bg)
-                    .items_center()
-                    .show(|ui| {
-                        ui.text(&live.phase_label)
-                            .text_size(11.0)
-                            .font_weight(weight(600))
-                            .tabular_nums(true)
-                            .text_color(pill_fg)
-                            .truncate();
-                    });
+                badge_pill(
+                    ui,
+                    c_alpha(dot_hex, bg_a),
+                    c(fg_hex),
+                    &live.phase_label,
+                    (20.0, 8.0, 11.0, 600),
+                );
             });
         pointer_on_hover(ui, &resp);
         resp.clicked()
@@ -635,17 +577,24 @@ impl TrayPopoverView {
         req: &TrayRequestItem,
         row_h: f32,
         fill_height: bool,
-    ) -> (bool, Rect) {
+    ) -> bool {
         let hover_bg = state_layer_hover(p, false);
         let is_cancelled = req.status == 499 && !req.is_error;
-        let dot_color = if is_cancelled {
+        let tone = if is_cancelled {
             p.warn
         } else if req.is_error {
             p.error
         } else {
             p.ok
         };
-        let tool_badge_bg = c_alpha(p.primary_container, if p.is_dark() { 0.72 } else { 0.86 });
+        let text_tone = if is_cancelled {
+            p.warn
+        } else if req.is_error {
+            p.error
+        } else {
+            p.text_primary
+        };
+        let tool_bg = c_alpha(p.primary_container, if p.is_dark() { 0.72 } else { 0.86 });
         let sub_text = match &req.tokens_label {
             Some(tok) => format!("{} · {tok}", req.agent_label),
             None => req.agent_label.clone(),
@@ -663,35 +612,23 @@ impl TrayPopoverView {
             .gap(8.0)
             .show_with_response(|ui| {
                 ui.row().w_fill().items_center().gap(8.0).show(|ui| {
-                    Self::render_status_dot(ui, dot_color);
+                    Self::render_status_dot(ui, tone);
                     ui.column().w_fill().gap(1.0).show(|ui| {
                         ui.row().w_fill().items_center().gap(5.0).show(|ui| {
                             ui.text(&req.target)
                                 .text_size(12.5)
                                 .font_weight(weight(500))
                                 .line_height(15.0)
-                                .text_color(c(if is_cancelled {
-                                    p.warn
-                                } else if req.is_error {
-                                    p.error
-                                } else {
-                                    p.text_primary
-                                }))
+                                .text_color(c(text_tone))
                                 .truncate();
                             if req.tool_call_count > 0 {
-                                ui.row()
-                                    .h(16.0)
-                                    .px(5.0)
-                                    .rounded_full()
-                                    .bg(tool_badge_bg)
-                                    .items_center()
-                                    .show(|ui| {
-                                        ui.text(format_args!("工具 ×{}", req.tool_call_count))
-                                            .text_size(10.5)
-                                            .font_weight(weight(500))
-                                            .text_color(c(p.on_primary_container))
-                                            .truncate();
-                                    });
+                                badge_pill(
+                                    ui,
+                                    tool_bg,
+                                    c(p.on_primary_container),
+                                    format_args!("工具 ×{}", req.tool_call_count),
+                                    (16.0, 5.0, 10.5, 500),
+                                );
                             }
                         });
                         ui.text(&sub_text)
@@ -702,26 +639,18 @@ impl TrayPopoverView {
                             .truncate();
                     });
                 });
-
                 ui.column().items_end().gap(1.0).show(|ui| {
-                    let right_label = if is_cancelled {
+                    ui.text(if is_cancelled {
                         "已取消"
                     } else {
                         req.latency_label.as_str()
-                    };
-                    ui.text(right_label)
-                        .text_size(12.0)
-                        .font_weight(weight(500))
-                        .line_height(15.0)
-                        .tabular_nums(true)
-                        .text_color(c(if is_cancelled {
-                            p.warn
-                        } else if req.is_error {
-                            p.error
-                        } else {
-                            p.text_primary
-                        }))
-                        .truncate();
+                    })
+                    .text_size(12.0)
+                    .font_weight(weight(500))
+                    .line_height(15.0)
+                    .tabular_nums(true)
+                    .text_color(c(text_tone))
+                    .truncate();
                     ui.text(&req.time_label)
                         .text_size(11.0)
                         .line_height(14.0)
@@ -731,33 +660,19 @@ impl TrayPopoverView {
                 });
             });
         pointer_on_hover(ui, &resp);
-        (resp.clicked(), resp.rect())
+        resp.clicked()
     }
 
     pub(super) fn render_tools_tab(&mut self, ui: &mut Ui<'_>, p: &Palette, snap: &TraySnapshot) {
         let hover_bg = state_layer_hover(p, false);
-        let (page_servers, mcp_page, mcp_total_pages) =
+        let (page_servers, mcp_page, total_pages) =
             paginate_slice(&snap.mcp_servers, self.mcp_page, MCP_PER_PAGE);
         self.mcp_page = mcp_page;
-
         let mut pager_action = PagerAction::None;
-        let mut open_page: Option<PageId> = None;
+        let mut open_page = None;
 
         Self::tonal_panel(ui, p).show(|ui| {
-            let mut has_section = false;
-
             if snap.summary.mcp_enabled {
-                has_section = true;
-                let mcp_count = snap.mcp_servers.len();
-                let mcp_header = format!("已启用 · {mcp_count} 项");
-                #[cfg(test)]
-                {
-                    self.test_probes.mcp_header_text = Some(mcp_header.clone());
-                    self.test_probes.mcp_rows = page_servers
-                        .iter()
-                        .map(|srv| (srv.label.clone(), srv.display_tag().to_string()))
-                        .collect();
-                }
                 ui.column().w_fill().px(14.0).py(11.0).gap(7.0).show(|ui| {
                     ui.row()
                         .w_fill()
@@ -773,21 +688,27 @@ impl TrayPopoverView {
                                     .font_weight(weight(600))
                                     .text_color(c(p.text_primary))
                                     .truncate();
-                                ui.text(&mcp_header)
+                                ui.text(format_args!("已启用 · {} 项", snap.mcp_servers.len()))
                                     .text_size(12.0)
                                     .tabular_nums(true)
                                     .text_color(c(p.text_secondary))
                                     .truncate();
                             });
-
                             ui.row().items_center().gap(6.0).show(|ui| {
-                                pager_action = Self::render_pager(ui, p, mcp_page, mcp_total_pages);
-                                if render_manage_link(ui, p, hover_bg).0 {
+                                pager_action = Self::render_pager(ui, p, mcp_page, total_pages);
+                                if pill_link(
+                                    ui,
+                                    hover_bg,
+                                    p.accent_text,
+                                    "管理 →",
+                                    (12.0, None),
+                                    None,
+                                    false,
+                                ) {
                                     open_page = Some(PageId::Mcp);
                                 }
                             });
                         });
-
                     if snap.mcp_servers.is_empty() {
                         ui.text("暂未启用任何 MCPs 或工具插件")
                             .text_size(12.0)
@@ -823,10 +744,9 @@ impl TrayPopoverView {
             }
 
             if snap.summary.skills_enabled {
-                if has_section {
-                    ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.65));
+                if snap.summary.mcp_enabled {
+                    divider(ui, p, 0.65);
                 }
-                let skills_count = snap.skills_count;
                 ui.row()
                     .w_fill()
                     .px(14.0)
@@ -845,26 +765,29 @@ impl TrayPopoverView {
                                     .font_weight(weight(600))
                                     .text_color(c(p.text_primary))
                                     .truncate();
-                                ui.text(format_args!("已启用 · {skills_count} 项本地技能"))
+                                ui.text(format_args!("已启用 · {} 项本地技能", snap.skills_count))
                                     .text_size(12.0)
                                     .tabular_nums(true)
                                     .text_color(c(p.text_secondary))
                                     .truncate();
                             });
                         });
-
-                        if render_manage_link(ui, p, hover_bg).0 {
+                        if pill_link(
+                            ui,
+                            hover_bg,
+                            p.accent_text,
+                            "管理 →",
+                            (12.0, None),
+                            None,
+                            false,
+                        ) {
                             open_page = Some(PageId::Skills);
                         }
                     });
             }
         });
 
-        match pager_action {
-            PagerAction::Prev if self.mcp_page > 0 => self.mcp_page -= 1,
-            PagerAction::Next if self.mcp_page + 1 < mcp_total_pages => self.mcp_page += 1,
-            _ => {}
-        }
+        step_pager(pager_action, &mut self.mcp_page, total_pages);
         if let Some(page) = open_page {
             self.emit(TrayEvent::OpenMainWindow(Some(page)));
             self.dismiss(ui);

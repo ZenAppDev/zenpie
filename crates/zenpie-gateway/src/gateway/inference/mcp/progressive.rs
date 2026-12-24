@@ -37,15 +37,11 @@ fn catalog_item_json(entry: &CatalogEntry) -> Value {
     obj
 }
 
-fn entries_to_json(entries: &[CatalogEntry]) -> Vec<Value> {
-    entries.iter().map(catalog_item_json).collect()
+fn entries_json<'a>(entries: impl IntoIterator<Item = &'a CatalogEntry>) -> Vec<Value> {
+    entries.into_iter().map(catalog_item_json).collect()
 }
 
-fn entry_refs_to_json(entries: &[&CatalogEntry]) -> Vec<Value> {
-    entries.iter().map(|e| catalog_item_json(e)).collect()
-}
-
-async fn invoke_mcp_progressive_action(s: &Shared, call: Value) -> Option<Value> {
+async fn invoke_progressive(s: &Shared, call: Value) -> Option<Value> {
     let plugin_id = s.bus.active(Slot::Mcp)?.plugin_id;
     let call_ctx = s.call_ctx_for_scope(
         CONTROL_BUDGET,
@@ -65,28 +61,32 @@ async fn invoke_mcp_progressive_action(s: &Shared, call: Value) -> Option<Value>
     .ok()
 }
 
-fn fallback_summary(desc: &str, max_chars: usize) -> String {
-    let first = desc.trim().lines().next().unwrap_or("").trim();
-    if first.chars().count() <= max_chars {
-        first.to_string()
-    } else {
-        let head: String = first.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{head}…")
-    }
+fn summary_item(e: &CatalogEntry, custom: Option<&str>) -> Value {
+    let summary = custom
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let first = e.description.trim().lines().next().unwrap_or("").trim();
+            if first.chars().count() <= 88 {
+                first.to_string()
+            } else {
+                format!("{}…", first.chars().take(87).collect::<String>())
+            }
+        });
+    json!({"name": e.name, "summary": summary})
 }
 
-pub(super) fn fallback_instructions(entries: &[CatalogEntry]) -> Option<String> {
+fn fallback_instructions(entries: &[CatalogEntry]) -> Option<String> {
     if entries.is_empty() {
         return None;
     }
-    let has_dynamic = entries.iter().any(|e| e.load_mode == LoadMode::Dynamic);
     let names: Vec<&str> = entries.iter().take(6).map(|e| e.name.as_str()).collect();
     let suffix = if entries.len() > names.len() {
         format!(", and {} more", entries.len() - names.len())
     } else {
         String::new()
     };
-    let guidance = if has_dynamic {
+    let guidance = if entries.iter().any(|e| e.load_mode == LoadMode::Dynamic) {
         "On-demand tools are hidden from tools/list until discovered: call zenpie_find_tools(query) (or query=\"\" to list all) to load input schemas, then invoke them with zenpie_call_tool(name, arguments)."
     } else {
         "All enabled tools are declared directly in tools/list."
@@ -97,10 +97,7 @@ pub(super) fn fallback_instructions(entries: &[CatalogEntry]) -> Option<String> 
     ))
 }
 
-pub(super) fn fallback_meta_tools(dynamic_entries: &[&CatalogEntry]) -> Vec<Value> {
-    if dynamic_entries.is_empty() {
-        return Vec::new();
-    }
+fn fallback_meta_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "zenpie_find_tools",
@@ -137,59 +134,25 @@ pub(super) fn fallback_meta_tools(dynamic_entries: &[&CatalogEntry]) -> Vec<Valu
     ]
 }
 
-fn fallback_matches_query_with_keywords(
-    query: &str,
-    name: &str,
-    description: &str,
-    keywords: &[String],
-) -> bool {
+fn matches_query(query: &str, e: &CatalogEntry) -> bool {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {
         return true;
     }
-    let hay = if keywords.is_empty() {
-        format!(
-            "{} {}",
-            name.to_ascii_lowercase(),
-            description.to_ascii_lowercase()
-        )
+    let hay = if e.keywords.is_empty() {
+        format!("{} {}", e.name, e.description)
     } else {
-        format!(
-            "{} {} {}",
-            name.to_ascii_lowercase(),
-            description.to_ascii_lowercase(),
-            keywords.join(" ").to_ascii_lowercase()
-        )
-    };
+        format!("{} {} {}", e.name, e.description, e.keywords.join(" "))
+    }
+    .to_ascii_lowercase();
     if hay.contains(&q) {
         return true;
     }
-    let tokens: Vec<&str> = q
+    let mut tokens = q
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
-        .collect();
-    !tokens.is_empty() && tokens.iter().all(|tok| hay.contains(tok))
-}
-
-#[cfg(test)]
-pub(in crate::gateway::inference) fn matches_find_tools_query(
-    query: &str,
-    name: &str,
-    description: &str,
-) -> bool {
-    fallback_matches_query_with_keywords(query, name, description, &[])
-}
-
-fn authorized_index<'a>(
-    entries: &[&'a CatalogEntry],
-) -> (BTreeMap<&'a str, usize>, BTreeMap<&'a str, Vec<usize>>) {
-    let mut by_id = BTreeMap::new();
-    let mut by_name: BTreeMap<&'a str, Vec<usize>> = BTreeMap::new();
-    for (idx, e) in entries.iter().enumerate() {
-        by_id.insert(e.id.as_str(), idx);
-        by_name.entry(e.name.as_str()).or_default().push(idx);
-    }
-    (by_id, by_name)
+        .peekable();
+    tokens.peek().is_some() && tokens.all(|tok| hay.contains(tok))
 }
 
 fn lookup_authorized_idx(
@@ -205,23 +168,24 @@ fn lookup_authorized_idx(
     {
         return Some(idx);
     }
-    if let Some(name) = item
+    let name = item
         .get("name")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        && let Some(idxs) = by_name.get(name)
-        && idxs.len() == 1
-    {
-        return Some(idxs[0]);
-    }
-    None
+        .filter(|s| !s.is_empty())?;
+    let idxs = by_name.get(name)?;
+    (idxs.len() == 1).then(|| idxs[0])
 }
 
-pub(super) fn validate_find_response<'a>(
+fn validate_find_response<'a>(
     resp: &Value,
     dynamic_entries: &[&'a CatalogEntry],
 ) -> ProgressiveFindPlan<'a> {
-    let (by_id, by_name) = authorized_index(dynamic_entries);
+    let mut by_id = BTreeMap::new();
+    let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (idx, e) in dynamic_entries.iter().enumerate() {
+        by_id.insert(e.id.as_str(), idx);
+        by_name.entry(e.name.as_str()).or_default().push(idx);
+    }
     let mut seen_hits = BTreeSet::new();
     let mut hits = Vec::new();
     for item in resp
@@ -238,37 +202,27 @@ pub(super) fn validate_find_response<'a>(
             hits.push(dynamic_entries[idx]);
         }
     }
-
-    let collect_authorized_summaries = |field: &str| -> Vec<Value> {
+    let collect = |field: &str| {
         let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
-        for item in resp
-            .get(field)
+        resp.get(field)
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-        {
-            let Some(idx) = lookup_authorized_idx(item, &by_id, &by_name) else {
-                continue;
-            };
-            if seen.insert(idx) {
-                let e = dynamic_entries[idx];
-                let summary = item
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| fallback_summary(&e.description, 88));
-                out.push(json!({"name": e.name, "summary": summary}));
-            }
-        }
-        out
+            .filter_map(|item| {
+                let idx = lookup_authorized_idx(item, &by_id, &by_name)?;
+                seen.insert(idx).then(|| {
+                    summary_item(
+                        dynamic_entries[idx],
+                        item.get("summary").and_then(Value::as_str),
+                    )
+                })
+            })
+            .collect()
     };
-
     ProgressiveFindPlan {
         hits,
-        more: collect_authorized_summaries("more"),
-        available_catalog: collect_authorized_summaries("available_catalog"),
+        more: collect("more"),
+        available_catalog: collect("available_catalog"),
         hint: resp
             .get("hint")
             .and_then(Value::as_str)
@@ -277,38 +231,29 @@ pub(super) fn validate_find_response<'a>(
     }
 }
 
-pub(super) fn fallback_find_tools<'a>(
+fn fallback_find_tools<'a>(
     query: &str,
     dynamic_entries: &[&'a CatalogEntry],
 ) -> ProgressiveFindPlan<'a> {
-    let matched: Vec<&CatalogEntry> = dynamic_entries
+    let empty_q = query.trim().is_empty();
+    let (mut hits, mut more) = (Vec::new(), Vec::new());
+    for (idx, &e) in dynamic_entries
         .iter()
-        .copied()
-        .filter(|e| {
-            fallback_matches_query_with_keywords(query, &e.name, &e.description, &e.keywords)
-        })
-        .collect();
-    let mut hits = Vec::new();
-    let mut more = Vec::new();
-    for (idx, e) in matched.into_iter().enumerate() {
-        if query.trim().is_empty() || idx < MAX_FULL_SCHEMA_HITS {
+        .filter(|e| matches_query(query, e))
+        .enumerate()
+    {
+        if empty_q || idx < MAX_FULL_SCHEMA_HITS {
             hits.push(e);
         } else {
-            more.push(json!({
-                "name": e.name,
-                "summary": fallback_summary(&e.description, 88),
-            }));
+            more.push(summary_item(e, None));
         }
     }
-    let (available_catalog, hint) = if hits.is_empty()
-        && !query.trim().is_empty()
-        && !dynamic_entries.is_empty()
-    {
+    let (available_catalog, hint) = if hits.is_empty() && !empty_q && !dynamic_entries.is_empty() {
         (
             dynamic_entries
                 .iter()
                 .take(24)
-                .map(|e| json!({"name": e.name, "summary": fallback_summary(&e.description, 88)}))
+                .map(|e| summary_item(e, None))
                 .collect(),
             Some(format!(
                 "No exact match for `{query}`. Available on-demand tools are listed in `available_catalog`; call zenpie_find_tools with an English keyword from `available_catalog` or empty query \"\" to load full schemas."
@@ -325,46 +270,6 @@ pub(super) fn fallback_find_tools<'a>(
     }
 }
 
-pub(super) fn validate_resolve_response<'a>(
-    resp: &Value,
-    entries: &'a [CatalogEntry],
-) -> Option<&'a CatalogEntry> {
-    if resp.get("matched").and_then(Value::as_bool) != Some(true) {
-        return None;
-    }
-    if let Some(id) = resp
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        let found = entries.iter().find(|e| e.id == id);
-        if found.is_none() {
-            tracing::warn!(id, "mcp 插件 progressive-resolve 返回未授权工具 ID，已拦截");
-        }
-        return found;
-    }
-    None
-}
-
-pub(super) fn fallback_resolve_entry<'a>(
-    entries: &'a [CatalogEntry],
-    requested: &str,
-) -> Option<&'a CatalogEntry> {
-    let trimmed = requested.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    entries
-        .iter()
-        .find(|e| e.name == trimmed)
-        .or_else(|| entries.iter().find(|e| e.id == trimmed))
-        .or_else(|| {
-            entries
-                .iter()
-                .find(|e| e.name.eq_ignore_ascii_case(trimmed))
-        })
-}
-
 pub(super) async fn progressive_instructions(
     s: &Shared,
     entries: &[CatalogEntry],
@@ -372,13 +277,9 @@ pub(super) async fn progressive_instructions(
     if entries.is_empty() {
         return None;
     }
-    if let Some(resp) = invoke_mcp_progressive_action(
+    if let Some(resp) = invoke_progressive(
         s,
-        json!({
-            "action": "mcp-progressive-meta",
-            "mode": "initialize",
-            "entries": entries_to_json(entries),
-        }),
+        json!({"action": "mcp-progressive-meta", "mode": "initialize", "entries": entries_json(entries)}),
     )
     .await
     {
@@ -398,13 +299,9 @@ pub(super) async fn progressive_meta_tools(
     if dynamic_entries.is_empty() {
         return Vec::new();
     }
-    if let Some(resp) = invoke_mcp_progressive_action(
+    if let Some(resp) = invoke_progressive(
         s,
-        json!({
-            "action": "mcp-progressive-meta",
-            "mode": "tools_list",
-            "entries": entry_refs_to_json(dynamic_entries),
-        }),
+        json!({"action": "mcp-progressive-meta", "mode": "tools_list", "entries": entries_json(dynamic_entries.iter().copied())}),
     )
     .await
         && let Some(tools) = resp.get("meta_tools").and_then(Value::as_array)
@@ -412,7 +309,7 @@ pub(super) async fn progressive_meta_tools(
     {
         return tools.clone();
     }
-    fallback_meta_tools(dynamic_entries)
+    fallback_meta_tools()
 }
 
 pub(super) async fn progressive_find<'a>(
@@ -420,13 +317,13 @@ pub(super) async fn progressive_find<'a>(
     query: &str,
     dynamic_entries: &[&'a CatalogEntry],
 ) -> ProgressiveFindPlan<'a> {
-    if let Some(resp) = invoke_mcp_progressive_action(
+    if let Some(resp) = invoke_progressive(
         s,
         json!({
             "action": "mcp-progressive-find",
             "query": query,
             "max_full_hits": MAX_FULL_SCHEMA_HITS,
-            "entries": entry_refs_to_json(dynamic_entries),
+            "entries": entries_json(dynamic_entries.iter().copied()),
         }),
     )
     .await
@@ -452,17 +349,23 @@ pub(super) async fn progressive_resolve<'a>(
     {
         return Some(exact);
     }
-    if let Some(resp) = invoke_mcp_progressive_action(
+    if let Some(resp) = invoke_progressive(
         s,
-        json!({
-            "action": "mcp-progressive-resolve",
-            "requested": requested,
-            "entries": entries_to_json(entries),
-        }),
+        json!({"action": "mcp-progressive-resolve", "requested": requested, "entries": entries_json(entries)}),
     )
     .await
     {
-        return validate_resolve_response(&resp, entries);
+        if resp.get("matched").and_then(Value::as_bool) != Some(true) {
+            return None;
+        }
+        let id = resp.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+        let found = entries.iter().find(|e| e.id == id);
+        if found.is_none() {
+            tracing::warn!(id, "mcp 插件 progressive-resolve 返回未授权工具 ID，已拦截");
+        }
+        return found;
     }
-    fallback_resolve_entry(entries, requested)
+    entries
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case(trimmed))
 }

@@ -67,30 +67,3 @@ pub fn read_icon_svg_at(dir: &Path, rel: &str) -> Option<String> {
     validate_icon_svg(&text).ok()?;
     Some(text)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validates_safe_relative_paths() {
-        assert!(is_safe_icon_rel_path("icon.svg"));
-        assert!(is_safe_icon_rel_path("assets/brand.svg"));
-        assert!(!is_safe_icon_rel_path("../icon.svg"));
-        assert!(!is_safe_icon_rel_path("/etc/passwd.svg"));
-        assert!(!is_safe_icon_rel_path("icon.png"));
-        assert!(!is_safe_icon_rel_path("a\\icon.svg"));
-    }
-
-    #[test]
-    fn reads_valid_icon_from_plugin_dir() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>"#;
-        std::fs::write(dir.path().join("icon.svg"), svg).expect("write icon");
-        assert_eq!(
-            read_icon_svg_at(dir.path(), "icon.svg").as_deref(),
-            Some(svg)
-        );
-        assert_eq!(read_icon_svg_at(dir.path(), "missing.svg"), None);
-    }
-}

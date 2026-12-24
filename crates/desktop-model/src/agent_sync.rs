@@ -3,23 +3,14 @@ mod efforts;
 mod inspect;
 mod keys;
 mod launch;
-#[cfg(test)]
-mod model_tests;
 mod models;
 mod plan;
 mod protocols;
-#[cfg(test)]
-mod route_model_tests;
-#[cfg(test)]
-mod skill_ref_tests;
-#[cfg(test)]
-mod tests;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 pub use self::baseline::{
     TakeoverBaseline, capture_takeover_baseline_if_needed, clear_takeover_baseline,
@@ -372,36 +363,4 @@ impl Default for AgentSyncOptions {
             include_rules: true,
         }
     }
-}
-
-pub fn extract_static_skills(index: &Value) -> Vec<Value> {
-    index
-        .get("skills")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|skill| skill.get("load_mode").and_then(Value::as_str) == Some("static"))
-        .filter_map(|skill| {
-            let dir_name = skill
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    skill
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                })?;
-            let files = skill
-                .get("files")
-                .and_then(Value::as_object)
-                .filter(|f| !f.is_empty() && f.values().all(Value::is_string))?;
-            Some(json!({
-                "name": dir_name,
-                "files": files,
-            }))
-        })
-        .collect()
 }

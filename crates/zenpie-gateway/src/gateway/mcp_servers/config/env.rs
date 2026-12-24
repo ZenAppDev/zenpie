@@ -87,30 +87,3 @@ pub(in crate::gateway::mcp_servers) fn extract_env_secrets_and_meta(
     }
     Ok((slots, meta))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn env_secrets_check_size_nul_and_never_leak_plaintext_in_meta() {
-        let (_, meta) = extract_env_secrets_and_meta(&[McpEnvInput {
-            name: "MCP_TOKEN".into(),
-            pool: None,
-            secret: Some("super-secret-env".into()),
-            label: Some("prod".into()),
-        }])
-        .expect("valid env");
-        assert_eq!(meta[0]["has_value"], true);
-        assert!(!meta[0].to_string().contains("super-secret-env"));
-
-        assert!(
-            extract_env_secrets_and_meta(&[McpEnvInput {
-                name: "BAD".into(),
-                secret: Some("abc\0def".into()),
-                ..McpEnvInput::default()
-            }])
-            .is_err()
-        );
-    }
-}

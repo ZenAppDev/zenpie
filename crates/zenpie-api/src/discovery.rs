@@ -71,12 +71,10 @@ pub struct DiscoveredPlugin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct DiscoverResponse {
-    #[serde(default)]
     pub plugins: Vec<DiscoveredPlugin>,
-    #[serde(default)]
     pub new: usize,
-    #[serde(default)]
     pub sources: Vec<Value>,
 }
 
@@ -108,60 +106,46 @@ pub struct SourceSyncInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct PluginCatalogResponse {
-    #[serde(default)]
     pub plugins: Vec<DiscoveredPlugin>,
-    #[serde(default)]
     pub new: usize,
-    #[serde(default)]
     pub last_synced_at: Option<u64>,
-    #[serde(default)]
     pub stale: bool,
-    #[serde(default)]
     pub sources: Vec<SourceSyncInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct PluginSyncRequest {
-    #[serde(default)]
     pub source: Option<String>,
-    #[serde(default)]
     pub force: bool,
-    #[serde(default)]
     pub mark_seen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct PluginSyncResponse {
-    #[serde(default)]
     pub synced: usize,
-    #[serde(default)]
     pub skipped_fresh: usize,
-    #[serde(default)]
     pub new: usize,
-    #[serde(default)]
     pub last_synced_at: Option<u64>,
-    #[serde(default)]
     pub sources: Vec<SourceSyncInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct StorageStats {
-    #[serde(default)]
     pub home_dir: String,
-    #[serde(default)]
     pub source_bytes: u64,
-    #[serde(default)]
     pub cache_bytes: u64,
-    #[serde(default)]
     pub logs_bytes: u64,
-    #[serde(default)]
     pub state_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct ClearCacheResult {
-    #[serde(default)]
     pub freed_bytes: u64,
 }
 
@@ -220,26 +204,17 @@ impl PluginUpdateStatus {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CapabilityDiff {
-    #[serde(default)]
     pub http_allow_hosts: Vec<String>,
-    #[serde(default)]
     pub allow_private_network: bool,
-    #[serde(default)]
     pub allow_local_http: bool,
-    #[serde(default)]
     pub mcp_stdio: bool,
-    #[serde(default)]
     pub use_slots: Vec<String>,
-    #[serde(default)]
     pub storage: bool,
-    #[serde(default)]
     pub agent_paths: Vec<String>,
-    #[serde(default)]
     pub local_import_paths: Vec<String>,
-    #[serde(default)]
     pub probe_binaries: Vec<String>,
-    #[serde(default)]
     pub shell_wrapper: bool,
 }
 

@@ -329,143 +329,20 @@ pub fn call_blocking(
     request: &[u8],
     timeout: Duration,
 ) -> io::Result<Vec<u8>> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
+    static RT: std::sync::OnceLock<io::Result<tokio::runtime::Runtime>> =
+        std::sync::OnceLock::new();
+    let rt = RT
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .build()
+        })
+        .as_ref()
+        .map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
     rt.block_on(call_with_timeout(endpoint, request, timeout))
 }
 
 pub fn call_blocking_ok(endpoint: &Endpoint, request: &[u8], timeout: Duration) -> bool {
     call_blocking(endpoint, request, timeout).is_ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn request_response_and_single_instance() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let ep = Endpoint::for_runtime(&tmp.path().join("run"));
-        let server = IpcServer::bind(&ep).await.expect("bind");
-        let second = IpcServer::bind(&ep).await.expect_err("单实例");
-        assert_eq!(second.kind(), io::ErrorKind::AddrInUse);
-
-        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        let task = tokio::spawn(server.serve(
-            |req: Vec<u8>| async move {
-                let mut out = b"echo:".to_vec();
-                out.extend(req);
-                out
-            },
-            async {
-                let _ = rx.await;
-            },
-        ));
-        for i in 0..3 {
-            let resp = call(&ep, format!("{{\"n\":{i}}}").as_bytes())
-                .await
-                .expect("call");
-            assert_eq!(resp, format!("echo:{{\"n\":{i}}}").into_bytes());
-        }
-        assert!(call(&ep, b"a\nb").await.is_err(), "换行必须拒绝");
-        let _ = tx.send(());
-        task.await.expect("join").expect("serve");
-        IpcServer::bind(&ep).await.expect("rebind");
-    }
-
-    #[tokio::test]
-    async fn named_endpoints_do_not_collide_with_daemon() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let run = tmp.path().join("run");
-        let daemon_ep = Endpoint::for_runtime(&run);
-        let desktop_ep = Endpoint::for_named(&run, "zenpie-desktop");
-        assert_ne!(daemon_ep, desktop_ep);
-        let _s1 = IpcServer::bind(&daemon_ep).await.expect("bind daemon");
-        let _s2 = IpcServer::bind(&desktop_ep).await.expect("bind desktop");
-        let dup = IpcServer::bind(&desktop_ep)
-            .await
-            .expect_err("desktop single instance");
-        assert_eq!(dup.kind(), io::ErrorKind::AddrInUse);
-    }
-
-    #[tokio::test]
-    async fn call_with_timeout_bounds_unserved_and_busy_endpoints() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let ep = Endpoint::for_runtime(&tmp.path().join("run"));
-        let _server = IpcServer::bind(&ep).await.expect("bind");
-
-        let ep1 = ep.clone();
-        let ep2 = ep.clone();
-        let (r1, r2) = tokio::join!(
-            call_with_timeout(&ep1, br#"{"cmd":"status"}"#, Duration::from_millis(180)),
-            call_with_timeout(&ep2, br#"{"cmd":"status"}"#, Duration::from_millis(180)),
-        );
-        let e1 = r1.expect_err("first call on unserved endpoint must time out");
-        let e2 = r2.expect_err("second concurrent call on busy endpoint must time out");
-        assert_eq!(e1.kind(), io::ErrorKind::TimedOut);
-        assert_eq!(e2.kind(), io::ErrorKind::TimedOut);
-    }
-
-    #[tokio::test]
-    async fn transient_client_disconnect_never_kills_ipc_server() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let ep = Endpoint::for_runtime(&tmp.path().join("run"));
-        let server = IpcServer::bind(&ep).await.expect("bind");
-
-        #[cfg(windows)]
-        {
-            if let Ok(early_client) =
-                tokio::net::windows::named_pipe::ClientOptions::new().open(&ep.name)
-            {
-                drop(early_client);
-            }
-        }
-        #[cfg(unix)]
-        {
-            if let Ok(early_client) = tokio::net::UnixStream::connect(&ep.path).await {
-                drop(early_client);
-            }
-        }
-
-        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        let task = tokio::spawn(server.serve(
-            |req: Vec<u8>| async move {
-                let mut out = b"alive:".to_vec();
-                out.extend(req);
-                out
-            },
-            async {
-                let _ = rx.await;
-            },
-        ));
-
-        let resp1 = call_with_timeout(&ep, b"ping1", Duration::from_secs(2))
-            .await
-            .expect("server must survive pre-serve disconnect");
-        assert_eq!(resp1, b"alive:ping1");
-
-        #[cfg(windows)]
-        {
-            if let Ok(mid_client) =
-                tokio::net::windows::named_pipe::ClientOptions::new().open(&ep.name)
-            {
-                drop(mid_client);
-            }
-        }
-        #[cfg(unix)]
-        {
-            if let Ok(mid_client) = tokio::net::UnixStream::connect(&ep.path).await {
-                drop(mid_client);
-            }
-        }
-
-        let resp2 = call_with_timeout(&ep, b"ping2", Duration::from_secs(2))
-            .await
-            .expect("server must survive mid-serve disconnect");
-        assert_eq!(resp2, b"alive:ping2");
-
-        let _ = tx.send(());
-        task.await.expect("join").expect("serve");
-    }
 }

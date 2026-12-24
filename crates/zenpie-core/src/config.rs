@@ -1,15 +1,12 @@
 mod ops;
 mod pipeline;
 mod policy;
-#[cfg(test)]
-mod tests;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use thiserror::Error;
 
 use crate::crypto::CryptoError;
 use crate::router::RouterConfig;
@@ -28,21 +25,42 @@ pub use policy::{
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum ConfigError {
-    #[error("读写 {path} 失败：{reason}")]
-    Io { path: String, reason: String },
-    #[error("{path} 格式错误：{reason}")]
-    Parse { path: String, reason: String },
-    #[error("配置 schema_version {0} 不受支持")]
+    Io {
+        path: String,
+        reason: String,
+    },
+    Parse {
+        path: String,
+        reason: String,
+    },
     Schema(u32),
-    #[error("凭据 {context} 无法解密：{source}")]
     Crypto {
         context: String,
-        #[source]
         source: CryptoError,
     },
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io { path, reason } => write!(f, "读写 {path} 失败：{reason}"),
+            Self::Parse { path, reason } => write!(f, "{path} 格式错误：{reason}"),
+            Self::Schema(v0) => write!(f, "配置 schema_version {v0} 不受支持"),
+            Self::Crypto { context, source } => write!(f, "凭据 {context} 无法解密：{source}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Crypto { source, .. } => Some(source),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

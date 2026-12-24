@@ -1,32 +1,33 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::gateway::Json;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use zenpie_api::{
     FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationMcpService, FederationMcpTool,
     FederationModel, McpServerToolInfo, ModelProviderOrigin, NetworkZone, PeerHealth,
-    ProviderModelFetchStatus, ProviderModelLimit, federation_headers,
+    ProviderModelFetchStatus, ProviderModelItem, ProviderModelLimit, federation_headers,
 };
+use zenpie_core::config::{GatewayConfig, ModelPolicyConfig};
+use zenpie_core::router::RouteGroupConfig;
 use zenpie_host::bus::{ErrorCode, PluginError};
 
 use super::InboundProtocol;
 use super::auth::{
-    Caller, attach_request_id, authenticate, authenticate_for, check_federation_headers,
-    check_federation_headers_for, pipeline_error_for,
+    Caller, FederationContext, attach_request_id, authenticate, authenticate_for,
+    check_federation_headers, check_federation_headers_for, pipeline_error_for,
 };
-use super::mcp::local_mcp_catalog;
+use super::mcp::{CatalogEntry, local_mcp_catalog};
 use super::route_resolve::ask_router;
 use super::sanitize_query_api_key;
-use crate::gateway::Shared;
 use crate::gateway::pipeline::PipelineResponse;
 use crate::gateway::protocol::{normalize_protocol_list, same_protocol};
 use crate::gateway::provider_models::{
     active_provider_plugins, has_configured_key, normalize_effort_list,
 };
+use crate::gateway::{Json, Shared};
 
 #[derive(Debug, Clone)]
 struct LocalModelEntry {
@@ -39,6 +40,18 @@ struct LocalModelEntry {
     default_reasoning_effort: Option<String>,
 }
 
+struct RawOrigin {
+    plugin: String,
+    provider: String,
+    pool: String,
+    up_model: String,
+}
+
+fn non_empty_or<'a>(s: &'a str, fallback: &'a str) -> &'a str {
+    let t = s.trim();
+    if t.is_empty() { fallback } else { t }
+}
+
 fn default_protocols() -> Vec<String> {
     zenpie_core::router::CHAT_PROTOCOLS
         .iter()
@@ -46,38 +59,57 @@ fn default_protocols() -> Vec<String> {
         .collect()
 }
 
-pub(super) struct CandidateOriginCheck<'a> {
-    pub(super) plugin: &'a str,
-    pub(super) provider: &'a str,
-    pub(super) pool: &'a str,
-    pub(super) auto_discovered: bool,
-    pub(super) route_name: &'a str,
-    pub(super) up_model: &'a str,
+fn is_model_allowed(caller: &Caller, qualified: &str, bare: &str) -> bool {
+    caller.models.is_empty() || caller.models.iter().any(|a| a == qualified || a == bare)
 }
 
-pub(super) fn is_unconfigured_provider_candidate(
-    cfg: &zenpie_core::config::GatewayConfig,
+fn merge_meta(
+    dst_limit: &mut Option<ProviderModelLimit>,
+    dst_efforts: &mut Vec<String>,
+    dst_default: &mut Option<String>,
+    limit: Option<&ProviderModelLimit>,
+    efforts: &[String],
+    default: Option<&String>,
+) {
+    if dst_limit.is_none() && limit.is_some() {
+        *dst_limit = limit.cloned();
+    }
+    dst_efforts.extend(efforts.iter().cloned());
+    if dst_default.is_none() && default.is_some() {
+        *dst_default = default.cloned();
+    }
+}
+
+fn push_unique_origin(
+    list: &mut Vec<ModelProviderOrigin>,
+    plugin: &str,
+    provider: &str,
+    label: &str,
+) {
+    let origin = ModelProviderOrigin {
+        plugin: plugin.to_string(),
+        provider: provider.to_string(),
+        label: label.to_string(),
+    };
+    if !list.contains(&origin) {
+        list.push(origin);
+    }
+}
+
+fn is_unconfigured_provider_candidate(
+    cfg: &GatewayConfig,
     active_plugins: &BTreeSet<String>,
     pm_snap: &zenpie_api::ProviderModelsResponse,
-    cand: CandidateOriginCheck<'_>,
+    target: (&str, &str, &str),
+    auto_discovered: bool,
+    route_name: &str,
+    up_model: &str,
 ) -> bool {
-    let CandidateOriginCheck {
-        plugin,
-        provider,
-        pool,
-        auto_discovered,
-        route_name,
-        up_model,
-    } = cand;
+    let (plugin, provider, pool) = target;
     if plugin.is_empty() || provider.is_empty() || !active_plugins.contains(plugin) {
         return false;
     }
-    let effective_pool = if pool.trim().is_empty() {
-        provider
-    } else {
-        pool.trim()
-    };
-    if has_configured_key(cfg, plugin, effective_pool) {
+    if has_configured_key(cfg, plugin, non_empty_or(pool, provider)) {
         return false;
     }
     if pm_snap.providers.iter().any(|e| {
@@ -87,14 +119,13 @@ pub(super) fn is_unconfigured_provider_candidate(
     }) {
         return false;
     }
-    if auto_discovered || route_name == up_model {
-        return true;
-    }
-    let sibling_pool_configured = cfg
-        .keypools
-        .get(plugin)
-        .is_some_and(|pools| pools.values().any(|p| !p.keys.is_empty()));
-    if sibling_pool_configured {
+    if auto_discovered
+        || route_name == up_model
+        || cfg
+            .keypools
+            .get(plugin)
+            .is_some_and(|pools| pools.values().any(|p| !p.keys.is_empty()))
+    {
         return true;
     }
     pm_snap.providers.iter().any(|e| {
@@ -102,6 +133,94 @@ pub(super) fn is_unconfigured_provider_candidate(
             && e.provider_id == provider
             && e.status == ProviderModelFetchStatus::Unconfigured
     })
+}
+
+fn extract_raw_origins(
+    m: &Value,
+    exact_route: Option<&RouteGroupConfig>,
+    id: &str,
+) -> (Vec<RawOrigin>, bool) {
+    let mut raw_origins: Vec<RawOrigin> = m
+        .get("origins")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|o| {
+                    let provider = o.get("provider")?.as_str()?.trim();
+                    if provider.is_empty() {
+                        return None;
+                    }
+                    let plugin = o
+                        .get("plugin")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
+                    let up_model = o
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map_or(id, |s| non_empty_or(s, id));
+                    let pool = o
+                        .get("pool")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| {
+                            exact_route.and_then(|r| {
+                                r.candidates
+                                    .iter()
+                                    .find(|c| {
+                                        !c.is_peer()
+                                            && c.provider.as_deref() == Some(provider)
+                                            && (plugin.is_empty()
+                                                || c.plugin.as_deref() == Some(plugin))
+                                    })
+                                    .and_then(|c| c.pool.clone())
+                                    .filter(|s| !s.trim().is_empty())
+                            })
+                        })
+                        .unwrap_or_else(|| provider.to_string());
+                    Some(RawOrigin {
+                        plugin: plugin.to_string(),
+                        provider: provider.to_string(),
+                        pool,
+                        up_model: up_model.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut has_peer = m
+        .get("has_peer_candidates")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || exact_route.is_some_and(|r| r.candidates.iter().any(|c| c.enabled && c.is_peer()));
+
+    if raw_origins.is_empty()
+        && let Some(route) = exact_route
+    {
+        for c in route.candidates.iter().filter(|c| c.enabled) {
+            if c.is_peer() {
+                has_peer = true;
+                continue;
+            }
+            let provider = c.provider.as_deref().unwrap_or_default().trim();
+            if provider.is_empty() {
+                continue;
+            }
+            let plugin = c.plugin.as_deref().unwrap_or_default().trim();
+            let pool = non_empty_or(c.pool.as_deref().unwrap_or_default(), provider);
+            let up_model = non_empty_or(&c.model, id);
+            raw_origins.push(RawOrigin {
+                plugin: plugin.to_string(),
+                provider: provider.to_string(),
+                pool: pool.to_string(),
+                up_model: up_model.to_string(),
+            });
+        }
+    }
+    (raw_origins, has_peer)
 }
 
 async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<LocalModelEntry> {
@@ -121,48 +240,34 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
     let mut provider_labels: BTreeMap<(&str, &str), &str> = BTreeMap::new();
     let mut provider_only_labels: BTreeMap<&str, &str> = BTreeMap::new();
     let mut provider_only_plugins: BTreeMap<&str, &str> = BTreeMap::new();
-    let mut model_meta: BTreeMap<(&str, &str, &str), &zenpie_api::ProviderModelItem> =
+    let mut model_meta: BTreeMap<(&str, &str, &str), &ProviderModelItem> = BTreeMap::new();
+    let mut model_id_index: BTreeMap<&str, Vec<(&str, &str, &str, &ProviderModelItem)>> =
         BTreeMap::new();
-    let mut model_id_index: BTreeMap<
-        &str,
-        Vec<(&str, &str, &str, &zenpie_api::ProviderModelItem)>,
-    > = BTreeMap::new();
     for entry in &pm_snap.providers {
         if entry.status == ProviderModelFetchStatus::Unconfigured {
             continue;
         }
-        let lbl = if entry.label.trim().is_empty() {
-            entry.provider_id.as_str()
-        } else {
-            entry.label.as_str()
-        };
-        provider_labels.insert((entry.plugin_id.as_str(), entry.provider_id.as_str()), lbl);
+        let lbl = non_empty_or(&entry.label, &entry.provider_id);
+        provider_labels.insert((&entry.plugin_id, &entry.provider_id), lbl);
         provider_only_labels
-            .entry(entry.provider_id.as_str())
+            .entry(&entry.provider_id)
             .or_insert(lbl);
         provider_only_plugins
-            .entry(entry.provider_id.as_str())
-            .or_insert(entry.plugin_id.as_str());
+            .entry(&entry.provider_id)
+            .or_insert(&entry.plugin_id);
         for item in &entry.models {
-            model_meta.insert(
-                (
-                    entry.plugin_id.as_str(),
-                    entry.provider_id.as_str(),
-                    item.id.as_str(),
-                ),
-                item,
-            );
-            model_id_index.entry(item.id.as_str()).or_default().push((
-                entry.plugin_id.as_str(),
-                entry.provider_id.as_str(),
+            model_meta.insert((&entry.plugin_id, &entry.provider_id, &item.id), item);
+            model_id_index.entry(&item.id).or_default().push((
+                &entry.plugin_id,
+                &entry.provider_id,
                 lbl,
                 item,
             ));
         }
     }
 
-    let mut out: Vec<LocalModelEntry> = Vec::new();
-    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut seen_ids = BTreeSet::new();
 
     if let Ok(Value::Array(items)) =
         ask_router(s, json!({"op": "list-models", "agent": agent})).await
@@ -171,17 +276,16 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             let Some(id) = m.get("id").and_then(Value::as_str).or_else(|| m.as_str()) else {
                 continue;
             };
-            if router_cfg.routes.iter().any(|r| r.name == id && !r.enabled) {
+            if router_cfg.routes.iter().any(|r| r.name == id && !r.enabled)
+                || !is_model_allowed(caller, id, id)
+            {
                 continue;
             }
-            if !caller.models.is_empty() && !caller.models.iter().any(|allowed| allowed == id) {
-                continue;
-            }
-            let protocols: Vec<String> = m
+            let protocols = m
                 .get("protocols")
                 .and_then(Value::as_array)
                 .map(|arr| normalize_protocol_list(arr.iter().filter_map(Value::as_str)))
-                .filter(|v: &Vec<String>| !v.is_empty())
+                .filter(|v| !v.is_empty())
                 .unwrap_or_else(default_protocols);
             let pure_passthrough = is_pure_passthrough_slice(&protocols);
             let allow_protocol_translation = !pure_passthrough
@@ -189,197 +293,84 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
             let exact_route = router_cfg.resolve_route_exact(id);
-            let route_auto_discovered = exact_route.as_ref().is_some_and(|r| r.auto_discovered);
-            let mut raw_origins: Vec<(String, String, String, String)> = m
-                .get("origins")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|o| {
-                            let provider = o.get("provider")?.as_str()?.trim().to_string();
-                            if provider.is_empty() {
-                                return None;
-                            }
-                            let plugin = o
-                                .get("plugin")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .trim()
-                                .to_string();
-                            let up_model = o
-                                .get("model")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or(id)
-                                .to_string();
-                            let pool = o
-                                .get("pool")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string)
-                                .or_else(|| {
-                                    exact_route.as_ref().and_then(|r| {
-                                        r.candidates
-                                            .iter()
-                                            .find(|c| {
-                                                !c.is_peer()
-                                                    && c.provider.as_deref()
-                                                        == Some(provider.as_str())
-                                                    && (plugin.is_empty()
-                                                        || c.plugin.as_deref()
-                                                            == Some(plugin.as_str()))
-                                            })
-                                            .and_then(|c| c.pool.clone())
-                                            .filter(|s| !s.trim().is_empty())
-                                    })
-                                })
-                                .unwrap_or_else(|| provider.clone());
-                            Some((plugin, provider, pool, up_model))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mut has_peer_candidates = m
-                .get("has_peer_candidates")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                || exact_route
-                    .as_ref()
-                    .is_some_and(|r| r.candidates.iter().any(|c| c.enabled && c.is_peer()));
-            if raw_origins.is_empty()
-                && let Some(route) = &exact_route
-            {
-                for c in route.candidates.iter().filter(|c| c.enabled) {
-                    if c.is_peer() {
-                        has_peer_candidates = true;
-                        continue;
-                    }
-                    let plugin = c.plugin.as_deref().unwrap_or_default().trim().to_string();
-                    let provider = c.provider.as_deref().unwrap_or_default().trim().to_string();
-                    let pool = c
-                        .pool
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&provider)
-                        .to_string();
-                    let up_model = if c.model.trim().is_empty() {
-                        id.to_string()
-                    } else {
-                        c.model.trim().to_string()
-                    };
-                    if !provider.is_empty() {
-                        raw_origins.push((plugin, provider, pool, up_model));
-                    }
-                }
-            }
+            let route_auto = exact_route.as_ref().is_some_and(|r| r.auto_discovered);
+            let (raw_origins, has_peer_candidates) =
+                extract_raw_origins(m, exact_route.as_ref(), id);
 
-            let mut enabled_providers: Vec<ModelProviderOrigin> = Vec::new();
-            let mut merged_limit: Option<ProviderModelLimit> = None;
-            let mut merged_efforts: Vec<String> = Vec::new();
-            let mut default_effort: Option<String> = None;
-            let mut merge_meta =
-                |limit: Option<&ProviderModelLimit>, efforts: &[String], def: Option<&String>| {
-                    if merged_limit.is_none() && limit.is_some() {
-                        merged_limit = limit.cloned();
-                    }
-                    merged_efforts.extend(efforts.iter().cloned());
-                    if default_effort.is_none() && def.is_some() {
-                        default_effort = def.cloned();
-                    }
-                };
+            let mut enabled_providers = Vec::new();
+            let mut merged_limit = None;
+            let mut merged_efforts = Vec::new();
+            let mut default_effort = None;
 
             if !raw_origins.is_empty() {
-                for (plugin, provider, pool, up_model) in &raw_origins {
-                    let eff_plugin: &str = if !plugin.is_empty() {
-                        plugin.as_str()
-                    } else {
+                for o in &raw_origins {
+                    let eff_plugin = if o.plugin.is_empty() {
                         provider_only_plugins
-                            .get(provider.as_str())
+                            .get(o.provider.as_str())
                             .copied()
                             .unwrap_or_default()
+                    } else {
+                        &o.plugin
                     };
-                    if has_gateway_plugins
+                    if (has_gateway_plugins
                         && !eff_plugin.is_empty()
-                        && !live_provider_plugins.contains(eff_plugin)
-                    {
-                        continue;
-                    }
-                    if !eff_plugin.is_empty()
-                        && !provider.is_empty()
-                        && !cfg.is_model_enabled(eff_plugin, provider, up_model)
-                    {
-                        continue;
-                    }
-                    if !s.provider_models.is_anonymous(eff_plugin, provider)
-                        && is_unconfigured_provider_candidate(
-                            &cfg,
-                            &active_plugins,
-                            &pm_snap,
-                            CandidateOriginCheck {
-                                plugin: eff_plugin,
-                                provider,
-                                pool,
-                                auto_discovered: route_auto_discovered,
-                                route_name: id,
-                                up_model,
-                            },
-                        )
+                        && !live_provider_plugins.contains(eff_plugin))
+                        || (!eff_plugin.is_empty()
+                            && !cfg.is_model_enabled(eff_plugin, &o.provider, &o.up_model))
+                        || (!s.provider_models.is_anonymous(eff_plugin, &o.provider)
+                            && is_unconfigured_provider_candidate(
+                                &cfg,
+                                &active_plugins,
+                                &pm_snap,
+                                (eff_plugin, &o.provider, &o.pool),
+                                route_auto,
+                                id,
+                                &o.up_model,
+                            ))
                     {
                         continue;
                     }
                     if let Some(meta) =
-                        model_meta.get(&(eff_plugin, provider.as_str(), up_model.as_str()))
+                        model_meta.get(&(eff_plugin, o.provider.as_str(), o.up_model.as_str()))
                     {
                         if meta.is_media_only_model() {
                             continue;
                         }
                         merge_meta(
+                            &mut merged_limit,
+                            &mut merged_efforts,
+                            &mut default_effort,
                             meta.limit.as_ref(),
                             &meta.reasoning_efforts,
                             meta.default_reasoning_effort.as_ref(),
                         );
                     }
                     let label = provider_labels
-                        .get(&(eff_plugin, provider.as_str()))
-                        .or_else(|| provider_only_labels.get(provider.as_str()))
+                        .get(&(eff_plugin, o.provider.as_str()))
+                        .or_else(|| provider_only_labels.get(o.provider.as_str()))
                         .copied()
-                        .unwrap_or(provider.as_str())
-                        .to_string();
-                    let origin = ModelProviderOrigin {
-                        plugin: eff_plugin.to_string(),
-                        provider: provider.clone(),
-                        label,
-                    };
-                    if !enabled_providers.contains(&origin) {
-                        enabled_providers.push(origin);
-                    }
+                        .unwrap_or(&o.provider);
+                    push_unique_origin(&mut enabled_providers, eff_plugin, &o.provider, label);
                 }
                 if enabled_providers.is_empty() && !has_peer_candidates {
                     continue;
                 }
             } else if !has_peer_candidates && let Some(matches) = model_id_index.get(id) {
-                let any_enabled = matches
+                if !matches
                     .iter()
-                    .any(|(_, _, _, item)| item.enabled && !item.is_media_only_model());
-                if !any_enabled {
+                    .any(|(_, _, _, item)| item.enabled && !item.is_media_only_model())
+                {
                     continue;
                 }
                 for &(plugin, provider, label, item) in matches {
                     if !item.enabled || item.is_media_only_model() {
                         continue;
                     }
-                    let origin = ModelProviderOrigin {
-                        plugin: plugin.to_string(),
-                        provider: provider.to_string(),
-                        label: label.to_string(),
-                    };
-                    if !enabled_providers.contains(&origin) {
-                        enabled_providers.push(origin);
-                    }
+                    push_unique_origin(&mut enabled_providers, plugin, provider, label);
                     merge_meta(
+                        &mut merged_limit,
+                        &mut merged_efforts,
+                        &mut default_effort,
                         item.limit.as_ref(),
                         &item.reasoning_efforts,
                         item.default_reasoning_effort.as_ref(),
@@ -388,33 +379,29 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             }
 
             if let Some(route) = &exact_route {
-                for c in route.candidates.iter().filter(|c| c.enabled) {
-                    if !c.is_peer() {
-                        continue;
-                    }
+                for c in route.candidates.iter().filter(|c| c.enabled && c.is_peer()) {
                     let Some(peer_id) = c.resolved_peer_id() else {
                         continue;
                     };
-                    let peer_allowed = cfg.peers.iter().find(|p| p.id == peer_id).is_none_or(|p| {
+                    let allowed = cfg.peers.iter().find(|p| p.id == peer_id).is_none_or(|p| {
                         p.enabled
                             && caller.allows_zone_env(
                                 NetworkZone::parse_lossy(&p.zone),
                                 p.env.as_deref(),
                             )
                     });
-                    if !peer_allowed {
+                    if !allowed {
                         continue;
                     }
-                    let up_model = if c.model.trim().is_empty() {
-                        id
-                    } else {
-                        c.model.trim()
-                    };
+                    let up_model = non_empty_or(&c.model, id);
                     if let Some((health, cat)) = peer_catalogs.get(peer_id)
                         && *health != PeerHealth::Unreachable
                         && let Some(pm) = cat.models.iter().find(|m| m.id == up_model)
                     {
                         merge_meta(
+                            &mut merged_limit,
+                            &mut merged_efforts,
+                            &mut default_effort,
                             pm.limit.as_ref(),
                             &pm.reasoning_efforts,
                             pm.default_reasoning_effort.as_ref(),
@@ -431,24 +418,20 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
                 .map(|r| normalize_effort_list(&r.reasoning_efforts))
                 .filter(|v| !v.is_empty())
             {
-                default_effort = default_effort
-                    .filter(|def| explicit.iter().any(|e| e.eq_ignore_ascii_case(def)));
+                default_effort =
+                    default_effort.filter(|d| explicit.iter().any(|e| e.eq_ignore_ascii_case(d)));
                 explicit
             } else {
                 normalize_effort_list(&merged_efforts)
             };
-            if let Some(explicit_ctx) = exact_route
+            if let Some(ctx) = exact_route
                 .as_ref()
                 .and_then(|r| r.max_context_tokens)
                 .filter(|&v| v > 0)
             {
-                let out_cap = merged_limit
-                    .as_ref()
-                    .and_then(|l| l.output)
-                    .map(|o| o.min(explicit_ctx));
                 merged_limit = Some(ProviderModelLimit {
-                    context: Some(explicit_ctx),
-                    output: out_cap,
+                    context: Some(ctx),
+                    output: merged_limit.and_then(|l| l.output).map(|o| o.min(ctx)),
                 });
             }
             if seen_ids.insert(id.to_string()) {
@@ -465,32 +448,22 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
         }
     }
 
-    for entry in &pm_snap.providers {
-        if entry.status != ProviderModelFetchStatus::Ok {
-            continue;
-        }
-        let label = if entry.label.trim().is_empty() {
-            entry.provider_id.as_str()
-        } else {
-            entry.label.as_str()
-        };
-        for item in &entry.models {
-            if !item.enabled || item.id.trim().is_empty() || item.is_media_only_model() {
-                continue;
-            }
+    for entry in pm_snap
+        .providers
+        .iter()
+        .filter(|e| e.status == ProviderModelFetchStatus::Ok)
+    {
+        let label = non_empty_or(&entry.label, &entry.provider_id);
+        for item in entry
+            .models
+            .iter()
+            .filter(|i| i.enabled && !i.id.trim().is_empty() && !i.is_media_only_model())
+        {
             let qualified = format!("{}/{}", entry.provider_id, item.id);
-            if router_cfg.is_direct_model_disabled(&qualified) {
-                continue;
-            }
-            if !caller.models.is_empty()
-                && !caller
-                    .models
-                    .iter()
-                    .any(|allowed| allowed == &qualified || allowed == &item.id)
+            if router_cfg.is_direct_model_disabled(&qualified)
+                || !is_model_allowed(caller, &qualified, &item.id)
+                || !seen_ids.insert(qualified.clone())
             {
-                continue;
-            }
-            if !seen_ids.insert(qualified.clone()) {
                 continue;
             }
             let mut protocols = normalize_protocol_list(item.protocols.iter().map(String::as_str));
@@ -500,23 +473,23 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             if protocols.is_empty() {
                 protocols.push("openai_chat".to_string());
             }
-            let pure_passthrough = is_pure_passthrough_slice(&protocols);
+            let pure = is_pure_passthrough_slice(&protocols);
             out.push(LocalModelEntry {
                 id: qualified,
                 protocols,
-                allow_protocol_translation: !pure_passthrough,
+                allow_protocol_translation: !pure,
                 providers: vec![ModelProviderOrigin {
                     plugin: entry.plugin_id.clone(),
                     provider: entry.provider_id.clone(),
                     label: label.to_string(),
                 }],
                 limit: item.limit.clone(),
-                reasoning_efforts: if pure_passthrough {
+                reasoning_efforts: if pure {
                     Vec::new()
                 } else {
                     item.reasoning_efforts.clone()
                 },
-                default_reasoning_effort: if pure_passthrough {
+                default_reasoning_effort: if pure {
                     None
                 } else {
                     item.default_reasoning_effort.clone()
@@ -524,7 +497,6 @@ async fn local_models(s: &Shared, caller: &Caller, agent: Option<&str>) -> Vec<L
             });
         }
     }
-
     out
 }
 
@@ -534,6 +506,7 @@ pub(super) fn is_pure_passthrough_slice(protocols: &[String]) -> bool {
             .iter()
             .all(|p| zenpie_core::router::is_passthrough_only_protocol(p))
 }
+
 pub(super) fn supports_any(declared: &[String], targets: &[&str]) -> bool {
     declared
         .iter()
@@ -553,6 +526,66 @@ fn reachable_via_translation(
             .any(|p| translatable.iter().any(|t| same_protocol(p, t)))
 }
 
+fn proto_reach(
+    protocols: &[String],
+    allow_translation: bool,
+    native_targets: &[&str],
+    translatable: &[String],
+    empty_is_native: bool,
+) -> (bool, bool) {
+    let native =
+        (empty_is_native && protocols.is_empty()) || supports_any(protocols, native_targets);
+    let translated =
+        !native && reachable_via_translation(protocols, allow_translation, translatable);
+    (native, translated)
+}
+
+fn for_each_visible_peer_model(
+    s: &Shared,
+    cfg: &GatewayConfig,
+    caller: &Caller,
+    fed: &FederationContext,
+    mut f: impl FnMut(
+        NetworkZone,
+        &zenpie_core::config::PeerRecord,
+        &FederationModel,
+        String,
+        Vec<String>,
+    ),
+) {
+    if fed.no_peer_forward {
+        return;
+    }
+    let catalogs = s.peers.catalogs();
+    for peer in cfg.peers.iter().filter(|p| p.enabled) {
+        let pzone = NetworkZone::parse_lossy(&peer.zone);
+        if !caller.allows_zone_env(pzone, peer.env.as_deref()) {
+            continue;
+        }
+        let Some((health, cat)) = catalogs.get(&peer.id) else {
+            continue;
+        };
+        if *health == PeerHealth::Unreachable {
+            continue;
+        }
+        let prefix = format!("{}/", peer.id);
+        for m in &cat.models {
+            let qualified = if m.id.starts_with(&prefix) {
+                m.id.clone()
+            } else {
+                format!("{prefix}{}", m.id)
+            };
+            if cfg.router.is_direct_model_disabled(&qualified)
+                || !is_model_allowed(caller, &qualified, &m.id)
+            {
+                continue;
+            }
+            let protos = normalize_protocol_list(m.protocols.iter().map(String::as_str));
+            f(pzone, peer, m, qualified, protos);
+        }
+    }
+}
+
 fn sanitize_federation_endpoint(raw: &str) -> Option<String> {
     let mut parsed = reqwest::Url::parse(raw.trim()).ok()?;
     let _ = parsed.set_username("");
@@ -563,19 +596,16 @@ fn sanitize_federation_endpoint(raw: &str) -> Option<String> {
 }
 
 fn strip_service_bracket_prefix(desc: &str, label: &str) -> String {
-    let trimmed = desc.trim();
-    let prefix = format!("[{label}]");
-    trimmed
-        .strip_prefix(&prefix)
-        .map(str::trim)
-        .unwrap_or(trimmed)
+    let t = desc.trim();
+    t.strip_prefix(&format!("[{label}]"))
+        .map_or(t, str::trim)
         .to_string()
 }
 
 fn build_federation_mcp_catalog(
     s: &Shared,
-    cfg: &zenpie_core::config::GatewayConfig,
-    entries: Vec<super::mcp::CatalogEntry>,
+    cfg: &GatewayConfig,
+    entries: Vec<CatalogEntry>,
 ) -> (Vec<FederationMcpTool>, Vec<FederationMcpService>) {
     let mut server_meta: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
     if let Some(mcp_pid) = crate::gateway::mcp_servers::find_mcp_plugin_id_readonly(s, cfg) {
@@ -586,49 +616,39 @@ fn build_federation_mcp_catalog(
             .into_iter()
             .flatten()
         {
-            let Some(id) = item
+            if let Some(id) = item
                 .get("id")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
-            else {
-                continue;
-            };
-            let label = item
-                .get("label")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .unwrap_or(id)
-                .to_string();
-            let endpoint = item
-                .get("url")
-                .and_then(Value::as_str)
-                .and_then(sanitize_federation_endpoint);
-            server_meta.insert(id.to_string(), (label, endpoint));
+            {
+                let label = item
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map_or(id, |v| non_empty_or(v, id))
+                    .to_string();
+                let ep = item
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .and_then(sanitize_federation_endpoint);
+                server_meta.insert(id.to_string(), (label, ep));
+            }
         }
     }
 
-    let plugin_ids: Vec<String> = {
-        let mut ids: Vec<String> = s.active_slot_plugin_ids(zenpie_host::Slot::Tools);
-        ids.sort();
-        ids.dedup();
-        ids
-    };
+    let mut plugin_ids = s.active_slot_plugin_ids(zenpie_host::Slot::Tools);
+    plugin_ids.sort();
+    plugin_ids.dedup();
     let plugin_labels: BTreeMap<String, String> = s
         .plugin_display_meta_map(&plugin_ids)
         .into_iter()
         .map(|(id, (name, _))| {
-            let lbl = if name.trim().is_empty() {
-                id.clone()
-            } else {
-                name.trim().to_string()
-            };
+            let lbl = non_empty_or(&name, &id).to_string();
             (id, lbl)
         })
         .collect();
 
-    let mut local_tools: Vec<FederationMcpTool> = Vec::new();
+    let mut local_tools = Vec::new();
     let mut services: Vec<FederationMcpService> = Vec::new();
     let mut svc_index: BTreeMap<String, usize> = BTreeMap::new();
 
@@ -638,12 +658,11 @@ fn build_federation_mcp_catalog(
     {
         let (service_id, service_label, service_endpoint, raw_tool_name) =
             if let Some((plugin_id, tool_name)) = &e.plugin_tool {
-                let sid = format!("tool:{plugin_id}");
                 let lbl = plugin_labels
                     .get(plugin_id)
                     .cloned()
                     .unwrap_or_else(|| plugin_id.clone());
-                (sid, lbl, None, tool_name.clone())
+                (format!("tool:{plugin_id}"), lbl, None, tool_name.clone())
             } else if let Some((srv_id, tool_name)) = e.id.split_once("::") {
                 let (lbl, ep) = match server_meta.get(srv_id) {
                     Some((l, ep)) => (l.clone(), ep.clone()),
@@ -664,20 +683,17 @@ fn build_federation_mcp_catalog(
                 (e.id.clone(), e.name.clone(), None, e.name.clone())
             };
 
-        let idx = if let Some(&i) = svc_index.get(&service_id) {
-            i
-        } else {
+        let idx = *svc_index.entry(service_id.clone()).or_insert_with(|| {
             let i = services.len();
             services.push(FederationMcpService {
                 id: service_id.clone(),
-                label: service_label.clone(),
+                label: service_label,
                 endpoint: service_endpoint,
                 tool_count: 0,
                 tools: Vec::new(),
             });
-            svc_index.insert(service_id.clone(), i);
             i
-        };
+        });
         let svc = &mut services[idx];
         svc.tool_count += 1;
         svc.tools.push(McpServerToolInfo {
@@ -685,7 +701,6 @@ fn build_federation_mcp_catalog(
             title: e.title,
             description: strip_service_bracket_prefix(&e.description, &svc.label),
         });
-
         local_tools.push(FederationMcpTool {
             id: e.id,
             name: e.name,
@@ -695,7 +710,6 @@ fn build_federation_mcp_catalog(
             service_id: Some(service_id),
         });
     }
-
     (local_tools, services)
 }
 
@@ -713,9 +727,7 @@ pub(super) async fn federation_catalog(
     };
     let effective_agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
     let cfg = s.config();
-    let local_zone = NetworkZone::parse_lossy(&cfg.zone);
-
-    let local_models = local_models(&s, &caller, effective_agent)
+    let models = local_models(&s, &caller, effective_agent)
         .await
         .into_iter()
         .map(|m| FederationModel {
@@ -728,26 +740,41 @@ pub(super) async fn federation_catalog(
             limit: m.limit,
         })
         .collect();
-
-    let (local_tools, local_services) =
+    let (mcp_tools, mcp_services) =
         match local_mcp_catalog(&s, Some(&caller), effective_agent, true, json!([])).await {
             Ok(entries) => build_federation_mcp_catalog(&s, &cfg, entries),
             Err(_) => (Vec::new(), Vec::new()),
         };
-
     let cat = FederationCatalog {
         protocol_version: FEDERATION_PROTOCOL_VERSION,
         instance_id: s.instance_id().to_string(),
         name: cfg.env.clone().unwrap_or_else(|| "zenpie".into()),
-        zone: local_zone,
+        zone: NetworkZone::parse_lossy(&cfg.zone),
         env: cfg.env.clone(),
         revision: s.revision(),
         capabilities: vec!["inference".into(), "mcp".into(), "catalog".into()],
-        models: local_models,
-        mcp_tools: local_tools,
-        mcp_services: local_services,
+        models,
+        mcp_tools,
+        mcp_services,
     };
     attach_request_id(Json(cat).into_response(), &fed.request_id)
+}
+
+fn attach_limit_and_translated(
+    item: &mut Value,
+    policy: &ModelPolicyConfig,
+    agent: Option<&str>,
+    limit: Option<&ProviderModelLimit>,
+    translated: bool,
+) {
+    if let Some(lim) = limit
+        && let Some(lim_val) = format_capped_limit(policy, agent, lim)
+    {
+        item["limit"] = lim_val;
+    }
+    if translated {
+        item["translated"] = Value::Bool(true);
+    }
 }
 
 pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
@@ -759,7 +786,7 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
         Ok(f) => f,
         Err(r) => return r,
     };
-    let effective_agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
+    let agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
     let cfg = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg.zone);
     let mut openai_targets = s.protocol.translatable_targets(&s, "openai_chat").await;
@@ -772,22 +799,19 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
             openai_targets.push(t);
         }
     }
-    let mut data: Vec<Value> = Vec::new();
+    let openai_native = &["openai_chat", "openai_responses"];
+    let mut data = Vec::new();
     if caller.allows_zone_env(local_zone, cfg.env.as_deref()) {
-        for m in local_models(&s, &caller, effective_agent).await {
-            let native = supports_any(&m.protocols, &["openai_chat", "openai_responses"]);
-            let translated = !native
-                && reachable_via_translation(
-                    &m.protocols,
-                    m.allow_protocol_translation,
-                    &openai_targets,
-                );
+        for m in local_models(&s, &caller, agent).await {
+            let (_, translated) = proto_reach(
+                &m.protocols,
+                m.allow_protocol_translation,
+                openai_native,
+                &openai_targets,
+                false,
+            );
             let owned_by = if m.providers.len() == 1 {
-                if !m.providers[0].label.is_empty() {
-                    m.providers[0].label.as_str()
-                } else {
-                    m.providers[0].provider.as_str()
-                }
+                non_empty_or(&m.providers[0].label, &m.providers[0].provider)
             } else {
                 "zenpie"
             };
@@ -801,8 +825,7 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
                 item["protocols"] = json!(m.protocols);
             }
             if !m.providers.is_empty() {
-                item["providers"] =
-                    zenpie_x::json::to_value(&m.providers).unwrap_or(Value::Array(vec![]));
+                item["providers"] = zenpie_x::json::to_value(&m.providers).unwrap_or(json!([]));
             }
             if !m.reasoning_efforts.is_empty() {
                 item["reasoning_efforts"] = json!(m.reasoning_efforts);
@@ -810,128 +833,93 @@ pub(super) async fn models(State(s): State<Arc<Shared>>, headers: HeaderMap) -> 
             if let Some(def) = &m.default_reasoning_effort {
                 item["default_reasoning_effort"] = json!(def);
             }
-            if let Some(lim) = &m.limit
-                && let Some(lim_val) = format_capped_limit(&cfg.model_policy, effective_agent, lim)
-            {
-                item["limit"] = lim_val;
-            }
-            if translated {
-                item["translated"] = Value::Bool(true);
-            }
+            attach_limit_and_translated(
+                &mut item,
+                &cfg.model_policy,
+                agent,
+                m.limit.as_ref(),
+                translated,
+            );
             data.push(item);
         }
     }
-    if !fed.no_peer_forward {
-        let catalogs = s.peers.catalogs();
-        for peer in cfg.peers.iter().filter(|p| p.enabled) {
-            let pzone = NetworkZone::parse_lossy(&peer.zone);
-            if !caller.allows_zone_env(pzone, peer.env.as_deref()) {
-                continue;
+    for_each_visible_peer_model(
+        &s,
+        &cfg,
+        &caller,
+        &fed,
+        |pzone, peer, m, qualified, protos| {
+            let (_, translated) = proto_reach(&protos, true, openai_native, &openai_targets, true);
+            let mut item = json!({
+                "id": qualified,
+                "object": "model",
+                "owned_by": format!("peer:{}", peer.id),
+                "zone": pzone.as_str(),
+                "env": peer.env,
+            });
+            if !protos.is_empty() {
+                item["protocols"] = json!(protos);
             }
-            let Some((health, cat)) = catalogs.get(&peer.id) else {
-                continue;
-            };
-            if *health == PeerHealth::Unreachable {
-                continue;
-            }
-            for m in &cat.models {
-                let norm_protos = normalize_protocol_list(m.protocols.iter().map(String::as_str));
-                let pure_passthrough = is_pure_passthrough_slice(&norm_protos);
-                let native = norm_protos.is_empty()
-                    || supports_any(&norm_protos, &["openai_chat", "openai_responses"]);
-                let translated =
-                    !native && reachable_via_translation(&norm_protos, true, &openai_targets);
-                let qualified = if m.id.starts_with(&format!("{}/", peer.id)) {
-                    m.id.clone()
-                } else {
-                    format!("{}/{}", peer.id, m.id)
-                };
-                if cfg.router.is_direct_model_disabled(&qualified) {
-                    continue;
+            if !is_pure_passthrough_slice(&protos) {
+                let efforts = normalize_effort_list(&m.reasoning_efforts);
+                if !efforts.is_empty() {
+                    item["reasoning_efforts"] = json!(efforts);
                 }
-                if !caller.models.is_empty()
-                    && !caller
-                        .models
-                        .iter()
-                        .any(|allowed| allowed == &qualified || allowed == &m.id)
+                if let Some(def) = m
+                    .default_reasoning_effort
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .filter(|d| {
+                        efforts.is_empty() || efforts.iter().any(|e| e.eq_ignore_ascii_case(d))
+                    })
                 {
-                    continue;
+                    item["default_reasoning_effort"] = json!(def);
                 }
-                let mut item = json!({
-                    "id": qualified,
-                    "object": "model",
-                    "owned_by": format!("peer:{}", peer.id),
-                    "zone": pzone.as_str(),
-                    "env": peer.env,
-                });
-                if !norm_protos.is_empty() {
-                    item["protocols"] = json!(norm_protos);
-                }
-                if !pure_passthrough {
-                    let efforts = normalize_effort_list(&m.reasoning_efforts);
-                    if !efforts.is_empty() {
-                        item["reasoning_efforts"] = json!(efforts);
-                    }
-                    if let Some(def) = m
-                        .default_reasoning_effort
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .filter(|d| {
-                            efforts.is_empty() || efforts.iter().any(|e| e.eq_ignore_ascii_case(d))
-                        })
-                    {
-                        item["default_reasoning_effort"] = json!(def);
-                    }
-                }
-                if let Some(lim) = &m.limit
-                    && let Some(lim_val) =
-                        format_capped_limit(&cfg.model_policy, effective_agent, lim)
-                {
-                    item["limit"] = lim_val;
-                }
-                if translated {
-                    item["translated"] = Value::Bool(true);
-                }
-                data.push(item);
             }
-        }
-    }
+            attach_limit_and_translated(
+                &mut item,
+                &cfg.model_policy,
+                agent,
+                m.limit.as_ref(),
+                translated,
+            );
+            data.push(item);
+        },
+    );
     attach_request_id(
         Json(json!({"object": "list", "data": data})).into_response(),
         &fed.request_id,
     )
 }
 
+fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
 fn format_capped_limit(
-    policy: &zenpie_core::config::ModelPolicyConfig,
+    policy: &ModelPolicyConfig,
     agent: Option<&str>,
     lim: &ProviderModelLimit,
 ) -> Option<Value> {
-    let effective_cap = policy.effective_context_cap(agent);
     let capped_ctx = policy.cap_context(agent, lim.context);
-    let out_ceiling = match (capped_ctx, effective_cap) {
-        (Some(c), Some(cap)) => Some(c.min(cap)),
-        (Some(c), None) => Some(c),
-        (None, Some(cap)) => Some(cap),
-        (None, None) => None,
-    };
-    let capped_out = match (lim.output, out_ceiling) {
-        (Some(o), Some(ceil)) => Some(o.min(ceil)),
-        (Some(o), None) => Some(o),
-        (None, _) => None,
-    };
+    let out_ceil = min_opt(capped_ctx, policy.effective_context_cap(agent));
+    let capped_out = lim.output.map(|o| out_ceil.map_or(o, |c| o.min(c)));
     if capped_ctx.is_none() && capped_out.is_none() {
         return None;
     }
-    let mut lim_obj = serde_json::Map::new();
+    let mut obj = Map::new();
     if let Some(ctx) = capped_ctx {
-        lim_obj.insert("context".into(), json!(ctx));
+        obj.insert("context".into(), json!(ctx));
     }
-    if let Some(out_tok) = capped_out {
-        lim_obj.insert("output".into(), json!(out_tok));
+    if let Some(out) = capped_out {
+        obj.insert("output".into(), json!(out));
     }
-    Some(Value::Object(lim_obj))
+    Some(Value::Object(obj))
 }
 
 pub(super) async fn gemini_models(
@@ -949,86 +937,46 @@ pub(super) async fn gemini_models(
         Ok(f) => f,
         Err(r) => return r,
     };
-    let effective_agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
+    let agent = caller.agent.as_deref().or(fed.agent_hint.as_deref());
     let cfg = s.config();
     let local_zone = NetworkZone::parse_lossy(&cfg.zone);
     let gemini_targets = s.protocol.translatable_targets(&s, "gemini").await;
-    let mut model_ids: Vec<String> = Vec::new();
+    let gemini_native = &["gemini"];
+    let mut model_ids = Vec::new();
     if caller.allows_zone_env(local_zone, cfg.env.as_deref()) {
-        for m in local_models(&s, &caller, effective_agent).await {
-            let native = supports_any(&m.protocols, &["gemini"]);
-            let translated = !native
-                && reachable_via_translation(
-                    &m.protocols,
-                    m.allow_protocol_translation,
-                    &gemini_targets,
-                );
+        for m in local_models(&s, &caller, agent).await {
+            let (native, translated) = proto_reach(
+                &m.protocols,
+                m.allow_protocol_translation,
+                gemini_native,
+                &gemini_targets,
+                false,
+            );
             if native || translated {
                 model_ids.push(m.id);
             }
         }
     }
-    if !fed.no_peer_forward {
-        let catalogs = s.peers.catalogs();
-        for peer in cfg.peers.iter().filter(|p| p.enabled) {
-            let pzone = NetworkZone::parse_lossy(&peer.zone);
-            if !caller.allows_zone_env(pzone, peer.env.as_deref()) {
-                continue;
-            }
-            let Some((health, cat)) = catalogs.get(&peer.id) else {
-                continue;
-            };
-            if *health == PeerHealth::Unreachable {
-                continue;
-            }
-            for m in &cat.models {
-                let norm_protos = normalize_protocol_list(m.protocols.iter().map(String::as_str));
-                let native = norm_protos.is_empty() || supports_any(&norm_protos, &["gemini"]);
-                let translated =
-                    !native && reachable_via_translation(&norm_protos, true, &gemini_targets);
-                if !native && !translated {
-                    continue;
-                }
-                let qualified = if m.id.starts_with(&format!("{}/", peer.id)) {
-                    m.id.clone()
-                } else {
-                    format!("{}/{}", peer.id, m.id)
-                };
-                if cfg.router.is_direct_model_disabled(&qualified) {
-                    continue;
-                }
-                if !caller.models.is_empty()
-                    && !caller
-                        .models
-                        .iter()
-                        .any(|allowed| allowed == &qualified || allowed == &m.id)
-                {
-                    continue;
-                }
-                model_ids.push(qualified);
-            }
+    for_each_visible_peer_model(&s, &cfg, &caller, &fed, |_, _, _, qualified, protos| {
+        let (native, translated) = proto_reach(&protos, true, gemini_native, &gemini_targets, true);
+        if native || translated {
+            model_ids.push(qualified);
         }
-    }
+    });
     let payload = match s
         .protocol
         .format_models_catalog(&s, "gemini", &model_ids)
         .await
     {
         Some(v) => v,
-        None => {
-            let items: Vec<Value> = model_ids
-                .iter()
-                .map(|id| {
-                    json!({
-                        "name": format!("models/{id}"),
-                        "baseModelId": id,
-                        "displayName": id,
-                        "supportedGenerationMethods": ["generateContent", "streamGenerateContent"],
-                    })
-                })
-                .collect();
-            json!({"models": items})
-        }
+        None => json!({
+            "models": model_ids.iter().map(|id| json!({
+                "name": format!("models/{id}"),
+                "baseModelId": id,
+                "displayName": id,
+                "supportedGenerationMethods": ["generateContent", "streamGenerateContent"],
+            })).collect::<Vec<_>>()
+        }),
     };
     attach_request_id(Json(payload).into_response(), &fed.request_id)
 }
@@ -1039,9 +987,6 @@ pub(super) fn plugin_error_pipeline(
 ) -> PipelineResponse {
     let status = match e.code {
         ErrorCode::QuotaExhausted => StatusCode::TOO_MANY_REQUESTS,
-        ErrorCode::Unauthorized | ErrorCode::NeedsReauth | ErrorCode::AuthExpired => {
-            StatusCode::BAD_GATEWAY
-        }
         ErrorCode::InvalidInput => StatusCode::BAD_REQUEST,
         ErrorCode::Timeout => StatusCode::GATEWAY_TIMEOUT,
         ErrorCode::Unsupported => StatusCode::SERVICE_UNAVAILABLE,

@@ -195,20 +195,6 @@ impl FontScheme {
         }
     }
 
-    pub const fn resolved_ui_font(self) -> &'static str {
-        match self.ui_font() {
-            Some(f) => f,
-            None => default_ui_font(),
-        }
-    }
-
-    pub const fn resolved_mono_font(self) -> &'static str {
-        match self.mono_font() {
-            Some(f) => f,
-            None => default_mono_font(),
-        }
-    }
-
     pub fn matches(self, ui_font: Option<&str>, mono_font: Option<&str>) -> bool {
         fn norm(opt: Option<&str>) -> Option<&str> {
             opt.map(str::trim).filter(|s| !s.is_empty())
@@ -348,22 +334,6 @@ pub const fn classic_mono_font() -> &'static str {
     }
 }
 
-pub fn resolve_ui_font(custom: Option<&str>) -> String {
-    custom
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(default_ui_font())
-        .to_string()
-}
-
-pub fn resolve_mono_font(custom: Option<&str>) -> String {
-    custom
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(default_mono_font())
-        .to_string()
-}
-
 pub fn display_ui_font(custom: Option<&str>) -> String {
     match custom.map(str::trim).filter(|s| !s.is_empty()) {
         None => "系统默认".to_string(),
@@ -430,8 +400,6 @@ pub mod size {
 
     pub const CONTENT_PAD: (f32, f32) = (24.0, 28.0);
 
-    pub const MASTER_LIST_W: f32 = 280.0;
-
     pub const GRID_GAP: f32 = 16.0;
 
     pub const MIN_CARD_W: f32 = 260.0;
@@ -443,8 +411,6 @@ pub mod size {
     pub const MODAL_WIDE_W: f32 = 640.0;
 
     pub const MODAL_DETAIL_W: f32 = 720.0;
-
-    pub const FORM_MAX_W: f32 = 720.0;
 }
 
 pub mod type_scale {

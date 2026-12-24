@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Read;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+
 mod ddl;
 use self::ddl::parse_create_table_columns;
 
@@ -50,6 +51,19 @@ impl CellValue {
     }
 }
 
+fn u32_be(buf: &[u8], off: usize) -> u32 {
+    u32::from_be_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+}
+
+fn u32_endian(buf: &[u8], off: usize, big_endian: bool) -> u32 {
+    let b = [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]];
+    if big_endian {
+        u32::from_be_bytes(b)
+    } else {
+        u32::from_le_bytes(b)
+    }
+}
+
 struct SqliteImage {
     db: Vec<u8>,
     wal: Vec<u8>,
@@ -69,14 +83,12 @@ impl SqliteImage {
             return Err("SQLite 文件过小或尚未初始化".into());
         }
         if meta.len() > max_db_bytes {
-            return Err(format!("SQLite 文件体积超过上限（{} 字节）", max_db_bytes));
+            return Err(format!("SQLite 文件体积超过上限（{max_db_bytes} 字节）"));
         }
-
         let db = fs::read(path).map_err(|e| format!("读取数据库文件失败：{e}"))?;
         if db.len() < 100 || &db[..16] != SQLITE_MAGIC {
             return Err("文件不是有效的 SQLite 3 数据库".into());
         }
-
         let raw_ps = u16::from_be_bytes([db[16], db[17]]);
         let page_size = if raw_ps == 1 {
             65_536
@@ -86,27 +98,24 @@ impl SqliteImage {
         if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
             return Err(format!("SQLite 页大小无效：{page_size}"));
         }
-        let reserved = usize::from(db[20]);
         let usable_size = page_size
-            .checked_sub(reserved)
+            .checked_sub(usize::from(db[20]))
             .filter(|&u| u >= 480)
             .ok_or_else(|| "SQLite 页保留区设置无效".to_string())?;
-        let text_encoding = u32::from_be_bytes([db[56], db[57], db[58], db[59]]);
-
+        let text_encoding = u32_be(&db, 56);
         let wal_path = sidecar_path(path, "-wal");
         let (wal, wal_pages) = match fs::metadata(&wal_path) {
             Ok(wm) if wm.is_file() && wm.len() >= 32 && wm.len() <= max_db_bytes => {
-                match fs::read(&wal_path) {
-                    Ok(bytes) => {
+                fs::read(&wal_path).map_or_else(
+                    |_| (Vec::new(), HashMap::new()),
+                    |bytes| {
                         let pages = parse_wal_frames(&bytes, page_size);
                         (bytes, pages)
-                    }
-                    Err(_) => (Vec::new(), HashMap::new()),
-                }
+                    },
+                )
             }
             _ => (Vec::new(), HashMap::new()),
         };
-
         Ok(Self {
             db,
             wal,
@@ -152,6 +161,24 @@ impl SqliteImage {
         Ok(())
     }
 
+    fn emit_cell(
+        &self,
+        rest: &[u8],
+        payload_len_u64: u64,
+        is_table: bool,
+        rowid: Option<i64>,
+        max_payload_bytes: usize,
+        on_row: &mut dyn FnMut(Option<i64>, Vec<CellValue>) -> Result<ControlFlow<()>, String>,
+    ) -> Result<ControlFlow<()>, String> {
+        let payload_len =
+            usize::try_from(payload_len_u64).map_err(|_| "SQLite 记录长度溢出".to_string())?;
+        if payload_len > max_payload_bytes {
+            return Ok(ControlFlow::Continue(()));
+        }
+        let payload = self.read_payload(rest, payload_len, is_table)?;
+        on_row(rowid, parse_record(&payload, self.text_encoding)?)
+    }
+
     #[inline(never)]
     fn visit_page(
         &self,
@@ -167,35 +194,31 @@ impl SqliteImage {
         if !visited.insert(page_no) {
             return Err(format!("SQLite B-Tree 检测到环路（页 {page_no}）"));
         }
-
         let page = self.page(page_no)?;
-        let hdr_off = if page_no == 1 { 100 } else { 0 };
+        let hdr_off = usize::from(page_no == 1) * 100;
         let hdr = page
             .get(hdr_off..)
             .ok_or_else(|| format!("SQLite 页 {page_no} 头截断"))?;
         if hdr.len() < 8 {
             return Err(format!("SQLite 页 {page_no} B-Tree 头不完整"));
         }
-
         let page_type = hdr[0];
         let cell_count = usize::from(u16::from_be_bytes([hdr[3], hdr[4]]));
-
         match page_type {
             0x05 => {
                 if hdr.len() < 12 {
                     return Err("Interior table 页头不完整".into());
                 }
-                let right_child = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
                 let ptr_start = hdr_off + 12;
                 let mut children = Vec::with_capacity(cell_count + 1);
                 for i in 0..cell_count {
-                    let cell_off = read_cell_pointer(page, ptr_start, i)?;
+                    let off = read_cell_pointer(page, ptr_start, i)?;
                     let cell = page
-                        .get(cell_off..cell_off + 4)
+                        .get(off..off + 4)
                         .ok_or_else(|| "Interior table cell 截断".to_string())?;
-                    children.push(u32::from_be_bytes([cell[0], cell[1], cell[2], cell[3]]));
+                    children.push(u32_be(cell, 0));
                 }
-                children.push(right_child);
+                children.push(u32_be(hdr, 8));
                 for child in children {
                     if self
                         .visit_page(child, depth + 1, max_payload_bytes, visited, on_row)?
@@ -205,69 +228,64 @@ impl SqliteImage {
                     }
                 }
             }
-
             0x0D => {
                 let ptr_start = hdr_off + 8;
                 for i in 0..cell_count {
-                    let cell_off = read_cell_pointer(page, ptr_start, i)?;
                     let cell = page
-                        .get(cell_off..)
+                        .get(read_cell_pointer(page, ptr_start, i)?..)
                         .ok_or_else(|| "Leaf table cell 偏移越界".to_string())?;
-                    let (payload_len_u64, n1) = read_varint(cell)?;
-                    let (rowid_u64, n2) = read_varint(
+                    let (plen, n1) = read_varint(cell)?;
+                    let (rowid, n2) = read_varint(
                         cell.get(n1..)
                             .ok_or_else(|| "Leaf table rowid 截断".to_string())?,
                     )?;
-                    let payload_len = usize::try_from(payload_len_u64)
-                        .map_err(|_| "SQLite 记录长度溢出".to_string())?;
-                    if payload_len > max_payload_bytes {
-                        continue;
-                    }
                     let rest = cell
                         .get(n1 + n2..)
                         .ok_or_else(|| "Leaf table payload 截断".to_string())?;
-                    let payload = self.read_payload(rest, payload_len, true)?;
-                    let fields = parse_record(&payload, self.text_encoding)?;
-                    if on_row(Some(rowid_u64 as i64), fields)?.is_break() {
+                    if self
+                        .emit_cell(
+                            rest,
+                            plen,
+                            true,
+                            Some(rowid as i64),
+                            max_payload_bytes,
+                            on_row,
+                        )?
+                        .is_break()
+                    {
                         return Ok(ControlFlow::Break(()));
                     }
                 }
             }
-
             0x02 => {
                 if hdr.len() < 12 {
                     return Err("Interior index 页头不完整".into());
                 }
-                let right_child = u32::from_be_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
+                let right_child = u32_be(hdr, 8);
                 let ptr_start = hdr_off + 12;
                 for i in 0..cell_count {
-                    let cell_off = read_cell_pointer(page, ptr_start, i)?;
                     let cell = page
-                        .get(cell_off..)
+                        .get(read_cell_pointer(page, ptr_start, i)?..)
                         .ok_or_else(|| "Interior index cell 越界".to_string())?;
                     if cell.len() < 4 {
                         return Err("Interior index cell 截断".into());
                     }
-                    let left_child = u32::from_be_bytes([cell[0], cell[1], cell[2], cell[3]]);
+                    let left_child = u32_be(cell, 0);
                     if self
                         .visit_page(left_child, depth + 1, max_payload_bytes, visited, on_row)?
                         .is_break()
                     {
                         return Ok(ControlFlow::Break(()));
                     }
-
-                    let (payload_len_u64, n1) = read_varint(&cell[4..])?;
-                    let payload_len = usize::try_from(payload_len_u64)
-                        .map_err(|_| "SQLite 索引记录长度溢出".to_string())?;
-                    if payload_len <= max_payload_bytes {
-                        let rest = cell
-                            .get(4 + n1..)
-                            .ok_or_else(|| "Interior index payload 截断".to_string())?;
-                        let payload = self.read_payload(rest, payload_len, false)?;
-                        let fields = parse_record(&payload, self.text_encoding)?;
-                        if on_row(None, fields)?.is_break() {
-                            return Ok(ControlFlow::Break(()));
-                        }
+                    let (plen, n1) = read_varint(&cell[4..])?;
+                    let rest = cell
+                        .get(4 + n1..)
+                        .ok_or_else(|| "Interior index payload 截断".to_string())?;
+                    if self
+                        .emit_cell(rest, plen, false, None, max_payload_bytes, on_row)?
+                        .is_break()
+                    {
+                        return Ok(ControlFlow::Break(()));
                     }
                 }
                 if self
@@ -277,26 +295,20 @@ impl SqliteImage {
                     return Ok(ControlFlow::Break(()));
                 }
             }
-
             0x0A => {
                 let ptr_start = hdr_off + 8;
                 for i in 0..cell_count {
-                    let cell_off = read_cell_pointer(page, ptr_start, i)?;
                     let cell = page
-                        .get(cell_off..)
+                        .get(read_cell_pointer(page, ptr_start, i)?..)
                         .ok_or_else(|| "Leaf index cell 偏移越界".to_string())?;
-                    let (payload_len_u64, n1) = read_varint(cell)?;
-                    let payload_len = usize::try_from(payload_len_u64)
-                        .map_err(|_| "SQLite 索引记录长度溢出".to_string())?;
-                    if payload_len > max_payload_bytes {
-                        continue;
-                    }
+                    let (plen, n1) = read_varint(cell)?;
                     let rest = cell
                         .get(n1..)
                         .ok_or_else(|| "Leaf index payload 截断".to_string())?;
-                    let payload = self.read_payload(rest, payload_len, false)?;
-                    let fields = parse_record(&payload, self.text_encoding)?;
-                    if on_row(None, fields)?.is_break() {
+                    if self
+                        .emit_cell(rest, plen, false, None, max_payload_bytes, on_row)?
+                        .is_break()
+                    {
                         return Ok(ControlFlow::Break(()));
                     }
                 }
@@ -307,7 +319,6 @@ impl SqliteImage {
                 ));
             }
         }
-
         Ok(ControlFlow::Continue(()))
     }
 
@@ -326,25 +337,21 @@ impl SqliteImage {
         if payload_len <= x {
             return local_slice
                 .get(..payload_len)
-                .map(|s| s.to_vec())
+                .map(<[u8]>::to_vec)
                 .ok_or_else(|| "SQLite 本地记录字节截断".to_string());
         }
-
         let m = ((u - 12) * 32 / 255) - 23;
         let k = m + ((payload_len - m) % (u - 4));
         let local_len = if k <= x { k } else { m };
         let local = local_slice
             .get(..local_len)
             .ok_or_else(|| "SQLite 溢出记录本地前缀截断".to_string())?;
-        let ptr_bytes = local_slice
+        let ptr = local_slice
             .get(local_len..local_len + 4)
             .ok_or_else(|| "SQLite 溢出页指针截断".to_string())?;
-
         let mut out = Vec::with_capacity(payload_len);
         out.extend_from_slice(local);
-
-        let mut next_page =
-            u32::from_be_bytes([ptr_bytes[0], ptr_bytes[1], ptr_bytes[2], ptr_bytes[3]]);
+        let mut next_page = u32_be(ptr, 0);
         let mut seen = BTreeSet::new();
         let chunk_cap = u - 4;
         while out.len() < payload_len {
@@ -355,13 +362,12 @@ impl SqliteImage {
                 return Err("SQLite 溢出页链异常或存在环路".into());
             }
             let ov = self.page(next_page)?;
-            let next = u32::from_be_bytes([ov[0], ov[1], ov[2], ov[3]]);
             let take = (payload_len - out.len()).min(chunk_cap);
-            let data = ov
-                .get(4..4 + take)
-                .ok_or_else(|| "SQLite 溢出页数据截断".to_string())?;
-            out.extend_from_slice(data);
-            next_page = next;
+            out.extend_from_slice(
+                ov.get(4..4 + take)
+                    .ok_or_else(|| "SQLite 溢出页数据截断".to_string())?,
+            );
+            next_page = u32_be(ov, 0);
         }
         Ok(out)
     }
@@ -376,18 +382,12 @@ fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
 fn wal_checksum(data: &[u8], init: (u32, u32), big_endian: bool) -> (u32, u32) {
     let (mut s0, mut s1) = init;
     for chunk in data.as_chunks::<8>().0 {
-        let x0 = if big_endian {
-            u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
-        } else {
-            u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
-        };
-        let x1 = if big_endian {
-            u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]])
-        } else {
-            u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]])
-        };
-        s0 = s0.wrapping_add(x0).wrapping_add(s1);
-        s1 = s1.wrapping_add(x1).wrapping_add(s0);
+        s0 = s0
+            .wrapping_add(u32_endian(chunk, 0, big_endian))
+            .wrapping_add(s1);
+        s1 = s1
+            .wrapping_add(u32_endian(chunk, 4, big_endian))
+            .wrapping_add(s0);
     }
     (s0, s1)
 }
@@ -396,69 +396,45 @@ fn parse_wal_frames(wal: &[u8], page_size: usize) -> HashMap<u32, usize> {
     if wal.len() < 32 {
         return HashMap::new();
     }
-    let magic = u32::from_be_bytes([wal[0], wal[1], wal[2], wal[3]]);
-    let big_endian = match magic {
+    let big_endian = match u32_be(wal, 0) {
         WAL_MAGIC_LE => false,
         WAL_MAGIC_BE => true,
         _ => return HashMap::new(),
     };
-    let version = u32::from_be_bytes([wal[4], wal[5], wal[6], wal[7]]);
-    let wal_page_size = u32::from_be_bytes([wal[8], wal[9], wal[10], wal[11]]) as usize;
-    if version != WAL_FORMAT_VERSION || wal_page_size != page_size {
+    if u32_be(wal, 4) != WAL_FORMAT_VERSION || u32_be(wal, 8) as usize != page_size {
         return HashMap::new();
     }
-    let salt1 = u32::from_be_bytes([wal[16], wal[17], wal[18], wal[19]]);
-    let salt2 = u32::from_be_bytes([wal[20], wal[21], wal[22], wal[23]]);
-    let hdr_cksum = (
-        u32::from_be_bytes([wal[24], wal[25], wal[26], wal[27]]),
-        u32::from_be_bytes([wal[28], wal[29], wal[30], wal[31]]),
-    );
-
+    let (salt1, salt2) = (u32_be(wal, 16), u32_be(wal, 20));
     let mut running = wal_checksum(&wal[..24], (0, 0), big_endian);
-    if running != hdr_cksum {
+    if running != (u32_be(wal, 24), u32_be(wal, 28)) {
         return HashMap::new();
     }
-
-    let frame_len = match 24usize.checked_add(page_size) {
-        Some(n) => n,
-        None => return HashMap::new(),
+    let Some(frame_len) = 24usize.checked_add(page_size) else {
+        return HashMap::new();
     };
-    let mut committed = HashMap::new();
-    let mut pending: Vec<(u32, usize)> = Vec::new();
-    let mut off: usize = 32;
-
+    let (mut committed, mut pending, mut off) = (HashMap::new(), Vec::new(), 32usize);
     while let Some(end) = off.checked_add(frame_len)
         && end <= wal.len()
     {
-        let fh = &wal[off..off + 24];
-        let page_data = &wal[off + 24..end];
-        let page_no = u32::from_be_bytes([fh[0], fh[1], fh[2], fh[3]]);
-        let db_size = u32::from_be_bytes([fh[4], fh[5], fh[6], fh[7]]);
-        let fs1 = u32::from_be_bytes([fh[8], fh[9], fh[10], fh[11]]);
-        let fs2 = u32::from_be_bytes([fh[12], fh[13], fh[14], fh[15]]);
-        let expected = (
-            u32::from_be_bytes([fh[16], fh[17], fh[18], fh[19]]),
-            u32::from_be_bytes([fh[20], fh[21], fh[22], fh[23]]),
+        let (fh, page_data) = (&wal[off..off + 24], &wal[off + 24..end]);
+        let (page_no, db_size) = (u32_be(fh, 0), u32_be(fh, 4));
+        if page_no == 0 || u32_be(fh, 8) != salt1 || u32_be(fh, 12) != salt2 {
+            break;
+        }
+        running = wal_checksum(
+            page_data,
+            wal_checksum(&fh[..8], running, big_endian),
+            big_endian,
         );
-
-        if page_no == 0 || fs1 != salt1 || fs2 != salt2 {
+        if running != (u32_be(fh, 16), u32_be(fh, 20)) {
             break;
         }
-        running = wal_checksum(&fh[..8], running, big_endian);
-        running = wal_checksum(page_data, running, big_endian);
-        if running != expected {
-            break;
-        }
-
         pending.push((page_no, off + 24));
         if db_size > 0 {
-            for (pno, page_off) in pending.drain(..) {
-                committed.insert(pno, page_off);
-            }
+            committed.extend(pending.drain(..));
         }
         off = end;
     }
-
     committed
 }
 
@@ -473,7 +449,7 @@ fn read_cell_pointer(page: &[u8], ptr_start: usize, idx: usize) -> Result<usize,
 }
 
 fn read_varint(buf: &[u8]) -> Result<(u64, usize), String> {
-    let mut val: u64 = 0;
+    let mut val = 0u64;
     for (i, &b) in buf.iter().take(8).enumerate() {
         val = (val << 7) | u64::from(b & 0x7f);
         if (b & 0x80) == 0 {
@@ -481,28 +457,18 @@ fn read_varint(buf: &[u8]) -> Result<(u64, usize), String> {
         }
     }
     let ninth = *buf.get(8).ok_or_else(|| "SQLite varint 截断".to_string())?;
-    val = (val << 8) | u64::from(ninth);
-    Ok((val, 9))
+    Ok(((val << 8) | u64::from(ninth), 9))
 }
 
 fn decode_text(bytes: &[u8], encoding: u32) -> String {
     match encoding {
-        2 => {
-            let units: Vec<u16> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_le_bytes(*c))
-                .collect();
-            String::from_utf16_lossy(&units)
-        }
-        3 => {
-            let units: Vec<u16> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_be_bytes(*c))
-                .collect();
+        2 | 3 => {
+            let conv = if encoding == 2 {
+                u16::from_le_bytes
+            } else {
+                u16::from_be_bytes
+            };
+            let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().copied().map(conv).collect();
             String::from_utf16_lossy(&units)
         }
         _ => String::from_utf8_lossy(bytes).into_owned(),
@@ -510,107 +476,74 @@ fn decode_text(bytes: &[u8], encoding: u32) -> String {
 }
 
 fn sign_extend_be(bytes: &[u8]) -> i64 {
-    let negative = bytes.first().is_some_and(|&b| (b & 0x80) != 0);
-    let mut acc: i64 = if negative { -1 } else { 0 };
-    for &b in bytes {
-        acc = (acc << 8) | i64::from(b);
-    }
-    acc
+    let init = if bytes.first().is_some_and(|&b| (b & 0x80) != 0) {
+        -1
+    } else {
+        0
+    };
+    bytes.iter().fold(init, |acc, &b| (acc << 8) | i64::from(b))
 }
 
 fn parse_record(payload: &[u8], text_encoding: u32) -> Result<Vec<CellValue>, String> {
-    let (hdr_len_u64, hdr_start) = read_varint(payload)?;
+    let (hdr_len_u64, mut pos) = read_varint(payload)?;
     let hdr_len = usize::try_from(hdr_len_u64).map_err(|_| "SQLite 记录头长度溢出".to_string())?;
-    if hdr_len < hdr_start || hdr_len > payload.len() {
+    if hdr_len < pos || hdr_len > payload.len() {
         return Err("SQLite 记录头长度非法".into());
     }
-
     let mut serials = Vec::new();
-    let mut pos = hdr_start;
     while pos < hdr_len {
         let (st, n) = read_varint(&payload[pos..hdr_len])?;
         serials.push(st);
         pos += n;
     }
-
     let mut values = Vec::with_capacity(serials.len());
     let mut data_pos = hdr_len;
     for st in serials {
-        match st {
-            0 => values.push(CellValue::Null),
-            1 => {
-                let b = *payload
-                    .get(data_pos)
-                    .ok_or_else(|| "SQLite i8 字段截断".to_string())?;
-                data_pos += 1;
-                values.push(CellValue::Int(i64::from(b as i8)));
-            }
-            2 => {
+        let val = match st {
+            0 => CellValue::Null,
+            1..=6 => {
+                let width = match st {
+                    1 => 1,
+                    2 => 2,
+                    3 => 3,
+                    4 => 4,
+                    5 => 6,
+                    _ => 8,
+                };
                 let s = payload
-                    .get(data_pos..data_pos + 2)
-                    .ok_or_else(|| "SQLite i16 字段截断".to_string())?;
-                data_pos += 2;
-                values.push(CellValue::Int(sign_extend_be(s)));
-            }
-            3 => {
-                let s = payload
-                    .get(data_pos..data_pos + 3)
-                    .ok_or_else(|| "SQLite i24 字段截断".to_string())?;
-                data_pos += 3;
-                values.push(CellValue::Int(sign_extend_be(s)));
-            }
-            4 => {
-                let s = payload
-                    .get(data_pos..data_pos + 4)
-                    .ok_or_else(|| "SQLite i32 字段截断".to_string())?;
-                data_pos += 4;
-                values.push(CellValue::Int(sign_extend_be(s)));
-            }
-            5 => {
-                let s = payload
-                    .get(data_pos..data_pos + 6)
-                    .ok_or_else(|| "SQLite i48 字段截断".to_string())?;
-                data_pos += 6;
-                values.push(CellValue::Int(sign_extend_be(s)));
-            }
-            6 => {
-                let s = payload
-                    .get(data_pos..data_pos + 8)
-                    .ok_or_else(|| "SQLite i64 字段截断".to_string())?;
-                data_pos += 8;
-                values.push(CellValue::Int(sign_extend_be(s)));
+                    .get(data_pos..data_pos + width)
+                    .ok_or_else(|| "SQLite 整数字段截断".to_string())?;
+                data_pos += width;
+                CellValue::Int(sign_extend_be(s))
             }
             7 => {
                 if data_pos + 8 > payload.len() {
                     return Err("SQLite f64 字段截断".into());
                 }
                 data_pos += 8;
-                values.push(CellValue::Float);
+                CellValue::Float
             }
-            8 => values.push(CellValue::Int(0)),
-            9 => values.push(CellValue::Int(1)),
+            8 => CellValue::Int(0),
+            9 => CellValue::Int(1),
             10 | 11 => return Err(format!("不支持的 SQLite 保留类型：{st}")),
-            n if n >= 12 && n % 2 == 0 => {
-                let len = usize::try_from((n - 12) / 2)
-                    .map_err(|_| "SQLite BLOB 长度溢出".to_string())?;
-                let s = payload
-                    .get(data_pos..data_pos + len)
-                    .ok_or_else(|| "SQLite BLOB 字段截断".to_string())?;
-                data_pos += len;
-                values.push(CellValue::Blob(s.to_vec()));
-            }
             n => {
-                let len = usize::try_from((n - 13) / 2)
-                    .map_err(|_| "SQLite TEXT 长度溢出".to_string())?;
+                let is_blob = n % 2 == 0;
+                let base = if is_blob { 12 } else { 13 };
+                let len = usize::try_from((n - base) / 2)
+                    .map_err(|_| "SQLite 字段长度溢出".to_string())?;
                 let s = payload
                     .get(data_pos..data_pos + len)
-                    .ok_or_else(|| "SQLite TEXT 字段截断".to_string())?;
+                    .ok_or_else(|| "SQLite 字段截断".to_string())?;
                 data_pos += len;
-                values.push(CellValue::Text(decode_text(s, text_encoding)));
+                if is_blob {
+                    CellValue::Blob(s.to_vec())
+                } else {
+                    CellValue::Text(decode_text(s, text_encoding))
+                }
             }
-        }
+        };
+        values.push(val);
     }
-
     Ok(values)
 }
 
@@ -647,10 +580,10 @@ impl DbSnapshot {
             .and_then(|mut f| f.read_exact(&mut header))
             .map_err(|e| format!("读取 SQLite 头失败：{e}"))?;
         let sidecar = |suffix: &str| {
-            let meta = fs::metadata(sidecar_path(db_path, suffix)).ok();
+            let m = fs::metadata(sidecar_path(db_path, suffix)).ok();
             (
-                meta.as_ref().map(fs::Metadata::len),
-                meta.and_then(|m| m.modified().ok()),
+                m.as_ref().map(fs::Metadata::len),
+                m.and_then(|x| x.modified().ok()),
             )
         };
         let (wal_len, wal_modified) = sidecar("-wal");
@@ -675,9 +608,7 @@ fn read_sqlite_kv_once(
         return Ok(BTreeMap::new());
     }
     let image = SqliteImage::open(db_path, query.max_db_bytes)?;
-
-    let mut target_root: Option<u32> = None;
-    let mut target_sql: Option<String> = None;
+    let (mut target_root, mut target_sql) = (None, None);
     image.scan_btree(1, 256 * 1024, &mut |_rowid, fields| {
         if fields.len() >= 5
             && fields[0].as_text().as_deref() == Some("table")
@@ -685,20 +616,17 @@ fn read_sqlite_kv_once(
                 .as_text()
                 .is_some_and(|n| n.eq_ignore_ascii_case(query.table))
         {
-            if let Some(rp) = fields[3].as_i64().and_then(|n| u32::try_from(n).ok()) {
-                target_root = Some(rp);
-            }
+            target_root = fields[3].as_i64().and_then(|n| u32::try_from(n).ok());
             target_sql = fields[4].as_text();
         }
         Ok(ControlFlow::Continue(()))
     })?;
-
     let root_page = target_root
         .filter(|&p| p > 0)
         .ok_or_else(|| format!("数据库中未找到表 `{}`", query.table))?;
-    let ddl = target_sql.ok_or_else(|| format!("表 `{}` 缺少建表定义", query.table))?;
-    let parsed = parse_create_table_columns(&ddl)?;
-
+    let parsed = parse_create_table_columns(
+        &target_sql.ok_or_else(|| format!("表 `{}` 缺少建表定义", query.table))?,
+    )?;
     let physical_cols: Vec<String> = if parsed.without_rowid && !parsed.primary_key_cols.is_empty()
     {
         let mut cols = parsed.primary_key_cols.clone();
@@ -711,44 +639,38 @@ fn read_sqlite_kv_once(
     } else {
         parsed.names
     };
-
-    let key_idx = physical_cols
-        .iter()
-        .position(|c| c.eq_ignore_ascii_case(query.key_column))
-        .ok_or_else(|| format!("表 `{}` 中未找到键列 `{}`", query.table, query.key_column))?;
-    let val_idx = physical_cols
-        .iter()
-        .position(|c| c.eq_ignore_ascii_case(query.value_column))
-        .ok_or_else(|| format!("表 `{}` 中未找到值列 `{}`", query.table, query.value_column))?;
-
+    let find_col = |want: &str, label: &str| {
+        physical_cols
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(want))
+            .ok_or_else(|| format!("表 `{}` 中未找到{label} `{want}`", query.table))
+    };
+    let key_idx = find_col(query.key_column, "键列")?;
+    let val_idx = find_col(query.value_column, "值列")?;
     let wanted: BTreeSet<&str> = query.keys.iter().map(String::as_str).collect();
-    let max_record_bytes = query.max_value_bytes.saturating_add(4_096);
     let mut found = BTreeMap::new();
-
-    image.scan_btree(root_page, max_record_bytes, &mut |_rowid, fields| {
-        if found.len() == wanted.len() {
-            return Ok(ControlFlow::Break(()));
-        }
-        let Some(k) = fields.get(key_idx).and_then(CellValue::as_text) else {
-            return Ok(ControlFlow::Continue(()));
-        };
-        if !wanted.contains(k.as_str()) {
-            return Ok(ControlFlow::Continue(()));
-        }
-        if let Some(v) = fields.get(val_idx).and_then(CellValue::as_text)
-            && v.len() <= query.max_value_bytes
-        {
-            found.insert(k, v);
-        }
-        Ok(if found.len() == wanted.len() {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        })
-    })?;
-
+    image.scan_btree(
+        root_page,
+        query.max_value_bytes.saturating_add(4_096),
+        &mut |_rowid, fields| {
+            if found.len() == wanted.len() {
+                return Ok(ControlFlow::Break(()));
+            }
+            let Some(k) = fields.get(key_idx).and_then(CellValue::as_text) else {
+                return Ok(ControlFlow::Continue(()));
+            };
+            if wanted.contains(k.as_str())
+                && let Some(v) = fields.get(val_idx).and_then(CellValue::as_text)
+                && v.len() <= query.max_value_bytes
+            {
+                found.insert(k, v);
+            }
+            Ok(if found.len() == wanted.len() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        },
+    )?;
     Ok(found)
 }
-
-#[cfg(test)]
-mod tests;

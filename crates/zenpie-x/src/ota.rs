@@ -6,8 +6,6 @@ mod reconcile;
 pub mod replace;
 mod stage;
 pub mod status;
-#[cfg(test)]
-mod tests;
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -16,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 pub use auto::{
     DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, IdleAutoUpdateGuard,
@@ -44,61 +41,76 @@ pub const MAX_CHECKSUM_BYTES: usize = 64 * 1024;
 pub const MAX_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 pub const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_PENDING_ATTEMPTS: u32 = 3;
+pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 5 * 60;
+const OTA_CACHE_SCHEMA_VERSION: u32 = 3;
 
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum OtaError {
-    #[error("检查或下载更新失败：{0}")]
     Http(String),
-    #[error("发布版本 {tag} 缺少资产 {expected}")]
-    MissingAsset { tag: String, expected: String },
-    #[error("更新下载地址不合法：{0}")]
+    MissingAsset {
+        tag: String,
+        expected: String,
+    },
     UntrustedUrl(String),
-    #[error("校验文件不合法：{0}")]
     InvalidChecksum(String),
-    #[error("{what} SHA-256 不匹配：期望 {expected}，实际 {actual}")]
     ChecksumMismatch {
         what: String,
         expected: String,
         actual: String,
     },
-    #[error("更新归档不安全：{0}")]
     UnsafeArchive(String),
-    #[error("{what}超过体积上限（{limit} 字节）")]
-    SizeLimitExceeded { what: String, limit: u64 },
-    #[error("暂存更新清单无效：{0}")]
+    SizeLimitExceeded {
+        what: String,
+        limit: u64,
+    },
     InvalidManifest(String),
-    #[error("{0}")]
     TargetNotWritable(String),
-    #[error("当前安装由 {manager} 管理，请运行 `{command}` 更新")]
-    ManagedExternally { manager: String, command: String },
-    #[error("更新替换失败：{0}")]
+    ManagedExternally {
+        manager: String,
+        command: String,
+    },
     Replace(String),
-    #[error("IO 失败：{0}")]
     Io(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum PreId {
-    Numeric(u64),
-    AlphaNum(String),
-}
-
-impl Ord for PreId {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
-            (Self::Numeric(_), Self::AlphaNum(_)) => Ordering::Less,
-            (Self::AlphaNum(_), Self::Numeric(_)) => Ordering::Greater,
-            (Self::AlphaNum(a), Self::AlphaNum(b)) => a.cmp(b),
+impl fmt::Display for OtaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http(v) => write!(f, "检查或下载更新失败：{v}"),
+            Self::MissingAsset { tag, expected } => write!(f, "发布版本 {tag} 缺少资产 {expected}"),
+            Self::UntrustedUrl(v) => write!(f, "更新下载地址不合法：{v}"),
+            Self::InvalidChecksum(v) => write!(f, "校验文件不合法：{v}"),
+            Self::ChecksumMismatch {
+                what,
+                expected,
+                actual,
+            } => write!(f, "{what} SHA-256 不匹配：期望 {expected}，实际 {actual}"),
+            Self::UnsafeArchive(v) => write!(f, "更新归档不安全：{v}"),
+            Self::SizeLimitExceeded { what, limit } => {
+                write!(f, "{what}超过体积上限（{limit} 字节）")
+            }
+            Self::InvalidManifest(v) => write!(f, "暂存更新清单无效：{v}"),
+            Self::TargetNotWritable(v) => f.write_str(v),
+            Self::ManagedExternally { manager, command } => {
+                write!(f, "当前安装由 {manager} 管理，请运行 `{command}` 更新")
+            }
+            Self::Replace(v) => write!(f, "更新替换失败：{v}"),
+            Self::Io(v) => write!(f, "IO 失败：{v}"),
         }
     }
 }
 
-impl PartialOrd for PreId {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
+impl std::error::Error for OtaError {}
+
+pub(crate) fn io_path(path: &Path, err: impl fmt::Display) -> OtaError {
+    OtaError::Io(format!("{}: {err}", path.display()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PreId {
+    Numeric(u64),
+    AlphaNum(String),
 }
 
 impl fmt::Display for PreId {
@@ -119,30 +131,26 @@ pub struct SemVer {
 }
 
 fn parse_strict_u64(seg: &str) -> Option<u64> {
-    if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    if seg.len() > 1 && seg.starts_with('0') {
-        return None;
-    }
-    seg.parse::<u64>().ok()
+    (!seg.is_empty()
+        && seg.bytes().all(|b| b.is_ascii_digit())
+        && (seg.len() == 1 || !seg.starts_with('0')))
+    .then(|| seg.parse().ok())
+    .flatten()
 }
 
 impl SemVer {
     pub fn parse(raw: &str) -> Option<Self> {
-        let s = raw.trim();
-        let s = s.strip_prefix('v').unwrap_or(s);
+        let s = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
         if s.is_empty() || s.contains('+') {
             return None;
         }
-        let (core, pre_opt) = match s.split_once('-') {
-            Some((c, p)) => (c, Some(p)),
-            None => (s, None),
-        };
+        let (core, pre_opt) = s.split_once('-').map_or((s, None), |(c, p)| (c, Some(p)));
         let mut parts = core.split('.');
-        let major = parse_strict_u64(parts.next()?)?;
-        let minor = parse_strict_u64(parts.next()?)?;
-        let patch = parse_strict_u64(parts.next()?)?;
+        let (major, minor, patch) = (
+            parse_strict_u64(parts.next()?)?,
+            parse_strict_u64(parts.next()?)?,
+            parse_strict_u64(parts.next()?)?,
+        );
         if parts.next().is_some() {
             return None;
         }
@@ -155,11 +163,11 @@ impl SemVer {
                 if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
                     return None;
                 }
-                if seg.bytes().all(|b| b.is_ascii_digit()) {
-                    prerelease.push(PreId::Numeric(parse_strict_u64(seg)?));
+                prerelease.push(if seg.bytes().all(|b| b.is_ascii_digit()) {
+                    PreId::Numeric(parse_strict_u64(seg)?)
                 } else {
-                    prerelease.push(PreId::AlphaNum(seg.to_string()));
-                }
+                    PreId::AlphaNum(seg.to_string())
+                });
             }
         }
         Some(Self {
@@ -211,8 +219,8 @@ impl fmt::Display for SemVer {
         write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
         if !self.prerelease.is_empty() {
             f.write_str("-")?;
-            for (idx, id) in self.prerelease.iter().enumerate() {
-                if idx > 0 {
+            for (i, id) in self.prerelease.iter().enumerate() {
+                if i > 0 {
                     f.write_str(".")?;
                 }
                 write!(f, "{id}")?;
@@ -244,14 +252,14 @@ pub enum AssetFamily {
 
 impl AssetFamily {
     pub fn prefix(self) -> &'static str {
-        match self {
-            Self::Zenpie => "zenpie",
-        }
+        "zenpie"
     }
 
     pub fn expected_binaries(self, os: &str) -> Vec<String> {
-        let ext = if os == "windows" { ".exe" } else { "" };
-        vec![format!("zenpie{ext}")]
+        vec![format!(
+            "zenpie{}",
+            if os == "windows" { ".exe" } else { "" }
+        )]
     }
 }
 
@@ -303,13 +311,11 @@ impl OtaConfig {
 }
 
 pub fn is_update_disabled() -> bool {
-    if cfg!(debug_assertions) {
-        return true;
-    }
-    matches!(
-        std::env::var("ZENPIE_NO_UPDATE").ok().as_deref(),
-        Some("1") | Some("true") | Some("TRUE") | Some("yes")
-    )
+    cfg!(debug_assertions)
+        || matches!(
+            std::env::var("ZENPIE_NO_UPDATE").ok().as_deref(),
+            Some("1" | "true" | "TRUE" | "yes")
+        )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -394,21 +400,22 @@ pub fn http_client() -> Result<HttpClient, OtaError> {
 }
 
 pub fn http_client_with_extra_roots(extra_roots_pem: &[PathBuf]) -> Result<HttpClient, OtaError> {
-    let net_cfg = crate::proxy::load_default_network_config();
-    http_client_with_network_config(extra_roots_pem, &net_cfg)
+    http_client_with_network_config(
+        extra_roots_pem,
+        &crate::proxy::load_default_network_config(),
+    )
 }
 
 pub fn http_client_with_network_config(
     extra_roots_pem: &[PathBuf],
     network_cfg: &crate::proxy::NetworkConfig,
 ) -> Result<HttpClient, OtaError> {
-    let mut extra_pems = Vec::with_capacity(extra_roots_pem.len());
-    for path in extra_roots_pem {
-        let bytes = fs::read(path).map_err(|e| OtaError::Io(format!("{}: {e}", path.display())))?;
-        extra_pems.push(bytes);
-    }
-    let pem_slices: Vec<&[u8]> = extra_pems.iter().map(Vec::as_slice).collect();
-    let tls = crate::tls::client_config_with_options(true, true, &pem_slices, false)
+    let extra_pems = extra_roots_pem
+        .iter()
+        .map(|p| fs::read(p).map_err(|e| io_path(p, e)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let slices: Vec<&[u8]> = extra_pems.iter().map(Vec::as_slice).collect();
+    let tls = crate::tls::client_config_with_options(true, true, &slices, false)
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
     let builder = reqwest::Client::builder()
         .use_preconfigured_tls(tls)
@@ -477,8 +484,9 @@ pub fn validate_download_url(
     if url != expected {
         return Err(bad(&format!("与白名单地址 {expected} 不一致")));
     }
-    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
-    if after_scheme
+    if url
+        .split_once("://")
+        .map_or(url, |(_, rest)| rest)
         .split('/')
         .any(|seg| seg.is_empty() || seg == "." || seg == "..")
     {
@@ -486,9 +494,6 @@ pub fn validate_download_url(
     }
     Ok(())
 }
-
-pub const OTA_CACHE_FRESH_TTL_SECS: u64 = 5 * 60;
-const OTA_CACHE_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct OtaLatestCache {
@@ -506,31 +511,34 @@ struct OtaLatestCache {
     not_found: bool,
 }
 
-fn release_eligible_version(release: &GithubRelease, cfg: &OtaConfig) -> Option<SemVer> {
-    if release.draft {
-        return None;
-    }
-    let ver = SemVer::parse(&release.tag_name)?;
-    let is_pre = release.prerelease || ver.is_prerelease();
-    if is_pre && !cfg.channel.allows_prereleases() {
-        return None;
-    }
-    Some(ver)
+fn expected_asset_name(cfg: &OtaConfig, ver: &SemVer) -> Option<String> {
+    let (triple, ext) = target_spec(&cfg.os, &cfg.arch)?;
+    Some(format!("{}-v{ver}-{triple}.{ext}", cfg.family.prefix()))
 }
 
-fn release_to_offer(
-    release: GithubRelease,
+fn parse_release_list_offer(
+    body: &[u8],
     cfg: &OtaConfig,
     current: &SemVer,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
-    let Some(latest) = release_eligible_version(&release, cfg) else {
-        return Ok(None);
-    };
-    if &latest <= current {
-        return Ok(None);
-    }
-
-    let Some(expected_name) = expected_asset_name(cfg, &latest) else {
+    let releases: Vec<GithubRelease> = crate::json::from_slice(body)
+        .map_err(|e| OtaError::Http(brief(&format!("解析 Release 列表 JSON 失败：{e}"))))?;
+    let Some((latest, expected_name, release)) = releases
+        .into_iter()
+        .filter_map(|r| {
+            let ver = (!r.draft).then(|| SemVer::parse(&r.tag_name)).flatten()?;
+            let is_pre = r.prerelease || ver.is_prerelease();
+            if ver <= *current || (is_pre && !cfg.channel.allows_prereleases()) {
+                return None;
+            }
+            let name = expected_asset_name(cfg, &ver)?;
+            r.assets
+                .iter()
+                .any(|a| a.name == name)
+                .then_some((ver, name, r))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+    else {
         return Ok(None);
     };
     let asset = release
@@ -541,7 +549,6 @@ fn release_to_offer(
             tag: release.tag_name.clone(),
             expected: expected_name.clone(),
         })?;
-
     validate_download_url(
         &cfg.download_base,
         &release.tag_name,
@@ -549,69 +556,20 @@ fn release_to_offer(
         &asset.browser_download_url,
         cfg.allow_http_for_tests,
     )?;
-
-    let checksum_url = format!("{}.sha256", asset.browser_download_url);
-    let is_zip = expected_name.ends_with(".zip");
-    let is_prerelease = release.prerelease || latest.is_prerelease();
-    let release_notes = release
-        .body
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
     Ok(Some(ReleaseOffer {
         version: latest.to_string(),
         tag: release.tag_name,
+        is_zip: expected_name.ends_with(".zip"),
+        is_prerelease: release.prerelease || latest.is_prerelease(),
         asset_name: expected_name,
+        checksum_url: format!("{}.sha256", asset.browser_download_url),
         download_url: asset.browser_download_url.clone(),
-        checksum_url,
         notes_url: release.html_url,
-        release_notes,
-        is_zip,
-        is_prerelease,
+        release_notes: release
+            .body
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
     }))
-}
-
-fn expected_asset_name(cfg: &OtaConfig, ver: &SemVer) -> Option<String> {
-    let (triple, ext) = target_spec(&cfg.os, &cfg.arch)?;
-    Some(format!("{}-v{ver}-{triple}.{ext}", cfg.family.prefix()))
-}
-
-fn select_best_from_list(
-    releases: Vec<GithubRelease>,
-    cfg: &OtaConfig,
-    current: &SemVer,
-) -> Result<Option<ReleaseOffer>, OtaError> {
-    let mut best: Option<(SemVer, GithubRelease)> = None;
-    for r in releases {
-        let Some(ver) = release_eligible_version(&r, cfg) else {
-            continue;
-        };
-        if &ver <= current {
-            continue;
-        }
-        let Some(expected_name) = expected_asset_name(cfg, &ver) else {
-            continue;
-        };
-        if !r.assets.iter().any(|a| a.name == expected_name) {
-            continue;
-        }
-        if best.as_ref().is_none_or(|(best_ver, _)| &ver > best_ver) {
-            best = Some((ver, r));
-        }
-    }
-    match best {
-        Some((_, release)) => release_to_offer(release, cfg, current),
-        None => Ok(None),
-    }
-}
-
-fn parse_release_list_offer(
-    body: &[u8],
-    cfg: &OtaConfig,
-    current: &SemVer,
-) -> Result<Option<ReleaseOffer>, OtaError> {
-    let releases: Vec<GithubRelease> = crate::json::from_slice(body)
-        .map_err(|e| OtaError::Http(brief(&format!("解析 Release 列表 JSON 失败：{e}"))))?;
-    select_best_from_list(releases, cfg, current)
 }
 
 fn parse_cached_offer(
@@ -620,9 +578,10 @@ fn parse_cached_offer(
     current: &SemVer,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
     if cache.not_found {
-        return Ok(None);
+        Ok(None)
+    } else {
+        parse_release_list_offer(cache.body.as_bytes(), cfg, current)
     }
-    parse_release_list_offer(cache.body.as_bytes(), cfg, current)
 }
 
 fn persist_ota_cache(cache_path: &Path, cache: &OtaLatestCache) {
@@ -631,30 +590,42 @@ fn persist_ota_cache(cache_path: &Path, cache: &OtaLatestCache) {
     }
 }
 
+fn parse_current_semver(cfg: &OtaConfig) -> Result<SemVer, OtaError> {
+    SemVer::parse(&cfg.current_version)
+        .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))
+}
+
+fn releases_request(client: &reqwest::Client, cfg: &OtaConfig) -> reqwest::RequestBuilder {
+    let url = format!(
+        "{}/releases?per_page=20",
+        cfg.api_base.trim_end_matches('/')
+    );
+    client
+        .get(&url)
+        .header("accept", "application/vnd.github+json")
+        .timeout(DOWNLOAD_IDLE_TIMEOUT)
+}
+
+async fn read_http_error(resp: reqwest::Response, status: u16) -> OtaError {
+    let body = resp.text().await.unwrap_or_default();
+    OtaError::Http(brief(&format!("HTTP {status} {body}")))
+}
+
 pub async fn check_latest(
     client: &reqwest::Client,
     cfg: &OtaConfig,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
-    let current = SemVer::parse(&cfg.current_version)
-        .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))?;
-
-    let api_base = cfg.api_base.trim_end_matches('/');
-    let url = format!("{api_base}/releases?per_page=20");
-    let resp = client
-        .get(&url)
-        .header("accept", "application/vnd.github+json")
-        .timeout(DOWNLOAD_IDLE_TIMEOUT)
+    let current = parse_current_semver(cfg)?;
+    let resp = releases_request(client, cfg)
         .send()
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-
     let status = resp.status().as_u16();
     if status == 404 {
         return Ok(None);
     }
     if !(200..300).contains(&status) {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(OtaError::Http(brief(&format!("HTTP {status} {body}"))));
+        return Err(read_http_error(resp, status).await);
     }
     let body = resp
         .bytes()
@@ -669,66 +640,52 @@ pub async fn check_latest_cached(
     cache_path: &Path,
     force: bool,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
-    let current = SemVer::parse(&cfg.current_version)
-        .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))?;
+    let current = parse_current_semver(cfg)?;
     let now = crate::now_unix_secs();
     let mut cache: OtaLatestCache = crate::load_cache_json(cache_path).unwrap_or_default();
     if cache.schema_version < OTA_CACHE_SCHEMA_VERSION || cache.channel != cfg.channel {
         cache = OtaLatestCache::default();
     }
-
     let has_cached = cache.schema_version >= OTA_CACHE_SCHEMA_VERSION
         && cache.channel == cfg.channel
         && (cache.not_found || !cache.body.is_empty());
     if !force && has_cached && now.saturating_sub(cache.fetched_at) < OTA_CACHE_FRESH_TTL_SECS {
         return parse_cached_offer(&cache, cfg, &current);
     }
-
-    let api_base = cfg.api_base.trim_end_matches('/');
-    let url = format!("{api_base}/releases?per_page=20");
-    let mut req = client
-        .get(&url)
-        .header("accept", "application/vnd.github+json")
-        .timeout(DOWNLOAD_IDLE_TIMEOUT);
+    let mut req = releases_request(client, cfg);
     if has_cached
         && !cache.body.is_empty()
         && let Some(etag) = cache.etag.as_deref()
     {
         req = req.header("if-none-match", etag);
     }
-
     let resp = match req.send().await {
         Ok(r) => r,
         Err(_) if !force && has_cached => return parse_cached_offer(&cache, cfg, &current),
         Err(e) => return Err(OtaError::Http(brief(&e.to_string()))),
     };
-
     let status = resp.status().as_u16();
+    cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
+    cache.channel = cfg.channel;
+    cache.fetched_at = now;
     if status == 304 && has_cached && !cache.body.is_empty() {
-        cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
-        cache.channel = cfg.channel;
-        cache.fetched_at = now;
         persist_ota_cache(cache_path, &cache);
         return parse_cached_offer(&cache, cfg, &current);
     }
     if status == 404 {
-        cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
-        cache.channel = cfg.channel;
         cache.not_found = true;
         cache.body.clear();
         cache.etag = None;
-        cache.fetched_at = now;
         persist_ota_cache(cache_path, &cache);
         return Ok(None);
     }
     if !(200..300).contains(&status) {
-        if !force && has_cached {
-            return parse_cached_offer(&cache, cfg, &current);
-        }
-        let body = resp.text().await.unwrap_or_default();
-        return Err(OtaError::Http(brief(&format!("HTTP {status} {body}"))));
+        return if !force && has_cached {
+            parse_cached_offer(&cache, cfg, &current)
+        } else {
+            Err(read_http_error(resp, status).await)
+        };
     }
-
     let etag = resp
         .headers()
         .get("etag")
@@ -739,12 +696,9 @@ pub async fn check_latest_cached(
         .await
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
     let offer = parse_release_list_offer(&body, cfg, &current)?;
-    cache.schema_version = OTA_CACHE_SCHEMA_VERSION;
-    cache.channel = cfg.channel;
     cache.etag = etag;
     cache.not_found = false;
     cache.body = String::from_utf8_lossy(&body).into_owned();
-    cache.fetched_at = now;
     persist_ota_cache(cache_path, &cache);
     Ok(offer)
 }

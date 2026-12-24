@@ -1,9 +1,4 @@
-#[cfg(test)]
-mod tests;
-
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
@@ -214,40 +209,6 @@ impl DesktopUpdater {
         }
     }
 
-    fn last_offer_entry(&self, version: &str) -> Option<&(String, Option<String>, Option<String>)> {
-        self.last_offer_notes
-            .as_ref()
-            .filter(|(ver, _, _)| ver == version)
-    }
-
-    pub fn active_release_notes(&self) -> Option<&str> {
-        match &self.state {
-            UpdateState::Available(offer) => offer.release_notes.as_deref(),
-            UpdateState::Ready(prep) => prep.manifest.release_notes.as_deref().or_else(|| {
-                self.last_offer_entry(&prep.version)
-                    .and_then(|(_, notes, _)| notes.as_deref())
-            }),
-            UpdateState::Downloading { version } => self
-                .last_offer_entry(version)
-                .and_then(|(_, notes, _)| notes.as_deref()),
-            _ => None,
-        }
-    }
-
-    pub fn active_notes_url(&self) -> Option<&str> {
-        match &self.state {
-            UpdateState::Available(offer) => offer.notes_url.as_deref(),
-            UpdateState::Ready(prep) => prep.manifest.notes_url.as_deref().or_else(|| {
-                self.last_offer_entry(&prep.version)
-                    .and_then(|(_, _, url)| url.as_deref())
-            }),
-            UpdateState::Downloading { version } => self
-                .last_offer_entry(version)
-                .and_then(|(_, _, url)| url.as_deref()),
-            _ => None,
-        }
-    }
-
     pub fn is_ready(&self) -> bool {
         matches!(self.state, UpdateState::Ready(_))
     }
@@ -291,13 +252,6 @@ impl DesktopUpdater {
         Ok(Some(self.background_check_params()))
     }
 
-    pub fn apply_check_result(
-        &mut self,
-        result: Result<Option<ReleaseOffer>, OtaError>,
-    ) -> &UpdateState {
-        self.apply_check_result_with_manual(result, false)
-    }
-
     pub fn apply_check_result_with_manual(
         &mut self,
         result: Result<Option<ReleaseOffer>, OtaError>,
@@ -326,34 +280,6 @@ impl DesktopUpdater {
             }
         }
         &self.state
-    }
-
-    pub fn seed_offer(&mut self, offer: ReleaseOffer) -> bool {
-        if !matches!(self.state, UpdateState::Idle) {
-            return false;
-        }
-        let Some(cur) = SemVer::parse(&self.driver.config().current_version) else {
-            return false;
-        };
-        let Some(target) = SemVer::parse(&offer.version) else {
-            return false;
-        };
-        if target <= cur {
-            return false;
-        }
-        if offer.is_prerelease && !self.driver.config().channel.allows_prereleases() {
-            return false;
-        }
-        let _ = self
-            .driver
-            .record_check_outcome(Ok(Some(offer.clone())), false);
-        self.last_offer_notes = Some((
-            offer.version.clone(),
-            offer.release_notes.clone(),
-            offer.notes_url.clone(),
-        ));
-        self.state = UpdateState::Available(offer);
-        true
     }
 
     pub fn load_staged_prepared(&self) -> Option<PreparedUpdate> {

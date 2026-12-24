@@ -10,6 +10,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 
 const MIN_COMPRESS_BYTES: usize = 1024;
+const BLOCKING_COMPRESS_BYTES: usize = 16 * 1024;
 const MAX_COMPRESS_BYTES: usize = 32 * 1024 * 1024;
 
 fn accepts_gzip(req: &Request) -> bool {
@@ -57,16 +58,24 @@ pub(super) async fn gzip_response(req: Request, next: Next) -> Response {
     if bytes.len() < MIN_COMPRESS_BYTES {
         return Response::from_parts(parts, Body::from(bytes));
     }
-    let mut encoder = GzEncoder::new(Vec::with_capacity(bytes.len() / 2), Compression::fast());
-    if encoder.write_all(&bytes).is_err() {
-        return Response::from_parts(parts, Body::from(bytes));
-    }
-    let Ok(compressed) = encoder.finish() else {
-        return Response::from_parts(parts, Body::from(bytes));
+    let compress = |input: &[u8]| -> Option<Vec<u8>> {
+        let mut encoder = GzEncoder::new(Vec::with_capacity(input.len() / 2), Compression::fast());
+        encoder.write_all(input).ok()?;
+        let out = encoder.finish().ok()?;
+        (out.len() < input.len()).then_some(out)
     };
-    if compressed.len() >= bytes.len() {
-        return Response::from_parts(parts, Body::from(bytes));
-    }
+    let compressed = if bytes.len() > BLOCKING_COMPRESS_BYTES {
+        let owned = bytes.clone();
+        match tokio::task::spawn_blocking(move || compress(&owned)).await {
+            Ok(Some(c)) => c,
+            _ => return Response::from_parts(parts, Body::from(bytes)),
+        }
+    } else {
+        match compress(&bytes) {
+            Some(c) => c,
+            None => return Response::from_parts(parts, Body::from(bytes)),
+        }
+    };
     parts.headers.remove(CONTENT_LENGTH);
     parts
         .headers

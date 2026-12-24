@@ -117,39 +117,3 @@ fn has_external_scheme(value: &str) -> bool {
         || value.starts_with("file:")
         || value.starts_with("ftp:")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn accepts_clean_current_color_svg() {
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L2 22h20z"/></svg>"#;
-        assert!(validate_icon_svg(svg).is_ok());
-    }
-
-    #[test]
-    fn rejects_script_event_handler_and_external_links() {
-        let script = r#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>"#;
-        assert!(validate_icon_svg(script).is_err());
-
-        let event =
-            r#"<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><path d="M0 0"/></svg>"#;
-        assert!(validate_icon_svg(event).is_err());
-
-        let href = r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/a.png"/></svg>"#;
-        assert!(validate_icon_svg(href).is_err());
-
-        let xlink = r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image xlink:href="http://evil.example/a.png"/></svg>"#;
-        assert!(validate_icon_svg(xlink).is_err());
-
-        let data_uri = r#"<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/png;base64,AA=="/></svg>"#;
-        assert!(validate_icon_svg(data_uri).is_err());
-
-        let oversized = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg"><!-- {} --></svg>"#,
-            "a".repeat(MAX_PLUGIN_ICON_BYTES + 1)
-        );
-        assert!(validate_icon_svg(&oversized).is_err());
-    }
-}

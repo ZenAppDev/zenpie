@@ -90,13 +90,17 @@ pub(super) struct GuiIpcRequest {
 }
 
 impl GuiIpcRequest {
-    pub(super) fn focus() -> Self {
+    fn simple(cmd: &str) -> Self {
         Self {
-            cmd: "focus".into(),
+            cmd: cmd.into(),
             page: None,
             agent: None,
             trace: None,
         }
+    }
+
+    pub(super) fn focus() -> Self {
+        Self::simple("focus")
     }
 
     pub(super) fn open(page: Option<String>, agent: Option<String>, trace: Option<String>) -> Self {
@@ -110,22 +114,12 @@ impl GuiIpcRequest {
 
     #[cfg(any(target_os = "windows", target_os = "macos", test))]
     pub(super) fn quit() -> Self {
-        Self {
-            cmd: "quit".into(),
-            page: None,
-            agent: None,
-            trace: None,
-        }
+        Self::simple("quit")
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos", test))]
     pub(super) fn quiesce_for_update() -> Self {
-        Self {
-            cmd: "quiesce_for_update".into(),
-            page: None,
-            agent: None,
-            trace: None,
-        }
+        Self::simple("quiesce_for_update")
     }
 
     pub(super) fn to_json(&self) -> Vec<u8> {
@@ -180,46 +174,47 @@ pub(super) fn handle_gui_ipc(req: &[u8], tx: &UnboundedSender<GuiCommand>) -> Ve
         return IPC_PONG.to_vec();
     }
     let parsed = parse_gui_ipc_request(req);
-    match parsed.cmd.as_str() {
-        "status" => status_reply(zenpie_desktop::updater::is_gui_ui_busy()),
-        "quiesce_for_update" => {
-            let _ = tx.send(GuiCommand::QuiesceForUpdate);
-            br#"{"ok":"quiescing"}"#.to_vec()
-        }
+    let reply = match parsed.cmd.as_str() {
+        "status" => return status_reply(zenpie_desktop::updater::is_gui_ui_busy()),
+        "quiesce_for_update" => (
+            tx.send(GuiCommand::QuiesceForUpdate),
+            br#"{"ok":"quiescing"}"#.as_slice(),
+        ),
         "ota_changed" => {
             zenpie_desktop::updater::notify_local_ota_changed();
-            let _ = tx.send(GuiCommand::OtaChanged);
-            br#"{"ok":"notified"}"#.to_vec()
+            (
+                tx.send(GuiCommand::OtaChanged),
+                br#"{"ok":"notified"}"#.as_slice(),
+            )
         }
-        "quit" => {
-            let _ = tx.send(GuiCommand::Quit);
-            br#"{"ok":"quitting"}"#.to_vec()
+        "quit" => (
+            tx.send(GuiCommand::Quit),
+            br#"{"ok":"quitting"}"#.as_slice(),
+        ),
+        "open" => return send_open(tx, parsed),
+        "focus" | "show"
+            if parsed.page.is_some() || parsed.agent.is_some() || parsed.trace.is_some() =>
+        {
+            return send_open(tx, parsed);
         }
-        "open" => {
-            let page = parsed.page.as_deref().and_then(PageId::parse);
-            let _ = tx.send(GuiCommand::Open {
-                page,
-                agent: parsed.agent,
-                trace: parsed.trace,
-            });
-            br#"{"ok":"opened"}"#.to_vec()
-        }
-        "focus" | "show" => {
-            if parsed.page.is_some() || parsed.agent.is_some() || parsed.trace.is_some() {
-                let page = parsed.page.as_deref().and_then(PageId::parse);
-                let _ = tx.send(GuiCommand::Open {
-                    page,
-                    agent: parsed.agent,
-                    trace: parsed.trace,
-                });
-                br#"{"ok":"opened"}"#.to_vec()
-            } else {
-                let _ = tx.send(GuiCommand::Focus);
-                br#"{"ok":"focused"}"#.to_vec()
-            }
-        }
-        _ => br#"{"ok":"ignored"}"#.to_vec(),
-    }
+        "focus" | "show" => (
+            tx.send(GuiCommand::Focus),
+            br#"{"ok":"focused"}"#.as_slice(),
+        ),
+        _ => return br#"{"ok":"ignored"}"#.to_vec(),
+    };
+    let _ = reply.0;
+    reply.1.to_vec()
+}
+
+fn send_open(tx: &UnboundedSender<GuiCommand>, parsed: GuiIpcRequest) -> Vec<u8> {
+    let page = parsed.page.as_deref().and_then(PageId::parse);
+    let _ = tx.send(GuiCommand::Open {
+        page,
+        agent: parsed.agent,
+        trace: parsed.trace,
+    });
+    br#"{"ok":"opened"}"#.to_vec()
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", test))]

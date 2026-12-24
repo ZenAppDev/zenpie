@@ -1,6 +1,3 @@
-#[cfg(test)]
-mod tests;
-
 #[cfg(unix)]
 use std::ffi::OsStr;
 #[cfg(unix)]

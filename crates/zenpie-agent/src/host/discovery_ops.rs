@@ -11,30 +11,39 @@ use zenpie_host::discovery::{
 use zenpie_host::{Candidate, Manifest, TrustRecord, digest_dir};
 use zenpie_x::remove_dir_all_resilient;
 
-use super::{
-    ACTIVE_FILE, HostError, LEDGER_FILE, LocalApplyOutcome, LocalHost, LocalState, host_version,
-    io, lock,
-};
+use super::{HostError, LocalApplyOutcome, LocalHost, LocalState, host_version, io, lock};
 
 fn local_sync_coord() -> &'static IndexSyncCoordinator {
     static COORD: OnceLock<IndexSyncCoordinator> = OnceLock::new();
     COORD.get_or_init(IndexSyncCoordinator::default)
 }
 
+fn check_id(id: &str) -> Result<(), HostError> {
+    discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))
+}
+
+fn load_cached_indexes(
+    sources: &Sources,
+    cache_dir: &Path,
+) -> (BTreeMap<String, discovery::RegistryIndex>, BTreeSet<String>) {
+    let now = zenpie_x::now_unix_secs();
+    let mut indexes = BTreeMap::new();
+    let mut enabled_sources = BTreeSet::new();
+    for src in sources.sources.iter().filter(|s| s.enabled) {
+        enabled_sources.insert(src.id.clone());
+        if let Some(cached) =
+            discovery::read_cached_index(src, cache_dir, now, DEFAULT_FRESH_TTL_SECS)
+        {
+            indexes.insert(src.id.clone(), cached.index);
+        }
+    }
+    (indexes, enabled_sources)
+}
+
 impl LocalHost {
     pub fn check_updates_from_cache_json(&self, cache_dir: &Path) -> Result<Value, HostError> {
         let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
-        let now = zenpie_x::now_unix_secs();
-        let mut indexes = BTreeMap::new();
-        let mut enabled_sources = BTreeSet::new();
-        for src in sources.sources.into_iter().filter(|s| s.enabled) {
-            enabled_sources.insert(src.id.clone());
-            if let Some(cached) =
-                discovery::read_cached_index(&src, cache_dir, now, DEFAULT_FRESH_TTL_SECS)
-            {
-                indexes.insert(src.id.clone(), cached.index);
-            }
-        }
+        let (indexes, enabled_sources) = load_cached_indexes(&sources, cache_dir);
         let mut out = Vec::new();
         let manifests: Vec<Manifest> = lock(&self.records)
             .values()
@@ -63,15 +72,7 @@ impl LocalHost {
         let Ok(sources) = Sources::load(&self.dirs.plugin_sources_path()) else {
             return Value::Object(serde_json::Map::new());
         };
-        let now = zenpie_x::now_unix_secs();
-        let mut indexes = BTreeMap::new();
-        for src in sources.sources.iter().filter(|s| s.enabled) {
-            if let Some(cached) =
-                discovery::read_cached_index(src, cache_dir, now, DEFAULT_FRESH_TTL_SECS)
-            {
-                indexes.insert(src.id.clone(), cached.index);
-            }
-        }
+        let (indexes, _) = load_cached_indexes(&sources, cache_dir);
         let installed = discovery::find_installed_plugins(&self.plugins_dir());
         let mut out = serde_json::Map::new();
         for id in ids {
@@ -191,7 +192,7 @@ impl LocalHost {
         source: Option<&str>,
         force: bool,
     ) -> Result<Value, HostError> {
-        discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        check_id(id)?;
         let (dir, current) = match discovery::find_installed_plugin_dir(&self.plugins_dir(), id) {
             Some((d, m)) => (d, Some(m)),
             None => (self.plugins_dir().join(id), None),
@@ -373,18 +374,15 @@ impl LocalHost {
             zenpie_x::atomic_write(&rollback_root.join("trust.json"), &bytes).map_err(io)?;
         }
 
-        let ledger_text = {
-            let candidate = Candidate {
-                manifest: staged.manifest.clone(),
-                sha256: staged.state.combined_sha256.clone(),
-                source: staged.state.source_label(),
-            };
-            let mut ledger = lock(&self.ledger);
-            ledger.confirm(&candidate);
-            ledger.to_toml().map_err(io)?
+        let candidate = Candidate {
+            manifest: staged.manifest.clone(),
+            sha256: staged.state.combined_sha256.clone(),
+            source: staged.state.source_label(),
         };
-        zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), ledger_text.as_bytes())
-            .map_err(io)?;
+        self.persist_ledger(|ledger| {
+            ledger.confirm(&candidate);
+            true
+        })?;
 
         self.refresh().await?;
         let state = lock(&self.records).get(id).map(|r| r.state.clone());
@@ -414,33 +412,28 @@ impl LocalHost {
     }
 
     pub async fn rollback_plugin(&self, id: &str) -> Result<String, HostError> {
-        discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        check_id(id)?;
         let root = self.plugins_dir().join(".rollback").join(id);
         let trust: Option<TrustRecord> = std::fs::read(root.join("trust.json"))
             .ok()
             .and_then(|b| zenpie_x::json::from_slice(&b).ok());
         let (version, _) =
             discovery::rollback(&self.plugins_dir(), &self.data_dir, id).map_err(io)?;
-        let ledger_text = {
-            let mut ledger = lock(&self.ledger);
+        self.persist_ledger(|ledger| {
             match trust {
                 Some(t) => ledger.restore(t),
                 None => {
                     ledger.revoke(id);
                 }
             }
-            ledger.to_toml().map_err(io)?
-        };
-        zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), ledger_text.as_bytes())
-            .map_err(io)?;
-        self.refresh().await?;
-        InstallState::clear_auto_update_suppression(&self.data_dir, id);
-        self.bump_local_plugins_rev();
+            true
+        })?;
+        self.finish_mutation(Some(id), true).await?;
         Ok(version)
     }
 
     pub async fn remove_plugin(&self, id: &str) -> Result<(), HostError> {
-        discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        check_id(id)?;
         let plugins_dir = self.plugins_dir();
         let dir = plugins_dir.join(id);
         let rollback = plugins_dir.join(".rollback").join(id);
@@ -477,18 +470,7 @@ impl LocalHost {
             return Err(HostError::NotFound(id.to_string()));
         }
 
-        let active_bytes = {
-            let mut active = lock(&self.active);
-            if active.remove(id) {
-                Some(zenpie_x::json::to_vec_pretty(&*active).map_err(io)?)
-            } else {
-                None
-            }
-        };
-        if let Some(bytes) = active_bytes {
-            zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes)
-                .map_err(io)?;
-        }
+        self.persist_active(|active| active.remove(id))?;
 
         self.loader.deactivate(id).await;
         if let Some(staged) = lock(&self.staged).remove(id)
@@ -499,18 +481,7 @@ impl LocalHost {
         discovery::remove_staged_meta(&self.dirs.state, id);
         cleanup_staging_dirs(&plugins_dir, id);
 
-        let ledger_text = {
-            let mut ledger = lock(&self.ledger);
-            if ledger.revoke(id).is_some() {
-                Some(ledger.to_toml().map_err(io)?)
-            } else {
-                None
-            }
-        };
-        if let Some(text) = ledger_text {
-            zenpie_x::atomic_write_restricted(&self.data_dir.join(LEDGER_FILE), text.as_bytes())
-                .map_err(io)?;
-        }
+        self.persist_ledger(|ledger| ledger.revoke(id).is_some())?;
 
         remove_dir_all_resilient(&dir).map_err(io)?;
         if let Some(rec_dir) = record_dir
@@ -542,14 +513,11 @@ impl LocalHost {
                 &fallback_ids,
             );
         }
-        self.refresh().await?;
-        InstallState::clear_auto_update_suppression(&self.data_dir, id);
-        self.bump_local_plugins_rev();
-        Ok(())
+        self.finish_mutation(Some(id), true).await
     }
 
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), HostError> {
-        discovery::check_plugin_id(id).map_err(|e| HostError::InvalidPlan(e.to_string()))?;
+        check_id(id)?;
         let mut st = match InstallState::load(&self.data_dir, id) {
             Some(st) => st,
             None => {
