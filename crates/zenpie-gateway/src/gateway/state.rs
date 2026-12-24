@@ -149,10 +149,10 @@ pub fn register_allocator_collect_hook(hook: fn()) {
 }
 
 pub(crate) fn collect_allocator_memory() {
-    if let Some(f) = *ALLOCATOR_COLLECT_HOOK
+    let hook = *ALLOCATOR_COLLECT_HOOK
         .read()
-        .unwrap_or_else(PoisonError::into_inner)
-    {
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(f) = hook {
         f();
     }
 }

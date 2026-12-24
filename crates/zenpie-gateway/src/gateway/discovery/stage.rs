@@ -381,7 +381,8 @@ impl Shared {
             })?;
         }
         self.loader.deactivate(id).await;
-        if let Some(staged) = lock(&self.staged).remove(id)
+        let staged = lock(&self.staged).remove(id);
+        if let Some(staged) = staged
             && staged.dir.exists()
         {
             let _ = remove_dir_all_resilient(&staged.dir);

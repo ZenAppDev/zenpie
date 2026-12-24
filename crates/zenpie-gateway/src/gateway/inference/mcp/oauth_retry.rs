@@ -451,7 +451,8 @@ pub(super) async fn catalog_scoped(
         ),
         server_ids.as_deref(),
     );
-    if let Some(cached) = crate::gateway::lock(&s.mcp_catalog_cache).get(&key) {
+    let cached = crate::gateway::lock(&s.mcp_catalog_cache).get(&key);
+    if let Some(cached) = cached {
         return Ok(cached);
     }
     let (peers, index) = if include_peers && !skip_reflected_and_peers {

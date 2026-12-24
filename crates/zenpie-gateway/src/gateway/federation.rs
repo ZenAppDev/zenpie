@@ -146,7 +146,8 @@ impl PeerManager {
         global: &zenpie_core::config::NetSettings,
         peer: &PeerRecord,
     ) -> Result<Arc<reqwest::Client>, GatewayError> {
-        if let Some(cached) = self.lock_clients().get(&peer.id).cloned() {
+        let cached = self.lock_clients().get(&peer.id).cloned();
+        if let Some(cached) = cached {
             return Ok(cached);
         }
         let built = Arc::new(build_peer_http(dirs, global, peer)?);

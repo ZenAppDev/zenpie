@@ -308,7 +308,7 @@ pub(crate) mod process_memory {
 
 const DEFAULT_MIN_WORKER_THREADS: usize = 2;
 const DEFAULT_MAX_WORKER_THREADS: usize = 4;
-const WORKER_THREAD_STACK_SIZE: usize = 1024 * 1024;
+const WORKER_THREAD_STACK_SIZE: usize = 2 * 1024 * 1024;
 const MAX_BLOCKING_THREADS: usize = 8;
 
 fn resolve_worker_threads(env_override: Option<&str>, available_parallelism: usize) -> usize {

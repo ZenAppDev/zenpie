@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 修复 Wasm 插件首次编译加载时的互斥锁自死锁（`Shared::build` 在 `match` 表达式中持有 `modules` 锁并再次加锁写入），导致含 `eager` 插件的网关启动卡死、端口未监听与桌面端持续提示本地服务未就绪的问题；同步收紧全仓 `match`/`if let` 条件表达式中的锁守卫作用域，启用 `clippy::significant_drop_in_scrutinee = "deny"`，并将 `WORKER_THREAD_STACK_SIZE` 提高至 2 MiB。
+
 ## [0.2.3] - 2026-12-24
 
 ### Changed

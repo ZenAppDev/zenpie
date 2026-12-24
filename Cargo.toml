@@ -81,6 +81,7 @@ mod_module_files = "deny"
 dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
+significant_drop_in_scrutinee = "deny"
 
 [profile.dev.package.wasmi]
 opt-level = 3

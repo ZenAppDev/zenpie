@@ -225,7 +225,8 @@ impl Shared {
         volatile_active: Arc<RwLock<bool>>,
     ) -> Result<Arc<WasmPlugin>, LoadError> {
         let key = (manifest.id.clone(), sha256.to_string());
-        let module = match lock_m(&self.modules).get(&key).cloned() {
+        let cached = lock_m(&self.modules).get(&key).cloned();
+        let module = match cached {
             Some(m) => m,
             None => {
                 let m = compile_plugin(self, dir, manifest)?;
