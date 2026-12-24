@@ -5,7 +5,25 @@ use cpui::Waker;
 use zenpie_desktop::tray::{
     PopoverAnchorEdge, RectF, TrayAnchor, TrayStatusSummary, resolve_anchor, tray_tooltip,
 };
-use zenpie_desktop::ui::brand_icon_light;
+use zenpie_desktop::ui::tray_icon_template;
+
+#[cfg(windows)]
+const WIN_TRAY_DARK_INK: [u8; 3] = [0x14, 0x16, 0x1A];
+#[cfg(windows)]
+const WIN_TRAY_LIGHT_INK: [u8; 3] = [0xFF, 0xFF, 0xFF];
+
+#[cfg(windows)]
+fn tint_template_rgba(rgba: &[u8], rgb: [u8; 3]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rgba.len());
+    for px in rgba.as_chunks::<4>().0 {
+        if px[3] == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+        } else {
+            out.extend_from_slice(&[rgb[0], rgb[1], rgb[2], px[3]]);
+        }
+    }
+    out
+}
 
 static LAST_TRAY_CLICK: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -62,11 +80,12 @@ mod platform {
         GWLP_USERDATA, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HICON, ICONINFO, MSG,
         MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
         SM_CXSMICON, SetWindowLongPtrW, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
-        WM_LBUTTONDBLCLK, WM_NCCREATE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+        WM_LBUTTONDBLCLK, WM_NCCREATE, WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW,
+        WS_OVERLAPPED,
     };
     use windows::core::{PCWSTR, w};
 
-    use super::NativeTrayEvent;
+    use super::{NativeTrayEvent, WIN_TRAY_DARK_INK, WIN_TRAY_LIGHT_INK, tint_template_rgba};
 
     const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
     const NOTIFY: u32 = WM_APP;
@@ -77,8 +96,13 @@ mod platform {
     pub(super) const DBLCLK_SUPPRESS_WINDOW: Duration = Duration::from_millis(400);
     const UOI_FLAGS: i32 = 1;
     const WSF_VISIBLE: u32 = 1;
+    const HKEY_CURRENT_USER: *mut c_void = (-2_147_483_647_i32 as isize) as *mut c_void;
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
     const TASKBAR: PCWSTR = w!("Shell_TrayWnd");
     const CLASS: PCWSTR = w!("ZenPieTrayWindow");
+    const PERSONALIZE_SUBKEY: PCWSTR =
+        w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    const SYSTEM_LIGHT_THEME_VALUE: PCWSTR = w!("SystemUsesLightTheme");
 
     #[repr(C)]
     #[derive(Default)]
@@ -86,6 +110,19 @@ mod platform {
         inherit: i32,
         reserved: i32,
         flags: u32,
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            hkey: *mut c_void,
+            sub_key: *const u16,
+            value: *const u16,
+            flags: u32,
+            reg_type: *mut u32,
+            data: *mut c_void,
+            data_len: *mut u32,
+        ) -> i32;
     }
 
     #[link(name = "kernel32")]
@@ -196,6 +233,7 @@ mod platform {
         taskbar_created: u32,
         source: Bitmap,
         icon: HICON,
+        light_taskbar: bool,
         tip: String,
         added: bool,
     }
@@ -330,12 +368,14 @@ mod platform {
         });
 
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-        let hicon = build_tray_hicon(&icon);
+        let light_taskbar = is_taskbar_light();
+        let hicon = build_tray_hicon(&icon, light_taskbar);
         let state = Box::new(TrayWindow {
             mailbox,
             taskbar_created,
             source: icon,
             icon: hicon,
+            light_taskbar,
             tip,
             added: false,
         });
@@ -517,12 +557,27 @@ mod platform {
                     PostQuitMessage(0);
                 }
             }
+            WM_SETTINGCHANGE => {
+                let light = is_taskbar_light();
+                if light != window.light_taskbar {
+                    window.light_taskbar = light;
+                    if !window.icon.is_invalid() {
+                        let _ = unsafe { DestroyIcon(window.icon) };
+                    }
+                    window.icon = build_tray_hicon(&window.source, light);
+                    if window.added {
+                        let data = notify_data(hwnd, window);
+                        let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+                    }
+                }
+            }
             _ if message == window.taskbar_created => {
                 window.added = false;
+                window.light_taskbar = is_taskbar_light();
                 if !window.icon.is_invalid() {
                     let _ = unsafe { DestroyIcon(window.icon) };
                 }
-                window.icon = build_tray_hicon(&window.source);
+                window.icon = build_tray_hicon(&window.source, window.light_taskbar);
                 let _ = add_notify_icon(hwnd, window);
             }
             _ => return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
@@ -577,50 +632,35 @@ mod platform {
         out
     }
 
-    fn opaque_bounds(src: &[u8], src_w: u32, src_h: u32) -> Option<(u32, u32, u32, u32)> {
-        let mut min_x = src_w;
-        let mut min_y = src_h;
-        let mut max_x = 0u32;
-        let mut max_y = 0u32;
-        for y in 0..src_h {
-            for x in 0..src_w {
-                let off = ((y * src_w + x) * 4) as usize;
-                if src.get(off + 3).is_some_and(|&a| a > 8) {
-                    min_x = min_x.min(x);
-                    min_y = min_y.min(y);
-                    max_x = max_x.max(x);
-                    max_y = max_y.max(y);
-                }
-            }
-        }
-        (min_x <= max_x && min_y <= max_y).then_some((min_x, min_y, max_x + 1, max_y + 1))
+    fn is_taskbar_light() -> bool {
+        let mut value = 0u32;
+        let mut len = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                PERSONALIZE_SUBKEY.as_ptr(),
+                SYSTEM_LIGHT_THEME_VALUE.as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&raw mut value).cast::<c_void>(),
+                &raw mut len,
+            )
+        };
+        status == 0 && value != 0
     }
 
-    fn crop_rgba(src: &[u8], src_w: u32, bounds: (u32, u32, u32, u32)) -> (Vec<u8>, u32, u32) {
-        let (x0, y0, x1, y1) = bounds;
-        let w = x1 - x0;
-        let h = y1 - y0;
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for y in y0..y1 {
-            let row_start = ((y * src_w + x0) * 4) as usize;
-            let row_end = row_start + (w * 4) as usize;
-            out.extend_from_slice(src.get(row_start..row_end).unwrap_or(&[]));
-        }
-        (out, w, h)
-    }
-
-    fn build_tray_hicon(icon: &Bitmap) -> HICON {
+    fn build_tray_hicon(icon: &Bitmap, light_taskbar: bool) -> HICON {
         let size = u32::try_from(unsafe { GetSystemMetrics(SM_CXSMICON) })
             .unwrap_or(16)
             .max(16);
         let (src_w, src_h) = icon.size();
-        let rgba = match opaque_bounds(icon.rgba(), src_w, src_h) {
-            Some(bounds) => {
-                let (cropped, w, h) = crop_rgba(icon.rgba(), src_w, bounds);
-                scale_rgba_box(&cropped, w, h, size)
-            }
-            None => scale_rgba_box(icon.rgba(), src_w, src_h, size),
+        let scaled = scale_rgba_box(icon.rgba(), src_w, src_h, size);
+        let ink = if light_taskbar {
+            WIN_TRAY_DARK_INK
+        } else {
+            WIN_TRAY_LIGHT_INK
         };
+        let rgba = tint_template_rgba(&scaled, ink);
         let header = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: size as i32,
@@ -711,7 +751,7 @@ pub(super) struct NativeTray {
 
 impl NativeTray {
     pub(super) fn create(initial: &TrayStatusSummary, waker: Waker) -> Result<Self, String> {
-        let icon = brand_icon_light().ok_or_else(|| "解码系统托盘图标失败".to_string())?;
+        let icon = tray_icon_template().ok_or_else(|| "解码系统托盘图标失败".to_string())?;
         let tooltip = tray_tooltip(initial);
         let inner = platform::NativeTray::create(&icon, &tooltip, waker)?;
         Ok(Self { inner })
