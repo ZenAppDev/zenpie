@@ -3,7 +3,7 @@ use super::route_catalog::{
     is_legacy_router_only, partition_router_routes, router_config_to_legacy_settings,
 };
 use super::route_detail::short_strategy_label;
-use super::route_rail::COPIED_BADGE_DURATION;
+use super::route_rail::{COPIED_BADGE_DURATION, route_copy_icon_button};
 use super::route_schema::{
     RouterUiSchema, apply_validated_alias_response, apply_validated_route_response,
     build_validate_alias_call,
@@ -496,6 +496,9 @@ impl RouteEditorState {
             .filter(|r| {
                 q.is_empty()
                     || r.name.to_ascii_lowercase().contains(&q)
+                    || r.display_name
+                        .as_deref()
+                        .is_some_and(|dn| dn.to_ascii_lowercase().contains(&q))
                     || r.candidates
                         .iter()
                         .any(|c| c.model.to_ascii_lowercase().contains(&q))
@@ -513,6 +516,7 @@ impl RouteEditorState {
         let (mut set_default, mut toggle_direct_enabled) = (None, None);
         let (mut copy_direct_to_custom, mut create_route_from_selected) = (None, None);
         let (mut delete_route, mut open_route_name, mut copied_route) = (None, None, None);
+        let mut copied_card_route = None;
         let (mut open_new, mut close_modal) = (false, false);
 
         let hover_bg = state_layer_hover(p, false);
@@ -626,17 +630,37 @@ impl RouteEditorState {
                                 };
                                 let title_fg = if route.enabled { p.text_primary } else { p.text_tertiary };
                                 let route_key = format!("route::{}", route.name);
+                                let display_name = route
+                                    .display_name
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty());
+                                let copied_here = self.copied_route.as_ref().is_some_and(|(n, until)| {
+                                    n == &route.name && Instant::now() < *until
+                                });
                                 ui.key(&route_key, |ui| {
+                                    let mut card_copy_clicked = false;
                                     let (_, resp) = surface_card(ui, p)
                                         .p(16.0)
                                         .gap(8.0)
                                         .hover(|h| h.bg(hover_bg))
                                         .show_with_response(|ui| {
                                             ui.row().w_fill().items_center().justify_between().gap(8.0).show(|ui| {
-                                                mono_text(ui, title_fg, &route.name)
-                                                    .text_size(type_scale::BODY.0)
-                                                    .font_weight(weight(600))
-                                                    .truncate();
+                                                if let Some(dn) = display_name {
+                                                    label(ui, type_scale::BODY, title_fg, dn)
+                                                        .font_weight(weight(600))
+                                                        .truncate();
+                                                } else {
+                                                    ui.row().min_w(0.0).items_center().gap(4.0).show(|ui| {
+                                                        mono_text(ui, title_fg, &route.name)
+                                                            .text_size(type_scale::BODY.0)
+                                                            .font_weight(weight(600))
+                                                            .truncate();
+                                                        if route_copy_icon_button(ui, p, &route.name, false, copied_here) {
+                                                            card_copy_clicked = true;
+                                                        }
+                                                    });
+                                                }
                                                 ui.row().items_center().gap(4.0).show(|ui| {
                                                     if is_def {
                                                         info_pill(ui, p, "默认");
@@ -646,20 +670,34 @@ impl RouteEditorState {
                                                     }
                                                 });
                                             });
-                                            if let Some(dn) = route.display_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                                                label(ui, type_scale::CAPTION, p.text_secondary, dn).truncate();
+                                            if display_name.is_some() {
+                                                ui.row().w_fill().min_w(0.0).items_center().gap(4.0).show(|ui| {
+                                                    mono_text(ui, p.text_secondary, &route.name)
+                                                        .text_size(type_scale::CAPTION.0)
+                                                        .truncate();
+                                                    if route_copy_icon_button(ui, p, &route.name, false, copied_here) {
+                                                        card_copy_clicked = true;
+                                                    }
+                                                });
                                             }
                                             label(ui, type_scale::CAPTION, p.text_secondary, &sub_line)
                                                 .tabular_nums(true)
                                                 .truncate();
                                         });
                                     pointer_on_hover(ui, &resp);
-                                    if resp.clicked() {
+                                    if card_copy_clicked {
+                                        ui.copy_text(&route.name);
+                                        copied_card_route = Some(route.name.clone());
+                                    } else if resp.clicked() {
                                         open_route_name = Some(route.name.clone());
                                     }
                                 });
                             }
                         });
+                        if let Some(name) = copied_card_route.take() {
+                            self.record_copied(&name);
+                            copied_route = Some(name);
+                        }
                     }
                 });
             });
@@ -691,6 +729,7 @@ impl RouteEditorState {
                                         delete_route = out.delete_route;
                                     }
                                     if let Some(ref n) = out.copied_route {
+                                        ui.copy_text(n);
                                         self.record_copied(n);
                                         copied_route = Some(n.clone());
                                     }
