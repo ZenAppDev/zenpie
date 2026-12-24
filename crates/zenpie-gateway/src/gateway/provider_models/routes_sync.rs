@@ -404,6 +404,7 @@ pub(crate) fn protected_provider_plugins(
 }
 
 const INITIAL_RECOMMENDED_CAP: usize = 8;
+const INITIAL_UNENRICHED_TOTAL_CAP: usize = INITIAL_RECOMMENDED_CAP * 4;
 
 fn is_dated_snapshot_id(id: &str) -> bool {
     let lower = id.trim().to_ascii_lowercase();
@@ -443,30 +444,34 @@ fn is_dated_snapshot_id(id: &str) -> bool {
     false
 }
 
-fn is_model_recommended(item: &ProviderModelItem) -> bool {
-    item.capabilities
-        .as_ref()
-        .and_then(|c| {
-            c.get("recommended")
-                .or_else(|| c.get("is_latest"))
-                .and_then(Value::as_bool)
-        })
-        .unwrap_or(false)
+fn model_recommended_flag(item: &ProviderModelItem) -> Option<bool> {
+    item.capabilities.as_ref().and_then(|c| {
+        c.get("recommended")
+            .and_then(Value::as_bool)
+            .or_else(|| c.get("is_latest").and_then(Value::as_bool))
+    })
 }
 
-pub(crate) fn select_initial_latest_models(models: &[ProviderModelItem]) -> Vec<String> {
+fn is_initial_chat_candidate(item: &ProviderModelItem) -> bool {
+    !item.id.trim().is_empty()
+        && !is_pure_passthrough_protocols(&item.protocols)
+        && !item.is_media_only_model()
+}
+
+fn pick_preferred_model_ids<'a>(
+    models: impl IntoIterator<Item = &'a ProviderModelItem>,
+) -> Vec<String> {
+    let mut seen: BTreeSet<&'a str> = BTreeSet::new();
     let mut non_dated: Vec<String> = Vec::new();
     let mut dated: Vec<String> = Vec::new();
     for m in models {
         let id = m.id.trim();
-        if id.is_empty() || !is_model_recommended(m) {
+        if id.is_empty() || !seen.insert(id) {
             continue;
         }
         if is_dated_snapshot_id(id) {
-            if !dated.iter().any(|x| x == id) {
-                dated.push(id.to_string());
-            }
-        } else if !non_dated.iter().any(|x| x == id) {
+            dated.push(id.to_string());
+        } else {
             non_dated.push(id.to_string());
         }
     }
@@ -474,6 +479,92 @@ pub(crate) fn select_initial_latest_models(models: &[ProviderModelItem]) -> Vec<
         non_dated
     } else {
         dated
+    };
+    picked.truncate(INITIAL_RECOMMENDED_CAP);
+    picked
+}
+
+pub(crate) fn select_initial_latest_models(models: &[ProviderModelItem]) -> Vec<String> {
+    if models
+        .iter()
+        .any(|m| model_recommended_flag(m) == Some(true))
+    {
+        return pick_preferred_model_ids(
+            models
+                .iter()
+                .filter(|m| model_recommended_flag(m) == Some(true)),
+        );
+    }
+
+    // Without any explicit `recommended`/`is_latest = true` signal (e.g.
+    // `tools-model-catalog` is not installed, unavailable, or missed newly
+    // released models on a small provider), keep large uncurated catalogs empty
+    // so users pick explicitly, while pre-selecting small focused chat catalogs
+    // (e.g. DeepSeek, Ollama, custom endpoints) instead of leaving a newly
+    // configured provider with 0 enabled models.
+    //
+    // Size guard is evaluated on the full deduplicated chat catalog:
+    // - preferred pool (`non_dated` when present, otherwise `dated`) <= INITIAL_RECOMMENDED_CAP (8)
+    // - total unique chat models including dated snapshots <= INITIAL_UNENRICHED_TOTAL_CAP (32)
+    // Explicit `recommended`/`is_latest = false` models are always excluded so
+    // all-`false` catalogs still stay empty while unenriched (`None`) models in
+    // a small partially-enriched catalog can still be pre-enabled.
+    let mut explicit_false_ids: BTreeSet<&str> = BTreeSet::new();
+    for m in models {
+        if model_recommended_flag(m) == Some(false) {
+            let id = m.id.trim();
+            if !id.is_empty() {
+                explicit_false_ids.insert(id);
+            }
+        }
+    }
+
+    let mut seen_all: BTreeSet<&str> = BTreeSet::new();
+    let mut all_non_dated_count = 0usize;
+    let mut all_dated_count = 0usize;
+    let mut unenriched_non_dated: Vec<String> = Vec::new();
+    let mut unenriched_dated: Vec<String> = Vec::new();
+
+    for m in models {
+        if !is_initial_chat_candidate(m) {
+            continue;
+        }
+        let id = m.id.trim();
+        if !seen_all.insert(id) {
+            continue;
+        }
+        let dated = is_dated_snapshot_id(id);
+        if dated {
+            all_dated_count += 1;
+        } else {
+            all_non_dated_count += 1;
+        }
+        if !explicit_false_ids.contains(id) {
+            if dated {
+                unenriched_dated.push(id.to_string());
+            } else {
+                unenriched_non_dated.push(id.to_string());
+            }
+        }
+    }
+
+    let total_unique = all_non_dated_count + all_dated_count;
+    let preferred_unique = if all_non_dated_count > 0 {
+        all_non_dated_count
+    } else {
+        all_dated_count
+    };
+    if total_unique == 0
+        || preferred_unique > INITIAL_RECOMMENDED_CAP
+        || total_unique > INITIAL_UNENRICHED_TOTAL_CAP
+    {
+        return Vec::new();
+    }
+
+    let mut picked = if !unenriched_non_dated.is_empty() {
+        unenriched_non_dated
+    } else {
+        unenriched_dated
     };
     picked.truncate(INITIAL_RECOMMENDED_CAP);
     picked
@@ -503,6 +594,9 @@ pub(crate) fn apply_initial_catalog_policy(
 ) -> usize {
     let mut updated = 0usize;
     for (plugin_id, provider_id, models) in newly_discovered {
+        if models.is_empty() {
+            continue;
+        }
         if cfg.has_model_selection(plugin_id, provider_id) {
             continue;
         }
@@ -895,4 +989,306 @@ pub(crate) fn has_configured_key(
     pool: &str,
 ) -> bool {
     cfg.has_pool_keys(plugin_id, pool)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(id: &str, protocols: &[&str], capabilities: Option<Value>) -> ProviderModelItem {
+        ProviderModelItem {
+            id: id.to_string(),
+            name: id.to_string(),
+            protocols: protocols.iter().map(|s| (*s).to_string()).collect(),
+            capabilities,
+            ..ProviderModelItem::default()
+        }
+    }
+
+    #[test]
+    fn small_unenriched_catalog_enables_non_dated_chat_models() {
+        let models = vec![
+            model(
+                "deepseek-flash",
+                &["openai", "anthropic"],
+                Some(json!({ "reasoning": true })),
+            ),
+            model(
+                "deepseek-v4-pro",
+                &["openai", "anthropic"],
+                Some(json!({ "reasoning": true })),
+            ),
+            model("deepseek-v4-pro-20260101", &["openai"], None),
+            model("deepseek-embed", &["embeddings"], None),
+        ];
+        assert_eq!(
+            select_initial_latest_models(&models),
+            vec!["deepseek-flash".to_string(), "deepseek-v4-pro".to_string()]
+        );
+    }
+
+    #[test]
+    fn small_unenriched_catalog_with_only_dated_models_falls_back_to_dated() {
+        let models = vec![model("custom-model-20260101", &["openai"], None)];
+        assert_eq!(
+            select_initial_latest_models(&models),
+            vec!["custom-model-20260101".to_string()]
+        );
+    }
+
+    #[test]
+    fn small_unenriched_catalog_at_exact_cap_and_with_duplicates() {
+        let mut models: Vec<ProviderModelItem> = (1..=INITIAL_RECOMMENDED_CAP)
+            .map(|i| model(&format!("chat-{i}"), &["openai"], None))
+            .collect();
+        models.push(model(" chat-1 ", &["openai"], None));
+        models.push(model("embed-1", &["embeddings"], None));
+        assert_eq!(
+            select_initial_latest_models(&models),
+            (1..=INITIAL_RECOMMENDED_CAP)
+                .map(|i| format!("chat-{i}"))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn small_unenriched_catalog_with_dated_snapshots_enables_non_dated_and_guards_large_totals() {
+        let mut models = vec![
+            model("pro", &["openai"], None),
+            model("flash", &["openai"], None),
+            model("lite", &["openai"], None),
+            model("coder", &["openai"], None),
+        ];
+        for month in 1..=6 {
+            models.push(model(&format!("pro-20260{month}01"), &["openai"], None));
+        }
+        assert_eq!(
+            select_initial_latest_models(&models),
+            vec![
+                "pro".to_string(),
+                "flash".to_string(),
+                "lite".to_string(),
+                "coder".to_string(),
+            ]
+        );
+
+        let only_dated_over_cap: Vec<ProviderModelItem> = (1..=INITIAL_RECOMMENDED_CAP + 1)
+            .map(|i| model(&format!("m-{i}-20260101"), &["openai"], None))
+            .collect();
+        assert!(select_initial_latest_models(&only_dated_over_cap).is_empty());
+
+        let mut total_over_cap = vec![model("alias-1", &["openai"], None)];
+        for i in 1..=INITIAL_UNENRICHED_TOTAL_CAP {
+            total_over_cap.push(model(&format!("snap-{i}-20260101"), &["openai"], None));
+        }
+        assert!(select_initial_latest_models(&total_over_cap).is_empty());
+    }
+
+    #[test]
+    fn media_only_models_are_excluded_from_unenriched_chat_candidates() {
+        let mut models: Vec<ProviderModelItem> = (1..=INITIAL_RECOMMENDED_CAP)
+            .map(|i| model(&format!("chat-{i}"), &["openai"], None))
+            .collect();
+        models.push(model(
+            "image-gen",
+            &["openai"],
+            Some(json!({ "output_modalities": ["image"] })),
+        ));
+        models.push(model(
+            "video-gen",
+            &["openai"],
+            Some(json!({ "output": ["video"] })),
+        ));
+        assert_eq!(
+            select_initial_latest_models(&models),
+            (1..=INITIAL_RECOMMENDED_CAP)
+                .map(|i| format!("chat-{i}"))
+                .collect::<Vec<_>>()
+        );
+
+        let multimodal = vec![
+            model(
+                "omni-chat",
+                &["openai"],
+                Some(json!({ "output_modalities": ["text", "image"] })),
+            ),
+            model(
+                "image-only",
+                &["openai"],
+                Some(json!({ "output_modalities": ["image"] })),
+            ),
+        ];
+        assert_eq!(
+            select_initial_latest_models(&multimodal),
+            vec!["omni-chat".to_string()]
+        );
+    }
+
+    #[test]
+    fn large_unenriched_catalog_stays_empty() {
+        let models: Vec<ProviderModelItem> = (0..=INITIAL_RECOMMENDED_CAP)
+            .map(|i| model(&format!("vendor/model-{i}"), &["openai"], None))
+            .collect();
+        assert!(select_initial_latest_models(&models).is_empty());
+    }
+
+    #[test]
+    fn explicit_false_recommendations_are_respected_even_for_small_catalog() {
+        let models = vec![
+            model(
+                "gpt-3.5-turbo",
+                &["openai"],
+                Some(json!({ "recommended": false })),
+            ),
+            model("gpt-4", &["openai"], Some(json!({ "recommended": false }))),
+            model("text-embedding-3-small", &["embeddings"], None),
+        ];
+        assert!(select_initial_latest_models(&models).is_empty());
+    }
+
+    #[test]
+    fn mixed_false_and_unenriched_enables_new_models_only_in_small_catalog() {
+        let small = vec![
+            model(
+                "deepseek-old",
+                &["openai"],
+                Some(json!({ "recommended": false })),
+            ),
+            model("deepseek-v4-pro", &["openai"], None),
+            model("deepseek-v4-pro-20260101", &["openai"], None),
+        ];
+        assert_eq!(
+            select_initial_latest_models(&small),
+            vec!["deepseek-v4-pro".to_string()]
+        );
+
+        let mut large: Vec<ProviderModelItem> = (1..=INITIAL_RECOMMENDED_CAP + 2)
+            .map(|i| {
+                model(
+                    &format!("agg/known-{i}"),
+                    &["openai"],
+                    Some(json!({ "recommended": false })),
+                )
+            })
+            .collect();
+        large.push(model("agg/unknown-beta", &["openai"], None));
+        assert!(select_initial_latest_models(&large).is_empty());
+    }
+
+    #[test]
+    fn recommended_null_falls_back_to_is_latest() {
+        let models = vec![
+            model(
+                "m-null-true",
+                &["openai"],
+                Some(json!({ "recommended": null, "is_latest": true })),
+            ),
+            model(
+                "m-false-true",
+                &["openai"],
+                Some(json!({ "recommended": false, "is_latest": true })),
+            ),
+            model("m-plain", &["openai"], None),
+        ];
+        assert_eq!(
+            select_initial_latest_models(&models),
+            vec!["m-null-true".to_string()]
+        );
+    }
+
+    #[test]
+    fn explicit_true_recommendations_prefer_non_dated_and_respect_cap() {
+        let mut models: Vec<ProviderModelItem> = (1..=INITIAL_RECOMMENDED_CAP + 2)
+            .map(|i| {
+                model(
+                    &format!("m{i}"),
+                    &["openai"],
+                    Some(json!({ "recommended": true })),
+                )
+            })
+            .collect();
+        models.push(model(
+            "m1-20260101",
+            &["openai"],
+            Some(json!({ "recommended": true })),
+        ));
+        models.push(model(
+            "m-false",
+            &["openai"],
+            Some(json!({ "recommended": false })),
+        ));
+        assert_eq!(
+            select_initial_latest_models(&models),
+            (1..=INITIAL_RECOMMENDED_CAP)
+                .map(|i| format!("m{i}"))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn apply_initial_catalog_policy_skips_empty_discovery_and_initializes_allowlist() {
+        let mut cfg = GatewayConfig::default();
+        let empty = vec![(
+            "provider-deepseek".to_string(),
+            "deepseek".to_string(),
+            Vec::new(),
+        )];
+        assert_eq!(apply_initial_catalog_policy(&mut cfg, None, &empty), 0);
+        assert!(!cfg.has_model_selection("provider-deepseek", "deepseek"));
+
+        let discovered = vec![(
+            "provider-deepseek".to_string(),
+            "deepseek".to_string(),
+            vec![
+                model(
+                    "deepseek-flash",
+                    &["openai"],
+                    Some(json!({ "reasoning": true })),
+                ),
+                model(
+                    "deepseek-v4-pro",
+                    &["openai"],
+                    Some(json!({ "reasoning": true })),
+                ),
+            ],
+        )];
+        assert_eq!(apply_initial_catalog_policy(&mut cfg, None, &discovered), 1);
+        let sel = cfg.model_selection("provider-deepseek", "deepseek");
+        assert_eq!(sel.mode, ModelSelectionMode::Allowlist);
+        assert_eq!(sel.enabled, vec!["deepseek-flash", "deepseek-v4-pro"]);
+
+        // User manually disabling all models persists an empty Allowlist and must not be overwritten.
+        cfg.set_model_selection(
+            "provider-deepseek",
+            "deepseek",
+            ProviderModelSelection {
+                mode: ModelSelectionMode::Allowlist,
+                enabled: Vec::new(),
+                disabled: Vec::new(),
+            },
+        );
+        assert_eq!(apply_initial_catalog_policy(&mut cfg, None, &discovered), 0);
+        let cleared = cfg.model_selection("provider-deepseek", "deepseek");
+        assert_eq!(cleared.mode, ModelSelectionMode::Allowlist);
+        assert!(cleared.enabled.is_empty());
+
+        // Providers with existing router routes keep default selection untouched.
+        cfg.router = zenpie_core::router::RouterConfig::from_legacy_value(&json!({
+            "routes": [{
+                "name": "existing-route",
+                "candidates": [{
+                    "plugin": "provider-routed",
+                    "provider": "routed",
+                    "model": "routed-1"
+                }]
+            }]
+        }));
+        let routed = vec![(
+            "provider-routed".to_string(),
+            "routed".to_string(),
+            vec![model("routed-1", &["openai"], None)],
+        )];
+        assert_eq!(apply_initial_catalog_policy(&mut cfg, None, &routed), 0);
+        assert!(!cfg.has_model_selection("provider-routed", "routed"));
+    }
 }
