@@ -246,8 +246,7 @@ impl TrayPopoverView {
                                 &agent.id,
                                 agent.icon_svg.as_deref(),
                                 IconName::Terminal,
-                                26.0,
-                                14.0,
+                                20.0,
                             );
                             ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                                 ui.text(&agent.name)

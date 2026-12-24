@@ -88,7 +88,7 @@ fn header_top_bar(
         .gap(12.0)
         .show(|ui| {
             ui.row().min_w(0.0).items_center().gap(12.0).show(|ui| {
-                plugin_icon_badge(ui, p, plugin_id, icon_svg, IconName::Cpu, 38.0, 22.0);
+                plugin_icon_badge(ui, p, plugin_id, icon_svg, IconName::Cpu, 28.0);
                 ui.column().min_w(0.0).gap(3.0).show(|ui| {
                     ui.row().items_center().flex_wrap().gap(8.0).show(|ui| {
                         label(ui, type_scale::H1, p.text_primary, title);

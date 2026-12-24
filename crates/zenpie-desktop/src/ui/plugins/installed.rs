@@ -362,7 +362,7 @@ impl ShellView {
                 .when(selected, |r| r.bg(sel_bg))
                 .hover(|s| s.bg(state_layer_hover(&p, selected)))
                 .show_with_response(|ui| {
-                    ui.row().w_fill().items_start().gap(12.0).show(|ui| {
+                    ui.row().w_fill().items_center().gap(12.0).show(|ui| {
                         let icon = local.resolve_icon_svg(&row.id, remote);
                         let cat_slot = [String::from("catalog")];
                         let slots = if slot_label == "模型目录" {

@@ -342,8 +342,7 @@ fn render_agent_grid_card(
                             &row.plugin_id,
                             live.plugin_icon_svg(&row.plugin_id),
                             IconName::Terminal,
-                            36.0,
-                            19.0,
+                            26.0,
                         );
                         ui.column().min_w(0.0).gap(2.0).show(|ui| {
                             label(ui, type_scale::BODY, p.text_primary, &display_name)

@@ -241,8 +241,7 @@ pub fn render_agent_detail_card(
                             &row.plugin_id,
                             live.plugin_icon_svg(&row.plugin_id),
                             IconName::Terminal,
-                            34.0,
-                            18.0,
+                            26.0,
                         );
 
                         ui.column().min_w(0.0).gap(3.0).show(|ui| {
