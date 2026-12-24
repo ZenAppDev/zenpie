@@ -142,7 +142,12 @@ pub fn probe_curated_system_fonts() -> BTreeSet<String> {
     }
     for family in candidates {
         let key = normalize_family(&family);
-        if !available.contains(&key) && FontSpec::Name(family).check().is_ok() {
+        let found = if cfg!(target_os = "macos") {
+            zenpie_x::system_font::has_exact_system_font(&family)
+        } else {
+            FontSpec::Name(family).check().is_ok()
+        };
+        if !available.contains(&key) && found {
             available.insert(key);
         }
     }

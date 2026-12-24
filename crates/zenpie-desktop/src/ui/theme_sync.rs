@@ -104,7 +104,9 @@ fn push_family_spec(specs: &mut Vec<FontSpec>, family: &str) {
             specs.push(FontSpec::Path(cached));
         }
     }
-    specs.push(FontSpec::Name(trimmed.to_string()));
+    if zenpie_x::system_font::has_exact_system_font(trimmed) {
+        specs.push(FontSpec::Name(trimmed.to_string()));
+    }
 }
 
 fn single_family_specs(family: &str) -> Vec<FontSpec> {
@@ -150,13 +152,13 @@ pub fn build_font_set(ui_font: Option<&str>, mono_font: Option<&str>) -> FontSet
     } else {
         fonts::classic_mono_font()
     };
-    let _ = set.add(FontStack::monospaced(vec![
-        FontSpec::Name(slot6_fam.to_string()),
-        FontSpec::Generic(GenericFamily::Monospace),
-    ]));
+    let mut slot6 = Vec::new();
+    push_family_spec(&mut slot6, slot6_fam);
+    slot6.push(FontSpec::Generic(GenericFamily::Monospace));
+    let _ = set.add(FontStack::monospaced(slot6));
     let mut slot7 = Vec::new();
     if boot_is_other {
-        slot7.push(FontSpec::Name(fonts::default_mono_font().to_string()));
+        push_family_spec(&mut slot7, fonts::default_mono_font());
     } else {
         for fam in ["JetBrains Mono", "IBM Plex Mono", "Fira Code"] {
             push_family_spec(&mut slot7, fam);
