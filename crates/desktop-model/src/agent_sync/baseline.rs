@@ -88,7 +88,7 @@ fn save_takeover_baseline(
         baseline_path(data_dir, plugin_id).ok_or_else(|| format!("无效的插件标识：{plugin_id}"))?;
     let bytes = zenpie_x::json::to_vec_pretty(baseline)
         .map_err(|e| format!("序列化覆盖前基线失败：{e}"))?;
-    zenpie_x::atomic_write(&path, &bytes)
+    zenpie_x::atomic_write_restricted(&path, &bytes)
         .map_err(|e| format!("写入覆盖前基线 {} 失败：{e}", path.display()))
 }
 
@@ -240,48 +240,48 @@ fn step_quote(ch: char, quote: &mut Option<char>, escaped: &mut bool) -> bool {
     false
 }
 
-fn split_toml_path(header: &str) -> Vec<String> {
-    let (mut out, mut cur, mut quote, mut escaped, mut had_token) =
-        (Vec::new(), String::new(), None, false, false);
-    for ch in header.chars() {
-        let was_quoted = quote.is_some();
-        if step_quote(ch, &mut quote, &mut escaped) {
-            if was_quoted && quote.is_some() && !escaped {
-                cur.push(ch);
-            } else if !was_quoted {
-                had_token = true;
-            }
-            continue;
-        }
-        if ch == '.' {
-            let seg = cur.trim().to_string();
-            if had_token || !seg.is_empty() {
-                out.push(seg);
-            }
-            cur.clear();
-            had_token = false;
-        } else {
-            cur.push(ch);
-        }
-    }
-    let seg = cur.trim().to_string();
-    if had_token || !seg.is_empty() {
-        out.push(seg);
-    }
-    out
-}
-
-fn strip_toml_inline_comment(raw: &str) -> &str {
+fn strip_yaml_inline_comment(raw: &str) -> &str {
     let (mut quote, mut escaped) = (None, false);
     for (idx, ch) in raw.char_indices() {
         if step_quote(ch, &mut quote, &mut escaped) {
             continue;
         }
-        if ch == '#' {
+        if ch == '#' && (idx == 0 || raw[..idx].ends_with(char::is_whitespace)) {
             return raw[..idx].trim();
         }
     }
     raw.trim()
+}
+
+fn split_yaml_mapping_entry(raw: &str) -> Option<(&str, &str)> {
+    let (mut quote, mut escaped) = (None, false);
+    for (idx, ch) in raw.char_indices() {
+        if step_quote(ch, &mut quote, &mut escaped) {
+            continue;
+        }
+        if ch == ':' {
+            let rest = &raw[idx + 1..];
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                return Some((&raw[..idx], rest));
+            }
+        }
+    }
+    None
+}
+
+fn yaml_flow_bracket_delta(raw: &str) -> i32 {
+    let (mut delta, mut quote, mut escaped) = (0i32, None, false);
+    for ch in raw.chars() {
+        if step_quote(ch, &mut quote, &mut escaped) {
+            continue;
+        }
+        match ch {
+            '[' | '{' => delta += 1,
+            ']' | '}' => delta -= 1,
+            _ => {}
+        }
+    }
+    delta
 }
 
 fn split_top_level_csv(raw: &str) -> Vec<&str> {
@@ -312,7 +312,7 @@ fn split_top_level_csv(raw: &str) -> Vec<&str> {
 }
 
 fn parse_scalar_or_inline(raw: &str) -> Option<Value> {
-    let s = strip_toml_inline_comment(raw);
+    let s = strip_yaml_inline_comment(raw);
     match s {
         "" => return None,
         "true" => return Some(Value::Bool(true)),
@@ -324,7 +324,7 @@ fn parse_scalar_or_inline(raw: &str) -> Option<Value> {
             return zenpie_x::json::from_str::<Value>(s).ok();
         }
         if s.starts_with('\'') && s.ends_with('\'') {
-            return Some(Value::String(s[1..s.len() - 1].to_string()));
+            return Some(Value::String(s[1..s.len() - 1].replace("''", "'")));
         }
         if s.starts_with('[') && s.ends_with(']') {
             let items: Option<Vec<Value>> = split_top_level_csv(&s[1..s.len() - 1])
@@ -336,7 +336,7 @@ fn parse_scalar_or_inline(raw: &str) -> Option<Value> {
         if s.starts_with('{') && s.ends_with('}') {
             let mut map = Map::new();
             for part in split_top_level_csv(&s[1..s.len() - 1]) {
-                let (k, v) = part.split_once('=').or_else(|| part.split_once(':'))?;
+                let (k, v) = split_yaml_mapping_entry(part).or_else(|| part.split_once('='))?;
                 map.insert(unquote_key(k), parse_scalar_or_inline(v)?);
             }
             return Some(Value::Object(map));
@@ -355,47 +355,72 @@ fn parse_scalar_or_inline(raw: &str) -> Option<Value> {
 }
 
 fn unquote_key(k: &str) -> String {
-    k.trim().trim_matches('"').trim_matches('\'').to_string()
+    let t = k.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        zenpie_x::json::from_str::<String>(t).unwrap_or_else(|_| t[1..t.len() - 1].to_string())
+    } else if t.len() >= 2 && t.starts_with('\'') && t.ends_with('\'') {
+        t[1..t.len() - 1].replace("''", "'")
+    } else {
+        t.to_string()
+    }
 }
 
-fn ensure_nested_table<'a>(
-    root: &'a mut Map<String, Value>,
-    path: &[String],
-) -> &'a mut Map<String, Value> {
-    path.iter().fold(root, |cur, seg| {
-        let entry = cur
-            .entry(seg.clone())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if !entry.is_object() {
-            *entry = Value::Object(Map::new());
+fn toml_value_to_json(val: &toml_edit::Value) -> Option<Value> {
+    match val {
+        toml_edit::Value::String(s) => Some(Value::String(s.value().clone())),
+        toml_edit::Value::Integer(i) => Some(Value::from(*i.value())),
+        toml_edit::Value::Float(f) => {
+            let v = *f.value();
+            if v.is_finite() {
+                Number::from_f64(v).map(Value::Number)
+            } else {
+                Some(Value::String(v.to_string()))
+            }
         }
-        entry.as_object_mut().expect("object")
-    })
+        toml_edit::Value::Boolean(b) => Some(Value::Bool(*b.value())),
+        toml_edit::Value::Datetime(dt) => Some(Value::String(dt.value().to_string())),
+        toml_edit::Value::Array(arr) => {
+            let items = arr.iter().filter_map(toml_value_to_json).collect();
+            Some(Value::Array(items))
+        }
+        toml_edit::Value::InlineTable(tbl) => {
+            let mut map = Map::new();
+            for (k, v) in tbl.iter() {
+                if let Some(json_v) = toml_value_to_json(v) {
+                    map.insert(k.to_string(), json_v);
+                }
+            }
+            Some(Value::Object(map))
+        }
+    }
+}
+
+fn toml_table_to_json(tbl: &toml_edit::Table) -> Value {
+    let mut map = Map::new();
+    for (k, item) in tbl.iter() {
+        if let Some(json_v) = toml_item_to_json(item) {
+            map.insert(k.to_string(), json_v);
+        }
+    }
+    Value::Object(map)
+}
+
+fn toml_item_to_json(item: &toml_edit::Item) -> Option<Value> {
+    match item {
+        toml_edit::Item::None => None,
+        toml_edit::Item::Value(v) => toml_value_to_json(v),
+        toml_edit::Item::Table(t) => Some(toml_table_to_json(t)),
+        toml_edit::Item::ArrayOfTables(arr) => {
+            let items = arr.iter().map(toml_table_to_json).collect();
+            Some(Value::Array(items))
+        }
+    }
 }
 
 fn parse_toml_object(raw: &str) -> Option<Value> {
     let content = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    let mut root = Map::new();
-    let mut cur_table = Vec::new();
-    for line in content.lines() {
-        let trimmed = strip_toml_inline_comment(line.trim());
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.starts_with('[') && !trimmed.starts_with("[[") && trimmed.ends_with(']') {
-            cur_table = split_toml_path(&trimmed[1..trimmed.len() - 1]);
-            ensure_nested_table(&mut root, &cur_table);
-        } else if let Some((lhs, rhs)) = trimmed.split_once('=')
-            && let Some(val) = parse_scalar_or_inline(rhs)
-        {
-            let mut full = cur_table.clone();
-            full.extend(split_toml_path(lhs));
-            if let Some((last, parents)) = full.split_last() {
-                ensure_nested_table(&mut root, parents).insert(last.clone(), val);
-            }
-        }
-    }
-    Some(Value::Object(root))
+    let doc = toml_edit::Document::parse(content).ok()?;
+    Some(toml_table_to_json(doc.as_table()))
 }
 
 fn skip_yaml_blanks(lines: &[&str], idx: &mut usize) -> Option<usize> {
@@ -409,6 +434,68 @@ fn skip_yaml_blanks(lines: &[&str], idx: &mut usize) -> Option<usize> {
     None
 }
 
+fn parse_yaml_block_scalar(
+    lines: &[&str],
+    idx: &mut usize,
+    parent_indent: usize,
+    header: &str,
+) -> Value {
+    let folded = header.starts_with('>');
+    let chomp_strip = header.ends_with('-');
+    let chomp_keep = header.ends_with('+');
+    let mut block_indent: Option<usize> = None;
+    let mut collected: Vec<String> = Vec::new();
+    while *idx < lines.len() {
+        let line = lines[*idx];
+        if line.trim().is_empty() {
+            collected.push(String::new());
+            *idx += 1;
+            continue;
+        }
+        let indent = line.bytes().take_while(|b| *b == b' ').count();
+        if indent <= parent_indent {
+            break;
+        }
+        let base = *block_indent.get_or_insert(indent);
+        let cut = base.min(indent);
+        collected.push(line[cut..].to_string());
+        *idx += 1;
+    }
+    let mut trailing_empty = 0usize;
+    while collected.last().is_some_and(String::is_empty) {
+        collected.pop();
+        trailing_empty += 1;
+    }
+    let mut text = if folded {
+        collected.join(" ")
+    } else {
+        collected.join("\n")
+    };
+    if chomp_keep {
+        for _ in 0..=trailing_empty {
+            text.push('\n');
+        }
+    } else if !chomp_strip && !text.is_empty() {
+        text.push('\n');
+    }
+    Value::String(text)
+}
+
+fn collect_yaml_flow_value(first: &str, lines: &[&str], idx: &mut usize) -> String {
+    let mut combined = first.to_string();
+    let mut balance = yaml_flow_bracket_delta(first);
+    while balance > 0 && *idx < lines.len() {
+        let next = strip_yaml_inline_comment(lines[*idx].trim());
+        *idx += 1;
+        if !next.is_empty() {
+            combined.push(' ');
+            combined.push_str(next);
+            balance += yaml_flow_bracket_delta(next);
+        }
+    }
+    combined
+}
+
 fn parse_yaml_mapping_block(lines: &[&str], idx: &mut usize, min_indent: usize) -> Value {
     let mut map = Map::new();
     while let Some(indent) = skip_yaml_blanks(lines, idx) {
@@ -416,26 +503,37 @@ fn parse_yaml_mapping_block(lines: &[&str], idx: &mut usize, min_indent: usize) 
         if indent < min_indent || trimmed.starts_with("- ") || trimmed == "-" {
             break;
         }
-        let Some((lhs, rhs)) = trimmed.split_once(':') else {
+        let Some((lhs, rhs)) = split_yaml_mapping_entry(trimmed) else {
             *idx += 1;
             continue;
         };
         let key = unquote_key(lhs);
-        let rhs_clean = strip_toml_inline_comment(rhs.trim());
+        let rhs_clean = strip_yaml_inline_comment(rhs.trim());
         *idx += 1;
         if rhs_clean.is_empty() {
-            let child = if let Some(next_indent) = skip_yaml_blanks(lines, idx)
-                && next_indent > indent
-            {
-                if lines[*idx].trim_start().starts_with("- ") {
+            let child = if let Some(next_indent) = skip_yaml_blanks(lines, idx) {
+                let next_trimmed = lines[*idx].trim_start();
+                if next_indent >= indent && (next_trimmed.starts_with("- ") || next_trimmed == "-")
+                {
                     parse_yaml_sequence_block(lines, idx, next_indent)
-                } else {
+                } else if next_indent > indent {
                     parse_yaml_mapping_block(lines, idx, next_indent)
+                } else {
+                    Value::Object(Map::new())
                 }
             } else {
                 Value::Object(Map::new())
             };
             map.insert(key, child);
+        } else if matches!(rhs_clean, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
+            map.insert(key, parse_yaml_block_scalar(lines, idx, indent, rhs_clean));
+        } else if (rhs_clean.starts_with('[') || rhs_clean.starts_with('{'))
+            && yaml_flow_bracket_delta(rhs_clean) > 0
+        {
+            let combined = collect_yaml_flow_value(rhs_clean, lines, idx);
+            if let Some(val) = parse_scalar_or_inline(&combined) {
+                map.insert(key, val);
+            }
         } else if let Some(val) = parse_scalar_or_inline(rhs_clean) {
             map.insert(key, val);
         }
@@ -453,9 +551,9 @@ fn parse_yaml_sequence_block(lines: &[&str], idx: &mut usize, min_indent: usize)
         let Some(rest) = trimmed.strip_prefix("- ") else {
             break;
         };
-        let rest_clean = strip_toml_inline_comment(rest.trim());
+        let rest_clean = strip_yaml_inline_comment(rest.trim());
         *idx += 1;
-        if let Some((lhs, rhs)) = rest_clean.split_once(':') {
+        if let Some((lhs, rhs)) = split_yaml_mapping_entry(rest_clean) {
             let mut obj = Map::new();
             let rhs_clean = rhs.trim();
             if !rhs_clean.is_empty()
@@ -758,4 +856,284 @@ pub fn merge_disabled_dimensions_from_baseline(
     }
     merge_structured_entries(&mut preview, &structured);
     preview.with_computed_digest()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "zenpie-baseline-test-{label}-{}-{}-{}",
+            std::process::id(),
+            zenpie_x::now_unix_ms(),
+            SEQ.fetch_add(1, Ordering::Relaxed),
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn preview_with_changes(agent: &str, changes: Vec<FileChange>) -> Preview {
+        Preview {
+            agent: agent.to_string(),
+            changes,
+            keychain: Vec::new(),
+            launcher: None,
+            digest: String::new(),
+            applied_fields: BTreeMap::new(),
+        }
+        .with_computed_digest()
+    }
+
+    #[test]
+    fn parse_toml_object_handles_multiline_arrays_strings_tables_and_array_of_tables() {
+        let raw = "\u{feff}\
+[mcp_servers.filesystem]
+command = \"npx\"
+enabled = true
+timeout_ms = 30_000
+temperature = 0.75
+created_at = 2026-01-15T10:30:00Z
+args = [
+  \"-y\", # keep package fresh
+  \"@modelcontextprotocol/server-filesystem\",
+  \"/Users/alice/workspace\",
+]
+prompt = \"\"\"
+line one
+line two\"\"\"
+raw_pattern = '''
+C:\\Users\\alice\\config'''
+meta = { source = \"local\", retries = 3, strict = false }
+
+[mcp_servers.filesystem.env]
+SECRET_TOKEN = \"tok_live_123\"
+
+[[mcp_servers.filesystem.hooks]]
+event = \"before_tool\"
+cmd = \"echo before\"
+
+[[mcp_servers.filesystem.hooks]]
+event = \"after_tool\"
+cmd = \"echo after\"
+
+[[unrelated_profiles]]
+command = \"must-not-overwrite-filesystem\"
+";
+
+        let doc = parse_toml_object(raw).expect("valid TOML should parse");
+        let fs_srv = doc
+            .pointer("/mcp_servers/filesystem")
+            .expect("mcp_servers.filesystem present");
+        assert_eq!(fs_srv["command"], json!("npx"));
+        assert_eq!(fs_srv["enabled"], json!(true));
+        assert_eq!(fs_srv["timeout_ms"], json!(30_000));
+        assert_eq!(fs_srv["temperature"], json!(0.75));
+        assert_eq!(fs_srv["created_at"], json!("2026-01-15T10:30:00Z"));
+        assert_eq!(
+            fs_srv["args"],
+            json!([
+                "-y",
+                "@modelcontextprotocol/server-filesystem",
+                "/Users/alice/workspace"
+            ])
+        );
+        assert_eq!(fs_srv["prompt"], json!("line one\nline two"));
+        assert_eq!(fs_srv["raw_pattern"], json!("C:\\Users\\alice\\config"));
+        assert_eq!(
+            fs_srv["meta"],
+            json!({ "source": "local", "retries": 3, "strict": false })
+        );
+        assert_eq!(fs_srv["env"]["SECRET_TOKEN"], json!("tok_live_123"));
+        assert_eq!(
+            fs_srv["hooks"],
+            json!([
+                { "event": "before_tool", "cmd": "echo before" },
+                { "event": "after_tool", "cmd": "echo after" }
+            ])
+        );
+        assert_eq!(
+            doc.pointer("/unrelated_profiles/0/command"),
+            Some(&json!("must-not-overwrite-filesystem"))
+        );
+        assert!(parse_toml_object("not valid = [unterminated").is_none());
+    }
+
+    #[test]
+    fn toml_takeover_capture_and_unsync_roundtrip_preserves_complex_configs() {
+        let root = make_temp_dir("toml-roundtrip");
+        let data_dir = root.join("data");
+        let cfg_path = root.join("config.toml");
+
+        let before = r#"[mcp_servers.filesystem]
+command = "npx"
+args = [
+  "-y",
+  "@modelcontextprotocol/server-filesystem",
+  "/tmp/work",
+]
+description = """
+Multi-line
+server description"""
+options = { timeout = 15, verbose = true }
+
+[mcp_servers.filesystem.env]
+API_SECRET = "sk-secret-value"
+
+[[mcp_servers.filesystem.hooks]]
+event = "start"
+cmd = "echo start"
+
+[[mcp_servers.filesystem.hooks]]
+event = "stop"
+cmd = "echo stop"
+
+[providers.custom]
+base_url = "https://api.example.com/v1"
+api_key = "sk-provider-secret"
+headers = { "X-Env" = "prod" }
+
+[[providers.custom.fallbacks]]
+base_url = "https://backup.example.com/v1"
+priority = 2
+
+[[unrelated_sections]]
+command = "should-not-corrupt-previous-table"
+"#;
+
+        let after_takeover = r#"[mcp_servers.zenpie]
+command = "zenpie"
+args = ["mcp"]
+
+[providers.zenpie]
+base_url = "http://127.0.0.1:4100/v1"
+
+[[unrelated_sections]]
+command = "should-not-corrupt-previous-table"
+"#;
+
+        let unsync_base = r#"[[unrelated_sections]]
+command = "should-not-corrupt-previous-table"
+"#;
+
+        std::fs::write(&cfg_path, after_takeover).expect("write after_takeover");
+
+        let takeover_preview = preview_with_changes(
+            "codex",
+            vec![FileChange::inline(
+                "~/.codex/config.toml".to_string(),
+                cfg_path.clone(),
+                Some(before.to_string()),
+                Some(after_takeover.to_string()),
+            )],
+        );
+
+        capture_takeover_baseline_with_caps(&data_dir, "codex", &takeover_preview, &[], None)
+            .expect("capture baseline");
+
+        let baseline = load_takeover_baseline(&data_dir, "codex").expect("baseline loaded");
+        assert_eq!(baseline.removed_mcp_entries.len(), 1);
+        assert_eq!(baseline.removed_model_entries.len(), 1);
+
+        let unsync_preview = preview_with_changes(
+            "codex",
+            vec![FileChange::inline(
+                "~/.codex/config.toml".to_string(),
+                cfg_path.clone(),
+                Some(after_takeover.to_string()),
+                Some(unsync_base.to_string()),
+            )],
+        );
+
+        let merged = merge_takeover_baseline_into_unsync_preview(unsync_preview, &baseline);
+        let restored_text = merged
+            .changes
+            .iter()
+            .find(|c| c.path == "~/.codex/config.toml")
+            .and_then(|c| c.after.as_deref())
+            .expect("restored config.toml present");
+
+        let before_doc = parse_toml_object(before).expect("parse original TOML");
+        let restored_doc = parse_toml_object(restored_text).expect("parse restored TOML");
+        assert_eq!(
+            restored_doc.pointer("/mcp_servers/filesystem"),
+            before_doc.pointer("/mcp_servers/filesystem"),
+            "restored TOML:\n{restored_text}"
+        );
+        assert_eq!(
+            restored_doc.pointer("/providers/custom"),
+            before_doc.pointer("/providers/custom"),
+            "restored TOML:\n{restored_text}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_takeover_baseline_writes_file_with_0600_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = make_temp_dir("perms-0600");
+        let data_dir = root.join("data");
+        let cfg_path = root.join("config.toml");
+
+        let before = "[mcp_servers.secret]\ncommand = \"node\"\n[mcp_servers.secret.env]\nTOKEN = \"super-secret\"\n";
+        let after = "[mcp_servers.zenpie]\ncommand = \"zenpie\"\n";
+        let preview = preview_with_changes(
+            "codex",
+            vec![FileChange::inline(
+                "~/.codex/config.toml".to_string(),
+                cfg_path,
+                Some(before.to_string()),
+                Some(after.to_string()),
+            )],
+        );
+
+        capture_takeover_baseline_with_caps(&data_dir, "codex", &preview, &[], None)
+            .expect("capture baseline");
+
+        let saved_path = baseline_path(&data_dir, "codex").expect("valid path");
+        let mode = std::fs::metadata(&saved_path)
+            .expect("baseline file metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "expected 0o600, got {mode:#o}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_yaml_object_handles_urls_same_indent_sequences_and_multiline_values() {
+        let yaml = r#"extensions:
+  remote_mcp:
+    cmd: npx
+    args:
+    - "-y"
+    - https://example.com/mcp
+    - "http://localhost:3000/sse"
+    tags: [
+      "alpha",
+      "beta"
+    ]
+    notes: |-
+      first line
+      second line
+"#;
+        let doc = parse_yaml_object(yaml).expect("parse YAML");
+        let ext = doc
+            .pointer("/extensions/remote_mcp")
+            .expect("extensions.remote_mcp present");
+        assert_eq!(ext["cmd"], json!("npx"));
+        assert_eq!(
+            ext["args"],
+            json!(["-y", "https://example.com/mcp", "http://localhost:3000/sse"])
+        );
+        assert_eq!(ext["tags"], json!(["alpha", "beta"]));
+        assert_eq!(ext["notes"], json!("first line\nsecond line"));
+    }
 }

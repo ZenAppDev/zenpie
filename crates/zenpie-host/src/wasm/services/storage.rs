@@ -79,18 +79,21 @@ struct PluginVolatileStore {
     total_bytes: usize,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 struct PersistentEntry {
     version: u64,
     cas_framed: bool,
     cached: Option<Option<Vec<u8>>>,
 }
 
+type PersistentSlot = Arc<Mutex<PersistentEntry>>;
+type PersistentMap = BTreeMap<(String, String), PersistentSlot>;
+
 #[derive(Debug, Clone)]
 pub struct DirStorage {
     plugins_dir: PathBuf,
     volatile: Arc<Mutex<BTreeMap<String, PluginVolatileStore>>>,
-    persistent: Arc<Mutex<BTreeMap<(String, String), PersistentEntry>>>,
+    persistent: Arc<Mutex<PersistentMap>>,
 }
 
 impl DirStorage {
@@ -212,33 +215,33 @@ impl DirStorage {
         }
     }
 
-    fn read_persistent(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError> {
+    fn persistent_entry(&self, plugin_id: &str, key: &str) -> PersistentSlot {
+        let mut map = self
+            .persistent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let map_key = (plugin_id.to_string(), key.to_string());
-        {
-            let map = self
-                .persistent
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(meta) = map.get(&map_key)
-                && let Some(cached) = &meta.cached
-            {
-                return Ok(cached.as_ref().map(|payload| {
-                    if meta.cas_framed {
-                        frame_cas(meta.version, payload)
-                    } else {
-                        payload.clone()
-                    }
-                }));
-            }
+        Arc::clone(
+            map.entry(map_key)
+                .or_insert_with(|| Arc::new(Mutex::new(PersistentEntry::default()))),
+        )
+    }
+
+    fn read_persistent(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError> {
+        let slot = self.persistent_entry(plugin_id, key);
+        let mut entry = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = &entry.cached {
+            return Ok(cached.as_ref().map(|payload| {
+                if entry.cas_framed {
+                    frame_cas(entry.version, payload)
+                } else {
+                    payload.clone()
+                }
+            }));
         }
         let raw = match std::fs::read(self.path(plugin_id, key)) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mut map = self
-                    .persistent
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let entry = map.entry(map_key).or_default();
                 entry.cached = Some(None);
                 return Ok(None);
             }
@@ -250,11 +253,6 @@ impl DirStorage {
         } else {
             payload.to_vec()
         };
-        let mut map = self
-            .persistent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let entry = map.entry(map_key).or_default();
         let out = if entry.cas_framed {
             frame_cas(entry.version, &payload_vec)
         } else {
@@ -266,65 +264,30 @@ impl DirStorage {
 
     fn write_persistent(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError> {
         let (expected_ver, cas_framed, payload) = parse_cas_input(data)?;
-        let map_key = (plugin_id.to_string(), key.to_string());
-        if let Some(expected) = expected_ver {
-            let mut map = self
-                .persistent
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let actual_ver = map.get(&map_key).map_or(0, |e| e.version);
-            if actual_ver != expected {
-                return Err(PluginError::new(
-                    ErrorCode::StateMismatch,
-                    "持久化存储键并发版本冲突",
-                ));
-            }
-            zenpie_x::atomic_write(&self.path(plugin_id, key), payload).map_err(|e| io_err(&e))?;
-            map.insert(
-                map_key,
-                PersistentEntry {
-                    version: actual_ver.wrapping_add(1).max(1),
-                    cas_framed,
-                    cached: Some(Some(payload.to_vec())),
-                },
-            );
-            return Ok(());
+        let slot = self.persistent_entry(plugin_id, key);
+        let mut entry = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(expected) = expected_ver
+            && entry.version != expected
+        {
+            return Err(PluginError::new(
+                ErrorCode::StateMismatch,
+                "持久化存储键并发版本冲突",
+            ));
         }
         zenpie_x::atomic_write(&self.path(plugin_id, key), payload).map_err(|e| io_err(&e))?;
-        let mut map = self
-            .persistent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let next_version = map
-            .get(&map_key)
-            .map_or(0, |e| e.version)
-            .wrapping_add(1)
-            .max(1);
-        map.insert(
-            map_key,
-            PersistentEntry {
-                version: next_version,
-                cas_framed,
-                cached: Some(Some(payload.to_vec())),
-            },
-        );
+        entry.version = entry.version.wrapping_add(1).max(1);
+        entry.cas_framed = cas_framed;
+        entry.cached = Some(Some(payload.to_vec()));
         Ok(())
     }
 
     fn delete_persistent(&self, plugin_id: &str, key: &str) -> Result<(), PluginError> {
+        let slot = self.persistent_entry(plugin_id, key);
+        let mut entry = slot.lock().unwrap_or_else(PoisonError::into_inner);
         zenpie_x::remove_if_exists(&self.path(plugin_id, key)).map_err(|e| io_err(&e))?;
-        let mut map = self
-            .persistent
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        map.insert(
-            (plugin_id.to_string(), key.to_string()),
-            PersistentEntry {
-                version: 0,
-                cas_framed: false,
-                cached: Some(None),
-            },
-        );
+        entry.version = 0;
+        entry.cas_framed = false;
+        entry.cached = Some(None);
         Ok(())
     }
 }
@@ -364,5 +327,378 @@ impl PluginStorage for DirStorage {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(plugin_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "zenpie-host-storage-test-{tag}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn seed_disk_key(root: &std::path::Path, plugin_id: &str, key: &str, value: &[u8]) {
+        let path = root.join(plugin_id).join("data").join(key);
+        let parent = path.parent().expect("key path has parent");
+        std::fs::create_dir_all(parent).expect("create plugin data dir");
+        std::fs::write(&path, value).expect("seed disk key");
+    }
+
+    #[test]
+    fn read_vs_cas_write_never_poisons_cache_or_corrupts_version() {
+        let tmp = TempDir::new("read-vs-cas-write");
+        let storage = DirStorage::new(&tmp.0);
+        let plugin = "p1";
+        let old_val = b"old-payload";
+        let new_val = b"new-payload";
+
+        for i in 0..64 {
+            let key = format!("cas-race-{i}");
+            seed_disk_key(&tmp.0, plugin, &key, old_val);
+
+            let barrier = Arc::new(Barrier::new(2));
+            let s_reader = storage.clone();
+            let s_writer = storage.clone();
+            let b_reader = Arc::clone(&barrier);
+            let b_writer = Arc::clone(&barrier);
+            let k_reader = key.clone();
+            let k_writer = key.clone();
+
+            let reader = thread::spawn(move || {
+                b_reader.wait();
+                s_reader.read(plugin, &k_reader).expect("read succeeds")
+            });
+            let writer = thread::spawn(move || {
+                b_writer.wait();
+                let framed = frame_cas(0, new_val);
+                s_writer
+                    .write(plugin, &k_writer, &framed)
+                    .expect("cas write succeeds");
+            });
+
+            let observed = reader.join().expect("reader thread");
+            writer.join().expect("writer thread");
+
+            let expected_after = frame_cas(1, new_val);
+            assert!(
+                observed.as_deref() == Some(old_val.as_slice())
+                    || observed.as_deref() == Some(expected_after.as_slice()),
+                "racing reader observed corrupted state for {key}: {observed:?}"
+            );
+
+            let cached_after = storage.read(plugin, &key).expect("post-race read");
+            assert_eq!(cached_after.as_deref(), Some(expected_after.as_slice()));
+
+            let disk_after =
+                std::fs::read(tmp.0.join(plugin).join("data").join(&key)).expect("read disk");
+            assert_eq!(disk_after.as_slice(), new_val);
+
+            let v2_val = b"v2-payload";
+            storage
+                .write(plugin, &key, &frame_cas(1, v2_val))
+                .expect("follow-up CAS write v1 -> v2");
+            assert_eq!(
+                storage.read(plugin, &key).expect("read v2").as_deref(),
+                Some(frame_cas(2, v2_val).as_slice())
+            );
+        }
+    }
+
+    #[test]
+    fn read_vs_non_cas_write_and_concurrent_writes_stay_consistent_with_disk() {
+        let tmp = TempDir::new("read-vs-write");
+        let storage = DirStorage::new(&tmp.0);
+        let plugin = "p1";
+
+        for i in 0..64 {
+            let key = format!("plain-race-{i}");
+            seed_disk_key(&tmp.0, plugin, &key, b"stale");
+
+            let barrier = Arc::new(Barrier::new(2));
+            let s_reader = storage.clone();
+            let s_writer = storage.clone();
+            let b_reader = Arc::clone(&barrier);
+            let b_writer = Arc::clone(&barrier);
+            let k_reader = key.clone();
+            let k_writer = key.clone();
+
+            let reader = thread::spawn(move || {
+                b_reader.wait();
+                s_reader.read(plugin, &k_reader).expect("read succeeds")
+            });
+            let writer = thread::spawn(move || {
+                b_writer.wait();
+                s_writer
+                    .write(plugin, &k_writer, b"fresh")
+                    .expect("write succeeds");
+            });
+
+            let observed = reader.join().expect("reader thread");
+            writer.join().expect("writer thread");
+
+            assert!(
+                observed.as_deref() == Some(b"stale".as_slice())
+                    || observed.as_deref() == Some(b"fresh".as_slice()),
+                "unexpected observed value: {observed:?}"
+            );
+            assert_eq!(
+                storage
+                    .read(plugin, &key)
+                    .expect("post-race read")
+                    .as_deref(),
+                Some(b"fresh".as_slice())
+            );
+            assert_eq!(
+                std::fs::read(tmp.0.join(plugin).join("data").join(&key)).expect("disk"),
+                b"fresh"
+            );
+        }
+
+        // Concurrent non-CAS writers must never leave cache and disk diverged.
+        for i in 0..32 {
+            let key = format!("multi-write-{i}");
+            let barrier = Arc::new(Barrier::new(4));
+            let mut handles = Vec::with_capacity(4);
+            for t in 0..4usize {
+                let s = storage.clone();
+                let b = Arc::clone(&barrier);
+                let k = key.clone();
+                handles.push(thread::spawn(move || {
+                    b.wait();
+                    let payload = format!("writer-{t}-iter-{i}");
+                    s.write(plugin, &k, payload.as_bytes())
+                        .expect("concurrent write");
+                }));
+            }
+            for h in handles {
+                h.join().expect("writer join");
+            }
+            let cached = storage
+                .read(plugin, &key)
+                .expect("read after concurrent writes")
+                .expect("key exists");
+            let disk = std::fs::read(tmp.0.join(plugin).join("data").join(&key)).expect("disk");
+            assert_eq!(cached, disk, "cache and disk diverged for {key}");
+        }
+    }
+
+    #[test]
+    fn read_vs_delete_never_resurrects_deleted_data() {
+        let tmp = TempDir::new("read-vs-delete");
+        let storage = DirStorage::new(&tmp.0);
+        let plugin = "p1";
+
+        for i in 0..64 {
+            let key = format!("del-race-{i}");
+            seed_disk_key(&tmp.0, plugin, &key, b"do-not-resurrect");
+
+            let barrier = Arc::new(Barrier::new(2));
+            let s_reader = storage.clone();
+            let s_deleter = storage.clone();
+            let b_reader = Arc::clone(&barrier);
+            let b_deleter = Arc::clone(&barrier);
+            let k_reader = key.clone();
+            let k_deleter = key.clone();
+
+            let reader = thread::spawn(move || {
+                b_reader.wait();
+                s_reader.read(plugin, &k_reader).expect("read succeeds")
+            });
+            let deleter = thread::spawn(move || {
+                b_deleter.wait();
+                s_deleter
+                    .delete(plugin, &k_deleter)
+                    .expect("delete succeeds");
+            });
+
+            let observed = reader.join().expect("reader thread");
+            deleter.join().expect("deleter thread");
+
+            assert!(
+                observed.is_none() || observed.as_deref() == Some(b"do-not-resurrect".as_slice()),
+                "unexpected read-vs-delete value: {observed:?}"
+            );
+            assert_eq!(storage.read(plugin, &key).expect("post-delete read"), None);
+            assert!(!tmp.0.join(plugin).join("data").join(&key).exists());
+        }
+
+        // Write vs delete must also leave cache and disk agreeing.
+        for i in 0..32 {
+            let key = format!("write-del-{i}");
+            let barrier = Arc::new(Barrier::new(2));
+            let s_writer = storage.clone();
+            let s_deleter = storage.clone();
+            let b_writer = Arc::clone(&barrier);
+            let b_deleter = Arc::clone(&barrier);
+            let k_writer = key.clone();
+            let k_deleter = key.clone();
+
+            let writer = thread::spawn(move || {
+                b_writer.wait();
+                s_writer.write(plugin, &k_writer, b"alive").expect("write");
+            });
+            let deleter = thread::spawn(move || {
+                b_deleter.wait();
+                s_deleter.delete(plugin, &k_deleter).expect("delete");
+            });
+            writer.join().expect("writer");
+            deleter.join().expect("deleter");
+
+            let cached = storage.read(plugin, &key).expect("post write-del read");
+            let path = tmp.0.join(plugin).join("data").join(&key);
+            match cached {
+                Some(bytes) => {
+                    assert_eq!(bytes, b"alive");
+                    assert_eq!(std::fs::read(&path).expect("disk exists"), b"alive");
+                }
+                None => {
+                    assert!(!path.exists(), "cache says deleted but disk file exists");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn concurrent_cas_writers_are_strictly_linearizable() {
+        let tmp = TempDir::new("cas-linearizable");
+        let storage = DirStorage::new(&tmp.0);
+        let plugin = "p1";
+
+        // 1. Single-version contention: exactly one of 8 racers wins v0 -> v1.
+        let race_key = "single-winner";
+        let barrier = Arc::new(Barrier::new(8));
+        let wins = Arc::new(AtomicUsize::new(0));
+        let mismatches = Arc::new(AtomicUsize::new(0));
+        let mut racers = Vec::with_capacity(8);
+        for t in 0..8usize {
+            let s = storage.clone();
+            let b = Arc::clone(&barrier);
+            let w = Arc::clone(&wins);
+            let m = Arc::clone(&mismatches);
+            racers.push(thread::spawn(move || {
+                b.wait();
+                let payload = format!("winner-{t}");
+                match s.write(plugin, race_key, &frame_cas(0, payload.as_bytes())) {
+                    Ok(()) => {
+                        w.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) if e.code == ErrorCode::StateMismatch => {
+                        m.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => panic!("unexpected CAS error: {e:?}"),
+                }
+            }));
+        }
+        for r in racers {
+            r.join().expect("racer join");
+        }
+        assert_eq!(wins.load(Ordering::Relaxed), 1);
+        assert_eq!(mismatches.load(Ordering::Relaxed), 7);
+
+        let disk_winner =
+            std::fs::read(tmp.0.join(plugin).join("data").join(race_key)).expect("winner disk");
+        let cached_winner = storage
+            .read(plugin, race_key)
+            .expect("winner read")
+            .expect("winner cached");
+        assert_eq!(cached_winner, frame_cas(1, &disk_winner));
+
+        // 2. Multi-threaded CAS increment counter with concurrent observer.
+        let counter_key = "cas-counter";
+        let threads = 8usize;
+        let increments_per_thread = 20usize;
+        let done = Arc::new(AtomicBool::new(false));
+        let observer_storage = storage.clone();
+        let observer_done = Arc::clone(&done);
+        let observer = thread::spawn(move || {
+            let mut last_ver = 0u64;
+            while !observer_done.load(Ordering::Acquire) {
+                if let Some(raw) = observer_storage
+                    .read(plugin, counter_key)
+                    .expect("observer read")
+                {
+                    let (ver, framed, payload) = parse_cas_input(&raw).expect("valid cas frame");
+                    assert!(framed, "counter must always be CAS framed once created");
+                    let ver = ver.expect("version present");
+                    assert_eq!(payload.len(), 8);
+                    let mut bytes = [0u8; 8];
+                    bytes.copy_from_slice(payload);
+                    let count = u64::from_le_bytes(bytes);
+                    assert_eq!(ver, count, "CAS version and counter payload diverged");
+                    assert!(ver >= last_ver, "CAS version moved backwards");
+                    last_ver = ver;
+                }
+            }
+        });
+
+        let start = Arc::new(Barrier::new(threads));
+        let mut workers = Vec::with_capacity(threads);
+        for _ in 0..threads {
+            let s = storage.clone();
+            let b = Arc::clone(&start);
+            workers.push(thread::spawn(move || {
+                b.wait();
+                for _ in 0..increments_per_thread {
+                    loop {
+                        let (ver, count) = match s.read(plugin, counter_key).expect("cas read") {
+                            None => (0u64, 0u64),
+                            Some(raw) => {
+                                let (v, framed, payload) =
+                                    parse_cas_input(&raw).expect("parse cas");
+                                assert!(framed);
+                                let mut bytes = [0u8; 8];
+                                bytes.copy_from_slice(payload);
+                                (v.expect("ver"), u64::from_le_bytes(bytes))
+                            }
+                        };
+                        assert_eq!(ver, count);
+                        let next = count + 1;
+                        match s.write(plugin, counter_key, &frame_cas(ver, &next.to_le_bytes())) {
+                            Ok(()) => break,
+                            Err(e) if e.code == ErrorCode::StateMismatch => continue,
+                            Err(e) => panic!("unexpected CAS write error: {e:?}"),
+                        }
+                    }
+                }
+            }));
+        }
+        for w in workers {
+            w.join().expect("worker join");
+        }
+        done.store(true, Ordering::Release);
+        observer.join().expect("observer join");
+
+        let expected = (threads * increments_per_thread) as u64;
+        let final_cached = storage
+            .read(plugin, counter_key)
+            .expect("final read")
+            .expect("counter exists");
+        assert_eq!(final_cached, frame_cas(expected, &expected.to_le_bytes()));
+        let final_disk =
+            std::fs::read(tmp.0.join(plugin).join("data").join(counter_key)).expect("final disk");
+        assert_eq!(final_disk, expected.to_le_bytes());
     }
 }
