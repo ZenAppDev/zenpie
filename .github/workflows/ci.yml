@@ -381,7 +381,7 @@ jobs:
           if [ "$PRERELEASE" = "true" ]; then
             extra="--prerelease"
           fi
-          python3 scripts/release.py publish --tag "$TAG" --sha "$SHA" --version "$VERSION" --prev-tag "$PREVIOUS" $extra
+          python3 scripts/release.py publish --tag "$TAG" --sha "$SHA" --version "$VERSION" --prev-tag "$PREVIOUS" --image "$IMAGE" $extra
 
   release-image-tags:
     needs: [release-plan, release-image]

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-import argparse, base64, binascii, datetime, gzip, hashlib, io, json, os, plistlib, re, secrets, shutil, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.request, zipfile
+import argparse, base64, binascii, datetime, gzip, hashlib, io, json, os, plistlib, re, secrets, shutil, subprocess, sys, tarfile, tempfile, time, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO_URL = "https://github.com/ZenAppDev/zenpie"
 OFFICIAL_REPO = "ZenAppDev/zenpie"
+DEFAULT_IMAGE = "ghcr.io/zenappdev/zenpie"
 MAC_TARGET = "aarch64-apple-darwin"
 BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
@@ -381,7 +382,68 @@ def advance_main(cwd: str, built_sha: str, ver: str, branch: str = "main") -> No
     raise ReleaseError(f"push {branch} failed after retries: {last}")
 
 
-def compose_notes(changelog: str, ver: str, repo: str, tag: str, prev_tag: str, sha: str, api: Api) -> str:
+def badge_part(text: str) -> str:
+    return urllib.parse.quote(text.replace("-", "--").replace("_", "__"), safe="")
+
+
+def badge_url(label: str, message: str, color: str, *, logo: Optional[str] = None, logo_color: Optional[str] = None) -> str:
+    params = {k: v for k, v in (("logo", logo), ("logoColor", logo_color)) if v}
+    query = f"?{urllib.parse.urlencode(params)}" if params else ""
+    return f"https://img.shields.io/badge/{badge_part(label)}-{badge_part(message)}-{color}{query}"
+
+
+def badge_link(alt: str, label: str, message: str, color: str, url: str, *, logo: Optional[str] = None, logo_color: Optional[str] = None) -> str:
+    return f"[![{alt}]({badge_url(label, message, color, logo=logo, logo_color=logo_color)})]({url})"
+
+
+def render_downloads(ver: str, repo: str, tag: str, image: str = DEFAULT_IMAGE) -> str:
+    base = f"https://github.com/{repo}/releases/download/{tag}"
+    rows = [
+        (
+            "macOS",
+            "<br>".join([
+                badge_link("macOS DMG Apple Silicon", "DMG", "Apple Silicon", "000000", f"{base}/{dmg_name(ver)}", logo="apple", logo_color="white"),
+                badge_link("macOS tar.gz Apple Silicon", "tar.gz", "Apple Silicon", "4A4A4A", f"{base}/{archive_name(ver, MAC_TARGET)}", logo="apple", logo_color="white"),
+            ]),
+        ),
+        (
+            "Windows",
+            "<br>".join([
+                badge_link("Windows ZIP x64", "ZIP", "x64", "0078D4", f"{base}/{archive_name(ver, 'x86_64-pc-windows-msvc')}"),
+                badge_link("Windows ZIP ARM64", "ZIP", "ARM64", "3B82A6", f"{base}/{archive_name(ver, 'aarch64-pc-windows-msvc')}"),
+            ]),
+        ),
+        (
+            "Linux",
+            "<br>".join([
+                badge_link("Linux tar.gz x64 (musl)", "tar.gz", "x64 (musl)", "E95420", f"{base}/{archive_name(ver, 'x86_64-unknown-linux-musl')}", logo="linux"),
+                badge_link("Linux tar.gz ARM64 (musl)", "tar.gz", "ARM64 (musl)", "F28C28", f"{base}/{archive_name(ver, 'aarch64-unknown-linux-musl')}", logo="linux"),
+            ]),
+        ),
+    ]
+    if image:
+        pkg = image.rsplit("/", 1)[-1]
+        img_url = f"https://github.com/{repo}/pkgs/container/{pkg}" if image.startswith("ghcr.io/") else f"https://{image}"
+        rows.append((
+            "Docker",
+            "<br>".join([
+                badge_link("Docker amd64 / arm64", "Docker", "amd64 / arm64", "2496ED", img_url, logo="docker", logo_color="white"),
+                f"`{image}:{tag}`",
+            ]),
+        ))
+    lines = [
+        "<!-- zenpie-downloads:start -->",
+        "**Download based on your OS:**",
+        "",
+        "| OS | Download |",
+        "| --- | --- |",
+        *(f"| {os_name} | {cell} |" for os_name, cell in rows),
+        "<!-- zenpie-downloads:end -->",
+    ]
+    return "\n".join(lines)
+
+
+def compose_notes(changelog: str, ver: str, repo: str, tag: str, prev_tag: str, sha: str, api: Api, image: str = DEFAULT_IMAGE) -> str:
     _, rc = parse_rel_ver(ver)
     summary = changelog_section(changelog, ver)
     has_sum = has_real_entries(summary)
@@ -420,6 +482,7 @@ def compose_notes(changelog: str, ver: str, repo: str, tag: str, prev_tag: str, 
     if urls:
         parts.append("## Fixed issues\n\n" + "\n".join(f"- [{l}]({u})" for u, l in urls.items()))
     parts.append(f"**Full Changelog**: {REPO_URL}/compare/{prev_tag}...{tag}" if prev_tag else f"**Full Changelog**: {REPO_URL}/commits/{tag}")
+    parts.append(render_downloads(ver, repo, tag, image))
     return "\n\n".join(parts) + "\n"
 
 
@@ -442,7 +505,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
         raise ReleaseError("missing CHANGELOG.md")
     changelog = cl_path.read_text(encoding="utf-8") if cl_path.is_file() else ""
     notes_path = Path(args.repo_dir) / "release-notes.md"
-    notes_path.write_text(compose_notes(changelog, args.version, os.environ.get("GITHUB_REPOSITORY", OFFICIAL_REPO), args.tag, args.prev_tag or "", sha, github_api(os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "")), encoding="utf-8")
+    notes_path.write_text(compose_notes(changelog, args.version, os.environ.get("GITHUB_REPOSITORY", OFFICIAL_REPO), args.tag, args.prev_tag or "", sha, github_api(os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""), args.image), encoding="utf-8")
     if run_cmd(["gh", "release", "view", args.tag, "--json", "tagName"], cwd=args.repo_dir, check=False).returncode == 0:
         run_cmd(["gh", "release", "edit", args.tag, "--title", f"ZenPie {args.tag}", "--notes-file", str(notes_path)], cwd=args.repo_dir)
     else:
@@ -472,11 +535,17 @@ def archive_name(ver: str, target: str) -> str:
     return f"zenpie-v{ver}-{target}.{TARGETS[target]}"
 
 
+def dmg_name(ver: str) -> str:
+    if not VERSION_RE.match(ver):
+        raise ReleaseError(f"invalid dmg version: {ver}")
+    return f"zenpie-v{ver}-{MAC_TARGET}.dmg"
+
+
 def cmd_package(args: argparse.Namespace) -> int:
     out_dir = Path(args.out)
     if args.verify_only:
         targets = [args.target] if args.target else list(TARGETS)
-        names = {archive_name(args.version, t) for t in targets} | ({f"zenpie-v{args.version}-{MAC_TARGET}.dmg"} if MAC_TARGET in targets else set())
+        names = {archive_name(args.version, t) for t in targets} | ({dmg_name(args.version)} if MAC_TARGET in targets else set())
         expected, actual = names | {n + ".sha256" for n in names}, {p.name for p in out_dir.iterdir()}
         if expected != actual:
             raise ReleaseError(f"missing {sorted(expected - actual)}, extra {sorted(actual - expected)}")
@@ -570,7 +639,7 @@ def cmd_dmg(args: argparse.Namespace) -> int:
         raise ReleaseError(f"invalid version: {args.version!r}")
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    dmg_path = out_dir / f"zenpie-v{args.version}-{MAC_TARGET}.dmg"
+    dmg_path = out_dir / dmg_name(args.version)
     bg_src = ROOT / "assets/installer/zenpie-dmg-background.png"
     work = Path(tempfile.mkdtemp(prefix="zenpie-dmg-")).resolve()
     mp = work / "volume"
@@ -725,7 +794,7 @@ def main() -> int:
     p = sub.add_parser("plan")
     p.add_argument("--repo-dir", default="."); p.add_argument("--mode", choices=("auto", "stable", "rc"), default="auto"); p.add_argument("--before", default=""); p.add_argument("--head", required=True)
     p = sub.add_parser("publish")
-    p.add_argument("--repo-dir", default="."); p.add_argument("--tag", required=True); p.add_argument("--sha", required=True); p.add_argument("--version", required=True); p.add_argument("--prev-tag", default=""); p.add_argument("--prerelease", action="store_true")
+    p.add_argument("--repo-dir", default="."); p.add_argument("--tag", required=True); p.add_argument("--sha", required=True); p.add_argument("--version", required=True); p.add_argument("--prev-tag", default=""); p.add_argument("--image", default=os.environ.get("IMAGE", DEFAULT_IMAGE)); p.add_argument("--prerelease", action="store_true")
     p = sub.add_parser("package")
     p.add_argument("--version", required=True); p.add_argument("--target", choices=sorted(TARGETS), required=True); p.add_argument("--bin-dir", default=""); p.add_argument("--out", default="dist"); p.add_argument("--verify-only", action="store_true")
     p = sub.add_parser("dmg")
