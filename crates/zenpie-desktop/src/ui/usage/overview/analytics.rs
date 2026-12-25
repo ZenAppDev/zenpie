@@ -447,8 +447,7 @@ fn draw_analytics_trend(
                 ),
                 TrendMetric::Requests => (p.accent, p.error, "成功", "异常"),
             };
-            let _ =
-                render_time_series_bar_chart(ui, p, "usage-timeseries", &bars, 300.0, c1, Some(c2));
+            render_time_series_bar_chart(ui, p, "usage-timeseries", &bars, 300.0, c1, Some(c2));
             ui.row().w_fill().items_center().gap(14.0).show(|ui| {
                 color_dot_label(ui, p, c1, l1);
                 color_dot_label(ui, p, c2, l2);

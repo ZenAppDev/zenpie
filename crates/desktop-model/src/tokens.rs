@@ -5,8 +5,7 @@ mod surfaces;
 
 pub use fonts::{
     DEFAULT_TEXT_SCALE, MAX_TEXT_SCALE, MIN_TEXT_SCALE, TEXT_SCALE_STEPS, clamp_text_scale,
-    contrast_ratio, format_text_scale, grid_columns, sidebar_collapsed, size, step_text_scale,
-    type_scale,
+    format_text_scale, grid_columns, sidebar_collapsed, size, step_text_scale, type_scale,
 };
 
 use surfaces::{

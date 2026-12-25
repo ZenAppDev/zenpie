@@ -8,7 +8,7 @@ mod pool;
 pub mod router;
 mod strategy;
 
-pub use clock::{Clock, ManualClock, SystemClock};
+pub use clock::{Clock, SystemClock};
 pub use pool::{AcquireError, Health, KeyId, KeyPool, KeySlot, PoolConfig};
 pub use router::{
     CHAT_PROTOCOLS, PASSTHROUGH_PROTOCOLS, RouteCandidateConfig, RouteGroupConfig, RouterConfig,

@@ -158,7 +158,6 @@ pub struct TraceRow {
     pub linked: bool,
     pub billed_cost_micros: u64,
     pub list_cost_micros: u64,
-    pub cache_saved_micros: u64,
     pub cost_unpriced: bool,
 }
 
@@ -337,7 +336,6 @@ pub fn trace_row(entry: &RequestTrace, linked: &[NodeTrace]) -> TraceRow {
         cross_zone_fallback: entry.cross_zone_fallback,
         billed_cost_micros: usd_micros(entry.billed_cost_usd),
         list_cost_micros: usd_micros(entry.list_cost_usd),
-        cache_saved_micros: usd_micros(entry.cache_saved_usd),
         cost_unpriced: entry.has_pricing == Some(false) && entry.kind != "mcp",
         linked: any_linked,
     }

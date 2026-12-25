@@ -129,28 +129,6 @@ pub(crate) struct PluginRecord {
     pub(crate) can_rollback: bool,
 }
 
-#[derive(Debug, Default, Clone)]
-pub(crate) struct OffsetClock {
-    offset_ms: Arc<AtomicU64>,
-}
-
-impl OffsetClock {
-    pub(crate) fn now_unix_ms(&self) -> u64 {
-        zenpie_x::now_unix_ms().saturating_add(self.offset_ms.load(Ordering::Relaxed))
-    }
-
-    pub(crate) fn advance_ms(&self, delta_ms: u64) -> u64 {
-        self.offset_ms.fetch_add(delta_ms, Ordering::SeqCst);
-        self.now_unix_ms()
-    }
-}
-
-impl zenpie_core::Clock for OffsetClock {
-    fn now(&self) -> Instant {
-        Instant::now() + Duration::from_millis(self.offset_ms.load(Ordering::Relaxed))
-    }
-}
-
 static ALLOCATOR_COLLECT_HOOK: RwLock<Option<fn()>> = RwLock::new(None);
 
 pub fn register_allocator_collect_hook(hook: fn()) {
@@ -295,7 +273,6 @@ pub struct Shared {
     pub(crate) staged: Mutex<BTreeMap<String, zenpie_host::discovery::Staged>>,
     pub(crate) dev_network: bool,
     pub(crate) allow_stdio_mcp: bool,
-    pub(crate) clock: OffsetClock,
 }
 
 impl std::fmt::Debug for Shared {
@@ -510,7 +487,6 @@ impl Shared {
             remote_agent_io_lock: RwLock::new(()),
             keypool_health_dirty,
             staged: Mutex::new(staged),
-            clock: OffsetClock::default(),
         });
         shared.init_keypools()?;
         let weak_log = Arc::downgrade(&shared);
@@ -592,7 +568,7 @@ impl Shared {
     }
 
     pub(crate) fn now_ms(&self) -> u64 {
-        self.clock.now_unix_ms()
+        zenpie_x::now_unix_ms()
     }
 
     fn has_event_subscribers(&self) -> bool {
@@ -889,7 +865,7 @@ impl Shared {
                 ..PoolConfig::default()
             },
             slots,
-            Arc::new(self.clock.clone()),
+            Arc::new(zenpie_core::SystemClock),
         );
         Ok(())
     }

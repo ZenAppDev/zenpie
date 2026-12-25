@@ -25,8 +25,8 @@ pub use services::{
     DirStorage, EventSink, FsLocalProbe, HostGrants, HostKeyPools, HostServices, HttpPolicy,
     HttpTransport, InboundResponse, KeyLease, KeyOutcome, KeyPoolRegistry, KeyPoolReportHook,
     LocalProbe, LogRecord, LogSink, MAX_VOLATILE_BYTES_PER_PLUGIN, MAX_VOLATILE_KEYS_PER_PLUGIN,
-    MAX_VOLATILE_VALUE_BYTES, MemorySettings, MemorySink, OutboundRequest, PersistedKeyHealth,
-    PluginStorage, SettingsProvider, VOLATILE_CAS_MAGIC, VOLATILE_KEY_PREFIX, validate_storage_key,
+    MAX_VOLATILE_VALUE_BYTES, MemorySettings, OutboundRequest, PersistedKeyHealth, PluginStorage,
+    SettingsProvider, VOLATILE_CAS_MAGIC, VOLATILE_KEY_PREFIX, validate_storage_key,
 };
 pub use validate::{AbiSection, LoadError, validate_module};
 
@@ -289,14 +289,6 @@ impl fmt::Debug for WasmModule {
 }
 
 impl WasmModule {
-    pub fn abi(&self) -> &AbiSection {
-        &self.inner.abi
-    }
-
-    pub fn size(&self) -> usize {
-        self.inner.size
-    }
-
     pub fn downgrade(&self) -> WeakModule {
         WeakModule(Arc::downgrade(&self.inner))
     }
@@ -324,7 +316,6 @@ impl WeakModule {
 #[derive(Debug, Default)]
 struct Stats {
     instantiations: AtomicU64,
-    traps: AtomicU64,
     last_used_offset_ms: AtomicU64,
 }
 
@@ -369,17 +360,6 @@ pub struct CallOutput {
 impl CallOutput {
     pub fn take_body(&self, handle: u32) -> Option<Body> {
         lock(&self.bodies).take(handle)
-    }
-
-    pub fn live_handles(&self) -> usize {
-        lock(&self.bodies).live()
-    }
-
-    pub fn leased_keys(&self) -> Vec<(String, String)> {
-        self.leased_keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
     }
 
     pub fn last_leased_key(&self, pool_id: &str) -> Option<String> {
@@ -445,12 +425,8 @@ fn finish_call(
     data.scope = None;
     data.inbox = None;
     data.pending = None;
-    match err {
-        Some(CallError::Cancelled) => {}
-        Some(_) => {
-            plugin.stats.traps.fetch_add(1, Ordering::Relaxed);
-        }
-        None => plugin.release(inst),
+    if err.is_none() {
+        plugin.release(inst);
     }
     plugin.touch_used();
     drop(permit);
@@ -479,24 +455,11 @@ impl WasmPlugin {
             .saturating_sub(self.permits.available_permits())
     }
 
-    pub fn traps(&self) -> u64 {
-        self.stats.traps.load(Ordering::Relaxed)
-    }
-
     pub fn idle_instances(&self) -> usize {
         self.pool
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .len()
-    }
-
-    pub fn idle_memory_bytes(&self) -> usize {
-        self.pool
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .map(|i| i.instance.memory_size())
-            .sum()
     }
 
     pub fn idle_reclaim(&self) -> Duration {

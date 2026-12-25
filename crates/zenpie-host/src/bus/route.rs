@@ -73,10 +73,6 @@ impl ExclusiveLease {
         }
     }
 
-    pub fn slot(&self) -> Slot {
-        self.slot
-    }
-
     pub fn plugin_id(&self) -> &str {
         &self.plugin_id
     }
@@ -215,18 +211,6 @@ pub struct Retired {
 impl Retired {
     pub(crate) fn new(route: Arc<Route>) -> Self {
         Self { route }
-    }
-
-    pub fn slot(&self) -> Slot {
-        self.route.slot
-    }
-
-    pub fn plugin_id(&self) -> &str {
-        &self.route.plugin_id
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.route.generation
     }
 
     pub fn inflight(&self) -> usize {

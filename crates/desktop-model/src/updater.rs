@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use zenpie_x::dirs::Dirs;
@@ -29,8 +29,6 @@ use crate::daemonctl::{
 const STATUS_UP_TO_DATE_TTL_SECS: u64 = 10 * 60;
 
 static OTA_APPLY_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
-
-pub static OTA_APPLY_TEST_GUARD: Mutex<()> = Mutex::new(());
 
 type OtaChangedHook = Arc<dyn Fn() + Send + Sync>;
 
@@ -143,15 +141,6 @@ pub struct DesktopUpdater {
 }
 
 impl DesktopUpdater {
-    pub fn new(
-        config: OtaConfig,
-        data_dir: PathBuf,
-        current_exe: PathBuf,
-    ) -> Result<Self, OtaError> {
-        let dirs = Dirs::from_data_dir(&data_dir);
-        Self::new_with_dirs(config, dirs, current_exe)
-    }
-
     fn build_http_client(dirs: &Dirs) -> Result<HttpClient, OtaError> {
         let net_cfg = load_network_config(dirs)
             .map_err(|e| OtaError::Http(format!("读取网络代理配置失败：{e}")))?;
@@ -195,10 +184,6 @@ impl DesktopUpdater {
 
     pub fn external_manager(&self) -> Option<ExternalPackageManager> {
         self.driver.external_manager()
-    }
-
-    pub fn previous_version(&self) -> Option<&str> {
-        self.driver.status().previous_version.as_deref()
     }
 
     pub fn download_progress(&self) -> Option<(u64, Option<u64>)> {
@@ -855,7 +840,9 @@ mod tests {
 
         let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.2.5");
         cfg.prefer_macos_dmg = true;
-        let mut updater = DesktopUpdater::new(cfg, data_dir.clone(), exe.clone()).expect("updater");
+        let mut updater =
+            DesktopUpdater::new_with_dirs(cfg, Dirs::from_data_dir(&data_dir), exe.clone())
+                .expect("updater");
 
         std::fs::set_permissions(&macos, std::fs::Permissions::from_mode(0o555))
             .expect("lock Contents/MacOS read-only");

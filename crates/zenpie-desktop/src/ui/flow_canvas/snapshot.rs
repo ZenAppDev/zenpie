@@ -95,7 +95,6 @@ pub struct FlowTelemetry {
     pub healthy_keys: usize,
     pub total_keys: usize,
     pub requests_last_min: usize,
-    pub detected_agents: usize,
     pub configured_providers: usize,
 }
 
@@ -207,7 +206,6 @@ pub fn compute_telemetry(
     traces: &[TraceRow],
     overview: Option<&LiveOverview>,
     keypools: &[PoolStatus],
-    agent_rows: &[LiveAgentRow],
     now_ms: u64,
 ) -> FlowTelemetry {
     let tps_cutoff = now_ms.saturating_sub(LIVE_TPS_WINDOW_MS);
@@ -277,7 +275,6 @@ pub fn compute_telemetry(
         _ => (pool_healthy, pool_total),
     };
 
-    let detected_agents = agent_rows.iter().filter(|r| r.active && r.detected).count();
     let configured_providers = keypools
         .iter()
         .filter(|kp| kp.keys.iter().any(|k| k.health == "healthy"))
@@ -292,7 +289,6 @@ pub fn compute_telemetry(
         healthy_keys,
         total_keys,
         requests_last_min,
-        detected_agents,
         configured_providers,
     }
 }
@@ -525,7 +521,7 @@ pub fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
     provider_nodes.sort_by(|a, b| a.label.cmp(&b.label));
     provider_nodes.truncate(MAX_PROVIDER_NODES);
 
-    let mut telemetry = compute_telemetry(traces, overview, keypools, agent_rows, now_ms);
+    let mut telemetry = compute_telemetry(traces, overview, keypools, now_ms);
     if let Some(fm) = active_metrics {
         if fm.tok_per_sec > 0.0 {
             telemetry.tok_per_sec = fm.tok_per_sec;

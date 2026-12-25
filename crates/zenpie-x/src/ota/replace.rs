@@ -199,10 +199,6 @@ fn verify_sha(path: &Path, expected: &str, what: String) -> Result<(), OtaError>
     Ok(())
 }
 
-pub fn apply_manifest_atomic(manifest_path: &Path, relaunch: bool) -> Result<(), OtaError> {
-    apply_manifest_with_options(manifest_path, relaunch, false)
-}
-
 pub fn apply_manifest_with_options(
     manifest_path: &Path,
     relaunch: bool,
@@ -559,44 +555,14 @@ fn cleanup_backups(backed_up: &[(PathBuf, PathBuf, bool)]) {
 #[derive(Debug)]
 pub struct ArmedReplacer {
     pub artifact: PathBuf,
-    owns_artifact: bool,
     _keep_stdin: Option<ChildStdin>,
     _child: Option<Child>,
 }
 
 impl ArmedReplacer {
-    pub fn cancel(mut self) {
-        if let Some(mut child) = self._child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        drop(self._keep_stdin.take());
-        if self.owns_artifact {
-            let _ = remove_file_with_retry(&self.artifact, BRIEF_CLEANUP_RETRIES);
-        }
-    }
-
     pub fn keep_until_exit(self) {
         std::mem::forget(self);
     }
-}
-
-pub fn arm_replacer(
-    data_dir: &Path,
-    manifest_path: &Path,
-    current_exe: &Path,
-    relaunch: bool,
-) -> Result<ArmedReplacer, OtaError> {
-    let runtime_dir = data_dir.parent().map(|root| root.join("run"));
-    spawn_apply_helper(
-        data_dir,
-        runtime_dir.as_deref(),
-        manifest_path,
-        current_exe,
-        &[std::process::id()],
-        relaunch,
-        relaunch,
-    )
 }
 
 pub fn spawn_apply_helper(
@@ -674,7 +640,6 @@ pub fn spawn_apply_helper(
 
     Ok(ArmedReplacer {
         artifact: helper_path,
-        owns_artifact,
         _keep_stdin: child.stdin.take(),
         _child: Some(child),
     })

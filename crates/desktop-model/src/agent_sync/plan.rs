@@ -28,7 +28,7 @@ use super::protocols::{
     collect_known_pure_passthrough_ids, filter_chat_live_models,
     is_inference_model_pure_passthrough,
 };
-use super::{AgentModelDetail, AgentOwnershipMode, AgentSyncOptions, AgentSyncPolicy};
+use super::{AgentModelDetail, AgentOwnershipMode, AgentSyncPolicy};
 use crate::client::AdminClient;
 
 fn str_arr(items: &[String]) -> Value {
@@ -169,86 +169,6 @@ pub fn build_agent_sync_input_for(spec: AgentSyncInputSpec<'_>) -> Value {
     }
     put_strs(&mut root, "remove_skills", spec.remove_skills);
     Value::Object(root)
-}
-
-pub fn build_agent_sync_input(
-    base_url: &str,
-    api_key: Option<&str>,
-    models: &[String],
-    rules: Option<&str>,
-    skills: &[Value],
-) -> Value {
-    let policy = AgentSyncPolicy {
-        mode: AgentOwnershipMode::DEFAULT_TAKEOVER,
-        ..AgentSyncPolicy::default()
-    };
-    build_agent_sync_input_with_details(
-        base_url,
-        api_key,
-        models,
-        &[],
-        None,
-        rules,
-        skills,
-        &[],
-        &[],
-        &policy,
-    )
-}
-
-#[expect(clippy::too_many_arguments, reason = "Preserves public signature")]
-pub fn build_agent_sync_input_with_policy(
-    base_url: &str,
-    api_key: Option<&str>,
-    models: &[String],
-    rules: Option<&str>,
-    skills: &[Value],
-    remove_skills: &[String],
-    prune_files: &[String],
-    policy: &AgentSyncPolicy,
-) -> Value {
-    build_agent_sync_input_with_details(
-        base_url,
-        api_key,
-        models,
-        &[],
-        policy.reasoning_effort.as_deref(),
-        rules,
-        skills,
-        remove_skills,
-        prune_files,
-        policy,
-    )
-}
-
-#[expect(clippy::too_many_arguments, reason = "Preserves public signature")]
-pub fn build_agent_sync_input_with_details(
-    base_url: &str,
-    api_key: Option<&str>,
-    models: &[String],
-    model_details: &[AgentModelDetail],
-    reasoning_effort: Option<&str>,
-    rules: Option<&str>,
-    skills: &[Value],
-    remove_skills: &[String],
-    prune_files: &[String],
-    policy: &AgentSyncPolicy,
-) -> Value {
-    build_agent_sync_input_for(AgentSyncInputSpec {
-        base_url,
-        api_key,
-        models,
-        model_details,
-        reasoning_effort,
-        reasoning_effort_changed: reasoning_effort.is_some(),
-        mcp_description: None,
-        rules,
-        skills,
-        dynamic_skills: &[],
-        remove_skills,
-        prune_files,
-        policy,
-    })
 }
 
 pub fn build_agent_unsync_input(scope: &str, skill_names: &[String]) -> Value {
@@ -753,78 +673,4 @@ async fn plan_inner<'a>(
         preview
     })
     .map_err(host_err)
-}
-
-pub async fn plan_agent_sync_with_store(
-    admin: &AdminClient,
-    host: &LocalHost,
-    config_dir: &Path,
-    store: &AgentKeyStore,
-    inference_url: &str,
-    plugin_id: &str,
-) -> Result<Preview, String> {
-    plan_agent_sync_with_store_options(
-        admin,
-        host,
-        config_dir,
-        store,
-        inference_url,
-        plugin_id,
-        AgentSyncOptions::default(),
-    )
-    .await
-}
-
-pub async fn plan_agent_sync_with_store_options(
-    admin: &AdminClient,
-    host: &LocalHost,
-    config_dir: &Path,
-    store: &AgentKeyStore,
-    inference_url: &str,
-    plugin_id: &str,
-    options: AgentSyncOptions,
-) -> Result<Preview, String> {
-    let policy = AgentSyncPolicy {
-        mode: AgentOwnershipMode::DEFAULT_TAKEOVER,
-        sync_rules: options.include_rules,
-        ..AgentSyncPolicy::default()
-    };
-    plan_agent_sync_for(AgentSyncPlanSpec {
-        admin,
-        host,
-        config_dir,
-        store,
-        inference_url,
-        plugin_id,
-        policy: &policy,
-        user_home: None,
-        os_config_dir: None,
-    })
-    .await
-}
-
-#[expect(clippy::too_many_arguments, reason = "Preserves E2E sandbox signature")]
-pub async fn plan_agent_sync_with_store_policy(
-    admin: &AdminClient,
-    host: &LocalHost,
-    config_dir: &Path,
-    store: &AgentKeyStore,
-    inference_url: &str,
-    plugin_id: &str,
-    policy: &AgentSyncPolicy,
-    user_home: Option<&Path>,
-    os_config_dir: Option<&Path>,
-) -> Result<Preview, String> {
-    plan_agent_sync_for(AgentSyncPlanSpec {
-        admin,
-        host,
-        config_dir,
-        store,
-        inference_url,
-        plugin_id,
-        policy,
-        user_home,
-        os_config_dir,
-    })
-    .await
 }

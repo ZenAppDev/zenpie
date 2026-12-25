@@ -241,14 +241,6 @@ impl RepositorySkills {
     pub fn candidates(&self) -> &[String] {
         &self.candidates
     }
-
-    pub fn source_id(&self) -> Option<&str> {
-        self.source_id.as_deref()
-    }
-
-    pub fn source_label(&self) -> Option<&str> {
-        self.source_label.as_deref()
-    }
 }
 
 pub(super) fn parse_plugin_discover(value: Value) -> Result<RepositorySkills, HostError> {
@@ -340,10 +332,6 @@ pub(super) struct Metadata {
 impl Review {
     pub fn name(&self) -> &str {
         &self.metadata.name
-    }
-
-    pub fn repository(&self) -> &str {
-        &self.metadata.repository
     }
 
     pub fn subpath(&self) -> &str {

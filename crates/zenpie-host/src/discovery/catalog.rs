@@ -568,23 +568,6 @@ pub fn resolve_installed_source_id(
     Ok(sid.to_string())
 }
 
-pub fn check_update(
-    manifest: &Manifest,
-    state: Option<&InstallState>,
-    indexes: &BTreeMap<String, RegistryIndex>,
-    host_version: Version,
-    policy: &HostPolicy,
-) -> UpdateStatus {
-    check_update_with_enabled_sources(
-        manifest,
-        state,
-        indexes,
-        &BTreeSet::new(),
-        host_version,
-        policy,
-    )
-}
-
 fn resolve_update_entry<'a>(
     manifest: &Manifest,
     state: Option<&InstallState>,

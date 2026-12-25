@@ -46,17 +46,6 @@ fn parse_incompatible_plugin_dir(dir: &Path) -> Option<PluginDir> {
     })
 }
 
-pub fn combine_sha256(files: &BTreeMap<String, Vec<u8>>) -> String {
-    let mut hasher = Sha256Hasher::new();
-    for (path, bytes) in files {
-        hasher.update((path.len() as u64).to_le_bytes());
-        hasher.update(path.as_bytes());
-        hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(bytes);
-    }
-    hasher.finalize_hex()
-}
-
 pub fn digest_dir(path: &Path, manifest: &Manifest) -> Result<String, ScanError> {
     let mut paths: BTreeMap<String, std::path::PathBuf> = BTreeMap::new();
     record_regular_file(&path.join("plugin.toml"), "plugin.toml", &mut paths)?;

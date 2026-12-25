@@ -120,13 +120,6 @@ pub struct RunningGateway {
 }
 
 impl RunningGateway {
-    pub fn shutdown(&self) {
-        if let Some(phase) = &self.ipc_phase {
-            *phase.lock().unwrap_or_else(PoisonError::into_inner) = IpcPhase::Stopping;
-        }
-        self.shared.request_shutdown();
-    }
-
     pub async fn wait(mut self) {
         shutdown_signal(Arc::clone(&self.shared)).await;
         if let Some(phase) = &self.ipc_phase {

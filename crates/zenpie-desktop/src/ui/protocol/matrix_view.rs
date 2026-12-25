@@ -1,6 +1,4 @@
 use crate::ui::components::ContainerDynExt;
-pub const PROTOCOL_ENDPOINT_COPY_COL_W: f32 = 118.0;
-pub const PROTOCOL_ENDPOINT_LEFT_COL_W: f32 = 204.0;
 use super::{ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel, normalize_protocol_id};
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;

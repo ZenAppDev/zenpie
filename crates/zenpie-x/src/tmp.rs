@@ -39,10 +39,6 @@ impl TempFile {
         self.file.as_ref().expect("temp file open")
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub fn persist(mut self, target: &Path) -> io::Result<()> {
         drop(self.file.take());
         let mut attempt = 0u32;

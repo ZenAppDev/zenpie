@@ -778,8 +778,6 @@ def cmd_macos_sign(args: argparse.Namespace) -> int:
             notarize_file(z, env, staple=False)
         finally:
             shutil.rmtree(work, ignore_errors=True)
-    elif act == "notarize":
-        notarize_file(Path(args.paths[0]), env, staple=args.staple)
     elif act == "cleanup" and (kc := env.get("APPLE_KEYCHAIN_PATH", "").strip()):
         subprocess.run(["security", "delete-keychain", kc], capture_output=True)
         parent = os.path.dirname(os.path.abspath(kc))
@@ -800,7 +798,7 @@ def main() -> int:
     p = sub.add_parser("dmg")
     p.add_argument("--version", required=True); p.add_argument("--bin-dir", required=True); p.add_argument("--out", default="dist")
     p = sub.add_parser("macos-sign")
-    p.add_argument("action", choices=("setup", "sign-binaries", "notarize-binaries", "notarize", "cleanup")); p.add_argument("paths", nargs="*"); p.add_argument("--staple", action="store_true")
+    p.add_argument("action", choices=("setup", "sign-binaries", "notarize-binaries", "cleanup")); p.add_argument("paths", nargs="*")
     args = ap.parse_args()
     try:
         return {"plan": cmd_plan, "publish": cmd_publish, "package": cmd_package, "dmg": cmd_dmg, "macos-sign": cmd_macos_sign}[args.cmd](args)

@@ -70,7 +70,6 @@ pub enum PopupDismissDecision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PopupDismissTracker {
     initialized: bool,
-    ever_foreground: bool,
     prev_mouse_down: bool,
     saw_mouse_released: bool,
 }
@@ -79,14 +78,9 @@ impl PopupDismissTracker {
     pub const fn new() -> Self {
         Self {
             initialized: false,
-            ever_foreground: false,
             prev_mouse_down: false,
             saw_mouse_released: false,
         }
-    }
-
-    pub const fn ever_foreground(&self) -> bool {
-        self.ever_foreground
     }
 
     pub fn evaluate(
@@ -98,9 +92,6 @@ impl PopupDismissTracker {
             self.initialized = true;
             self.prev_mouse_down = sample.any_mouse_down;
             self.saw_mouse_released = !sample.any_mouse_down;
-            if sample.popup_hwnd != 0 && sample.foreground_hwnd == sample.popup_hwnd {
-                self.ever_foreground = true;
-            }
             return PopupDismissDecision::KeepOpen;
         }
 
@@ -110,10 +101,6 @@ impl PopupDismissTracker {
             self.saw_mouse_released = true;
         }
         self.prev_mouse_down = sample.any_mouse_down;
-
-        if sample.popup_hwnd != 0 && sample.foreground_hwnd == sample.popup_hwnd {
-            self.ever_foreground = true;
-        }
 
         if elapsed < POPUP_OUTSIDE_CLICK_GRACE {
             return PopupDismissDecision::KeepOpen;

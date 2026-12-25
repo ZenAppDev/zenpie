@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use zenpie_api::{
-    BudgetStatusDto, FlowMetricsDto, InFlightRequest, TraceDetailDto, TracePreviewDto,
-    UsageStatusDto, UsageSummaryDto, UsageSummaryQuery, UsageTracesQuery, paths,
+    BudgetStatusDto, InFlightRequest, TraceDetailDto, TracePreviewDto, UsageSummaryDto,
+    UsageSummaryQuery, UsageTracesQuery, paths,
 };
 
 use super::{AdminClient, ClientError, encode_query, push_opt_param, query_path};
@@ -21,21 +21,11 @@ macro_rules! push_disp_fields {
 impl AdminClient {
     rest_get!(
         inflight_requests => paths::REQUESTS_INFLIGHT => Vec<InFlightRequest>,
-        usage_status => paths::USAGE_STATUS => UsageStatusDto,
     );
 
     rest_action!(
         usage_clear => paths::USAGE_CLEAR => Value,
     );
-
-    pub async fn usage_summary(&self, range: &str) -> Result<UsageSummaryDto, ClientError> {
-        let range = range.trim();
-        self.usage_summary_query(&UsageSummaryQuery {
-            range: (!range.is_empty()).then(|| range.to_string()),
-            ..UsageSummaryQuery::default()
-        })
-        .await
-    }
 
     pub async fn usage_summary_query(
         &self,
@@ -124,18 +114,6 @@ impl AdminClient {
                 encode_query(request_id.trim())
             ),
             params,
-        ))
-        .await
-    }
-
-    pub async fn usage_flow_metrics(
-        &self,
-        window_secs: u64,
-    ) -> Result<FlowMetricsDto, ClientError> {
-        self.get(&format!(
-            "{}?window_secs={}",
-            paths::USAGE_FLOW_METRICS,
-            window_secs.clamp(10, 3600)
         ))
         .await
     }

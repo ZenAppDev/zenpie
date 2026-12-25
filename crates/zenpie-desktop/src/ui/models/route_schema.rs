@@ -8,7 +8,6 @@ use zenpie_decl::{ActionSpec, FieldKind, FieldSpec, PluginUiDescribe, SelectOpti
 
 pub const ACTION_EDIT_ROUTE: &str = "edit_route";
 pub const ACTION_EDIT_ALIAS: &str = "edit_alias";
-pub const ACTION_SET_DEFAULT_ROUTE: &str = "set_default_route";
 pub const ACTION_VALIDATE_ROUTE: &str = "validate_route";
 pub const ACTION_VALIDATE_ALIAS: &str = "validate_alias";
 
@@ -17,14 +16,11 @@ pub struct RouterUiSchema {
     pub plugin_id: Option<String>,
     pub describe_loaded: bool,
     pub edit_route_inputs: Vec<FieldSpec>,
-    pub edit_route_title: String,
     pub edit_alias_title: String,
     pub alias_key_label: String,
     pub alias_key_placeholder: String,
     pub alias_target_label: String,
     pub alias_target_placeholder: String,
-    pub default_route_label: String,
-    pub default_route_placeholder: String,
 }
 
 impl Default for RouterUiSchema {
@@ -103,7 +99,6 @@ impl RouterUiSchema {
     pub fn from_describe(plugin_id: Option<String>, describe: Option<&PluginUiDescribe>) -> Self {
         let edit_route = describe.and_then(|d| find_action(d, ACTION_EDIT_ROUTE));
         let edit_alias = describe.and_then(|d| find_action(d, ACTION_EDIT_ALIAS));
-        let set_default = describe.and_then(|d| find_action(d, ACTION_SET_DEFAULT_ROUTE));
         let edit_route_inputs = edit_route
             .map(|a| {
                 a.inputs
@@ -116,22 +111,15 @@ impl RouterUiSchema {
             .unwrap_or_else(fallback_edit_route_inputs);
         let alias_field = edit_alias.and_then(|a| find_input(a, "alias"));
         let target_field = edit_alias.and_then(|a| find_input(a, "target"));
-        let default_field = set_default.and_then(|a| find_input(a, "default_route"));
         Self {
             plugin_id,
             describe_loaded: describe.is_some(),
             edit_route_inputs,
-            edit_route_title: non_empty_action_label(edit_route, "编辑模型路线"),
             edit_alias_title: non_empty_action_label(edit_alias, "模型简称与别名"),
             alias_key_label: field_label_or(alias_field, "模型别名"),
             alias_key_placeholder: field_placeholder_or(alias_field, "例如 default-chat"),
             alias_target_label: field_label_or(target_field, "目标路线或模型"),
             alias_target_placeholder: field_placeholder_or(target_field, "例如 claude-sonnet-4"),
-            default_route_label: field_label_or(default_field, "默认模型路线"),
-            default_route_placeholder: field_placeholder_or(
-                default_field,
-                "未指定模型时使用的默认路线",
-            ),
         }
     }
 

@@ -196,10 +196,6 @@ impl IpcServer {
         }
     }
 
-    pub fn endpoint(&self) -> &Endpoint {
-        &self.endpoint
-    }
-
     pub async fn serve<H, Fut>(
         self,
         handler: H,

@@ -53,11 +53,6 @@ impl CallContext {
         self.deadline
     }
 
-    pub fn remaining(&self) -> Option<Duration> {
-        self.deadline
-            .map(|d| d.saturating_duration_since(Instant::now()))
-    }
-
     pub(crate) fn enter(&self, plugin_id: &str) -> Self {
         let mut chain = self.chain.clone();
         chain.push(plugin_id.to_string());

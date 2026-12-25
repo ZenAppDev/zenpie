@@ -288,15 +288,6 @@ pub fn seal_enc_v1_with_dk(
     Ok(out)
 }
 
-pub fn seal_enc_v1(
-    master_key: &[u8; 32],
-    context: &str,
-    plaintext: &[u8],
-) -> Result<String, CryptoPrimitiveError> {
-    let dk = derive_enc_v1_key(master_key);
-    seal_enc_v1_with_dk(&dk, context, plaintext)
-}
-
 pub fn open_enc_v1_with_dk(
     dk: &[u8; 32],
     context: &str,
@@ -322,13 +313,4 @@ pub fn open_enc_v1_with_dk(
         .decrypt(&nonce, context.as_bytes(), &mut blob, &tag)
         .map_err(|_| CryptoPrimitiveError::Decrypt)?;
     Ok(blob)
-}
-
-pub fn open_enc_v1(
-    master_key: &[u8; 32],
-    context: &str,
-    sealed: &str,
-) -> Result<Vec<u8>, CryptoPrimitiveError> {
-    let dk = derive_enc_v1_key(master_key);
-    open_enc_v1_with_dk(&dk, context, sealed)
 }

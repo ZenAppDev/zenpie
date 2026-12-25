@@ -382,18 +382,6 @@ fn str_array_field(obj: &Map<String, Value>, key: &str) -> Vec<String> {
 }
 
 impl AgentLabelRegistry {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     pub fn register_entry(&mut self, mut entry: AgentLabelEntry, source: AgentLabelSource) {
         let id = normalize_raw_key(&entry.id);
         if id.is_empty() {

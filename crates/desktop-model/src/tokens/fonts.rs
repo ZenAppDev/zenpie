@@ -428,15 +428,6 @@ pub mod type_scale {
     pub const CODE: (f32, u16, f32) = (12.0, 400, 18.0);
 
     pub const METRIC: (f32, u16, f32) = (24.0, 600, 30.0);
-
-    pub fn scaled(base: (f32, u16, f32), scale: f32) -> (f32, u16, f32) {
-        let s = super::clamp_text_scale(scale);
-        (
-            (base.0 * s * 2.0).round() / 2.0,
-            base.1,
-            (base.2 * s * 2.0).round() / 2.0,
-        )
-    }
 }
 
 pub const fn grid_columns(window_width: f32) -> usize {
@@ -445,21 +436,4 @@ pub const fn grid_columns(window_width: f32) -> usize {
 
 pub const fn sidebar_collapsed(window_width: f32) -> bool {
     window_width < size::COLLAPSE_BELOW
-}
-
-pub fn contrast_ratio(fg: u32, bg: u32) -> f64 {
-    fn lum(c: u32) -> f64 {
-        let ch = |v: u32| {
-            let s = f64::from(v & 0xFF) / 255.0;
-            if s <= 0.039_28 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * ch(c >> 16) + 0.7152 * ch(c >> 8) + 0.0722 * ch(c)
-    }
-    let (a, b) = (lum(fg), lum(bg));
-    let (hi, lo) = if a > b { (a, b) } else { (b, a) };
-    (hi + 0.05) / (lo + 0.05)
 }

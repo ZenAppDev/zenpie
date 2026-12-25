@@ -203,18 +203,6 @@ pub fn all_matrix_items_for_agent(
     out
 }
 
-pub fn assigned_matrix_items_for_agent(
-    live: &LiveMatrix,
-    cap: Capability,
-    agent_id: &str,
-) -> Vec<(String, String)> {
-    all_matrix_items_for_agent(live, cap, agent_id)
-        .into_iter()
-        .filter(|item| item.enabled_for_agent)
-        .map(|item| (item.row.assignment.id, item.display_name))
-        .collect()
-}
-
 pub fn collect_known_agent_columns(live: &LiveMatrix) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut cols = Vec::new();

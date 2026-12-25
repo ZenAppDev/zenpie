@@ -722,10 +722,6 @@ impl Matrix {
         Ok((out, tools))
     }
 
-    pub async fn rows(&self) -> Result<Vec<MatrixRow>, MatrixError> {
-        Ok(self.rows_and_reflected_tools().await?.0)
-    }
-
     pub async fn remove(&self, c: Capability, entry_id: &str) -> Result<Value, MatrixError> {
         if c == Capability::Skills && self.agent.is_none() {
             let cur = self.admin.remote_skills().await.map_err(api_err)?;

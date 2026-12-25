@@ -15,8 +15,6 @@ use cpui_icons::IconName;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{PoolKeyStatus, PoolStatus, UpdatePoolKeyRequest};
 
-pub const KEY_EDITOR_DIALOG_KEY: &str = "provider-key-editor-modal";
-
 pub struct PoolCardSpec<'a> {
     pub palette: &'a Palette,
     pub section_idx: usize,

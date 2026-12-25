@@ -14,8 +14,6 @@ pub struct DownloadableFont {
     pub label: &'static str,
     pub file_name: &'static str,
     pub urls: &'static [&'static str],
-    pub license: &'static str,
-    pub approx_size: &'static str,
 }
 
 const fn font(
@@ -23,15 +21,12 @@ const fn font(
     label: &'static str,
     file_name: &'static str,
     urls: &'static [&'static str],
-    approx_size: &'static str,
 ) -> DownloadableFont {
     DownloadableFont {
         family,
         label,
         file_name,
         urls,
-        license: "OFL-1.1",
-        approx_size,
     }
 }
 
@@ -44,7 +39,6 @@ pub const DOWNLOADABLE_FONTS: &[DownloadableFont] = &[
             "https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf",
             "https://raw.githubusercontent.com/google/fonts/main/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf",
         ],
-        "0.9 MB",
     ),
     font(
         "JetBrains Mono",
@@ -54,7 +48,6 @@ pub const DOWNLOADABLE_FONTS: &[DownloadableFont] = &[
             "https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
             "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
         ],
-        "0.2 MB",
     ),
     font(
         "Fira Code",
@@ -64,7 +57,6 @@ pub const DOWNLOADABLE_FONTS: &[DownloadableFont] = &[
             "https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/firacode/FiraCode%5Bwght%5D.ttf",
             "https://raw.githubusercontent.com/google/fonts/main/ofl/firacode/FiraCode%5Bwght%5D.ttf",
         ],
-        "0.3 MB",
     ),
     font(
         "IBM Plex Sans",
@@ -74,7 +66,6 @@ pub const DOWNLOADABLE_FONTS: &[DownloadableFont] = &[
             "https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/ibmplexsans/IBMPlexSans%5Bwdth%2Cwght%5D.ttf",
             "https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexsans/IBMPlexSans%5Bwdth%2Cwght%5D.ttf",
         ],
-        "0.5 MB",
     ),
     font(
         "IBM Plex Mono",
@@ -84,7 +75,6 @@ pub const DOWNLOADABLE_FONTS: &[DownloadableFont] = &[
             "https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/ibmplexmono/IBMPlexMono-Regular.ttf",
             "https://raw.githubusercontent.com/google/fonts/main/ofl/ibmplexmono/IBMPlexMono-Regular.ttf",
         ],
-        "0.1 MB",
     ),
     font(
         "LXGW WenKai",
@@ -94,7 +84,6 @@ pub const DOWNLOADABLE_FONTS: &[DownloadableFont] = &[
             "https://cdn.jsdelivr.net/gh/lxgw/LxgwWenKai@v1.510/fonts/TTF/LXGWWenKai-Regular.ttf",
             "https://github.com/lxgw/LxgwWenKai/releases/download/v1.510/LXGWWenKai-Regular.ttf",
         ],
-        "19 MB",
     ),
 ];
 

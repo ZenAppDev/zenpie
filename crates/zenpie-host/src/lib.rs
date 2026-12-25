@@ -27,8 +27,8 @@ pub use manifest::{
     valid_allow_host, version_supported,
 };
 pub use scan::{
-    FileStat, PluginDir, ScanIndex, ScanIndexEntry, ScanReport, combine_sha256, digest_dir,
-    digest_dir_cached, scan_dir, scan_root,
+    FileStat, PluginDir, ScanIndex, ScanIndexEntry, ScanReport, digest_dir, digest_dir_cached,
+    scan_dir, scan_root,
 };
 pub use slot::{Cardinality, Slot};
 

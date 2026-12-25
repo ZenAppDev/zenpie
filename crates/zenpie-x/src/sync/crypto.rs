@@ -80,10 +80,6 @@ impl SyncKey {
         Ok(Self(raw))
     }
 
-    pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
     pub fn to_recovery_phrase(&self) -> String {
         format!("{SYNC_KEY_PREFIX}{}", base32_encode(&self.0))
     }

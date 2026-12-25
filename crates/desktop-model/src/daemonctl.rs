@@ -333,16 +333,6 @@ impl DaemonCtl {
         exe.is_file().then_some(exe)
     }
 
-    pub async fn probe(home: Option<&Path>) -> bool {
-        match dirs_of(home) {
-            Ok(d) => matches!(
-                probe_ipc_state(&Endpoint::for_runtime(&d.runtime)).await,
-                IpcProbe::Ready(_)
-            ),
-            Err(_) => false,
-        }
-    }
-
     async fn finalize_connected(
         dirs: &Dirs,
         bin: &Path,

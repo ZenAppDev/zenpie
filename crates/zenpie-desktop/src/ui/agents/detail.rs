@@ -3,9 +3,7 @@ use cpui::Ui;
 use cpui_icons::IconName;
 
 use super::attribution::commit_attribution_summary;
-pub use super::detail_tabs::{
-    all_matrix_items_for_agent, assigned_matrix_items_for_agent, is_following_default_matrix,
-};
+pub use super::detail_tabs::{all_matrix_items_for_agent, is_following_default_matrix};
 use super::detail_tabs::{
     render_history_tab, render_manual_model_config_card, render_mcp_tab, render_rules_tab,
     render_skills_tab,

@@ -294,7 +294,6 @@ pub struct SyncExecutor {
     snapshots: PathBuf,
     skills_root: Option<PathBuf>,
     keychain: Option<Arc<dyn KeychainStore>>,
-    pub(super) zenpie_exe: Option<PathBuf>,
     stat_cache: Arc<StatCache>,
 }
 
@@ -305,7 +304,6 @@ impl SyncExecutor {
             snapshots: snapshots.into(),
             skills_root: None,
             keychain: None,
-            zenpie_exe: None,
             stat_cache: Arc::new(StatCache::default()),
         }
     }
@@ -319,12 +317,6 @@ impl SyncExecutor {
     #[must_use]
     pub fn with_keychain(mut self, keychain: Option<Arc<dyn KeychainStore>>) -> Self {
         self.keychain = keychain;
-        self
-    }
-
-    #[must_use]
-    pub fn with_zenpie_exe(mut self, exe: impl Into<PathBuf>) -> Self {
-        self.zenpie_exe = Some(exe.into());
         self
     }
 
@@ -731,17 +723,5 @@ impl SyncExecutor {
         }
         remove_empty_dirs(&snap.created_dirs);
         std::fs::remove_dir_all(&dir).map_err(io)
-    }
-
-    pub fn snapshots(&self) -> Vec<String> {
-        let mut ids: Vec<String> = std::fs::read_dir(&self.snapshots)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().join("snapshot.json").is_file())
-            .filter_map(|e| e.file_name().to_str().map(str::to_string))
-            .collect();
-        ids.sort();
-        ids
     }
 }

@@ -877,11 +877,6 @@ pub fn find_attr<'a>(attrs: &[(&'a str, &'a str)], key: &str) -> Option<&'a str>
         .map(|(_, v)| *v)
 }
 
-pub fn apply_style_attrs(style: &mut SvgStyle, attrs: &[(&str, &str)]) {
-    let empty = HashMap::new();
-    apply_style_attrs_with_gradients(style, attrs, &empty);
-}
-
 fn apply_style_attrs_with_gradients(
     style: &mut SvgStyle,
     attrs: &[(&str, &str)],
@@ -898,11 +893,6 @@ fn apply_style_attrs_with_gradients(
             apply_single_style_with_gradients(style, k, v.trim(), gradient_ids);
         }
     }
-}
-
-pub fn apply_single_style(style: &mut SvgStyle, key: &str, val: &str) {
-    let empty = HashMap::new();
-    apply_single_style_with_gradients(style, key, val, &empty);
 }
 
 fn apply_single_style_with_gradients(

@@ -226,21 +226,6 @@ pub fn inspect_agent_private_state(plugins_dir: &Path, plugin_id: &str) -> Agent
     )
 }
 
-pub fn inspect_agent_private_state_with_detect(
-    plugins_dir: &Path,
-    plugin_id: &str,
-    detect_private_mcp: Option<&[String]>,
-) -> AgentPrivateState {
-    inspect_agent_private_state_with_context(
-        plugins_dir,
-        plugin_id,
-        AgentPrivateInspectContext {
-            detect_private_mcp,
-            ..Default::default()
-        },
-    )
-}
-
 pub fn inspect_agent_private_state_with_context(
     plugins_dir: &Path,
     plugin_id: &str,
@@ -265,25 +250,6 @@ pub fn inspect_agent_private_state_in_dirs(
         home,
         os_config_dir,
         AgentPrivateInspectContext::default(),
-    )
-}
-
-pub fn inspect_agent_private_state_in_dirs_with_detect(
-    plugins_dir: &Path,
-    plugin_id: &str,
-    home: &Path,
-    os_config_dir: &Path,
-    detect_private_mcp: Option<&[String]>,
-) -> AgentPrivateState {
-    inspect_agent_private_state_in_dirs_with_context(
-        plugins_dir,
-        plugin_id,
-        home,
-        os_config_dir,
-        AgentPrivateInspectContext {
-            detect_private_mcp,
-            ..Default::default()
-        },
     )
 }
 
@@ -451,15 +417,4 @@ pub fn collect_private_skill_prune_files_from_state(
     out.sort();
     out.dedup();
     out
-}
-
-pub fn collect_private_skill_prune_files(
-    plugins_dir: &Path,
-    plugin_id: &str,
-    home: &Path,
-    os_config_dir: &Path,
-    keep_skill_names: &BTreeSet<String>,
-) -> Vec<String> {
-    let state = inspect_agent_private_state_in_dirs(plugins_dir, plugin_id, home, os_config_dir);
-    collect_private_skill_prune_files_from_state(&state, home, os_config_dir, keep_skill_names)
 }

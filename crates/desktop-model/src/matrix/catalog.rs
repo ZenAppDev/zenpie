@@ -156,8 +156,6 @@ pub struct McpCuratedEntryMeta {
     #[serde(default)]
     pub auth_badge: String,
     #[serde(default)]
-    pub auth_pill_label: String,
-    #[serde(default)]
     pub console_url: Option<String>,
     #[serde(default)]
     pub headers: Vec<McpCuratedHeaderMeta>,

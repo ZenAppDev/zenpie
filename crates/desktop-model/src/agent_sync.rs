@@ -18,11 +18,10 @@ pub use self::baseline::{
 };
 use self::inspect::parse_manifest_agent_paths;
 pub use self::inspect::{
-    AgentPrivateInspectContext, AgentPrivateState, collect_private_skill_prune_files,
-    collect_private_skill_prune_files_from_state, inspect_agent_private_state,
-    inspect_agent_private_state_in_dirs, inspect_agent_private_state_in_dirs_with_context,
-    inspect_agent_private_state_in_dirs_with_detect, inspect_agent_private_state_with_context,
-    inspect_agent_private_state_with_detect, parse_detect_private_mcp_servers,
+    AgentPrivateInspectContext, AgentPrivateState, collect_private_skill_prune_files_from_state,
+    inspect_agent_private_state, inspect_agent_private_state_in_dirs,
+    inspect_agent_private_state_in_dirs_with_context, inspect_agent_private_state_with_context,
+    parse_detect_private_mcp_servers,
 };
 pub use self::keys::{
     AgentKeyStore, desktop_sync_key_label, ensure_agent_api_key, is_managed_desktop_sync_key,
@@ -42,12 +41,10 @@ pub use self::models::{
     sync_effort_update,
 };
 pub use self::plan::{
-    AgentSyncInputSpec, AgentSyncPlanSpec, SharedAgentSyncContext, build_agent_sync_input,
-    build_agent_sync_input_for, build_agent_sync_input_with_details,
-    build_agent_sync_input_with_policy, build_agent_unsync_input, plan_agent_stop_takeover,
-    plan_agent_sync_for, plan_agent_sync_unattended, plan_agent_sync_unattended_with_context,
-    plan_agent_sync_with_store, plan_agent_sync_with_store_options,
-    plan_agent_sync_with_store_policy, plan_agent_unsync, probe_agent_sync_has_changes,
+    AgentSyncInputSpec, AgentSyncPlanSpec, SharedAgentSyncContext, build_agent_sync_input_for,
+    build_agent_unsync_input, plan_agent_stop_takeover, plan_agent_sync_for,
+    plan_agent_sync_unattended, plan_agent_sync_unattended_with_context, plan_agent_unsync,
+    probe_agent_sync_has_changes,
 };
 pub use self::protocols::{
     CHAT_PROTOCOLS, PASSTHROUGH_PROTOCOLS, is_chat_protocol, is_inference_model_pure_passthrough,
@@ -350,17 +347,4 @@ pub fn rules_support_from_manifest(plugins_dir: &Path, plugin_id: &str) -> Agent
         .filter(|path| is_rule_file_path(path))
         .collect();
     rules_support_from_paths(&paths)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AgentSyncOptions {
-    pub include_rules: bool,
-}
-
-impl Default for AgentSyncOptions {
-    fn default() -> Self {
-        Self {
-            include_rules: true,
-        }
-    }
 }

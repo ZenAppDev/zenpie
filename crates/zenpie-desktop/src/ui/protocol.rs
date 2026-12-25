@@ -15,12 +15,10 @@ pub use detail_view::{render_compat_policy_controls, render_target_mapping_chip}
 use std::collections::BTreeSet;
 use zenpie_api::{PoolStatus, ProtocolCapabilities, ProtocolStatus, ProviderCapabilityInfo};
 
-pub use matrix_view::{PROTOCOL_ENDPOINT_COPY_COL_W, PROTOCOL_ENDPOINT_LEFT_COL_W};
 pub use matrix_view::{
     ProtocolAction, ProtocolWorkspaceState, endpoint_list_protocols, passthrough_list_protocols,
     render_protocol_engine_drawer_body,
 };
-pub use snippets::PROTOCOL_MATRIX_ROW_LABEL_W;
 pub use snippets::expand_snippet_base_url;
 
 pub const BUILTIN_PROTOCOL_ID: &str = "builtin";

@@ -1,6 +1,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,6 @@ pub(crate) fn open_lock_file(path: &Path) -> io::Result<File> {
 #[derive(Debug)]
 pub struct OtaLock {
     _file: File,
-    path: PathBuf,
 }
 
 impl OtaLock {
@@ -32,7 +31,7 @@ impl OtaLock {
         let path = update_dir.join(UPDATE_LOCK_FILE);
         let file = open_lock_file(&path).ok()?;
         file.try_lock().ok()?;
-        Some(Self { _file: file, path })
+        Some(Self { _file: file })
     }
 
     pub fn acquire_blocking(update_dir: &Path, timeout: Duration) -> Result<Self, OtaError> {
@@ -41,7 +40,7 @@ impl OtaLock {
         loop {
             let file = open_lock_file(&path).map_err(|e| io_path(&path, e))?;
             if file.try_lock().is_ok() {
-                return Ok(Self { _file: file, path });
+                return Ok(Self { _file: file });
             }
             if started.elapsed() >= timeout {
                 return Err(OtaError::Replace(format!(
@@ -58,10 +57,6 @@ impl OtaLock {
             .write(true)
             .open(update_dir.join(UPDATE_LOCK_FILE))
             .is_ok_and(|f| f.try_lock().is_err())
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     pub fn keep_until_exit(self) {

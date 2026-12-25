@@ -17,7 +17,6 @@ pub struct InstanceConfig {
 
 #[derive(Debug, Clone)]
 pub struct NodeTrace {
-    pub node_id: String,
     pub node_name: String,
     pub zone: NetworkZone,
     pub trace: RequestTrace,
@@ -51,7 +50,6 @@ impl InstanceManager {
                 continue;
             };
             out.extend(traces.into_iter().map(|trace| NodeTrace {
-                node_id: entry.config.id.clone(),
                 node_name: entry.config.name.clone(),
                 zone: entry.config.zone,
                 trace,

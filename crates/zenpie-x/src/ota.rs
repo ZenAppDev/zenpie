@@ -183,16 +183,6 @@ impl SemVer {
     pub fn is_prerelease(&self) -> bool {
         !self.prerelease.is_empty()
     }
-
-    pub fn macos_bundle_version(&self) -> String {
-        if let [PreId::AlphaNum(tag), PreId::Numeric(n)] = self.prerelease.as_slice()
-            && tag == "rc"
-            && *n > 0
-        {
-            return format!("{}.{}.{}.{}", self.major, self.minor, self.patch, n);
-        }
-        format!("{}.{}.{}", self.major, self.minor, self.patch)
-    }
 }
 
 impl Ord for SemVer {

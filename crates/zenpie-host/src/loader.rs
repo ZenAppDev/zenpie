@@ -330,12 +330,6 @@ impl Loader {
         self
     }
 
-    #[must_use]
-    pub fn with_drain_limit(mut self, limit: Duration) -> Self {
-        self.drain_limit = limit;
-        self
-    }
-
     pub fn runtime(&self) -> &WasmRuntime {
         &self.shared.runtime
     }
@@ -373,12 +367,6 @@ impl Loader {
         lock_m(&self.plugins)
             .get(plugin_id)
             .is_some_and(|l| l.manifest.modules.iter().any(|m| m.slot == slot))
-    }
-
-    pub fn cached_modules(&self) -> usize {
-        let mut map = lock_m(&self.shared.modules);
-        map.retain(|_, w| w.is_alive());
-        map.len()
     }
 
     fn generation(&self) -> u64 {
@@ -695,7 +683,6 @@ impl Loader {
             }
         }
         self.shared.bus.revoke(plugin_id);
-        self.shared.bus.entities().unregister_plugin(plugin_id);
         self.shared.metadata_cache.remove_plugin(plugin_id);
         let drained = self.retire(retired, Some(loaded)).await;
         self.shared.prune_dead_modules();

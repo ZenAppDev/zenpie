@@ -26,7 +26,6 @@ use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
-pub use skill_meta::{refresh_remote_skill_meta_cache, refresh_skill_meta_cache};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;

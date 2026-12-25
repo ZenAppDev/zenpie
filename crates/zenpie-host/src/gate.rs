@@ -357,12 +357,6 @@ pub enum GateOutcome {
     Rejected(GateRejection),
 }
 
-impl GateOutcome {
-    pub fn is_ready(&self) -> bool {
-        matches!(self, GateOutcome::Ready)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateEntry {
     pub id: String,
@@ -378,13 +372,6 @@ pub struct GateReport {
 impl GateReport {
     pub fn outcome(&self, id: &str) -> Option<&GateOutcome> {
         self.entries.iter().find(|e| e.id == id).map(|e| &e.outcome)
-    }
-
-    pub fn ready_ids(&self) -> impl Iterator<Item = &str> {
-        self.entries
-            .iter()
-            .filter(|e| e.outcome.is_ready())
-            .map(|e| e.id.as_str())
     }
 }
 

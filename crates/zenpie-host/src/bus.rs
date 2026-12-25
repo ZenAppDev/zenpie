@@ -1,5 +1,4 @@
 mod context;
-mod entity;
 mod error;
 mod route;
 
@@ -12,7 +11,6 @@ use arc_swap::ArcSwapOption;
 use tokio::time::Instant;
 
 pub use context::{CallContext, DEFAULT_MAX_HOPS};
-pub use entity::{EntityError, EntityRegistry};
 pub use error::{BusError, ErrorCode, PluginError};
 pub use route::{BoxFuture, ExclusiveLease, HandlerFactory, Retired, SlotHandler};
 
@@ -42,7 +40,6 @@ pub struct SlotBus {
     routes: [ArcSwapOption<Route>; EXCLUSIVE_SLOTS.len()],
     multi_routes: RwLock<BTreeMap<Slot, BTreeMap<String, Arc<Route>>>>,
     grants: RwLock<BTreeMap<String, BTreeSet<Slot>>>,
-    entities: EntityRegistry,
     max_hops: usize,
     next_generation: AtomicU64,
 }
@@ -76,7 +73,6 @@ impl SlotBus {
             routes: std::array::from_fn(|_| ArcSwapOption::empty()),
             multi_routes: RwLock::new(BTreeMap::new()),
             grants: RwLock::new(BTreeMap::new()),
-            entities: EntityRegistry::default(),
             max_hops,
             next_generation: AtomicU64::new(0),
         }
@@ -192,10 +188,6 @@ impl SlotBus {
             .unwrap_or_default()
     }
 
-    pub fn entities(&self) -> &EntityRegistry {
-        &self.entities
-    }
-
     fn resolve_exclusive(
         &self,
         slot: Slot,
@@ -252,20 +244,6 @@ impl SlotBus {
             handler,
             guard,
         ))
-    }
-
-    pub async fn invoke_raw(
-        &self,
-        ctx: &CallContext,
-        slot: &str,
-        method: &str,
-        payload: &[u8],
-    ) -> Result<Vec<u8>, BusError> {
-        let (parsed, target_id) = parse_raw_slot(slot)?;
-        match target_id {
-            Some(id) => self.invoke_multi(ctx, parsed, id, method, payload).await,
-            None => self.invoke(ctx, parsed, method, payload).await,
-        }
     }
 
     pub async fn invoke_raw_value(

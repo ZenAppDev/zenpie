@@ -436,7 +436,6 @@ impl TrayPopoverView {
             self.context_picker_agent = None;
             if next == PopoverTab::Usage
                 && !snap.quotas_loading
-                && !snap.demo_mode
                 && snap.summary.gateway_running
             {
                 self.emit(TrayEvent::EnsureQuotasCached);

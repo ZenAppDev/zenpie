@@ -279,20 +279,6 @@ impl TrayPopoverView {
                                 .text_color(c(dot_col))
                                 .truncate();
                         });
-                    if snap.demo_mode {
-                        ui.row()
-                            .h(20.0)
-                            .px(6.0)
-                            .rounded_full()
-                            .bg(c_alpha(p.surface_container_high, 0.75))
-                            .items_center()
-                            .show(|ui| {
-                                ui.text("演示")
-                                    .text_size(11.0)
-                                    .text_color(c(p.text_tertiary))
-                                    .truncate();
-                            });
-                    }
                 });
                 ui.row().items_center().gap(6.0).show(|ui| {
                     let copy_icon = if copied {

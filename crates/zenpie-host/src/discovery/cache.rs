@@ -131,25 +131,6 @@ pub fn read_cached_index(
     })
 }
 
-pub fn read_cached_detail(
-    source: &Source,
-    plugin_id: &str,
-    cache_dir: &Path,
-) -> Option<PluginDetailIndex> {
-    check_plugin_id(plugin_id).ok()?;
-    let cache: DetailCache =
-        zenpie_x::load_cache_json(&detail_cache_path(cache_dir, &source.id, plugin_id))?;
-    let detail = cache.detail?;
-    if detail.schema_version != REGISTRY_SCHEMA_VERSION
-        || detail.id != plugin_id
-        || !repositories_match(&detail.repository, &source.repository)
-    {
-        let _ = zenpie_x::remove_if_exists(&detail_cache_path(cache_dir, &source.id, plugin_id));
-        return None;
-    }
-    Some(detail)
-}
-
 pub async fn fetch_plugin_detail(
     client: &reqwest::Client,
     source: &Source,
@@ -265,21 +246,6 @@ impl IndexSyncCoordinator {
             )
             .await
     }
-}
-
-pub async fn fetch_index(
-    client: &reqwest::Client,
-    source: &Source,
-    cache_dir: &Path,
-) -> Result<FetchedIndex, DiscoveryError> {
-    fetch_index_inner(
-        client,
-        source,
-        cache_dir,
-        zenpie_x::now_unix_secs(),
-        Duration::from_secs(30),
-    )
-    .await
 }
 
 fn header_u64(resp: &reqwest::Response, name: &str) -> Option<u64> {

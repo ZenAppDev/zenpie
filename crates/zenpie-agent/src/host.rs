@@ -321,20 +321,9 @@ impl LocalHost {
             .clone()
     }
 
-    pub fn with_http_client(self, http: zenpie_x::ota::HttpClient) -> Self {
-        *self.http.write().unwrap_or_else(PoisonError::into_inner) = http;
-        self
-    }
-
     #[must_use]
     pub fn with_keychain(mut self, keychain: Option<Arc<dyn KeychainStore>>) -> Self {
         self.executor = self.executor.with_keychain(keychain);
-        self
-    }
-
-    #[must_use]
-    pub fn with_zenpie_exe(mut self, exe: impl Into<PathBuf>) -> Self {
-        self.executor = self.executor.with_zenpie_exe(exe);
         self
     }
 
@@ -714,11 +703,6 @@ impl LocalHost {
         out
     }
 
-    pub fn agent_skill_roots(&self) -> Result<Vec<AgentSkillRoot>, HostError> {
-        let (home_dir, config_dir) = self.resolve_external_skill_dirs()?;
-        Ok(self.derive_agent_skill_roots(&home_dir, config_dir.as_deref()))
-    }
-
     pub fn scan_external_skills(&self) -> Result<Vec<ExternalSkill>, HostError> {
         let (home_dir, _, agent_roots) = self.external_skill_context()?;
         let registered = self.registered_external_skill_ids()?;
@@ -907,10 +891,6 @@ impl LocalHost {
 
     pub(super) fn plugins_dir(&self) -> PathBuf {
         self.data_dir.join("plugins")
-    }
-
-    pub fn executor(&self) -> &SyncExecutor {
-        &self.executor
     }
 
     pub fn data_dir(&self) -> &Path {

@@ -177,16 +177,3 @@ pub fn client_config_http1_with_options(
     tls.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(tls)
 }
-
-pub fn client_config(
-    include_webpki_roots: bool,
-    extra_roots_pem: &[&[u8]],
-    require_non_empty_pem: bool,
-) -> Result<rustls::ClientConfig, TlsError> {
-    client_config_with_options(
-        include_webpki_roots,
-        false,
-        extra_roots_pem,
-        require_non_empty_pem,
-    )
-}

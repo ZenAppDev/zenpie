@@ -131,10 +131,6 @@ impl Dirs {
         self.runtime.join("sync.lock")
     }
 
-    pub fn discovery_seen_path(&self) -> PathBuf {
-        self.state.join("discovery-seen.json")
-    }
-
     pub fn agent_launchers_path(&self) -> PathBuf {
         self.data.join("agent-launchers.json")
     }
@@ -145,10 +141,6 @@ impl Dirs {
 
     pub fn scan_index_path(&self) -> PathBuf {
         self.cache.join("scan-index.json")
-    }
-
-    pub fn packages_cache_dir(&self) -> PathBuf {
-        self.cache.join("packages")
     }
 
     pub fn ota_cache_path(&self) -> PathBuf {

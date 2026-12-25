@@ -18,8 +18,6 @@ use zenpie_api::{
     McpOAuthAuthorizeRequest, McpOAuthFinishRequest, McpServerInfo, McpServerOAuthInfo,
 };
 
-pub const MCP_OAUTH_DIALOG_KEY: &str = "mcp-oauth-login-modal";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorOAuthAction {
     None,
