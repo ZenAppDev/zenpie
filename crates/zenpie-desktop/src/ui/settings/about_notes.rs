@@ -55,6 +55,25 @@ pub struct ResolvedCurrentChangelog {
     pub history: Vec<ChangelogVersion>,
 }
 
+const DOWNLOADS_START_MARKER: &str = "<!-- zenpie-downloads:start -->";
+const DOWNLOADS_END_MARKER: &str = "<!-- zenpie-downloads:end -->";
+
+pub fn strip_downloads_block(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find(DOWNLOADS_START_MARKER) {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + DOWNLOADS_START_MARKER.len()..];
+        if let Some(end) = after_open.find(DOWNLOADS_END_MARKER) {
+            rest = &after_open[end + DOWNLOADS_END_MARKER.len()..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn strip_html_comments(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
@@ -169,7 +188,7 @@ pub fn clean_inline_markdown(raw: &str) -> String {
 }
 
 pub fn parse_release_notes(markdown: &str) -> ParsedReleaseNotes {
-    let cleaned = strip_html_comments(markdown);
+    let cleaned = strip_html_comments(&strip_downloads_block(markdown));
     let mut sections: Vec<NotesSection> = Vec::new();
     let mut full_changelog_url: Option<String> = None;
     let mut pending_heading: Option<(NotesSectionKind, String)> = None;
@@ -201,7 +220,10 @@ pub fn parse_release_notes(markdown: &str) -> ParsedReleaseNotes {
 
     for raw_line in cleaned.lines() {
         let trimmed = raw_line.trim();
-        if trimmed.is_empty() || is_link_reference_def(trimmed) {
+        if trimmed.is_empty()
+            || is_link_reference_def(trimmed)
+            || (trimmed.starts_with('|') && trimmed.ends_with('|'))
+        {
             continue;
         }
         if let Some(url) = extract_full_changelog_url(trimmed) {
