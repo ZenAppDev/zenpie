@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-25
+
 ### Fixed
 
 - 托盘面板底部和右键菜单会根据主窗口状态切换「打开主窗口」和「关闭主窗口」；关闭主窗口不影响托盘和本地服务。
@@ -652,7 +654,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.6...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.7...HEAD
+[0.2.7]: https://github.com/ZenAppDev/zenpie/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/ZenAppDev/zenpie/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/ZenAppDev/zenpie/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/ZenAppDev/zenpie/compare/v0.2.3...v0.2.4
