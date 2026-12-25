@@ -62,9 +62,36 @@ impl QuitScope {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MainWindowState {
+    #[default]
+    Checking,
+    Open,
+    Closed,
+}
+
+impl MainWindowState {
+    pub const fn action_label(self) -> &'static str {
+        match self {
+            Self::Checking => "检测主窗口",
+            Self::Open => "关闭主窗口",
+            Self::Closed => "打开主窗口",
+        }
+    }
+
+    pub const fn action_event(self) -> Option<TrayEvent> {
+        match self {
+            Self::Checking => None,
+            Self::Open => Some(TrayEvent::CloseMainWindow),
+            Self::Closed => Some(TrayEvent::OpenMainWindow(None)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TrayEvent {
     OpenMainWindow(Option<PageId>),
+    CloseMainWindow,
     OpenAgentInMainWindow(String),
     OpenTraceInMainWindow(String),
     SetAgentContextCap { agent_id: String, cap: Option<u64> },
@@ -74,8 +101,27 @@ pub enum TrayEvent {
     EnsureQuotasCached,
     RefreshQuotas,
     RefreshNow,
-    QuitUiOnly,
     QuitAll,
+}
+
+#[cfg(test)]
+mod main_window_tests {
+    use super::*;
+
+    #[test]
+    fn main_window_action_matches_detected_state() {
+        assert_eq!(MainWindowState::Open.action_label(), "关闭主窗口");
+        assert_eq!(
+            MainWindowState::Open.action_event(),
+            Some(TrayEvent::CloseMainWindow)
+        );
+        assert_eq!(MainWindowState::Closed.action_label(), "打开主窗口");
+        assert_eq!(
+            MainWindowState::Closed.action_event(),
+            Some(TrayEvent::OpenMainWindow(None))
+        );
+        assert_eq!(MainWindowState::Checking.action_event(), None);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

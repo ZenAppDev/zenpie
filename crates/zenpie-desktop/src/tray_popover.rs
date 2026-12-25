@@ -14,9 +14,9 @@ use cpui_icons::IconName;
 use crate::prefs::DesktopPrefs;
 use crate::tokens::{Palette, WindowBackdrop, clamp_text_scale};
 use crate::tray::{
-    POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT, POPUP_OUTSIDE_CLICK_GRACE,
-    PopoverAnchorEdge, PopupDismissDecision, PopupDismissTracker, PopupFocusWatcher, TrayAnchor,
-    TrayEvent, TraySnapshot, TrayStore, compute_popover_placement,
+    MainWindowState, POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT,
+    POPUP_OUTSIDE_CLICK_GRACE, PopoverAnchorEdge, PopupDismissDecision, PopupDismissTracker,
+    PopupFocusWatcher, TrayAnchor, TrayEvent, TraySnapshot, TrayStore, compute_popover_placement,
     configure_popup_hwnd_with_bounds, hide_popup_window, logical_rect_to_physical,
     sample_popup_focus,
 };
@@ -471,7 +471,7 @@ impl TrayPopoverView {
         }
     }
 
-    pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
+    pub fn render_ui(&mut self, ui: &mut Ui<'_>, main_window: MainWindowState) {
         let target_rect = self.target_physical_rect();
         if !self.popup.poll_window_lifecycle(ui, target_rect, false) {
             self.context_picker_agent = None;
@@ -515,7 +515,7 @@ impl TrayPopoverView {
             .opacity(entrance)
             .bg(solid_bg)
             .show(|ui| {
-                self.render_header(ui, &palette, &snap);
+                self.render_header(ui, &palette, &snap, main_window);
                 self.render_tabs(ui, &palette, &snap);
 
                 ui.column()
@@ -531,7 +531,7 @@ impl TrayPopoverView {
                         PopoverTab::Tools => self.render_tools_tab(ui, &palette, &snap),
                     });
 
-                quit_trigger = self.render_footer(ui, &palette, &snap);
+                quit_trigger = self.render_footer(ui, &palette, &snap, main_window);
             });
 
         if let Some(trigger) = quit_trigger {

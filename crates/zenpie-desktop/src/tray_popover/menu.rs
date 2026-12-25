@@ -7,9 +7,9 @@ use cpui_icons::IconName;
 use crate::prefs::DesktopPrefs;
 use crate::tokens::clamp_text_scale;
 use crate::tray::{
-    QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, TrayAnchor, TrayEvent, TrayStore,
-    TrayUpdatePhase, compute_quick_menu_placement, format_endpoint_url, logical_rect_to_physical,
-    tray_gateway_menu_label, tray_update_phase_label,
+    MainWindowState, QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, TrayAnchor, TrayEvent,
+    TrayStore, TrayUpdatePhase, compute_quick_menu_placement, format_endpoint_url,
+    logical_rect_to_physical, tray_gateway_menu_label, tray_update_phase_label,
 };
 use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, weight};
 
@@ -20,7 +20,7 @@ use super::{
 
 pub fn desired_quick_menu_height(text_scale: f32) -> f32 {
     let scale = clamp_text_scale(text_scale);
-    (252.0 * (0.72 + 0.28 * scale))
+    (QUICK_MENU_MIN_HEIGHT * (0.72 + 0.28 * scale))
         .round()
         .clamp(QUICK_MENU_MIN_HEIGHT, QUICK_MENU_MAX_HEIGHT)
 }
@@ -39,7 +39,6 @@ impl std::fmt::Debug for TrayMenuView {
 
 struct MenuItemSpec<'a> {
     text: &'a str,
-    subtitle: Option<&'a str>,
     fg: u32,
     w: u16,
     bg: Option<Color>,
@@ -57,8 +56,7 @@ fn menu_item(
     let (_, resp) = ui
         .row()
         .w_fill()
-        .when(spec.subtitle.is_some(), |r| r.min_h(46.0).py(6.0))
-        .when(spec.subtitle.is_none(), |r| r.h(34.0))
+        .h(34.0)
         .px(10.0)
         .rounded(10.0)
         .when_some(spec.bg, |r, bg| r.bg(bg))
@@ -70,31 +68,13 @@ fn menu_item(
         .show_with_response(|ui| {
             ui.row().w_fill().items_center().gap(8.0).show(|ui| {
                 ui.row().w(16.0).center().show(leading);
-                if let Some(sub) = spec.subtitle {
-                    ui.column().w_fill().gap(2.0).show(|ui| {
-                        ui.text(spec.text)
-                            .w_fill()
-                            .text_size(12.5)
-                            .font_weight(weight(500))
-                            .line_height(17.0)
-                            .text_color(c(spec.fg))
-                            .truncate();
-                        ui.text(sub)
-                            .w_fill()
-                            .text_size(11.5)
-                            .line_height(15.0)
-                            .text_color(c(spec.fg).alpha(0.75))
-                            .truncate();
-                    });
-                } else {
-                    ui.text(spec.text)
-                        .w_fill()
-                        .text_size(12.5)
-                        .font_weight(weight(spec.w))
-                        .tabular_nums(spec.tabular)
-                        .text_color(c(spec.fg))
-                        .truncate();
-                }
+                ui.text(spec.text)
+                    .w_fill()
+                    .text_size(12.5)
+                    .font_weight(weight(spec.w))
+                    .tabular_nums(spec.tabular)
+                    .text_color(c(spec.fg))
+                    .truncate();
             });
             if let Some(ic) = trailing {
                 ui.icon(ic).size(12.0).text_color(c(spec.fg).alpha(0.55));
@@ -129,7 +109,7 @@ impl TrayMenuView {
         self.popup.prefs = prefs;
     }
 
-    pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
+    pub fn render_ui(&mut self, ui: &mut Ui<'_>, main_window: MainWindowState) {
         let target_rect = self.popup.anchor.map(|anchor| {
             let placed = compute_quick_menu_placement(
                 &anchor,
@@ -165,8 +145,8 @@ impl TrayMenuView {
         let is_windows = cfg!(target_os = "windows");
         let solid_bg = c_alpha(p.elevated, popup_surface_alpha(&p, true, is_windows));
         let border = popup_border_color(&p, is_windows);
-        let (mut open_main, mut toggle_gw, mut copy_url, mut update_now, mut quit_ui, mut quit_all) =
-            (false, false, false, false, false, false);
+        let (mut window_clicked, mut toggle_gw, mut copy_url, mut update_now, mut quit_all) =
+            (false, false, false, false, false);
 
         ui.column()
             .w_fill()
@@ -178,31 +158,32 @@ impl TrayMenuView {
             .p(6.0)
             .gap(2.0)
             .show(|ui| {
-                open_main = menu_item(
+                window_clicked = menu_item(
                     ui,
                     MenuItemSpec {
-                        text: "打开 ZenPie 主窗口",
-                        subtitle: None,
+                        text: main_window.action_label(),
                         fg: p.text_primary,
                         w: 600,
                         bg: None,
                         hover: primary_hover,
-                        disabled: false,
+                        disabled: main_window == MainWindowState::Checking,
                         tabular: false,
                     },
                     |ui| {
-                        ui.icon(IconName::Modules)
-                            .size(14.0)
-                            .text_color(c(p.accent_text));
+                        let icon = match main_window {
+                            MainWindowState::Open => IconName::Close,
+                            MainWindowState::Closed => IconName::Modules,
+                            MainWindowState::Checking => IconName::Refresh,
+                        };
+                        ui.icon(icon).size(14.0).text_color(c(p.accent_text));
                     },
-                    Some(IconName::ArrowRight),
+                    (main_window == MainWindowState::Closed).then_some(IconName::ArrowRight),
                 );
 
                 toggle_gw = menu_item(
                     ui,
                     MenuItemSpec {
                         text: &gateway_label,
-                        subtitle: None,
                         fg: if snap.gateway_busy {
                             p.text_secondary
                         } else {
@@ -228,7 +209,6 @@ impl TrayMenuView {
                         } else {
                             "复制服务地址"
                         },
-                        subtitle: None,
                         fg: if copied { p.ok } else { p.text_primary },
                         w: 500,
                         bg: None,
@@ -270,7 +250,6 @@ impl TrayMenuView {
                     ui,
                     MenuItemSpec {
                         text: &update_label,
-                        subtitle: None,
                         fg: upd_fg,
                         w: if has_update { 600 } else { 500 },
                         bg: (has_update && !update_busy).then(|| c(p.primary_container)),
@@ -291,31 +270,10 @@ impl TrayMenuView {
                         .bg(c_alpha(p.hairline, if p.is_dark() { 0.70 } else { 0.85 }));
                 });
 
-                quit_ui = menu_item(
-                    ui,
-                    MenuItemSpec {
-                        text: "仅退出界面",
-                        subtitle: Some("保持托盘与本地服务在后台运行"),
-                        fg: p.text_primary,
-                        w: 500,
-                        bg: None,
-                        hover: hover_bg,
-                        disabled: false,
-                        tabular: false,
-                    },
-                    |ui| {
-                        ui.icon(IconName::EyeOff)
-                            .size(13.0)
-                            .text_color(c(p.text_secondary));
-                    },
-                    None,
-                );
-
                 quit_all = menu_item(
                     ui,
                     MenuItemSpec {
                         text: "全部退出（含本地服务）",
-                        subtitle: None,
                         fg: p.error,
                         w: 500,
                         bg: None,
@@ -330,9 +288,11 @@ impl TrayMenuView {
                 );
             });
 
-        if open_main {
-            self.popup.emit(TrayEvent::OpenMainWindow(None));
-            self.popup.dismiss(ui);
+        if window_clicked && let Some(event) = main_window.action_event() {
+            self.popup.emit(event);
+            if main_window == MainWindowState::Closed {
+                self.popup.dismiss(ui);
+            }
         } else if toggle_gw {
             self.popup.emit(TrayEvent::ToggleGateway);
         } else if copy_url {
@@ -340,9 +300,6 @@ impl TrayMenuView {
                 .copy_endpoint(url, Duration::from_millis(1600), ui);
         } else if update_now {
             self.popup.emit(TrayEvent::UpdateNow);
-        } else if quit_ui {
-            self.popup.emit(TrayEvent::QuitUiOnly);
-            self.popup.dismiss(ui);
         } else if quit_all {
             self.popup.emit(TrayEvent::QuitAll);
             self.popup.dismiss(ui);

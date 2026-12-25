@@ -6,8 +6,8 @@ use cpui_icons::IconName;
 
 use crate::tokens::Palette;
 use crate::tray::{
-    OpenButtonPlacement, POPOVER_WIDTH, QUICK_MENU_WIDTH, TrayEvent, TraySnapshot, TrayUpdatePhase,
-    format_endpoint_url, open_button_placement,
+    MainWindowState, OpenButtonPlacement, POPOVER_WIDTH, QUICK_MENU_WIDTH, TrayEvent, TraySnapshot,
+    TrayUpdatePhase, format_endpoint_url, open_button_placement,
 };
 
 use super::{
@@ -110,25 +110,6 @@ fn quit_popover_item(
     resp.clicked()
 }
 
-fn text_pill_btn(ui: &mut Ui<'_>, label: &str, fg: u32, hover: Color) -> bool {
-    let (_, resp) = ui
-        .row()
-        .h(28.0)
-        .px(9.0)
-        .rounded_full()
-        .hover(|s| s.bg(hover))
-        .center()
-        .show_with_response(|ui| {
-            ui.text(label)
-                .text_size(12.0)
-                .font_weight(weight(500))
-                .text_color(c(fg))
-                .truncate();
-        });
-    pointer_on_hover(ui, &resp);
-    resp.clicked()
-}
-
 impl TrayPopoverView {
     pub(super) fn render_pager(
         ui: &mut Ui<'_>,
@@ -201,36 +182,57 @@ impl TrayPopoverView {
             )
     }
 
-    fn open_main_button(&mut self, ui: &mut Ui<'_>, p: &Palette) {
+    fn main_window_button(ui: &mut Ui<'_>, p: &Palette, state: MainWindowState) -> bool {
         let hover = state_layer_hover(p, true);
+        let enabled = state != MainWindowState::Checking;
         let (_, resp) = ui
             .row()
             .h(30.0)
             .px(12.0)
             .rounded_full()
             .bg(c(p.primary_container))
-            .hover(|s| s.bg(hover))
+            .when(enabled, |r| r.hover(|s| s.bg(hover)))
+            .when(!enabled, |r| r.opacity(0.65))
             .items_center()
             .gap(5.0)
             .show_with_response(|ui| {
-                ui.text("打开主窗口")
+                ui.text(state.action_label())
                     .text_size(12.5)
                     .font_weight(weight(500))
                     .line_height(16.0)
                     .text_color(c(p.on_primary_container))
                     .truncate();
-                ui.icon(IconName::ArrowRight)
+                let icon = match state {
+                    MainWindowState::Open => IconName::Close,
+                    MainWindowState::Closed => IconName::ArrowRight,
+                    MainWindowState::Checking => IconName::Refresh,
+                };
+                ui.icon(icon)
                     .size(12.0)
                     .text_color(c(p.on_primary_container));
             });
-        pointer_on_hover(ui, &resp);
-        if resp.clicked() {
-            self.emit(TrayEvent::OpenMainWindow(None));
-            self.dismiss(ui);
+        if enabled {
+            pointer_on_hover(ui, &resp);
+        }
+        enabled && resp.clicked()
+    }
+
+    fn apply_main_window_action(&mut self, ui: &mut Ui<'_>, state: MainWindowState) {
+        if let Some(event) = state.action_event() {
+            self.emit(event);
+            if state == MainWindowState::Closed {
+                self.dismiss(ui);
+            }
         }
     }
 
-    pub(super) fn render_header(&mut self, ui: &mut Ui<'_>, p: &Palette, snap: &TraySnapshot) {
+    pub(super) fn render_header(
+        &mut self,
+        ui: &mut Ui<'_>,
+        p: &Palette,
+        snap: &TraySnapshot,
+        main_window: MainWindowState,
+    ) {
         let hover = state_layer_hover(p, false);
         let brand = if p.is_dark() {
             self.brand_dark.clone()
@@ -248,7 +250,7 @@ impl TrayPopoverView {
             "已暂停"
         };
         let copied = self.popup.copied_endpoint;
-        let (mut copy_clicked, mut refresh_clicked, mut open_clicked) = (false, false, false);
+        let (mut copy_clicked, mut refresh_clicked, mut window_clicked) = (false, false, false);
 
         ui.row()
             .w_fill()
@@ -329,29 +331,7 @@ impl TrayPopoverView {
                             true,
                             Some("刷新状态"),
                         );
-                        let primary_hover = state_layer_hover(p, true);
-                        let (_, open_resp) = ui
-                            .row()
-                            .h(30.0)
-                            .px(12.0)
-                            .rounded_full()
-                            .bg(c(p.primary_container))
-                            .hover(|s| s.bg(primary_hover))
-                            .items_center()
-                            .gap(5.0)
-                            .show_with_response(|ui| {
-                                ui.text("打开主窗口")
-                                    .text_size(12.5)
-                                    .font_weight(weight(500))
-                                    .line_height(16.0)
-                                    .text_color(c(p.on_primary_container))
-                                    .truncate();
-                                ui.icon(IconName::ArrowRight)
-                                    .size(12.0)
-                                    .text_color(c(p.on_primary_container));
-                            });
-                        pointer_on_hover(ui, &open_resp);
-                        open_clicked = open_resp.clicked();
+                        window_clicked = Self::main_window_button(ui, p, main_window);
                     } else {
                         let pill_bg = c_alpha(
                             p.surface_container_high,
@@ -400,9 +380,8 @@ impl TrayPopoverView {
         if refresh_clicked {
             self.emit(TrayEvent::RefreshNow);
         }
-        if open_clicked {
-            self.emit(TrayEvent::OpenMainWindow(None));
-            self.dismiss(ui);
+        if window_clicked {
+            self.apply_main_window_action(ui, main_window);
         }
     }
 
@@ -513,9 +492,9 @@ impl TrayPopoverView {
         ui: &mut Ui<'_>,
         p: &Palette,
         snap: &TraySnapshot,
+        main_window: MainWindowState,
     ) -> Option<Response> {
         let hover = state_layer_hover(p, false);
-        let danger_hover = c_alpha(p.error, if p.is_dark() { 0.16 } else { 0.10 });
         let in_footer = open_button_placement(self.anchor_edge) == OpenButtonPlacement::Footer;
         let has_update = snap.summary.update_version.is_some();
         let update_busy = snap.update_phase.is_busy();
@@ -541,7 +520,7 @@ impl TrayPopoverView {
                 strip_leading_v(&snap.version)
             ),
         };
-        let (mut trigger_update, mut quit_ui, mut quit_all) = (false, false, false);
+        let (mut trigger_update, mut window_clicked) = (false, false);
         let mut quit_trigger = None;
 
         ui.column().w_fill().show(|ui| {
@@ -597,49 +576,39 @@ impl TrayPopoverView {
                     pointer_on_hover(ui, &status_resp);
                     trigger_update = status_resp.clicked() && !update_busy;
 
-                    if in_footer {
-                        ui.row().items_center().gap(6.0).show(|ui| {
-                            self.open_main_button(ui, p);
-                            let (_, q_resp) = ui
-                                .row()
-                                .h(30.0)
-                                .px(10.0)
-                                .rounded_full()
-                                .hover(|s| s.bg(hover))
-                                .items_center()
-                                .gap(3.0)
-                                .show_with_response(|ui| {
-                                    ui.text("退出")
-                                        .text_size(12.5)
-                                        .font_weight(weight(500))
-                                        .text_color(c(p.text_secondary))
-                                        .truncate();
-                                    ui.icon(IconName::ChevronDown)
-                                        .size(11.0)
-                                        .text_color(c(p.text_tertiary));
-                                });
-                            pointer_on_hover(ui, &q_resp);
-                            quit_trigger = Some(q_resp);
-                        });
-                    } else {
-                        ui.row().items_center().gap(4.0).show(|ui| {
-                            quit_ui = text_pill_btn(ui, "仅退出界面", p.text_secondary, hover);
-                            quit_all = text_pill_btn(ui, "全部退出", p.error, danger_hover);
-                        });
-                    }
+                    ui.row().items_center().gap(6.0).show(|ui| {
+                        if in_footer {
+                            window_clicked = Self::main_window_button(ui, p, main_window);
+                        }
+                        let (_, q_resp) = ui
+                            .row()
+                            .h(30.0)
+                            .px(10.0)
+                            .rounded_full()
+                            .hover(|s| s.bg(hover))
+                            .items_center()
+                            .gap(3.0)
+                            .show_with_response(|ui| {
+                                ui.text("退出")
+                                    .text_size(12.5)
+                                    .font_weight(weight(500))
+                                    .text_color(c(p.text_secondary))
+                                    .truncate();
+                                ui.icon(IconName::ChevronDown)
+                                    .size(11.0)
+                                    .text_color(c(p.text_tertiary));
+                            });
+                        pointer_on_hover(ui, &q_resp);
+                        quit_trigger = Some(q_resp);
+                    });
                 });
         });
 
         if trigger_update {
             self.emit(TrayEvent::UpdateNow);
         }
-        if quit_ui {
-            self.emit(TrayEvent::QuitUiOnly);
-            self.dismiss(ui);
-        }
-        if quit_all {
-            self.emit(TrayEvent::QuitAll);
-            self.dismiss(ui);
+        if window_clicked {
+            self.apply_main_window_action(ui, main_window);
         }
         quit_trigger
     }
@@ -650,44 +619,27 @@ impl TrayPopoverView {
         p: &Palette,
         trigger: &Response,
     ) {
-        let hover = state_layer_hover(p, false);
         let danger_hover = c_alpha(p.error, if p.is_dark() { 0.16 } else { 0.10 });
-        let mut picked = None;
+        let mut quit = false;
         ui.popover(trigger)
             .side(Side::Top)
             .align(Align::End)
             .w(QUICK_MENU_WIDTH)
             .children(|ui| {
-                ui.column().w_fill().gap(2.0).show(|ui| {
-                    if quit_popover_item(
-                        ui,
-                        p,
-                        "仅退出界面",
-                        "保持托盘与本地服务运行，AI 工具不受影响",
-                        p.text_primary,
-                        hover,
-                    ) {
-                        picked = Some(TrayEvent::QuitUiOnly);
-                        ui.close_popover();
-                    }
-                    ui.row().w_fill().px(8.0).py(2.0).show(|ui| {
-                        ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.75));
-                    });
-                    if quit_popover_item(
-                        ui,
-                        p,
-                        "全部退出（含本地服务）",
-                        "停止本地服务并完全退出 ZenPie",
-                        p.error,
-                        danger_hover,
-                    ) {
-                        picked = Some(TrayEvent::QuitAll);
-                        ui.close_popover();
-                    }
-                });
+                quit = quit_popover_item(
+                    ui,
+                    p,
+                    "全部退出（含本地服务）",
+                    "停止本地服务并完全退出 ZenPie",
+                    p.error,
+                    danger_hover,
+                );
+                if quit {
+                    ui.close_popover();
+                }
             });
-        if let Some(ev) = picked {
-            self.emit(ev);
+        if quit {
+            self.emit(TrayEvent::QuitAll);
             self.dismiss(ui);
         }
     }
