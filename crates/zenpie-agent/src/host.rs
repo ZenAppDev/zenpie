@@ -32,7 +32,6 @@ use crate::sync::{
 pub(super) const ACTIVE_FILE: &str = "agent-active.json";
 pub(super) const SNAPSHOT_DIR: &str = "agent-snapshots";
 pub(super) const SETTINGS_FILE: &str = "agent-settings.json";
-const LEGACY_SYNC_STATE_FILE: &str = "agent-sync-state.json";
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -250,7 +249,7 @@ impl LocalHost {
         }
         let disk_sync = zenpie_x::sync::SyncState::load_migrating_legacy_agents(
             &dirs.sync_state_path(),
-            &dirs.state.join(LEGACY_SYNC_STATE_FILE),
+            &dirs.legacy_agent_sync_state_path(),
         );
         let agents = disk_sync
             .agents
@@ -1009,6 +1008,81 @@ mod tests {
         assert_eq!(
             persisted.get("agent-claude").map(|r| r.sha256.as_str()),
             Some("sha-claude")
+        );
+    }
+
+    #[test]
+    fn open_with_dirs_migrates_legacy_agent_sync_state() {
+        let tmp = TempDir::new("migrate-sync-state");
+        let dirs = Dirs::under(&tmp.0);
+        dirs.ensure().expect("ensure dirs");
+
+        let mut target_state = zenpie_x::sync::SyncState {
+            last_synced_commit: Some("deadbeef".to_string()),
+            ..Default::default()
+        };
+        target_state.agents.insert(
+            "agent-claude".to_string(),
+            serde_json::json!({
+                "last_snapshot_id": "snap-target",
+                "last_synced_at": 200
+            }),
+        );
+        target_state
+            .save(&dirs.sync_state_path())
+            .expect("write target sync-state.json");
+
+        std::fs::write(
+            dirs.legacy_agent_sync_state_path(),
+            serde_json::json!({
+                "schema_version": 1,
+                "agents": {
+                    "agent-claude": {
+                        "last_snapshot_id": "snap-legacy",
+                        "last_synced_at": 100
+                    },
+                    "agent-opencode": {
+                        "last_snapshot_id": "snap-opencode",
+                        "last_synced_at": 150
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write legacy agent-sync-state.json");
+
+        let host =
+            LocalHost::open_with_dirs(dirs.clone(), FsLocalProbe::for_current_user(tmp.0.clone()))
+                .expect("open LocalHost");
+        assert_eq!(
+            host.agent_sync_state("agent-claude")
+                .map(|r| r.last_snapshot_id),
+            Some("snap-target".to_string())
+        );
+        assert_eq!(
+            host.agent_sync_state("agent-opencode")
+                .map(|r| r.last_snapshot_id),
+            Some("snap-opencode".to_string())
+        );
+        assert!(!dirs.legacy_agent_sync_state_path().exists());
+
+        let persisted = zenpie_x::sync::SyncState::load(&dirs.sync_state_path());
+        assert_eq!(persisted.last_synced_commit.as_deref(), Some("deadbeef"));
+        assert_eq!(
+            persisted
+                .agents
+                .get("agent-claude")
+                .and_then(|v| v.get("last_snapshot_id"))
+                .and_then(Value::as_str),
+            Some("snap-target")
+        );
+        assert_eq!(
+            persisted
+                .agents
+                .get("agent-opencode")
+                .and_then(|v| v.get("last_snapshot_id"))
+                .and_then(Value::as_str),
+            Some("snap-opencode")
         );
     }
 }

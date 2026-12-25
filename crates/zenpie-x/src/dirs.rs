@@ -123,6 +123,10 @@ impl Dirs {
         self.state.join("sync-state.json")
     }
 
+    pub fn legacy_agent_sync_state_path(&self) -> PathBuf {
+        self.state.join("agent-sync-state.json")
+    }
+
     pub fn sync_lock_path(&self) -> PathBuf {
         self.runtime.join("sync.lock")
     }
