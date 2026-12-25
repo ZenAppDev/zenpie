@@ -265,14 +265,8 @@ impl TrayCoordinator {
                 let placement =
                     compute_popover_placement(&anchor, fixed_popover_height(prefs.text_scale));
                 self.popover_view = Some(
-                    TrayPopoverView::new(
-                        self.store.clone(),
-                        prefs.clone(),
-                        placement.edge,
-                        on_event,
-                        on_dismiss,
-                    )
-                    .with_anchor(anchor),
+                    TrayPopoverView::new(self.store.clone(), prefs.clone(), on_event, on_dismiss)
+                        .with_anchor(anchor),
                 );
                 ("ZenPie", placement)
             }

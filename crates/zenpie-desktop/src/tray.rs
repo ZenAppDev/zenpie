@@ -14,13 +14,12 @@ use crate::plugins::BatchUpdateOutcome;
 use crate::shell::PageId;
 
 pub use self::geometry::{
-    AnchorProbe, OpenButtonPlacement, POPOVER_EDGE_GAP, POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT,
-    POPOVER_MIN_HEIGHT, POPOVER_SCREEN_MARGIN, POPOVER_WIDTH, PopoverAnchorEdge, PopoverPlacement,
+    AnchorProbe, POPOVER_EDGE_GAP, POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT,
+    POPOVER_SCREEN_MARGIN, POPOVER_WIDTH, PopoverAnchorEdge, PopoverPlacement,
     QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, QUICK_MENU_WIDTH, RectF, TrayAnchor,
     compute_anchored_popup_placement, compute_popover_placement, compute_quick_menu_placement,
-    infer_anchor_edge, logical_rect_to_physical, normalize_scale_factor, open_button_placement,
-    physical_rect_to_logical, point_in_physical_rect, reconcile_tray_icon_rect,
-    register_anchor_probe, resolve_anchor,
+    infer_anchor_edge, logical_rect_to_physical, normalize_scale_factor, physical_rect_to_logical,
+    point_in_physical_rect, reconcile_tray_icon_rect, register_anchor_probe, resolve_anchor,
 };
 pub use self::popup::{
     POPUP_OUTSIDE_CLICK_GRACE, POPUP_TOGGLE_DEBOUNCE, PhysicalRect, PopupDismissDecision,

@@ -6,8 +6,8 @@ use cpui_icons::IconName;
 
 use crate::tokens::Palette;
 use crate::tray::{
-    MainWindowState, OpenButtonPlacement, POPOVER_WIDTH, QUICK_MENU_WIDTH, TrayEvent, TraySnapshot,
-    TrayUpdatePhase, format_endpoint_url, open_button_placement,
+    MainWindowState, POPOVER_WIDTH, QUICK_MENU_WIDTH, TrayEvent, TraySnapshot, TrayUpdatePhase,
+    format_endpoint_url,
 };
 
 use super::{
@@ -226,13 +226,7 @@ impl TrayPopoverView {
         }
     }
 
-    pub(super) fn render_header(
-        &mut self,
-        ui: &mut Ui<'_>,
-        p: &Palette,
-        snap: &TraySnapshot,
-        main_window: MainWindowState,
-    ) {
+    pub(super) fn render_header(&mut self, ui: &mut Ui<'_>, p: &Palette, snap: &TraySnapshot) {
         let hover = state_layer_hover(p, false);
         let brand = if p.is_dark() {
             self.brand_dark.clone()
@@ -240,7 +234,6 @@ impl TrayPopoverView {
             self.brand_light.clone()
         };
         let url = format_endpoint_url(&snap.summary.gateway_addr);
-        let in_header = open_button_placement(self.anchor_edge) == OpenButtonPlacement::Header;
         let dot_col = status_dot_color(p, snap);
         let status_label = if snap.gateway_busy {
             "处理中"
@@ -250,7 +243,7 @@ impl TrayPopoverView {
             "已暂停"
         };
         let copied = self.popup.copied_endpoint;
-        let (mut copy_clicked, mut refresh_clicked, mut window_clicked) = (false, false, false);
+        let (mut copy_clicked, mut refresh_clicked) = (false, false);
 
         ui.row()
             .w_fill()
@@ -308,69 +301,43 @@ impl TrayPopoverView {
                         IconName::Copy
                     };
                     let copy_fg = if copied { p.ok } else { p.text_secondary };
-                    if in_header {
-                        copy_clicked = round_icon_btn(
-                            ui,
-                            copy_icon,
-                            copy_fg,
-                            (28.0, 13.0),
-                            hover,
-                            true,
-                            Some(if copied {
-                                "已复制服务地址"
-                            } else {
-                                "复制服务地址"
-                            }),
-                        );
-                        refresh_clicked = round_icon_btn(
-                            ui,
-                            IconName::Refresh,
-                            p.text_secondary,
-                            (28.0, 13.0),
-                            hover,
-                            true,
-                            Some("刷新状态"),
-                        );
-                        window_clicked = Self::main_window_button(ui, p, main_window);
-                    } else {
-                        let pill_bg = c_alpha(
-                            p.surface_container_high,
-                            if p.is_dark() { 0.78 } else { 0.88 },
-                        );
-                        let (_, copy_resp) = ui
-                            .row()
-                            .h(28.0)
-                            .when(copied, |r| r.px(10.0).bg(pill_bg).gap(5.0))
-                            .when(!copied, |r| r.w(28.0).justify_center())
-                            .rounded_full()
-                            .hover(|s| s.bg(hover))
-                            .items_center()
-                            .show_with_response(|ui| {
-                                ui.icon(copy_icon).size(13.0).text_color(c(copy_fg));
-                                if copied {
-                                    ui.text("已复制")
-                                        .text_size(11.5)
-                                        .font_weight(weight(500))
-                                        .line_height(15.0)
-                                        .text_color(c(p.ok))
-                                        .truncate();
-                                }
-                            });
-                        if !copied {
-                            ui.tooltip(&copy_resp, "复制服务地址");
-                        }
-                        pointer_on_hover(ui, &copy_resp);
-                        copy_clicked = copy_resp.clicked();
-                        refresh_clicked = round_icon_btn(
-                            ui,
-                            IconName::Refresh,
-                            p.text_secondary,
-                            (28.0, 13.0),
-                            hover,
-                            true,
-                            Some("刷新状态"),
-                        );
+                    let pill_bg = c_alpha(
+                        p.surface_container_high,
+                        if p.is_dark() { 0.78 } else { 0.88 },
+                    );
+                    let (_, copy_resp) = ui
+                        .row()
+                        .h(28.0)
+                        .when(copied, |r| r.px(10.0).bg(pill_bg).gap(5.0))
+                        .when(!copied, |r| r.w(28.0).justify_center())
+                        .rounded_full()
+                        .hover(|s| s.bg(hover))
+                        .items_center()
+                        .show_with_response(|ui| {
+                            ui.icon(copy_icon).size(13.0).text_color(c(copy_fg));
+                            if copied {
+                                ui.text("已复制")
+                                    .text_size(11.5)
+                                    .font_weight(weight(500))
+                                    .line_height(15.0)
+                                    .text_color(c(p.ok))
+                                    .truncate();
+                            }
+                        });
+                    if !copied {
+                        ui.tooltip(&copy_resp, "复制服务地址");
                     }
+                    pointer_on_hover(ui, &copy_resp);
+                    copy_clicked = copy_resp.clicked();
+                    refresh_clicked = round_icon_btn(
+                        ui,
+                        IconName::Refresh,
+                        p.text_secondary,
+                        (28.0, 13.0),
+                        hover,
+                        true,
+                        Some("刷新状态"),
+                    );
                 });
             });
 
@@ -379,9 +346,6 @@ impl TrayPopoverView {
         }
         if refresh_clicked {
             self.emit(TrayEvent::RefreshNow);
-        }
-        if window_clicked {
-            self.apply_main_window_action(ui, main_window);
         }
     }
 
@@ -495,7 +459,6 @@ impl TrayPopoverView {
         main_window: MainWindowState,
     ) -> Option<Response> {
         let hover = state_layer_hover(p, false);
-        let in_footer = open_button_placement(self.anchor_edge) == OpenButtonPlacement::Footer;
         let has_update = snap.summary.update_version.is_some();
         let update_busy = snap.update_phase.is_busy();
         let footer_label = match &snap.update_phase {
@@ -577,9 +540,7 @@ impl TrayPopoverView {
                     trigger_update = status_resp.clicked() && !update_busy;
 
                     ui.row().items_center().gap(6.0).show(|ui| {
-                        if in_footer {
-                            window_clicked = Self::main_window_button(ui, p, main_window);
-                        }
+                        window_clicked = Self::main_window_button(ui, p, main_window);
                         let (_, q_resp) = ui
                             .row()
                             .h(30.0)
