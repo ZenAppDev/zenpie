@@ -4,13 +4,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cpui::{AppControl, Ui, Waker, Window};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
 use zenpie_desktop::prefs::{DESKTOP_PREFS_FILE, DesktopPrefs};
 use zenpie_desktop::shell::PageId;
 #[cfg(windows)]
 use zenpie_desktop::tray::compute_quick_menu_placement;
 use zenpie_desktop::tray::{
-    POPUP_TOGGLE_DEBOUNCE, QuitScope, TrayAnchor, TrayEvent, TraySnapshot, TrayStore,
-    TraySyncHandle, compute_popover_placement, spawn_tray_sync_worker_with_callbacks, tray_tooltip,
+    MainWindowState, POPUP_TOGGLE_DEBOUNCE, QuitScope, TrayAnchor, TrayEvent, TraySnapshot,
+    TrayStore, TraySyncHandle, compute_popover_placement, spawn_tray_sync_worker_with_callbacks,
+    tray_tooltip,
 };
 use zenpie_desktop::tray_memory::{TrayWindowLifecycle, reclaim_tray_idle_memory};
 #[cfg(windows)]
@@ -19,6 +21,7 @@ use zenpie_desktop::tray_popover::{TrayMenuView, TrayPopoverView, fixed_popover_
 
 use super::launcher::build_tray_popup_options;
 use super::native_tray::{NativeTray, NativeTrayEvent, note_tray_click, resolve_popover_anchor};
+use super::process_link::watch_main_window;
 #[cfg(windows)]
 use super::win_tray_anchor;
 
@@ -41,7 +44,7 @@ pub(super) enum TrayAction {
     OpenAgent(String),
     OpenTrace(String),
     QuitAll,
-    QuitUiOnly,
+    CloseMain,
     QuitForUpdate,
 }
 
@@ -57,6 +60,7 @@ pub(super) struct TrayCoordinator {
     cached_prefs: Option<CachedDesktopPrefs>,
     popover_view: Option<TrayPopoverView>,
     quick_menu_view: Option<TrayMenuView>,
+    main_window_watch: Option<watch::Receiver<MainWindowState>>,
     dismiss_popover: Arc<AtomicBool>,
     dismiss_quick_menu: Arc<AtomicBool>,
     last_dismissed: Option<(TrayPopupKind, Instant)>,
@@ -116,6 +120,7 @@ impl TrayCoordinator {
             cached_prefs: None,
             popover_view: None,
             quick_menu_view: None,
+            main_window_watch: None,
             dismiss_popover: Arc::new(AtomicBool::new(false)),
             dismiss_quick_menu: Arc::new(AtomicBool::new(false)),
             last_dismissed: None,
@@ -164,6 +169,7 @@ impl TrayCoordinator {
     }
 
     pub(super) fn close_popups(&mut self, app: &mut AppControl<'_>) {
+        self.main_window_watch = None;
         let pop = Window::named(POPOVER_WINDOW_NAME);
         let menu = Window::named(QUICK_MENU_WINDOW_NAME);
         let mut closed_any = false;
@@ -186,13 +192,6 @@ impl TrayCoordinator {
         }
         #[cfg(windows)]
         win_tray_anchor::hide_visible_popups();
-    }
-
-    pub(super) fn dismiss_popups(&mut self, app: &mut AppControl<'_>) {
-        self.close_popups(app);
-        if self.lifecycle.is_tray_idle() {
-            self.set_idle(true);
-        }
     }
 
     pub(super) fn dismiss_for_main(&mut self, app: &mut AppControl<'_>) {
@@ -266,14 +265,8 @@ impl TrayCoordinator {
                 let placement =
                     compute_popover_placement(&anchor, fixed_popover_height(prefs.text_scale));
                 self.popover_view = Some(
-                    TrayPopoverView::new(
-                        self.store.clone(),
-                        prefs.clone(),
-                        placement.edge,
-                        on_event,
-                        on_dismiss,
-                    )
-                    .with_anchor(anchor),
+                    TrayPopoverView::new(self.store.clone(), prefs.clone(), on_event, on_dismiss)
+                        .with_anchor(anchor),
                 );
                 ("ZenPie", placement)
             }
@@ -301,6 +294,7 @@ impl TrayCoordinator {
             placement.bounds.width,
             placement.bounds.height,
         );
+        self.main_window_watch = Some(watch_main_window(&self.dirs.runtime, app.waker()));
         app.open_window(win, opts);
         #[cfg(target_os = "macos")]
         if kind == TrayPopupKind::Popover {
@@ -335,6 +329,7 @@ impl TrayCoordinator {
             TrayPopupKind::QuickMenu => self.quick_menu_view.take().is_some(),
         };
         if closed {
+            self.main_window_watch = None;
             self.last_dismissed = Some((kind, Instant::now()));
             self.lifecycle.on_popup_closed();
             if self.lifecycle.is_tray_idle() {
@@ -413,7 +408,7 @@ impl TrayCoordinator {
                 TrayEvent::EnsureQuotasCached => self.sync.ensure_quotas_cached(),
                 TrayEvent::RefreshQuotas => self.sync.refresh_quotas(),
                 TrayEvent::RefreshNow => self.sync.refresh_all(),
-                TrayEvent::QuitUiOnly => actions.push(TrayAction::QuitUiOnly),
+                TrayEvent::CloseMainWindow => actions.push(TrayAction::CloseMain),
                 TrayEvent::QuitAll => actions.push(TrayAction::QuitAll),
                 TrayEvent::QuitForUpdate => actions.push(TrayAction::QuitForUpdate),
             }
@@ -422,15 +417,24 @@ impl TrayCoordinator {
         actions
     }
 
+    fn main_window_state(&self) -> MainWindowState {
+        self.main_window_watch
+            .as_ref()
+            .map(|rx| *rx.borrow())
+            .unwrap_or_default()
+    }
+
     pub(super) fn render_popover(&mut self, ui: &mut Ui<'_>) {
+        let main_window = self.main_window_state();
         if let Some(view) = self.popover_view.as_mut() {
-            view.render_ui(ui);
+            view.render_ui(ui, main_window);
         }
     }
 
     pub(super) fn render_quick_menu(&mut self, ui: &mut Ui<'_>) {
+        let main_window = self.main_window_state();
         if let Some(view) = self.quick_menu_view.as_mut() {
-            view.render_ui(ui);
+            view.render_ui(ui, main_window);
         }
     }
 

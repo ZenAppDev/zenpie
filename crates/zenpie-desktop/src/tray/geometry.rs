@@ -56,19 +56,6 @@ pub enum PopoverAnchorEdge {
     Bottom,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OpenButtonPlacement {
-    Header,
-    Footer,
-}
-
-pub const fn open_button_placement(edge: PopoverAnchorEdge) -> OpenButtonPlacement {
-    match edge {
-        PopoverAnchorEdge::Top => OpenButtonPlacement::Header,
-        PopoverAnchorEdge::Bottom => OpenButtonPlacement::Footer,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrayAnchor {
     pub anchor_rect: RectF,

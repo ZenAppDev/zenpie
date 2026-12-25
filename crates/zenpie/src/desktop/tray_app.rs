@@ -143,9 +143,8 @@ impl App for TrayApp {
                         Some(request_id),
                     );
                 }
-                TrayAction::QuitUiOnly => {
+                TrayAction::CloseMain => {
                     quit_gui_async(self.dirs.runtime.clone());
-                    self.tray.dismiss_popups(app);
                 }
                 TrayAction::QuitAll => {
                     quit_gui_async(self.dirs.runtime.clone());

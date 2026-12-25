@@ -14,9 +14,9 @@ use cpui_icons::IconName;
 use crate::prefs::DesktopPrefs;
 use crate::tokens::{Palette, WindowBackdrop, clamp_text_scale};
 use crate::tray::{
-    POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT, POPUP_OUTSIDE_CLICK_GRACE,
-    PopoverAnchorEdge, PopupDismissDecision, PopupDismissTracker, PopupFocusWatcher, TrayAnchor,
-    TrayEvent, TraySnapshot, TrayStore, compute_popover_placement,
+    MainWindowState, POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT,
+    POPUP_OUTSIDE_CLICK_GRACE, PopupDismissDecision, PopupDismissTracker, PopupFocusWatcher,
+    TrayAnchor, TrayEvent, TraySnapshot, TrayStore, compute_popover_placement,
     configure_popup_hwnd_with_bounds, hide_popup_window, logical_rect_to_physical,
     sample_popup_focus,
 };
@@ -352,7 +352,6 @@ impl PopupWindowController {
 
 pub struct TrayPopoverView {
     pub(super) popup: PopupWindowController,
-    anchor_edge: PopoverAnchorEdge,
     tab: PopoverTab,
     agents_page: usize,
     quotas_page: usize,
@@ -365,7 +364,6 @@ pub struct TrayPopoverView {
 impl std::fmt::Debug for TrayPopoverView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TrayPopoverView")
-            .field("anchor_edge", &self.anchor_edge)
             .field("tab", &self.tab)
             .field("dismissed", &self.popup.dismissed)
             .finish_non_exhaustive()
@@ -376,7 +374,6 @@ impl TrayPopoverView {
     pub fn new(
         store: TrayStore,
         prefs: DesktopPrefs,
-        anchor_edge: PopoverAnchorEdge,
         on_event: PopoverEventCallback,
         on_dismiss: PopoverDismissCallback,
     ) -> Self {
@@ -388,7 +385,6 @@ impl TrayPopoverView {
         );
         Self {
             popup,
-            anchor_edge,
             tab,
             agents_page: 0,
             quotas_page: 0,
@@ -400,7 +396,6 @@ impl TrayPopoverView {
     }
 
     pub fn with_anchor(mut self, anchor: TrayAnchor) -> Self {
-        self.anchor_edge = anchor.edge;
         self.popup.anchor = Some(anchor);
         self
     }
@@ -471,7 +466,7 @@ impl TrayPopoverView {
         }
     }
 
-    pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
+    pub fn render_ui(&mut self, ui: &mut Ui<'_>, main_window: MainWindowState) {
         let target_rect = self.target_physical_rect();
         if !self.popup.poll_window_lifecycle(ui, target_rect, false) {
             self.context_picker_agent = None;
@@ -531,7 +526,7 @@ impl TrayPopoverView {
                         PopoverTab::Tools => self.render_tools_tab(ui, &palette, &snap),
                     });
 
-                quit_trigger = self.render_footer(ui, &palette, &snap);
+                quit_trigger = self.render_footer(ui, &palette, &snap, main_window);
             });
 
         if let Some(trigger) = quit_trigger {
