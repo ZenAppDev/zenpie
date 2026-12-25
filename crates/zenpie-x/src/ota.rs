@@ -859,7 +859,7 @@ mod tests {
             vec!["com.zenappdev.zenpie".to_string()]
         );
         let daemon_auto = crate::autostart::AutostartConfig::daemon(helper_exe.clone());
-        assert_eq!(daemon_auto.program, exe);
+        assert_eq!(daemon_auto.program, helper_exe);
         assert_eq!(
             daemon_auto.associated_bundle_ids,
             vec!["com.zenappdev.zenpie".to_string()]

@@ -15,7 +15,7 @@ use super::body::{Body, BodyTable, TryNextChunk};
 use super::mcp_stdio::StdioRequest;
 use super::services::{
     HostServices, KeyOutcome, LocalProbe, LogRecord, OutboundRequest, PluginStorage,
-    validate_storage_key,
+    VOLATILE_KEY_PREFIX, validate_storage_key,
 };
 use crate::Capabilities;
 use crate::bus::{CallContext, ErrorCode, PluginError};
@@ -774,12 +774,12 @@ fn storage_guard<'a>(
     env: &'a PluginEnv,
     key: &str,
 ) -> Result<&'a Arc<dyn PluginStorage>, PluginError> {
-    if !env.caps.storage {
+    validate_storage_key(key)?;
+    if !env.caps.storage && !key.starts_with(VOLATILE_KEY_PREFIX) {
         return Err(PluginError::capability_denied(
             "插件未声明 capabilities.storage = true",
         ));
     }
-    validate_storage_key(key)?;
     env.services
         .storage
         .as_ref()

@@ -193,6 +193,8 @@ pub struct RouterConfig {
     pub default_route: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_direct_models: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_group_models: bool,
 }
 
 impl RouterConfig {
@@ -201,6 +203,7 @@ impl RouterConfig {
             && self.aliases.is_empty()
             && self.default_route.is_none()
             && self.disabled_direct_models.is_empty()
+            && !self.auto_group_models
     }
 
     pub fn is_direct_model_disabled(&self, id: &str) -> bool {
@@ -258,11 +261,16 @@ impl RouterConfig {
                     .collect()
             })
             .unwrap_or_default();
+        let auto_group_models = obj
+            .get("auto_group_models")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Self {
             routes,
             aliases,
             default_route,
             disabled_direct_models,
+            auto_group_models,
         }
     }
 
@@ -285,6 +293,9 @@ impl RouterConfig {
                 zenpie_x::json::to_value(&self.disabled_direct_models)
                     .unwrap_or_else(|_| json!([])),
             );
+        }
+        if self.auto_group_models {
+            obj.insert("auto_group_models".into(), json!(true));
         }
         Value::Object(obj)
     }

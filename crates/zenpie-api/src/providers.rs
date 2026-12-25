@@ -314,6 +314,8 @@ pub struct RouterConfigDto {
     pub default_route: Option<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_direct_models: BTreeSet<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub auto_group_models: bool,
 }
 
 impl RouterConfigDto {

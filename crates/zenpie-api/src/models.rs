@@ -160,6 +160,14 @@ pub struct ProviderQuotaEntry {
     pub message: Option<String>,
     #[serde(default)]
     pub latency_ms: u64,
+    #[serde(default)]
+    pub fetched_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RefreshProviderQuotaRequest {
+    pub plugin_id: String,
+    pub provider_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -368,6 +376,8 @@ pub struct ProviderModelsEntry {
     pub enabled_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_models: Vec<String>,
 }
 
 impl Default for ProviderModelsEntry {
@@ -389,8 +399,17 @@ impl Default for ProviderModelsEntry {
             selection_mode: default_selection_mode_all(),
             enabled_count: 0,
             preferred_protocol: None,
+            custom_models: Vec::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UpdateProviderCustomModelsRequest {
+    pub plugin_id: String,
+    pub provider_id: String,
+    #[serde(default)]
+    pub models: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

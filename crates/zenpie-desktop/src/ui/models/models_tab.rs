@@ -18,7 +18,7 @@ use cpui::{Align, Ui};
 use cpui_icons::IconName;
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{ProviderModelFetchStatus, ProviderModelItem};
+use zenpie_api::{ProviderModelFetchStatus, ProviderModelItem, UpdateProviderCustomModelsRequest};
 
 const MAX_VISIBLE_MODEL_ROWS: usize = 120;
 
@@ -30,6 +30,7 @@ pub struct ModelsTabSnapshot {
     pub active_provider_name: String,
     pub provider_protocols: BTreeSet<String>,
     pub models: Vec<ProviderModelItem>,
+    pub custom_models: Vec<String>,
     pub selection_mode: String,
     pub fetch_status: Option<ProviderModelFetchStatus>,
     pub fetch_error: Option<String>,
@@ -135,6 +136,7 @@ pub struct ProviderModelsTabState {
     pub only_enabled: bool,
     pub cap_filter: ModelCapabilityFilter,
     pub search_query: String,
+    pub custom_model_input: String,
     pub expanded_models: BTreeSet<String>,
     pub show_all_models: bool,
 }
@@ -167,6 +169,7 @@ impl ProviderModelsTabState {
             if target_changed {
                 self.cap_filter = ModelCapabilityFilter::All;
                 self.only_enabled = false;
+                self.custom_model_input.clear();
                 self.expanded_models.clear();
                 self.show_all_models = false;
             }
@@ -311,9 +314,10 @@ impl ProviderModelsTabState {
         snap: &ModelsTabSnapshot,
         m: &ProviderModelItem,
         view: ModelRowView<'_>,
-    ) -> (bool, bool) {
+    ) -> (bool, bool, bool) {
         let mut is_on = self.enabled_set.contains(&m.id);
-        let (mut toggled, mut expand_clicked) = (false, false);
+        let is_custom = snap.custom_models.iter().any(|id| id == &m.id);
+        let (mut toggled, mut expand_clicked, mut remove_custom) = (false, false, false);
         ui.key(&m.id, |ui| {
             ui.row()
                 .w_fill()
@@ -354,6 +358,9 @@ impl ProviderModelsTabState {
                                     label(ui, type_scale::BODY, fg, view.title)
                                         .font_weight(weight(if is_on { 600 } else { 500 }))
                                         .truncate();
+                                    if is_custom {
+                                        info_pill(ui, p, "自定义");
+                                    }
                                     if view.variant_count > 0 {
                                         subtle_pill(
                                             ui,
@@ -372,17 +379,30 @@ impl ProviderModelsTabState {
                         expand_clicked = title_resp.clicked();
                     }
                     Self::render_model_pills(ui, p, snap, m);
-                    if ui.switch(&mut is_on, "").changed() {
-                        if is_on {
-                            self.enabled_set.insert(m.id.clone());
-                        } else {
-                            self.enabled_set.remove(&m.id);
+                    ui.row().items_center().gap(6.0).show(|ui| {
+                        if is_custom
+                            && ui
+                                .button("移除")
+                                .icon(IconName::Trash)
+                                .ghost()
+                                .icon_only()
+                                .tooltip("移除该自定义模型 ID")
+                                .clicked()
+                        {
+                            remove_custom = true;
                         }
-                        toggled = true;
-                    }
+                        if ui.switch(&mut is_on, "").changed() {
+                            if is_on {
+                                self.enabled_set.insert(m.id.clone());
+                            } else {
+                                self.enabled_set.remove(&m.id);
+                            }
+                            toggled = true;
+                        }
+                    });
                 });
         });
-        (toggled, expand_clicked)
+        (toggled, expand_clicked, remove_custom)
     }
 
     pub fn render(
@@ -402,6 +422,7 @@ impl ProviderModelsTabState {
             .count();
         let mut action = None;
         let mut selection_dirty = false;
+        let mut next_custom_models: Option<Vec<String>> = None;
 
         ui.column().fill().show(|ui| {
             ui.column().w_fill().px(24.0).pt(14.0).pb(10.0).gap(10.0).show(|ui| {
@@ -474,6 +495,30 @@ impl ProviderModelsTabState {
                 if let Some(err) = &snap.fetch_error {
                     sheet_error_box(ui, p, err);
                 }
+                if snap.fetch_status != Some(ProviderModelFetchStatus::Unconfigured) {
+                    ui.row().w_fill().items_center().gap(8.0).show(|ui| {
+                        ui.row().w_fill().max_w(340.0).show(|ui| {
+                            ui.text_input(&mut self.custom_model_input)
+                                .placeholder("手动补充模型 ID（如新发布模型）…")
+                                .clearable()
+                                .w_fill();
+                        });
+                        let candidate = self.custom_model_input.trim().to_string();
+                        if ui
+                            .button("+ 添加自定义模型")
+                            .outline()
+                            .disabled(candidate.is_empty())
+                            .clicked()
+                        {
+                            let mut next = snap.custom_models.clone();
+                            if !next.iter().any(|m| m == &candidate) {
+                                next.push(candidate);
+                                next_custom_models = Some(next);
+                            }
+                            self.custom_model_input.clear();
+                        }
+                    });
+                }
             });
 
             hairline_h(ui, p);
@@ -536,7 +581,7 @@ impl ProviderModelsTabState {
                             rendered_rows += 1;
                             let base_title = crate::model_names::item_title(&group.base).into_owned();
                             let base_sub = (base_title != group.base.id).then_some(group.base.id.as_str());
-                            let (toggled, expand_clicked) = self.render_model_row(
+                            let (toggled, expand_clicked, remove_custom) = self.render_model_row(
                                 ui,
                                 p,
                                 snap,
@@ -551,6 +596,11 @@ impl ProviderModelsTabState {
                                 },
                             );
                             selection_dirty |= toggled;
+                            if remove_custom {
+                                let mut next = snap.custom_models.clone();
+                                next.retain(|id| id != &group.base.id);
+                                next_custom_models = Some(next);
+                            }
                             if expand_clicked && !self.expanded_models.remove(&group.base.id) {
                                 self.expanded_models.insert(group.base.id.clone());
                             }
@@ -567,13 +617,19 @@ impl ProviderModelsTabState {
                                     .map(str::to_string)
                                     .unwrap_or_else(|| crate::model_names::item_title(v).into_owned());
                                 let sub = (provider != v.id).then_some(v.id.as_str());
-                                selection_dirty |= self.render_model_row(
+                                let (v_toggled, _, v_remove) = self.render_model_row(
                                     ui,
                                     p,
                                     snap,
                                     v,
                                     ModelRowView { hover_bg, title: &provider, subtitle: sub, variant_count: 0, expandable: None, indent: 16.0 },
-                                ).0;
+                                );
+                                selection_dirty |= v_toggled;
+                                if v_remove {
+                                    let mut next = snap.custom_models.clone();
+                                    next.retain(|id| id != &v.id);
+                                    next_custom_models = Some(next);
+                                }
                             }
                         }
                         if truncated || (self.show_all_models && total_groups > MAX_VISIBLE_MODEL_ROWS) {
@@ -594,6 +650,15 @@ impl ProviderModelsTabState {
             });
         });
 
+        if let Some(models) = next_custom_models {
+            let _ = tx.send(Command::UpdateProviderCustomModels(
+                UpdateProviderCustomModelsRequest {
+                    plugin_id: snap.plugin_id.clone(),
+                    provider_id: snap.active_provider_id.clone(),
+                    models,
+                },
+            ));
+        }
         if selection_dirty {
             self.persist_selection(tx, snap);
         }
@@ -645,6 +710,7 @@ pub fn build_models_tab_snapshot(
         active_provider_name: active_name,
         provider_protocols,
         models: entry.map(|e| e.models.clone()).unwrap_or_default(),
+        custom_models: entry.map(|e| e.custom_models.clone()).unwrap_or_default(),
         selection_mode: entry
             .map(|e| e.selection_mode.clone())
             .unwrap_or_else(|| "all".into()),

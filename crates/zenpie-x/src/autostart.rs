@@ -53,8 +53,9 @@ impl AutostartConfig {
     }
 
     pub fn daemon(program: PathBuf) -> Self {
-        let program = crate::ota::resolve_main_app_exe(&program);
-        let associated_bundle_ids = infer_macos_bundle_id(&program).into_iter().collect();
+        let main_exe = crate::ota::resolve_main_app_exe(&program);
+        let associated_bundle_ids = infer_macos_bundle_id(&main_exe).into_iter().collect();
+        let program = crate::ota::resolve_tray_helper_exe(&main_exe);
         Self {
             label: DAEMON_LABEL.into(),
             program,

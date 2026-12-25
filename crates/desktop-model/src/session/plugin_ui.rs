@@ -143,16 +143,61 @@ pub async fn fetch_custom_provider_presets(
     local_host: Option<&LocalHost>,
     plugin_id: &str,
 ) -> Option<CustomProviderPresetsMeta> {
-    let val = invoke_plugin_action_any(
-        admin,
-        local_host,
-        plugin_id,
-        "list_presets",
-        serde_json::json!({}),
-    )
-    .await
-    .ok()?;
-    Some(parse_custom_provider_presets(&val))
+    let (base_res, catalog_res) = tokio::join!(
+        invoke_plugin_action_any(
+            admin,
+            local_host,
+            plugin_id,
+            "list_presets",
+            serde_json::json!({}),
+        ),
+        invoke_plugin_action_any(
+            admin,
+            local_host,
+            "tools-model-catalog",
+            "model-catalog-providers",
+            serde_json::json!({}),
+        ),
+    );
+    let mut meta = parse_custom_provider_presets(&base_res.ok()?);
+    if let Ok(cat_val) = catalog_res {
+        let root = cat_val.get("data").unwrap_or(&cat_val);
+        let extra_raw = root
+            .get("providers")
+            .or_else(|| root.get("templates"))
+            .and_then(serde_json::Value::as_array);
+        if let Some(arr) = extra_raw {
+            let mut seen: std::collections::BTreeSet<String> = meta
+                .builtins
+                .iter()
+                .chain(meta.templates.iter())
+                .map(|p| p.id.to_ascii_lowercase())
+                .collect();
+            for item in arr {
+                if let Ok(mut preset) =
+                    zenpie_x::json::from_value::<crate::hub::CustomProviderPreset>(item.clone())
+                {
+                    preset.id = preset.id.trim().to_string();
+                    preset.base_url = preset.base_url.trim().to_string();
+                    if preset.id.is_empty() || preset.base_url.is_empty() {
+                        continue;
+                    }
+                    if preset.label.trim().is_empty() {
+                        preset.label = preset.id.clone();
+                    } else {
+                        preset.label = preset.label.trim().to_string();
+                    }
+                    if preset.kind.trim().is_empty() {
+                        preset.kind = "openai".to_string();
+                    }
+                    if seen.insert(preset.id.to_ascii_lowercase()) {
+                        meta.templates.push(preset);
+                    }
+                }
+            }
+        }
+    }
+    Some(meta)
 }
 
 macro_rules! spawn_meta {

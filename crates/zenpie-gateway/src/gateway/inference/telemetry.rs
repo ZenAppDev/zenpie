@@ -19,7 +19,8 @@ use self::eval::{
 pub(super) use self::eval::{count_offered_tools_meta, summarize_error_text};
 pub(super) use self::stream::{
     BillingUsageOverride, BillingUsageSlot, DispatchMeta, ServedModelSlot, StreamCompletionContext,
-    build_inference_observer_event, tap_upstream_served_model, wrap_telemetry_body,
+    await_pending_inspection, build_inference_observer_event, tap_upstream_served_model,
+    wrap_telemetry_body,
 };
 use super::InboundProtocol;
 use super::route_resolve::ms_since;

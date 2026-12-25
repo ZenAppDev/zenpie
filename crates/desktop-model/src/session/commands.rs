@@ -17,7 +17,7 @@ use super::plugin_sync::{
 use super::plugin_ui::{
     handle_plugin_drawer_action, spawn_invoke_plugin_action, spawn_load_plugin_ui,
 };
-use super::quota_cache::{mark_quota_fetched, spawn_quota_refresh};
+use super::quota_cache::{mark_quota_fetched, spawn_quota_refresh, spawn_single_quota_refresh};
 use super::remote::{
     RemoteHealthEntry, connect_remote_server, handle_probe_managed_server,
     handle_update_remote_server, probe_all_managed_servers, probe_remote_server,
@@ -487,6 +487,18 @@ pub async fn dispatch_command(
                 (Arc::clone(&rt.workspace_gen), rt.current_gen()),
                 force,
                 force,
+            );
+        }
+        Command::RefreshProviderQuota {
+            plugin_id,
+            provider_id,
+        } => {
+            spawn_single_quota_refresh(
+                rt.admin.clone(),
+                tx.clone(),
+                (Arc::clone(&rt.workspace_gen), rt.current_gen()),
+                plugin_id,
+                provider_id,
             );
         }
         Command::EnsureProviderModelsFresh => {

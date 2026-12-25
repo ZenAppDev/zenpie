@@ -1,5 +1,4 @@
 pub mod analytics;
-mod observers;
 pub mod quota_cards;
 
 use super::{UsageTelemetrySummary, format_duration_ms, format_token_count, format_usd};
@@ -9,22 +8,19 @@ use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
-    ContainerDynExt, c, dot, empty_state_card, hairline_h, label, padded_page,
-    page_header_bar_with_title_slot, scroll_column, status_pill, subtle_pill, surface_card,
+    ContainerDynExt, c, empty_state_card, hairline_h, label, padded_page,
+    page_header_bar_with_title_slot, scroll_column, segmented_control, status_pill, subtle_pill,
+    surface_card,
 };
 use crate::ui::key_sheet::PoolKeyModalState;
-use crate::ui::state::{format_synced_ago, pipeline_status_to_config};
+use crate::ui::state::format_synced_ago;
 use analytics::{
     AnalyticsInteraction, BreakdownDimension, TrendMetric, active_range_key, active_range_label,
-    render_budget_inline_bar, render_budget_rules_card, render_usage_analytics_grid,
+    render_analytics_trend_card, render_budget_inline_bar, render_budget_rules_card,
     render_usage_breakdown_card, render_usage_filter_bar,
 };
 use cpui::{Rect, Sizing, Ui};
 use cpui_icons::IconName;
-use observers::render_pipeline_observer_section;
-pub(in crate::ui) use observers::{
-    observer_has_network_destination, resolve_observer_display_name,
-};
 use quota_cards::{QuotaSectionCtx, render_provider_quota_section};
 
 pub const KPI_METRIC_SCALE: (f32, u16, f32) = (18.0, 600, 24.0);
@@ -85,13 +81,13 @@ pub enum QuotaDisplayAction {
 pub struct UsageOverviewActions {
     pub nav_target: Option<PageId>,
     pub open_usage_marketplace: bool,
+    pub ensure_quotas_fresh: bool,
     pub refresh_quotas: bool,
+    pub refresh_single_quota: Option<(String, String)>,
     pub quota_setup_action: Option<QuotaSetupAction>,
     pub quota_display_action: Option<QuotaDisplayAction>,
     pub set_manage_quota_mode: Option<bool>,
-    pub flush_observer_id: Option<String>,
-    pub inspect_observer_id: Option<String>,
-    pub toggle_observer: Option<(usize, bool)>,
+    pub switch_tab: Option<usize>,
 }
 
 pub fn kpi_metric_text<'u, 'a>(
@@ -117,17 +113,17 @@ impl KpiNotePart {
 }
 
 #[inline(always)]
-pub fn render_kpi_card(
+pub fn render_kpi_strip_cell(
     ui: &mut Ui<'_>,
     p: &Palette,
     idx: usize,
+    with_divider: bool,
     title: &str,
     note_parts: &[KpiNotePart],
-    status: Status,
     metric: impl FnOnce(&mut Ui<'_>),
 ) {
     let mut metric = Some(metric);
-    render_kpi_card_dyn(ui, p, idx, title, note_parts, status, &mut |ui| {
+    render_kpi_strip_cell_dyn(ui, p, idx, with_divider, title, note_parts, &mut |ui| {
         if let Some(f) = metric.take() {
             f(ui);
         }
@@ -135,62 +131,62 @@ pub fn render_kpi_card(
 }
 
 #[inline(never)]
-fn render_kpi_card_dyn(
+fn render_kpi_strip_cell_dyn(
     ui: &mut Ui<'_>,
     p: &Palette,
     idx: usize,
+    with_divider: bool,
     title: &str,
     note_parts: &[KpiNotePart],
-    status: Status,
     metric: &mut dyn FnMut(&mut Ui<'_>),
 ) {
     ui.key(("usage-kpi-card", idx), |ui| {
-        surface_card(ui, p)
-            .w_fill()
-            .min_w(0.0)
-            .px(16.0)
-            .py(14.0)
-            .gap(8.0)
-            .justify_between()
-            .show(|ui| {
-                ui.column().w_fill().min_w(0.0).gap(6.0).show(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .min_h(18.0)
-                        .items_center()
-                        .justify_between()
-                        .gap(6.0)
-                        .show(|ui| {
-                            label(ui, type_scale::CAPTION, p.text_secondary, title);
-                            dot(ui, p, status);
-                        });
+        ui.row().w_fill().h_fill().items_stretch().show(|ui| {
+            if with_divider {
+                ui.column()
+                    .w(1.0)
+                    .h_fill()
+                    .my(14.0)
+                    .bg(c(p.outline_variant()));
+            }
+            ui.column()
+                .w_fill()
+                .min_w(0.0)
+                .px(18.0)
+                .py(15.0)
+                .gap(6.0)
+                .justify_between()
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(6.0).show(|ui| {
+                        label(ui, type_scale::CAPTION, p.text_secondary, title).truncate();
+                        ui.flow()
+                            .w_fill()
+                            .min_h(26.0)
+                            .items_center()
+                            .gap(6.0)
+                            .show(|ui| metric(ui));
+                    });
                     ui.flow()
                         .w_fill()
-                        .min_h(26.0)
+                        .min_w(0.0)
+                        .min_h(18.0)
                         .items_center()
-                        .gap(6.0)
-                        .show(|ui| metric(ui));
+                        .gap_x(10.0)
+                        .gap_y(2.0)
+                        .show(|ui| {
+                            for part in note_parts {
+                                label(
+                                    ui,
+                                    type_scale::CAPTION,
+                                    part.color.unwrap_or(p.text_secondary),
+                                    &part.text,
+                                )
+                                .tabular_nums(true)
+                                .truncate();
+                            }
+                        });
                 });
-                ui.flow()
-                    .w_fill()
-                    .min_w(0.0)
-                    .min_h(18.0)
-                    .items_center()
-                    .gap_x(10.0)
-                    .gap_y(2.0)
-                    .show(|ui| {
-                        for part in note_parts {
-                            label(
-                                ui,
-                                type_scale::CAPTION,
-                                part.color.unwrap_or(p.text_secondary),
-                                &part.text,
-                            )
-                            .tabular_nums(true)
-                            .truncate();
-                        }
-                    });
-            });
+        });
     });
 }
 
@@ -233,6 +229,7 @@ pub fn render_usage_composition_card(
     p: &Palette,
     tel: &UsageTelemetrySummary,
     avg_thinking_ms: Option<u64>,
+    fill_height: bool,
 ) {
     let comp = TokenComposition::from_summary(tel);
     let total = comp.total();
@@ -254,108 +251,114 @@ pub fn render_usage_composition_card(
             (v as f64 / total as f64 * 100.0) as f32
         }
     };
-    surface_card(ui, p).w_fill().p(18.0).gap(12.0).show(|ui| {
-        ui.row()
-            .w_fill()
-            .items_center()
-            .justify_between()
-            .gap(10.0)
-            .show(|ui| {
-                label(ui, type_scale::GROUP, p.text_primary, "Token 组成与思考");
+    surface_card(ui, p)
+        .w_fill()
+        .when(fill_height, |c| c.h_fill())
+        .p(18.0)
+        .gap(12.0)
+        .justify_between()
+        .show(|ui| {
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .gap(10.0)
+                .show(|ui| {
+                    label(ui, type_scale::GROUP, p.text_primary, "Token 组成与思考");
+                    label(
+                        ui,
+                        type_scale::CAPTION,
+                        p.text_secondary,
+                        format!("累计 {} Token", format_token_count(total)),
+                    )
+                    .tabular_nums(true);
+                });
+            if !tel.has_token_data || total == 0 {
                 label(
                     ui,
-                    type_scale::CAPTION,
+                    type_scale::SUB,
                     p.text_secondary,
-                    format!("累计 {} Token", format_token_count(total)),
+                    "等待模型调用上报用量后，这里会按输入、缓存、思考与输出拆分 Token 组成。",
                 )
-                .tabular_nums(true);
-            });
-        if !tel.has_token_data || total == 0 {
-            label(
-                ui,
-                type_scale::SUB,
-                p.text_secondary,
-                "等待模型调用上报用量后，这里会按输入、缓存、思考与输出拆分 Token 组成。",
-            )
-            .w_fill();
-            return;
-        }
-        let track = c(p.surface_container_high());
-        let bars: Vec<(u32, f32)> = segments
-            .iter()
-            .map(|(col, _, v)| (*col, share(*v) / 100.0))
-            .collect();
-        ui.canvas(Sizing::FILL, 10.0).paint(move |painter| {
-            let (w, h) = painter.size();
-            let rad = h * 0.5;
-            painter.rounded(Rect::new(0.0, 0.0, w, h), rad, track);
-            let mut x = 0.0_f32;
-            for (col, frac) in &bars {
-                let sw = (w * frac).clamp(0.0, (w - x).max(0.0));
-                if sw > 0.5 {
-                    painter.rounded(Rect::new(x, 0.0, sw, h), rad, c(*col));
-                    x += sw;
-                }
+                .w_fill();
+                return;
             }
-        });
-        ui.flow()
-            .w_fill()
-            .items_center()
-            .gap_x(20.0)
-            .gap_y(6.0)
-            .show(|ui| {
-                for (color, name, value) in segments {
-                    ui.row().items_center().gap(6.0).show(|ui| {
-                        ui.row().size(7.0, 7.0).rounded_full().bg(c(color));
-                        label(ui, type_scale::CAPTION, p.text_secondary, name);
-                        label(
-                            ui,
-                            type_scale::CAPTION,
-                            p.text_primary,
-                            format_token_count(value),
-                        )
-                        .mono()
-                        .tabular_nums(true);
-                        label(
-                            ui,
-                            type_scale::CAPTION,
-                            p.text_tertiary(),
-                            format!("{:.1}%", share(value)),
-                        )
-                        .mono()
-                        .tabular_nums(true);
-                    });
+            let track = c(p.surface_container_high());
+            let bars: Vec<(u32, f32)> = segments
+                .iter()
+                .map(|(col, _, v)| (*col, share(*v) / 100.0))
+                .collect();
+            ui.canvas(Sizing::FILL, 10.0).paint(move |painter| {
+                let (w, h) = painter.size();
+                let rad = h * 0.5;
+                painter.rounded(Rect::new(0.0, 0.0, w, h), rad, track);
+                let mut x = 0.0_f32;
+                for (col, frac) in &bars {
+                    let sw = (w * frac).clamp(0.0, (w - x).max(0.0));
+                    if sw > 0.5 {
+                        painter.rounded(Rect::new(x, 0.0, sw, h), rad, c(*col));
+                        x += sw;
+                    }
                 }
             });
-        hairline_h(ui, p);
-        let fmt_ms = |v: Option<u64>| v.map_or_else(|| "—".into(), format_duration_ms);
-        let tiles = [
-            ("平均思考耗时", fmt_ms(avg_thinking_ms), p.accent_text()),
-            ("平均首字延迟", fmt_ms(tel.avg_ttft_ms), p.text_primary),
-            ("平均总耗时", fmt_ms(tel.avg_latency_ms), p.text_primary),
-            (
-                "输出速度",
-                tel.output_tokens_per_sec
-                    .map_or_else(|| "—".into(), |v| format!("{v:.1} tok/s")),
-                p.text_primary,
-            ),
-        ];
-        ui.row()
-            .w_fill()
-            .flex_wrap()
-            .gap_x(28.0)
-            .gap_y(10.0)
-            .show(|ui| {
-                for (name, value, color) in tiles {
-                    ui.column().min_w(104.0).gap(2.0).show(|ui| {
-                        label(ui, type_scale::CAPTION, p.text_tertiary(), name);
-                        label(ui, type_scale::GROUP, color, value)
+            ui.flow()
+                .w_fill()
+                .items_center()
+                .gap_x(20.0)
+                .gap_y(6.0)
+                .show(|ui| {
+                    for (color, name, value) in segments {
+                        ui.row().items_center().gap(6.0).show(|ui| {
+                            ui.row().size(7.0, 7.0).rounded_full().bg(c(color));
+                            label(ui, type_scale::CAPTION, p.text_secondary, name);
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_primary,
+                                format_token_count(value),
+                            )
                             .mono()
                             .tabular_nums(true);
-                    });
-                }
-            });
-    });
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_tertiary(),
+                                format!("{:.1}%", share(value)),
+                            )
+                            .mono()
+                            .tabular_nums(true);
+                        });
+                    }
+                });
+            hairline_h(ui, p);
+            let fmt_ms = |v: Option<u64>| v.map_or_else(|| "—".into(), format_duration_ms);
+            let tiles = [
+                ("平均思考耗时", fmt_ms(avg_thinking_ms), p.accent_text()),
+                ("平均首字延迟", fmt_ms(tel.avg_ttft_ms), p.text_primary),
+                ("平均总耗时", fmt_ms(tel.avg_latency_ms), p.text_primary),
+                (
+                    "输出速度",
+                    tel.output_tokens_per_sec
+                        .map_or_else(|| "—".into(), |v| format!("{v:.1} tok/s")),
+                    p.text_primary,
+                ),
+            ];
+            ui.row()
+                .w_fill()
+                .flex_wrap()
+                .gap_x(28.0)
+                .gap_y(10.0)
+                .show(|ui| {
+                    for (name, value, color) in tiles {
+                        ui.column().min_w(104.0).gap(2.0).show(|ui| {
+                            label(ui, type_scale::CAPTION, p.text_tertiary(), name);
+                            label(ui, type_scale::GROUP, color, value)
+                                .mono()
+                                .tabular_nums(true);
+                        });
+                    }
+                });
+        });
 }
 
 impl ShellView {
@@ -369,8 +372,10 @@ impl ShellView {
         let mut manage_quota_mode = ui.local("usage-quota-manage-mode", || false);
         let mut trend_metric = ui.local("usage-trend-metric", TrendMetric::default);
         let mut breakdown_dim = ui.local("usage-breakdown-dim", BreakdownDimension::default);
+        let mut auto_quota_requested = ui.local("usage-quotas-auto-requested", || false);
         let now_secs = zenpie_x::now_unix_secs();
         let usage_unavailable = live.usage.is_plugin_unavailable();
+        let mut usage_tab = ui.local("usage-active-tab", || usize::from(usage_unavailable));
         let active_summary = live.usage.summary.as_ref().filter(|s| s.available);
         let tel = active_summary
             .map(UsageTelemetrySummary::from_plugin_summary)
@@ -381,7 +386,7 @@ impl ShellView {
         let show_analytics = active_summary.is_some();
 
         let subtitle = if usage_unavailable {
-            "启用「用量记录与上下文分析」插件后可统计历史用量与缓存效率；下方仍可查看各供应商套餐额度".into()
+            "查看各供应商实时套餐额度与账户余额；启用用量插件后可统计历史消耗".into()
         } else {
             live.usage_last_refreshed.map_or_else(
                 || "实时统计模型用量归因、缓存效率、费用估算与各供应商剩余额度".into(),
@@ -419,13 +424,6 @@ impl ShellView {
                 req_notes.push(KpiNotePart::new(format!("MCPs {}", tel.mcp_requests)));
             }
         }
-        let req_st = if tel.error_requests > 0 {
-            Status::Warn
-        } else if req_count > 0 {
-            Status::Ok
-        } else {
-            Status::Idle
-        };
 
         let token_headline = if tel.has_token_data {
             format_token_count(tel.total_tokens())
@@ -469,11 +467,11 @@ impl ShellView {
             token_notes.push(KpiNotePart::new("等待模型调用上报用量"));
         }
 
-        let (cache_val, cache_fg, cache_st) = match tel.cache_hit_rate_pct {
-            Some(r) if r >= 50.0 => (format!("{r:.1}%"), p.ok, Status::Ok),
-            Some(r) if r > 0.0 => (format!("{r:.1}%"), p.accent_text(), Status::Ok),
-            Some(r) => (format!("{r:.1}%"), p.text_primary, Status::Idle),
-            None => ("—".into(), p.text_primary, Status::Idle),
+        let (cache_val, cache_fg) = match tel.cache_hit_rate_pct {
+            Some(r) if r >= 50.0 => (format!("{r:.1}%"), p.ok),
+            Some(r) if r > 0.0 => (format!("{r:.1}%"), p.accent_text()),
+            Some(r) => (format!("{r:.1}%"), p.text_primary),
+            None => ("—".into(), p.text_primary),
         };
         let cache_notes = if tel.has_cache_data {
             vec![
@@ -532,87 +530,242 @@ impl ShellView {
                 tel.unpriced_requests
             )));
         }
-        let cost_st = if has_unpriced {
-            Status::Warn
-        } else if has_cost {
-            Status::Ok
-        } else {
-            Status::Idle
-        };
 
         let kpi_cols = compute_kpi_grid_cols(ui.window_size().0, sidebar_pref_collapsed);
+        let analytics_stacked =
+            usage_content_avail_w(ui.window_size().0, sidebar_pref_collapsed) < 900.0;
         let mut actions = UsageOverviewActions::default();
         let mut analytics_out = AnalyticsInteraction::default();
 
+        if live.provider_quotas.is_some() {
+            auto_quota_requested = false;
+        } else if !live.provider_quotas_loading && !auto_quota_requested {
+            auto_quota_requested = true;
+            actions.ensure_quotas_fresh = true;
+        }
+
         padded_page(ui).gap(16.0).show(|ui| {
             page_header_bar_with_title_slot(
-                ui, &p, "用量与额度", Some(&subtitle),
+                ui,
+                &p,
+                "用量与额度",
+                Some(&subtitle),
                 |ui| {
-                    if !usage_unavailable
-                        && ui.button("刷新额度").icon(IconName::Refresh).ghost().icon_only()
-                            .tooltip(if live.provider_quotas_loading { "正在刷新额度…" } else { "刷新额度" })
-                            .disabled(live.provider_quotas_loading).clicked()
+                    if let Some(next_tab) =
+                        segmented_control(ui, &p, &["用量统计", "供应商额度"], usage_tab)
                     {
-                        actions.refresh_quotas = true;
+                        usage_tab = next_tab;
                     }
                 },
-                |ui| { if ui.button("查看请求记录").ghost().clicked() { actions.nav_target = Some(PageId::Requests); } },
+                |ui| {
+                    ui.row().items_center().gap(6.0).show(|ui| {
+                        if ui
+                            .button("刷新额度")
+                            .icon(IconName::Refresh)
+                            .ghost()
+                            .icon_only()
+                            .tooltip(if live.provider_quotas_loading {
+                                "正在刷新全部供应商额度…"
+                            } else {
+                                "刷新全部供应商额度"
+                            })
+                            .disabled(live.provider_quotas_loading)
+                            .clicked()
+                        {
+                            actions.refresh_quotas = true;
+                        }
+                        if ui.button("查看请求记录").ghost().clicked() {
+                            actions.nav_target = Some(PageId::Requests);
+                        }
+                    });
+                },
             );
 
             scroll_column(ui).gap(16.0).show(|ui| {
-                if usage_unavailable {
+                if usage_tab == 1 {
+                    render_provider_quota_section(
+                        ui,
+                        &p,
+                        live,
+                        QuotaSectionCtx {
+                            sidebar_pref_collapsed,
+                            hide_accounts,
+                            manage_mode: manage_quota_mode,
+                            now_secs,
+                        },
+                        &mut actions,
+                    );
+                } else if usage_unavailable {
                     empty_state_card(
-                        ui, &p, IconName::FileText, "未启用「用量记录与上下文分析」插件",
-                        "安装并启用该插件后，即可持久化统计历史请求、Token 用量、缓存命中率与上下文窗口组成。各供应商套餐额度与账户余额请前往「模型供应商」查看。",
+                        ui,
+                        &p,
+                        IconName::FileText,
+                        "未启用「用量记录与上下文分析」插件",
+                        "安装并启用该插件后，即可自动记录请求历史、Token 消耗、缓存命中率与费用估算。",
                         |ui| {
                             ui.row().items_center().flex_wrap().gap(10.0).show(|ui| {
-                                if ui.button("前往插件市场安装").primary().clicked() { actions.open_usage_marketplace = true; }
-                                if ui.button("前往模型供应商查看额度").outline().clicked() { actions.nav_target = Some(PageId::Providers); }
+                                if ui.button("前往插件市场安装").primary().clicked() {
+                                    actions.open_usage_marketplace = true;
+                                }
+                                if ui.button("查看供应商额度").outline().clicked() {
+                                    actions.switch_tab = Some(1);
+                                }
                             });
                         },
                     );
                 } else {
                     if show_analytics {
-                        render_usage_filter_bar(ui, &p, &active_query, live.provider_quotas_loading, &mut analytics_out);
+                        render_usage_filter_bar(
+                            ui,
+                            &p,
+                            &active_query,
+                            live.provider_quotas_loading,
+                            &mut analytics_out,
+                        );
                     }
-                    ui.grid_cols(kpi_cols).w_fill().gap(12.0).items_stretch().show(|ui| {
-                        render_kpi_card(ui, &p, 0, &format!("总请求 · {range_lbl}"), &req_notes, req_st, |ui| {
-                            kpi_metric_text(ui, p.text_primary, req_count);
-                            if let Some(pct) = error_rate { status_pill(ui, &p, Status::Warn, format!("异常 {pct:.1}%")); }
-                        });
-                        render_kpi_card(ui, &p, 1, "Token 总量", &token_notes, if tel.has_token_data { Status::Ok } else { Status::Idle }, |ui| {
-                            kpi_metric_text(ui, p.text_primary, &token_headline);
-                        });
-                        render_kpi_card(ui, &p, 2, "缓存命中率", &cache_notes, cache_st, |ui| {
-                            kpi_metric_text(ui, cache_fg, &cache_val);
-                            if tel.cache_saved_usd > 0.005 { status_pill(ui, &p, Status::Ok, format!("省 {}", format_usd(tel.cache_saved_usd))); }
-                        });
-                        render_kpi_card(ui, &p, 3, "费用估算", &cost_notes, cost_st, |ui| {
-                            ui.column().w_fill().gap(6.0).show(|ui| {
-                                ui.row().items_center().gap(6.0).show(|ui| {
-                                    kpi_metric_text(ui, p.text_primary, &cost_val);
-                                    if has_sub { subtle_pill(ui, &p, if tel.billed_cost_usd > 0.0 { "含订阅" } else { "订阅" }); }
-                                });
-                                if let Some(b) = budget { render_budget_inline_bar(ui, &p, b); }
-                            });
+                    surface_card(ui, &p).show(|ui| {
+                        ui.grid_cols(kpi_cols).w_fill().items_stretch().show(|ui| {
+                            let sep = |i: usize| i > 0 && (kpi_cols == 4 || i % 2 == 1);
+                            render_kpi_strip_cell(
+                                ui,
+                                &p,
+                                0,
+                                sep(0),
+                                &format!("总请求 · {range_lbl}"),
+                                &req_notes,
+                                |ui| {
+                                    kpi_metric_text(ui, p.text_primary, req_count);
+                                    if let Some(pct) = error_rate {
+                                        status_pill(ui, &p, Status::Warn, format!("异常 {pct:.1}%"));
+                                    }
+                                },
+                            );
+                            render_kpi_strip_cell(
+                                ui,
+                                &p,
+                                1,
+                                sep(1),
+                                "Token 总量",
+                                &token_notes,
+                                |ui| {
+                                    kpi_metric_text(ui, p.text_primary, &token_headline);
+                                },
+                            );
+                            render_kpi_strip_cell(
+                                ui,
+                                &p,
+                                2,
+                                sep(2),
+                                "缓存命中率",
+                                &cache_notes,
+                                |ui| {
+                                    kpi_metric_text(ui, cache_fg, &cache_val);
+                                    if tel.cache_saved_usd > 0.005 {
+                                        status_pill(
+                                            ui,
+                                            &p,
+                                            Status::Ok,
+                                            format!("省 {}", format_usd(tel.cache_saved_usd)),
+                                        );
+                                    }
+                                },
+                            );
+                            render_kpi_strip_cell(
+                                ui,
+                                &p,
+                                3,
+                                sep(3),
+                                "费用估算",
+                                &cost_notes,
+                                |ui| {
+                                    ui.column().w_fill().gap(6.0).show(|ui| {
+                                        ui.row().items_center().gap(6.0).show(|ui| {
+                                            kpi_metric_text(ui, p.text_primary, &cost_val);
+                                            if has_sub {
+                                                subtle_pill(
+                                                    ui,
+                                                    &p,
+                                                    if tel.billed_cost_usd > 0.0 {
+                                                        "含订阅"
+                                                    } else {
+                                                        "订阅"
+                                                    },
+                                                );
+                                            }
+                                        });
+                                        if let Some(b) = budget {
+                                            render_budget_inline_bar(ui, &p, b);
+                                        }
+                                    });
+                                },
+                            );
                         });
                     });
                     if let Some(sum) = active_summary {
-                        render_usage_analytics_grid(ui, &p, sum, sidebar_pref_collapsed, &mut trend_metric, active_query.purpose.as_deref(), &mut analytics_out);
-                        render_usage_breakdown_card(ui, &p, sum, &mut breakdown_dim, hide_accounts, &mut analytics_out);
+                        if analytics_stacked {
+                            ui.column().w_fill().gap(size::GRID_GAP).show(|ui| {
+                                render_analytics_trend_card(ui, &p, sum, true, &mut trend_metric);
+                                render_usage_composition_card(
+                                    ui,
+                                    &p,
+                                    &tel,
+                                    tel.avg_thinking_ms,
+                                    false,
+                                );
+                            });
+                        } else {
+                            ui.grid_cols(12)
+                                .w_fill()
+                                .gap(size::GRID_GAP)
+                                .items_stretch()
+                                .show(|ui| {
+                                    ui.column().col_span(7).w_fill().min_w(0.0).show(|ui| {
+                                        render_analytics_trend_card(
+                                            ui,
+                                            &p,
+                                            sum,
+                                            false,
+                                            &mut trend_metric,
+                                        );
+                                    });
+                                    ui.column().col_span(5).w_fill().min_w(0.0).show(|ui| {
+                                        render_usage_composition_card(
+                                            ui,
+                                            &p,
+                                            &tel,
+                                            tel.avg_thinking_ms,
+                                            true,
+                                        );
+                                    });
+                                });
+                        }
+                        render_usage_breakdown_card(
+                            ui,
+                            &p,
+                            sum,
+                            &mut breakdown_dim,
+                            hide_accounts,
+                            &mut analytics_out,
+                        );
+                    } else if tel.has_token_data {
+                        render_usage_composition_card(ui, &p, &tel, tel.avg_thinking_ms, false);
                     }
-                    if tel.has_token_data || !show_analytics {
-                        render_usage_composition_card(ui, &p, &tel, tel.avg_thinking_ms);
-                    }
-                    render_provider_quota_section(ui, &p, live, QuotaSectionCtx { sidebar_pref_collapsed, hide_accounts, manage_mode: manage_quota_mode, now_secs }, &mut actions);
-                    if let Some(b) = budget { render_budget_rules_card(ui, &p, b); }
-                    if !live.pipeline.observers.is_empty() {
-                        render_pipeline_observer_section(ui, &p, live, sidebar_pref_collapsed, &mut actions);
+                    if let Some(b) = budget {
+                        render_budget_rules_card(ui, &p, b);
                     }
                 }
             });
         });
 
+        if let Some(next_tab) = actions.switch_tab {
+            usage_tab = next_tab;
+        }
+        ui.local_mut("usage-active-tab", || 0usize, |s| *s = usage_tab);
+        ui.local_mut(
+            "usage-quotas-auto-requested",
+            || false,
+            |s| *s = auto_quota_requested,
+        );
         ui.local_mut("usage-trend-metric", TrendMetric::default, |s| {
             *s = trend_metric
         });
@@ -667,25 +820,27 @@ impl ShellView {
             self.requests_filter = 0;
             actions.nav_target = Some(PageId::Requests);
         }
+        if actions.ensure_quotas_fresh
+            && let Some(live) = &mut self.live
+        {
+            live.provider_quotas_loading = true;
+            let _ = live.tx.send(Command::EnsureProviderQuotasFresh);
+        }
         if actions.refresh_quotas
             && let Some(live) = &mut self.live
         {
             live.provider_quotas_loading = true;
             let _ = live.tx.send(Command::RefreshProviderQuotas);
         }
-        if let Some(id) = actions.flush_observer_id
-            && let Some(live) = &self.live
+        if let Some((plugin_id, provider_id)) = actions.refresh_single_quota
+            && let Some(live) = &mut self.live
         {
-            let _ = live.tx.send(Command::FlushObserver { id });
-        }
-        if let Some((idx, enabled)) = actions.toggle_observer
-            && let Some(live) = &self.live
-        {
-            let mut cfg = pipeline_status_to_config(&live.pipeline);
-            if let Some(item) = cfg.observers.get_mut(idx) {
-                item.enabled = enabled;
-                let _ = live.tx.send(Command::SavePipeline(cfg));
-            }
+            live.provider_quotas_refreshing
+                .insert((plugin_id.clone(), provider_id.clone()));
+            let _ = live.tx.send(Command::RefreshProviderQuota {
+                plugin_id,
+                provider_id,
+            });
         }
         if let Some(act) = actions.quota_setup_action {
             match act {
@@ -750,10 +905,6 @@ impl ShellView {
         }
         if let Some(target) = actions.nav_target {
             self.goto(target);
-        }
-        if let Some(pid) = actions.inspect_observer_id {
-            self.open_plugins(PluginSection::Installed, PluginCategory::Observer);
-            self.open_plugin_inspector(pid);
         }
         self.render_quota_key_dialog(ui);
     }

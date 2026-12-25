@@ -16,7 +16,6 @@ use crate::ui::motion::modal_progress;
 use cpui::Ui;
 pub use desktop_model::format::{format_duration_ms, format_token_count};
 pub(in crate::ui) use logs::LogsWorkspaceState;
-pub(in crate::ui) use overview::{observer_has_network_destination, resolve_observer_display_name};
 pub(in crate::ui) use requests::{
     ReasoningBadgeTone, format_row_reasoning_badge, trace_cache_hit_pct,
     trace_model_window_and_reasoning, trace_output_tps,
@@ -461,15 +460,43 @@ pub fn format_quota_money(amount: f64, currency: Option<&str>) -> String {
 }
 
 pub fn format_quota_balance(snap: &ProviderQuotaSnapshot) -> Option<String> {
-    snap.display
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            snap.balance
-                .map(|b| format_quota_money(b, snap.currency.as_deref().or(snap.unit.as_deref())))
-        })
+    if let Some(b) = snap.balance.filter(|v| v.is_finite()) {
+        return Some(format_quota_money(
+            b,
+            snap.currency.as_deref().or(snap.unit.as_deref()),
+        ));
+    }
+    if snap.windows.is_empty() {
+        return snap
+            .display
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= 18)
+            .map(str::to_string);
+    }
+    None
+}
+
+pub fn format_quota_expiry_date(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(secs) = parse_iso8601_unix_secs(trimmed) {
+        let (y, mo, d, _, _, _, _) = zenpie_x::local_time::civil_local_from_unix_secs(secs);
+        return Some(format!("{y:04}-{mo:02}-{d:02} 到期"));
+    }
+    let prefix = trimmed.get(..10)?;
+    let b = prefix.as_bytes();
+    if b[4] == b'-'
+        && b[7] == b'-'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return Some(format!("{prefix} 到期"));
+    }
+    None
 }
 
 fn quota_unit_suffix(win: &ProviderQuotaWindow, unit: Option<&str>) -> String {
@@ -554,7 +581,7 @@ pub fn format_quota_reset_countdown(win: &ProviderQuotaWindow, now_secs: u64) ->
             parts.push(format!("重置 {compact}"));
         }
     }
-    if let Some(rem) = win.remaining_resets {
+    if let Some(rem) = win.remaining_resets.filter(|&r| r > 0) {
         parts.push(format!("剩余 {rem} 次重置"));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))

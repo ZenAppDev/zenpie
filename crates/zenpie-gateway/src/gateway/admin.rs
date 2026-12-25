@@ -48,7 +48,9 @@ use self::keys::{
 pub(crate) use self::provider_oauth::{
     ProviderOAuthCoordinator, background_keepalive_loop as background_oauth_keepalive_loop,
 };
-use self::providers::{list_providers, providers_quota, put_provider_protocol};
+use self::providers::{
+    list_providers, providers_quota, put_provider_protocol, refresh_provider_quota,
+};
 pub(crate) use self::providers::{parse_provider_descriptors, redact_quota_message};
 pub(crate) use self::quota_cache::{ProviderQuotaCache, background_quota_refresh_loop};
 use super::{GatewayError, Shared, discovery};
@@ -142,6 +144,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route(paths::PROVIDERS, get(list_providers))
         .route(paths::PROVIDER_PROTOCOL, put(put_provider_protocol))
         .route(paths::PROVIDERS_QUOTA, get(providers_quota))
+        .route(paths::PROVIDERS_QUOTA_REFRESH, post(refresh_provider_quota))
         .route(
             "/api/v1/providers/{plugin}/{provider}/authorize",
             post(authorize),

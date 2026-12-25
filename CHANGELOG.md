@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- 新增单供应商按需刷新额度接口 `POST /api/v1/providers/quota/refresh`（`ProviderQuotaCache::refresh_single`，独立 `SingleFlight` 并清退限流退避），桌面端每个供应商额度卡片均支持独立刷新。
+- 新增通用每供应商手动补充模型接口 `PUT /api/v1/providers/models/custom`（`GatewayConfig.provider_custom_models`）与桌面端「添加自定义模型」入口，支持任意供应商手动补充新模型 ID 并自动执行目录元数据补全；当上游 `/v1/models` 失败或为空时自动回退至 `tools-model-catalog` 的 `models.dev` 供应商模型种子目录，并在自定义供应商模板选择器中合并搜索全部 `models.dev` 供应商。
+- 路由配置新增 `auto_group_models`（`同名模型自动组网 (auto/)`），由网关按 `ProviderModelsStore` 实时合成跨供应商同名聊天模型的 `auto/<model>` 容灾路由，替代独立 `router-auto` 插件。
+
+### Changed
+
+- 重构「用量与额度」页面：改为顶栏分段切换「用量统计 / 供应商额度」，统一 4 列分割 KPI 指标条、12 列趋势与 Token 组成网格，移除页面底部冗余的「用量统计插件」手动同步卡片与卡片底部无意义标签，进入页面自动拉取额度且不再因未启用 `observer-usage` 隐藏供应商额度。
+- 更新 OOBE 首次引导：将 `protocol-bridge`、`router-core`、`observer-usage`、`tools-model-catalog`、`mcp-hub`、`skills-hub` 设为开箱默认包含的核心能力，`tools-git-sync` 保持可选扩展。
+- Wasm 插件宿主支持按 `(plugin.wasm SHA-256, memory_limit_mb)` 通过 `WeakModule` 跨插件共享同一 `WasmModule` / `wasmi::Engine` 并在冷驱逐后归零释放（消除重复编译与全局 Engine 泄漏），同时允许易失内存键 `mem.*` 免声明持久化 `capabilities.storage`。
+- 优化推理热路径：`InboundRequestMeta` 原生流式解析常见推理强度参数；仅需上下文/预览分析时异步执行 `inspect-inbound` 移出 TTFT 关键路径；简单同协议场景原生字节级拼接字段跳过 Wasm 往返；`tap_upstream_served_model` 改为内联首块窥视加 `Body::push_front`，移除常驻流中继任务。
+
+### Fixed
+
+- 修复 macOS 托盘辅助进程与后台守护进程出现在 Dock 栏或抢占焦点的问题：在 `ZenPieTray.app` 运行时锁定 `NSApplication` 为 `Accessory` 策略并门控启动激活调用、为托盘弹出窗口设置 `CanJoinAllSpaces | Transient | IgnoresCycle`、重定向 `--tray` 与守护进程启动路径至 `ZenPieTray.app`，并在打包脚本中为 `ZenPieTray.app` 写入 `icon.icns` 与 `CFBundleIconFile`。
+
 ## [0.2.5] - 2026-12-24
 
 ### Changed

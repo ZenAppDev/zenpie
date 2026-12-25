@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use zenpie_api::{
     KeyPoolSpec, ProviderAuthMethod, ProviderCapabilityInfo, ProviderQuotaEntry,
     ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
-    UpdateProviderProtocolRequest,
+    RefreshProviderQuotaRequest, UpdateProviderProtocolRequest,
 };
 use zenpie_core::config::{GatewayConfig, normalize_preferred_protocol};
 use zenpie_host::bus::{CallContext, PluginError};
@@ -259,6 +259,7 @@ fn quota_entry(
         quota: None,
         message,
         latency_ms,
+        fetched_at: zenpie_x::now_unix_secs(),
     }
 }
 
@@ -367,6 +368,7 @@ pub(super) fn interpret_quota_value(
                     quota: Some(snap),
                     message: msg,
                     latency_ms,
+                    fetched_at: zenpie_x::now_unix_secs(),
                 }
             }
             Err(e) => quota_entry(
@@ -616,12 +618,211 @@ pub(super) async fn providers_quota(
     )
 }
 
+pub(super) async fn refresh_provider_quota(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<RefreshProviderQuotaRequest>,
+) -> AdminResult<ProviderQuotaEntry> {
+    let plugin_id = req.plugin_id.trim().to_string();
+    let provider_id = req.provider_id.trim().to_string();
+    if plugin_id.is_empty() || provider_id.is_empty() {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "plugin_id 与 provider_id 不能为空",
+        ));
+    }
+    let now = zenpie_x::now_unix_secs();
+    let entry = s
+        .quota_cache
+        .refresh_single(&plugin_id, &provider_id, now, || {
+            fetch_single_provider_quota(&s, &plugin_id, &provider_id)
+        })
+        .await;
+    Ok(Json(entry))
+}
+
 fn quota_rate_limit(err_val: &Value) -> Option<Option<u64>> {
     matches!(
         err_val.get("code").and_then(Value::as_str).map(str::trim),
         Some("quota-exhausted" | "rate-limited")
     )
     .then(|| PluginError::from_wire(err_val).retry_after_ms)
+}
+
+async fn fetch_one_provider_quota(
+    s: &Arc<Shared>,
+    plugin_id: &str,
+    desc: &ProviderDescriptor,
+) -> (ProviderQuotaEntry, Option<Option<u64>>) {
+    let t0 = Instant::now();
+    let plugin = match s.loader.plugin(plugin_id).await {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                quota_entry(
+                    plugin_id.to_string(),
+                    desc.id.clone(),
+                    desc.name.clone(),
+                    desc.quota_pool.clone(),
+                    ProviderQuotaStatus::Error,
+                    Some(redact_quota_message(s, &format!("加载插件失败：{e}"))),
+                    t0.elapsed().as_millis() as u64,
+                ),
+                None,
+            );
+        }
+    };
+    let pool = desc.quota_pool.clone().unwrap_or_else(|| desc.id.clone());
+    s.provider_oauth
+        .ensure_pool_fresh_before_call(s, plugin_id, &desc.id, &pool)
+        .await;
+    let args = zenpie_x::json::to_vec(&json!({
+        "provider-id": desc.id,
+        "cred": {"pool": pool},
+    }))
+    .unwrap_or_default();
+    match plugin
+        .call(
+            &s.call_ctx_for_scope(
+                QUOTA_CALL_BUDGET,
+                zenpie_x::proxy::ProxyScope::Inference {
+                    agent_id: None,
+                    plugin_id,
+                    provider_id: Some(&desc.id),
+                },
+            ),
+            "provider",
+            "quota",
+            args,
+        )
+        .await
+    {
+        Ok(out) => {
+            let value = out.value.unwrap_or(Value::Null);
+            let rate_limited = value.get("err").and_then(quota_rate_limit);
+            (
+                interpret_quota_value(
+                    &s.keypools,
+                    plugin_id,
+                    desc,
+                    value,
+                    t0.elapsed().as_millis() as u64,
+                ),
+                rate_limited,
+            )
+        }
+        Err(e) => (
+            quota_entry(
+                plugin_id.to_string(),
+                desc.id.clone(),
+                desc.name.clone(),
+                desc.quota_pool.clone(),
+                ProviderQuotaStatus::Error,
+                Some(redact_quota_message(s, &e.to_string())),
+                t0.elapsed().as_millis() as u64,
+            ),
+            None,
+        ),
+    }
+}
+
+async fn fetch_single_provider_quota(
+    s: &Arc<Shared>,
+    plugin_id: &str,
+    provider_id: &str,
+) -> (ProviderQuotaEntry, Option<Option<u64>>) {
+    let t0 = Instant::now();
+    let raw = match s
+        .loader
+        .call_cached_metadata(
+            plugin_id,
+            &CallContext::host().with_budget(QUOTA_LIST_BUDGET),
+            "provider",
+            "list-providers",
+            b"{}",
+        )
+        .await
+    {
+        Ok(raw) => raw,
+        Err(e) => {
+            return (
+                quota_entry(
+                    plugin_id.to_string(),
+                    provider_id.to_string(),
+                    provider_id.to_string(),
+                    None,
+                    ProviderQuotaStatus::Error,
+                    Some(redact_quota_message(
+                        s,
+                        &format!("读取 provider 列表失败：{e}"),
+                    )),
+                    t0.elapsed().as_millis() as u64,
+                ),
+                None,
+            );
+        }
+    };
+    let Some(desc) = parse_provider_descriptors(&raw)
+        .into_iter()
+        .find(|d| d.id == provider_id)
+    else {
+        return (
+            quota_entry(
+                plugin_id.to_string(),
+                provider_id.to_string(),
+                provider_id.to_string(),
+                None,
+                ProviderQuotaStatus::Unconfigured,
+                Some("未找到对应的供应商配置".into()),
+                t0.elapsed().as_millis() as u64,
+            ),
+            None,
+        );
+    };
+    if desc.quota_supported == Some(false) {
+        return (
+            quota_entry(
+                plugin_id.to_string(),
+                desc.id,
+                desc.name,
+                desc.quota_pool,
+                ProviderQuotaStatus::Unsupported,
+                Some("该供应商不支持配额查询".into()),
+                0,
+            ),
+            None,
+        );
+    }
+    let cfg = s.config();
+    match plan_configured_quota_check(&cfg, plugin_id, &desc) {
+        ConfiguredQuotaAction::Query => fetch_one_provider_quota(s, plugin_id, &desc).await,
+        ConfiguredQuotaAction::PromptDedicatedPool(qp) => (
+            quota_entry(
+                plugin_id.to_string(),
+                desc.id,
+                desc.name,
+                Some(qp.clone()),
+                ProviderQuotaStatus::Unconfigured,
+                Some(format!(
+                    "尚未添加密钥：请在密钥设置中添加 {qp} 密钥后查看套餐与账户余额。"
+                )),
+                0,
+            ),
+            None,
+        ),
+        ConfiguredQuotaAction::Skip => (
+            quota_entry(
+                plugin_id.to_string(),
+                desc.id,
+                desc.name,
+                desc.quota_pool,
+                ProviderQuotaStatus::Unconfigured,
+                Some("尚未配置密钥".into()),
+                0,
+            ),
+            None,
+        ),
+    }
 }
 
 pub(super) async fn fetch_providers_quota(
@@ -721,82 +922,9 @@ pub(super) async fn fetch_providers_quota(
                     }
                     let (s, plugin_id) = (Arc::clone(s), plugin_id.clone());
                     quota_tasks.push(async move {
-                        let t0 = Instant::now();
-                        let plugin = match s.loader.plugin(&plugin_id).await {
-                            Ok(p) => p,
-                            Err(e) => {
-                                return (
-                                    key,
-                                    quota_entry(
-                                        plugin_id,
-                                        desc.id,
-                                        desc.name,
-                                        desc.quota_pool,
-                                        ProviderQuotaStatus::Error,
-                                        Some(redact_quota_message(
-                                            &s,
-                                            &format!("加载插件失败：{e}"),
-                                        )),
-                                        t0.elapsed().as_millis() as u64,
-                                    ),
-                                    None,
-                                );
-                            }
-                        };
-                        let pool = desc.quota_pool.clone().unwrap_or_else(|| desc.id.clone());
-                        s.provider_oauth
-                            .ensure_pool_fresh_before_call(&s, &plugin_id, &desc.id, &pool)
-                            .await;
-                        let args = zenpie_x::json::to_vec(&json!({
-                            "provider-id": desc.id,
-                            "cred": {"pool": pool},
-                        }))
-                        .unwrap_or_default();
-                        match plugin
-                            .call(
-                                &s.call_ctx_for_scope(
-                                    QUOTA_CALL_BUDGET,
-                                    zenpie_x::proxy::ProxyScope::Inference {
-                                        agent_id: None,
-                                        plugin_id: &plugin_id,
-                                        provider_id: Some(&desc.id),
-                                    },
-                                ),
-                                "provider",
-                                "quota",
-                                args,
-                            )
-                            .await
-                        {
-                            Ok(out) => {
-                                let value = out.value.unwrap_or(Value::Null);
-                                let rate_limited = value.get("err").and_then(quota_rate_limit);
-                                (
-                                    key,
-                                    interpret_quota_value(
-                                        &s.keypools,
-                                        &plugin_id,
-                                        &desc,
-                                        value,
-                                        t0.elapsed().as_millis() as u64,
-                                    ),
-                                    rate_limited,
-                                )
-                            }
-                            Err(e) => (
-                                key,
-                                quota_entry(
-                                    plugin_id,
-                                    desc.id,
-                                    desc.name,
-                                    desc.quota_pool,
-                                    ProviderQuotaStatus::Error,
-                                    Some(redact_quota_message(&s, &e.to_string())),
-                                    t0.elapsed().as_millis() as u64,
-                                ),
-                                None,
-                            ),
-                        }
+                        let (entry, rate_limited) =
+                            fetch_one_provider_quota(&s, &plugin_id, &desc).await;
+                        (key, entry, rate_limited)
                     });
                 }
             }

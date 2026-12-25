@@ -216,6 +216,7 @@ pub struct ProviderStdOverlayState {
     pub label_text: String,
     pub base_url_text: String,
     pub secret_text: String,
+    pub template_search: String,
     pub pending_save: Option<PendingHubCall>,
     pub pending_proto_load: Option<oneshot::Receiver<Result<PluginDrawerResponse, String>>>,
     pub pending_proto_save: Option<oneshot::Receiver<Result<PluginDrawerResponse, String>>>,
@@ -270,6 +271,7 @@ impl ProviderStdOverlayState {
             }
         }
         self.secret_text.clear();
+        self.template_search.clear();
         self.is_open = true;
         self.clear_pending();
         self.error = None;
@@ -538,13 +540,59 @@ impl ProviderStdOverlayState {
 
                 if self.is_new && !templates.is_empty() {
                     let cur_id = self.id_text.trim().to_ascii_lowercase();
-                    ui.column().w_fill().gap(6.0).show(|ui| {
-                        label(ui, type_scale::SUB, p.text_primary, "常用供应商模版")
-                            .font_weight(weight(600));
-                        if let Some(idx) = ui
+                    let show_search = templates.len() > 12;
+                    let q = self.template_search.trim().to_ascii_lowercase();
+                    let filtered: Vec<(usize, &crate::hub::CustomProviderPreset)> = templates
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, preset)| {
+                            q.is_empty()
+                                || preset.label.to_ascii_lowercase().contains(&q)
+                                || preset.id.to_ascii_lowercase().contains(&q)
+                                || preset.base_url.to_ascii_lowercase().contains(&q)
+                        })
+                        .collect();
+                    let shown_limit = if q.is_empty() { 24 } else { 40 };
+                    let hidden_more = filtered.len().saturating_sub(shown_limit);
+                    ui.column().w_fill().gap(8.0).show(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(8.0)
+                            .show(|ui| {
+                                label(ui, type_scale::SUB, p.text_primary, "常用供应商模版")
+                                    .font_weight(weight(600));
+                                if show_search {
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        p.text_tertiary,
+                                        format!("共 {} 家", templates.len()),
+                                    )
+                                    .tabular_nums(true);
+                                }
+                            });
+                        if show_search {
+                            ui.text_input(&mut self.template_search)
+                                .placeholder("搜索供应商模版（含 models.dev 目录）…")
+                                .icon(IconName::Search)
+                                .clearable()
+                                .w_fill();
+                        }
+                        if filtered.is_empty() {
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_tertiary,
+                                "未找到匹配的供应商模版，可在下方直接填写自定义地址",
+                            );
+                        } else if let Some(idx) = ui
                             .rich_text(|t| {
-                                for (idx, preset) in templates.iter().enumerate() {
-                                    if idx > 0 {
+                                for (pos, &(orig_idx, preset)) in
+                                    filtered.iter().take(shown_limit).enumerate()
+                                {
+                                    if pos > 0 {
                                         t.text("  ·  ").text_color(c(p.text_tertiary));
                                     }
                                     let active = cur_id == preset.id;
@@ -553,7 +601,7 @@ impl ProviderStdOverlayState {
                                             .text_color(c(p.accent_text))
                                             .font_weight(weight(600));
                                     }
-                                    t.link(&preset.label, idx)
+                                    t.link(&preset.label, orig_idx)
                                         .text_color(c(p.accent_text))
                                         .font_weight(weight(if active { 600 } else { 400 }));
                                 }
@@ -564,6 +612,14 @@ impl ProviderStdOverlayState {
                             .clicked_key()
                         {
                             picked_preset = Some(idx);
+                        }
+                        if hidden_more > 0 {
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                p.text_tertiary,
+                                format!("还有 {hidden_more} 家供应商，输入关键词快速筛选"),
+                            );
                         }
                     });
                 }

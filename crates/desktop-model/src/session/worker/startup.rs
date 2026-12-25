@@ -165,6 +165,16 @@ pub async fn wait_startup_retry_backoff_with_opener(
                 Some(Command::RefreshProviderQuotas | Command::EnsureProviderQuotasFresh) => {
                     let _ = tx.send(Update::ProviderQuotasLoading(false));
                 }
+                Some(Command::RefreshProviderQuota {
+                    plugin_id,
+                    provider_id,
+                }) => {
+                    let _ = tx.send(Update::ProviderQuotaRefreshing {
+                        plugin_id,
+                        provider_id,
+                        loading: false,
+                    });
+                }
                 Some(Command::ApplySafePluginUpdates) => {
                     let _ = tx.send(Update::SafePluginUpdatesRunning(false));
                     let _ = tx.send(Update::Error("本地服务暂未就绪，请稍后重试".into()));

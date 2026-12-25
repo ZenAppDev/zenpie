@@ -341,6 +341,8 @@ pub struct GatewayConfig {
     pub provider_protocols: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_visibility: BTreeMap<String, ProviderModelSelection>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_custom_models: BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "ModelPolicyConfig::is_empty")]
     pub model_policy: ModelPolicyConfig,
     #[serde(default, skip_serializing_if = "PricingOverridesConfig::is_empty")]
@@ -371,6 +373,7 @@ impl Default for GatewayConfig {
             provider_web_search_modes: BTreeMap::new(),
             provider_protocols: BTreeMap::new(),
             model_visibility: BTreeMap::new(),
+            provider_custom_models: BTreeMap::new(),
             model_policy: ModelPolicyConfig::default(),
             pricing_overrides: PricingOverridesConfig::default(),
             net: NetSettings::default(),
@@ -433,6 +436,43 @@ impl GatewayConfig {
             None => {
                 self.provider_protocols.remove(&key);
             }
+        }
+    }
+
+    #[must_use]
+    pub fn provider_custom_models(&self, plugin_id: &str, provider_id: &str) -> Vec<String> {
+        let key = model_visibility_key(plugin_id, provider_id);
+        let Some(raw) = self.provider_custom_models.get(&key) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for item in raw {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() && !out.iter().any(|s| s == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
+    }
+
+    pub fn set_provider_custom_models(
+        &mut self,
+        plugin_id: &str,
+        provider_id: &str,
+        models: Vec<String>,
+    ) {
+        let key = model_visibility_key(plugin_id, provider_id);
+        let mut clean = Vec::new();
+        for item in models {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() && !clean.iter().any(|s| s == trimmed) {
+                clean.push(trimmed.to_string());
+            }
+        }
+        if clean.is_empty() {
+            self.provider_custom_models.remove(&key);
+        } else {
+            self.provider_custom_models.insert(key, clean);
         }
     }
 }

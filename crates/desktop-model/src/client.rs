@@ -56,8 +56,9 @@ use zenpie_api::{
     ModelPolicyDto, NetworkConfigDto, NetworkTestRequest, NetworkTestResultDto, NewKeyRequest,
     NewKeyResponse, PluginInfo, PluginUiDescribe, PoolStatus, ProviderAuthorizeRequest,
     ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderFinishRequest, ProviderModelsResponse,
-    ProviderQuotaResponse, ReflectedToolsResponse, RefreshProviderModelsRequest, RequestTrace,
-    RouterConfigDto, Status, UpdateMcpServerRequest, UpdatePoolKeyRequest,
+    ProviderQuotaEntry, ProviderQuotaResponse, ReflectedToolsResponse,
+    RefreshProviderModelsRequest, RefreshProviderQuotaRequest, RequestTrace, RouterConfigDto,
+    Status, UpdateMcpServerRequest, UpdatePoolKeyRequest, UpdateProviderCustomModelsRequest,
     UpdateProviderModelsSelectionRequest, WebSearchPolicyDto, paths,
 };
 pub use zenpie_api::{AffinityStats, RouteDecisionTrace, RouterGroupStatus, RouterStatus};
@@ -369,6 +370,7 @@ impl AdminClient {
         mcp_registry_confirm(request: &zenpie_api::mcp_registry::Confirm) => paths::MCP_REGISTRY_CONFIRM => zenpie_api::mcp_registry::Added,
         add_api_key(req: &NewKeyRequest) => paths::API_KEYS => NewKeyResponse,
         refresh_provider_models(req: &RefreshProviderModelsRequest) => paths::PROVIDERS_MODELS_REFRESH => ProviderModelsResponse,
+        refresh_provider_quota(req: &RefreshProviderQuotaRequest) => paths::PROVIDERS_QUOTA_REFRESH => ProviderQuotaEntry,
         test_network_proxy(req: &NetworkTestRequest) => paths::NETWORK_TEST => NetworkTestResultDto,
         add_mcp_server(req: &AddMcpServerRequest) => paths::MCP_SERVERS => McpServerInfo,
     );
@@ -377,6 +379,7 @@ impl AdminClient {
         put_router_config(cfg: &RouterConfigDto) => paths::ROUTER => Value,
         put_web_search_policy(policy: &WebSearchPolicyDto) => paths::WEB_SEARCH_POLICY => WebSearchPolicyDto,
         put_provider_models_selection(req: &UpdateProviderModelsSelectionRequest) => paths::PROVIDERS_MODELS_SELECTION => ProviderModelsResponse,
+        put_provider_custom_models(req: &UpdateProviderCustomModelsRequest) => paths::PROVIDERS_MODELS_CUSTOM => ProviderModelsResponse,
         put_model_policy(policy: &ModelPolicyDto) => paths::MODELS_POLICY => ModelPolicyDto,
         put_network_config(cfg: &NetworkConfigDto) => paths::NETWORK => NetworkConfigDto,
         set_provider_protocol(req: &zenpie_api::UpdateProviderProtocolRequest) => paths::PROVIDER_PROTOCOL => Value,

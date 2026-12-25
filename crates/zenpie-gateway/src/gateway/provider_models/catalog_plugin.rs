@@ -11,6 +11,7 @@ use super::reasoning::{
     clamp_model_limit, is_canonical_effort, is_pure_passthrough_protocols, normalize_effort_list,
     sanitize_item_schema,
 };
+use super::routes_sync::normalize_provider_models;
 use crate::gateway::Shared;
 use crate::gateway::tools_reflect::active_tools_plugins;
 
@@ -192,6 +193,29 @@ pub(crate) async fn query_catalog_pricing(
         }
     }
     out
+}
+
+pub(super) async fn query_catalog_provider_models(
+    s: &Shared,
+    plugin_id: &str,
+    provider_id: &str,
+    default_protocols: &[String],
+) -> Option<Vec<ProviderModelItem>> {
+    let plugin = discover_catalog_plugin(s).await?;
+    let val = invoke_catalog_action(
+        s,
+        &plugin.plugin_id,
+        json!({
+            "action": "model-catalog-provider-models",
+            "plugin_id": plugin_id,
+            "provider_id": provider_id,
+        }),
+        PRICING_QUERY_BUDGET,
+    )
+    .await
+    .ok()?;
+    let models = normalize_provider_models(&val, default_protocols);
+    (!models.is_empty()).then_some(models)
 }
 
 pub(super) struct EnrichRequest<'a> {

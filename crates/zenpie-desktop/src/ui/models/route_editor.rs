@@ -518,7 +518,8 @@ impl RouteEditorState {
             self.selected_direct_model = None;
         }
 
-        let (mut set_default, mut toggle_direct_enabled) = (None, None);
+        let (mut set_default, mut toggle_direct_enabled, mut toggle_auto_group) =
+            (None, None, None);
         let (mut copy_direct_to_custom, mut create_route_from_selected) = (None, None);
         let (mut delete_route, mut open_route_name, mut copied_route) = (None, None, None);
         let mut copied_card_route = None;
@@ -571,6 +572,16 @@ impl RouteEditorState {
                             {
                                 self.active_tab = 2;
                                 self.clear_direct_selection();
+                            }
+                            if !read_only {
+                                let mut auto_group = snap.router_cfg.auto_group_models;
+                                let resp = ui
+                                    .checkbox(&mut auto_group, "同名模型自动组网 (auto/)")
+                                    .response();
+                                ui.tooltip(&resp, "自动为多个供应商同时提供的同名聊天模型生成 auto/<模型> 容灾路由");
+                                if resp.changed() {
+                                    toggle_auto_group = Some(auto_group);
+                                }
                             }
                         });
                         if self.active_tab == 0 {
@@ -778,6 +789,11 @@ impl RouteEditorState {
                 } else {
                     next.disabled_direct_models.insert(direct_id);
                 }
+                self.dispatch_save(tx, snap, next);
+            }
+            if let Some(enabled) = toggle_auto_group {
+                let mut next = snap.router_cfg.clone();
+                next.auto_group_models = enabled;
                 self.dispatch_save(tx, snap, next);
             }
             if let Some(def_opt) = set_default {

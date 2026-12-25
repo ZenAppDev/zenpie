@@ -32,6 +32,12 @@ pub(in crate::gateway::inference) struct BillingUsageOverride {
 
 pub(in crate::gateway::inference) type BillingUsageSlot = Arc<Mutex<Option<BillingUsageOverride>>>;
 
+pub(in crate::gateway::inference) type PendingInspectionSlot = Arc<
+    tokio::sync::Mutex<
+        Option<tokio::task::JoinHandle<crate::gateway::inference::reasoning::InboundInspection>>,
+    >,
+>;
+
 pub(in crate::gateway::inference) struct DispatchMeta {
     pub(in crate::gateway::inference) target_type: &'static str,
     pub(in crate::gateway::inference) target_id: Option<String>,
@@ -65,6 +71,7 @@ pub(in crate::gateway::inference) struct DispatchMeta {
     pub(in crate::gateway::inference) context_window: Option<u64>,
     pub(in crate::gateway::inference) context_breakdown: Option<Value>,
     pub(in crate::gateway::inference) preview_sections: Option<Value>,
+    pub(in crate::gateway::inference) pending_inspection: Option<PendingInspectionSlot>,
     pub(in crate::gateway::inference) upstream_served_model: Option<ServedModelSlot>,
     pub(in crate::gateway::inference) billing_usage_override: Option<BillingUsageSlot>,
     pub(in crate::gateway::inference) stream_failure_outcome: Option<(
@@ -108,6 +115,7 @@ impl Default for DispatchMeta {
             context_window: None,
             context_breakdown: None,
             preview_sections: None,
+            pending_inspection: None,
             upstream_served_model: None,
             billing_usage_override: None,
             stream_failure_outcome: None,
@@ -520,10 +528,29 @@ impl ServedModelTap {
     }
 }
 
-pub(in crate::gateway::inference) fn tap_upstream_served_model(
+pub(in crate::gateway::inference) async fn await_pending_inspection(dmeta: &mut DispatchMeta) {
+    let Some(slot) = dmeta.pending_inspection.take() else {
+        return;
+    };
+    let handle = slot.lock().await.take();
+    let Some(handle) = handle else {
+        return;
+    };
+    if let Ok(insp) = handle.await {
+        if dmeta.context_breakdown.is_none() {
+            dmeta.context_breakdown = insp.context_breakdown;
+        }
+        if dmeta.preview_sections.is_none() {
+            dmeta.preview_sections = insp.preview_sections;
+        }
+    }
+}
+
+pub(in crate::gateway::inference) async fn tap_upstream_served_model(
     body: Body,
     target_spec: Option<Arc<TelemetrySpec>>,
 ) -> (Body, ServedModelSlot) {
+    const MAX_INLINE_PEEK_CHUNKS: usize = 4;
     let slot: ServedModelSlot = Arc::new(Mutex::new(None));
     match body {
         Body::Bytes(chunks) => {
@@ -544,45 +571,47 @@ pub(in crate::gateway::inference) fn tap_upstream_served_model(
             (Body::Bytes(chunks), slot)
         }
         mut stream_body => {
-            let (tx, tapped_body) = Body::channel(zenpie_host::wasm::PIPE_CAPACITY);
-            let slot_bg = Arc::clone(&slot);
-            tokio::spawn(async move {
-                let mut tap = ServedModelTap::new(target_spec);
-                loop {
-                    let item = tokio::select! {
-                        biased;
-                        () = tx.closed() => return,
-                        next = stream_body.next_chunk() => match next {
-                            Some(item) => item,
-                            None => {
-                                if let Some(m) = tap.flush_eof() {
-                                    *slot_bg.lock().unwrap_or_else(PoisonError::into_inner) =
-                                        Some(m);
-                                }
-                                return;
-                            }
-                        },
-                    };
-                    match item {
-                        Ok(chunk) => {
-                            if let Some(m) = tap.feed(&chunk) {
-                                *slot_bg.lock().unwrap_or_else(PoisonError::into_inner) = Some(m);
-                            }
-                            if tx.send(Ok(chunk)).await.is_err() {
-                                return;
-                            }
-                        }
-                        Err(e) => {
-                            if let Some(m) = tap.flush_eof() {
-                                *slot_bg.lock().unwrap_or_else(PoisonError::into_inner) = Some(m);
-                            }
-                            let _ = tx.send(Err(e)).await;
-                            return;
+            let mut tap = ServedModelTap::new(target_spec);
+            let mut peeked: Vec<axum::body::Bytes> = Vec::with_capacity(MAX_INLINE_PEEK_CHUNKS);
+            let mut peeked_bytes = 0usize;
+            let mut found = None;
+            let mut hit_err = None;
+            while peeked.len() < MAX_INLINE_PEEK_CHUNKS && peeked_bytes < MAX_TAP_PEEK_BYTES {
+                match stream_body.next_chunk().await {
+                    Some(Ok(chunk)) => {
+                        peeked_bytes = peeked_bytes.saturating_add(chunk.len());
+                        found = tap.feed(&chunk);
+                        peeked.push(chunk);
+                        if found.is_some() || tap.overflowed {
+                            break;
                         }
                     }
+                    Some(Err(e)) => {
+                        found = found.or_else(|| tap.flush_eof());
+                        hit_err = Some(e);
+                        break;
+                    }
+                    None => {
+                        found = found.or_else(|| tap.flush_eof());
+                        break;
+                    }
                 }
-            });
-            (tapped_body, slot)
+            }
+            if let Some(m) = found {
+                *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(m);
+            }
+            if let Some(err) = hit_err {
+                let (tx, body) = Body::channel(peeked.len() + 1);
+                for chunk in peeked {
+                    let _ = tx.try_send(Ok(chunk));
+                }
+                let _ = tx.try_send(Err(err));
+                return (body, slot);
+            }
+            for chunk in peeked.into_iter().rev() {
+                stream_body = stream_body.push_front(chunk);
+            }
+            (stream_body, slot)
         }
     }
 }
@@ -738,6 +767,7 @@ async fn finalize_telemetry_completion(
     if !s.pipeline.has_observer_for(ev_type) {
         return;
     }
+    await_pending_inspection(&mut dmeta).await;
     resolve_completion_pricing(s, &trace, &mut dmeta).await;
     let cost = compute_inference_cost(&trace, &dmeta);
     trace.purpose = Some(dmeta.purpose);

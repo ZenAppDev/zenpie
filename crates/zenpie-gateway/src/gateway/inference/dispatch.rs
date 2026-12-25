@@ -35,8 +35,8 @@ pub(in crate::gateway::inference) use super::telemetry::{
     BillingUsageOverride, BillingUsageSlot, DispatchMeta,
 };
 use super::telemetry::{
-    ServedModelSlot, StreamCompletionContext, build_inference_observer_event, summarize_error_text,
-    wrap_telemetry_body,
+    ServedModelSlot, StreamCompletionContext, await_pending_inspection,
+    build_inference_observer_event, summarize_error_text, wrap_telemetry_body,
 };
 use super::{InboundProtocol, PathModelTarget, web_search};
 use crate::gateway::Shared;
@@ -325,7 +325,7 @@ async fn proxy_inner(
         }
     }
 
-    let (p_resp, dmeta) = (Box::pin(proxy_dispatch_with_guard(
+    let (p_resp, mut dmeta) = (Box::pin(proxy_dispatch_with_guard(
         Arc::clone(&s),
         ProxyDispatchArgs {
             caller: &caller,
@@ -386,6 +386,7 @@ async fn proxy_inner(
 
     if status >= 400 {
         guard.complete(false, status, elapsed, s.now_ms());
+        await_pending_inspection(&mut dmeta).await;
         s.pipeline.emit_event_lazy(
             &s,
             "request.failed",
@@ -1073,9 +1074,15 @@ async fn proxy_dispatch_with_guard(
         && router_needs_message_features(&cfg_snapshot.router, &model);
     let body_has_reasoning =
         !is_passthrough && body_mentions_reasoning(body, &compiled_table.reasoning_markers);
-    let need_param_inspect = body_has_reasoning
-        || (!is_passthrough
-            && web_search::body_mentions_web_search(body, &compiled_table.web_search_markers));
+    let body_has_web_search = !is_passthrough
+        && web_search::body_mentions_web_search(body, &compiled_table.web_search_markers);
+    let body_has_nested_reasoning_wrapper = body_has_reasoning
+        && (super::contains_subslice(body, b"extra_body")
+            || super::contains_subslice(body, b"chat_template_kwargs")
+            || super::contains_subslice(body, b"\"google\""));
+    let need_effort_inspect = body_has_reasoning
+        && (request_meta.inbound_effort.is_none() || body_has_nested_reasoning_wrapper);
+    let need_sync_inspect = body_has_web_search || need_effort_inspect || need_routing_inspect;
     let (want_context, want_preview) = if !is_passthrough && s.bus.active(Slot::Protocol).is_some()
     {
         crate::gateway::pipeline::usage_plugin::context_capture_flags(&s).await
@@ -1083,29 +1090,61 @@ async fn proxy_dispatch_with_guard(
         (false, false)
     };
     let inspect_ctx = CallContext::host().with_budget(fed.budget);
-    let inspection = if need_param_inspect || need_routing_inspect || want_preview {
-        inspect_inbound(
-            &s,
-            &inspect_ctx,
-            protocol,
-            path,
-            headers,
-            body,
-            super::reasoning::InspectOptions {
-                include_context: want_context,
-                include_preview: want_preview,
-            },
+    let (inspection, pending_inspection) = if need_sync_inspect {
+        (
+            inspect_inbound(
+                &s,
+                &inspect_ctx,
+                protocol,
+                path,
+                headers,
+                body,
+                super::reasoning::InspectOptions {
+                    include_context: want_context,
+                    include_preview: want_preview,
+                },
+            )
+            .await,
+            None,
         )
-        .await
+    } else if want_context || want_preview {
+        let s_bg = Arc::clone(&s);
+        let ctx_bg = inspect_ctx.clone();
+        let proto_bg = protocol.clone();
+        let path_bg = path.to_string();
+        let headers_bg = headers.clone();
+        let body_bg = body.clone();
+        let handle = tokio::spawn(async move {
+            inspect_inbound(
+                &s_bg,
+                &ctx_bg,
+                &proto_bg,
+                &path_bg,
+                &headers_bg,
+                &body_bg,
+                super::reasoning::InspectOptions {
+                    include_context: want_context,
+                    include_preview: want_preview,
+                },
+            )
+            .await
+        });
+        (
+            super::reasoning::InboundInspection::default(),
+            Some(Arc::new(tokio::sync::Mutex::new(Some(handle)))),
+        )
     } else {
-        super::reasoning::InboundInspection::default()
+        (super::reasoning::InboundInspection::default(), None)
     };
-    let inbound_effort = inspection.reasoning_effort.or_else(|| {
-        body_has_reasoning
-            .then(|| zenpie_x::json::from_slice::<Value>(body).ok())
-            .flatten()
-            .and_then(|v| super::reasoning::extract_fallback_inbound_effort(&v))
-    });
+    let inbound_effort = inspection
+        .reasoning_effort
+        .or_else(|| request_meta.inbound_effort.clone())
+        .or_else(|| {
+            body_has_reasoning
+                .then(|| zenpie_x::json::from_slice::<Value>(body).ok())
+                .flatten()
+                .and_then(|v| super::reasoning::extract_fallback_inbound_effort(&v))
+        });
     let inbound_web_search = inspection.web_search;
     let inbound_context_breakdown = inspection.context_breakdown;
     let inbound_preview_sections = inspection.preview_sections;
@@ -1418,6 +1457,7 @@ async fn proxy_dispatch_with_guard(
                 let (resp, mut meta) = *boxed;
                 meta.context_breakdown = inbound_context_breakdown;
                 meta.preview_sections = inbound_preview_sections;
+                meta.pending_inspection = pending_inspection;
                 apply_attribution(&mut meta, route_kind, route_name);
                 return (resp, meta);
             }
@@ -1426,6 +1466,7 @@ async fn proxy_dispatch_with_guard(
     let mut default_meta = DispatchMeta {
         context_breakdown: inbound_context_breakdown,
         preview_sections: inbound_preview_sections,
+        pending_inspection,
         ..default_meta
     };
     apply_attribution(&mut default_meta, route_kind, route_name);

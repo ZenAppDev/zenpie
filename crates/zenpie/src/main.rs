@@ -335,6 +335,22 @@ fn main() -> ExitCode {
         }
         #[cfg(feature = "gui")]
         {
+            #[cfg(target_os = "macos")]
+            if let Ok(exe) = std::env::current_exe() {
+                let helper = zenpie_x::ota::resolve_tray_helper_exe(&exe);
+                if helper != exe
+                    && zenpie_x::process::spawn_detached_and_reap(&helper, |cmd| {
+                        cmd.arg("--tray");
+                        if let Some(ref home) = parsed.home {
+                            cmd.arg("--home").arg(home);
+                        }
+                        cmd.env_remove("ZENPIE_GUI");
+                    })
+                    .is_ok()
+                {
+                    return ExitCode::SUCCESS;
+                }
+            }
             return desktop::run_tray(parsed.home);
         }
         #[cfg(not(feature = "gui"))]
