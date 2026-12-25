@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-25
+
 ### Added
 
 - 新增单供应商按需刷新额度接口 `POST /api/v1/providers/quota/refresh`（`ProviderQuotaCache::refresh_single`，独立 `SingleFlight` 并清退限流退避），桌面端每个供应商额度卡片均支持独立刷新。
@@ -645,7 +647,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.6...HEAD
+[0.2.6]: https://github.com/ZenAppDev/zenpie/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/ZenAppDev/zenpie/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/ZenAppDev/zenpie/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/ZenAppDev/zenpie/compare/v0.2.2...v0.2.3
