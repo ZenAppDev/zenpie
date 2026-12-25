@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use zenpie_decl::{AgentLaunchSpec, SyncPlan};
+use zenpie_host::bus::CallContext;
 use zenpie_host::discovery::{self, InstallState};
 use zenpie_host::wasm::{FsLocalProbe, LocalProbe};
 use zenpie_host::{
@@ -69,7 +70,11 @@ impl LocalHost {
         })
     }
 
-    fn probe_manifest_binary(probe: &FsLocalProbe, manifest: &Manifest) -> (bool, Option<String>) {
+    fn probe_agent(
+        probe: &FsLocalProbe,
+        manifest: &Manifest,
+        probe_paths: &[String],
+    ) -> (bool, Option<String>) {
         for binary in &manifest.capabilities.probe_binaries {
             if let Ok(Some(val)) = probe.probe_binary(&manifest.capabilities, binary) {
                 let path = val
@@ -79,12 +84,52 @@ impl LocalHost {
                 return (true, path);
             }
         }
+        if let Some(path) = probe.probe_path_candidates(probe_paths) {
+            return (true, Some(path.display().to_string()));
+        }
         (false, None)
+    }
+
+    async fn resolve_agent_probe_paths(
+        &self,
+        records: &BTreeMap<String, Record>,
+    ) -> BTreeMap<String, Vec<String>> {
+        let mut out = BTreeMap::new();
+        for (id, rec) in records {
+            let Some(manifest) = rec
+                .candidate
+                .as_ref()
+                .map(|c| &c.manifest)
+                .or(rec.rejected_manifest.as_ref())
+            else {
+                continue;
+            };
+            if !manifest.modules.iter().any(|m| m.slot == Slot::Agent) {
+                continue;
+            }
+            let paths = if let Some(spec_paths) = read_declarative_probe_paths(&rec.dir) {
+                spec_paths
+            } else if rec.state == LocalState::Active {
+                self.loader
+                    .call_cached_metadata(id, &CallContext::host(), "agent", "list-agents", b"{}")
+                    .await
+                    .ok()
+                    .map(|val| parse_list_agents_probe_paths(&val))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if !paths.is_empty() {
+                out.insert(id.clone(), paths);
+            }
+        }
+        out
     }
 
     fn compute_agent_detections(
         probe: &FsLocalProbe,
         records: &BTreeMap<String, Record>,
+        probe_paths_map: &BTreeMap<String, Vec<String>>,
     ) -> BTreeMap<String, (bool, Option<String>)> {
         let mut out = BTreeMap::new();
         for (id, rec) in records {
@@ -97,7 +142,11 @@ impl LocalHost {
                 continue;
             };
             if manifest.modules.iter().any(|m| m.slot == Slot::Agent) {
-                out.insert(id.clone(), Self::probe_manifest_binary(probe, manifest));
+                let paths = probe_paths_map
+                    .get(id)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                out.insert(id.clone(), Self::probe_agent(probe, manifest, paths));
             }
         }
         out
@@ -115,6 +164,7 @@ impl LocalHost {
     }
 
     pub fn redetect_agents(&self) -> BTreeMap<String, (bool, Option<String>)> {
+        self.probe.invalidate_cache();
         let manifests: Vec<(String, Manifest)> = lock(&self.records)
             .iter()
             .filter_map(|(id, rec)| {
@@ -130,9 +180,14 @@ impl LocalHost {
                     .then(|| (id.clone(), manifest.clone()))
             })
             .collect();
+        let probe_paths_map = lock(&self.agent_probe_paths).clone();
         let mut out = BTreeMap::new();
         for (id, manifest) in manifests {
-            out.insert(id, Self::probe_manifest_binary(&self.probe, &manifest));
+            let paths = probe_paths_map
+                .get(&id)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            out.insert(id, Self::probe_agent(&self.probe, &manifest, paths));
         }
         *lock(&self.agent_detections) = out.clone();
         out
@@ -306,8 +361,10 @@ impl LocalHost {
                 self.loader.deactivate(id).await;
             }
         }
-        let detections = Self::compute_agent_detections(&self.probe, &records);
+        let agent_probe_paths = self.resolve_agent_probe_paths(&records).await;
+        let detections = Self::compute_agent_detections(&self.probe, &records, &agent_probe_paths);
         *lock(&self.records) = records;
+        *lock(&self.agent_probe_paths) = agent_probe_paths;
         *lock(&self.agent_detections) = detections;
         self.settings.set_active_skills(self.skills_hub());
         Ok(())
@@ -849,6 +906,53 @@ struct ParsedListAgentsLaunchMeta {
     binary: Option<String>,
     probe_paths: Vec<String>,
     agent_key_id: Option<String>,
+}
+
+fn read_declarative_probe_paths(dir: &Path) -> Option<Vec<String>> {
+    let bytes = std::fs::read(dir.join("assets").join("spec.json")).ok()?;
+    let val: Value = zenpie_x::json::from_slice(&bytes).ok()?;
+    Some(
+        val.get("probe_paths")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    )
+}
+
+fn parse_list_agents_probe_paths(value: &Value) -> Vec<String> {
+    let items: Vec<&Value> = if let Some(arr) = value.as_array() {
+        arr.iter().collect()
+    } else if let Some(arr) = value.get("agents").and_then(Value::as_array) {
+        arr.iter().collect()
+    } else if value.is_object() {
+        vec![value]
+    } else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        for raw in item
+            .get("probe_paths")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !out.iter().any(|existing| existing == raw) {
+                out.push(raw.to_string());
+            }
+        }
+    }
+    out
 }
 
 fn parse_list_agents_launch_meta(

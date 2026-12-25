@@ -5,6 +5,7 @@
 ### Fixed
 
 - 托盘面板底部和右键菜单会根据主窗口状态切换「打开主窗口」和「关闭主窗口」；关闭主窗口不影响托盘和本地服务。
+- 修复桌面版 AI 工具（如 OpenCode Desktop / OpenCode Rune、Freehand Desktop）未被检测导致提示「本机未安装」的问题：宿主探测接入插件声明的 `probe_paths`，支持 Windows / macOS / Linux 桌面端安装目录与 Windows 卸载注册表自定义安装路径，并在重新检测时刷新本地缓存。
 
 ## [0.2.6] - 2026-12-25
 
