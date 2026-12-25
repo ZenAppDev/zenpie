@@ -370,7 +370,7 @@ impl ShellView {
                         } else {
                             &row.slots[..]
                         };
-                        plugin_icon_tile(ui, &p, &row.id, icon, slots, row.active);
+                        plugin_icon_tile(ui, &p, icon, slots, row.active);
                         ui.column().w_fill().gap(4.0).show(|ui| {
                             ui.flow().w_fill().items_center().gap(7.0).show(|ui| {
                                 let fg = if selected {

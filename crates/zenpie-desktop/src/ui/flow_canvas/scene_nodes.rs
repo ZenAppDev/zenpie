@@ -17,6 +17,7 @@ struct NodePaintStyle {
     dark: bool,
     pill_fill: Color,
     rim: Color,
+    ink: Color,
     muted: Color,
 }
 
@@ -60,54 +61,61 @@ fn paint_node_shell(
     let badge_s = 22.0;
     let bx0 = bounds.0 + 8.0;
     let by0 = badge_y - badge_s * 0.5;
-    let badge_bounds = (bx0, by0, bx0 + badge_s, by0 + badge_s);
-    let tint = icon.map_or(st.muted, |ic| ic.tint);
-    let badge_fill = tint.alpha((if st.dark { 0.16 } else { 0.10 }) * opacity);
-    let badge_border = if state.is_live || is_hov {
-        accent_line.alpha((if st.dark { 0.40 } else { 0.30 }) * opacity)
-    } else {
-        tint.alpha((if st.dark { 0.22 } else { 0.14 }) * opacity)
-    };
-    paint_rounded_pill(
-        painter,
-        badge_bounds,
-        6.0,
-        badge_fill,
-        0.8,
-        badge_border,
-        None,
-    );
-    let icon_fg = tint.alpha(opacity);
     if let Some(parsed) = icon.and_then(|ic| ic.parsed.as_ref()) {
-        let icon_s = 13.5;
+        let icon_s = 18.0;
         let ix = bx0 + (badge_s - icon_s) * 0.5;
         let iy = by0 + (badge_s - icon_s) * 0.5;
-        parsed.paint_in_rect(painter, ix, iy, icon_s, icon_s, icon_fg);
-    } else if let Some(ch) = icon.and_then(|ic| ic.monogram) {
-        let mut buf = [0u8; 4];
-        let glyph = ch.encode_utf8(&mut buf);
-        paint_canvas_label(
-            painter,
-            Vec2::new(bx0 + badge_s * 0.5, badge_y),
-            glyph,
-            CanvasLabelStyle {
-                mono: false,
-                size_px: 10.5,
-                weight: weight(600),
-                color: icon_fg,
-                align: CanvasAlign::Center,
-                tabular: false,
-            },
-        );
+        parsed.paint_in_rect(painter, ix, iy, icon_s, icon_s, st.ink.alpha(opacity));
     } else {
-        paint_disc(
+        let badge_bounds = (bx0, by0, bx0 + badge_s, by0 + badge_s);
+        let badge_fill = st
+            .muted
+            .alpha((if st.dark { 0.14 } else { 0.09 }) * opacity);
+        let badge_border = if state.is_live || is_hov {
+            accent_line.alpha((if st.dark { 0.40 } else { 0.30 }) * opacity)
+        } else {
+            st.rim.alpha(st.rim.a * opacity)
+        };
+        paint_rounded_pill(
             painter,
-            Vec2::new(bx0 + badge_s * 0.5, badge_y),
-            3.2,
-            st.muted.alpha(0.65 * opacity),
-            0.0,
-            clear,
+            badge_bounds,
+            6.0,
+            badge_fill,
+            0.8,
+            badge_border,
+            None,
         );
+        if let Some(ch) = icon.and_then(|ic| ic.monogram) {
+            let mut buf = [0u8; 4];
+            let glyph = ch.encode_utf8(&mut buf);
+            let mono_fg = if state.is_live || is_hov {
+                accent_line
+            } else {
+                st.muted
+            };
+            paint_canvas_label(
+                painter,
+                Vec2::new(bx0 + badge_s * 0.5, badge_y),
+                glyph,
+                CanvasLabelStyle {
+                    mono: false,
+                    size_px: 10.5,
+                    weight: weight(600),
+                    color: mono_fg.alpha(opacity),
+                    align: CanvasAlign::Center,
+                    tabular: false,
+                },
+            );
+        } else {
+            paint_disc(
+                painter,
+                Vec2::new(bx0 + badge_s * 0.5, badge_y),
+                3.2,
+                st.muted.alpha(0.65 * opacity),
+                0.0,
+                clear,
+            );
+        }
     }
     if state.is_live {
         let ind = Vec2::new(bx0 + badge_s - 1.0, by0 + badge_s - 1.0);
@@ -363,6 +371,7 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
         dark,
         pill_fill,
         rim: medallion_rim,
+        ink,
         muted: muted_ink,
     };
     let hovered_agent = match scene.hovered {

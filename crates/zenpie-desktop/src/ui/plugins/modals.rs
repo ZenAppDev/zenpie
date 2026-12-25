@@ -73,7 +73,7 @@ impl ShellView {
             scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
                 tonal_card(ui, &p).p(12.0).show(|ui| {
                     ui.row().w_fill().min_w(0.0).items_center().gap(10.0).show(|ui| {
-                        plugin_icon_tile(ui, &p, &model.id, remove_icon.as_deref(), &model.slots, model.active);
+                        plugin_icon_tile(ui, &p, remove_icon.as_deref(), &model.slots, model.active);
                         ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                             label(ui, type_scale::GROUP, p.text_primary, format!("{display_name}  v{}", model.version)).w_fill();
                             label(ui, type_scale::SUB, p.text_secondary, format!("分类：{} · 运行环境：{} · ID：{}", PluginCategory::slot_label(&model.slots), model.host.label(), model.id)).w_fill();
@@ -277,7 +277,7 @@ impl ShellView {
                         .items_center()
                         .gap(10.0)
                         .show(|ui| {
-                            plugin_icon_tile(ui, &p, plugin_id, icon_svg.as_deref(), &slots, true);
+                            plugin_icon_tile(ui, &p, icon_svg.as_deref(), &slots, true);
                             label(ui, type_scale::GROUP, p.text_primary, &title).w_fill();
                         });
                     close_clicked |= ui

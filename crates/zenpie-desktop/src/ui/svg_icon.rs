@@ -2,7 +2,9 @@ pub mod path;
 
 use self::path::{PathData, PathSeg, parse_path_d, parse_points_list};
 use super::components::c;
-use cpui::{Color, FillRule, LineCap, LineJoin, Path, StrokeStyle, Ui};
+use cpui::{
+    Color, ColorStop, FillRule, GradientShape, LineCap, LineJoin, Path, Rect, StrokeStyle, Ui,
+};
 use cpui_icons::IconName;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -101,6 +103,13 @@ pub enum SvgPaint {
     None,
     CurrentColor,
     Fixed(Color),
+    Gradient(usize),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SvgGradient {
+    pub shape: GradientShape,
+    pub stops: Vec<ColorStop>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -144,6 +153,7 @@ pub struct SvgShape {
 pub struct ParsedSvgIcon {
     pub view_box: (f32, f32, f32, f32),
     pub shapes: Vec<SvgShape>,
+    pub gradients: Vec<SvgGradient>,
 }
 
 impl ParsedSvgIcon {
@@ -188,25 +198,40 @@ impl ParsedSvgIcon {
         for shape in &self.shapes {
             let xf = view_xf * shape.style.transform;
             path.clear();
+            let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
+            let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+            let mut track_pt = |x: f32, y: f32| {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            };
             for &seg in &shape.path.segs {
                 match seg {
                     PathSeg::MoveTo(x, y) => {
                         let (x, y) = xf.map_point(x, y);
+                        track_pt(x, y);
                         path.move_to(x, y);
                     }
                     PathSeg::LineTo(x, y) => {
                         let (x, y) = xf.map_point(x, y);
+                        track_pt(x, y);
                         path.line_to(x, y);
                     }
                     PathSeg::QuadTo(cx, cy, x, y) => {
                         let (cx, cy) = xf.map_point(cx, cy);
                         let (x, y) = xf.map_point(x, y);
+                        track_pt(cx, cy);
+                        track_pt(x, y);
                         path.quad_to(cx, cy, x, y);
                     }
                     PathSeg::CubicTo(a, b, c, d, x, y) => {
                         let (a, b) = xf.map_point(a, b);
                         let (c, d) = xf.map_point(c, d);
                         let (x, y) = xf.map_point(x, y);
+                        track_pt(a, b);
+                        track_pt(c, d);
+                        track_pt(x, y);
                         path.cubic_to(a, b, c, d, x, y);
                     }
                     PathSeg::Close => {
@@ -218,26 +243,100 @@ impl ParsedSvgIcon {
                 continue;
             }
             let alpha = shape.style.opacity.clamp(0.0, 1.0);
-            if let Some(col) = resolve_paint(
-                shape.style.fill,
-                current_color,
-                alpha * shape.style.fill_opacity.clamp(0.0, 1.0),
-            ) {
-                painter.fill_path(&path, shape.style.fill_rule, col);
+            let fill_alpha = alpha * shape.style.fill_opacity.clamp(0.0, 1.0);
+            if fill_alpha > 0.001 {
+                match shape.style.fill {
+                    SvgPaint::Gradient(idx) => {
+                        if let Some(grad) = self.gradients.get(idx)
+                            && !grad.stops.is_empty()
+                        {
+                            let area = if min_x.is_finite() {
+                                Rect::new(
+                                    min_x,
+                                    min_y,
+                                    (max_x - min_x).max(1.0),
+                                    (max_y - min_y).max(1.0),
+                                )
+                            } else {
+                                Rect::new(ox, oy, w, h)
+                            };
+                            let grad_shape = transform_gradient_shape(grad.shape, xf);
+                            if fill_alpha >= 0.999 {
+                                painter.fill_path_gradient(
+                                    &path,
+                                    shape.style.fill_rule,
+                                    grad_shape,
+                                    &grad.stops,
+                                    area,
+                                );
+                            } else {
+                                let stops: Vec<ColorStop> = grad
+                                    .stops
+                                    .iter()
+                                    .map(|st| {
+                                        ColorStop::new(
+                                            st.color.alpha(st.color.a * fill_alpha),
+                                            st.at,
+                                        )
+                                    })
+                                    .collect();
+                                painter.fill_path_gradient(
+                                    &path,
+                                    shape.style.fill_rule,
+                                    grad_shape,
+                                    &stops,
+                                    area,
+                                );
+                            }
+                        }
+                    }
+                    paint => {
+                        if let Some(col) = resolve_paint(paint, current_color, fill_alpha) {
+                            painter.fill_path(&path, shape.style.fill_rule, col);
+                        }
+                    }
+                }
             }
-            if shape.style.stroke_width > 0.0
-                && let Some(col) = resolve_paint(
-                    shape.style.stroke,
+            if shape.style.stroke_width > 0.0 {
+                let stroke_paint = match shape.style.stroke {
+                    SvgPaint::Gradient(idx) => self
+                        .gradients
+                        .get(idx)
+                        .and_then(|g| g.stops.first())
+                        .map_or(SvgPaint::None, |s| SvgPaint::Fixed(s.color)),
+                    other => other,
+                };
+                if let Some(col) = resolve_paint(
+                    stroke_paint,
                     current_color,
                     alpha * shape.style.stroke_opacity.clamp(0.0, 1.0),
-                )
-            {
-                let style = StrokeStyle::new((shape.style.stroke_width * xf.avg_scale()).max(0.5))
-                    .cap(shape.style.stroke_linecap)
-                    .join(shape.style.stroke_linejoin);
-                painter.stroke_path(&path, style, col);
+                ) {
+                    let style =
+                        StrokeStyle::new((shape.style.stroke_width * xf.avg_scale()).max(0.5))
+                            .cap(shape.style.stroke_linecap)
+                            .join(shape.style.stroke_linejoin);
+                    painter.stroke_path(&path, style, col);
+                }
             }
         }
+    }
+}
+
+fn transform_gradient_shape(shape: GradientShape, xf: Affine2D) -> GradientShape {
+    match shape {
+        GradientShape::Linear(angle)
+            if xf.b.abs() > 1e-4 || xf.c.abs() > 1e-4 || xf.a < 0.0 || xf.d < 0.0 =>
+        {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            let (ux, uy) = (sin, -cos);
+            let (tx, ty) = (xf.a * ux + xf.c * uy, xf.b * ux + xf.d * uy);
+            if tx.abs() <= 1e-6 && ty.abs() <= 1e-6 {
+                shape
+            } else {
+                GradientShape::Linear(tx.atan2(-ty).to_degrees().rem_euclid(360.0))
+            }
+        }
+        other => other,
     }
 }
 
@@ -246,14 +345,14 @@ pub fn resolve_paint(paint: SvgPaint, current_color: Color, opacity: f32) -> Opt
         return None;
     }
     let col = match paint {
-        SvgPaint::None => return None,
+        SvgPaint::None | SvgPaint::Gradient(_) => return None,
         SvgPaint::CurrentColor => current_color,
         SvgPaint::Fixed(c) => c,
     };
     Some(if opacity >= 0.999 {
         col
     } else {
-        col.alpha(opacity)
+        col.alpha(col.a * opacity)
     })
 }
 
@@ -315,81 +414,6 @@ pub fn render_svg_icon(ui: &mut Ui<'_>, svg: &str, icon_size: f32, color: u32) -
     true
 }
 
-pub fn plugin_brand_color(plugin_id: &str) -> Option<u32> {
-    let t = plugin_id.trim();
-    let id = t.strip_prefix("agent-").unwrap_or(t);
-    Some(match id {
-        "claude" | "provider-anthropic" => 0xD97757,
-        "provider-codex" | "codex" | "provider-openai" => 0x10A37F,
-        "provider-deepseek" | "dsh" => 0x4D6BFE,
-        "agy" => 0x4285F4,
-        "omp" | "tools-media-gen" => 0xEC4899,
-        "opencode" | "router-core" => 0x8B5CF6,
-        "pi" => 0xF97316,
-        "zed" => 0x084CCF,
-        "aider" => 0x10B981,
-        "cline" => 0x6366F1,
-        "copilot-cli" => 0x6E40C9,
-        "crush" => 0xEC4899,
-        "cursor" => 0x334155,
-        "gemini-cli" => 0x3186FF,
-        "goose" => 0x0EA5E9,
-        "kimi-cli" => 0x4F6BFF,
-        "kiro-crew" => 0x9046FF,
-        "qwen-cli" => 0x6336E7,
-        "roo" => 0x7C3AED,
-        "trae" => 0x14B8A6,
-        "provider-302ai" => 0x8E44AD,
-        "provider-aihubmix" | "tools-web-search" => 0x3B82F6,
-        "provider-azure" => 0x0078D4,
-        "provider-baidu" => 0x2932E1,
-        "provider-copilot" => 0x6E40C9,
-        "provider-custom" => 0x64748B,
-        "provider-fireworks" => 0x6B46C1,
-        "provider-gemini" => 0x3186FF,
-        "provider-glm" => 0x3859FF,
-        "provider-groq" => 0xF55036,
-        "provider-kimi" => 0x4F6BFF,
-        "provider-kiro" => 0x9046FF,
-        "provider-mimo" => 0xFF6900,
-        "provider-minimax" => 0xE2167E,
-        "provider-mistral" => 0xFF8205,
-        "provider-modelscope" => 0x624AFF,
-        "provider-nebius" => 0x00D1B2,
-        "provider-nvidia" => 0x76B900,
-        "provider-ollama" | "provider-xai" | "tools-git-sync" => 0x6B7280,
-        "provider-opendesign" | "provider-zenmux" => 0x6366F1,
-        "provider-openrouter" => 0x7C3AED,
-        "provider-qwen" => 0x6336E7,
-        "provider-siliconflow" => 0x6E29F6,
-        "provider-stepfun" => 0x2563EB,
-        "provider-tencent" | "provider-volcengine" => 0x006EFF,
-        "provider-together" => 0x0F6FFF,
-        "provider-vercel" => 0x475569,
-        "provider-voyage" => 0x0070F3,
-        "mcp-hub" => 0x6D28D9,
-        "protocol-bridge" | "tools-model-catalog" => 0x0EA5E9,
-        "skills-hub" => 0xF59E0B,
-        "middleware-redact" => 0xDC2626,
-        "observer-budget" => 0x10B981,
-        "observer-otel" => 0x425CC7,
-        "observer-usage" => 0x06B6D4,
-        _ => return None,
-    })
-}
-
-pub fn plugin_icon_tint(
-    plugin_id: &str,
-    palette: &crate::tokens::Palette,
-    svg: Option<&str>,
-) -> u32 {
-    if svg.is_some() {
-        plugin_brand_color(plugin_id).unwrap_or(palette.accent_text())
-    } else {
-        palette.text_primary
-    }
-}
-
 pub fn render_plugin_icon(
     ui: &mut Ui<'_>,
     svg: Option<&str>,
@@ -408,13 +432,11 @@ pub fn render_plugin_icon(
 pub fn plugin_icon_badge(
     ui: &mut Ui<'_>,
     p: &crate::tokens::Palette,
-    plugin_id: &str,
     svg: Option<&str>,
     fallback: IconName,
     icon_size: f32,
 ) {
-    let tint = plugin_icon_tint(plugin_id, p, svg);
-    render_plugin_icon(ui, svg, fallback, icon_size, tint);
+    render_plugin_icon(ui, svg, fallback, icon_size, p.text_primary);
 }
 
 #[derive(Debug)]
@@ -550,15 +572,185 @@ pub fn tokenize_xml(input: &str) -> Vec<XmlToken<'_>> {
     tokens
 }
 
+fn document_view_box(tokens: &[XmlToken<'_>]) -> (f32, f32, f32, f32) {
+    for tok in tokens {
+        if let XmlToken::Start { name, attrs, .. } = tok
+            && name.eq_ignore_ascii_case("svg")
+        {
+            let view_box = find_attr(attrs, "viewBox")
+                .or_else(|| find_attr(attrs, "viewbox"))
+                .and_then(parse_view_box);
+            let svg_w = find_attr(attrs, "width").and_then(parse_length);
+            let svg_h = find_attr(attrs, "height").and_then(parse_length);
+            return view_box.unwrap_or((
+                0.0,
+                0.0,
+                svg_w.filter(|&v| v > 0.0).unwrap_or(24.0),
+                svg_h.filter(|&v| v > 0.0).unwrap_or(24.0),
+            ));
+        }
+    }
+    (0.0, 0.0, 24.0, 24.0)
+}
+
+fn collect_svg_gradients(
+    tokens: &[XmlToken<'_>],
+    (vw, vh): (f32, f32),
+) -> (HashMap<String, Option<usize>>, Vec<SvgGradient>) {
+    struct PendingGradient {
+        id: String,
+        shape: GradientShape,
+        stops: Vec<(Option<Color>, f32, f32)>,
+        last_offset: f32,
+        has_explicit_color: bool,
+    }
+
+    let mut ids = HashMap::new();
+    let mut gradients = Vec::new();
+    let mut current: Option<PendingGradient> = None;
+
+    for tok in tokens {
+        match tok {
+            XmlToken::Start {
+                name,
+                attrs,
+                self_closing,
+            } => {
+                let tag = name.to_ascii_lowercase();
+                if matches!(tag.as_str(), "lineargradient" | "radialgradient") {
+                    if *self_closing {
+                        continue;
+                    }
+                    let id = find_attr(attrs, "id")
+                        .map(str::trim)
+                        .unwrap_or_default()
+                        .to_string();
+                    let shape = if tag == "radialgradient" {
+                        GradientShape::Radial
+                    } else {
+                        let user_space = find_attr(attrs, "gradientUnits")
+                            .is_some_and(|u| u.trim().eq_ignore_ascii_case("userSpaceOnUse"));
+                        let parse_coord = |key: &str, default_val: f32, axis_len: f32| -> f32 {
+                            let Some(raw) = find_attr(attrs, key) else {
+                                return default_val;
+                            };
+                            let t = raw.trim();
+                            if let Some(pct) = t.strip_suffix('%') {
+                                pct.trim()
+                                    .parse::<f32>()
+                                    .ok()
+                                    .filter(|v| v.is_finite())
+                                    .map_or(default_val, |v| {
+                                        (v / 100.0) * if user_space { axis_len } else { 1.0 }
+                                    })
+                            } else {
+                                parse_length(t).unwrap_or(default_val)
+                            }
+                        };
+                        let x1 = parse_coord("x1", 0.0, vw);
+                        let y1 = parse_coord("y1", 0.0, vh);
+                        let x2 = parse_coord("x2", if user_space { vw } else { 1.0 }, vw);
+                        let y2 = parse_coord("y2", 0.0, vh);
+                        let (dx, dy) = (x2 - x1, y2 - y1);
+                        let angle = if dx.abs() <= 1e-6 && dy.abs() <= 1e-6 {
+                            90.0
+                        } else {
+                            dx.atan2(-dy).to_degrees().rem_euclid(360.0)
+                        };
+                        GradientShape::Linear(angle)
+                    };
+                    current = Some(PendingGradient {
+                        id,
+                        shape,
+                        stops: Vec::new(),
+                        last_offset: 0.0,
+                        has_explicit_color: false,
+                    });
+                } else if tag == "stop"
+                    && let Some(grad) = current.as_mut()
+                {
+                    let mut stop_color: Option<Color> = None;
+                    let mut stop_opacity: f32 = 1.0;
+                    let mut apply_stop_prop = |k: &str, v: &str| {
+                        if k.eq_ignore_ascii_case("stop-color") {
+                            if let Some(SvgPaint::Fixed(col)) = parse_paint(v) {
+                                stop_color = Some(col);
+                            }
+                        } else if k.eq_ignore_ascii_case("stop-opacity")
+                            && let Some(o) = parse_opacity(v)
+                        {
+                            stop_opacity = o;
+                        }
+                    };
+                    for &(k, v) in attrs {
+                        if k.eq_ignore_ascii_case("style") {
+                            for decl in v.split(';') {
+                                if let Some((pk, pv)) = decl.split_once(':') {
+                                    apply_stop_prop(pk.trim(), pv.trim());
+                                }
+                            }
+                        } else {
+                            apply_stop_prop(k, v.trim());
+                        }
+                    }
+                    let offset = find_attr(attrs, "offset")
+                        .and_then(parse_opacity)
+                        .unwrap_or(grad.last_offset)
+                        .max(grad.last_offset);
+                    grad.last_offset = offset;
+                    if stop_color.is_some() {
+                        grad.has_explicit_color = true;
+                    }
+                    grad.stops.push((stop_color, stop_opacity, offset));
+                }
+            }
+            XmlToken::End { name } => {
+                if (name.eq_ignore_ascii_case("lineargradient")
+                    || name.eq_ignore_ascii_case("radialgradient"))
+                    && let Some(grad) = current.take()
+                    && !grad.id.is_empty()
+                    && !grad.stops.is_empty()
+                {
+                    if grad.has_explicit_color {
+                        let stops = grad
+                            .stops
+                            .into_iter()
+                            .map(|(col, opacity, offset)| {
+                                let base = col.unwrap_or_else(|| Color::hex(0x000000));
+                                ColorStop::new(base.alpha(base.a * opacity), offset)
+                            })
+                            .collect();
+                        let idx = gradients.len();
+                        gradients.push(SvgGradient {
+                            shape: grad.shape,
+                            stops,
+                        });
+                        ids.insert(grad.id, Some(idx));
+                    } else {
+                        // Opacity-only shadow overlays cannot be faithfully positioned without
+                        // full userSpaceOnUse start/end projection; skip explicitly as None so
+                        // callers never fall back to painting CurrentColor or an inherited fill.
+                        ids.insert(grad.id, None);
+                    }
+                }
+            }
+        }
+    }
+
+    (ids, gradients)
+}
+
 pub fn parse_svg_document(svg: &str) -> Option<ParsedSvgIcon> {
+    let tokens = tokenize_xml(svg);
+    let vb = document_view_box(&tokens);
+    let (gradient_ids, gradients) = collect_svg_gradients(&tokens, (vb.2, vb.3));
     let mut style_stack: Vec<(&str, SvgStyle)> = Vec::new();
     let mut skip_depth = 0usize;
-    let (mut view_box, mut svg_w, mut svg_h) = (None, None, None);
     let mut shapes = Vec::new();
     let num_attr =
         |attrs: &[(&str, &str)], k: &str| find_attr(attrs, k).and_then(parse_length).unwrap_or(0.0);
 
-    for tok in tokenize_xml(svg) {
+    for tok in &tokens {
         match tok {
             XmlToken::Start {
                 name,
@@ -574,7 +766,15 @@ pub fn parse_svg_document(svg: &str) -> Option<ParsedSvgIcon> {
                 let tag = name.to_ascii_lowercase();
                 if matches!(
                     tag.as_str(),
-                    "title" | "desc" | "metadata" | "defs" | "clippath" | "mask" | "style"
+                    "title"
+                        | "desc"
+                        | "metadata"
+                        | "defs"
+                        | "clippath"
+                        | "mask"
+                        | "style"
+                        | "lineargradient"
+                        | "radialgradient"
                 ) {
                     if !self_closing {
                         skip_depth = 1;
@@ -584,66 +784,59 @@ pub fn parse_svg_document(svg: &str) -> Option<ParsedSvgIcon> {
                 let mut cur = style_stack
                     .last()
                     .map_or_else(SvgStyle::default, |(_, s)| *s);
-                apply_style_attrs(&mut cur, &attrs);
+                apply_style_attrs_with_gradients(&mut cur, attrs, &gradient_ids);
                 let mut push_path = |path: PathData| {
                     if !path.is_empty() {
                         shapes.push(SvgShape { path, style: cur });
                     }
                 };
                 match tag.as_str() {
-                    "svg" if view_box.is_none() => {
-                        view_box = find_attr(&attrs, "viewBox")
-                            .or_else(|| find_attr(&attrs, "viewbox"))
-                            .and_then(parse_view_box);
-                        svg_w = find_attr(&attrs, "width").and_then(parse_length);
-                        svg_h = find_attr(&attrs, "height").and_then(parse_length);
-                    }
                     "path" => {
-                        if let Some(d) = find_attr(&attrs, "d") {
+                        if let Some(d) = find_attr(attrs, "d") {
                             push_path(parse_path_d(d));
                         }
                     }
                     "rect" => {
                         let (rx_r, ry_r) = (
-                            find_attr(&attrs, "rx").and_then(parse_length),
-                            find_attr(&attrs, "ry").and_then(parse_length),
+                            find_attr(attrs, "rx").and_then(parse_length),
+                            find_attr(attrs, "ry").and_then(parse_length),
                         );
                         let (rx, ry) = (rx_r.or(ry_r).unwrap_or(0.0), ry_r.or(rx_r).unwrap_or(0.0));
                         let mut p = PathData::default();
                         p.push_rounded_rect(
-                            num_attr(&attrs, "x"),
-                            num_attr(&attrs, "y"),
-                            num_attr(&attrs, "width"),
-                            num_attr(&attrs, "height"),
+                            num_attr(attrs, "x"),
+                            num_attr(attrs, "y"),
+                            num_attr(attrs, "width"),
+                            num_attr(attrs, "height"),
                             rx,
                             ry,
                         );
                         push_path(p);
                     }
                     "circle" => {
-                        let r = num_attr(&attrs, "r");
+                        let r = num_attr(attrs, "r");
                         let mut p = PathData::default();
-                        p.push_ellipse(num_attr(&attrs, "cx"), num_attr(&attrs, "cy"), r, r);
+                        p.push_ellipse(num_attr(attrs, "cx"), num_attr(attrs, "cy"), r, r);
                         push_path(p);
                     }
                     "ellipse" => {
                         let mut p = PathData::default();
                         p.push_ellipse(
-                            num_attr(&attrs, "cx"),
-                            num_attr(&attrs, "cy"),
-                            num_attr(&attrs, "rx"),
-                            num_attr(&attrs, "ry"),
+                            num_attr(attrs, "cx"),
+                            num_attr(attrs, "cy"),
+                            num_attr(attrs, "rx"),
+                            num_attr(attrs, "ry"),
                         );
                         push_path(p);
                     }
                     "line" => {
                         let mut p = PathData::default();
-                        p.move_to(num_attr(&attrs, "x1"), num_attr(&attrs, "y1"));
-                        p.line_to(num_attr(&attrs, "x2"), num_attr(&attrs, "y2"));
+                        p.move_to(num_attr(attrs, "x1"), num_attr(attrs, "y1"));
+                        p.line_to(num_attr(attrs, "x2"), num_attr(attrs, "y2"));
                         push_path(p);
                     }
                     "polyline" | "polygon" => {
-                        if let Some(pts) = find_attr(&attrs, "points") {
+                        if let Some(pts) = find_attr(attrs, "points") {
                             push_path(parse_points_list(pts, tag == "polygon"));
                         }
                     }
@@ -667,18 +860,13 @@ pub fn parse_svg_document(svg: &str) -> Option<ParsedSvgIcon> {
             }
         }
     }
-    if shapes.is_empty() {
+    if shapes.is_empty() || vb.2 <= 0.0 || vb.3 <= 0.0 {
         return None;
     }
-    let vb = view_box.unwrap_or((
-        0.0,
-        0.0,
-        svg_w.filter(|&v| v > 0.0).unwrap_or(24.0),
-        svg_h.filter(|&v| v > 0.0).unwrap_or(24.0),
-    ));
-    (vb.2 > 0.0 && vb.3 > 0.0).then_some(ParsedSvgIcon {
+    Some(ParsedSvgIcon {
         view_box: vb,
         shapes,
+        gradients,
     })
 }
 
@@ -690,20 +878,39 @@ pub fn find_attr<'a>(attrs: &[(&'a str, &'a str)], key: &str) -> Option<&'a str>
 }
 
 pub fn apply_style_attrs(style: &mut SvgStyle, attrs: &[(&str, &str)]) {
+    let empty = HashMap::new();
+    apply_style_attrs_with_gradients(style, attrs, &empty);
+}
+
+fn apply_style_attrs_with_gradients(
+    style: &mut SvgStyle,
+    attrs: &[(&str, &str)],
+    gradient_ids: &HashMap<String, Option<usize>>,
+) {
     for &(k, v) in attrs {
         if k.eq_ignore_ascii_case("style") {
             for decl in v.split(';') {
                 if let Some((pk, pv)) = decl.split_once(':') {
-                    apply_single_style(style, pk.trim(), pv.trim());
+                    apply_single_style_with_gradients(style, pk.trim(), pv.trim(), gradient_ids);
                 }
             }
         } else {
-            apply_single_style(style, k, v.trim());
+            apply_single_style_with_gradients(style, k, v.trim(), gradient_ids);
         }
     }
 }
 
 pub fn apply_single_style(style: &mut SvgStyle, key: &str, val: &str) {
+    let empty = HashMap::new();
+    apply_single_style_with_gradients(style, key, val, &empty);
+}
+
+fn apply_single_style_with_gradients(
+    style: &mut SvgStyle,
+    key: &str,
+    val: &str,
+    gradient_ids: &HashMap<String, Option<usize>>,
+) {
     if val.is_empty() || val.eq_ignore_ascii_case("inherit") {
         return;
     }
@@ -711,7 +918,7 @@ pub fn apply_single_style(style: &mut SvgStyle, key: &str, val: &str) {
     let v = val.to_ascii_lowercase();
     match k.as_str() {
         "fill" => {
-            if let Some(p) = parse_paint(val) {
+            if let Some(p) = parse_paint_with_gradients(val, gradient_ids) {
                 style.fill = p;
             }
         }
@@ -726,7 +933,7 @@ pub fn apply_single_style(style: &mut SvgStyle, key: &str, val: &str) {
             _ => {}
         },
         "stroke" => {
-            if let Some(p) = parse_paint(val) {
+            if let Some(p) = parse_paint_with_gradients(val, gradient_ids) {
                 style.stroke = p;
             }
         }
@@ -792,6 +999,37 @@ pub fn parse_length(val: &str) -> Option<f32> {
 pub fn parse_view_box(val: &str) -> Option<(f32, f32, f32, f32)> {
     let n = split_nums(val);
     (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0).then_some((n[0], n[1], n[2], n[3]))
+}
+
+fn parse_url_paint_ref(val: &str) -> Option<(&str, &str)> {
+    let t = val.trim();
+    let rest = (t.len() >= 4 && t[..4].eq_ignore_ascii_case("url(")).then(|| &t[4..])?;
+    let close = rest.find(')')?;
+    let inner = rest[..close].trim();
+    let fallback = rest[close + 1..].trim();
+    let unquoted = inner
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| inner.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(inner)
+        .trim();
+    let id = unquoted.strip_prefix('#').filter(|id| !id.is_empty())?;
+    Some((id, fallback))
+}
+
+fn parse_paint_with_gradients(
+    val: &str,
+    gradient_ids: &HashMap<String, Option<usize>>,
+) -> Option<SvgPaint> {
+    if let Some((id, fallback)) = parse_url_paint_ref(val) {
+        if let Some(entry) = gradient_ids.get(id) {
+            return Some(entry.map_or(SvgPaint::None, SvgPaint::Gradient));
+        }
+        return (!fallback.is_empty())
+            .then(|| parse_paint(fallback))
+            .flatten();
+    }
+    parse_paint(val)
 }
 
 pub fn parse_paint(val: &str) -> Option<SvgPaint> {
@@ -903,4 +1141,137 @@ pub fn parse_transform_list(input: &str) -> Affine2D {
         result = result * step;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linear_gradient_resolves_defs_before_and_after_shapes() {
+        let defs_after = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <path d="M0 0h24v24H0z" fill="#fff"/>
+            <path d="M3 3h18v18H3z" fill="url(#codex-grad)"/>
+            <defs>
+                <linearGradient gradientUnits="userSpaceOnUse" id="codex-grad" x1="12" x2="12" y1="3" y2="21">
+                    <stop stop-color="#B1A7FF"></stop>
+                    <stop offset=".5" stop-color="#7A9DFF"></stop>
+                    <stop offset="1" stop-color="#3941FF"></stop>
+                </linearGradient>
+            </defs>
+        </svg>"##;
+        let parsed = parse_svg_document(defs_after).expect("should parse defs-after SVG");
+        assert_eq!(parsed.gradients.len(), 1);
+        assert_eq!(parsed.shapes.len(), 2);
+        assert_eq!(parsed.shapes[1].style.fill, SvgPaint::Gradient(0));
+        match parsed.gradients[0].shape {
+            GradientShape::Linear(angle) => assert!((angle - 180.0).abs() < 0.5, "got {angle}"),
+            other => panic!("expected linear gradient, got {other:?}"),
+        }
+        assert_eq!(parsed.gradients[0].stops.len(), 3);
+
+        let defs_before = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <defs>
+                <linearGradient id="minimax-grad" x1="0%" x2="100%" y1="50%" y2="50%">
+                    <stop offset="0%" stop-color="#E2167E"/>
+                    <stop offset="100%" stop-color="#FE603C"/>
+                </linearGradient>
+            </defs>
+            <path d="M2 2h20v20H2z" fill="url(#minimax-grad)"/>
+        </svg>"##;
+        let parsed = parse_svg_document(defs_before).expect("should parse defs-before SVG");
+        assert_eq!(parsed.shapes[0].style.fill, SvgPaint::Gradient(0));
+        match parsed.gradients[0].shape {
+            GradientShape::Linear(angle) => assert!((angle - 90.0).abs() < 0.5, "got {angle}"),
+            other => panic!("expected linear gradient, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn shadow_only_gradient_resolves_to_none_even_without_inherited_none() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <path d="M2 2h10v20H2z" fill="#0078D4"/>
+            <g fill="#0078D4">
+                <path d="M12 2h10v20H12z" fill="url(#azure-shadow)"/>
+            </g>
+            <path d="M0 0h24v24H0z" fill="url(#azure-shadow)"/>
+            <defs>
+                <linearGradient id="azure-shadow" x1="14" x2="12" y1="15" y2="16">
+                    <stop stop-opacity=".3"/>
+                    <stop offset="1" stop-opacity="0"/>
+                </linearGradient>
+            </defs>
+        </svg>"##;
+        let parsed = parse_svg_document(svg).expect("should parse shadow-only SVG");
+        assert!(parsed.gradients.is_empty());
+        assert_eq!(parsed.shapes[1].style.fill, SvgPaint::None);
+        assert_eq!(parsed.shapes[2].style.fill, SvgPaint::None);
+    }
+
+    #[test]
+    fn mixed_default_black_stop_and_url_fallback_paint_resolve_cleanly() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <defs>
+                <linearGradient id="mixed" x1="0" x2="1" y1="0" y2="0">
+                    <stop stop-opacity="0.5"/>
+                    <stop offset="1" stop-color="#0078D4"/>
+                </linearGradient>
+            </defs>
+            <path d="M0 0h12v24H0z" fill="url(#mixed)"/>
+            <path d="M12 0h12v24H12z" fill="url(#missing) #D97757"/>
+        </svg>"##;
+        let parsed = parse_svg_document(svg).expect("should parse mixed/fallback SVG");
+        assert_eq!(parsed.gradients.len(), 1);
+        assert_eq!(parsed.gradients[0].stops.len(), 2);
+        assert_eq!(
+            parsed.gradients[0].stops[0].color,
+            Color::hex(0x000000).alpha(0.5)
+        );
+        assert_eq!(parsed.shapes[0].style.fill, SvgPaint::Gradient(0));
+        assert_eq!(
+            parsed.shapes[1].style.fill,
+            SvgPaint::Fixed(Color::hex(0xD97757))
+        );
+    }
+
+    #[test]
+    fn radial_gradient_and_quoted_url_and_style_stop_color() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <defs>
+                <radialGradient id="rg">
+                    <stop offset="0%" style="stop-color:#FF6900;stop-opacity:0.9"/>
+                    <stop offset="100%" style="stop-color:#FFFFFF"/>
+                </radialGradient>
+            </defs>
+            <circle cx="12" cy="12" r="10" fill="url('#rg')"/>
+        </svg>"##;
+        let parsed = parse_svg_document(svg).expect("should parse radial SVG");
+        assert_eq!(parsed.gradients.len(), 1);
+        assert_eq!(parsed.gradients[0].shape, GradientShape::Radial);
+        assert!((parsed.gradients[0].stops[0].color.a - 0.9).abs() < 1e-3);
+        assert_eq!(parsed.shapes[0].style.fill, SvgPaint::Gradient(0));
+    }
+
+    #[test]
+    fn resolve_paint_multiplies_source_alpha() {
+        let semi = Color::hex(0x4D6BFE).alpha(0.5);
+        let resolved = resolve_paint(SvgPaint::CurrentColor, semi, 0.5).expect("visible");
+        assert!((resolved.a - 0.25).abs() < 1e-4, "got {}", resolved.a);
+    }
+
+    #[test]
+    fn transform_gradient_shape_rotates_and_flips_linear_angle() {
+        let rotated =
+            transform_gradient_shape(GradientShape::Linear(180.0), Affine2D::rotate_deg(90.0));
+        match rotated {
+            GradientShape::Linear(a) => assert!((a - 270.0).abs() < 0.5, "got {a}"),
+            other => panic!("unexpected {other:?}"),
+        }
+        let flipped =
+            transform_gradient_shape(GradientShape::Linear(90.0), Affine2D::scale(-1.0, 1.0));
+        match flipped {
+            GradientShape::Linear(a) => assert!((a - 270.0).abs() < 0.5, "got {a}"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
 }

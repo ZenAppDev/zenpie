@@ -339,7 +339,6 @@ fn render_agent_grid_card(
                         plugin_icon_badge(
                             ui,
                             p,
-                            &row.plugin_id,
                             live.plugin_icon_svg(&row.plugin_id),
                             IconName::Terminal,
                             26.0,

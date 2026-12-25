@@ -373,7 +373,7 @@ fn render_quota_card_header(
                 .items_center()
                 .gap(10.0)
                 .show(|ui| {
-                    plugin_icon_badge(ui, p, &entry.plugin_id, icon_svg, IconName::Cpu, 24.0);
+                    plugin_icon_badge(ui, p, icon_svg, IconName::Cpu, 24.0);
                     ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                         label(ui, type_scale::GROUP, header.title_color, header.title)
                             .w_fill()
