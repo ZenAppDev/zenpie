@@ -188,6 +188,13 @@ impl TrayCoordinator {
         win_tray_anchor::hide_visible_popups();
     }
 
+    pub(super) fn dismiss_popups(&mut self, app: &mut AppControl<'_>) {
+        self.close_popups(app);
+        if self.lifecycle.is_tray_idle() {
+            self.set_idle(true);
+        }
+    }
+
     pub(super) fn dismiss_for_main(&mut self, app: &mut AppControl<'_>) {
         self.close_popups(app);
         self.dismiss_popover.store(false, Ordering::SeqCst);

@@ -295,7 +295,7 @@ impl TrayMenuView {
                     ui,
                     MenuItemSpec {
                         text: "仅退出界面",
-                        subtitle: Some("保持本地服务在后台运行"),
+                        subtitle: Some("保持托盘与本地服务在后台运行"),
                         fg: p.text_primary,
                         w: 500,
                         bg: None,
