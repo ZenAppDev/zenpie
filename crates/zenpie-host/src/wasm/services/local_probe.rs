@@ -18,6 +18,13 @@ struct BinIndex {
     entries: HashMap<String, PathBuf>,
 }
 
+#[cfg(windows)]
+#[derive(Debug, Default)]
+struct WinUninstallIndex {
+    built_at: Option<Instant>,
+    dirs: Vec<PathBuf>,
+}
+
 pub trait LocalProbe: Send + Sync + 'static {
     fn path_exists(&self, caps: &Capabilities, virtual_path: &str) -> Result<bool, PluginError>;
     fn read_text_file(
@@ -63,11 +70,16 @@ pub struct FsLocalProbe {
     home: PathBuf,
     config_dir: PathBuf,
     local_app_data: PathBuf,
+    roaming_app_data: PathBuf,
+    program_files: PathBuf,
+    program_files_x86: Option<PathBuf>,
     allow_system_app_dirs: bool,
     workspace: Option<PathBuf>,
     skills_dir: Option<PathBuf>,
     path_env: Option<std::ffi::OsString>,
     bin_index: Arc<Mutex<BinIndex>>,
+    #[cfg(windows)]
+    win_uninstall_index: Arc<Mutex<WinUninstallIndex>>,
 }
 
 use zenpie_x::default_os_config_dir as default_config_dir;
@@ -94,6 +106,131 @@ fn default_local_app_data_dir(home: &Path) -> PathBuf {
     home.join("AppData").join("Local")
 }
 
+fn default_roaming_app_data_dir(home: &Path) -> PathBuf {
+    if cfg!(windows)
+        && let Some(a) = std::env::var_os("APPDATA").filter(|v| !v.is_empty())
+    {
+        return PathBuf::from(a);
+    }
+    home.join("AppData").join("Roaming")
+}
+
+fn default_program_files_dir() -> PathBuf {
+    if cfg!(windows)
+        && let Some(p) = std::env::var_os("ProgramFiles").filter(|v| !v.is_empty())
+    {
+        return PathBuf::from(p);
+    }
+    PathBuf::from("C:\\Program Files")
+}
+
+fn default_program_files_x86_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return std::env::var_os("ProgramFiles(x86)")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+    }
+    None
+}
+
+fn strip_prefix_ci<'a>(raw: &'a str, prefix: &str) -> Option<&'a str> {
+    let n = prefix.len();
+    (raw.len() >= n && raw.is_char_boundary(n) && raw[..n].eq_ignore_ascii_case(prefix))
+        .then(|| &raw[n..])
+}
+
+fn is_safe_relative_probe(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.contains('\0')
+        && !rel.chars().any(char::is_control)
+        && rel
+            .split(['/', '\\'])
+            .all(|seg| !seg.is_empty() && seg != "..")
+}
+
+#[cfg(windows)]
+fn extract_registry_path(raw: &str, expect_exe: bool) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split_once('"').map_or(rest, |(head, _)| head)
+    } else if expect_exe {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(pos) = lower.find(".exe") {
+            &trimmed[..pos + 4]
+        } else {
+            trimmed.split(',').next().unwrap_or(trimmed)
+        }
+    } else {
+        trimmed
+    };
+    let cleaned = candidate.trim().trim_end_matches(['\\', '/']);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(cleaned);
+    if !path.is_absolute() {
+        return None;
+    }
+    if expect_exe {
+        path.parent().map(Path::to_path_buf)
+    } else {
+        Some(path)
+    }
+}
+
+#[cfg(windows)]
+fn query_windows_uninstall_dirs() -> Vec<PathBuf> {
+    let roots = [
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    ];
+    let mut dirs = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for root in roots {
+        let mut cmd = std::process::Command::new("reg.exe");
+        zenpie_x::process::configure_no_window(&mut cmd);
+        let Ok(output) = cmd.args(["query", root, "/s"]).output() else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            let (expect_exe, rest) = if let Some(r) = trimmed.strip_prefix("InstallLocation") {
+                (false, r)
+            } else if let Some(r) = trimmed.strip_prefix("DisplayIcon") {
+                (true, r)
+            } else if let Some(r) = trimmed.strip_prefix("UninstallString") {
+                (true, r)
+            } else {
+                continue;
+            };
+            let rest = rest.trim_start();
+            let Some(after_type) = rest
+                .strip_prefix("REG_SZ")
+                .or_else(|| rest.strip_prefix("REG_EXPAND_SZ"))
+            else {
+                continue;
+            };
+            if let Some(dir) = extract_registry_path(after_type, expect_exe)
+                && dir.is_dir()
+            {
+                let key = dir.to_string_lossy().to_ascii_lowercase();
+                if seen.insert(key) {
+                    dirs.push(dir);
+                }
+            }
+        }
+    }
+    dirs
+}
+
 impl FsLocalProbe {
     pub fn new(home: impl Into<PathBuf>) -> Self {
         let home = home.into();
@@ -101,12 +238,17 @@ impl FsLocalProbe {
         Self {
             config_dir: home.join(".config"),
             local_app_data: home.join("AppData").join("Local"),
+            roaming_app_data: home.join("AppData").join("Roaming"),
+            program_files: PathBuf::from("C:\\Program Files"),
+            program_files_x86: None,
             allow_system_app_dirs: false,
             home,
             workspace: None,
             skills_dir: Some(skills_dir),
             path_env: std::env::var_os("PATH"),
             bin_index: Arc::new(Mutex::new(BinIndex::default())),
+            #[cfg(windows)]
+            win_uninstall_index: Arc::new(Mutex::new(WinUninstallIndex::default())),
         }
     }
 
@@ -118,10 +260,169 @@ impl FsLocalProbe {
         Self {
             config_dir: default_config_dir(&home),
             local_app_data: default_local_app_data_dir(&home),
+            roaming_app_data: default_roaming_app_data_dir(&home),
+            program_files: default_program_files_dir(),
+            program_files_x86: default_program_files_x86_dir(),
             allow_system_app_dirs: true,
             skills_dir: Some(skills_dir),
             ..Self::new(home)
         }
+    }
+
+    pub fn invalidate_cache(&self) {
+        let mut guard = self
+            .bin_index
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.built_at = None;
+        guard.entries.clear();
+        #[cfg(windows)]
+        {
+            let mut win_guard = self
+                .win_uninstall_index
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            win_guard.built_at = None;
+            win_guard.dirs.clear();
+        }
+    }
+
+    fn expand_probe_path(&self, raw: &str) -> Option<PathBuf> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(char::is_control) {
+            return None;
+        }
+        let user_prefixes: [(&[&str], &Path); 3] = [
+            (&["~", "$HOME", "%USERPROFILE%", "$USERPROFILE"], &self.home),
+            (&["%LOCALAPPDATA%", "$LOCALAPPDATA"], &self.local_app_data),
+            (&["%APPDATA%", "$APPDATA"], &self.roaming_app_data),
+        ];
+        for (vars, base) in user_prefixes {
+            for var in vars {
+                if let Some(rest) = strip_prefix_ci(trimmed, var)
+                    && let Some(rel) = rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\'))
+                {
+                    if !is_safe_relative_probe(rel) {
+                        return None;
+                    }
+                    let mut out = base.to_path_buf();
+                    for seg in rel.split(['/', '\\']) {
+                        out.push(seg);
+                    }
+                    return Some(out);
+                }
+            }
+        }
+        if !self.allow_system_app_dirs {
+            return None;
+        }
+        for var in ["%ProgramFiles%", "$PROGRAMFILES"] {
+            if let Some(rest) = strip_prefix_ci(trimmed, var)
+                && let Some(rel) = rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\'))
+            {
+                if !is_safe_relative_probe(rel) {
+                    return None;
+                }
+                let mut out = self.program_files.clone();
+                for seg in rel.split(['/', '\\']) {
+                    out.push(seg);
+                }
+                return Some(out);
+            }
+        }
+        if let Some(pf86) = &self.program_files_x86 {
+            for var in ["%ProgramFiles(x86)%", "$PROGRAMFILES_X86"] {
+                if let Some(rest) = strip_prefix_ci(trimmed, var)
+                    && let Some(rel) = rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\'))
+                {
+                    if !is_safe_relative_probe(rel) {
+                        return None;
+                    }
+                    let mut out = pf86.clone();
+                    for seg in rel.split(['/', '\\']) {
+                        out.push(seg);
+                    }
+                    return Some(out);
+                }
+            }
+        }
+        if cfg!(unix)
+            && ["/Applications/", "/opt/", "/usr/"]
+                .iter()
+                .any(|prefix| trimmed.starts_with(prefix))
+            && !trimmed.split('/').any(|seg| seg == "..")
+        {
+            return Some(PathBuf::from(trimmed));
+        }
+        None
+    }
+
+    #[cfg(windows)]
+    fn windows_uninstall_dirs(&self) -> Vec<PathBuf> {
+        let now = Instant::now();
+        let mut guard = self
+            .win_uninstall_index
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard
+            .built_at
+            .is_none_or(|t| now.duration_since(t) >= BIN_INDEX_TTL)
+        {
+            guard.dirs = query_windows_uninstall_dirs();
+            guard.built_at = Some(now);
+        }
+        guard.dirs.clone()
+    }
+
+    #[cfg(windows)]
+    fn probe_windows_uninstall(&self, probe_paths: &[String]) -> Option<PathBuf> {
+        if !self.allow_system_app_dirs {
+            return None;
+        }
+        let mut exe_names: Vec<String> = Vec::new();
+        for raw in probe_paths {
+            let trimmed = raw.trim();
+            let Some(name) = trimmed.rsplit(['/', '\\']).next() else {
+                continue;
+            };
+            if name.to_ascii_lowercase().ends_with(".exe")
+                && !name.contains(['*', '?'])
+                && !exe_names.iter().any(|e| e.eq_ignore_ascii_case(name))
+            {
+                exe_names.push(name.to_string());
+            }
+        }
+        if exe_names.is_empty() {
+            return None;
+        }
+        for dir in self.windows_uninstall_dirs() {
+            for exe in &exe_names {
+                let direct = dir.join(exe);
+                if direct.is_file() {
+                    return Some(direct);
+                }
+                let in_resources = dir.join("resources").join(exe);
+                if in_resources.is_file() {
+                    return Some(in_resources);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn probe_path_candidates(&self, probe_paths: &[String]) -> Option<PathBuf> {
+        for raw in probe_paths {
+            if let Some(candidate) = self.expand_probe_path(raw)
+                && candidate.is_file()
+            {
+                return Some(candidate);
+            }
+        }
+        #[cfg(windows)]
+        if let Some(found) = self.probe_windows_uninstall(probe_paths) {
+            return Some(found);
+        }
+        None
     }
 
     fn standard_binary_candidates(&self, binary: &str, exts: &[String]) -> Vec<PathBuf> {
@@ -164,6 +465,9 @@ impl FsLocalProbe {
                     .join(&title)
                     .join(format!("{title}.exe")),
             );
+            if self.allow_system_app_dirs {
+                out.push(self.program_files.join(&title).join(format!("{title}.exe")));
+            }
         } else if self.allow_system_app_dirs {
             for dir in zenpie_x::process::system_extra_bin_dirs() {
                 push_in(&mut out, dir);
@@ -172,6 +476,11 @@ impl FsLocalProbe {
                 out.push(PathBuf::from(format!(
                     "/Applications/{title}.app/Contents/MacOS/cli"
                 )));
+                out.push(
+                    self.home
+                        .join("Applications")
+                        .join(format!("{title}.app/Contents/MacOS/cli")),
+                );
             }
         }
 

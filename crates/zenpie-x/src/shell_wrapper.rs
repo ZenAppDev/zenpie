@@ -549,9 +549,19 @@ fn resolve_appdata(var: &str, home: Option<&Path>, sub: &str) -> Option<PathBuf>
 fn expand_home_prefix(raw: &str, home: Option<&Path>) -> PathBuf {
     let local = resolve_appdata("LOCALAPPDATA", home, "Local");
     let roaming = resolve_appdata("APPDATA", home, "Roaming");
-    let table: [(&[&str], Option<&Path>); 3] = [
+    let program_files = env_dir("ProgramFiles");
+    let program_files_x86 = env_dir("ProgramFiles(x86)");
+    let table: [(&[&str], Option<&Path>); 5] = [
         (&["%LOCALAPPDATA%", "$LOCALAPPDATA"], local.as_deref()),
         (&["%APPDATA%", "$APPDATA"], roaming.as_deref()),
+        (
+            &["%ProgramFiles%", "$PROGRAMFILES"],
+            program_files.as_deref(),
+        ),
+        (
+            &["%ProgramFiles(x86)%", "$PROGRAMFILES_X86"],
+            program_files_x86.as_deref(),
+        ),
         (&["~", "$HOME", "%USERPROFILE%", "$USERPROFILE"], home),
     ];
     for (vars, base) in table {
