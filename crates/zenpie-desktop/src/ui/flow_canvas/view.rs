@@ -205,7 +205,10 @@ impl FlowCanvasView {
             .map(|pr| resolve_icon(pr.plugin_id.as_deref(), &pr.label))
             .collect();
 
-        surface_card(ui, &palette).gap(0.0).show(|ui| {
+        surface_card(ui, &palette)
+            .gap(0.0)
+            .clip_rounded_fit()
+            .show(|ui| {
             render_header_bar(
                 ui,
                 &palette,

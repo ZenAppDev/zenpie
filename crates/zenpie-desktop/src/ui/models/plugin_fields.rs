@@ -697,7 +697,7 @@ impl ProviderPluginTabState {
                     );
                 });
             } else {
-                soft_card(ui, p).show(|ui| {
+                soft_card(ui, p).clip_rounded_fit().show(|ui| {
                     for (idx, inst) in snap.custom_instances.iter().enumerate() {
                         if idx > 0 {
                             hairline_h(ui, p);

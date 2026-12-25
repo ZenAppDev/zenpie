@@ -567,7 +567,7 @@ impl ProviderModelsTabState {
                     let total_groups = visible.len();
                     let row_limit = if self.show_all_models { usize::MAX } else { MAX_VISIBLE_MODEL_ROWS };
                     let (mut rendered_rows, mut truncated, mut first_row) = (0usize, false, true);
-                    tonal_section(ui, p).show(|ui| {
+                    tonal_section(ui, p).clip_rounded_fit().show(|ui| {
                         for (gi, variant_indices, expanded) in visible {
                             if rendered_rows >= row_limit {
                                 truncated = true;

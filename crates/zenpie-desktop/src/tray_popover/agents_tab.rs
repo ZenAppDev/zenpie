@@ -126,7 +126,7 @@ impl TrayPopoverView {
         let mut pager_action = PagerAction::None;
 
         ui.column().w_fill().gap(8.0).show(|ui| {
-            Self::tonal_panel(ui, p).show(|ui| {
+            Self::tonal_panel(ui, p).clip_rounded_fit().show(|ui| {
                 for (offset, agent) in page_agents.iter().enumerate() {
                     if offset > 0 {
                         ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.65));

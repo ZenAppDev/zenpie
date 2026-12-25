@@ -335,7 +335,7 @@ pub fn render_remote_peer_detail(
                     .w_fill();
                 });
             } else {
-                tonal_section(ui, p).show(|ui| {
+                tonal_section(ui, p).clip_rounded_fit().show(|ui| {
                     for (idx, row) in filtered.iter().enumerate() {
                         if idx > 0 {
                             hairline_h(ui, p);

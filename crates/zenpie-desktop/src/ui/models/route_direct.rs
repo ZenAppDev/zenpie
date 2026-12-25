@@ -201,10 +201,10 @@ impl RouteEditorState {
                     });
                     ui.column()
                         .w_fill()
-                        .p(1.0)
                         .rounded(size::CARD_RADIUS)
                         .bg(c(p.elevated))
                         .border(1.0, c(p.hairline))
+                        .clip_rounded_fit()
                         .show(|ui| {
                             for (idx, item) in items.iter().enumerate() {
                                 if idx > 0 {

@@ -70,7 +70,14 @@ fn once_ui(f: impl FnOnce(&mut Ui<'_>)) -> impl FnMut(&mut Ui<'_>) {
     }
 }
 
+const CLIP_FIT_MAX_H: f32 = 1_000_000.0;
+
 pub trait ContainerDynExt<'a>: Sized {
+    /// Enables rounded-corner clipping while keeping a `Sizing::Fit` column from collapsing to
+    /// zero height in `cpui 0.4.x` (where `overflow_hidden()` with infinite `max_height` drops
+    /// intrinsic content size along the main axis).
+    fn clip_rounded_fit(self) -> Self;
+
     fn show_dyn(self, body: &mut dyn FnMut(&mut Ui<'a>));
 
     fn show_dyn_response(self, body: &mut dyn FnMut(&mut Ui<'a>)) -> Response;
@@ -104,6 +111,11 @@ pub trait ContainerDynExt<'a>: Sized {
 }
 
 impl<'a> ContainerDynExt<'a> for Container<'_, 'a> {
+    #[inline]
+    fn clip_rounded_fit(self) -> Self {
+        self.overflow_hidden().max_h(CLIP_FIT_MAX_H)
+    }
+
     #[inline(never)]
     fn show_dyn(self, body: &mut dyn FnMut(&mut Ui<'a>)) {
         self.children(|ui| body(ui));
@@ -1058,4 +1070,57 @@ pub(in crate::ui) fn icon_action_btn(
     ui.tooltip(&resp, tooltip);
     pointer_on_hover(ui, &resp);
     resp.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ContainerDynExt, c, surface_card};
+    use crate::tokens::{Palette, ThemePreset};
+    use cpui::{App, Context, Offscreen, Theme, Ui};
+
+    struct ClippedListCardApp;
+
+    impl App for ClippedListCardApp {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let p = Palette::resolve(ThemePreset::default(), false);
+            ui.column().w(200.0).h(120.0).bg(c(0xFFFFFF)).show(|ui| {
+                ui.column().w(160.0).show(|ui| {
+                    surface_card(ui, &p).clip_rounded_fit().show(|ui| {
+                        ui.row().w_fill().h(40.0).bg(c(0xE11D48));
+                        ui.row().w_fill().h(40.0).bg(c(0xE11D48));
+                    });
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn clip_rounded_fit_preserves_fit_height_and_clips_first_last_row_corners() {
+        let Ok(mut target) = Offscreen::new(200.0, 120.0, 1.0) else {
+            return;
+        };
+        let mut ctx = Context::new(Theme::light());
+        let mut app = ClippedListCardApp;
+        ctx.frame(&mut target, &mut app);
+
+        let snap = target.snapshot();
+        let px = |x: u32, y: u32| snap.pixels[(y * snap.width + x) as usize];
+        let bg_pixel = px(190, 100);
+        let row1_center = px(80, 20);
+        let row2_center = px(80, 60);
+
+        // Both rows must render with non-zero height (container does not collapse).
+        assert_ne!(row1_center, bg_pixel, "first row should be visible");
+        assert_ne!(row2_center, bg_pixel, "last row should be visible");
+        assert_eq!(row1_center, row2_center, "both rows share hover/fill color");
+
+        // All four outer corners of the 160x80 card must stay canvas background (rounded clip).
+        for (x, y) in [(0, 0), (159, 0), (0, 79), (159, 79)] {
+            assert_eq!(
+                px(x, y),
+                bg_pixel,
+                "outer corner ({x}, {y}) should stay clipped to canvas background"
+            );
+        }
+    }
 }

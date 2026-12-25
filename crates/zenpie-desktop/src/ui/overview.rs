@@ -259,7 +259,7 @@ impl ShellView {
                 });
 
                 scroll_column(ui).gap(16.0).show(|ui| {
-                    surface_card(ui, &p).show(|ui| {
+                    surface_card(ui, &p).clip_rounded_fit().show(|ui| {
                         ui.grid_cols(4).w_fill().items_stretch().show(|ui| {
                             for (idx, (key, title, value, sub, target)) in metric_cells.into_iter().enumerate() {
                                 ui.row().w_fill().h_fill().items_stretch().show(|ui| {

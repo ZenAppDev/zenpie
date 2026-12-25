@@ -427,8 +427,11 @@ impl TrayPopoverView {
                     );
                 });
 
-            Self::tonal_panel(ui, p).h_fill().show(|ui| {
-                if total_visible == 0 {
+            Self::tonal_panel(ui, p)
+                .h_fill()
+                .overflow_hidden()
+                .show(|ui| {
+                    if total_visible == 0 {
                     ui.column()
                         .w_fill()
                         .h_fill()
