@@ -172,8 +172,11 @@ pub fn render_slot_block(
                                             live.plugin_icon_svg(&plugin.id),
                                             IconName::Replace,
                                             16.0,
-                                            crate::ui::svg_icon::plugin_brand_color(&plugin.id)
-                                                .unwrap_or(p.text_primary),
+                                            if is_active {
+                                                p.accent_text()
+                                            } else {
+                                                p.text_secondary
+                                            },
                                         );
                                         dot(
                                             ui,

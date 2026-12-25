@@ -63,14 +63,13 @@ pub fn slot_icon_for(slots: &[String]) -> IconName {
 pub fn plugin_icon_tile(
     ui: &mut Ui<'_>,
     p: &Palette,
-    plugin_id: &str,
     icon_svg: Option<&str>,
     slots: &[String],
     active: bool,
 ) {
     let icon = slot_icon_for(slots);
     let fg = if active {
-        plugin_icon_tint(plugin_id, p, icon_svg)
+        plugin_icon_tint(p, icon_svg)
     } else {
         p.text_secondary
     };

@@ -9,9 +9,7 @@ use crate::ui::components::{
     surface_card, weight,
 };
 use crate::ui::state::LiveMatrix;
-use crate::ui::svg_icon::{
-    parse_svg_icon, plugin_brand_color, plugin_icon_tint, render_plugin_icon,
-};
+use crate::ui::svg_icon::{parse_svg_icon, plugin_icon_tint, render_plugin_icon};
 use cpui::{Align, Color, Sizing, Ui};
 use cpui_icons::IconName;
 use std::hash::{Hash, Hasher};
@@ -189,11 +187,10 @@ impl FlowCanvasView {
         let resolve_icon = |plugin_id: Option<&str>, label_text: &str| -> NodeIconVisual {
             let svg = plugin_id.and_then(|pid| live.plugin_icon_svg(pid));
             let parsed = svg.and_then(parse_svg_icon);
-            let tint = match plugin_id {
-                Some(pid) if parsed.is_some() => c(plugin_icon_tint(pid, &palette, svg)),
-                Some(pid) => c(plugin_brand_color(pid).unwrap_or(palette.accent_text())),
-                None => c(palette.accent_text()),
-            };
+            let tint = c(parsed
+                .as_ref()
+                .and_then(|icon| icon.brand_color)
+                .unwrap_or_else(|| palette.accent_text()));
             let monogram = label_text
                 .chars()
                 .find(|ch| ch.is_alphanumeric())
@@ -565,11 +562,11 @@ pub fn render_bottom_flow_strip(
                                         .agent_plugin_id
                                         .as_deref()
                                         .and_then(|pid| live.plugin_icon_svg(pid));
-                                    let tint = item
-                                        .agent_plugin_id
-                                        .as_deref()
-                                        .map(|pid| plugin_icon_tint(pid, p, svg))
-                                        .unwrap_or(p.text_secondary);
+                                    let tint = if svg.is_some() {
+                                        plugin_icon_tint(p, svg)
+                                    } else {
+                                        p.text_secondary
+                                    };
                                     render_plugin_icon(ui, svg, IconName::Terminal, 13.0, tint);
                                     ui.text(&item.agent_label)
                                         .text_size(12.0)

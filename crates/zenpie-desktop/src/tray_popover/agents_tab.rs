@@ -243,7 +243,6 @@ impl TrayPopoverView {
                             plugin_icon_badge(
                                 ui,
                                 p,
-                                &agent.id,
                                 agent.icon_svg.as_deref(),
                                 IconName::Terminal,
                                 20.0,

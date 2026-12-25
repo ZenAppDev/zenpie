@@ -10,7 +10,7 @@ use crate::ui::components::{
     pointer_on_hover, state_layer_hover, subtle_pill, weight,
 };
 use crate::ui::key_sheet::format_context_tokens;
-use crate::ui::svg_icon::{plugin_brand_color, render_plugin_icon};
+use crate::ui::svg_icon::render_plugin_icon;
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{RouterCandidateDto, RouterRouteDto};
@@ -101,17 +101,12 @@ pub fn render_candidate_origin_icon(
             .size(icon_size)
             .text_color(c(color));
     } else {
-        let tint = cand
-            .plugin
-            .as_deref()
-            .and_then(plugin_brand_color)
-            .unwrap_or(color);
         render_plugin_icon(
             ui,
             candidate_plugin_icon_svg(snap, cand),
             IconName::Cpu,
             icon_size,
-            tint,
+            color,
         );
     }
 }
@@ -266,7 +261,7 @@ pub fn render_inline_provider_picker(
                     snap.plugin_icon_svg(&opt.plugin_id),
                     IconName::Cpu,
                     14.0,
-                    plugin_brand_color(&opt.plugin_id).unwrap_or(st.fg),
+                    st.fg,
                 );
                 label(ui, type_scale::SUB, st.fg, &opt.name).font_weight(weight(if is_selected {
                     600

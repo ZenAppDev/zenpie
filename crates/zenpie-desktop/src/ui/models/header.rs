@@ -71,12 +71,11 @@ pub(super) struct ProviderHeaderParams<'a> {
 fn header_top_bar(
     ui: &mut Ui<'_>,
     p: &Palette,
-    icon: (&str, Option<&str>),
+    icon_svg: Option<&str>,
     heading: (&str, Status, &str, Option<&str>),
     sub: (&str, bool),
     right: &mut dyn FnMut(&mut Ui<'_>),
 ) -> bool {
-    let (plugin_id, icon_svg) = icon;
     let (title, status, status_lbl, extra_pill) = heading;
     let (subtitle, mono_sub) = sub;
     let mut closed = false;
@@ -88,7 +87,7 @@ fn header_top_bar(
         .gap(12.0)
         .show(|ui| {
             ui.row().min_w(0.0).items_center().gap(12.0).show(|ui| {
-                plugin_icon_badge(ui, p, plugin_id, icon_svg, IconName::Cpu, 28.0);
+                plugin_icon_badge(ui, p, icon_svg, IconName::Cpu, 28.0);
                 ui.column().min_w(0.0).gap(3.0).show(|ui| {
                     ui.row().items_center().flex_wrap().gap(8.0).show(|ui| {
                         label(ui, type_scale::H1, p.text_primary, title);
@@ -177,7 +176,7 @@ pub(super) fn render_provider_header(
         let closed = header_top_bar(
             ui,
             p,
-            (&group.plugin_id, params.icon_svg),
+            params.icon_svg,
             (
                 &group.title,
                 group.status,
@@ -331,7 +330,7 @@ pub(super) fn render_inactive_provider_detail(
             let closed = header_top_bar(
                 ui,
                 p,
-                (&plugin.id, icon_svg),
+                icon_svg,
                 (
                     title,
                     if needs_confirm { Status::Warn } else { Status::Idle },

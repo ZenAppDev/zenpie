@@ -8,7 +8,7 @@ use crate::ui::components::{
     status_color, subtle_pill, surface_card, weight,
 };
 use crate::ui::state::LiveMatrix;
-use crate::ui::svg_icon::{plugin_brand_color, plugin_icon_badge, render_plugin_icon};
+use crate::ui::svg_icon::{plugin_icon_badge, render_plugin_icon};
 use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::{PeerHealth, PeerInfo};
@@ -142,14 +142,7 @@ pub fn render_provider_card_grid(
                             .items_center()
                             .gap(10.0)
                             .show(|ui| {
-                                plugin_icon_badge(
-                                    ui,
-                                    p,
-                                    &group.plugin_id,
-                                    icon_svg,
-                                    IconName::Cpu,
-                                    26.0,
-                                );
+                                plugin_icon_badge(ui, p, icon_svg, IconName::Cpu, 26.0);
                                 ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                                     ui.row().w_fill().min_w(0.0).items_center().gap(6.0).show(
                                         |ui| {
@@ -304,8 +297,7 @@ pub fn render_provider_card_grid(
                                                     params.live.plugin_icon_svg(&pl.id),
                                                     IconName::Cpu,
                                                     16.0,
-                                                    plugin_brand_color(&pl.id)
-                                                        .unwrap_or(p.text_secondary),
+                                                    p.text_secondary,
                                                 );
                                                 ui.column().w_fill().min_w(0.0).show(|ui| {
                                                     label(
