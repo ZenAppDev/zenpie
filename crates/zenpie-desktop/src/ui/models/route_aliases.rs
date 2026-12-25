@@ -51,7 +51,7 @@ impl RouteEditorState {
                 ),
                 |_| {},
             );
-            tonal_section(ui, p).show(|ui| {
+            tonal_section(ui, p).clip_rounded_fit().show(|ui| {
                 if !read_only {
                     ui.column()
                         .w_fill()

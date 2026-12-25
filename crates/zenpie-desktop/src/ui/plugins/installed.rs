@@ -272,7 +272,7 @@ impl ShellView {
             };
             ui.column().w_fill().gap(8.0).show(|ui| {
                 section_heading(ui, &p, IconName::Modules, heading, |_| {});
-                surface_card(ui, &p).show(|ui| {
+                surface_card(ui, &p).clip_rounded_fit().show(|ui| {
                     for (idx, row) in rows.iter().enumerate() {
                         if idx > 0 {
                             hairline_h(ui, &p);

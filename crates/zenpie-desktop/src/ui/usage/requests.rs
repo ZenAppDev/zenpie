@@ -660,7 +660,7 @@ impl ShellView {
                     } else {
                         let total = filtered_indices.len();
                         let shown = total.min(row_limit.max(REQUESTS_PAGE_SIZE));
-                        surface_card(ui, &p).show(|ui| {
+                        surface_card(ui, &p).clip_rounded_fit().show(|ui| {
                             let iter = filtered_indices.iter().take(shown).copied().enumerate();
                             for (row_idx, trace_idx) in iter {
                                 let t = &live.traces[trace_idx];

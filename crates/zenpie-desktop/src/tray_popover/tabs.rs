@@ -427,73 +427,76 @@ impl TrayPopoverView {
                     );
                 });
 
-            Self::tonal_panel(ui, p).h_fill().show(|ui| {
-                if total_visible == 0 {
-                    ui.column()
-                        .w_fill()
-                        .h_fill()
-                        .px(14.0)
-                        .items_center()
-                        .justify_center()
-                        .gap(6.0)
-                        .show(|ui| {
-                            if !snap.usage_available && !snap.demo_mode {
-                                empty_notice(
-                                    ui,
-                                    p,
-                                    "未安装用量与记录插件",
-                                    "安装后即可记录历史请求与完整上下文组成",
-                                );
-                                let (_, go_resp) = ui
-                                    .row()
-                                    .mt(2.0)
-                                    .px(10.0)
-                                    .py(4.0)
-                                    .rounded_full()
-                                    .bg(c_alpha(p.primary_container, 0.85))
-                                    .hover(|s| s.bg(hover_bg))
-                                    .items_center()
-                                    .show_with_response(|ui| {
-                                        ui.text("前往插件市场 →")
-                                            .text_size(12.0)
-                                            .font_weight(weight(500))
-                                            .text_color(c(p.on_primary_container));
-                                    });
-                                pointer_on_hover(ui, &go_resp);
-                                open_plugins |= go_resp.clicked();
-                            } else {
-                                empty_notice(
-                                    ui,
-                                    p,
-                                    "暂无请求记录",
-                                    "AI 工具经本地网关发起请求后会实时显示在这里",
-                                );
+            Self::tonal_panel(ui, p)
+                .h_fill()
+                .overflow_hidden()
+                .show(|ui| {
+                    if total_visible == 0 {
+                        ui.column()
+                            .w_fill()
+                            .h_fill()
+                            .px(14.0)
+                            .items_center()
+                            .justify_center()
+                            .gap(6.0)
+                            .show(|ui| {
+                                if !snap.usage_available && !snap.demo_mode {
+                                    empty_notice(
+                                        ui,
+                                        p,
+                                        "未安装用量与记录插件",
+                                        "安装后即可记录历史请求与完整上下文组成",
+                                    );
+                                    let (_, go_resp) = ui
+                                        .row()
+                                        .mt(2.0)
+                                        .px(10.0)
+                                        .py(4.0)
+                                        .rounded_full()
+                                        .bg(c_alpha(p.primary_container, 0.85))
+                                        .hover(|s| s.bg(hover_bg))
+                                        .items_center()
+                                        .show_with_response(|ui| {
+                                            ui.text("前往插件市场 →")
+                                                .text_size(12.0)
+                                                .font_weight(weight(500))
+                                                .text_color(c(p.on_primary_container));
+                                        });
+                                    pointer_on_hover(ui, &go_resp);
+                                    open_plugins |= go_resp.clicked();
+                                } else {
+                                    empty_notice(
+                                        ui,
+                                        p,
+                                        "暂无请求记录",
+                                        "AI 工具经本地网关发起请求后会实时显示在这里",
+                                    );
+                                }
+                            });
+                    } else {
+                        let mut any = false;
+                        for live in live_items {
+                            if any {
+                                divider(ui, p, 0.55);
                             }
-                        });
-                } else {
-                    let mut any = false;
-                    for live in live_items {
-                        if any {
-                            divider(ui, p, 0.55);
+                            any = true;
+                            open_requests |= Self::render_inflight_row(ui, p, live, row_h);
                         }
-                        any = true;
-                        open_requests |= Self::render_inflight_row(ui, p, live, row_h);
-                    }
-                    for req in visible_reqs {
-                        if any {
-                            divider(ui, p, 0.55);
-                        }
-                        any = true;
-                        if Self::render_request_row(ui, p, req, row_h, fill_full) {
-                            if !req.request_id.trim().is_empty() {
-                                open_trace_id = Some(req.request_id.clone());
-                            } else {
-                                open_requests = true;
+                        for req in visible_reqs {
+                            if any {
+                                divider(ui, p, 0.55);
+                            }
+                            any = true;
+                            if Self::render_request_row(ui, p, req, row_h, fill_full) {
+                                if !req.request_id.trim().is_empty() {
+                                    open_trace_id = Some(req.request_id.clone());
+                                } else {
+                                    open_requests = true;
+                                }
                             }
                         }
                     }
-                }
-            });
+                });
         });
 
         if let Some(req_id) = open_trace_id {

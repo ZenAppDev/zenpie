@@ -205,58 +205,62 @@ impl FlowCanvasView {
             .map(|pr| resolve_icon(pr.plugin_id.as_deref(), &pr.label))
             .collect();
 
-        surface_card(ui, &palette).gap(0.0).show(|ui| {
-            render_header_bar(
-                ui,
-                &palette,
-                snapshot,
-                flights,
-                hovered,
-                active_live,
-                compact_header,
-                now_secs,
-            );
-            hairline_h(ui, &palette);
-            ui.column().w_fill().px(16.0).py(10.0).show(|ui| {
-                ui.column()
-                    .w_fill()
-                    .h(CANVAS_STAGE_HEIGHT_PX)
-                    .rounded(10.0)
-                    .bg(c(palette.surface_container_low))
-                    .overflow_hidden()
-                    .show(|ui| {
-                        let resp = ui
-                            .canvas(Sizing::FILL, Sizing::FILL)
-                            .aria_label("实时请求流拓扑画布")
-                            .paint(|painter| {
-                                let (w, h) = painter.size();
-                                let layout = ensure_cached_layout(cached_layout, w, h, snapshot);
-                                paint_scene(
-                                    &FlowSceneArgs {
-                                        palette,
-                                        snapshot,
-                                        layout,
-                                        agent_icons: &agent_icons,
-                                        provider_icons: &provider_icons,
-                                        flights,
-                                        ripples,
-                                        halo_angle_deg: halo_angle,
-                                        now_secs,
-                                        hovered,
-                                    },
-                                    painter,
-                                );
-                            });
-                        canvas_rect = resp.rect();
-                        canvas_hovered = resp.hovered();
-                    });
-            });
-            if !snapshot.ticker.is_empty() {
+        surface_card(ui, &palette)
+            .gap(0.0)
+            .clip_rounded_fit()
+            .show(|ui| {
+                render_header_bar(
+                    ui,
+                    &palette,
+                    snapshot,
+                    flights,
+                    hovered,
+                    active_live,
+                    compact_header,
+                    now_secs,
+                );
                 hairline_h(ui, &palette);
-                clicked_trace =
-                    render_bottom_flow_strip(ui, &palette, snapshot, flights, live, now_secs);
-            }
-        });
+                ui.column().w_fill().px(16.0).py(10.0).show(|ui| {
+                    ui.column()
+                        .w_fill()
+                        .h(CANVAS_STAGE_HEIGHT_PX)
+                        .rounded(10.0)
+                        .bg(c(palette.surface_container_low))
+                        .overflow_hidden()
+                        .show(|ui| {
+                            let resp = ui
+                                .canvas(Sizing::FILL, Sizing::FILL)
+                                .aria_label("实时请求流拓扑画布")
+                                .paint(|painter| {
+                                    let (w, h) = painter.size();
+                                    let layout =
+                                        ensure_cached_layout(cached_layout, w, h, snapshot);
+                                    paint_scene(
+                                        &FlowSceneArgs {
+                                            palette,
+                                            snapshot,
+                                            layout,
+                                            agent_icons: &agent_icons,
+                                            provider_icons: &provider_icons,
+                                            flights,
+                                            ripples,
+                                            halo_angle_deg: halo_angle,
+                                            now_secs,
+                                            hovered,
+                                        },
+                                        painter,
+                                    );
+                                });
+                            canvas_rect = resp.rect();
+                            canvas_hovered = resp.hovered();
+                        });
+                });
+                if !snapshot.ticker.is_empty() {
+                    hairline_h(ui, &palette);
+                    clicked_trace =
+                        render_bottom_flow_strip(ui, &palette, snapshot, flights, live, now_secs);
+                }
+            });
 
         if canvas_rect.w > 1.0 && canvas_rect.h > 1.0 {
             self.last_width = canvas_rect.w;

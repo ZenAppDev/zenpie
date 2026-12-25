@@ -384,7 +384,7 @@ impl ProviderKeysTabState {
             || spec.console_url.is_some_and(|u| !u.trim().is_empty());
 
         ui.key(spec.section_idx, |ui| {
-            tonal_section(ui, p).show(|ui| {
+            tonal_section(ui, p).clip_rounded_fit().show(|ui| {
 
                 ui.row()
                     .w_fill()

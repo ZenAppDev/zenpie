@@ -114,7 +114,7 @@ impl ShellView {
             KEY_ACTIONS_COL_W
         };
 
-        surface_card(ui, &p).show(|ui| {
+        surface_card(ui, &p).clip_rounded_fit().show(|ui| {
             ui.row()
                 .w_fill()
                 .px(18.0)

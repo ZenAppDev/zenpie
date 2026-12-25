@@ -600,7 +600,7 @@ fn render_file_browser(
     let shown_files = total_files.min(state.file_limit.max(LOG_FILE_PAGE_SIZE));
 
     scroll_column(ui).pb(24.0).show(|ui| {
-        surface_card(ui, p).w_fill().overflow_hidden().show(|ui| {
+        surface_card(ui, p).w_fill().clip_rounded_fit().show(|ui| {
             ui.row()
                 .w_fill()
                 .px(16.0)
