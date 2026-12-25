@@ -336,6 +336,25 @@ impl SyncState {
         changed
     }
 
+    /// Read-only view of `state/sync-state.json` merged in memory with any missing
+    /// legacy `state/agent-sync-state.json` agent records. Never writes, quarantines,
+    /// or deletes files on disk; persistent migration is owned by `LocalHost`.
+    pub fn load_readonly_with_legacy_agents(target: &Path, legacy: &Path) -> Self {
+        let mut state = std::fs::read(target)
+            .ok()
+            .and_then(|bytes| crate::json::from_slice::<Self>(&bytes).ok())
+            .unwrap_or_default();
+        if target == legacy {
+            return state;
+        }
+        if let Ok(bytes) = std::fs::read(legacy)
+            && let Ok(legacy_state) = crate::json::from_slice::<LegacyAgentSyncState>(&bytes)
+        {
+            state.merge_missing_agents(legacy_state.agents);
+        }
+        state
+    }
+
     /// One-shot migration of legacy `state/agent-sync-state.json` records into
     /// `state/sync-state.json`. Existing agent records and git-sync metadata in `target`
     /// take precedence; once persisted (or when no new records needed merging), `legacy`
@@ -662,5 +681,72 @@ mod tests {
             Some(&serde_json::json!({ "last_snapshot_id": "snap-claude", "last_synced_at": 100 }))
         );
         assert!(target.exists());
+    }
+
+    #[test]
+    fn load_readonly_with_legacy_agents_merges_without_touching_disk() {
+        let tmp = TempDir::new("readonly-legacy");
+        let target = tmp.0.join("sync-state.json");
+        let legacy = tmp.0.join("agent-sync-state.json");
+
+        std::fs::write(
+            &legacy,
+            serde_json::json!({
+                "schema_version": 1,
+                "agents": {
+                    "agent-claude": { "last_snapshot_id": "snap-legacy", "last_synced_at": 100 },
+                    "agent-opencode": { "last_snapshot_id": "snap-opencode", "last_synced_at": 150 }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write legacy");
+
+        // Legacy-only: merges in memory, creates no target file, keeps legacy intact.
+        let legacy_only = SyncState::load_readonly_with_legacy_agents(&target, &legacy);
+        assert_eq!(legacy_only.agents.len(), 2);
+        assert!(!target.exists());
+        assert!(legacy.exists());
+
+        // Both present: target takes precedence, missing legacy agent merged, neither file mutated.
+        let mut target_agents = BTreeMap::new();
+        target_agents.insert(
+            "agent-claude".to_string(),
+            serde_json::json!({ "last_snapshot_id": "snap-target", "last_synced_at": 200 }),
+        );
+        SyncState::save_agents(&target, target_agents).expect("write target");
+        let target_before = std::fs::read(&target).expect("read target before");
+
+        let merged = SyncState::load_readonly_with_legacy_agents(&target, &legacy);
+        assert_eq!(
+            merged.agents.get("agent-claude"),
+            Some(&serde_json::json!({ "last_snapshot_id": "snap-target", "last_synced_at": 200 }))
+        );
+        assert_eq!(
+            merged.agents.get("agent-opencode"),
+            Some(
+                &serde_json::json!({ "last_snapshot_id": "snap-opencode", "last_synced_at": 150 })
+            )
+        );
+        assert_eq!(
+            std::fs::read(&target).expect("read target after"),
+            target_before
+        );
+        assert!(legacy.exists());
+
+        // Corrupt target: never quarantines target on disk and still exposes legacy agents.
+        std::fs::write(&target, b"{broken json").expect("write corrupt target");
+        let fallback = SyncState::load_readonly_with_legacy_agents(&target, &legacy);
+        assert_eq!(fallback.agents.len(), 2);
+        assert_eq!(
+            std::fs::read(&target).expect("read corrupt target"),
+            b"{broken json"
+        );
+        assert!(legacy.exists());
+        let file_count = std::fs::read_dir(&tmp.0).expect("read dir").count();
+        assert_eq!(
+            file_count, 2,
+            "read-only load must not create quarantine files"
+        );
     }
 }

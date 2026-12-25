@@ -120,7 +120,7 @@ impl FileStamp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct LocalAgentDiskStamp {
-    pub(super) state_files: [FileStamp; 4],
+    pub(super) state_files: [FileStamp; 5],
     pub(super) plugins_dir: FileStamp,
 }
 
@@ -131,6 +131,7 @@ fn capture_agent_disk_stamp(dirs: &Dirs) -> LocalAgentDiskStamp {
             FileStamp::of(&dirs.data.join("agent-active.json")),
             FileStamp::of(&dirs.trust_ledger_path()),
             FileStamp::of(&dirs.sync_state_path()),
+            FileStamp::of(&dirs.legacy_agent_sync_state_path()),
             FileStamp::of_with_content(&plugins_dir.join(".local-rev")),
         ],
         plugins_dir: FileStamp::of(&plugins_dir),
@@ -145,7 +146,7 @@ pub(super) async fn capture_agent_disk_stamp_async(dirs: &Dirs) -> LocalAgentDis
 }
 
 fn load_disk_synced_agent_ids(dirs: &Dirs) -> BTreeSet<String> {
-    zenpie_x::sync::SyncState::load_migrating_legacy_agents(
+    zenpie_x::sync::SyncState::load_readonly_with_legacy_agents(
         &dirs.sync_state_path(),
         &dirs.legacy_agent_sync_state_path(),
     )
@@ -927,4 +928,76 @@ pub(super) async fn open_local_host_refreshed(dirs: &Dirs) -> Option<Arc<LocalHo
             .ok()??;
     let _ = host.refresh().await;
     Some(Arc::new(host))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempDirs(PathBuf, Dirs);
+
+    impl TempDirs {
+        fn new(prefix: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "zenpie-tray-snapshot-{prefix}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            let dirs = Dirs::under(&root);
+            dirs.ensure().expect("ensure dirs");
+            Self(root, dirs)
+        }
+    }
+
+    impl Drop for TempDirs {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn load_disk_synced_agent_ids_is_readonly_across_new_and_legacy_files() {
+        let tmp = TempDirs::new("readonly-ids");
+        let dirs = &tmp.1;
+
+        let stamp_before = capture_agent_disk_stamp(dirs);
+        std::fs::write(
+            dirs.legacy_agent_sync_state_path(),
+            serde_json::json!({
+                "schema_version": 1,
+                "agents": {
+                    "agent-opencode": { "last_snapshot_id": "snap-legacy", "last_synced_at": 100 }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write legacy");
+        let stamp_after_legacy = capture_agent_disk_stamp(dirs);
+        assert_ne!(stamp_before.state_files, stamp_after_legacy.state_files);
+
+        let ids_legacy_only = load_disk_synced_agent_ids(dirs);
+        assert!(ids_legacy_only.contains("agent-opencode"));
+        assert!(!dirs.sync_state_path().exists());
+        assert!(dirs.legacy_agent_sync_state_path().exists());
+
+        std::fs::write(
+            dirs.sync_state_path(),
+            serde_json::json!({
+                "schema_version": 1,
+                "agents": {
+                    "agent-claude": { "last_snapshot_id": "snap-new", "last_synced_at": 200 }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write target");
+
+        let ids_both = load_disk_synced_agent_ids(dirs);
+        assert!(ids_both.contains("agent-claude"));
+        assert!(ids_both.contains("agent-opencode"));
+        assert!(dirs.legacy_agent_sync_state_path().exists());
+    }
 }
