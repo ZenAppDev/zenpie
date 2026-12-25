@@ -32,6 +32,7 @@ use crate::sync::{
 pub(super) const ACTIVE_FILE: &str = "agent-active.json";
 pub(super) const SNAPSHOT_DIR: &str = "agent-snapshots";
 pub(super) const SETTINGS_FILE: &str = "agent-settings.json";
+const LEGACY_LEDGER_FILE: &str = "agent-trust-ledger.toml";
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -227,7 +228,11 @@ impl LocalHost {
     pub fn open_with_dirs(dirs: Dirs, probe: FsLocalProbe) -> Result<Self, HostError> {
         let data_dir = dirs.data.clone();
         let probe = probe.with_skills_dir(data_dir.join("skills"));
-        let ledger = TrustLedger::load_file(&dirs.trust_ledger_path()).map_err(io)?;
+        let ledger = TrustLedger::load_file_migrating_legacy(
+            &dirs.trust_ledger_path(),
+            &data_dir.join(LEGACY_LEDGER_FILE),
+        )
+        .map_err(io)?;
         let active: BTreeSet<String> = std::fs::read(data_dir.join(ACTIVE_FILE))
             .ok()
             .and_then(|b| zenpie_x::json::from_slice(&b).ok())
