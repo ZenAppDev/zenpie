@@ -32,6 +32,7 @@ use crate::sync::{
 pub(super) const ACTIVE_FILE: &str = "agent-active.json";
 pub(super) const SNAPSHOT_DIR: &str = "agent-snapshots";
 pub(super) const SETTINGS_FILE: &str = "agent-settings.json";
+const LEGACY_SYNC_STATE_FILE: &str = "agent-sync-state.json";
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -243,7 +244,10 @@ impl LocalHost {
                 settings.memory.set(plugin, module, value.clone());
             }
         }
-        let disk_sync = zenpie_x::sync::SyncState::load(&dirs.sync_state_path());
+        let disk_sync = zenpie_x::sync::SyncState::load_migrating_legacy_agents(
+            &dirs.sync_state_path(),
+            &dirs.state.join(LEGACY_SYNC_STATE_FILE),
+        );
         let agents = disk_sync
             .agents
             .into_iter()

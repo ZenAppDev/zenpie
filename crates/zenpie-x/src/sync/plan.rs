@@ -311,9 +311,80 @@ impl Default for SyncState {
     }
 }
 
+#[derive(Deserialize)]
+struct LegacyAgentSyncState {
+    #[serde(default)]
+    agents: BTreeMap<String, serde_json::Value>,
+}
+
 impl SyncState {
     pub fn load(path: &Path) -> Self {
         load_json_or_quarantine::<Self>(path).0
+    }
+
+    pub fn merge_missing_agents(
+        &mut self,
+        legacy_agents: BTreeMap<String, serde_json::Value>,
+    ) -> bool {
+        let mut changed = false;
+        for (id, record) in legacy_agents {
+            if !self.agents.contains_key(&id) {
+                self.agents.insert(id, record);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// One-shot migration of legacy `state/agent-sync-state.json` records into
+    /// `state/sync-state.json`. Existing agent records and git-sync metadata in `target`
+    /// take precedence; once persisted (or when no new records needed merging), `legacy`
+    /// is removed so later rollbacks/disconnects cannot be resurrected on restart.
+    pub fn load_migrating_legacy_agents(target: &Path, legacy: &Path) -> Self {
+        let legacy_bytes = match std::fs::read(legacy) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::load(target),
+            Err(e) => {
+                tracing::warn!(
+                    path = %legacy.display(),
+                    error = %e,
+                    "failed to read legacy agent sync state; skipping migration"
+                );
+                return Self::load(target);
+            }
+        };
+        let legacy_state = match crate::json::from_slice::<LegacyAgentSyncState>(&legacy_bytes) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                tracing::warn!(
+                    path = %legacy.display(),
+                    error = %e,
+                    "failed to parse legacy agent sync state; skipping migration"
+                );
+                return Self::load(target);
+            }
+        };
+        let mut state = Self::load(target);
+        let changed = state.merge_missing_agents(legacy_state.agents);
+        if changed && let Err(e) = Self::save_agents(target, state.agents.clone()) {
+            tracing::warn!(
+                target = %target.display(),
+                legacy = %legacy.display(),
+                error = %e,
+                "failed to persist migrated agent sync state; preserving legacy file"
+            );
+            return state;
+        }
+        if let Err(e) = std::fs::remove_file(legacy)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                path = %legacy.display(),
+                error = %e,
+                "migrated legacy agent sync state but failed to remove legacy file"
+            );
+        }
+        state
     }
 
     pub fn save(&self, path: &Path) -> Result<(), SyncError> {
@@ -343,4 +414,218 @@ pub struct ThreeWayPlan {
     pub local_ahead: Vec<String>,
     pub converged: Vec<String>,
     pub conflicts: Vec<ConflictEntry>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "zenpie-sync-state-test-{tag}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn missing_legacy_file_loads_target_without_writing() {
+        let tmp = TempDir::new("missing");
+        let target = tmp.0.join("sync-state.json");
+        let legacy = tmp.0.join("agent-sync-state.json");
+
+        let loaded = SyncState::load_migrating_legacy_agents(&target, &legacy);
+        assert!(loaded.agents.is_empty());
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn migrates_missing_agents_preserving_target_and_git_sync_fields() {
+        let tmp = TempDir::new("merge");
+        let target = tmp.0.join("sync-state.json");
+        let legacy = tmp.0.join("agent-sync-state.json");
+
+        let initial = SyncState {
+            last_synced_commit: Some("abc123".into()),
+            ..SyncState::default()
+        };
+        initial.save(&target).expect("save initial sync state");
+        SyncState::save_agents(
+            &target,
+            BTreeMap::from([(
+                "agent-claude".to_string(),
+                serde_json::json!({ "last_snapshot_id": "snap-new" }),
+            )]),
+        )
+        .expect("save target agents");
+
+        std::fs::write(
+            &legacy,
+            serde_json::json!({
+                "schema_version": 1,
+                "agents": {
+                    "agent-claude": { "last_snapshot_id": "snap-old" },
+                    "agent-cursor": { "last_snapshot_id": "snap-cursor" }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write legacy file");
+
+        let loaded = SyncState::load_migrating_legacy_agents(&target, &legacy);
+        assert_eq!(loaded.last_synced_commit.as_deref(), Some("abc123"));
+        assert_eq!(
+            loaded.agents.get("agent-claude"),
+            Some(&serde_json::json!({ "last_snapshot_id": "snap-new" }))
+        );
+        assert_eq!(
+            loaded.agents.get("agent-cursor"),
+            Some(&serde_json::json!({ "last_snapshot_id": "snap-cursor" }))
+        );
+        assert!(!legacy.exists());
+
+        let persisted = SyncState::load(&target);
+        assert_eq!(persisted.last_synced_commit.as_deref(), Some("abc123"));
+        assert_eq!(persisted.agents, loaded.agents);
+    }
+
+    #[test]
+    fn migrates_when_target_does_not_exist_yet() {
+        let tmp = TempDir::new("no-target");
+        let target = tmp.0.join("sync-state.json");
+        let legacy = tmp.0.join("agent-sync-state.json");
+
+        std::fs::write(
+            &legacy,
+            serde_json::json!({
+                "schema_version": 1,
+                "agents": {
+                    "agent-opencode": { "last_snapshot_id": "snap-1" }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write legacy file");
+
+        let loaded = SyncState::load_migrating_legacy_agents(&target, &legacy);
+        assert_eq!(
+            loaded.agents.get("agent-opencode"),
+            Some(&serde_json::json!({ "last_snapshot_id": "snap-1" }))
+        );
+        assert!(target.exists());
+        assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn already_present_agents_remove_legacy_so_disconnect_sticks() {
+        let tmp = TempDir::new("disconnect");
+        let target = tmp.0.join("sync-state.json");
+        let legacy = tmp.0.join("agent-sync-state.json");
+
+        SyncState::save_agents(
+            &target,
+            BTreeMap::from([(
+                "agent-claude".to_string(),
+                serde_json::json!({ "last_snapshot_id": "snap-new" }),
+            )]),
+        )
+        .expect("save target agents");
+        std::fs::write(
+            &legacy,
+            serde_json::json!({
+                "schema_version": 1,
+                "agents": {
+                    "agent-claude": { "last_snapshot_id": "snap-old" }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write legacy file");
+
+        let loaded = SyncState::load_migrating_legacy_agents(&target, &legacy);
+        assert_eq!(
+            loaded.agents.get("agent-claude"),
+            Some(&serde_json::json!({ "last_snapshot_id": "snap-new" }))
+        );
+        assert!(!legacy.exists());
+
+        SyncState::save_agents(&target, BTreeMap::new()).expect("clear agents on disconnect");
+        let reloaded = SyncState::load_migrating_legacy_agents(&target, &legacy);
+        assert!(reloaded.agents.is_empty());
+    }
+
+    #[test]
+    fn corrupt_legacy_file_is_skipped_without_failing_or_deleting() {
+        let tmp = TempDir::new("corrupt-legacy");
+        let target = tmp.0.join("sync-state.json");
+        let legacy = tmp.0.join("agent-sync-state.json");
+
+        SyncState::save_agents(
+            &target,
+            BTreeMap::from([(
+                "agent-claude".to_string(),
+                serde_json::json!({ "last_snapshot_id": "snap-1" }),
+            )]),
+        )
+        .expect("save target");
+        std::fs::write(&legacy, "{ invalid json").expect("write corrupt legacy");
+
+        let loaded = SyncState::load_migrating_legacy_agents(&target, &legacy);
+        assert_eq!(loaded.agents.len(), 1);
+        assert!(legacy.exists());
+    }
+
+    #[test]
+    fn empty_legacy_agents_removes_legacy_without_creating_target() {
+        let tmp = TempDir::new("empty-legacy");
+        let target = tmp.0.join("sync-state.json");
+        let legacy = tmp.0.join("agent-sync-state.json");
+
+        std::fs::write(&legacy, r#"{"schema_version":1,"agents":{}}"#).expect("write empty legacy");
+
+        let loaded = SyncState::load_migrating_legacy_agents(&target, &legacy);
+        assert!(loaded.agents.is_empty());
+        assert!(!target.exists());
+        assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn persist_failure_preserves_legacy_file() {
+        let tmp = TempDir::new("persist-fail");
+        let target = tmp.0.join("sync-state-dir");
+        std::fs::create_dir_all(&target).expect("create blocking target dir");
+        let legacy = tmp.0.join("agent-sync-state.json");
+
+        std::fs::write(
+            &legacy,
+            serde_json::json!({
+                "schema_version": 1,
+                "agents": {
+                    "agent-claude": { "last_snapshot_id": "snap-1" }
+                }
+            })
+            .to_string(),
+        )
+        .expect("write legacy file");
+
+        let loaded = SyncState::load_migrating_legacy_agents(&target, &legacy);
+        assert_eq!(loaded.agents.len(), 1);
+        assert!(legacy.exists());
+    }
 }
