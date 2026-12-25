@@ -376,30 +376,54 @@ pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> Exit
     update_cli_inner(home, command).unwrap_or_else(fail)
 }
 
+fn build_cli_ota_config(
+    home: Option<&PathBuf>,
+    current_exe: Option<&Path>,
+    channel: Option<CliUpdateChannel>,
+    prerelease: bool,
+    api_base: Option<String>,
+    download_base: Option<String>,
+) -> zenpie_x::ota::OtaConfig {
+    let resolved_channel = if prerelease {
+        zenpie_x::ota::UpdateChannel::Prerelease
+    } else if let Some(ch) = channel {
+        ch.into()
+    } else {
+        load_stored_update_channel(home)
+    };
+    let mut cfg =
+        zenpie_x::ota::OtaConfig::official(current_asset_family(), env!("CARGO_PKG_VERSION"))
+            .with_channel(resolved_channel);
+    if let Some(exe) = current_exe {
+        cfg = cfg.with_prefer_macos_dmg_for_exe(exe);
+    }
+    if let Some(api) = api_base {
+        cfg.allow_http_for_tests = api.starts_with("http://");
+        cfg.api_base = api;
+    }
+    if let Some(dl) = download_base {
+        cfg.allow_http_for_tests |= dl.starts_with("http://");
+        cfg.download_base = dl;
+    }
+    cfg
+}
+
 fn update_cli_inner(home: Option<&PathBuf>, command: UpdateCommand) -> Result<ExitCode, String> {
+    let resolved_exe = std::env::current_exe()
+        .ok()
+        .map(|p| zenpie_x::ota::resolve_main_app_exe(&p));
     let make_cfg = |channel: Option<CliUpdateChannel>,
                     prerelease: bool,
                     api_base: Option<String>,
                     download_base: Option<String>| {
-        let resolved_channel = if prerelease {
-            zenpie_x::ota::UpdateChannel::Prerelease
-        } else if let Some(ch) = channel {
-            ch.into()
-        } else {
-            load_stored_update_channel(home)
-        };
-        let mut cfg =
-            zenpie_x::ota::OtaConfig::official(current_asset_family(), env!("CARGO_PKG_VERSION"))
-                .with_channel(resolved_channel);
-        if let Some(api) = api_base {
-            cfg.allow_http_for_tests = api.starts_with("http://");
-            cfg.api_base = api;
-        }
-        if let Some(dl) = download_base {
-            cfg.allow_http_for_tests |= dl.starts_with("http://");
-            cfg.download_base = dl;
-        }
-        cfg
+        build_cli_ota_config(
+            home,
+            resolved_exe.as_deref(),
+            channel,
+            prerelease,
+            api_base,
+            download_base,
+        )
     };
 
     let net_cfg = dirs(home)
@@ -458,8 +482,9 @@ fn update_cli_inner(home: Option<&PathBuf>, command: UpdateCommand) -> Result<Ex
             }
             let cfg = make_cfg(channel, prerelease, api_base, download_base);
             let d = dirs(home)?;
-            let exe =
-                std::env::current_exe().map_err(|e| format!("无法确定当前可执行文件路径：{e}"))?;
+            let exe = zenpie_x::ota::resolve_main_app_exe(
+                &std::env::current_exe().map_err(|e| format!("无法确定当前可执行文件路径：{e}"))?,
+            );
             if let Some(mgr) = zenpie_x::ota::detect_external_package_manager(&exe) {
                 return Err(format!(
                     "当前安装由 {} 管理，请运行 `{}` 更新",
@@ -827,4 +852,31 @@ pub(crate) fn drain_daemon_for_manifest(manifest_path: &Path) {
         return;
     };
     let _ = stop_daemon_at_runtime(&runtime_dir, Duration::from_secs(15));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_ota_config_enables_dmg_inside_macos_app_bundle() {
+        let dir =
+            std::env::temp_dir().join(format!("zenpie-cli-ota-cfg-{}", zenpie_x::unique_stamp()));
+        let app = dir.join("ZenPie.app");
+        let macos = app.join("Contents").join("MacOS");
+        std::fs::create_dir_all(&macos).expect("create bundle dirs");
+        let exe = macos.join("zenpie");
+        std::fs::write(&exe, b"").expect("create dummy exe");
+        std::fs::write(app.join("Contents").join("Info.plist"), b"<plist/>").expect("write plist");
+
+        let cfg = build_cli_ota_config(None, Some(&exe), None, false, None, None);
+        let expected = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        assert_eq!(cfg.prefer_macos_dmg, expected);
+
+        let standalone =
+            build_cli_ota_config(None, Some(&dir.join("zenpie")), None, false, None, None);
+        assert!(!standalone.prefer_macos_dmg);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

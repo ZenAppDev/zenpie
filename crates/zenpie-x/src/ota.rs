@@ -394,6 +394,17 @@ impl OtaConfig {
         self.channel = channel;
         self
     }
+
+    pub fn with_prefer_macos_dmg_for_exe(mut self, current_exe: &Path) -> Self {
+        if cfg!(target_os = "macos")
+            && self.os == "macos"
+            && self.arch == "aarch64"
+            && macos_app_bundle_root(current_exe).is_some()
+        {
+            self.prefer_macos_dmg = true;
+        }
+        self
+    }
 }
 
 pub fn is_update_disabled() -> bool {
@@ -874,6 +885,42 @@ mod tests {
             expected_asset_name(&cfg, &ver).as_deref(),
             Some("zenpie-v0.2.5-rc.4-aarch64-apple-darwin.dmg")
         );
+    }
+
+    #[test]
+    fn with_prefer_macos_dmg_for_exe_matches_macos_aarch64_bundle_only() {
+        let dir = std::env::temp_dir().join(format!("zenpie-ota-cfg-{}", crate::unique_stamp()));
+        let app = dir.join("ZenPie.app");
+        let macos = app.join("Contents").join("MacOS");
+        fs::create_dir_all(&macos).expect("create bundle dirs");
+        let exe = macos.join("zenpie");
+        fs::write(&exe, b"").expect("create dummy exe");
+        fs::write(app.join("Contents").join("Info.plist"), b"<plist/>").expect("write plist");
+
+        let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.2.5");
+        cfg.os = "macos".into();
+        cfg.arch = "aarch64".into();
+        let bundled = cfg.clone().with_prefer_macos_dmg_for_exe(&exe);
+        assert_eq!(
+            bundled.prefer_macos_dmg,
+            cfg!(target_os = "macos"),
+            "bundle exe should enable DMG preference on macOS"
+        );
+
+        let standalone = cfg
+            .clone()
+            .with_prefer_macos_dmg_for_exe(&dir.join("zenpie"));
+        assert!(!standalone.prefer_macos_dmg);
+
+        let mut linux_cfg = cfg;
+        linux_cfg.os = "linux".into();
+        assert!(
+            !linux_cfg
+                .with_prefer_macos_dmg_for_exe(&exe)
+                .prefer_macos_dmg
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

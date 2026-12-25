@@ -26,13 +26,7 @@ impl OtaDriver {
         let current_exe = super::resolve_main_app_exe(&current_exe);
         let prefs = UpdatePreferences::load_from_dirs(&dirs);
         config.channel = prefs.channel;
-        if cfg!(target_os = "macos")
-            && config.os == "macos"
-            && config.arch == "aarch64"
-            && super::macos_app_bundle_root(&current_exe).is_some()
-        {
-            config.prefer_macos_dmg = true;
-        }
+        config = config.with_prefer_macos_dmg_for_exe(&current_exe);
         let mut status = OtaStatus::load(&dirs.data);
         status.channel = prefs.channel;
         let mut driver = Self {
