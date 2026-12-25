@@ -126,6 +126,62 @@ impl TrustLedger {
         zenpie_x::atomic_write_restricted(path, text.as_bytes()).map_err(|e| e.to_string())?;
         Ok(ledger)
     }
+
+    pub fn merge_missing_from(&mut self, other: Self) -> bool {
+        let mut changed = false;
+        for (id, record) in other.plugins {
+            if !self.plugins.contains_key(&id) {
+                self.plugins.insert(id, record);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// One-shot migration from a legacy ledger file (such as `agent-trust-ledger.toml`)
+    /// into `target`. Existing entries in `target` take precedence; once merged (or when
+    /// all legacy entries are already present), `legacy` is removed so later revocations
+    /// cannot be resurrected on restart. Corrupt or unreadable legacy files are logged
+    /// and skipped without blocking startup.
+    pub fn load_file_migrating_legacy(
+        target: &std::path::Path,
+        legacy: &std::path::Path,
+    ) -> Result<Self, String> {
+        let legacy_text = match std::fs::read_to_string(legacy) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::load_file(target),
+            Err(e) => {
+                tracing::warn!(
+                    path = %legacy.display(),
+                    error = %e,
+                    "failed to read legacy trust ledger; skipping migration"
+                );
+                return Self::load_file(target);
+            }
+        };
+        let legacy_ledger = match Self::from_toml(&legacy_text) {
+            Ok(ledger) => ledger,
+            Err(e) => {
+                tracing::warn!(
+                    path = %legacy.display(),
+                    error = %e,
+                    "failed to parse legacy trust ledger; skipping migration"
+                );
+                return Self::load_file(target);
+            }
+        };
+        let merged = Self::mutate_file(target, |ledger| ledger.merge_missing_from(legacy_ledger))?;
+        if let Err(e) = std::fs::remove_file(legacy)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                path = %legacy.display(),
+                error = %e,
+                "merged legacy trust ledger but failed to remove legacy file"
+            );
+        }
+        Ok(merged)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -426,5 +482,183 @@ fn decide(
         GateOutcome::Ready
     } else {
         GateOutcome::PendingConfirmation(reasons)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "zenpie-trust-ledger-test-{tag}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn record(id: &str, sha256: &str) -> TrustRecord {
+        TrustRecord {
+            id: id.to_string(),
+            version: "0.0.1".to_string(),
+            source: "https://github.com/ZenAppDev/zenpie-plugins@r52".to_string(),
+            sha256: sha256.to_string(),
+            kind: PluginKind::Wasm,
+            capabilities: Capabilities::default(),
+        }
+    }
+
+    fn write_ledger(path: &std::path::Path, records: &[TrustRecord]) {
+        let mut ledger = TrustLedger::new();
+        for rec in records {
+            ledger.restore(rec.clone());
+        }
+        let text = ledger.to_toml().expect("serialize ledger");
+        std::fs::write(path, text).expect("write ledger");
+    }
+
+    #[test]
+    fn missing_legacy_file_loads_target_without_writing() {
+        let tmp = TempDir::new("missing");
+        let target = tmp.0.join("trust-ledger.toml");
+        let legacy = tmp.0.join("agent-trust-ledger.toml");
+
+        let loaded =
+            TrustLedger::load_file_migrating_legacy(&target, &legacy).expect("load without legacy");
+        assert!(loaded.plugins.is_empty());
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn migrates_missing_records_preserving_target_and_removing_legacy() {
+        let tmp = TempDir::new("merge");
+        let target = tmp.0.join("trust-ledger.toml");
+        let legacy = tmp.0.join("agent-trust-ledger.toml");
+
+        write_ledger(
+            &target,
+            &[
+                record("mcp-hub", "sha-mcp"),
+                record("skills-hub", "sha-new"),
+            ],
+        );
+        write_ledger(
+            &legacy,
+            &[
+                record("skills-hub", "sha-old"),
+                record("agent-claude", "sha-claude"),
+            ],
+        );
+
+        let loaded = TrustLedger::load_file_migrating_legacy(&target, &legacy)
+            .expect("migrate legacy ledger");
+        assert_eq!(
+            loaded.get("mcp-hub").map(|r| r.sha256.as_str()),
+            Some("sha-mcp")
+        );
+        assert_eq!(
+            loaded.get("skills-hub").map(|r| r.sha256.as_str()),
+            Some("sha-new")
+        );
+        assert_eq!(
+            loaded.get("agent-claude").map(|r| r.sha256.as_str()),
+            Some("sha-claude")
+        );
+        assert!(!legacy.exists());
+
+        let persisted = TrustLedger::load_file(&target).expect("reload persisted target");
+        assert_eq!(persisted, loaded);
+    }
+
+    #[test]
+    fn migrates_when_target_does_not_exist_yet() {
+        let tmp = TempDir::new("no-target");
+        let target = tmp.0.join("trust-ledger.toml");
+        let legacy = tmp.0.join("agent-trust-ledger.toml");
+
+        write_ledger(&legacy, &[record("skills-hub", "sha-skills")]);
+
+        let loaded = TrustLedger::load_file_migrating_legacy(&target, &legacy)
+            .expect("migrate into new target");
+        assert_eq!(
+            loaded.get("skills-hub").map(|r| r.sha256.as_str()),
+            Some("sha-skills")
+        );
+        assert!(target.exists());
+        assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn already_present_records_still_delete_legacy_so_revocation_sticks() {
+        let tmp = TempDir::new("revoke");
+        let target = tmp.0.join("trust-ledger.toml");
+        let legacy = tmp.0.join("agent-trust-ledger.toml");
+
+        write_ledger(&target, &[record("agent-claude", "sha-new")]);
+        write_ledger(&legacy, &[record("agent-claude", "sha-old")]);
+
+        let loaded =
+            TrustLedger::load_file_migrating_legacy(&target, &legacy).expect("dedup legacy ledger");
+        assert_eq!(
+            loaded.get("agent-claude").map(|r| r.sha256.as_str()),
+            Some("sha-new")
+        );
+        assert!(!legacy.exists());
+
+        let after_revoke =
+            TrustLedger::mutate_file(&target, |l| l.revoke("agent-claude").is_some())
+                .expect("revoke plugin");
+        assert!(after_revoke.get("agent-claude").is_none());
+
+        let reloaded =
+            TrustLedger::load_file_migrating_legacy(&target, &legacy).expect("reload after revoke");
+        assert!(reloaded.get("agent-claude").is_none());
+    }
+
+    #[test]
+    fn corrupt_legacy_file_is_skipped_without_failing_or_deleting() {
+        let tmp = TempDir::new("corrupt-legacy");
+        let target = tmp.0.join("trust-ledger.toml");
+        let legacy = tmp.0.join("agent-trust-ledger.toml");
+
+        write_ledger(&target, &[record("mcp-hub", "sha-mcp")]);
+        std::fs::write(&legacy, "not valid = [toml").expect("write corrupt legacy");
+
+        let loaded =
+            TrustLedger::load_file_migrating_legacy(&target, &legacy).expect("skip corrupt legacy");
+        assert_eq!(
+            loaded.get("mcp-hub").map(|r| r.sha256.as_str()),
+            Some("sha-mcp")
+        );
+        assert!(legacy.exists());
+    }
+
+    #[test]
+    fn corrupt_target_file_returns_err_and_preserves_legacy() {
+        let tmp = TempDir::new("corrupt-target");
+        let target = tmp.0.join("trust-ledger.toml");
+        let legacy = tmp.0.join("agent-trust-ledger.toml");
+
+        std::fs::write(&target, "broken = [toml").expect("write corrupt target");
+        write_ledger(&legacy, &[record("skills-hub", "sha-skills")]);
+
+        assert!(TrustLedger::load_file_migrating_legacy(&target, &legacy).is_err());
+        assert!(legacy.exists());
     }
 }
