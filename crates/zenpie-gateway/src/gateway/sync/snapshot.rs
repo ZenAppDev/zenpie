@@ -777,8 +777,11 @@ fn import_desktop_node_keys(
 }
 
 fn trusted_local_plugin_ids(s: &Shared) -> Result<BTreeSet<String>, SyncError> {
-    let ledger = TrustLedger::load_file(&s.dirs.trust_ledger_path())
-        .map_err(|e| SyncError::Invalid(format!("解析 trust-ledger.toml 失败：{e}")))?;
+    let ledger = TrustLedger::load_file_migrating_legacy(
+        &s.dirs.trust_ledger_path(),
+        &s.dirs.legacy_agent_trust_ledger_path(),
+    )
+    .map_err(|e| SyncError::Invalid(format!("解析 trust-ledger.toml 失败：{e}")))?;
     let mut trusted = BTreeSet::new();
     for dir in scan_root(&s.dirs.plugins(), &s.host_policy).plugins {
         if !dir

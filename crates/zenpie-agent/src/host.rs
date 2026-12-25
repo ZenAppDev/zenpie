@@ -32,7 +32,6 @@ use crate::sync::{
 pub(super) const ACTIVE_FILE: &str = "agent-active.json";
 pub(super) const SNAPSHOT_DIR: &str = "agent-snapshots";
 pub(super) const SETTINGS_FILE: &str = "agent-settings.json";
-const LEGACY_LEDGER_FILE: &str = "agent-trust-ledger.toml";
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -230,7 +229,7 @@ impl LocalHost {
         let probe = probe.with_skills_dir(data_dir.join("skills"));
         let ledger = TrustLedger::load_file_migrating_legacy(
             &dirs.trust_ledger_path(),
-            &data_dir.join(LEGACY_LEDGER_FILE),
+            &dirs.legacy_agent_trust_ledger_path(),
         )
         .map_err(io)?;
         let active: BTreeSet<String> = std::fs::read(data_dir.join(ACTIVE_FILE))
@@ -915,5 +914,97 @@ impl LocalHost {
 
     pub fn dirs(&self) -> &Dirs {
         &self.dirs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use zenpie_host::{Capabilities, PluginKind, TrustRecord};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "zenpie-agent-host-test-{tag}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn record(id: &str, sha256: &str) -> TrustRecord {
+        TrustRecord {
+            id: id.to_string(),
+            version: "0.0.1".to_string(),
+            source: "https://github.com/ZenAppDev/zenpie-plugins@r52".to_string(),
+            sha256: sha256.to_string(),
+            kind: PluginKind::Wasm,
+            capabilities: Capabilities::default(),
+        }
+    }
+
+    #[test]
+    fn open_with_dirs_migrates_legacy_agent_trust_ledger() {
+        let tmp = TempDir::new("migrate-ledger");
+        let dirs = Dirs::under(&tmp.0);
+        dirs.ensure().expect("ensure dirs");
+
+        let mut target_ledger = TrustLedger::new();
+        target_ledger.restore(record("mcp-hub", "sha-mcp"));
+        target_ledger.restore(record("skills-hub", "sha-target"));
+        std::fs::write(
+            dirs.trust_ledger_path(),
+            target_ledger.to_toml().expect("serialize target"),
+        )
+        .expect("write target ledger");
+
+        let mut legacy_ledger = TrustLedger::new();
+        legacy_ledger.restore(record("skills-hub", "sha-legacy"));
+        legacy_ledger.restore(record("agent-claude", "sha-claude"));
+        std::fs::write(
+            dirs.legacy_agent_trust_ledger_path(),
+            legacy_ledger.to_toml().expect("serialize legacy"),
+        )
+        .expect("write legacy ledger");
+
+        let host =
+            LocalHost::open_with_dirs(dirs.clone(), FsLocalProbe::for_current_user(tmp.0.clone()))
+                .expect("open LocalHost");
+        {
+            let ledger = lock(&host.ledger);
+            assert_eq!(
+                ledger.get("mcp-hub").map(|r| r.sha256.as_str()),
+                Some("sha-mcp")
+            );
+            assert_eq!(
+                ledger.get("skills-hub").map(|r| r.sha256.as_str()),
+                Some("sha-target")
+            );
+            assert_eq!(
+                ledger.get("agent-claude").map(|r| r.sha256.as_str()),
+                Some("sha-claude")
+            );
+        }
+        assert!(!dirs.legacy_agent_trust_ledger_path().exists());
+
+        let persisted =
+            TrustLedger::load_file(&dirs.trust_ledger_path()).expect("reload trust-ledger.toml");
+        assert_eq!(
+            persisted.get("agent-claude").map(|r| r.sha256.as_str()),
+            Some("sha-claude")
+        );
     }
 }

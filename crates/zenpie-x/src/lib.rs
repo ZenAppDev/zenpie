@@ -335,6 +335,30 @@ pub fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
+pub fn remove_file_resilient(path: &Path) -> io::Result<()> {
+    for attempt in 0u32..=3 {
+        match fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if attempt < 3 => {
+                let retryable = e.kind() == io::ErrorKind::PermissionDenied
+                    || matches!(e.raw_os_error(), Some(5 | 32));
+                if !retryable {
+                    return Err(e);
+                }
+                if let Ok(meta) = fs::symlink_metadata(path)
+                    && !meta.file_type().is_symlink()
+                {
+                    clear_readonly_single(path, &meta);
+                }
+                std::thread::sleep(Duration::from_millis(20u64 << attempt));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 pub fn load_json_or_quarantine<T: DeserializeOwned + Default>(path: &Path) -> (T, Option<PathBuf>) {
     let Ok(bytes) = fs::read(path) else {
         return (T::default(), None);
