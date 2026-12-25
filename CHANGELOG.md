@@ -14,10 +14,14 @@
 - 更新 OOBE 首次引导：将 `protocol-bridge`、`router-core`、`observer-usage`、`tools-model-catalog`、`mcp-hub`、`skills-hub` 设为开箱默认包含的核心能力，`tools-git-sync` 保持可选扩展。
 - Wasm 插件宿主支持按 `(plugin.wasm SHA-256, memory_limit_mb)` 通过 `WeakModule` 跨插件共享同一 `WasmModule` / `wasmi::Engine` 并在冷驱逐后归零释放（消除重复编译与全局 Engine 泄漏），同时允许易失内存键 `mem.*` 免声明持久化 `capabilities.storage`。
 - 优化推理热路径：`InboundRequestMeta` 原生流式解析常见推理强度参数；仅需上下文/预览分析时异步执行 `inspect-inbound` 移出 TTFT 关键路径；简单同协议场景原生字节级拼接字段跳过 Wasm 往返；`tap_upstream_served_model` 改为内联首块窥视加 `Body::push_front`，移除常驻流中继任务。
+- 发布构建配置（`[profile.release]`）切换为 `lto = "thin"` 与 `codegen-units = 16`，提升发布构建速度。
 
 ### Fixed
 
-- 修复 macOS 托盘辅助进程与后台守护进程出现在 Dock 栏或抢占焦点的问题：在 `ZenPieTray.app` 运行时锁定 `NSApplication` 为 `Accessory` 策略并门控启动激活调用、为托盘弹出窗口设置 `CanJoinAllSpaces | Transient | IgnoresCycle`、重定向 `--tray` 与守护进程启动路径至 `ZenPieTray.app`，并在打包脚本中为 `ZenPieTray.app` 写入 `icon.icns` 与 `CFBundleIconFile`。
+- 修复从 v0.2.4 升级后桌面插件信任记录与 AI 工具同步状态丢失的问题：启动时自动将旧版 `data/agent-trust-ledger.toml` 合并迁移至 `data/trust-ledger.toml`（覆盖桌面端 `LocalHost`、网关启动与同步快照路径，含同路径保护与容错删除），并将旧版 `state/agent-sync-state.json` 合并迁移至 `state/sync-state.json`（保留既有记录与 Git 同步元数据，落盘后移除旧文件且异常不阻塞启动）。
+- 修复 macOS `.app` 包在 OTA 更新与 CLI `zenpie update` 中的一致性问题：统一探测 `.app` 所在父目录可写性（替代探测 `Contents/MacOS`），并让 CLI 在位于 `.app` 包内时同样优先选择官方签名公证的 `.dmg` 整包更新。
+- 修复 macOS 托盘辅助进程出现在 Dock 栏或启动抢占焦点的问题：在 `ZenPieTray.app` 运行时锁定 `NSApplication` 为 `Accessory` 策略并仅在启动阶段门控隐式激活、仅对托盘弹窗的 `WinitWindow` 设置 `CanJoinAllSpaces | Transient | IgnoresCycle | FullScreenAuxiliary`、重定向 `--tray` 启动路径至 `ZenPieTray.app`（后台守护进程保持使用主应用包路径以维持 OTA 一致性），并在打包脚本中为 `ZenPieTray.app` 写入 `icon.icns` 与 `CFBundleIconFile`。
+- 修复托盘面板点击「仅退出界面」时连带退出托盘进程的问题：改为仅关闭独立主界面进程并收起托盘弹窗，保留系统托盘图标与后台本地服务继续运行。
 
 ## [0.2.5] - 2026-12-24
 

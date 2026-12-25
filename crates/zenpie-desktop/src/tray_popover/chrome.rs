@@ -663,7 +663,7 @@ impl TrayPopoverView {
                         ui,
                         p,
                         "仅退出界面",
-                        "保持本地服务运行，AI 工具不受影响",
+                        "保持托盘与本地服务运行，AI 工具不受影响",
                         p.text_primary,
                         hover,
                     ) {

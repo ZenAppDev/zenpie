@@ -71,8 +71,10 @@ impl App for TrayApp {
             }
             if !self.activation_applied {
                 self.activation_applied = true;
+                super::macos_activation::allow_tray_activation();
                 if let Some(pid) = self.previous_frontmost_pid
                     && pid != std::process::id() as i32
+                    && super::macos_activation::frontmost_pid() == Some(std::process::id() as i32)
                 {
                     super::macos_activation::activate_pid(pid);
                 }
@@ -143,8 +145,7 @@ impl App for TrayApp {
                 }
                 TrayAction::QuitUiOnly => {
                     quit_gui_async(self.dirs.runtime.clone());
-                    self.tray
-                        .begin_quit(QuitScope::UiOnly, app, Arc::clone(&self.quit_ready));
+                    self.tray.dismiss_popups(app);
                 }
                 TrayAction::QuitAll => {
                     quit_gui_async(self.dirs.runtime.clone());
@@ -231,10 +232,9 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
             }
             zenpie_x::ota::PendingUpdate::None => {}
         }
-        let daemon_exe = zenpie_x::ota::resolve_tray_helper_exe(&exe);
         if let Err(e) = zenpie_desktop::daemonctl::align_running_daemon_version_blocking(
             &dirs,
-            &daemon_exe,
+            &exe,
             env!("CARGO_PKG_VERSION"),
             zenpie_desktop::daemonctl::DEFAULT_STOP_TIMEOUT,
         ) {
