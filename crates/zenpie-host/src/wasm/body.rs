@@ -285,9 +285,177 @@ impl ActiveWriters {
 
 impl Drop for BodyTable {
     fn drop(&mut self) {
-        let remaining = self.bodies.len() + self.writers.len();
+        let remaining = self.live();
         if remaining > 0 {
             LIVE_BODY_HANDLES.fetch_sub(remaining, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, PoisonError};
+
+    use super::*;
+
+    static HANDLE_COUNTER_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_counter() -> std::sync::MutexGuard<'static, ()> {
+        HANDLE_COUNTER_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[test]
+    fn insert_take_and_drop_restores_live_body_handles() {
+        let _guard = lock_counter();
+        let base = live_body_handles();
+
+        {
+            let mut table = BodyTable::default();
+            let h1 = table.insert(Body::from_bytes("a")).expect("insert h1");
+            let h2 = table.insert(Body::from_bytes("b")).expect("insert h2");
+            assert_eq!(table.live(), 2);
+            assert_eq!(live_body_handles(), base + 2);
+
+            assert!(table.take(h1).is_some());
+            assert!(table.take(h1).is_none());
+            assert_eq!(table.live(), 1);
+            assert_eq!(live_body_handles(), base + 1);
+
+            let h3 = table.insert(Body::from_bytes("c")).expect("reuse slot");
+            assert_eq!(h3, h1);
+            assert_eq!(table.live(), 2);
+            assert_eq!(live_body_handles(), base + 2);
+
+            assert!(table.take(h2).is_some());
+            assert!(table.take(h3).is_some());
+            assert_eq!(table.live(), 0);
+            assert_eq!(live_body_handles(), base);
+        }
+
+        assert_eq!(live_body_handles(), base);
+    }
+
+    #[test]
+    fn new_pipe_finish_and_drop_restores_live_body_handles() {
+        let _guard = lock_counter();
+        let base = live_body_handles();
+
+        {
+            let mut table = BodyTable::default();
+            let (r1, w1) = table.new_pipe().expect("pipe 1");
+            let (_r2, w2) = table.new_pipe().expect("pipe 2");
+            assert_eq!(table.live(), 4);
+            assert_eq!(live_body_handles(), base + 4);
+
+            table.finish(w1, None);
+            table.finish(w1, None);
+            assert_eq!(table.live(), 3);
+            assert_eq!(live_body_handles(), base + 3);
+
+            assert!(table.take(r1).is_some());
+            assert_eq!(table.live(), 2);
+            assert_eq!(live_body_handles(), base + 2);
+
+            table.finish(w2, Some(PluginError::internal("boom")));
+            assert_eq!(table.live(), 1);
+            assert_eq!(live_body_handles(), base + 1);
+            // Leave r2 unclosed so BodyTable::drop cleans up the single remaining live handle.
+        }
+
+        assert_eq!(live_body_handles(), base);
+    }
+
+    #[test]
+    fn close_writers_and_finish_all_writers_restore_live_body_handles() {
+        let _guard = lock_counter();
+        let base = live_body_handles();
+
+        {
+            let mut table = BodyTable::default();
+            let (r1, _w1) = table.new_pipe().expect("pipe 1");
+            let (r2, _w2) = table.new_pipe().expect("pipe 2");
+            assert_eq!(table.live(), 4);
+            assert_eq!(live_body_handles(), base + 4);
+
+            table.close_writers();
+            table.close_writers();
+            assert_eq!(table.live(), 2);
+            assert_eq!(live_body_handles(), base + 2);
+
+            let (_r3, _w3) = table.new_pipe().expect("pipe 3");
+            assert_eq!(table.live(), 4);
+            assert_eq!(live_body_handles(), base + 4);
+
+            table.finish_all_writers(&PluginError::internal("abort"));
+            table.finish_all_writers(&PluginError::internal("abort again"));
+            assert_eq!(table.live(), 3);
+            assert_eq!(live_body_handles(), base + 3);
+
+            table.drop_body(r1);
+            table.drop_body(r2);
+            assert_eq!(table.live(), 1);
+            assert_eq!(live_body_handles(), base + 1);
+        }
+
+        assert_eq!(live_body_handles(), base);
+    }
+
+    #[test]
+    fn unclosed_handles_and_put_back_restore_live_body_handles_on_drop() {
+        let _guard = lock_counter();
+        let base = live_body_handles();
+
+        {
+            let mut table = BodyTable::default();
+            let h1 = table.insert(Body::empty()).expect("insert h1");
+            let _h2 = table.insert(Body::empty()).expect("insert h2");
+            let (_r, _w) = table.new_pipe().expect("pipe");
+            assert_eq!(table.live(), 4);
+            assert_eq!(live_body_handles(), base + 4);
+
+            let taken = table.take(h1).expect("take h1");
+            assert_eq!(table.live(), 3);
+            assert_eq!(live_body_handles(), base + 3);
+
+            table.put_back(h1, taken);
+            assert_eq!(table.live(), 4);
+            assert_eq!(live_body_handles(), base + 4);
+
+            // Replacing an already-occupied slot must not double-increment.
+            table.put_back(h1, Body::from_bytes("replaced"));
+            assert_eq!(table.live(), 4);
+            assert_eq!(live_body_handles(), base + 4);
+
+            // Putting back past current vec length fills a new slot cleanly.
+            table.put_back(10, Body::from_bytes("sparse"));
+            assert_eq!(table.live(), 5);
+            assert_eq!(live_body_handles(), base + 5);
+        }
+
+        assert_eq!(live_body_handles(), base);
+    }
+
+    #[test]
+    fn new_pipe_capacity_rollback_restores_live_body_handles() {
+        let _guard = lock_counter();
+        let base = live_body_handles();
+
+        {
+            let mut table = BodyTable::default();
+            for _ in 0..(MAX_LIVE_HANDLES - 1) {
+                table.insert(Body::empty()).expect("insert up to cap - 1");
+            }
+            assert_eq!(table.live(), MAX_LIVE_HANDLES - 1);
+            assert_eq!(live_body_handles(), base + MAX_LIVE_HANDLES - 1);
+
+            let err = table.new_pipe().expect_err("pipe needs 2 handles");
+            assert_eq!(err.code, crate::bus::ErrorCode::Refused);
+            assert_eq!(table.live(), MAX_LIVE_HANDLES - 1);
+            assert_eq!(live_body_handles(), base + MAX_LIVE_HANDLES - 1);
+        }
+
+        assert_eq!(live_body_handles(), base);
     }
 }

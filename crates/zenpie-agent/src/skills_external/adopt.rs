@@ -18,7 +18,8 @@ use crate::sync::SKILL_MANIFEST;
 use super::{
     AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptExternalSkillResult, AdoptMode,
     AgentSkillRoot, ExternalSkillRoot, MAX_RETURNED_WARNINGS, canonical_or_self, err,
-    external_skill_roots, io_err, is_link_entry, normalize_skill_slug, read_bounded_file,
+    external_skill_roots, io_err, is_link_entry, is_reparse_point, normalize_skill_slug,
+    read_bounded_file,
 };
 
 pub(crate) struct CollectedExternalSkill {
@@ -72,9 +73,14 @@ fn collect_external_skill_dir(
         };
         let norm_rel = normalize_inner_rel_path(&rel)?;
         let path = entry.path();
-        let meta = fs::metadata(&path)
+        let lmeta = fs::symlink_metadata(&path)
             .map_err(|e| err(format!("读取 {} 元数据失败: {e}", path.display())))?;
-        if meta.is_dir() {
+        if is_reparse_point(&lmeta) {
+            return Err(err(format!(
+                "外部技能包含符号链接或联接点 `{norm_rel}`，拒绝纳管"
+            )));
+        }
+        if lmeta.is_dir() {
             let canon = canonical_or_self(&path);
             if !visited.insert(canon.clone()) {
                 continue;
@@ -84,7 +90,7 @@ fn collect_external_skill_dir(
             res?;
             continue;
         }
-        if !meta.is_file() {
+        if !lmeta.is_file() {
             return Err(err(format!(
                 "外部技能包含非普通文件 `{norm_rel}`，拒绝纳管"
             )));
@@ -103,7 +109,7 @@ fn collect_external_skill_dir(
         *state.total_bytes = state.total_bytes.saturating_add(bytes.len());
 
         if let Ok(text) = std::str::from_utf8(&bytes) {
-            skills_discovery::audit(&norm_rel, text, is_executable_file(&meta), state.findings);
+            skills_discovery::audit(&norm_rel, text, is_executable_file(&lmeta), state.findings);
         }
         state.files.insert(norm_rel, bytes);
     }
@@ -114,13 +120,25 @@ pub(crate) fn collect_external_skill_files(
     source_dir: &Path,
     fallback_id: &str,
 ) -> Result<CollectedExternalSkill, HostError> {
-    let root_meta = fs::metadata(source_dir).map_err(|e| {
+    let root_lmeta = fs::symlink_metadata(source_dir).map_err(|e| {
         err(format!(
             "无法访问外部技能目录 {}: {e}",
             source_dir.display()
         ))
     })?;
-    if !root_meta.is_dir() {
+    let root_is_dir = if is_reparse_point(&root_lmeta) {
+        fs::metadata(source_dir)
+            .map_err(|e| {
+                err(format!(
+                    "无法访问外部技能目录 {}: {e}",
+                    source_dir.display()
+                ))
+            })?
+            .is_dir()
+    } else {
+        root_lmeta.is_dir()
+    };
+    if !root_is_dir {
         return Err(err(format!(
             "外部技能源路径 {} 不是目录",
             source_dir.display()
@@ -226,10 +244,13 @@ fn copy_dir_recursive_walk(
         }
         let from = entry.path();
         let to = dst.join(&raw_name);
-        let Ok(meta) = fs::metadata(&from) else {
+        let Ok(lmeta) = fs::symlink_metadata(&from) else {
             continue;
         };
-        if meta.is_dir() {
+        if is_reparse_point(&lmeta) {
+            continue;
+        }
+        if lmeta.is_dir() {
             let canon = canonical_or_self(&from);
             if !visited.insert(canon.clone()) {
                 continue;
@@ -237,7 +258,7 @@ fn copy_dir_recursive_walk(
             let res = copy_dir_recursive_walk(&from, &to, visited, file_count, total_bytes);
             visited.remove(&canon);
             res?;
-        } else if meta.is_file() {
+        } else if lmeta.is_file() {
             if *file_count >= MAX_FILES {
                 return Err(err(format!("备份快照文件数量超过上限（{MAX_FILES} 个）")));
             }
@@ -494,13 +515,30 @@ pub(crate) fn adopt_external_skill_with(
         agent_roots,
         ..
     } = *dirs;
+    let roots = external_skill_roots(home_dir, data_dir, agent_roots);
+    if !is_direct_child_of_any_root(&req.source_path, &roots) {
+        return Err(err(format!(
+            "路径 {} 不在已知外部技能根目录下，拒绝纳管",
+            req.source_path.display()
+        )));
+    }
+    let source_name = req
+        .source_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| err("无效技能目录名"))?;
+    if source_name.is_empty() || source_name.starts_with('.') {
+        return Err(err(format!(
+            "路径 {} 是隐藏或内部暂存目录，拒绝纳管",
+            req.source_path.display()
+        )));
+    }
     let raw_id = req
         .desired_id
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| req.skill_id.as_deref().filter(|s| !s.trim().is_empty()))
-        .or_else(|| req.source_path.file_name().and_then(|n| n.to_str()))
-        .ok_or_else(|| err("无法确定外部技能 ID"))?;
+        .unwrap_or(source_name);
     let base_id = normalize_skill_slug(raw_id)?;
 
     let collected = collect_external_skill_files(&req.source_path, &base_id)?;
@@ -587,7 +625,6 @@ pub(crate) fn adopt_external_skill_with(
     let (snapshot_id, migrated_origins) = match req.mode {
         AdoptMode::CopyOnly => (None, Vec::new()),
         AdoptMode::MoveIntoManaged => {
-            let roots = external_skill_roots(home_dir, data_dir, agent_roots);
             let candidates = if req.origins_to_migrate.is_empty() {
                 vec![req.source_path.clone()]
             } else {
@@ -605,4 +642,292 @@ pub(crate) fn adopt_external_skill_with(
         migrated_origins,
         warnings: collected.warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use zenpie_decl::{LoadMode, Targets};
+
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "zenpie-agent-adopt-test-{tag}-{}-{seq}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn base_req(source_path: PathBuf) -> AdoptExternalSkillRequest {
+        AdoptExternalSkillRequest {
+            source_path,
+            skill_id: None,
+            desired_id: None,
+            origins_to_migrate: Vec::new(),
+            mode: AdoptMode::CopyOnly,
+            conflict_policy: AdoptConflictPolicy::Reject,
+            targets: Targets::Global,
+            load_mode: LoadMode::Dynamic,
+        }
+    }
+
+    fn write_skill_md(dir: &Path, name: &str) {
+        fs::create_dir_all(dir).expect("create skill dir");
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: test skill\n---\n# {name}\n"),
+        )
+        .expect("write SKILL.md");
+    }
+
+    #[test]
+    fn adopt_rejects_out_of_root_source_path() {
+        let tmp = TempDir::new("out-of-root");
+        let home_dir = tmp.0.join("home");
+        let data_dir = tmp.0.join("data");
+        let global_root = home_dir.join(".agents").join("skills");
+        fs::create_dir_all(&global_root).expect("create global root");
+        fs::create_dir_all(&data_dir).expect("create data dir");
+
+        let outside_skill = tmp.0.join("outside-skill");
+        write_skill_md(&outside_skill, "Outside Skill");
+
+        // Also create a nested subdir inside a valid root (not a direct child).
+        let nested_skill = global_root.join("parent").join("nested-skill");
+        write_skill_md(&nested_skill, "Nested Skill");
+
+        // Also create a hidden dot-dir directly under a valid root.
+        let hidden_skill = global_root.join(".hidden-skill");
+        write_skill_md(&hidden_skill, "Hidden Skill");
+
+        let dirs = ExternalSkillDirs {
+            home_dir: &home_dir,
+            config_dir: None,
+            data_dir: &data_dir,
+            agent_roots: &[],
+        };
+        let registered = BTreeSet::new();
+
+        for bad_path in [
+            outside_skill.clone(),
+            global_root.join("..").join("..").join("outside-skill"),
+            nested_skill,
+            hidden_skill,
+        ] {
+            let mut persisted = false;
+            let req = base_req(bad_path.clone());
+            let err = adopt_external_skill_with(
+                &dirs,
+                &req,
+                &registered,
+                |_| Ok(false),
+                |_, _, _, _, _| {
+                    persisted = true;
+                    Ok(())
+                },
+            )
+            .expect_err("out-of-root or hidden source_path must be rejected");
+            assert!(
+                !persisted,
+                "registration must not run for rejected path {}",
+                bad_path.display()
+            );
+            assert!(
+                err.to_string().contains("拒绝纳管"),
+                "unexpected error for {}: {err}",
+                bad_path.display()
+            );
+        }
+
+        assert!(
+            !data_dir.join("skills").join(LOCAL_SKILLS_SUBDIR).exists(),
+            "local skill library must remain untouched"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adopt_rejects_symlinks_inside_skill_tree() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new("inner-symlink");
+        let home_dir = tmp.0.join("home");
+        let data_dir = tmp.0.join("data");
+        let global_root = home_dir.join(".agents").join("skills");
+        fs::create_dir_all(&global_root).expect("create global root");
+        fs::create_dir_all(&data_dir).expect("create data dir");
+
+        let secret_dir = tmp.0.join("secrets");
+        fs::create_dir_all(&secret_dir).expect("create secret dir");
+        let secret_file = secret_dir.join("master.key");
+        fs::write(&secret_file, b"SUPER_SECRET_KEY_MATERIAL").expect("write secret");
+
+        let dirs = ExternalSkillDirs {
+            home_dir: &home_dir,
+            config_dir: None,
+            data_dir: &data_dir,
+            agent_roots: &[],
+        };
+        let registered = BTreeSet::new();
+
+        // Case 1: file symlink pointing to an outside secret file.
+        let file_link_skill = global_root.join("file-link-skill");
+        write_skill_md(&file_link_skill, "File Link Skill");
+        fs::create_dir_all(file_link_skill.join("docs")).expect("create docs");
+        symlink(&secret_file, file_link_skill.join("docs").join("ref.md"))
+            .expect("create file symlink");
+
+        let mut persisted = false;
+        let err = adopt_external_skill_with(
+            &dirs,
+            &base_req(file_link_skill),
+            &registered,
+            |_| Ok(false),
+            |_, _, _, _, _| {
+                persisted = true;
+                Ok(())
+            },
+        )
+        .expect_err("skill with inner file symlink must be rejected");
+        assert!(!persisted);
+        assert!(err.to_string().contains("符号链接"));
+
+        // Case 2: directory symlink pointing to an outside secret directory.
+        let dir_link_skill = global_root.join("dir-link-skill");
+        write_skill_md(&dir_link_skill, "Dir Link Skill");
+        symlink(&secret_dir, dir_link_skill.join("linked-secrets")).expect("create dir symlink");
+
+        let err = adopt_external_skill_with(
+            &dirs,
+            &base_req(dir_link_skill),
+            &registered,
+            |_| Ok(false),
+            |_, _, _, _, _| Ok(()),
+        )
+        .expect_err("skill with inner directory symlink must be rejected");
+        assert!(err.to_string().contains("符号链接"));
+
+        // Case 3: SKILL.md itself is a symlink to an outside file.
+        let skill_md_link = global_root.join("skill-md-link");
+        fs::create_dir_all(&skill_md_link).expect("create skill_md_link");
+        symlink(&secret_file, skill_md_link.join("SKILL.md")).expect("create SKILL.md symlink");
+
+        let err = adopt_external_skill_with(
+            &dirs,
+            &base_req(skill_md_link),
+            &registered,
+            |_| Ok(false),
+            |_, _, _, _, _| Ok(()),
+        )
+        .expect_err("skill with symlinked SKILL.md must be rejected");
+        assert!(err.to_string().contains("符号链接"));
+
+        assert!(
+            !data_dir.join("skills").join(LOCAL_SKILLS_SUBDIR).exists(),
+            "no secret file may be copied into managed skill library"
+        );
+    }
+
+    #[test]
+    fn adopt_accepts_valid_skill_under_external_root_and_top_level_symlink() {
+        let tmp = TempDir::new("valid-adopt");
+        let home_dir = tmp.0.join("home");
+        let data_dir = tmp.0.join("data");
+        let global_root = home_dir.join(".agents").join("skills");
+        let agent_root_dir = home_dir.join(".claude").join("skills");
+        fs::create_dir_all(&global_root).expect("create global root");
+        fs::create_dir_all(&agent_root_dir).expect("create agent root");
+        fs::create_dir_all(&data_dir).expect("create data dir");
+
+        let skill_dir = global_root.join("clean-skill");
+        write_skill_md(&skill_dir, "Clean Skill");
+        fs::create_dir_all(skill_dir.join("docs")).expect("create docs");
+        fs::write(skill_dir.join("docs").join("guide.md"), "hello").expect("write guide");
+
+        let agent_roots = vec![AgentSkillRoot {
+            source_label: "Claude".to_string(),
+            agent_id: "agent-claude".to_string(),
+            dir: agent_root_dir.clone(),
+        }];
+        let dirs = ExternalSkillDirs {
+            home_dir: &home_dir,
+            config_dir: None,
+            data_dir: &data_dir,
+            agent_roots: &agent_roots,
+        };
+        let registered = BTreeSet::new();
+
+        let mut recorded_ids = Vec::new();
+        let res = adopt_external_skill_with(
+            &dirs,
+            &base_req(skill_dir),
+            &registered,
+            |_| Ok(false),
+            |id, _, _, _, _| {
+                recorded_ids.push(id.to_string());
+                Ok(())
+            },
+        )
+        .expect("valid skill under global root should adopt");
+        assert_eq!(res.id, "clean-skill");
+        assert_eq!(res.files_copied, 2);
+        assert_eq!(recorded_ids, vec!["clean-skill"]);
+        assert!(
+            data_dir
+                .join("skills")
+                .join(LOCAL_SKILLS_SUBDIR)
+                .join("clean-skill")
+                .join("docs")
+                .join("guide.md")
+                .is_file()
+        );
+
+        // Top-level symlinked skill directory under an agent root remains supported by design.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let target_dir = tmp.0.join("external-repo-skill");
+            write_skill_md(&target_dir, "Linked Top Skill");
+            let linked_entry = agent_root_dir.join("linked-top");
+            symlink(&target_dir, &linked_entry).expect("create top-level skill symlink");
+
+            let mut req = base_req(linked_entry.clone());
+            req.mode = AdoptMode::MoveIntoManaged;
+            let res = adopt_external_skill_with(
+                &dirs,
+                &req,
+                &registered,
+                |_| Ok(false),
+                |_, _, _, _, _| Ok(()),
+            )
+            .expect("top-level symlinked skill under agent root should adopt");
+            assert_eq!(res.id, "linked-top");
+            assert_eq!(res.files_copied, 1);
+            assert!(
+                !linked_entry.exists(),
+                "MoveIntoManaged should remove the origin symlink"
+            );
+            assert!(
+                target_dir.join("SKILL.md").is_file(),
+                "MoveIntoManaged must not delete the symlink target directory"
+            );
+        }
+    }
 }
