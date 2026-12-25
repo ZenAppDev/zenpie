@@ -154,7 +154,6 @@ pub struct ParsedSvgIcon {
     pub view_box: (f32, f32, f32, f32),
     pub shapes: Vec<SvgShape>,
     pub gradients: Vec<SvgGradient>,
-    pub brand_color: Option<u32>,
 }
 
 impl ParsedSvgIcon {
@@ -415,21 +414,6 @@ pub fn render_svg_icon(ui: &mut Ui<'_>, svg: &str, icon_size: f32, color: u32) -
     true
 }
 
-pub fn svg_brand_color(svg: Option<&str>) -> Option<u32> {
-    svg.and_then(parse_svg_icon)
-        .and_then(|icon| icon.brand_color)
-}
-
-pub fn plugin_icon_tint(palette: &crate::tokens::Palette, svg: Option<&str>) -> u32 {
-    svg_brand_color(svg).unwrap_or_else(|| {
-        if svg.is_some() {
-            palette.accent_text()
-        } else {
-            palette.text_primary
-        }
-    })
-}
-
 pub fn render_plugin_icon(
     ui: &mut Ui<'_>,
     svg: Option<&str>,
@@ -452,8 +436,7 @@ pub fn plugin_icon_badge(
     fallback: IconName,
     icon_size: f32,
 ) {
-    let tint = plugin_icon_tint(p, svg);
-    render_plugin_icon(ui, svg, fallback, icon_size, tint);
+    render_plugin_icon(ui, svg, fallback, icon_size, p.text_primary);
 }
 
 #[derive(Debug)]
@@ -613,12 +596,13 @@ fn document_view_box(tokens: &[XmlToken<'_>]) -> (f32, f32, f32, f32) {
 fn collect_svg_gradients(
     tokens: &[XmlToken<'_>],
     (vw, vh): (f32, f32),
-) -> (HashMap<String, usize>, Vec<SvgGradient>) {
+) -> (HashMap<String, Option<usize>>, Vec<SvgGradient>) {
     struct PendingGradient {
         id: String,
         shape: GradientShape,
-        stops: Vec<ColorStop>,
+        stops: Vec<(Option<Color>, f32, f32)>,
         last_offset: f32,
+        has_explicit_color: bool,
     }
 
     let mut ids = HashMap::new();
@@ -680,6 +664,7 @@ fn collect_svg_gradients(
                         shape,
                         stops: Vec::new(),
                         last_offset: 0.0,
+                        has_explicit_color: false,
                     });
                 } else if tag == "stop"
                     && let Some(grad) = current.as_mut()
@@ -713,10 +698,10 @@ fn collect_svg_gradients(
                         .unwrap_or(grad.last_offset)
                         .max(grad.last_offset);
                     grad.last_offset = offset;
-                    if let Some(col) = stop_color {
-                        grad.stops
-                            .push(ColorStop::new(col.alpha(col.a * stop_opacity), offset));
+                    if stop_color.is_some() {
+                        grad.has_explicit_color = true;
                     }
+                    grad.stops.push((stop_color, stop_opacity, offset));
                 }
             }
             XmlToken::End { name } => {
@@ -726,77 +711,33 @@ fn collect_svg_gradients(
                     && !grad.id.is_empty()
                     && !grad.stops.is_empty()
                 {
-                    let idx = gradients.len();
-                    gradients.push(SvgGradient {
-                        shape: grad.shape,
-                        stops: grad.stops,
-                    });
-                    ids.insert(grad.id, idx);
+                    if grad.has_explicit_color {
+                        let stops = grad
+                            .stops
+                            .into_iter()
+                            .map(|(col, opacity, offset)| {
+                                let base = col.unwrap_or_else(|| Color::hex(0x000000));
+                                ColorStop::new(base.alpha(base.a * opacity), offset)
+                            })
+                            .collect();
+                        let idx = gradients.len();
+                        gradients.push(SvgGradient {
+                            shape: grad.shape,
+                            stops,
+                        });
+                        ids.insert(grad.id, Some(idx));
+                    } else {
+                        // Opacity-only shadow overlays cannot be faithfully positioned without
+                        // full userSpaceOnUse start/end projection; skip explicitly as None so
+                        // callers never fall back to painting CurrentColor or an inherited fill.
+                        ids.insert(grad.id, None);
+                    }
                 }
             }
         }
     }
 
     (ids, gradients)
-}
-
-fn color_rgb_u32(col: Color) -> u32 {
-    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
-    (to_u8(col.r) << 16) | (to_u8(col.g) << 8) | to_u8(col.b)
-}
-
-fn color_chroma(col: Color) -> f32 {
-    col.r.max(col.g).max(col.b) - col.r.min(col.g).min(col.b)
-}
-
-fn extract_brand_color(shapes: &[SvgShape], gradients: &[SvgGradient]) -> Option<u32> {
-    const MIN_CHROMA: f32 = 0.08;
-    let mut best: Option<(f32, u32)> = None;
-    let mut consider = |col: Color, eff_alpha: f32| {
-        if col.a * eff_alpha <= 0.05 {
-            return;
-        }
-        let chroma = color_chroma(col);
-        if chroma < MIN_CHROMA {
-            return;
-        }
-        if best.is_none_or(|(best_chroma, _)| chroma > best_chroma + 1e-4) {
-            best = Some((chroma, color_rgb_u32(col)));
-        }
-    };
-    for shape in shapes {
-        let alpha = shape.style.opacity.clamp(0.0, 1.0);
-        if alpha <= 0.05 {
-            continue;
-        }
-        let fill_alpha = alpha * shape.style.fill_opacity.clamp(0.0, 1.0);
-        match shape.style.fill {
-            SvgPaint::Fixed(col) => consider(col, fill_alpha),
-            SvgPaint::Gradient(idx) => {
-                if let Some(grad) = gradients.get(idx) {
-                    for stop in &grad.stops {
-                        consider(stop.color, fill_alpha);
-                    }
-                }
-            }
-            SvgPaint::None | SvgPaint::CurrentColor => {}
-        }
-        if shape.style.stroke_width > 0.0 {
-            let stroke_alpha = alpha * shape.style.stroke_opacity.clamp(0.0, 1.0);
-            match shape.style.stroke {
-                SvgPaint::Fixed(col) => consider(col, stroke_alpha),
-                SvgPaint::Gradient(idx) => {
-                    if let Some(grad) = gradients.get(idx) {
-                        for stop in &grad.stops {
-                            consider(stop.color, stroke_alpha);
-                        }
-                    }
-                }
-                SvgPaint::None | SvgPaint::CurrentColor => {}
-            }
-        }
-    }
-    best.map(|(_, rgb)| rgb)
 }
 
 pub fn parse_svg_document(svg: &str) -> Option<ParsedSvgIcon> {
@@ -922,12 +863,10 @@ pub fn parse_svg_document(svg: &str) -> Option<ParsedSvgIcon> {
     if shapes.is_empty() || vb.2 <= 0.0 || vb.3 <= 0.0 {
         return None;
     }
-    let brand_color = extract_brand_color(&shapes, &gradients);
     Some(ParsedSvgIcon {
         view_box: vb,
         shapes,
         gradients,
-        brand_color,
     })
 }
 
@@ -946,7 +885,7 @@ pub fn apply_style_attrs(style: &mut SvgStyle, attrs: &[(&str, &str)]) {
 fn apply_style_attrs_with_gradients(
     style: &mut SvgStyle,
     attrs: &[(&str, &str)],
-    gradient_ids: &HashMap<String, usize>,
+    gradient_ids: &HashMap<String, Option<usize>>,
 ) {
     for &(k, v) in attrs {
         if k.eq_ignore_ascii_case("style") {
@@ -970,7 +909,7 @@ fn apply_single_style_with_gradients(
     style: &mut SvgStyle,
     key: &str,
     val: &str,
-    gradient_ids: &HashMap<String, usize>,
+    gradient_ids: &HashMap<String, Option<usize>>,
 ) {
     if val.is_empty() || val.eq_ignore_ascii_case("inherit") {
         return;
@@ -1062,25 +1001,33 @@ pub fn parse_view_box(val: &str) -> Option<(f32, f32, f32, f32)> {
     (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0).then_some((n[0], n[1], n[2], n[3]))
 }
 
-fn parse_url_fragment(val: &str) -> Option<&str> {
+fn parse_url_paint_ref(val: &str) -> Option<(&str, &str)> {
     let t = val.trim();
     let rest = (t.len() >= 4 && t[..4].eq_ignore_ascii_case("url(")).then(|| &t[4..])?;
-    let inner = rest.strip_suffix(')')?.trim();
+    let close = rest.find(')')?;
+    let inner = rest[..close].trim();
+    let fallback = rest[close + 1..].trim();
     let unquoted = inner
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
         .or_else(|| inner.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
         .unwrap_or(inner)
         .trim();
-    unquoted.strip_prefix('#').filter(|id| !id.is_empty())
+    let id = unquoted.strip_prefix('#').filter(|id| !id.is_empty())?;
+    Some((id, fallback))
 }
 
 fn parse_paint_with_gradients(
     val: &str,
-    gradient_ids: &HashMap<String, usize>,
+    gradient_ids: &HashMap<String, Option<usize>>,
 ) -> Option<SvgPaint> {
-    if let Some(id) = parse_url_fragment(val) {
-        return gradient_ids.get(id).copied().map(SvgPaint::Gradient);
+    if let Some((id, fallback)) = parse_url_paint_ref(val) {
+        if let Some(entry) = gradient_ids.get(id) {
+            return Some(entry.map_or(SvgPaint::None, SvgPaint::Gradient));
+        }
+        return (!fallback.is_empty())
+            .then(|| parse_paint(fallback))
+            .flatten();
     }
     parse_paint(val)
 }
@@ -1201,27 +1148,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn brand_color_derived_from_chromatic_svg_and_skips_neutral_cards() {
-        let deepseek = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" fill="#4D6BFE"/></svg>"##;
-        assert_eq!(svg_brand_color(Some(deepseek)), Some(0x4D6BFE));
-
-        let openrouter = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#000000"/><path d="M4 4h16v16H4z" fill="#C8FF00"/></svg>"##;
-        assert_eq!(svg_brand_color(Some(openrouter)), Some(0xC8FF00));
-
-        let aider = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#003B1D"/><path d="M6 6h12v12H6z" fill="#00F59B"/></svg>"##;
-        assert_eq!(svg_brand_color(Some(aider)), Some(0x00F59B));
-
-        let neutral_card = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#14120b"/><path d="M4 4h16v16H4z" fill="#edecec"/></svg>"##;
-        assert_eq!(svg_brand_color(Some(neutral_card)), None);
-
-        let current_color = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12h16"/></svg>"##;
-        assert_eq!(svg_brand_color(Some(current_color)), None);
-
-        let invisible_chromatic = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2h20v20H2z" fill="#FF0000" fill-opacity="0"/></svg>"##;
-        assert_eq!(svg_brand_color(Some(invisible_chromatic)), None);
-    }
-
-    #[test]
     fn linear_gradient_resolves_defs_before_and_after_shapes() {
         let defs_after = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
             <path d="M0 0h24v24H0z" fill="#fff"/>
@@ -1243,7 +1169,6 @@ mod tests {
             other => panic!("expected linear gradient, got {other:?}"),
         }
         assert_eq!(parsed.gradients[0].stops.len(), 3);
-        assert_eq!(parsed.brand_color, Some(0x3941FF));
 
         let defs_before = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
             <defs>
@@ -1260,16 +1185,16 @@ mod tests {
             GradientShape::Linear(angle) => assert!((angle - 90.0).abs() < 0.5, "got {angle}"),
             other => panic!("expected linear gradient, got {other:?}"),
         }
-        assert_eq!(parsed.brand_color, Some(0xE2167E));
     }
 
     #[test]
-    fn shadow_only_gradient_without_stop_color_preserves_inherited_none() {
-        let azure_like = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+    fn shadow_only_gradient_resolves_to_none_even_without_inherited_none() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
             <path d="M2 2h10v20H2z" fill="#0078D4"/>
-            <g fill="none">
+            <g fill="#0078D4">
                 <path d="M12 2h10v20H12z" fill="url(#azure-shadow)"/>
             </g>
+            <path d="M0 0h24v24H0z" fill="url(#azure-shadow)"/>
             <defs>
                 <linearGradient id="azure-shadow" x1="14" x2="12" y1="15" y2="16">
                     <stop stop-opacity=".3"/>
@@ -1277,10 +1202,36 @@ mod tests {
                 </linearGradient>
             </defs>
         </svg>"##;
-        let parsed = parse_svg_document(azure_like).expect("should parse azure-like SVG");
+        let parsed = parse_svg_document(svg).expect("should parse shadow-only SVG");
         assert!(parsed.gradients.is_empty());
         assert_eq!(parsed.shapes[1].style.fill, SvgPaint::None);
-        assert_eq!(parsed.brand_color, Some(0x0078D4));
+        assert_eq!(parsed.shapes[2].style.fill, SvgPaint::None);
+    }
+
+    #[test]
+    fn mixed_default_black_stop_and_url_fallback_paint_resolve_cleanly() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <defs>
+                <linearGradient id="mixed" x1="0" x2="1" y1="0" y2="0">
+                    <stop stop-opacity="0.5"/>
+                    <stop offset="1" stop-color="#0078D4"/>
+                </linearGradient>
+            </defs>
+            <path d="M0 0h12v24H0z" fill="url(#mixed)"/>
+            <path d="M12 0h12v24H12z" fill="url(#missing) #D97757"/>
+        </svg>"##;
+        let parsed = parse_svg_document(svg).expect("should parse mixed/fallback SVG");
+        assert_eq!(parsed.gradients.len(), 1);
+        assert_eq!(parsed.gradients[0].stops.len(), 2);
+        assert_eq!(
+            parsed.gradients[0].stops[0].color,
+            Color::hex(0x000000).alpha(0.5)
+        );
+        assert_eq!(parsed.shapes[0].style.fill, SvgPaint::Gradient(0));
+        assert_eq!(
+            parsed.shapes[1].style.fill,
+            SvgPaint::Fixed(Color::hex(0xD97757))
+        );
     }
 
     #[test]
@@ -1299,7 +1250,13 @@ mod tests {
         assert_eq!(parsed.gradients[0].shape, GradientShape::Radial);
         assert!((parsed.gradients[0].stops[0].color.a - 0.9).abs() < 1e-3);
         assert_eq!(parsed.shapes[0].style.fill, SvgPaint::Gradient(0));
-        assert_eq!(parsed.brand_color, Some(0xFF6900));
+    }
+
+    #[test]
+    fn resolve_paint_multiplies_source_alpha() {
+        let semi = Color::hex(0x4D6BFE).alpha(0.5);
+        let resolved = resolve_paint(SvgPaint::CurrentColor, semi, 0.5).expect("visible");
+        assert!((resolved.a - 0.25).abs() < 1e-4, "got {}", resolved.a);
     }
 
     #[test]

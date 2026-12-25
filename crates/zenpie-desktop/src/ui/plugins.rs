@@ -14,7 +14,7 @@ mod search;
 mod sources_sheet;
 
 use super::components::filter_chip;
-use super::svg_icon::{plugin_icon_tint, render_plugin_icon};
+use super::svg_icon::render_plugin_icon;
 use crate::pages::Status;
 use crate::plugins::{
     EXCLUSIVE_SLOTS, InstalledPluginRow, LocalPluginsSnapshot, RemoteCatalogSnapshot,
@@ -69,7 +69,7 @@ pub fn plugin_icon_tile(
 ) {
     let icon = slot_icon_for(slots);
     let fg = if active {
-        plugin_icon_tint(p, icon_svg)
+        p.text_primary
     } else {
         p.text_secondary
     };

@@ -10,13 +10,12 @@ use super::{CubicBezier, FlowLayout, HoverTarget, Vec2};
 use crate::tokens::Palette;
 use crate::ui::components::{c, weight};
 use crate::ui::svg_icon::ParsedSvgIcon;
-use cpui::{Color, Painter};
+use cpui::Painter;
 use std::sync::Arc;
 use zenpie_api::RequestPhase;
 
 pub struct NodeIconVisual {
     pub parsed: Option<Arc<ParsedSvgIcon>>,
-    pub tint: Color,
     pub monogram: Option<char>,
 }
 
