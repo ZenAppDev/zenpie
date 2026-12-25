@@ -818,6 +818,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "toml_edit",
  "tracing",
  "zenpie-agent",
  "zenpie-api",

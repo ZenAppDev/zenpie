@@ -1003,7 +1003,10 @@ pub fn parse_view_box(val: &str) -> Option<(f32, f32, f32, f32)> {
 
 fn parse_url_paint_ref(val: &str) -> Option<(&str, &str)> {
     let t = val.trim();
-    let rest = (t.len() >= 4 && t[..4].eq_ignore_ascii_case("url(")).then(|| &t[4..])?;
+    let rest = t
+        .get(..4)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("url("))
+        .and_then(|_| t.get(4..))?;
     let close = rest.find(')')?;
     let inner = rest[..close].trim();
     let fallback = rest[close + 1..].trim();
@@ -1273,5 +1276,50 @@ mod tests {
             GradientShape::Linear(a) => assert!((a - 270.0).abs() < 0.5, "got {a}"),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_url_paint_ref_handles_non_ascii_without_panicking() {
+        // Multi-byte UTF-8 values whose 4th byte lands inside a codepoint.
+        for bad in ["红色", "é中", "a红色", "🎨", "ur中(#id)", "中文url(#g)"] {
+            assert_eq!(parse_url_paint_ref(bad), None, "input={bad:?}");
+        }
+        assert_eq!(parse_url_paint_ref("url(#grad)"), Some(("grad", "")));
+        assert_eq!(
+            parse_url_paint_ref("URL('#渐变') #fff"),
+            Some(("渐变", "#fff"))
+        );
+        assert_eq!(
+            parse_url_paint_ref(r##"  uRl("#g1")  black "##),
+            Some(("g1", "black"))
+        );
+    }
+
+    #[test]
+    fn parse_svg_icon_handles_non_ascii_fill_stroke_and_gradient_ids() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <defs>
+                <linearGradient id="渐变-1" x1="0" x2="1" y1="0" y2="0">
+                    <stop offset="0%" stop-color="#FF0000"/>
+                    <stop offset="100%" stop-color="#0000FF"/>
+                </linearGradient>
+            </defs>
+            <path d="M0 0h24v24H0z" fill="红色" stroke="é中" stroke-width="2"/>
+            <rect x="2" y="2" width="10" height="10" style="fill: 红色; stroke: é中"/>
+            <circle cx="12" cy="12" r="8" fill="url(#渐变-1)" stroke="url(#缺失) #123456"/>
+        </svg>"##;
+        let parsed = parse_svg_icon(svg).expect("non-ASCII attributes must not panic or fail");
+        assert_eq!(parsed.shapes.len(), 3);
+        // Invalid paint names leave inherited/default paint intact.
+        assert_eq!(parsed.shapes[0].style.fill, SvgPaint::CurrentColor);
+        assert_eq!(parsed.shapes[0].style.stroke, SvgPaint::None);
+        assert_eq!(parsed.shapes[1].style.fill, SvgPaint::CurrentColor);
+        assert_eq!(parsed.shapes[1].style.stroke, SvgPaint::None);
+        // Valid UTF-8 gradient id and fallback still resolve properly.
+        assert_eq!(parsed.shapes[2].style.fill, SvgPaint::Gradient(0));
+        assert_eq!(
+            parsed.shapes[2].style.stroke,
+            SvgPaint::Fixed(Color::hex(0x123456))
+        );
     }
 }
