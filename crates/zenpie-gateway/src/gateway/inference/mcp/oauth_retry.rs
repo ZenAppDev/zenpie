@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use futures_util::stream::{self, StreamExt};
 use serde_json::{Value, json};
 use zenpie_api::NetworkZone;
-use zenpie_decl::LoadMode;
+use zenpie_decl::{Assignment, LoadMode, assignments_of};
 use zenpie_host::Slot;
 use zenpie_host::bus::PluginError;
 
@@ -24,6 +25,7 @@ use crate::gateway::tools_reflect::{
 
 const CATALOG_CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_CATALOG_CACHE_ENTRIES: usize = 128;
+const MAX_CONCURRENT_SERVER_DISCOVER: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct McpCatalogKey {
@@ -138,6 +140,59 @@ fn configured_mcp_server_ids(s: &Shared) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn select_fanout_server_ids_from_settings(
+    settings: &Value,
+    agent: Option<&str>,
+    include_dynamic: bool,
+) -> Option<Vec<String>> {
+    let servers = settings.get("servers")?.as_array()?;
+    let assignments = assignments_of(settings);
+    let mut seen = BTreeSet::new();
+    let mut visible_ids = Vec::new();
+    let mut rpc_count = 0usize;
+
+    for server in servers {
+        let Some(id) = opt_trimmed_str(server, "id") else {
+            continue;
+        };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let assignment = assignments
+            .iter()
+            .find(|a| a.id == id)
+            .cloned()
+            .unwrap_or_else(|| Assignment {
+                id: id.clone(),
+                label: id.clone(),
+                ..Assignment::default()
+            });
+        if !assignment.visible_to(agent) {
+            continue;
+        }
+        if include_dynamic || assignment.load_mode == LoadMode::Static {
+            rpc_count += 1;
+        }
+        visible_ids.push(id);
+    }
+
+    (rpc_count > 1).then_some(visible_ids)
+}
+
+fn fanout_mcp_server_ids(
+    s: &Shared,
+    agent: Option<&str>,
+    include_dynamic: bool,
+) -> Option<Vec<String>> {
+    let plugin_id = s.bus.active(Slot::Mcp).map(|r| r.plugin_id)?;
+    let cfg = s.config();
+    let settings = cfg
+        .plugin_settings
+        .get(&plugin_id)
+        .and_then(|mods| mods.get("default"))?;
+    select_fanout_server_ids_from_settings(settings, agent, include_dynamic)
 }
 
 fn infer_target_mcp_server<'a>(target: &str, server_ids: &'a [String]) -> Option<&'a str> {
@@ -341,26 +396,43 @@ pub(super) async fn local_mcp_catalog_scoped(
         .iter()
         .map(ReflectedTool::to_mcp_ctx_value)
         .collect();
-    let mut ctx = json!({
-        "agent": agent,
-        "include_dynamic": include_dynamic,
-        "peers": peers,
-        "plugin_tools": plugin_tools_json,
-        "available_media_models": available_media_models,
-    });
-    let server_hint = server_ids
-        .as_deref()
-        .filter(|ids| ids.len() == 1)
-        .map(|ids| ids[0].as_str());
-    if let Some(ref ids) = server_ids {
-        ctx["server_ids"] = json!(ids);
-    }
-    if skip_reflected_and_peers {
-        ctx["skip_reflected_and_peers"] = json!(true);
-    }
+    let raw_items = if server_ids.is_none()
+        && let Some(fanout_ids) = fanout_mcp_server_ids(s, agent, include_dynamic)
+    {
+        discover_catalog_fanout(
+            s,
+            agent,
+            include_dynamic,
+            fanout_ids,
+            skip_reflected_and_peers,
+            peers,
+            plugin_tools_json,
+            available_media_models,
+        )
+        .await?
+    } else {
+        let mut ctx = json!({
+            "agent": agent,
+            "include_dynamic": include_dynamic,
+            "peers": peers,
+            "plugin_tools": plugin_tools_json,
+            "available_media_models": available_media_models,
+        });
+        let server_hint = server_ids
+            .as_deref()
+            .filter(|ids| ids.len() == 1)
+            .map(|ids| ids[0].as_str());
+        if let Some(ref ids) = server_ids {
+            ctx["server_ids"] = json!(ids);
+        }
+        if skip_reflected_and_peers {
+            ctx["skip_reflected_and_peers"] = json!(true);
+        }
+        discover_catalog_with_oauth_retry(s, ctx, server_hint).await?
+    };
 
     let mut out = Vec::new();
-    for t in discover_catalog_with_oauth_retry(s, ctx, server_hint).await? {
+    for t in raw_items {
         let Some(id) = t.get("id").and_then(Value::as_str) else {
             continue;
         };
@@ -566,4 +638,191 @@ pub(super) async fn invoke_mcp_bus_with_oauth_retry(
         mark_oauth_rejected_dead(s, &sid2).await;
     }
     retry
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn discover_catalog_fanout(
+    s: &Shared,
+    agent: Option<&str>,
+    include_dynamic: bool,
+    server_ids: Vec<String>,
+    skip_reflected_and_peers: bool,
+    peers: Value,
+    plugin_tools_json: Vec<Value>,
+    available_media_models: Vec<Value>,
+) -> Result<Vec<Value>, PluginError> {
+    let needs_extras = !skip_reflected_and_peers
+        && (!plugin_tools_json.is_empty() || peers.as_array().is_some_and(|a| !a.is_empty()));
+
+    let servers_fut = stream::iter(server_ids.into_iter().enumerate().map(
+        |(idx, sid)| async move {
+            let per_server_ctx = json!({
+                "agent": agent,
+                "include_dynamic": include_dynamic,
+                "peers": [],
+                "plugin_tools": [],
+                "available_media_models": [],
+                "server_ids": [sid],
+                "skip_reflected_and_peers": true,
+            });
+            let res = discover_catalog_with_oauth_retry(s, per_server_ctx, Some(&sid)).await;
+            (idx, sid, res)
+        },
+    ))
+    .buffer_unordered(MAX_CONCURRENT_SERVER_DISCOVER)
+    .collect::<Vec<_>>();
+
+    let extras_fut = async {
+        if !needs_extras {
+            return None;
+        }
+        let extras_ctx = json!({
+            "agent": agent,
+            "include_dynamic": include_dynamic,
+            "peers": peers,
+            "plugin_tools": plugin_tools_json,
+            "available_media_models": available_media_models,
+            "server_ids": [],
+        });
+        Some(discover_catalog_with_oauth_retry(s, extras_ctx, None).await)
+    };
+
+    let (mut server_results, extras_res) = tokio::join!(servers_fut, extras_fut);
+    server_results.sort_by_key(|(idx, _, _)| *idx);
+
+    let mut merged = Vec::new();
+    let mut any_ok = false;
+    let mut first_err: Option<PluginError> = None;
+
+    for (_, sid, res) in server_results {
+        match res {
+            Ok(items) => {
+                any_ok = true;
+                merged.extend(items);
+            }
+            Err(err) => {
+                tracing::warn!(server = %sid, error = %err, "MCP 服务目录探测失败，已跳过");
+                first_err.get_or_insert(err);
+            }
+        }
+    }
+
+    if let Some(res) = extras_res {
+        match res {
+            Ok(items) => {
+                any_ok = true;
+                merged.extend(items);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "MCP 本地工具与对等节点目录探测失败，已跳过");
+                first_err.get_or_insert(err);
+            }
+        }
+    }
+
+    if !any_ok && let Some(err) = first_err {
+        return Err(err);
+    }
+    Ok(merged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fanout_skips_when_all_dynamic_and_not_expanding_dynamic() {
+        let settings = json!({
+            "servers": [
+                {"id": "context7"},
+                {"id": "exa"},
+                {"id": "firecrawl"}
+            ],
+            "assignments": [
+                {"id": "context7", "enabled": true, "load_mode": "dynamic", "targets": {"mode": "global"}},
+                {"id": "exa", "enabled": true, "load_mode": "dynamic", "targets": {"mode": "global"}},
+                {"id": "firecrawl", "enabled": true, "load_mode": "dynamic", "targets": {"mode": "global"}}
+            ]
+        });
+        assert_eq!(
+            select_fanout_server_ids_from_settings(&settings, Some("opencode"), false),
+            None
+        );
+        assert_eq!(
+            select_fanout_server_ids_from_settings(&settings, Some("opencode"), true),
+            Some(vec![
+                "context7".to_string(),
+                "exa".to_string(),
+                "firecrawl".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn fanout_excludes_disabled_and_non_matching_agent_servers() {
+        let settings = json!({
+            "servers": [
+                {"id": "context7"},
+                {"id": "github"},
+                {"id": "claude-only"},
+                {"id": "exa"}
+            ],
+            "assignments": [
+                {"id": "context7", "enabled": true, "load_mode": "dynamic", "targets": {"mode": "global"}},
+                {"id": "github", "enabled": false, "load_mode": "dynamic", "targets": {"mode": "global"}},
+                {"id": "claude-only", "enabled": true, "load_mode": "dynamic", "targets": {"mode": "specific", "agents": ["claude"]}},
+                {"id": "exa", "enabled": true, "load_mode": "dynamic", "targets": {"mode": "global"}}
+            ]
+        });
+        assert_eq!(
+            select_fanout_server_ids_from_settings(&settings, Some("opencode"), true),
+            Some(vec!["context7".to_string(), "exa".to_string()])
+        );
+        assert_eq!(
+            select_fanout_server_ids_from_settings(&settings, Some("claude"), true),
+            Some(vec![
+                "context7".to_string(),
+                "claude-only".to_string(),
+                "exa".to_string()
+            ])
+        );
+    }
+
+    #[test]
+    fn fanout_triggers_for_multiple_static_servers_even_without_dynamic() {
+        let settings = json!({
+            "servers": [
+                {"id": "s1"},
+                {"id": "s2"},
+                {"id": "d1"}
+            ],
+            "assignments": [
+                {"id": "s1", "enabled": true, "load_mode": "static", "targets": {"mode": "global"}},
+                {"id": "d1", "enabled": true, "load_mode": "dynamic", "targets": {"mode": "global"}}
+            ]
+        });
+        // s2 has no explicit assignment -> defaults to enabled + global + static
+        assert_eq!(
+            select_fanout_server_ids_from_settings(&settings, None, false),
+            Some(vec!["s1".to_string(), "s2".to_string(), "d1".to_string()])
+        );
+    }
+
+    #[test]
+    fn fanout_returns_none_for_single_rpc_server() {
+        let settings = json!({
+            "servers": [
+                {"id": "only-one"},
+                {"id": "disabled-one"}
+            ],
+            "assignments": [
+                {"id": "only-one", "enabled": true, "load_mode": "dynamic", "targets": {"mode": "global"}},
+                {"id": "disabled-one", "enabled": false, "load_mode": "dynamic", "targets": {"mode": "global"}}
+            ]
+        });
+        assert_eq!(
+            select_fanout_server_ids_from_settings(&settings, Some("opencode"), true),
+            None
+        );
+    }
 }

@@ -192,7 +192,12 @@ impl WasmRuntime {
         let is_provider = slots.contains(&Slot::Provider);
         let is_mcp = !slots.is_empty() && slots.iter().all(|s| *s == Slot::Mcp);
         let is_tools = slots.contains(&Slot::Tools);
-        let timeout = call_timeout(&self.config, limits.call_timeout_ms, is_provider, is_tools);
+        let timeout = call_timeout(
+            &self.config,
+            limits.call_timeout_ms,
+            is_provider,
+            is_tools || is_mcp,
+        );
         let idle = limits
             .idle_reclaim_secs
             .map_or(self.config.default_idle_reclaim, |s| {
@@ -241,14 +246,14 @@ fn call_timeout(
     config: &RuntimeConfig,
     declared_ms: Option<u32>,
     is_provider: bool,
-    is_tools: bool,
+    is_tools_or_mcp: bool,
 ) -> Duration {
     let (default, cap) = if is_provider {
         (
             config.provider_call_timeout,
             config.provider_call_timeout.max(config.max_call_timeout),
         )
-    } else if is_tools {
+    } else if is_tools_or_mcp {
         (
             config.tools_call_timeout.min(config.max_call_timeout),
             config.max_call_timeout,
@@ -921,4 +926,34 @@ fn inject_provider_now(mut args: Vec<u8>) -> Vec<u8> {
         Value::from(zenpie_x::now_unix_secs()),
     );
     zenpie_x::json::to_vec(&value).unwrap_or(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn call_timeout_gives_tools_and_mcp_slots_extended_budget() {
+        let cfg = RuntimeConfig::default();
+        assert_eq!(
+            call_timeout(&cfg, None, false, false),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            call_timeout(&cfg, None, false, true),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            call_timeout(&cfg, None, true, false),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
+            call_timeout(&cfg, Some(90_000), false, true),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            call_timeout(&cfg, Some(300_000), false, true),
+            Duration::from_secs(120)
+        );
+    }
 }

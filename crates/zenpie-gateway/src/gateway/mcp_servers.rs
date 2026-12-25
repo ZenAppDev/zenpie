@@ -37,7 +37,7 @@ use super::{GatewayError, Shared};
 
 pub(super) const MODULE: &str = "default";
 const MAX_HEADERS: usize = 16;
-const TEST_SERVER_BUDGET: Duration = Duration::from_secs(15);
+const TEST_SERVER_BUDGET: Duration = Duration::from_secs(30);
 
 pub(super) fn routes() -> Router<Arc<Shared>> {
     Router::new()
