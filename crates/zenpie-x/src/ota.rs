@@ -885,6 +885,89 @@ mod tests {
         );
     }
 
+    #[test]
+    fn writable_target_dir_uses_bundle_parent_for_macos_app_bundle() {
+        let dir = std::env::temp_dir().join(format!("zenpie-ota-probe-{}", crate::unique_stamp()));
+        let app = dir.join("ZenPie.app");
+        let macos = app.join("Contents").join("MacOS");
+        let helper_macos = app
+            .join("Contents")
+            .join("Helpers")
+            .join(MACOS_TRAY_HELPER_APP)
+            .join("Contents")
+            .join("MacOS");
+        fs::create_dir_all(&macos).expect("create bundle dirs");
+        fs::create_dir_all(&helper_macos).expect("create helper dirs");
+        let exe = macos.join("zenpie");
+        let helper_exe = helper_macos.join(MACOS_TRAY_HELPER_BIN);
+        fs::write(&exe, b"").expect("create dummy exe");
+        fs::write(&helper_exe, b"").expect("create dummy helper exe");
+        fs::write(app.join("Contents").join("Info.plist"), b"<plist/>").expect("write plist");
+
+        assert_eq!(
+            replace::writable_target_dir_for_exe(&exe, true).expect("bundle parent"),
+            dir
+        );
+        assert_eq!(
+            replace::writable_target_dir_for_exe(&helper_exe, true).expect("helper bundle parent"),
+            dir
+        );
+        assert_eq!(
+            replace::writable_target_dir_for_exe(&exe, false).expect("binary parent"),
+            macos
+        );
+
+        let bundle_manifest = PendingManifest {
+            version: "0.2.6".into(),
+            family: AssetFamily::Zenpie,
+            entries: vec![PendingBinary {
+                name: "zenpie".into(),
+                pending_file: "ZenPie.app.pending/Contents/MacOS/zenpie".into(),
+                target_path: exe.clone(),
+                sha256: "0".repeat(64),
+            }],
+            app_bundle: Some(PendingAppBundle {
+                pending_dir: "ZenPie.app.pending".into(),
+                target_bundle: app.clone(),
+            }),
+            relaunch_target: Some(exe.clone()),
+            relaunch_args: vec![],
+            release_notes: None,
+            notes_url: None,
+        };
+        assert_eq!(
+            replace::writable_target_dir_for_manifest(&bundle_manifest),
+            Some(dir.clone())
+        );
+
+        let raw_manifest = PendingManifest {
+            app_bundle: None,
+            ..bundle_manifest.clone()
+        };
+        assert_eq!(
+            replace::writable_target_dir_for_manifest(&raw_manifest),
+            Some(macos.clone())
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&macos, fs::Permissions::from_mode(0o555))
+                .expect("lock Contents/MacOS read-only");
+            let bundle_res = replace::ensure_manifest_target_writable(&bundle_manifest);
+            let raw_res = replace::ensure_manifest_target_writable(&raw_manifest);
+            fs::set_permissions(&macos, fs::Permissions::from_mode(0o755))
+                .expect("restore Contents/MacOS permissions");
+            bundle_res.expect("bundle manifest should probe parent dir without touching MacOS");
+            assert!(
+                raw_res.is_err(),
+                "raw binary manifest should still fail when Contents/MacOS is read-only"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn spawn_apply_helper_rejects_immediately_exiting_helper() {

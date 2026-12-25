@@ -145,6 +145,42 @@ pub fn ensure_target_writable(target_dir: &Path) -> Result<(), OtaError> {
     Ok(())
 }
 
+pub fn writable_target_dir_for_exe(
+    current_exe: &Path,
+    prefer_macos_bundle_parent: bool,
+) -> Result<PathBuf, OtaError> {
+    let main_exe = resolve_main_app_exe(current_exe);
+    if prefer_macos_bundle_parent
+        && let Some(bundle) = super::macos_app_bundle_root(&main_exe)
+        && let Some(parent) = bundle.parent()
+    {
+        return Ok(parent.to_path_buf());
+    }
+    main_exe
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| OtaError::Io("无法确定当前安装目录".into()))
+}
+
+pub fn writable_target_dir_for_manifest(manifest: &PendingManifest) -> Option<PathBuf> {
+    if let Some(bundle) = manifest.app_bundle.as_ref() {
+        bundle.target_bundle.parent().map(Path::to_path_buf)
+    } else {
+        manifest
+            .entries
+            .first()
+            .and_then(|e| e.target_path.parent())
+            .map(Path::to_path_buf)
+    }
+}
+
+pub fn ensure_manifest_target_writable(manifest: &PendingManifest) -> Result<(), OtaError> {
+    if let Some(dir) = writable_target_dir_for_manifest(manifest) {
+        ensure_target_writable(&dir)?;
+    }
+    Ok(())
+}
+
 fn load_manifest(path: &Path) -> Result<PendingManifest, OtaError> {
     let raw = fs::read(path).map_err(|e| io_path(path, e))?;
     crate::json::from_slice(&raw)
@@ -573,17 +609,7 @@ pub fn spawn_apply_helper(
     health_check: bool,
 ) -> Result<ArmedReplacer, OtaError> {
     let manifest = load_manifest(manifest_path)?;
-    if let Some(bundle) = manifest.app_bundle.as_ref() {
-        if let Some(parent) = bundle.target_bundle.parent() {
-            ensure_target_writable(parent)?;
-        }
-    } else if let Some(dir) = manifest
-        .entries
-        .first()
-        .and_then(|e| e.target_path.parent())
-    {
-        ensure_target_writable(dir)?;
-    }
+    ensure_manifest_target_writable(&manifest)?;
     let update_dir = data_dir.join("update");
     fs::create_dir_all(&update_dir).map_err(|e| io_path(&update_dir, e))?;
 

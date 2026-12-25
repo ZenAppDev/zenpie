@@ -4,7 +4,10 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use zenpie_x::dirs::Dirs;
-use zenpie_x::ota::replace::{ArmedReplacer, ensure_target_writable, spawn_apply_helper};
+use zenpie_x::ota::replace::{
+    ArmedReplacer, ensure_manifest_target_writable, ensure_target_writable, spawn_apply_helper,
+    writable_target_dir_for_exe,
+};
 use zenpie_x::ota::{
     AssetFamily, BlockedVersions, ExternalPackageManager, HttpClient, MAX_AUTO_APPLY_FAILURES,
     OtaConfig, OtaDriver, OtaError, OtaLock, OtaMachine, OtaPhase, OtaStatus, PendingHealth,
@@ -413,7 +416,11 @@ impl DesktopUpdater {
             .parent()
             .ok_or_else(|| OtaError::Io("无法确定当前安装目录".into()))?
             .to_path_buf();
-        if let Err(e) = ensure_target_writable(&target_dir) {
+        let writable_dir = writable_target_dir_for_exe(
+            self.driver.current_exe(),
+            self.driver.config().prefer_macos_dmg,
+        )?;
+        if let Err(e) = ensure_target_writable(&writable_dir) {
             self.state = UpdateState::Failed(e.to_string());
             return Err(e);
         }
@@ -440,10 +447,7 @@ impl DesktopUpdater {
     }
 
     pub fn mark_staged(&mut self, prepared: PreparedUpdate) -> Result<&PreparedUpdate, OtaError> {
-        if let Some(first) = prepared.manifest.entries.first()
-            && let Some(dir) = first.target_path.parent()
-            && let Err(e) = ensure_target_writable(dir)
-        {
+        if let Err(e) = ensure_manifest_target_writable(&prepared.manifest) {
             self.state = UpdateState::Failed(e.to_string());
             return Err(e);
         }
@@ -706,15 +710,7 @@ impl DesktopUpdater {
 
         let (manifest_path, version) = match &mut self.state {
             UpdateState::Ready(p) => {
-                if let Some(bundle) = p.manifest.app_bundle.as_ref()
-                    && let Some(parent) = bundle.target_bundle.parent()
-                {
-                    ensure_target_writable(parent)?;
-                } else if let Some(first) = p.manifest.entries.first()
-                    && let Some(dir) = first.target_path.parent()
-                {
-                    ensure_target_writable(dir)?;
-                }
+                ensure_manifest_target_writable(&p.manifest)?;
                 ensure_relaunch_args(&p.manifest_path, &mut p.manifest, relaunch_args)?;
                 (p.manifest_path.clone(), p.version.clone())
             }
@@ -831,5 +827,73 @@ pub fn drain_local_daemon_blocking(
             runtime = %runtime_dir.display(),
             "best-effort local zenpie service stop did not complete cleanly before OTA swap: {err}"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use zenpie_x::ota::{PendingAppBundle, PendingBinary, PendingManifest};
+
+    use super::*;
+
+    #[test]
+    fn macos_bundle_probes_parent_dir_in_download_and_mark_staged() {
+        let dir = std::env::temp_dir().join(format!(
+            "zenpie-desktop-updater-probe-{}",
+            zenpie_x::unique_stamp()
+        ));
+        let app = dir.join("ZenPie.app");
+        let macos = app.join("Contents").join("MacOS");
+        let data_dir = dir.join("home").join("data");
+        std::fs::create_dir_all(&macos).expect("create bundle dirs");
+        std::fs::create_dir_all(&data_dir).expect("create data dir");
+        let exe = macos.join("zenpie");
+        std::fs::write(&exe, b"").expect("create dummy exe");
+        std::fs::write(app.join("Contents").join("Info.plist"), b"<plist/>").expect("write plist");
+
+        let mut cfg = OtaConfig::official(AssetFamily::Zenpie, "0.2.5");
+        cfg.prefer_macos_dmg = true;
+        let mut updater = DesktopUpdater::new(cfg, data_dir.clone(), exe.clone()).expect("updater");
+
+        std::fs::set_permissions(&macos, std::fs::Permissions::from_mode(0o555))
+            .expect("lock Contents/MacOS read-only");
+        let begin_res = updater.begin_background_download("0.2.6".into());
+        let prepared = PreparedUpdate {
+            version: "0.2.6".into(),
+            manifest_path: data_dir.join("update").join("manifest.json"),
+            manifest: PendingManifest {
+                version: "0.2.6".into(),
+                family: AssetFamily::Zenpie,
+                entries: vec![PendingBinary {
+                    name: "zenpie".into(),
+                    pending_file: "ZenPie.app.pending/Contents/MacOS/zenpie".into(),
+                    target_path: exe.clone(),
+                    sha256: "0".repeat(64),
+                }],
+                app_bundle: Some(PendingAppBundle {
+                    pending_dir: "ZenPie.app.pending".into(),
+                    target_bundle: app.clone(),
+                }),
+                relaunch_target: Some(exe),
+                relaunch_args: vec![],
+                release_notes: None,
+                notes_url: None,
+            },
+        };
+        let stage_res = updater.mark_staged(prepared).map(|p| p.version.clone());
+        std::fs::set_permissions(&macos, std::fs::Permissions::from_mode(0o755))
+            .expect("restore Contents/MacOS permissions");
+
+        let (_, _, _, target_dir) =
+            begin_res.expect("begin_background_download should probe bundle parent dir");
+        assert_eq!(target_dir, macos);
+        assert_eq!(
+            stage_res.expect("mark_staged should probe bundle parent dir"),
+            "0.2.6"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

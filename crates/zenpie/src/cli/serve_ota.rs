@@ -490,7 +490,12 @@ fn update_cli_inner(home: Option<&PathBuf>, command: UpdateCommand) -> Result<Ex
                 );
                 return Ok(ExitCode::SUCCESS);
             }
-            zenpie_x::ota::replace::ensure_target_writable(&target_dir)
+            let writable_dir = zenpie_x::ota::replace::writable_target_dir_for_exe(
+                &exe,
+                offer.asset_name.ends_with(".dmg"),
+            )
+            .map_err(|e| e.to_string())?;
+            zenpie_x::ota::replace::ensure_target_writable(&writable_dir)
                 .map_err(|e| e.to_string())?;
             zenpie_x::ota::BlockedVersions::unblock(&d.data, &offer.version);
             let mut prepared = super::cli_runtime()

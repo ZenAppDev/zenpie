@@ -4,7 +4,7 @@ use std::time::Duration;
 use crate::dirs::Dirs;
 
 use super::locks::{ExternalPackageManager, OtaLock, detect_external_package_manager};
-use super::replace::ensure_target_writable;
+use super::replace::{ensure_target_writable, writable_target_dir_for_exe};
 use super::stage::download_and_stage_with_progress;
 use super::status::{BlockedVersions, OtaMachine, OtaPhase, OtaStatus};
 use super::{
@@ -259,14 +259,8 @@ impl OtaDriver {
             .current_exe
             .parent()
             .ok_or_else(|| OtaError::Io("无法确定当前安装目录".into()))?;
-        let writable_dir = if offer.asset_name.ends_with(".dmg")
-            && let Some(bundle) = super::macos_app_bundle_root(&self.current_exe)
-            && let Some(parent) = bundle.parent()
-        {
-            parent.to_path_buf()
-        } else {
-            target_dir.to_path_buf()
-        };
+        let writable_dir =
+            writable_target_dir_for_exe(&self.current_exe, offer.asset_name.ends_with(".dmg"))?;
         ensure_target_writable(&writable_dir)?;
 
         self.status.offer = Some(offer.clone());
