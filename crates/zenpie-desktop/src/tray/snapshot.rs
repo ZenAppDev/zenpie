@@ -144,16 +144,14 @@ pub(super) async fn capture_agent_disk_stamp_async(dirs: &Dirs) -> LocalAgentDis
         .unwrap_or_default()
 }
 
-fn load_disk_synced_agent_ids(sync_state_path: &Path) -> BTreeSet<String> {
-    std::fs::read(sync_state_path)
-        .ok()
-        .and_then(|bytes| zenpie_x::json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|v| {
-            v.get("agents")?
-                .as_object()
-                .map(|m| m.keys().cloned().collect())
-        })
-        .unwrap_or_default()
+fn load_disk_synced_agent_ids(dirs: &Dirs) -> BTreeSet<String> {
+    zenpie_x::sync::SyncState::load_migrating_legacy_agents(
+        &dirs.sync_state_path(),
+        &dirs.legacy_agent_sync_state_path(),
+    )
+    .agents
+    .into_keys()
+    .collect()
 }
 
 fn is_meaningful_agent_slug(raw: &str) -> bool {
@@ -273,7 +271,7 @@ fn build_agent_items_with_traffic(
     traffic_agents: &BTreeMap<String, Option<String>>,
 ) -> Vec<TrayAgentItem> {
     let policies = load_agent_sync_policies(&dirs.config);
-    let disk_synced = load_disk_synced_agent_ids(&dirs.sync_state_path());
+    let disk_synced = load_disk_synced_agent_ids(dirs);
     let default_route = router
         .and_then(|r| {
             r.default_route

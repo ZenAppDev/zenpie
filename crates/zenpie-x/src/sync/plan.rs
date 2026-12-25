@@ -328,8 +328,8 @@ impl SyncState {
     ) -> bool {
         let mut changed = false;
         for (id, record) in legacy_agents {
-            if !self.agents.contains_key(&id) {
-                self.agents.insert(id, record);
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.agents.entry(id) {
+                entry.insert(record);
                 changed = true;
             }
         }
@@ -341,6 +341,9 @@ impl SyncState {
     /// take precedence; once persisted (or when no new records needed merging), `legacy`
     /// is removed so later rollbacks/disconnects cannot be resurrected on restart.
     pub fn load_migrating_legacy_agents(target: &Path, legacy: &Path) -> Self {
+        if target == legacy {
+            return Self::load(target);
+        }
         let legacy_bytes = match std::fs::read(legacy) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::load(target),
@@ -353,6 +356,13 @@ impl SyncState {
                 return Self::load(target);
             }
         };
+        if let (Ok(canon_target), Ok(canon_legacy)) = (
+            crate::canonicalize_clean(target),
+            crate::canonicalize_clean(legacy),
+        ) && canon_target == canon_legacy
+        {
+            return Self::load(target);
+        }
         let legacy_state = match crate::json::from_slice::<LegacyAgentSyncState>(&legacy_bytes) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -375,9 +385,7 @@ impl SyncState {
             );
             return state;
         }
-        if let Err(e) = std::fs::remove_file(legacy)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
+        if let Err(e) = crate::remove_file_resilient(legacy) {
             tracing::warn!(
                 path = %legacy.display(),
                 error = %e,
@@ -627,5 +635,32 @@ mod tests {
         let loaded = SyncState::load_migrating_legacy_agents(&target, &legacy);
         assert_eq!(loaded.agents.len(), 1);
         assert!(legacy.exists());
+    }
+
+    #[test]
+    fn same_target_and_legacy_path_preserves_file() {
+        let tmp = TempDir::new("same-path");
+        let target = tmp.0.join("sync-state.json");
+        let mut target_agents = BTreeMap::new();
+        target_agents.insert(
+            "agent-claude".to_string(),
+            serde_json::json!({ "last_snapshot_id": "snap-claude", "last_synced_at": 100 }),
+        );
+        SyncState::save_agents(&target, target_agents).expect("write target");
+
+        let direct = SyncState::load_migrating_legacy_agents(&target, &target);
+        assert_eq!(
+            direct.agents.get("agent-claude"),
+            Some(&serde_json::json!({ "last_snapshot_id": "snap-claude", "last_synced_at": 100 }))
+        );
+        assert!(target.exists());
+
+        let alias = tmp.0.join(".").join("sync-state.json");
+        let aliased = SyncState::load_migrating_legacy_agents(&target, &alias);
+        assert_eq!(
+            aliased.agents.get("agent-claude"),
+            Some(&serde_json::json!({ "last_snapshot_id": "snap-claude", "last_synced_at": 100 }))
+        );
+        assert!(target.exists());
     }
 }
