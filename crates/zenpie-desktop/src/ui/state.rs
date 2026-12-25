@@ -95,6 +95,7 @@ pub struct LiveMatrix {
     pub provider_quotas: Option<ProviderQuotaResponse>,
     pub provider_quotas_fetched_at: Option<u64>,
     pub provider_quotas_loading: bool,
+    pub provider_quotas_refreshing: BTreeSet<(String, String)>,
     pub sse_connected: bool,
     pub usage_last_refreshed: Option<u64>,
     pub pipeline: PipelineStatus,
@@ -207,6 +208,7 @@ impl LiveMatrix {
             provider_quotas: None,
             provider_quotas_fetched_at: None,
             provider_quotas_loading: false,
+            provider_quotas_refreshing: BTreeSet::new(),
             sse_connected: false,
             usage_last_refreshed: None,
             pipeline: Default::default(),
@@ -780,8 +782,53 @@ impl ShellView {
                 live.provider_quotas = Some(quotas);
                 live.provider_quotas_fetched_at = Some(zenpie_x::now_unix_secs());
                 live.provider_quotas_loading = false;
+                live.provider_quotas_refreshing.clear();
             }
             Update::ProviderQuotasLoading(loading) => live.provider_quotas_loading = loading,
+            Update::ProviderQuotaRefreshing {
+                plugin_id,
+                provider_id,
+                loading,
+            } => {
+                if loading {
+                    live.provider_quotas_refreshing
+                        .insert((plugin_id, provider_id));
+                } else {
+                    live.provider_quotas_refreshing
+                        .remove(&(plugin_id, provider_id));
+                }
+            }
+            Update::ProviderQuotaEntryUpdated(entry) => {
+                let key = (entry.plugin_id.clone(), entry.provider_id.clone());
+                live.provider_quotas_refreshing.remove(&key);
+                let now = if entry.fetched_at > 0 {
+                    entry.fetched_at
+                } else {
+                    zenpie_x::now_unix_secs()
+                };
+                let resp = live
+                    .provider_quotas
+                    .get_or_insert_with(|| ProviderQuotaResponse {
+                        fetched_at: now,
+                        entries: Vec::new(),
+                    });
+                if let Some(existing) = resp
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.plugin_id == entry.plugin_id && e.provider_id == entry.provider_id)
+                {
+                    *existing = entry;
+                } else {
+                    resp.entries.push(entry);
+                    resp.entries.sort_by(|a, b| {
+                        a.plugin_id
+                            .cmp(&b.plugin_id)
+                            .then_with(|| a.provider_id.cmp(&b.provider_id))
+                    });
+                }
+                resp.fetched_at = resp.fetched_at.max(now);
+                live.provider_quotas_fetched_at = Some(now);
+            }
             Update::Pipeline(pipeline) => live.pipeline = pipeline,
             Update::Protocol(protocol) => live.protocol = protocol,
             Update::Autostart(enabled) => live.autostart = enabled,

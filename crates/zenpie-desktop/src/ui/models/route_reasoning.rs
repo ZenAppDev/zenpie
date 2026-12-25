@@ -41,6 +41,7 @@ pub fn is_empty_router_config(cfg: &RouterConfigDto) -> bool {
         && cfg.aliases.is_empty()
         && cfg.default_route.is_none()
         && cfg.disabled_direct_models.is_empty()
+        && !cfg.auto_group_models
 }
 
 pub fn rewrite_route_references(cfg: &mut RouterConfigDto, from: &str, to: &str) {

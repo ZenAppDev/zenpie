@@ -16,7 +16,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zenpie_api::{
     ProviderModelFetchStatus, ProviderModelItem, ProviderModelsResponse,
-    RefreshProviderModelsRequest, UpdateProviderModelsSelectionRequest, paths,
+    RefreshProviderModelsRequest, UpdateProviderCustomModelsRequest,
+    UpdateProviderModelsSelectionRequest, paths,
 };
 use zenpie_core::config::{ModelSelectionMode, ProviderModelSelection};
 use zenpie_host::Slot;
@@ -277,6 +278,57 @@ pub(crate) async fn refresh_models(
         .as_ref()
         .is_some_and(|(pid, ver)| store.catalog_plugin_changed(pid, ver));
 
+    for fp in &mut fetched {
+        let needs_seed = match &fp.outcome {
+            Ok(models) => models.is_empty(),
+            Err((status, _)) => matches!(
+                status,
+                ProviderModelFetchStatus::Unsupported | ProviderModelFetchStatus::Error
+            ),
+        };
+        if needs_seed
+            && let Some(seed) = catalog_plugin::query_catalog_provider_models(
+                s,
+                &fp.plugin_id,
+                &fp.provider_id,
+                &fp.protocols,
+            )
+            .await
+        {
+            fp.outcome = Ok(seed);
+        }
+        let custom_ids = cfg.provider_custom_models(&fp.plugin_id, &fp.provider_id);
+        if !custom_ids.is_empty() {
+            let make_item = |id: String, protocols: &[String]| ProviderModelItem {
+                id: id.clone(),
+                name: id,
+                protocols: if protocols.is_empty() {
+                    vec!["openai".into()]
+                } else {
+                    protocols.to_vec()
+                },
+                ..ProviderModelItem::default()
+            };
+            match &mut fp.outcome {
+                Ok(models) => {
+                    for id in custom_ids {
+                        if !models.iter().any(|m| m.id == id) {
+                            models.push(make_item(id, &fp.protocols));
+                        }
+                    }
+                }
+                Err((status, _)) if *status != ProviderModelFetchStatus::Unconfigured => {
+                    let items = custom_ids
+                        .into_iter()
+                        .map(|id| make_item(id, &fp.protocols))
+                        .collect();
+                    fp.outcome = Ok(items);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
     let has_new_models = fetched.iter().any(|fp| {
         fp.outcome
             .as_ref()
@@ -508,6 +560,10 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
             paths::PROVIDERS_MODELS_SELECTION,
             put(update_provider_models_selection),
         )
+        .route(
+            paths::PROVIDERS_MODELS_CUSTOM,
+            put(update_provider_custom_models),
+        )
 }
 
 async fn get_provider_models(State(s): State<Arc<Shared>>) -> Json<ProviderModelsResponse> {
@@ -609,6 +665,113 @@ async fn update_provider_models_selection(
             "provider_id": provider_id,
             "selection_mode": selection.mode.as_str(),
             "enabled_count": enabled_count,
+        }),
+    );
+    Ok(Json(snap))
+}
+
+async fn update_provider_custom_models(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<UpdateProviderCustomModelsRequest>,
+) -> AdminResult<ProviderModelsResponse> {
+    let plugin_id = req.plugin_id.trim().to_string();
+    let provider_id = req.provider_id.trim().to_string();
+    if plugin_id.is_empty() || provider_id.is_empty() {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "plugin_id 与 provider_id 不能为空",
+        ));
+    }
+    let mut next_custom = Vec::new();
+    for item in req.models {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && !next_custom.iter().any(|s| s == trimmed) {
+            next_custom.push(trimmed.to_string());
+        }
+    }
+    let prev_custom = s.config().provider_custom_models(&plugin_id, &provider_id);
+    let added_custom: Vec<String> = next_custom
+        .iter()
+        .filter(|id| !prev_custom.iter().any(|p| p == *id))
+        .cloned()
+        .collect();
+    let removed_custom: Vec<String> = prev_custom
+        .iter()
+        .filter(|id| !next_custom.iter().any(|n| n == *id))
+        .cloned()
+        .collect();
+
+    let protocols = s.provider_models.entry_protocols(&plugin_id, &provider_id);
+    let mut added_items: Vec<ProviderModelItem> = added_custom
+        .iter()
+        .map(|id| ProviderModelItem {
+            id: id.clone(),
+            name: id.clone(),
+            protocols: protocols.clone(),
+            ..ProviderModelItem::default()
+        })
+        .collect();
+    if !added_items.is_empty() {
+        let mut batch = [catalog_plugin::EnrichRequest {
+            plugin_id: &plugin_id,
+            provider_id: &provider_id,
+            is_aggregator: None,
+            default_protocols: &protocols,
+            models: added_items.as_mut_slice(),
+        }];
+        let _ = catalog_plugin::enrich_batch(&s, &mut batch).await;
+    }
+    s.provider_models.apply_custom_models(
+        &plugin_id,
+        &provider_id,
+        added_items,
+        &removed_custom,
+        now_unix_secs(),
+    );
+
+    let active_plugins = active_provider_plugins(&s);
+    let active_router = s.bus.active(Slot::Router).map(|a| a.plugin_id);
+    let entries = s.provider_models.snapshot(now_unix_secs()).providers;
+    let added_routes = s.mutate_config("provider.custom_models_updated", |cfg| {
+        cfg.set_provider_custom_models(&plugin_id, &provider_id, next_custom.clone());
+        if !added_custom.is_empty() && cfg.has_model_selection(&plugin_id, &provider_id) {
+            let mut sel = cfg.model_selection(&plugin_id, &provider_id);
+            if sel.mode == ModelSelectionMode::Allowlist {
+                for id in &added_custom {
+                    if !sel.enabled.iter().any(|e| e == id) {
+                        sel.enabled.push(id.clone());
+                    }
+                    sel.disabled.retain(|d| d != id);
+                }
+                cfg.set_model_selection(&plugin_id, &provider_id, sel.normalized());
+            }
+        }
+        let added = if let Some(router_id) = active_router.as_deref() {
+            let (added, _) = sync_routes_with_router_for_plugins(
+                cfg,
+                Some(router_id),
+                &entries,
+                &active_plugins,
+            );
+            added
+        } else {
+            Vec::new()
+        };
+        Ok(added)
+    })?;
+    let mut snap = s.provider_models.snapshot_for_active_plugins(
+        now_unix_secs(),
+        &s.config(),
+        &active_plugins,
+    );
+    snap.routes_added = added_routes;
+    s.emit(
+        "provider.models_updated",
+        json!({
+            "plugin_id": plugin_id,
+            "provider_id": provider_id,
+            "custom_models": next_custom,
         }),
     );
     Ok(Json(snap))

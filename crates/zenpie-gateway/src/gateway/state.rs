@@ -35,6 +35,7 @@ use super::logs::PersistentLogSink;
 
 pub(crate) struct CachedRouterSettings {
     revision: u64,
+    models_epoch: u64,
     plugin_id: String,
     value: Value,
 }
@@ -42,6 +43,7 @@ pub(crate) struct CachedRouterSettings {
 pub(crate) struct ConfigSettings {
     pub(crate) config: Arc<ArcSwap<GatewayConfig>>,
     pub(crate) bus: Arc<SlotBus>,
+    pub(crate) provider_models: Option<Arc<super::provider_models::ProviderModelsStore>>,
     pub(crate) revision: Option<Arc<AtomicU64>>,
     pub(crate) router_cache: ArcSwapOption<CachedRouterSettings>,
 }
@@ -57,15 +59,23 @@ impl SettingsProvider for ConfigSettings {
             .then_some(self.revision.as_ref())
             .flatten();
         let rev = rev_opt.map(|r| r.load(Ordering::Acquire));
+        let models_epoch = self.provider_models.as_ref().map_or(0, |pm| pm.epoch());
         if let Some(rev) = rev
             && let Some(hit) = self.router_cache.load_full()
             && hit.revision == rev
+            && hit.models_epoch == models_epoch
             && hit.plugin_id == plugin_id
         {
             return Ok(hit.value.clone());
         }
         let cfg = self.config.load();
-        let val = synthesize_router_settings_for_runtime(&cfg, &self.bus, plugin_id, module_id);
+        let val = synthesize_router_settings_for_runtime(
+            &cfg,
+            &self.bus,
+            self.provider_models.as_deref(),
+            plugin_id,
+            module_id,
+        );
         if let Some(rev) = rev
             && !cfg.router.is_empty()
             && self
@@ -75,6 +85,7 @@ impl SettingsProvider for ConfigSettings {
         {
             self.router_cache.store(Some(Arc::new(CachedRouterSettings {
                 revision: rev,
+                models_epoch,
                 plugin_id: plugin_id.to_string(),
                 value: val.clone(),
             })));
@@ -395,6 +406,9 @@ impl Shared {
             Arc::clone(&plugin_transport),
         ));
         let revision = Arc::new(AtomicU64::new(1));
+        let provider_models = Arc::new(super::provider_models::ProviderModelsStore::open(
+            &dirs.cache,
+        ));
         let services = HostServices {
             http: Some(Arc::clone(&plugin_transport) as Arc<dyn HttpTransport>),
             http_private: Some(Arc::clone(&plugin_private_transport) as Arc<dyn HttpTransport>),
@@ -403,6 +417,7 @@ impl Shared {
             settings: Some(Arc::new(ConfigSettings {
                 config: Arc::clone(&config),
                 bus: Arc::clone(&bus),
+                provider_models: Some(Arc::clone(&provider_models)),
                 revision: Some(Arc::clone(&revision)),
                 router_cache: ArcSwapOption::empty(),
             })),
@@ -442,9 +457,7 @@ impl Shared {
             mcp_preview_cache: Mutex::new(VecDeque::new()),
             mcp_oauth_flows: Mutex::new(super::mcp_servers::PendingMcpOAuthFlows::default()),
             mcp_oauth_refresh_locks: Mutex::new(BTreeMap::new()),
-            provider_models: Arc::new(super::provider_models::ProviderModelsStore::open(
-                &dirs.cache,
-            )),
+            provider_models,
             provider_oauth: Arc::new(super::admin::ProviderOAuthCoordinator::open(&dirs.state)),
             media: Arc::new(super::media::MediaStore::open(&dirs.cache)),
             dirs,

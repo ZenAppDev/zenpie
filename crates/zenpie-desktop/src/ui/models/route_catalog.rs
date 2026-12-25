@@ -463,7 +463,11 @@ pub fn is_legacy_router_only(router_config: &RouterConfigDto, router_settings: &
             || router_settings
                 .get("disabled_direct_models")
                 .and_then(Value::as_array)
-                .is_some_and(|arr| !arr.is_empty()))
+                .is_some_and(|arr| !arr.is_empty())
+            || router_settings
+                .get("auto_group_models")
+                .and_then(Value::as_bool)
+                .unwrap_or(false))
 }
 
 pub fn router_config_to_legacy_settings(base_settings: &Value, cfg: &RouterConfigDto) -> Value {
@@ -546,6 +550,11 @@ pub fn router_config_to_legacy_settings(base_settings: &Value, cfg: &RouterConfi
                     .unwrap_or_else(|_| serde_json::json!([])),
             );
         }
+        if cfg.auto_group_models {
+            obj.insert("auto_group_models".into(), serde_json::json!(true));
+        } else {
+            obj.remove("auto_group_models");
+        }
     }
     val
 }
@@ -616,6 +625,10 @@ pub fn effective_router_config(
         disabled_direct_models: crate::ui::agents::model_picker::extract_disabled_direct_models(
             router_settings,
         ),
+        auto_group_models: router_settings
+            .get("auto_group_models")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     }
 }
 

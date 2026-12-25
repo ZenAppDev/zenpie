@@ -5,16 +5,15 @@ use crate::prefs::quota_provider_key;
 use crate::shell::PageId;
 use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
-    ContainerDynExt, c_alpha, dot, empty_state_card, hairline_h, label, mask_account, mono_chip,
-    progress_bar, section_heading, state_layer_hover, status_pill, subtle_pill, surface_card,
-    weight,
+    ContainerDynExt, empty_state_card, hairline_h, label, mask_account, mono_chip, progress_bar,
+    section_heading, state_layer_hover, status_pill, subtle_pill, surface_card, weight,
 };
 use crate::ui::state::{LiveMatrix, format_synced_ago};
 use crate::ui::svg_icon::plugin_icon_badge;
 use crate::ui::usage::{
-    actionable_unconfigured_quotas, format_quota_balance, format_quota_money, format_quota_number,
-    format_quota_remaining, format_quota_reset_countdown, format_quota_window_detail,
-    primary_quota_max_ratio, quota_window_ratio, visible_quota_entries,
+    actionable_unconfigured_quotas, format_quota_balance, format_quota_expiry_date,
+    format_quota_money, format_quota_number, format_quota_remaining, format_quota_reset_countdown,
+    format_quota_window_detail, primary_quota_max_ratio, quota_window_ratio, visible_quota_entries,
 };
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -100,37 +99,22 @@ pub fn render_provider_quota_section(
         now_secs,
     } = sec;
     let Some(resp) = &live.provider_quotas else {
-        if live.provider_quotas_loading {
-            ui.column().w_fill().gap(12.0).show(|ui| {
-                section_heading(ui, p, IconName::Diagram, "供应商额度与余额", |ui| {
-                    ui.row().items_center().gap(6.0).show(|ui| {
-                        ui.spinner().size(13.0);
-                        label(ui, type_scale::SUB, p.text_secondary, "正在查询额度信息…");
-                    });
-                });
-                surface_card(ui, p).p(20.0).show(|ui| {
-                    label(
-                        ui,
-                        type_scale::SUB,
-                        p.text_secondary,
-                        "正在向已配置的模型供应商拉取套餐使用进度与账户余额…",
-                    );
+        ui.column().w_fill().gap(12.0).show(|ui| {
+            section_heading(ui, p, IconName::Diagram, "供应商额度与余额", |ui| {
+                ui.row().items_center().gap(6.0).show(|ui| {
+                    ui.spinner().size(13.0);
+                    label(ui, type_scale::SUB, p.text_secondary, "正在查询额度信息…");
                 });
             });
-        } else {
-            empty_state_card(
-                ui,
-                p,
-                IconName::Diagram,
-                "尚未查询供应商额度",
-                "点击标题旁的刷新按钮，获取已配置模型供应商的套餐用量与账户余额。",
-                |ui| {
-                    if ui.button("立即查询").primary().clicked() {
-                        actions.refresh_quotas = true;
-                    }
-                },
-            );
-        }
+            surface_card(ui, p).p(20.0).show(|ui| {
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_secondary,
+                    "正在自动向已配置的模型供应商拉取套餐使用进度与账户余额…",
+                );
+            });
+        });
         return;
     };
 
@@ -289,13 +273,86 @@ pub fn render_provider_quota_section(
     });
 }
 
+fn is_noise_account_status(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "" | "active" | "healthy" | "ok" | "normal" | "enabled" | "valid" | "正常" | "已启用"
+    )
+}
+
+fn humanize_quota_tier(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "go" => "Go".into(),
+        "starter" => "Starter".into(),
+        "pro" => "Pro".into(),
+        "plus" => "Plus".into(),
+        "max" => "Max".into(),
+        "team" => "Team".into(),
+        "enterprise" => "Enterprise".into(),
+        "free" => "Free".into(),
+        _ => trimmed.to_string(),
+    }
+}
+
+fn build_quota_subtitle(
+    entry: &ProviderQuotaEntry,
+    raw_title: &str,
+    hide_accounts: bool,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(snap) = entry.quota.as_ref() {
+        let tier = snap
+            .tier
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(raw_title))
+            .map(|t| mask_account(&humanize_quota_tier(t), hide_accounts));
+        if let Some(t) = tier {
+            parts.push(t);
+        } else if let Some(plan) = snap
+            .plan
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(raw_title))
+        {
+            parts.push(mask_account(&humanize_quota_tier(plan), hide_accounts));
+        }
+        if let Some(acc) = snap
+            .account_status
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !is_noise_account_status(s))
+        {
+            parts.push(mask_account(acc, hide_accounts));
+        }
+        if let Some(exp) = snap
+            .expires_at
+            .as_deref()
+            .and_then(format_quota_expiry_date)
+        {
+            parts.push(exp);
+        }
+    }
+    if parts.is_empty() {
+        entry.provider_id.clone()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+struct QuotaHeaderText<'a> {
+    title: &'a str,
+    subtitle: &'a str,
+    title_color: u32,
+}
+
 fn render_quota_card_header(
     ui: &mut Ui<'_>,
     p: &Palette,
     live: &LiveMatrix,
     entry: &ProviderQuotaEntry,
-    title: &str,
-    title_color: u32,
+    header: QuotaHeaderText<'_>,
     right: impl FnOnce(&mut Ui<'_>),
 ) {
     let icon_svg = resolve_plugin_icon_svg(
@@ -306,7 +363,7 @@ fn render_quota_card_header(
     ui.row()
         .w_fill()
         .min_w(0.0)
-        .items_start()
+        .items_center()
         .justify_between()
         .gap(10.0)
         .show(|ui| {
@@ -318,15 +375,16 @@ fn render_quota_card_header(
                 .show(|ui| {
                     plugin_icon_badge(ui, p, &entry.plugin_id, icon_svg, IconName::Cpu, 24.0);
                     ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
-                        label(ui, type_scale::GROUP, title_color, title)
+                        label(ui, type_scale::GROUP, header.title_color, header.title)
                             .w_fill()
                             .truncate();
-                        label(ui, type_scale::CAPTION, p.text_tertiary, &entry.provider_id)
+                        label(ui, type_scale::CAPTION, p.text_tertiary, header.subtitle)
                             .w_fill()
+                            .tabular_nums(true)
                             .truncate();
                     });
                 });
-            ui.row().items_center().gap(6.0).show(|ui| right(ui));
+            ui.row().items_center().gap(4.0).show(|ui| right(ui));
         });
 }
 
@@ -356,7 +414,8 @@ pub fn render_quota_card(
         entry.label.as_str()
     };
     let title = mask_account(raw_title, ctx.hide_accounts);
-    let (status_dot, tier_label) = match entry.status {
+    let subtitle = build_quota_subtitle(entry, raw_title, ctx.hide_accounts);
+    let (_, tier_label) = match entry.status {
         ProviderQuotaStatus::Ok => entry.quota.as_ref().map_or((Status::Ok, None), |s| {
             quota_snapshot_status_and_tier(s, ctx.hide_accounts)
         }),
@@ -366,17 +425,10 @@ pub fn render_quota_card(
     let balance = (entry.status == ProviderQuotaStatus::Ok)
         .then(|| entry.quota.as_ref().and_then(format_quota_balance))
         .flatten();
-    let acc_status = (entry.status == ProviderQuotaStatus::Ok)
-        .then(|| {
-            entry
-                .quota
-                .as_ref()
-                .and_then(|s| s.account_status.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .flatten();
-    let card_status = if is_hidden { Status::Idle } else { status_dot };
+    let is_refreshing = live.provider_quotas_loading
+        || live
+            .provider_quotas_refreshing
+            .contains(&(entry.plugin_id.clone(), entry.provider_id.clone()));
 
     ui.key(("quota-card", &entry.plugin_id, &entry.provider_id), |ui| {
         surface_card(ui, p)
@@ -394,48 +446,49 @@ pub fn render_quota_card(
                         p,
                         live,
                         entry,
-                        &title,
-                        if is_hidden {
-                            p.text_secondary
-                        } else {
-                            p.text_primary
+                        QuotaHeaderText {
+                            title: &title,
+                            subtitle: &subtitle,
+                            title_color: if is_hidden {
+                                p.text_secondary
+                            } else {
+                                p.text_primary
+                            },
                         },
                         |ui| {
                             if is_hidden {
                                 status_pill(ui, p, Status::Idle, "已隐藏");
-                            } else if let Some(bal) = &balance {
-                                let neg = entry
-                                    .quota
-                                    .as_ref()
-                                    .and_then(|s| s.balance)
-                                    .is_some_and(|b| b < 0.0);
-                                label(
-                                    ui,
-                                    (20.0, 650, 25.0),
-                                    if neg { p.error } else { p.text_primary },
-                                    bal,
-                                )
-                                .tabular_nums(true);
                             } else if entry.status == ProviderQuotaStatus::Error {
                                 status_pill(ui, p, Status::Error, "查询失败");
-                            } else if let Some(acc) = acc_status {
-                                status_pill(
-                                    ui,
-                                    p,
-                                    card_status,
-                                    mask_account(acc, ctx.hide_accounts),
-                                );
-                            } else {
-                                status_pill(
-                                    ui,
-                                    p,
-                                    card_status,
-                                    if card_status == Status::Warn {
-                                        "注意余量"
-                                    } else {
-                                        "正常"
-                                    },
-                                );
+                            }
+                            if !ctx.manage_mode {
+                                if is_refreshing {
+                                    ui.row().size(28.0, 28.0).center().show(|ui| {
+                                        ui.spinner().size(13.0);
+                                    });
+                                } else if ui
+                                    .button("刷新")
+                                    .icon(IconName::Refresh)
+                                    .ghost()
+                                    .icon_only()
+                                    .tooltip("单独刷新该供应商额度")
+                                    .clicked()
+                                {
+                                    actions.refresh_single_quota =
+                                        Some((entry.plugin_id.clone(), entry.provider_id.clone()));
+                                }
+                                if ui
+                                    .button("管理")
+                                    .icon(IconName::Settings)
+                                    .ghost()
+                                    .icon_only()
+                                    .tooltip("前往模型供应商管理")
+                                    .clicked()
+                                {
+                                    actions.quota_setup_action = Some(
+                                        QuotaSetupAction::GotoProvider(entry.provider_id.clone()),
+                                    );
+                                }
                             }
                         },
                     );
@@ -446,8 +499,7 @@ pub fn render_quota_card(
                                     ui,
                                     p,
                                     snap,
-                                    ctx.hide_accounts,
-                                    balance.is_some(),
+                                    balance.as_deref(),
                                     ctx.now_secs,
                                 )
                             {
@@ -473,17 +525,17 @@ pub fn render_quota_card(
                         _ => {}
                     }
                 });
-                ui.column().w_fill().min_w(0.0).gap(10.0).show(|ui| {
-                    hairline_h(ui, p);
-                    ui.row()
-                        .w_fill()
-                        .min_w(0.0)
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(8.0)
-                        .show(|ui| {
-                            if ctx.manage_mode {
+                if ctx.manage_mode {
+                    ui.column().w_fill().min_w(0.0).gap(10.0).show(|ui| {
+                        hairline_h(ui, p);
+                        ui.row()
+                            .w_fill()
+                            .min_w(0.0)
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(8.0)
+                            .show(|ui| {
                                 ui.row().items_center().gap(6.0).show(|ui| {
                                     mono_chip(ui, p, format!("#{}", ctx.idx + 1));
                                     if let Some(tier) = &tier_label {
@@ -524,32 +576,9 @@ pub fn render_quota_card(
                                             });
                                     }
                                 });
-                            } else {
-                                ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
-                                    dot(ui, p, card_status);
-                                    if let Some(tier) = &tier_label {
-                                        subtle_pill(ui, p, tier);
-                                    } else if let Some(plan) = entry
-                                        .quota
-                                        .as_ref()
-                                        .and_then(|s| s.label.as_deref())
-                                        .map(str::trim)
-                                        .filter(|s| !s.is_empty() && *s != raw_title)
-                                    {
-                                        subtle_pill(ui, p, mask_account(plan, ctx.hide_accounts));
-                                    }
-                                    if entry.latency_ms > 0 {
-                                        mono_chip(ui, p, format!("{} ms", entry.latency_ms));
-                                    }
-                                });
-                                if ui.button("管理").ghost().clicked() {
-                                    actions.quota_setup_action = Some(
-                                        QuotaSetupAction::GotoProvider(entry.provider_id.clone()),
-                                    );
-                                }
-                            }
-                        });
-                });
+                            });
+                    });
+                }
             });
     });
 }
@@ -558,8 +587,7 @@ pub fn render_quota_card_body(
     ui: &mut Ui<'_>,
     p: &Palette,
     snap: &ProviderQuotaSnapshot,
-    hide_accounts: bool,
-    show_status_in_meta: bool,
+    balance: Option<&str>,
     now_secs: u64,
 ) -> bool {
     let mut rendered = false;
@@ -572,40 +600,55 @@ pub fn render_quota_card_body(
         label(ui, type_scale::CAPTION, p.warn, warn).w_fill();
         rendered = true;
     }
-    let mut meta = Vec::new();
+    let mut wallet_parts = Vec::new();
     if let Some(v) = snap.top_up {
-        meta.push(format!(
+        wallet_parts.push(format!(
             "充值 {}",
             format_quota_money(v, snap.currency.as_deref())
         ));
     }
     if let Some(v) = snap.bonus {
-        meta.push(format!(
+        wallet_parts.push(format!(
             "赠金 {}",
             format_quota_money(v, snap.currency.as_deref())
         ));
     }
-    if show_status_in_meta
-        && let Some(s) = snap
-            .account_status
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    {
-        meta.push(format!("状态 {}", mask_account(s, hide_accounts)));
-    }
-    if let Some(e) = snap
-        .expires_at
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        meta.push(format!("到期 {}", e.replace('T', " ")));
-    }
-    if !meta.is_empty() {
-        label(ui, type_scale::CAPTION, p.text_secondary, meta.join(" · "))
+    if let Some(bal) = balance {
+        let neg = snap.balance.is_some_and(|b| b < 0.0);
+        ui.row()
             .w_fill()
-            .tabular_nums(true);
+            .items_baseline()
+            .justify_between()
+            .flex_wrap()
+            .gap(8.0)
+            .show(|ui| {
+                label(
+                    ui,
+                    (20.0, 650, 26.0),
+                    if neg { p.error } else { p.text_primary },
+                    bal,
+                )
+                .tabular_nums(true);
+                if !wallet_parts.is_empty() {
+                    label(
+                        ui,
+                        type_scale::CAPTION,
+                        p.text_secondary,
+                        wallet_parts.join(" · "),
+                    )
+                    .tabular_nums(true);
+                }
+            });
+        rendered = true;
+    } else if !wallet_parts.is_empty() {
+        label(
+            ui,
+            type_scale::CAPTION,
+            p.text_secondary,
+            wallet_parts.join(" · "),
+        )
+        .w_fill()
+        .tabular_nums(true);
         rendered = true;
     }
     for win in &snap.windows {
@@ -668,15 +711,7 @@ pub fn render_quota_card_window(
                         label(ui, type_scale::CAPTION, p.text_secondary, sub).tabular_nums(true);
                     }
                     if let Some(r) = &reset {
-                        ui.row()
-                            .px(6.0)
-                            .py(1.0)
-                            .rounded(5.0)
-                            .bg(c_alpha(p.surface_container_high(), 0.72))
-                            .show(|ui| {
-                                label(ui, type_scale::CAPTION, p.text_tertiary(), r)
-                                    .tabular_nums(true);
-                            });
+                        label(ui, type_scale::CAPTION, p.text_tertiary(), r).tabular_nums(true);
                     }
                 });
         }
@@ -725,8 +760,11 @@ pub fn render_unconfigured_quota_card(
                             p,
                             live,
                             entry,
-                            &title,
-                            p.text_primary,
+                            QuotaHeaderText {
+                                title: &title,
+                                subtitle: &entry.provider_id,
+                                title_color: p.text_primary,
+                            },
                             |ui| status_pill(ui, p, Status::Warn, "待配置"),
                         );
                         label(ui, type_scale::SUB, p.text_secondary, hint)

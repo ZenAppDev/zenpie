@@ -719,7 +719,7 @@ pub(super) async fn dispatch_peer_candidate(
             .telemetry_spec(&state.s, &peer_target_protocol)
             .await;
         let (body_stream, upstream_served_model) =
-            tap_upstream_served_model(body_stream, target_telemetry_spec);
+            tap_upstream_served_model(body_stream, target_telemetry_spec).await;
         let mut tr = match state
             .s
             .protocol

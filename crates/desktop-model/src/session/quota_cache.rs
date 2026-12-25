@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus,
-    ProviderQuotaWindow,
+    ProviderQuotaWindow, RefreshProviderQuotaRequest,
 };
 
 use super::Update;
@@ -309,4 +309,79 @@ pub fn spawn_quota_refresh(
         }
     });
     true
+}
+
+struct SingleQuotaGuard {
+    plugin_id: String,
+    provider_id: String,
+    expected_gen: u64,
+    workspace_gen: Arc<AtomicU64>,
+    tx: UnboundedSender<Update>,
+}
+
+impl Drop for SingleQuotaGuard {
+    fn drop(&mut self) {
+        if self.workspace_gen.load(Ordering::Acquire) == self.expected_gen {
+            let _ = self.tx.send(Update::ProviderQuotaRefreshing {
+                plugin_id: self.plugin_id.clone(),
+                provider_id: self.provider_id.clone(),
+                loading: false,
+            });
+        }
+    }
+}
+
+pub fn spawn_single_quota_refresh(
+    admin: AdminClient,
+    tx: UnboundedSender<Update>,
+    fence: (Arc<AtomicU64>, u64),
+    plugin_id: String,
+    provider_id: String,
+) {
+    let (workspace_gen, expected_gen) = fence;
+    if workspace_gen.load(Ordering::Acquire) == expected_gen {
+        let _ = tx.send(Update::ProviderQuotaRefreshing {
+            plugin_id: plugin_id.clone(),
+            provider_id: provider_id.clone(),
+            loading: true,
+        });
+    }
+    tokio::spawn(async move {
+        let _guard = SingleQuotaGuard {
+            plugin_id: plugin_id.clone(),
+            provider_id: provider_id.clone(),
+            expected_gen,
+            workspace_gen: Arc::clone(&workspace_gen),
+            tx: tx.clone(),
+        };
+        let req = RefreshProviderQuotaRequest {
+            plugin_id: plugin_id.clone(),
+            provider_id: provider_id.clone(),
+        };
+        match admin.refresh_provider_quota(&req).await {
+            Ok(entry) if workspace_gen.load(Ordering::Acquire) == expected_gen => {
+                let mut cache = last_quota_entries()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let mut entry = entry;
+                if let Some(old_quota) = cache
+                    .get(&(entry.plugin_id.clone(), entry.provider_id.clone()))
+                    .and_then(|o| o.quota.as_ref())
+                    && let Some(new_quota) = entry.quota.as_mut()
+                {
+                    preserve_native_units(old_quota, new_quota);
+                }
+                cache.insert(
+                    (entry.plugin_id.clone(), entry.provider_id.clone()),
+                    entry.clone(),
+                );
+                drop(cache);
+                let _ = tx.send(Update::ProviderQuotaEntryUpdated(entry));
+            }
+            Err(e) if workspace_gen.load(Ordering::Acquire) == expected_gen => {
+                let _ = tx.send(Update::Error(format!("刷新 {provider_id} 额度失败：{e}")));
+            }
+            _ => {}
+        }
+    });
 }

@@ -66,6 +66,9 @@ impl App for TrayApp {
         #[cfg(target_os = "macos")]
         {
             super::macos_activation::ensure_accessory();
+            if app.windows().contains(&Window::named(POPOVER_WINDOW_NAME)) {
+                super::macos_activation::configure_popover_windows();
+            }
             if !self.activation_applied {
                 self.activation_applied = true;
                 if let Some(pid) = self.previous_frontmost_pid
@@ -228,9 +231,10 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
             }
             zenpie_x::ota::PendingUpdate::None => {}
         }
+        let daemon_exe = zenpie_x::ota::resolve_tray_helper_exe(&exe);
         if let Err(e) = zenpie_desktop::daemonctl::align_running_daemon_version_blocking(
             &dirs,
-            &exe,
+            &daemon_exe,
             env!("CARGO_PKG_VERSION"),
             zenpie_desktop::daemonctl::DEFAULT_STOP_TIMEOUT,
         ) {
@@ -246,8 +250,7 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
     #[cfg(target_os = "macos")]
     let previous_frontmost_pid = {
         let prev = super::macos_activation::frontmost_pid();
-        super::macos_activation::set_accessory();
-        super::macos_activation::install_accessory_policy_guard();
+        super::macos_activation::lock_tray_accessory_mode();
         prev
     };
 

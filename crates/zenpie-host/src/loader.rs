@@ -147,7 +147,7 @@ struct Shared {
     bus: Arc<SlotBus>,
     services: HostServices,
     guard: Option<Arc<CrashGuard>>,
-    modules: Mutex<BTreeMap<(String, String), WasmModule>>,
+    modules: Mutex<BTreeMap<(String, u32), WeakModule>>,
     metadata_cache: MetadataCache,
     metadata_flights: zenpie_x::SingleFlight<Value>,
     ephemeral_probe_gate: tokio::sync::Semaphore,
@@ -168,19 +168,6 @@ impl fmt::Debug for Loader {
             .field("drain_limit", &self.drain_limit)
             .finish_non_exhaustive()
     }
-}
-
-fn compile_plugin(
-    shared: &Shared,
-    dir: &Path,
-    manifest: &Manifest,
-) -> Result<WasmModule, LoadError> {
-    let path = dir.join("plugin.wasm");
-    let bytes = std::fs::read(&path).map_err(|e| LoadError::Io {
-        path: path.display().to_string(),
-        reason: e.to_string(),
-    })?;
-    shared.runtime.compile(&bytes, manifest)
 }
 
 async fn call_and_unwrap(
@@ -219,23 +206,48 @@ impl Shared {
         services
     }
 
+    fn get_or_compile_module(
+        &self,
+        dir: &Path,
+        manifest: &Manifest,
+    ) -> Result<WasmModule, LoadError> {
+        let path = dir.join("plugin.wasm");
+        let bytes = std::fs::read(&path).map_err(|e| LoadError::Io {
+            path: path.display().to_string(),
+            reason: e.to_string(),
+        })?;
+        let mut hasher = zenpie_x::crypto::Sha256Hasher::new();
+        hasher.update(&bytes);
+        let key = (
+            hasher.finalize_hex(),
+            self.runtime.memory_limit_mb(manifest),
+        );
+        let cached = {
+            let mut map = lock_m(&self.modules);
+            map.retain(|_, w| w.is_alive());
+            map.get(&key).and_then(WeakModule::upgrade)
+        };
+        if let Some(module) = cached {
+            self.runtime.validate_reused(&module, &bytes, manifest)?;
+            return Ok(module);
+        }
+        let compiled = self.runtime.compile(&bytes, manifest)?;
+        let mut map = lock_m(&self.modules);
+        if let Some(existing) = map.get(&key).and_then(WeakModule::upgrade) {
+            self.runtime.validate_reused(&existing, &bytes, manifest)?;
+            return Ok(existing);
+        }
+        map.insert(key, compiled.downgrade());
+        Ok(compiled)
+    }
+
     fn build(
         &self,
         dir: &Path,
         manifest: &Manifest,
-        sha256: &str,
         volatile_active: Arc<RwLock<bool>>,
     ) -> Result<Arc<WasmPlugin>, LoadError> {
-        let key = (manifest.id.clone(), sha256.to_string());
-        let cached = lock_m(&self.modules).get(&key).cloned();
-        let module = match cached {
-            Some(m) => m,
-            None => {
-                let m = compile_plugin(self, dir, manifest)?;
-                lock_m(&self.modules).insert(key, m.clone());
-                m
-            }
-        };
+        let module = self.get_or_compile_module(dir, manifest)?;
         let plugin = self.runtime.plugin(
             module,
             manifest,
@@ -254,7 +266,7 @@ impl Shared {
         volatile_active: Arc<RwLock<bool>>,
         settings_override: Option<Arc<dyn SettingsProvider>>,
     ) -> Result<Arc<WasmPlugin>, LoadError> {
-        let module = compile_plugin(self, dir, manifest)?;
+        let module = self.get_or_compile_module(dir, manifest)?;
         Ok(self.runtime.plugin(
             module,
             manifest,
@@ -262,8 +274,8 @@ impl Shared {
         ))
     }
 
-    fn forget_module(&self, id: &str, sha256: &str) {
-        lock_m(&self.modules).remove(&(id.to_string(), sha256.to_string()));
+    fn prune_dead_modules(&self) {
+        lock_m(&self.modules).retain(|_, w| w.is_alive());
     }
 
     fn invalidate_volatile(&self, plugin_id: &str, flag: &RwLock<bool>) {
@@ -364,7 +376,9 @@ impl Loader {
     }
 
     pub fn cached_modules(&self) -> usize {
-        lock_m(&self.shared.modules).len()
+        let mut map = lock_m(&self.shared.modules);
+        map.retain(|_, w| w.is_alive());
+        map.len()
     }
 
     fn generation(&self) -> u64 {
@@ -452,19 +466,16 @@ impl Loader {
         let volatile_active = Arc::new(RwLock::new(true));
         let plugin =
             if manifest.kind == PluginKind::Wasm && manifest.activation == Activation::Eager {
-                Some(self.shared.build(
-                    dir,
-                    &manifest,
-                    &candidate.sha256,
-                    Arc::clone(&volatile_active),
-                )?)
+                Some(
+                    self.shared
+                        .build(dir, &manifest, Arc::clone(&volatile_active))?,
+                )
             } else {
                 None
             };
         let cell = Arc::new(LazyPluginSlot::new(plugin));
         let generation = self.generation();
-        let retired =
-            self.install_routes(dir, &manifest, &candidate.sha256, &cell, &volatile_active)?;
+        let retired = self.install_routes(dir, &manifest, &cell, &volatile_active)?;
         let id = manifest.id.clone();
         let (instantiated, previous) = self.commit_loaded(
             dir,
@@ -490,7 +501,6 @@ impl Loader {
         &self,
         dir: &Path,
         manifest: &Manifest,
-        sha256: &str,
         cell: &Arc<LazyPluginSlot>,
         volatile_active: &Arc<RwLock<bool>>,
     ) -> Result<Vec<Retired>, LoadError> {
@@ -517,7 +527,7 @@ impl Loader {
                         self.shared.bus.activate_multi(slot, &manifest.id, handler)
                     }
                 }
-                None => self.install_lazy_route(dir, manifest, sha256, cell, volatile_active, slot),
+                None => self.install_lazy_route(dir, manifest, cell, volatile_active, slot),
             };
             retired.extend(old.map_err(|e: BusError| LoadError::Instantiate(e.to_string()))?);
         }
@@ -528,31 +538,28 @@ impl Loader {
         &self,
         dir: &Path,
         manifest: &Manifest,
-        sha256: &str,
         cell: &Arc<LazyPluginSlot>,
         volatile_active: &Arc<RwLock<bool>>,
         slot: Slot,
     ) -> Result<Option<Retired>, BusError> {
-        let (shared, cell, dir, manifest_c, sha, active) = (
+        let (shared, cell, dir, manifest_c, active) = (
             Arc::clone(&self.shared),
             Arc::clone(cell),
             dir.to_path_buf(),
             manifest.clone(),
-            sha256.to_string(),
             Arc::clone(volatile_active),
         );
         let factory: crate::bus::HandlerFactory = Box::new(move || {
-            let (shared, cell, dir, manifest_c, sha, active) = (
+            let (shared, cell, dir, manifest_c, active) = (
                 Arc::clone(&shared),
                 Arc::clone(&cell),
                 dir.clone(),
                 manifest_c.clone(),
-                sha.clone(),
                 Arc::clone(&active),
             );
             Box::pin(async move {
                 let plugin = cell
-                    .get_or_try_init(|| shared.build(&dir, &manifest_c, &sha, active))
+                    .get_or_try_init(|| shared.build(&dir, &manifest_c, active))
                     .await
                     .map_err(|e| PluginError::new(ErrorCode::Internal, e.to_string()))?;
                 plugin.handler(slot).ok_or_else(|| {
@@ -593,7 +600,6 @@ impl Loader {
             let _ = self.install_lazy_route(
                 &loaded.dir,
                 &loaded.manifest,
-                &loaded.sha256,
                 &loaded.cell,
                 &loaded.volatile_active,
                 slot,
@@ -617,24 +623,20 @@ impl Loader {
     ) -> Result<ReloadReport, LoadError> {
         self.preflight(dir, candidate)?;
         let manifest = candidate.manifest.clone();
-        let (old_generation, old_sha, old_module, old_active) = {
+        let (old_generation, old_module, old_active) = {
             let plugins = lock_m(&self.plugins);
             let old = plugins.get(&manifest.id).ok_or_else(|| {
                 LoadError::Instantiate(format!("插件 `{}` 未上线，无法重载", manifest.id))
             })?;
             (
                 old.generation,
-                old.sha256.clone(),
                 old.cell.get().map(|p| p.module().downgrade()),
                 Arc::clone(&old.volatile_active),
             )
         };
-        self.shared.forget_module(&manifest.id, &candidate.sha256);
         let new_active = Arc::new(RwLock::new(true));
         let plugin = if manifest.kind == PluginKind::Wasm {
-            let p =
-                self.shared
-                    .build(dir, &manifest, &candidate.sha256, Arc::clone(&new_active))?;
+            let p = self.shared.build(dir, &manifest, Arc::clone(&new_active))?;
             for m in &manifest.modules {
                 if zenpie_abi::core::slot_interface(m.slot.as_str()).is_some()
                     && p.handler(m.slot).is_none()
@@ -651,7 +653,7 @@ impl Loader {
         let cell = Arc::new(LazyPluginSlot::new(plugin));
         let new_generation = self.generation();
         self.shared.invalidate_volatile(&manifest.id, &old_active);
-        let retired = self.install_routes(dir, &manifest, &candidate.sha256, &cell, &new_active)?;
+        let retired = self.install_routes(dir, &manifest, &cell, &new_active)?;
         let (_, previous) = self.commit_loaded(
             dir,
             manifest,
@@ -660,10 +662,8 @@ impl Loader {
             cell,
             new_active,
         );
-        if old_sha != candidate.sha256 {
-            self.shared.forget_module(&candidate.manifest.id, &old_sha);
-        }
         let drained = self.retire(retired, previous).await;
+        self.shared.prune_dead_modules();
         Ok(ReloadReport {
             old_generation,
             new_generation,
@@ -696,9 +696,10 @@ impl Loader {
         }
         self.shared.bus.revoke(plugin_id);
         self.shared.bus.entities().unregister_plugin(plugin_id);
-        self.shared.forget_module(plugin_id, &loaded.sha256);
         self.shared.metadata_cache.remove_plugin(plugin_id);
-        self.retire(retired, Some(loaded)).await
+        let drained = self.retire(retired, Some(loaded)).await;
+        self.shared.prune_dead_modules();
+        drained
     }
 
     fn wasm_slot_parts(&self, plugin_id: &str) -> Result<WasmSlotParts, LoadError> {
@@ -721,9 +722,9 @@ impl Loader {
     }
 
     pub async fn plugin(&self, plugin_id: &str) -> Result<Arc<WasmPlugin>, LoadError> {
-        let (cell, manifest, sha, dir, active) = self.wasm_slot_parts(plugin_id)?;
+        let (cell, manifest, _sha, dir, active) = self.wasm_slot_parts(plugin_id)?;
         let shared = Arc::clone(&self.shared);
-        cell.get_or_try_init(|| shared.build(&dir, &manifest, &sha, active))
+        cell.get_or_try_init(|| shared.build(&dir, &manifest, active))
             .await
     }
 
@@ -866,8 +867,8 @@ impl Loader {
             };
             if taken.is_some() {
                 self.reset_lazy_routes_for_cold_eviction(loaded);
-                self.shared.forget_module(&id, &loaded.sha256);
                 drop((plugins, taken));
+                self.shared.prune_dead_modules();
                 evicted += 1;
             }
         }

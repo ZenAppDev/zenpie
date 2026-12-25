@@ -59,6 +59,8 @@ unsafe extern "C" {
         imp: *const c_void,
         types: *const c_char,
     ) -> i8;
+    fn class_getInstanceMethod(cls: *mut c_void, name: *mut c_void) -> *mut c_void;
+    fn method_setImplementation(method: *mut c_void, imp: *const c_void) -> *const c_void;
     fn sel_registerName(name: *const c_char) -> *mut c_void;
     fn object_getClass(obj: *mut c_void) -> *mut c_void;
     fn class_getName(cls: *const c_void) -> *const c_char;
@@ -112,6 +114,19 @@ pub(super) unsafe fn add_method(
     types: &CStr,
 ) -> bool {
     unsafe { class_addMethod(cls, selector, imp, types.as_ptr()) != 0 }
+}
+
+#[inline]
+pub(super) unsafe fn get_instance_method(cls: *mut c_void, selector: *mut c_void) -> *mut c_void {
+    unsafe { class_getInstanceMethod(cls, selector) }
+}
+
+#[inline]
+pub(super) unsafe fn set_method_implementation(
+    method: *mut c_void,
+    imp: *const c_void,
+) -> *const c_void {
+    unsafe { method_setImplementation(method, imp) }
 }
 
 #[inline]

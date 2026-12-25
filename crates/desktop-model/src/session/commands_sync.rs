@@ -295,6 +295,19 @@ pub async fn dispatch_sync_and_io_command(
                 Err(e) => send_err(tx, format!("更新模型开关失败：{e}")),
             }
         }
+        Command::UpdateProviderCustomModels(req) => {
+            match rt.admin.put_provider_custom_models(&req).await {
+                Ok(resp) => {
+                    let _ = tx.send(Update::ProviderModels(resp));
+                    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
+                        spawn_auto_resync_local_agents(ctx, AutoResyncScope::models(), None);
+                    }
+                    send_notice(tx, "已更新自定义模型列表");
+                }
+                Err(e) => send_err(tx, format!("更新自定义模型列表失败：{e}")),
+            }
+        }
         Command::SaveModelPolicy(policy) => dispatch_save_model_policy(rt, policy, tx).await,
         Command::SetWebSearchMode(mode) => {
             let mut policy = match rt.admin.web_search_policy().await {

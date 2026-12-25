@@ -82,9 +82,11 @@ pub mod paths {
     pub const PROVIDERS: &str = "/api/v1/providers";
     pub const PROVIDER_PROTOCOL: &str = "/api/v1/providers/protocol";
     pub const PROVIDERS_QUOTA: &str = "/api/v1/providers/quota";
+    pub const PROVIDERS_QUOTA_REFRESH: &str = "/api/v1/providers/quota/refresh";
     pub const PROVIDERS_MODELS: &str = "/api/v1/providers/models";
     pub const PROVIDERS_MODELS_REFRESH: &str = "/api/v1/providers/models/refresh";
     pub const PROVIDERS_MODELS_SELECTION: &str = "/api/v1/providers/models/selection";
+    pub const PROVIDERS_MODELS_CUSTOM: &str = "/api/v1/providers/models/custom";
     pub const MODELS_POLICY: &str = "/api/v1/models/policy";
     pub const NETWORK: &str = "/api/v1/network";
     pub const NETWORK_TEST: &str = "/api/v1/network/test";

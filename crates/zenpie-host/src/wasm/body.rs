@@ -105,7 +105,7 @@ impl Body {
         Ok(out)
     }
 
-    pub(crate) fn push_front(self, rest: Bytes) -> Self {
+    pub fn push_front(self, rest: Bytes) -> Self {
         match self {
             Body::Bytes(mut q) => {
                 q.push_front(rest);

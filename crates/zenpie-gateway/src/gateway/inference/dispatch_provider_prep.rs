@@ -106,6 +106,85 @@ pub(super) fn is_provider_plugin_active(s: &Shared, plugin_id: &str) -> bool {
                 .any(|id| id == plugin_id))
 }
 
+fn is_openai_native_effort_model(model: &str) -> bool {
+    let bare = model
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    bare.starts_with("o1")
+        || bare.starts_with("o3")
+        || bare.starts_with("o4")
+        || bare.starts_with("gpt-5")
+        || bare.starts_with("codex")
+}
+
+struct NativeSameProtoPrep<'a> {
+    protocol_str: &'a str,
+    body: &'a Bytes,
+    request_meta: &'a super::request_meta::InboundRequestMeta,
+    raw_body_model: Option<&'a str>,
+    eff_model: &'a str,
+    rewrite_model_field: bool,
+    inject_effort: Option<&'a str>,
+    effective_output_cap: Option<u64>,
+    needs_synthetic_search_sanitize: bool,
+    ws_needs_rewrite: bool,
+}
+
+fn try_native_same_protocol_prep(p: NativeSameProtoPrep<'_>) -> Option<(Bytes, Option<String>)> {
+    if p.needs_synthetic_search_sanitize
+        || p.ws_needs_rewrite
+        || p.request_meta.has_thinking_budget
+        || p.request_meta.gen_max_output_tokens.is_some()
+        || p.request_meta.gen_max_output_tokens_snake.is_some()
+        || super::contains_subslice(p.body, b"zp_sig:")
+    {
+        return None;
+    }
+    let mut updates: Vec<(&str, Vec<u8>)> = Vec::new();
+    let mut applied_effort = None;
+    if let Some(eff) = p.inject_effort {
+        let norm = eff.trim().to_ascii_lowercase();
+        if p.protocol_str != "openai_chat"
+            || !matches!(
+                norm.as_str(),
+                "minimal" | "low" | "medium" | "high" | "xhigh"
+            )
+            || !is_openai_native_effort_model(p.eff_model)
+            || super::reasoning::body_mentions_reasoning(p.body, &[])
+        {
+            return None;
+        }
+        let encoded = zenpie_x::json::to_vec(&norm).ok()?;
+        updates.push(("reasoning_effort", encoded));
+        applied_effort = Some(norm);
+    }
+    if let Some(cap) = p.effective_output_cap {
+        if p.request_meta.max_tokens.is_some_and(|v| v > cap) {
+            updates.push(("max_tokens", cap.to_string().into_bytes()));
+        }
+        if p.request_meta
+            .max_completion_tokens
+            .is_some_and(|v| v > cap)
+        {
+            updates.push(("max_completion_tokens", cap.to_string().into_bytes()));
+        }
+        if p.request_meta.max_output_tokens.is_some_and(|v| v > cap) {
+            updates.push(("max_output_tokens", cap.to_string().into_bytes()));
+        }
+    }
+    if p.rewrite_model_field && p.raw_body_model != Some(p.eff_model) {
+        let encoded = zenpie_x::json::to_vec(&p.eff_model).ok()?;
+        updates.push(("model", encoded));
+    }
+    Some((
+        super::request_meta::splice_top_level_fields(p.body, &updates),
+        applied_effort,
+    ))
+}
+
 fn needs_same_protocol_prep(
     is_passthrough: bool,
     body: &[u8],
@@ -712,6 +791,25 @@ pub(super) async fn prepare_provider_candidate_with_guard(
             } else {
                 rewrite_model_only_body(body, raw_body_model, eff_model)
             }
+        } else if let Some((fast_bytes, applied)) =
+            try_native_same_protocol_prep(NativeSameProtoPrep {
+                protocol_str,
+                body,
+                request_meta,
+                raw_body_model,
+                eff_model,
+                rewrite_model_field: path_target.is_none(),
+                inject_effort: inject_effort.as_deref(),
+                effective_output_cap,
+                needs_synthetic_search_sanitize,
+                ws_needs_rewrite,
+            })
+        {
+            if let Some(applied) = applied {
+                sent_effort = Some(applied.clone());
+                tb.trace.reasoning_effort = Some(applied);
+            }
+            fast_bytes
         } else {
             let mut prep_ctx = json!({
                 "schema_version": 1,

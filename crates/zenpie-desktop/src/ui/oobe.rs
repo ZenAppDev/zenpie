@@ -12,26 +12,47 @@ use crate::ui::components::{
 };
 use crate::ui::motion::modal_progress;
 
-const RECOMMENDED_PLUGINS: &[(&str, &str, &str)] = &[
+const CORE_REQUIRED_PLUGINS: &[(&str, &str, &str)] = &[
     (
-        "tools-git-sync",
-        "GitHub 私有仓库同步",
-        "把配置、规则与加密密钥同步到你的 GitHub 私有仓库，多设备共享。",
+        "protocol-bridge",
+        "跨协议转换引擎",
+        "在 OpenAI / Anthropic / Gemini 协议之间自动转换，保留思考签名与工具调用链。",
+    ),
+    (
+        "router-core",
+        "智能路由引擎",
+        "多供应商主备容灾、负载均衡、模型别名与同名模型自动组网。",
     ),
     (
         "observer-usage",
         "用量记录与上下文分析",
-        "记录请求历史、Token 消耗与费用，点亮「用量与额度」页面。",
+        "自动记录请求历史、Token 消耗、缓存效率与费用估算。",
     ),
     (
         "tools-model-catalog",
         "模型目录与能力元数据",
-        "提供模型上下文、能力与价格等元数据，用于模型列表与智能选路。",
+        "同步 models.dev 供应商模板、模型上下文窗口、推理与价格元数据。",
+    ),
+    (
+        "mcp-hub",
+        "MCP 工具中心",
+        "统一接入与管理本地及远程 MCP 工具服务器。",
+    ),
+    (
+        "skills-hub",
+        "技能中心",
+        "集中管理可复用的 Agent 技能与提示词扩展。",
     ),
 ];
 
+const OPTIONAL_PLUGINS: &[(&str, &str, &str)] = &[(
+    "tools-git-sync",
+    "GitHub 私有仓库同步",
+    "把配置、规则与加密密钥同步到你的 GitHub 私有仓库，多设备共享。",
+)];
+
 pub(in crate::ui) fn default_oobe_selection() -> BTreeSet<String> {
-    RECOMMENDED_PLUGINS
+    OPTIONAL_PLUGINS
         .iter()
         .map(|&(id, _, _)| id.to_string())
         .collect()
@@ -69,26 +90,31 @@ impl ShellView {
             return;
         }
         let p = *self.palette();
-        let installed: Vec<bool> = RECOMMENDED_PLUGINS
+        let is_installed_id = |id: &str| {
+            self.live
+                .as_ref()
+                .and_then(|l| l.local_plugins.as_ref())
+                .is_some_and(|snap| snap.installed.iter().any(|row| row.id == id))
+        };
+        let core_installed: Vec<bool> = CORE_REQUIRED_PLUGINS
             .iter()
-            .map(|&(id, _, _)| {
-                self.live
-                    .as_ref()
-                    .and_then(|l| l.local_plugins.as_ref())
-                    .is_some_and(|snap| snap.installed.iter().any(|row| row.id == id))
-            })
+            .map(|&(id, _, _)| is_installed_id(id))
+            .collect();
+        let optional_installed: Vec<bool> = OPTIONAL_PLUGINS
+            .iter()
+            .map(|&(id, _, _)| is_installed_id(id))
             .collect();
         let mut selected = self.oobe_selected.clone();
         let mut auto_update = self.oobe_auto_update;
         let mut autostart = self.oobe_autostart;
         let (mut skip_clicked, mut confirm_clicked) = (false, false);
 
-        let _ = modal_window_sized(ui, &p, 620.0, 620.0, shown, false, |ui| {
+        let _ = modal_window_sized(ui, &p, 640.0, 680.0, shown, false, |ui| {
             if modal_header_bar(
                 ui,
                 &p,
                 "欢迎使用 ZenPie",
-                Some("挑选预装的核心插件与启动选项，可随时在设置或「插件管理」中调整"),
+                Some("以下核心插件默认开箱预装，按需挑选扩展与启动选项"),
             )
             .clicked()
             {
@@ -97,8 +123,29 @@ impl ShellView {
 
             scroll_column(ui).px(20.0).py(16.0).gap(14.0).show(|ui| {
                 ui.column().w_fill().gap(8.0).show(|ui| {
+                    label(ui, type_scale::CAPTION, p.text_secondary, "核心能力（开箱必装）");
+                    for (&(_, name, summary), &is_installed) in
+                        CORE_REQUIRED_PLUGINS.iter().zip(&core_installed)
+                    {
+                        option_card(ui, &p, &mut |ui| {
+                            ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
+                                label(ui, type_scale::GROUP, p.text_primary, name);
+                                label(ui, type_scale::SUB, p.text_secondary, summary).w_fill();
+                            });
+                            label(
+                                ui,
+                                type_scale::CAPTION,
+                                if is_installed { p.ok } else { p.accent_text() },
+                                if is_installed { "已安装" } else { "默认包含" },
+                            );
+                        });
+                    }
+                });
+
+                ui.column().w_fill().gap(8.0).show(|ui| {
+                    label(ui, type_scale::CAPTION, p.text_secondary, "可选扩展");
                     for (&(id, name, summary), &is_installed) in
-                        RECOMMENDED_PLUGINS.iter().zip(&installed)
+                        OPTIONAL_PLUGINS.iter().zip(&optional_installed)
                     {
                         option_card(ui, &p, &mut |ui| {
                             ui.column().w_fill().min_w(0.0).gap(3.0).show(|ui| {
@@ -153,10 +200,11 @@ impl ShellView {
                     .items_center()
                     .show(|ui| {
                         skip_clicked |= ui.button("跳过").ghost().clicked();
-                        let has_pending = RECOMMENDED_PLUGINS
-                            .iter()
-                            .zip(&installed)
-                            .any(|(&(id, _, _), &inst)| !inst && selected.contains(id));
+                        let has_pending = core_installed.iter().any(|&inst| !inst)
+                            || OPTIONAL_PLUGINS
+                                .iter()
+                                .zip(&optional_installed)
+                                .any(|(&(id, _, _), &inst)| !inst && selected.contains(id));
                         let cta = if has_pending {
                             "安装并开始使用"
                         } else {
@@ -173,14 +221,19 @@ impl ShellView {
         if !(skip_clicked || confirm_clicked) {
             return;
         }
-        let ids: Vec<String> = RECOMMENDED_PLUGINS
-            .iter()
-            .zip(&installed)
-            .filter(|&(&(id, _, _), &inst)| {
-                confirm_clicked && !inst && self.oobe_selected.contains(id)
-            })
-            .map(|(&(id, _, _), _)| id.to_string())
-            .collect();
+        let mut ids: Vec<String> = Vec::new();
+        if confirm_clicked {
+            for (&(id, _, _), &inst) in CORE_REQUIRED_PLUGINS.iter().zip(&core_installed) {
+                if !inst {
+                    ids.push(id.to_string());
+                }
+            }
+            for (&(id, _, _), &inst) in OPTIONAL_PLUGINS.iter().zip(&optional_installed) {
+                if !inst && self.oobe_selected.contains(id) {
+                    ids.push(id.to_string());
+                }
+            }
+        }
         if let Some(live) = &mut self.live {
             live.prefs.oobe_completed = true;
         }

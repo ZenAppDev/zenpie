@@ -193,6 +193,7 @@ pub fn preview_router_and_protocol() -> (RouterConfigDto, ProtocolStatus, Pipeli
             ..Default::default()
         }],
         disabled_direct_models: Default::default(),
+        auto_group_models: false,
     };
     let proto = ProtocolStatus {
         active_plugin: Some(s("builtin")),
@@ -275,6 +276,7 @@ pub fn preview_telemetry() -> PreviewTelemetry {
             status: ProviderQuotaStatus::Ok,
             message: None,
             latency_ms: 150,
+            fetched_at: zenpie_x::now_unix_secs(),
             quota: Some(ProviderQuotaSnapshot {
                 label: Some(s("Anthropic Pro")),
                 unit: Some(s("%")),

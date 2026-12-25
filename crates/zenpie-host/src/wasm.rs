@@ -145,12 +145,23 @@ impl WasmRuntime {
         self.compiles.load(Ordering::Relaxed)
     }
 
-    fn memory_limit_mb(&self, manifest: &Manifest) -> u32 {
+    pub(crate) fn memory_limit_mb(&self, manifest: &Manifest) -> u32 {
         manifest
             .limits
             .max_memory_mb
             .unwrap_or(self.config.default_memory_mb)
             .min(self.config.max_memory_mb)
+    }
+
+    pub fn validate_reused(
+        &self,
+        module: &WasmModule,
+        bytes: &[u8],
+        manifest: &Manifest,
+    ) -> Result<(), LoadError> {
+        let pages = u64::from(self.memory_limit_mb(manifest)) * 1024 * 1024 / WASM_PAGE;
+        validate_module(&module.inner.module, bytes, manifest, pages)?;
+        Ok(())
     }
 
     pub fn compile(&self, bytes: &[u8], manifest: &Manifest) -> Result<WasmModule, LoadError> {
@@ -298,6 +309,10 @@ impl fmt::Debug for WeakModule {
 impl WeakModule {
     pub fn is_alive(&self) -> bool {
         self.0.strong_count() > 0
+    }
+
+    pub fn upgrade(&self) -> Option<WasmModule> {
+        self.0.upgrade().map(|inner| WasmModule { inner })
     }
 }
 

@@ -527,7 +527,7 @@ pub(super) async fn dispatch_provider_candidate(
             .telemetry_spec(&state.s, &target_protocol)
             .await;
         let (upstream, upstream_served_model) =
-            tap_upstream_served_model(upstream, target_telemetry_spec);
+            tap_upstream_served_model(upstream, target_telemetry_spec).await;
         let mut tr = match state
             .s
             .protocol

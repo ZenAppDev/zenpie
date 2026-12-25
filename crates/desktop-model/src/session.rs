@@ -21,12 +21,12 @@ use zenpie_api::{
     KeySummary, LogEntry, LogFileInfo, McpServerInfo, McpServerTestResult, ModelPolicyDto,
     NetworkConfigDto, NetworkZone, NewKeyRequest, PeerInfo, PipelineConfig, PipelineStatus,
     PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo,
-    ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaResponse, ReflectedToolInfo,
-    RouterConfigDto, RouterStatus, Status as GatewayStatus, StatusView, StorageStats,
-    SyncConfigDto, SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult,
-    TraceDetailDto, TracePreviewDto, UpdateProviderModelsSelectionRequest, UsageStatusDto,
-    UsageSummaryDto, UsageSummaryQuery, UsageTracesQuery, WebSearchMode, WebSearchPolicyDto,
-    ZoneProfile,
+    ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaEntry, ProviderQuotaResponse,
+    ReflectedToolInfo, RouterConfigDto, RouterStatus, Status as GatewayStatus, StatusView,
+    StorageStats, SyncConfigDto, SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult,
+    TraceDetailDto, TracePreviewDto, UpdateProviderCustomModelsRequest,
+    UpdateProviderModelsSelectionRequest, UsageStatusDto, UsageSummaryDto, UsageSummaryQuery,
+    UsageTracesQuery, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_x::ota::{OtaStatus, ReleaseOffer, UpdateState};
 
@@ -294,6 +294,10 @@ pub enum Command {
         reply: tokio::sync::oneshot::Sender<Option<String>>,
     },
     RefreshProviderQuotas,
+    RefreshProviderQuota {
+        plugin_id: String,
+        provider_id: String,
+    },
     EnsureProviderQuotasFresh,
     EnsureProviderModelsFresh,
     SyncPlugins {
@@ -478,6 +482,7 @@ pub enum Command {
     },
     SaveRouterConfig(RouterConfigDto),
     UpdateProviderModelsSelection(UpdateProviderModelsSelectionRequest),
+    UpdateProviderCustomModels(UpdateProviderCustomModelsRequest),
     SetProviderProtocol(zenpie_api::UpdateProviderProtocolRequest),
     SaveModelPolicy(ModelPolicyDto),
     SetWebSearchMode(WebSearchMode),
@@ -638,6 +643,12 @@ pub enum Update {
     },
     ProviderQuotas(ProviderQuotaResponse),
     ProviderQuotasLoading(bool),
+    ProviderQuotaRefreshing {
+        plugin_id: String,
+        provider_id: String,
+        loading: bool,
+    },
+    ProviderQuotaEntryUpdated(ProviderQuotaEntry),
     Pipeline(PipelineStatus),
     Protocol(ProtocolStatus),
     Autostart(bool),

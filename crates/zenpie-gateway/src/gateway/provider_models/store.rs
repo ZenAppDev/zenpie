@@ -850,6 +850,7 @@ impl ProviderModelsStore {
                 selection_mode: "all".into(),
                 enabled_count: 0,
                 preferred_protocol: None,
+                custom_models: Vec::new(),
             };
             let (changed, succeeded) = match outcome {
                 Ok(mut models) => {
@@ -894,5 +895,54 @@ impl ProviderModelsStore {
             }
             ((entry, changed), FLAG_SNAP)
         })
+    }
+
+    pub(super) fn entry_protocols(&self, plugin_id: &str, provider_id: &str) -> Vec<String> {
+        self.snapshot_cache
+            .load()
+            .get(&entry_key(plugin_id, provider_id))
+            .map(|e| e.protocols.clone())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| vec!["openai".into()])
+    }
+
+    pub(super) fn apply_custom_models(
+        &self,
+        plugin_id: &str,
+        provider_id: &str,
+        added_items: Vec<ProviderModelItem>,
+        removed_ids: &[String],
+        now: u64,
+    ) {
+        let key = entry_key(plugin_id, provider_id);
+        self.update_state(now, |st| {
+            let entry_arc = st.entries.entry(key).or_insert_with(|| {
+                Arc::new(ProviderModelsEntry {
+                    plugin_id: plugin_id.to_string(),
+                    provider_id: provider_id.to_string(),
+                    label: provider_id.to_string(),
+                    pool: provider_id.to_string(),
+                    protocols: vec!["openai".into()],
+                    status: ProviderModelFetchStatus::Ok,
+                    fetched_at: now,
+                    ..ProviderModelsEntry::default()
+                })
+            });
+            let e = Arc::make_mut(entry_arc);
+            if !removed_ids.is_empty() {
+                e.models.retain(|m| !removed_ids.iter().any(|r| r == &m.id));
+            }
+            for item in added_items {
+                if !e.models.iter().any(|m| m.id == item.id) {
+                    e.models.push(item);
+                }
+            }
+            if !e.models.is_empty() && e.status != ProviderModelFetchStatus::Ok {
+                e.status = ProviderModelFetchStatus::Ok;
+                e.error = None;
+            }
+            sanitize_entry(e);
+            ((), FLAG_SNAP)
+        });
     }
 }

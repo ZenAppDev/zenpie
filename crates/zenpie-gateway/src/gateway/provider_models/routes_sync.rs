@@ -321,11 +321,12 @@ fn router_settings_view(
     (Value::Object(Map::new()), None)
 }
 
-const ROUTER_SETTING_KEYS: [&str; 4] = [
+const ROUTER_SETTING_KEYS: [&str; 5] = [
     "routes",
     "aliases",
     "default_route",
     "disabled_direct_models",
+    "auto_group_models",
 ];
 
 pub(crate) fn store_router_config(
@@ -643,6 +644,22 @@ pub(super) fn apply_visibility_and_configured_state_with_anonymous(
         {
             return false;
         }
+        let custom_models = cfg.provider_custom_models(&entry.plugin_id, &entry.provider_id);
+        for custom_id in &custom_models {
+            if !entry.models.iter().any(|m| &m.id == custom_id) {
+                entry.models.push(ProviderModelItem {
+                    id: custom_id.clone(),
+                    name: custom_id.clone(),
+                    protocols: if entry.protocols.is_empty() {
+                        vec!["openai".into()]
+                    } else {
+                        entry.protocols.clone()
+                    },
+                    ..ProviderModelItem::default()
+                });
+            }
+        }
+        entry.custom_models = custom_models;
         let sel = cfg.model_selection(&entry.plugin_id, &entry.provider_id);
         entry.selection_mode = sel.mode.as_str().to_string();
         entry.preferred_protocol =

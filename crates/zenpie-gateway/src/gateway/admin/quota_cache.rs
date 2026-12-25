@@ -56,6 +56,7 @@ pub(crate) struct ProviderQuotaCache {
     generation: AtomicU64,
     wake: Notify,
     flights: SingleFlight<ProviderQuotaResponse>,
+    single_flights: SingleFlight<ProviderQuotaEntry>,
 }
 
 impl Default for ProviderQuotaCache {
@@ -75,6 +76,7 @@ impl ProviderQuotaCache {
             generation: AtomicU64::new(0),
             wake: Notify::new(),
             flights: SingleFlight::default(),
+            single_flights: SingleFlight::default(),
         }
     }
 
@@ -208,6 +210,88 @@ impl ProviderQuotaCache {
             ttl_secs,
             response,
         });
+    }
+
+    fn merge_single_into_slot(&self, configured_only: bool, entry: &ProviderQuotaEntry, now: u64) {
+        let mut guard = lock(self.slot(configured_only));
+        let Some(cached) = guard.as_mut() else {
+            return;
+        };
+        if let Some(existing) = cached
+            .response
+            .entries
+            .iter_mut()
+            .find(|e| e.plugin_id == entry.plugin_id && e.provider_id == entry.provider_id)
+        {
+            *existing = entry.clone();
+        } else if !configured_only || entry.status != ProviderQuotaStatus::Unsupported {
+            cached.response.entries.push(entry.clone());
+            cached.response.entries.sort_by(|a, b| {
+                a.plugin_id
+                    .cmp(&b.plugin_id)
+                    .then_with(|| a.provider_id.cmp(&b.provider_id))
+            });
+        }
+        cached.response.fetched_at = cached.response.fetched_at.max(now);
+    }
+
+    pub(crate) async fn refresh_single<F, Fut>(
+        &self,
+        plugin_id: &str,
+        provider_id: &str,
+        now: u64,
+        fetch: F,
+    ) -> ProviderQuotaEntry
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = (ProviderQuotaEntry, Option<Option<u64>>)>,
+    {
+        self.last_accessed_secs.store(now, Ordering::Relaxed);
+        self.wake.notify_one();
+        let key: QuotaProviderKey = (plugin_id.to_string(), provider_id.to_string());
+        let flight_key = format!("quota:single:{plugin_id}/{provider_id}");
+        let res = self
+            .single_flights
+            .run_str(&flight_key, async {
+                lock(&self.backoffs).remove(&key);
+                let (mut entry, rate_limited) = fetch().await;
+                if entry.fetched_at == 0 {
+                    entry.fetched_at = now;
+                }
+                let fetched_for_backoff = QuotaFetch {
+                    response: ProviderQuotaResponse {
+                        fetched_at: entry.fetched_at,
+                        entries: vec![entry.clone()],
+                    },
+                    rate_limited: rate_limited
+                        .map(|retry_after_ms| RateLimitedQuota {
+                            key: key.clone(),
+                            retry_after_ms,
+                            entry: entry.clone(),
+                        })
+                        .into_iter()
+                        .collect(),
+                };
+                let _ = self.remember_rate_limits(&fetched_for_backoff, entry.fetched_at);
+                self.merge_single_into_slot(true, &entry, entry.fetched_at);
+                self.merge_single_into_slot(false, &entry, entry.fetched_at);
+                Ok(entry)
+            })
+            .await;
+        match res {
+            Ok(entry) => entry,
+            Err(msg) => ProviderQuotaEntry {
+                plugin_id: plugin_id.to_string(),
+                provider_id: provider_id.to_string(),
+                label: provider_id.to_string(),
+                quota_pool: None,
+                status: ProviderQuotaStatus::Error,
+                quota: None,
+                message: Some(msg),
+                latency_ms: 0,
+                fetched_at: now,
+            },
+        }
     }
 
     pub(crate) async fn get_or_fetch<F, Fut>(

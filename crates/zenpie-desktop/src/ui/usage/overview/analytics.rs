@@ -2,17 +2,13 @@ use super::super::{
     format_billing_mode_label, format_context_part_label, format_duration_ms, format_purpose_label,
     format_time_bucket_label, format_token_count, format_usd,
 };
-use super::usage_content_avail_w;
 use crate::pages::Status;
 use crate::tokens::{Palette, size, type_scale};
-use crate::ui::charts::{
-    AttributionRow, TimeSeriesBar, chart_series_color, render_attribution_bar_rows,
-    render_time_series_bar_chart,
-};
+use crate::ui::charts::{TimeSeriesBar, chart_series_color, render_time_series_bar_chart};
 use crate::ui::components::{
     ContainerDynExt, c, color_dot_label, filter_chip, hairline_h, label, mask_account,
-    pointer_on_hover, progress_bar, state_layer_hover, status_color, status_pill, subtle_pill,
-    surface_card, weight,
+    pointer_on_hover, progress_bar, segmented_control, state_layer_hover, status_color,
+    status_pill, subtle_pill, surface_card, weight,
 };
 use cpui::{Container, Ui};
 use cpui_icons::IconName;
@@ -41,10 +37,10 @@ impl TrendMetric {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BreakdownDimension {
     #[default]
-    Purpose,
-    Agent,
     Model,
     Provider,
+    Purpose,
+    Agent,
     Route,
     Key,
     BillingMode,
@@ -54,10 +50,10 @@ pub enum BreakdownDimension {
 
 impl BreakdownDimension {
     pub const ALL: [Self; 9] = [
-        Self::Purpose,
-        Self::Agent,
         Self::Model,
         Self::Provider,
+        Self::Purpose,
+        Self::Agent,
         Self::Route,
         Self::Key,
         Self::BillingMode,
@@ -267,23 +263,43 @@ pub fn render_usage_filter_bar(
     out: &mut AnalyticsInteraction,
 ) {
     let (cur_range, cur_billing) = (active_range_key(query), query.billing_mode.as_deref());
+    let range_labels: [&str; 5] = [
+        RANGE_OPTIONS[0].1,
+        RANGE_OPTIONS[1].1,
+        RANGE_OPTIONS[2].1,
+        RANGE_OPTIONS[3].1,
+        RANGE_OPTIONS[4].1,
+    ];
+    let range_idx = RANGE_OPTIONS
+        .iter()
+        .position(|(k, _)| *k == cur_range)
+        .unwrap_or(1);
+    let billing_labels: [&str; 5] = [
+        BILLING_OPTIONS[0].1,
+        BILLING_OPTIONS[1].1,
+        BILLING_OPTIONS[2].1,
+        BILLING_OPTIONS[3].1,
+        BILLING_OPTIONS[4].1,
+    ];
+    let billing_idx = BILLING_OPTIONS
+        .iter()
+        .position(|(k, _)| *k == cur_billing)
+        .unwrap_or(0);
     surface_card(ui, p).px(14.0).py(10.0).gap(10.0).show(|ui| {
         row_b(ui, 10.0).flex_wrap().show(|ui| {
-            row_m(ui, 6.0).flex_wrap().show(|ui| {
-                label(ui, type_scale::CAPTION, p.text_tertiary, "时间范围");
-                for &(k, txt) in &RANGE_OPTIONS {
-                    if filter_chip(ui, p, txt, cur_range == k).clicked() && cur_range != k {
-                        out.range_changed = Some(k.into());
-                    }
+            row_m(ui, 10.0).flex_wrap().show(|ui| {
+                if let Some(idx) = segmented_control(ui, p, &range_labels, range_idx)
+                    && let Some((k, _)) = RANGE_OPTIONS.get(idx)
+                {
+                    out.range_changed = Some((*k).into());
+                }
+                if let Some(idx) = segmented_control(ui, p, &billing_labels, billing_idx)
+                    && let Some((k, _)) = BILLING_OPTIONS.get(idx)
+                {
+                    out.billing_mode_changed = Some(k.map(str::to_string));
                 }
             });
-            row_m(ui, 6.0).flex_wrap().show(|ui| {
-                label(ui, type_scale::CAPTION, p.text_tertiary, "计费模式");
-                for &(k, txt) in &BILLING_OPTIONS {
-                    if filter_chip(ui, p, txt, cur_billing == k).clicked() && cur_billing != k {
-                        out.billing_mode_changed = Some(k.map(str::to_string));
-                    }
-                }
+            row_m(ui, 6.0).show(|ui| {
                 if query_has_dimension_filters(query) && ui.button("清除筛选").ghost().clicked()
                 {
                     out.clear_query_filters = true;
@@ -327,6 +343,16 @@ pub fn render_usage_filter_bar(
             });
         }
     });
+}
+
+pub(super) fn render_analytics_trend_card(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    summary: &UsageSummaryDto,
+    stacked: bool,
+    metric: &mut TrendMetric,
+) {
+    draw_analytics_trend(ui, p, summary, stacked, metric);
 }
 
 fn draw_analytics_trend(
@@ -428,103 +454,6 @@ fn draw_analytics_trend(
                 color_dot_label(ui, p, c2, l2);
             });
         });
-}
-
-fn draw_analytics_purpose(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    summary: &UsageSummaryDto,
-    stacked: bool,
-    selected_purpose: Option<&str>,
-    out: &mut AnalyticsInteraction,
-) {
-    let mut entries: Vec<_> = summary.by_purpose.iter().collect();
-    entries.sort_by(|a, b| {
-        bucket_toks(b.1)
-            .cmp(&bucket_toks(a.1))
-            .then_with(|| b.1.requests.cmp(&a.1.requests))
-    });
-    let rows: Vec<AttributionRow> = entries
-        .into_iter()
-        .take(8)
-        .enumerate()
-        .map(|(i, (k, b))| {
-            let (toks, cost) = (bucket_toks(b), bucket_cost(b));
-            let secondary_text = if cost > 0.0 {
-                format!("{} 次 · {}", b.requests, format_usd(cost))
-            } else if toks > 0 {
-                format!("{} 次", b.requests)
-            } else {
-                String::new()
-            };
-            let (value, formatted_value) = if toks > 0 {
-                (toks as f64, format_token_count(toks))
-            } else {
-                (b.requests as f64, format!("{} 次", b.requests))
-            };
-            AttributionRow {
-                key: k.clone(),
-                label: format_purpose_label(k),
-                badge: (b.failed_requests > 0).then(|| format!("异常 {}", b.failed_requests)),
-                value,
-                formatted_value,
-                secondary_text,
-                color: Some(chart_series_color(p, i)),
-            }
-        })
-        .collect();
-    card_box(ui, p, 12.0)
-        .when(!stacked, |c| c.h_fill())
-        .show(|ui| {
-            row_b(ui, 8.0).show(|ui| {
-                title_pair(
-                    ui,
-                    p,
-                    "用量用途",
-                    "按请求用途归因 · 点击可穿透到对应请求记录",
-                );
-                if !rows.is_empty() {
-                    subtle_pill(ui, p, format!("{} 类用途", summary.by_purpose.len()));
-                }
-            });
-            let empty = "暂无用途归因统计，发起对话或工具调用后自动呈现";
-            if let Some(k) = render_attribution_bar_rows(ui, p, &rows, selected_purpose, empty) {
-                out.drilldown = Some(("purpose", k));
-            }
-        });
-}
-
-pub fn render_usage_analytics_grid(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    summary: &UsageSummaryDto,
-    sidebar_pref_collapsed: bool,
-    trend_metric: &mut TrendMetric,
-    selected_purpose: Option<&str>,
-    out: &mut AnalyticsInteraction,
-) {
-    let stacked = usage_content_avail_w(ui.window_size().0, sidebar_pref_collapsed) < 900.0;
-    if stacked {
-        ui.column().w_fill().gap(size::GRID_GAP).show(|ui| {
-            draw_analytics_trend(ui, p, summary, true, trend_metric);
-            draw_analytics_purpose(ui, p, summary, true, selected_purpose, out);
-        });
-    } else {
-        ui.grid_cols(12)
-            .w_fill()
-            .gap(size::GRID_GAP)
-            .items_stretch()
-            .show(|ui| {
-                ui.column()
-                    .col_span(7)
-                    .w_fill()
-                    .min_w(0.0)
-                    .show(|ui| draw_analytics_trend(ui, p, summary, false, trend_metric));
-                ui.column().col_span(5).w_fill().min_w(0.0).show(|ui| {
-                    draw_analytics_purpose(ui, p, summary, false, selected_purpose, out)
-                });
-            });
-    }
 }
 
 pub fn render_usage_breakdown_card(
