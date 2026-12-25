@@ -130,8 +130,8 @@ impl TrustLedger {
     pub fn merge_missing_from(&mut self, other: Self) -> bool {
         let mut changed = false;
         for (id, record) in other.plugins {
-            if !self.plugins.contains_key(&id) {
-                self.plugins.insert(id, record);
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.plugins.entry(id) {
+                entry.insert(record);
                 changed = true;
             }
         }
@@ -147,6 +147,9 @@ impl TrustLedger {
         target: &std::path::Path,
         legacy: &std::path::Path,
     ) -> Result<Self, String> {
+        if target == legacy {
+            return Self::load_file(target);
+        }
         let legacy_text = match std::fs::read_to_string(legacy) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::load_file(target),
@@ -159,6 +162,13 @@ impl TrustLedger {
                 return Self::load_file(target);
             }
         };
+        if let (Ok(canon_target), Ok(canon_legacy)) = (
+            zenpie_x::canonicalize_clean(target),
+            zenpie_x::canonicalize_clean(legacy),
+        ) && canon_target == canon_legacy
+        {
+            return Self::load_file(target);
+        }
         let legacy_ledger = match Self::from_toml(&legacy_text) {
             Ok(ledger) => ledger,
             Err(e) => {
@@ -171,9 +181,7 @@ impl TrustLedger {
             }
         };
         let merged = Self::mutate_file(target, |ledger| ledger.merge_missing_from(legacy_ledger))?;
-        if let Err(e) = std::fs::remove_file(legacy)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
+        if let Err(e) = zenpie_x::remove_file_resilient(legacy) {
             tracing::warn!(
                 path = %legacy.display(),
                 error = %e,
@@ -660,5 +668,43 @@ mod tests {
 
         assert!(TrustLedger::load_file_migrating_legacy(&target, &legacy).is_err());
         assert!(legacy.exists());
+    }
+
+    #[test]
+    fn same_target_and_legacy_path_preserves_file() {
+        let tmp = TempDir::new("same-path");
+        let target = tmp.0.join("trust-ledger.toml");
+        write_ledger(&target, &[record("mcp-hub", "sha-mcp")]);
+
+        let direct =
+            TrustLedger::load_file_migrating_legacy(&target, &target).expect("same direct path");
+        assert_eq!(
+            direct.get("mcp-hub").map(|r| r.sha256.as_str()),
+            Some("sha-mcp")
+        );
+        assert!(target.exists());
+
+        let alias = tmp.0.join(".").join("trust-ledger.toml");
+        let aliased =
+            TrustLedger::load_file_migrating_legacy(&target, &alias).expect("same canonical path");
+        assert_eq!(
+            aliased.get("mcp-hub").map(|r| r.sha256.as_str()),
+            Some("sha-mcp")
+        );
+        assert!(target.exists());
+    }
+
+    #[test]
+    fn empty_legacy_file_is_removed_without_creating_target() {
+        let tmp = TempDir::new("empty-legacy");
+        let target = tmp.0.join("trust-ledger.toml");
+        let legacy = tmp.0.join("agent-trust-ledger.toml");
+        std::fs::write(&legacy, "").expect("write empty legacy");
+
+        let loaded =
+            TrustLedger::load_file_migrating_legacy(&target, &legacy).expect("migrate empty");
+        assert!(loaded.plugins.is_empty());
+        assert!(!target.exists());
+        assert!(!legacy.exists());
     }
 }

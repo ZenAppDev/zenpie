@@ -424,8 +424,11 @@ impl Shared {
             .with_crash_guard(Arc::clone(&guard))
             .with_metadata_cache(dirs.cache.join("plugin-metadata.json"))
             .with_allocator_collect_hook(collect_allocator_memory);
-        let ledger =
-            TrustLedger::load_file(&dirs.trust_ledger_path()).map_err(GatewayError::Config)?;
+        let ledger = TrustLedger::load_file_migrating_legacy(
+            &dirs.trust_ledger_path(),
+            &dirs.legacy_agent_trust_ledger_path(),
+        )
+        .map_err(GatewayError::Config)?;
         let _ = zenpie_host::discovery::Staged::cleanup_stale_staging_dirs(
             &dirs.plugins(),
             Duration::from_secs(3600),

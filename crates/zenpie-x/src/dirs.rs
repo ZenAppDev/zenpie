@@ -75,6 +75,10 @@ impl Dirs {
         self.data.join("trust-ledger.toml")
     }
 
+    pub fn legacy_agent_trust_ledger_path(&self) -> PathBuf {
+        self.data.join("agent-trust-ledger.toml")
+    }
+
     pub fn plugin_sources_path(&self) -> PathBuf {
         self.config.join("plugin-sources.toml")
     }
