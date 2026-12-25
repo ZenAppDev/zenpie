@@ -298,7 +298,6 @@ impl TrayCoordinator {
         #[cfg(target_os = "macos")]
         if kind == TrayPopupKind::Popover {
             super::macos_activation::ensure_accessory();
-            super::macos_activation::configure_popover_windows();
             super::macos_activation::activate_app();
         }
         self.sync.refresh_all();

@@ -17,7 +17,7 @@
 
 ### Fixed
 
-- 修复 macOS 托盘辅助进程与后台守护进程出现在 Dock 栏或抢占焦点的问题：在 `ZenPieTray.app` 运行时锁定 `NSApplication` 为 `Accessory` 策略并门控启动激活调用、为托盘弹出窗口设置 `CanJoinAllSpaces | Transient | IgnoresCycle`、重定向 `--tray` 与守护进程启动路径至 `ZenPieTray.app`，并在打包脚本中为 `ZenPieTray.app` 写入 `icon.icns` 与 `CFBundleIconFile`。
+- 修复 macOS 托盘辅助进程出现在 Dock 栏或启动抢占焦点的问题：在 `ZenPieTray.app` 运行时锁定 `NSApplication` 为 `Accessory` 策略并仅在启动阶段门控隐式激活、仅对托盘弹窗的 `WinitWindow` 设置 `CanJoinAllSpaces | Transient | IgnoresCycle | FullScreenAuxiliary`、重定向 `--tray` 启动路径至 `ZenPieTray.app`（后台守护进程保持使用主应用包路径以维持 OTA 一致性），并在打包脚本中为 `ZenPieTray.app` 写入 `icon.icns` 与 `CFBundleIconFile`。
 
 ## [0.2.5] - 2026-12-24
 
