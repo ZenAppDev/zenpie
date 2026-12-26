@@ -434,10 +434,7 @@ impl TrayPopoverView {
         if self.tab != next {
             self.tab = next;
             self.context_picker_agent = None;
-            if next == PopoverTab::Usage
-                && !snap.quotas_loading
-                && snap.summary.gateway_running
-            {
+            if next == PopoverTab::Usage && !snap.quotas_loading && snap.summary.gateway_running {
                 self.emit(TrayEvent::EnsureQuotasCached);
             }
         }
