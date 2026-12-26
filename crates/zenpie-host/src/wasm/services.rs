@@ -192,55 +192,6 @@ pub trait LogSink: Send + Sync + 'static {
     fn log(&self, record: LogRecord);
 }
 
-#[derive(Debug, Default)]
-pub struct MemorySink {
-    logs: Mutex<Vec<LogRecord>>,
-    events: Mutex<Vec<(String, String, Value)>>,
-}
-
-impl MemorySink {
-    pub fn logs(&self) -> Vec<LogRecord> {
-        self.logs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    pub fn events(&self) -> Vec<(String, String, Value)> {
-        self.events
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-}
-
-pub const MEMORY_SINK_CAPACITY: usize = 2000;
-
-fn push_bounded<T>(v: &mut Vec<T>, item: T) {
-    if v.len() >= MEMORY_SINK_CAPACITY {
-        v.drain(..MEMORY_SINK_CAPACITY / 2);
-    }
-    v.push(item);
-}
-
-impl LogSink for MemorySink {
-    fn log(&self, record: LogRecord) {
-        push_bounded(
-            &mut self.logs.lock().unwrap_or_else(PoisonError::into_inner),
-            record,
-        );
-    }
-}
-
-impl EventSink for MemorySink {
-    fn emit(&self, plugin_id: &str, module_id: &str, event: Value) {
-        push_bounded(
-            &mut self.events.lock().unwrap_or_else(PoisonError::into_inner),
-            (plugin_id.to_string(), module_id.to_string(), event),
-        );
-    }
-}
-
 #[derive(Clone, Default)]
 pub struct HostServices {
     pub http: Option<Arc<dyn HttpTransport>>,

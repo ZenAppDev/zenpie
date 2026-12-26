@@ -156,13 +156,6 @@ impl OtaDriver {
         self.save_status();
     }
 
-    pub fn reset_auto_failures(&mut self) {
-        self.status.auto_failures = 0;
-        self.status.retry_after_unix = None;
-        self.status.last_error = None;
-        self.save_status();
-    }
-
     pub async fn check_cached(
         &mut self,
         client: &HttpClient,

@@ -71,13 +71,6 @@ impl ReqwestTransport {
         }
     }
 
-    pub fn from_config(
-        config: &zenpie_core::net::NetConfig,
-    ) -> Result<Self, zenpie_core::net::NetError> {
-        let client = zenpie_core::net::http_client(config)?;
-        Ok(Self::with_client_and_config(client, config.clone(), false))
-    }
-
     pub fn from_plugin_config(
         config: &zenpie_core::net::NetConfig,
         filter_dangerous_dns: bool,
@@ -113,20 +106,6 @@ impl ReqwestTransport {
 
     pub fn client(&self) -> Arc<reqwest::Client> {
         self.client.load_full()
-    }
-
-    pub fn pooled_client_count(&self) -> usize {
-        self.pool
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
-    }
-
-    pub fn purge_idle_clients(&self) {
-        self.pool
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
     }
 
     pub fn client_for_proxy(

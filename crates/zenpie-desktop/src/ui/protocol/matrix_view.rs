@@ -1,11 +1,9 @@
-use crate::ui::components::ContainerDynExt;
-pub const PROTOCOL_ENDPOINT_COPY_COL_W: f32 = 118.0;
-pub const PROTOCOL_ENDPOINT_LEFT_COL_W: f32 = 204.0;
 use super::{ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel, normalize_protocol_id};
 use crate::pages::Status;
 use crate::plugins::InstalledPluginRow;
 use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::tokens::{Palette, type_scale};
+use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     dot, hairline_h, label, mono_chip, section_heading, status_pill, tonal_section, weight,
 };

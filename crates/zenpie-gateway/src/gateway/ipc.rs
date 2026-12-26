@@ -161,11 +161,6 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 .await
                 .map(|()| json!("reloaded"))
                 .map_err(|e| e.to_string()),
-            "plugins.refresh" => s
-                .refresh_plugins()
-                .await
-                .map(|()| json!("refreshed"))
-                .map_err(|e| e.to_string()),
             "plugins.remove" => s
                 .remove_plugin(str_arg(&req, "id")?)
                 .await
@@ -303,18 +298,6 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                     .await
                     .map(|v| zenpie_x::json::to_value(v).unwrap_or(Value::Null))
                     .map_err(|e| e.to_string())
-            }
-            "dev.advance-clock" => {
-                if !s.dev_network {
-                    Err("仅开发测试模式（--dev-allow-private-network）允许推进时钟".to_string())
-                } else {
-                    let delta = req
-                        .get("ms")
-                        .and_then(Value::as_u64)
-                        .ok_or_else(|| "缺少非负整数参数 ms".to_string())?;
-                    let now_ms = s.clock.advance_ms(delta);
-                    Ok(json!({ "now_ms": now_ms }))
-                }
             }
             other => Err(format!("未知命令 {other}")),
         }

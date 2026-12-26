@@ -55,10 +55,6 @@ fn split_time_tz(time_part: &str, require_tz: bool) -> Option<(&str, i64)> {
     (!require_tz).then_some((trimmed, 0))
 }
 
-pub fn split_iso8601_time_and_offset(time_part: &str) -> Option<(&str, i64)> {
-    split_time_tz(time_part, false)
-}
-
 pub fn parse_iso8601_unix_secs(input: &str, require_tz: bool) -> Option<u64> {
     let trimmed = input.trim();
     let (date_part, rest) = trimmed.split_at(trimmed.find(['T', 't', ' '])?);

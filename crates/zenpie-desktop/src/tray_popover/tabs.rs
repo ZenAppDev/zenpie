@@ -113,7 +113,7 @@ impl TrayPopoverView {
             .avg_latency_ms
             .map(|ms| format!("{ms} ms"))
             .unwrap_or_else(|| "—".into());
-        let show_banner = !snap.usage_available && !snap.demo_mode;
+        let show_banner = !snap.usage_available;
         let per_page = if show_banner {
             QUOTAS_PER_PAGE_WITH_BANNER
         } else {
@@ -440,7 +440,7 @@ impl TrayPopoverView {
                             .justify_center()
                             .gap(6.0)
                             .show(|ui| {
-                                if !snap.usage_available && !snap.demo_mode {
+                                if !snap.usage_available {
                                     empty_notice(
                                         ui,
                                         p,

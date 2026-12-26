@@ -66,33 +66,6 @@ pub fn format_drawer_reasoning_effort(t: &TraceRow, supports_reasoning: Option<b
     }
 }
 
-pub fn render_kv_cell(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    title: &str,
-    value: &str,
-    value_color: u32,
-    is_mono: bool,
-) {
-    kv_cell(ui, p, title, value, value_color, is_mono, 1);
-}
-
-pub fn render_kv_cell_spanned(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    title: &str,
-    value: &str,
-    value_color: u32,
-    is_mono: bool,
-    span_cols: u32,
-) {
-    kv_cell(ui, p, title, value, value_color, is_mono, span_cols);
-}
-
-pub fn render_mini_tile(ui: &mut Ui<'_>, p: &Palette, title: &str, val: &str, fg: u32) {
-    stat_tile(ui, p, title, val, fg);
-}
-
 pub fn render_trace_drawer(
     ui: &mut Ui<'_>,
     p: &Palette,

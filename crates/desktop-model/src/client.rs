@@ -50,18 +50,17 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use zenpie_api::{
     ADMIN_HEADER, AddMcpServerRequest, AddPoolKeyRequest, ApiError, ConfirmRequest,
-    InferenceModelItem, KeySummary, LogEntry, LogFileInfo, LogTailResponse,
-    McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse, McpOAuthFinishRequest,
-    McpOAuthFinishResponse, McpOAuthLogoutResponse, McpServerInfo, McpServerTestResult,
-    ModelPolicyDto, NetworkConfigDto, NetworkTestRequest, NetworkTestResultDto, NewKeyRequest,
-    NewKeyResponse, PluginInfo, PluginUiDescribe, PoolStatus, ProviderAuthorizeRequest,
-    ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderFinishRequest, ProviderModelsResponse,
-    ProviderQuotaEntry, ProviderQuotaResponse, ReflectedToolsResponse,
-    RefreshProviderModelsRequest, RefreshProviderQuotaRequest, RequestTrace, RouterConfigDto,
-    Status, UpdateMcpServerRequest, UpdatePoolKeyRequest, UpdateProviderCustomModelsRequest,
-    UpdateProviderModelsSelectionRequest, WebSearchPolicyDto, paths,
+    InferenceModelItem, KeySummary, LogFileInfo, LogTailResponse, McpOAuthAuthorizeRequest,
+    McpOAuthAuthorizeResponse, McpOAuthFinishRequest, McpOAuthFinishResponse,
+    McpOAuthLogoutResponse, McpServerInfo, McpServerTestResult, ModelPolicyDto, NetworkConfigDto,
+    NetworkTestRequest, NetworkTestResultDto, NewKeyRequest, NewKeyResponse, PluginInfo,
+    PluginUiDescribe, PoolStatus, ProviderAuthorizeRequest, ProviderCapabilityInfo,
+    ProviderFinishRequest, ProviderModelsResponse, ProviderQuotaEntry, ProviderQuotaResponse,
+    ReflectedToolsResponse, RefreshProviderModelsRequest, RefreshProviderQuotaRequest,
+    RequestTrace, RouterConfigDto, Status, UpdateMcpServerRequest, UpdatePoolKeyRequest,
+    UpdateProviderCustomModelsRequest, UpdateProviderModelsSelectionRequest, WebSearchPolicyDto,
+    paths,
 };
-pub use zenpie_api::{AffinityStats, RouteDecisionTrace, RouterGroupStatus, RouterStatus};
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -348,19 +347,15 @@ impl AdminClient {
         status => paths::STATUS => Status,
         plugins => paths::PLUGINS => Vec<PluginInfo>,
         api_keys => paths::API_KEYS => Vec<KeySummary>,
-        admin_keys => paths::ADMIN_KEYS => Vec<KeySummary>,
         keypools => paths::KEYPOOLS => Vec<PoolStatus>,
-        providers => paths::PROVIDERS => Vec<ProviderDescriptorInfo>,
         provider_capabilities => paths::PROVIDERS => Vec<ProviderCapabilityInfo>,
         router_config => paths::ROUTER => RouterConfigDto,
         web_search_policy => paths::WEB_SEARCH_POLICY => WebSearchPolicyDto,
-        provider_quotas => paths::PROVIDERS_QUOTA => ProviderQuotaResponse,
         provider_models => paths::PROVIDERS_MODELS => ProviderModelsResponse,
         model_policy => paths::MODELS_POLICY => ModelPolicyDto,
         network_config => paths::NETWORK => NetworkConfigDto,
         mcp_servers => paths::MCP_SERVERS => Vec<McpServerInfo>,
         mcp_tools => paths::MCP_TOOLS => ReflectedToolsResponse,
-        logs => paths::LOGS => Vec<LogEntry>,
         log_files => paths::LOGS_FILES => Vec<LogFileInfo>,
     );
 
@@ -451,20 +446,6 @@ impl AdminClient {
             .plugin_ui_call(id, "describe", &json!({ "module": module }))
             .await?;
         zenpie_x::json::from_value(raw).map_err(|e| ClientError::Decode(e.to_string()))
-    }
-
-    pub async fn plugin_ui_render_view(
-        &self,
-        id: &str,
-        module: &str,
-        query: &Value,
-    ) -> Result<Value, ClientError> {
-        self.plugin_ui_call(
-            id,
-            "render-view",
-            &json!({ "module": module, "query": query }),
-        )
-        .await
     }
 
     pub async fn plugin_ui_invoke_action(

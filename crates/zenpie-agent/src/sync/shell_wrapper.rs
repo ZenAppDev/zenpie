@@ -280,11 +280,8 @@ impl SyncExecutor {
                 self.resolve(caps, cfg_path)?;
             }
 
-            let zenpie_exe = self
-                .zenpie_exe
-                .clone()
-                .or_else(|| std::env::current_exe().ok())
-                .ok_or_else(|| SyncError::Io("无法解析当前 zenpie 可执行文件路径".into()))?;
+            let zenpie_exe = std::env::current_exe()
+                .map_err(|_| SyncError::Io("无法解析当前 zenpie 可执行文件路径".into()))?;
 
             let gateway_url = req
                 .gateway_url

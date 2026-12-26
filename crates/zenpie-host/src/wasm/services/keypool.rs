@@ -243,19 +243,6 @@ impl HostKeyPools {
         self.refresh_redact_snapshot(&pools);
     }
 
-    pub fn update_key_secret(
-        &self,
-        plugin_id: &str,
-        pool_id: &str,
-        key_id: u64,
-        new_secret: String,
-        reset_health: bool,
-    ) -> bool {
-        self.update_key_secret_if(plugin_id, pool_id, key_id, new_secret, reset_health, |_| {
-            true
-        })
-    }
-
     pub fn update_key_secret_if<F>(
         &self,
         plugin_id: &str,
@@ -406,15 +393,6 @@ impl HostKeyPools {
         }
     }
 
-    pub fn reset_key_health(&self, plugin_id: &str, pool_id: &str, key_id: u64) -> bool {
-        let Some(entry) = self.entry(plugin_id, pool_id) else {
-            return false;
-        };
-        entry.pool.reset_health(zenpie_core::KeyId(key_id));
-        self.notify_change();
-        true
-    }
-
     pub fn report_key_outcome(
         &self,
         plugin_id: &str,
@@ -437,20 +415,6 @@ impl HostKeyPools {
         };
         self.report(plugin_id, pool_id, &resolved, outcome);
         true
-    }
-
-    pub fn report_last_quota_exhausted(
-        &self,
-        plugin_id: &str,
-        pool_id: &str,
-        retry_after: Option<Duration>,
-    ) -> bool {
-        self.report_key_outcome(
-            plugin_id,
-            pool_id,
-            None,
-            KeyOutcome::QuotaExhausted(retry_after),
-        )
     }
 
     pub fn has_available_key(&self, plugin_id: &str, pool_id: &str) -> bool {

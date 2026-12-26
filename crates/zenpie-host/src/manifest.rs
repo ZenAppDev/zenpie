@@ -421,10 +421,6 @@ impl Manifest {
         Ok(())
     }
 
-    pub fn primary_slot(&self) -> Option<Slot> {
-        self.modules.first().map(|m| m.slot)
-    }
-
     pub fn entry_files(&self) -> Vec<&'static str> {
         let mut files = Vec::new();
         if let Some(entry) = self.kind.entry_name() {

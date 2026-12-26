@@ -140,14 +140,6 @@ impl KeyPool {
         }
     }
 
-    pub fn len(&self) -> usize {
-        self.slots.lock().expect("池锁不可中毒").len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
     pub fn has_available(&self) -> bool {
         let now = self.clock.now();
         let slots = self.slots.lock().expect("池锁不可中毒");

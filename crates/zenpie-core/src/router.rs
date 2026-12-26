@@ -85,34 +85,6 @@ impl RouteCandidateConfig {
     pub fn resolved_peer_id(&self) -> Option<&str> {
         self.peer_id.as_deref().filter(|s| !s.trim().is_empty())
     }
-
-    pub fn declared_protocols(&self) -> Vec<String> {
-        let mut out = zenpie_x::protocol::normalize_protocol_list(&self.protocols);
-        if out.is_empty()
-            && let Some(p) = self.protocol.as_deref()
-        {
-            let norm = normalize_protocol(p);
-            if !norm.is_empty() {
-                out.push(norm);
-            }
-        }
-        out
-    }
-
-    pub fn effective_protocols(&self) -> Vec<String> {
-        let declared = self.declared_protocols();
-        if !declared.is_empty() {
-            return declared;
-        }
-        if self.is_peer() {
-            STANDARD_PROTOCOLS
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect()
-        } else {
-            vec!["openai_chat".to_string()]
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,31 +127,6 @@ impl Default for RouteGroupConfig {
             reasoning_efforts: Vec::new(),
             candidates: Vec::new(),
         }
-    }
-}
-
-impl RouteGroupConfig {
-    pub fn native_protocols(&self) -> Vec<String> {
-        let mut collected = Vec::new();
-        for c in &self.candidates {
-            for p in c.effective_protocols() {
-                if !collected.contains(&p) {
-                    collected.push(p);
-                }
-            }
-        }
-        let mut ordered = Vec::with_capacity(collected.len());
-        for std_p in STANDARD_PROTOCOLS {
-            if collected.iter().any(|p| p == std_p) {
-                ordered.push((*std_p).to_string());
-            }
-        }
-        for p in collected {
-            if !ordered.contains(&p) {
-                ordered.push(p);
-            }
-        }
-        ordered
     }
 }
 

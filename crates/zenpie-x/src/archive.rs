@@ -531,14 +531,3 @@ where
     write_io(&mut gz, &[0u8; TAR_BLOCK * 2])?;
     gz.finish().map_err(|e| ArchiveError::Io(e.to_string()))
 }
-
-pub fn extract_tar_gz_to_dir<R: Read>(
-    reader: R,
-    dest_dir: &Path,
-    options: &TarGzExtractOptions,
-) -> Result<ExtractSummary, ArchiveError> {
-    fs::create_dir_all(dest_dir).map_err(|e| io_path(dest_dir, e))?;
-    extract_tar_gz_with(reader, options, |rel| {
-        Ok(ExtractTarget::Write(dest_dir.join(rel)))
-    })
-}

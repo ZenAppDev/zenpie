@@ -3,9 +3,8 @@ use std::path::Path;
 
 use zenpie_x::crypto::{
     CryptoPrimitiveError, MASTER_KEY_PREFIX, constant_time_eq, derive_enc_v1_key,
-    generate_prefixed_secret, hex_lower, load_master_key_bytes_if_present,
-    load_or_create_master_key_bytes, open_enc_v1_with_dk, random_bytes, seal_enc_v1_with_dk,
-    sha256_hex,
+    generate_prefixed_secret, load_master_key_bytes_if_present, load_or_create_master_key_bytes,
+    open_enc_v1_with_dk, seal_enc_v1_with_dk, sha256_hex,
 };
 
 pub const PREFIX: &str = MASTER_KEY_PREFIX;
@@ -38,7 +37,6 @@ impl std::error::Error for CryptoError {}
 
 #[derive(Clone)]
 pub struct MasterKey {
-    raw: [u8; 32],
     dk: [u8; 32],
 }
 
@@ -58,18 +56,9 @@ fn map_primitive_err(err: CryptoPrimitiveError) -> CryptoError {
 
 impl MasterKey {
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        let dk = derive_enc_v1_key(&bytes);
-        Self { raw: bytes, dk }
-    }
-
-    pub fn generate() -> Result<Self, CryptoError> {
-        let mut k = [0u8; 32];
-        random_bytes(&mut k).map_err(map_primitive_err)?;
-        Ok(Self::from_bytes(k))
-    }
-
-    pub fn to_hex(&self) -> String {
-        hex_lower(&self.raw)
+        Self {
+            dk: derive_enc_v1_key(&bytes),
+        }
     }
 
     pub fn load(key_file: &Path, create: bool) -> Result<Self, CryptoError> {

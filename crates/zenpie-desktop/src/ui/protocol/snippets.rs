@@ -1,4 +1,3 @@
-pub const PROTOCOL_MATRIX_ROW_LABEL_W: f32 = 168.0;
 use super::normalize_gateway_base_url;
 
 pub fn expand_snippet_base_url(

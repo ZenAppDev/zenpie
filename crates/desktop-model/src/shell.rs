@@ -311,16 +311,6 @@ pub enum NavSection {
     Footer,
 }
 
-impl NavSection {
-    pub const fn heading(self) -> Option<&'static str> {
-        match self {
-            Self::Work => Some("工作台"),
-            Self::Extend => Some("扩展"),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NavGroupId {
     Agents,
@@ -580,15 +570,6 @@ impl NavModel {
         }
     }
 
-    pub fn section(&self, section: NavSection) -> impl Iterator<Item = &NavItem> {
-        self.items.iter().filter(move |i| i.section == section)
-    }
-    pub fn group(&self, id: NavGroupId) -> Option<&NavGroup> {
-        self.nodes.iter().find_map(|n| match n {
-            NavNode::Group(g) if g.id == id => Some(g),
-            _ => None,
-        })
-    }
     pub fn main_nodes(&self) -> impl Iterator<Item = &NavNode> {
         self.nodes
             .iter()

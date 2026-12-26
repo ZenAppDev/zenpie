@@ -4,10 +4,10 @@ use zenpie_api::{
     ClearLogsResult, InstallRemoteSkillRequest, ObserverFlushResult, PeerInfo, PipelineConfig,
     PipelineStatus, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff,
     PluginUpdateStatus, ProtocolConfig, ProtocolStatus, RemoteSkillMarkdownResponse,
-    RemoteSkillsResponse, RollbackResult, RouterStatus, SourceInfo, SourcesList, StorageStats,
-    SyncConfigDto, SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult,
-    SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice,
-    SyncResolveRequest, SyncStatus, SyncTestRequest, SyncTestResult, UpdatePeerRequest,
+    RemoteSkillsResponse, RollbackResult, SourceInfo, SourcesList, StorageStats, SyncConfigDto,
+    SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
+    SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
+    SyncStatus, SyncTestRequest, SyncTestResult, UpdatePeerRequest,
     UpdateRemoteSkillAssignmentsRequest, ZoneProfile, paths,
 };
 
@@ -15,10 +15,7 @@ use super::{AdminClient, ClientError, push_opt_param, query_path};
 
 impl AdminClient {
     rest_get!(
-        router_status => paths::ROUTER_STATUS => RouterStatus,
-        zone_profiles => paths::ZONE_PROFILES => Vec<ZoneProfile>,
         pipeline => paths::PIPELINE => PipelineStatus,
-        protocol => paths::PROTOCOL => ProtocolStatus,
         sources => paths::SOURCES => SourcesList,
         plugin_updates => paths::PLUGIN_UPDATES => Vec<PluginUpdateStatus>,
         storage_stats => paths::STORAGE => StorageStats,
@@ -141,15 +138,6 @@ impl AdminClient {
 
     pub async fn update_preview(&self, id: &str) -> Result<PluginUpdateDiff, ClientError> {
         self.post(&paths::plugin(id, "update/preview"), &json!({}))
-            .await
-    }
-
-    pub async fn update_apply(
-        &self,
-        id: &str,
-        expected_combined_sha256: &str,
-    ) -> Result<ApplyUpdateResult, ClientError> {
-        self.update_apply_with_enable(id, expected_combined_sha256, None)
             .await
     }
 

@@ -16,8 +16,6 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use zenpie_api::AddPoolKeyRequest;
 
-pub const CUSTOM_STD_DIALOG_KEY: &str = "provider-custom-std-modal";
-
 pub const FALLBACK_PROTOCOL_IDS: [&str; 4] = ["openai", "openai_responses", "anthropic", "gemini"];
 pub const FALLBACK_PROTOCOL_LABELS: [&str; 4] = [
     "OpenAI Chat",

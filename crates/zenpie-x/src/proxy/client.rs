@@ -41,13 +41,6 @@ pub fn try_apply_proxy_to_reqwest(
     Ok((builder, applied))
 }
 
-pub async fn test_proxy_connectivity(
-    cfg: &NetworkConfig,
-    test_url: &str,
-) -> Result<ProxyTestResult, String> {
-    test_proxy_connectivity_with_fallback(cfg, None, test_url).await
-}
-
 pub async fn test_proxy_connectivity_with_fallback(
     cfg: &NetworkConfig,
     fallback_single_url: Option<&str>,

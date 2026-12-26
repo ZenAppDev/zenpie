@@ -1,7 +1,5 @@
-use crate::tokens::{Palette, size, type_scale};
-use crate::ui::components::{
-    ContainerDynExt, c, c_alpha, label, pointer_on_hover, state_layer_hover, subtle_pill, weight,
-};
+use crate::tokens::{Palette, type_scale};
+use crate::ui::components::{ContainerDynExt, c, c_alpha, label, weight};
 use cpui::{CursorIcon, Font, FontWeight, Painter, Rect, Sizing, Ui};
 
 pub fn chart_series_color(p: &Palette, index: usize) -> u32 {
@@ -31,12 +29,6 @@ pub struct TimeSeriesBar {
     pub secondary_value: f64,
     pub formatted_value: String,
     pub detail: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TimeSeriesChartOutcome {
-    pub hovered_index: Option<usize>,
-    pub clicked_index: Option<usize>,
 }
 
 fn bar_geom(w: f32, h: f32, count: usize) -> (f32, f32, f32, f32, f32, f32, f32) {
@@ -178,7 +170,7 @@ pub fn render_time_series_bar_chart(
     height: f32,
     bar_color: u32,
     secondary_color: Option<u32>,
-) -> TimeSeriesChartOutcome {
+) {
     if bars.is_empty() {
         ui.column()
             .w_fill()
@@ -187,12 +179,12 @@ pub fn render_time_series_bar_chart(
             .show(|ui| {
                 label(ui, type_scale::CAPTION, p.text_tertiary, "暂无时间序列数据");
             });
-        return TimeSeriesChartOutcome::default();
+        return;
     }
     let prev_hovered = ui.local_mut(("ts-chart-hover", id), || None::<usize>, |slot| *slot);
     let clamped = prev_hovered.filter(|&i| i < bars.len());
     let mut rect = Rect::new(0.0, 0.0, 0.0, 0.0);
-    let (mut hovered, mut clicked) = (false, false);
+    let mut hovered = false;
 
     ui.column().w_fill().gap(6.0).show(|ui| {
         ui.row()
@@ -242,7 +234,6 @@ pub fn render_time_series_bar_chart(
                 });
             rect = resp.rect();
             hovered = resp.hovered();
-            clicked = resp.clicked();
         });
     });
 
@@ -269,141 +260,4 @@ pub fn render_time_series_bar_chart(
         );
         ui.request_repaint();
     }
-    TimeSeriesChartOutcome {
-        hovered_index: next_hover,
-        clicked_index: clicked.then_some(next_hover).flatten(),
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct AttributionRow {
-    pub key: String,
-    pub label: String,
-    pub badge: Option<String>,
-    pub value: f64,
-    pub formatted_value: String,
-    pub secondary_text: String,
-    pub color: Option<u32>,
-}
-
-#[inline(never)]
-pub fn render_attribution_bar_rows(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    rows: &[AttributionRow],
-    selected_key: Option<&str>,
-    empty_label: &str,
-) -> Option<String> {
-    if rows.is_empty() {
-        ui.column().w_fill().py(24.0).center().show(|ui| {
-            label(ui, type_scale::CAPTION, p.text_tertiary, empty_label);
-        });
-        return None;
-    }
-    let total: f64 = rows.iter().map(|r| r.value.max(0.0)).sum();
-    let max_val = rows
-        .iter()
-        .map(|r| r.value.max(0.0))
-        .fold(0.0f64, f64::max)
-        .max(1e-9);
-    let hover_bg = state_layer_hover(p, false);
-    let track_col = c_alpha(
-        p.surface_container_high,
-        if p.is_dark() { 0.85 } else { 1.0 },
-    );
-    let mut clicked_key = None;
-
-    ui.column().w_fill().gap(4.0).show(|ui| {
-        for (idx, row) in rows.iter().enumerate() {
-            let color_hex = row.color.unwrap_or_else(|| chart_series_color(p, idx));
-            let active = selected_key == Some(row.key.as_str());
-            let share_pct = if total > 0.0 {
-                row.value.max(0.0) / total * 100.0
-            } else {
-                0.0
-            };
-            let fill_ratio = (row.value.max(0.0) / max_val).clamp(0.0, 1.0) as f32;
-            let bar_col = c_alpha(color_hex, if active { 1.0 } else { 0.88 });
-
-            let (_, resp) = ui
-                .column()
-                .w_fill()
-                .px(10.0)
-                .py(7.0)
-                .gap(5.0)
-                .rounded(size::COMPACT_TRACK_RADIUS)
-                .when(active, |col| {
-                    col.bg(c_alpha(
-                        p.primary_container,
-                        if p.is_dark() { 0.55 } else { 0.65 },
-                    ))
-                    .border(1.0, c_alpha(p.accent, 0.35))
-                })
-                .when(!active, |col| col.hover(|s| s.bg(hover_bg)))
-                .show_with_response(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .gap(10.0)
-                        .show(|ui| {
-                            ui.row().min_w(0.0).items_center().gap(7.0).show(|ui| {
-                                ui.row().size(8.0, 8.0).rounded_full().bg(c(color_hex));
-                                label(ui, type_scale::SUB, p.text_primary, &row.label)
-                                    .font_weight(weight(if active { 600 } else { 500 }))
-                                    .truncate();
-                                if let Some(badge) = row.badge.as_deref().filter(|b| !b.is_empty())
-                                {
-                                    subtle_pill(ui, p, badge);
-                                }
-                            });
-                            ui.row().items_center().gap(8.0).show(|ui| {
-                                if !row.secondary_text.is_empty() {
-                                    label(
-                                        ui,
-                                        type_scale::CAPTION,
-                                        p.text_tertiary,
-                                        &row.secondary_text,
-                                    )
-                                    .tabular_nums(true);
-                                }
-                                label(
-                                    ui,
-                                    type_scale::CAPTION,
-                                    p.text_secondary,
-                                    format!("{share_pct:.1}%"),
-                                )
-                                .tabular_nums(true);
-                                label(ui, type_scale::SUB, p.text_primary, &row.formatted_value)
-                                    .font_weight(weight(600))
-                                    .tabular_nums(true);
-                            });
-                        });
-                    ui.column().w_fill().h(6.0).show(|ui| {
-                        ui.canvas(Sizing::FILL, Sizing::FILL)
-                            .aria_label("用量占比进度条")
-                            .paint(|painter| {
-                                let (bw, bh) = painter.size();
-                                if bw <= 1.0 || bh <= 1.0 {
-                                    return;
-                                }
-                                let r = bh * 0.5;
-                                painter.rounded(Rect::new(0.0, 0.0, bw, bh), r, track_col);
-                                if fill_ratio > 0.0 {
-                                    painter.rounded(
-                                        Rect::new(0.0, 0.0, (bw * fill_ratio).max(bh).min(bw), bh),
-                                        r,
-                                        bar_col,
-                                    );
-                                }
-                            });
-                    });
-                });
-            pointer_on_hover(ui, &resp);
-            if resp.clicked() {
-                clicked_key = Some(row.key.clone());
-            }
-        }
-    });
-    clicked_key
 }

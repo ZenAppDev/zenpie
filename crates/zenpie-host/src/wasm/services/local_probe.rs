@@ -493,24 +493,6 @@ impl FsLocalProbe {
         self
     }
 
-    #[must_use]
-    pub fn with_config_dir(mut self, dir: impl Into<PathBuf>) -> Self {
-        self.config_dir = dir.into();
-        self
-    }
-
-    #[must_use]
-    pub fn with_workspace(mut self, dir: Option<PathBuf>) -> Self {
-        self.workspace = dir;
-        self
-    }
-
-    #[must_use]
-    pub fn with_path_env(mut self, path: Option<std::ffi::OsString>) -> Self {
-        self.path_env = path;
-        self
-    }
-
     fn expand(&self, virtual_path: &str) -> Result<PathBuf, PluginError> {
         let (base, rest) = split_virtual(virtual_path).ok_or_else(|| {
             PluginError::invalid_input(

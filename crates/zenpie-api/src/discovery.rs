@@ -72,14 +72,6 @@ pub struct DiscoveredPlugin {
     pub incompatible: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
-pub struct DiscoverResponse {
-    pub plugins: Vec<DiscoveredPlugin>,
-    pub new: usize,
-    pub sources: Vec<Value>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -218,21 +210,6 @@ pub struct CapabilityDiff {
     pub local_import_paths: Vec<String>,
     pub probe_binaries: Vec<String>,
     pub shell_wrapper: bool,
-}
-
-impl CapabilityDiff {
-    pub fn is_empty(&self) -> bool {
-        self.http_allow_hosts.is_empty()
-            && !self.allow_private_network
-            && !self.allow_local_http
-            && !self.mcp_stdio
-            && self.use_slots.is_empty()
-            && !self.storage
-            && self.agent_paths.is_empty()
-            && self.local_import_paths.is_empty()
-            && self.probe_binaries.is_empty()
-            && !self.shell_wrapper
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

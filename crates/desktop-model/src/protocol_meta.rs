@@ -14,8 +14,6 @@ pub struct ProtocolCatalogItem {
     #[serde(default)]
     pub endpoint_path: Option<String>,
     #[serde(default)]
-    pub stream_endpoint_path: Option<String>,
-    #[serde(default)]
     pub method_path: String,
     #[serde(default)]
     pub typical_clients: String,
@@ -34,11 +32,7 @@ pub struct ProtocolCatalogMeta {
     #[serde(default)]
     pub supports_strict: bool,
     #[serde(default)]
-    pub matrix_summary: String,
-    #[serde(default)]
     pub matrix_note: String,
-    #[serde(default)]
-    pub strict_note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

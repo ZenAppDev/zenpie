@@ -79,10 +79,6 @@ impl UsagePurpose {
                 | Self::AutoCheck
         )
     }
-
-    pub const fn is_default(self) -> bool {
-        matches!(self, Self::Chat)
-    }
 }
 
 #[derive(

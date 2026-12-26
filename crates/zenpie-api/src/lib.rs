@@ -149,8 +149,6 @@ pub mod paths {
 
     path_fn!(skill(id: &str) => "/api/v1/skills/{id}");
     path_fn!(skill_markdown(id: &str) => "/api/v1/skills/{id}/markdown");
-    path_fn!(usage_trace(id: &str) => "/api/v1/usage/traces/{id}");
-    path_fn!(usage_trace_preview(id: &str) => "/api/v1/usage/traces/{id}/preview");
     path_fn!(observer_flush(id: &str) => "/api/v1/observers/{id}/flush");
     path_fn!(zone_profile(id: &str) => "/api/v1/zone-profiles/{id}");
     path_fn!(peer(id: &str) => "/api/v1/peers/{id}");
@@ -308,16 +306,6 @@ impl WebSearchMode {
             Self::NativeOnly => "native_only",
             Self::Emulate => "emulate",
             Self::Off => "off",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "auto" => Some(Self::Auto),
-            "native_only" | "native" => Some(Self::NativeOnly),
-            "emulate" => Some(Self::Emulate),
-            "off" => Some(Self::Off),
-            _ => None,
         }
     }
 

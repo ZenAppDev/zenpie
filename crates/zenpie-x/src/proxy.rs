@@ -13,7 +13,7 @@ use crate::dirs::Dirs;
 use detect::{detect_os_system_proxy, read_env_proxy_settings, url_bypassed_by_no_proxy};
 
 pub use client::{
-    test_proxy_connectivity, test_proxy_connectivity_with_fallback, test_proxy_target_connectivity,
+    test_proxy_connectivity_with_fallback, test_proxy_target_connectivity,
     try_apply_proxy_to_reqwest,
 };
 

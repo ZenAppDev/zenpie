@@ -52,13 +52,6 @@ impl fmt::Debug for LogGuard {
     }
 }
 
-impl LogGuard {
-    #[must_use]
-    pub fn is_file_enabled(&self) -> bool {
-        self.file_enabled
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogFileEntry {
     pub name: String,

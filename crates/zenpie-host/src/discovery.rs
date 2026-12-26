@@ -13,13 +13,12 @@ use crate::package::PackageError;
 
 pub use cache::{
     CachedIndex, DiscoverySeen, FetchOutcome, FetchedIndex, IndexSyncCoordinator,
-    UpdateSummaryCache, download_cached, fetch_index, fetch_plugin_detail, last_seen_state,
-    mark_seen_state, package_cache_get, package_cache_put, read_cached_detail, read_cached_index,
-    remove_source_cache,
+    UpdateSummaryCache, download_cached, fetch_plugin_detail, last_seen_state, mark_seen_state,
+    package_cache_get, package_cache_put, read_cached_index, remove_source_cache,
 };
 pub use catalog::{
-    Discovered, InstallState, UpdateStatus, check_update, check_update_with_enabled_sources,
-    compatibility, current_target, discover, find_installed_plugin_dir, find_installed_plugins,
+    Discovered, InstallState, UpdateStatus, check_update_with_enabled_sources, compatibility,
+    current_target, discover, find_installed_plugin_dir, find_installed_plugins,
     find_replacement_entry, matching_registry_source_for_local, rebind_installed_to_registry,
     release_compatibility, resolve_installed_source_id,
 };

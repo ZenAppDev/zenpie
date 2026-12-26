@@ -21,7 +21,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::ProviderFinishRequest;
 
-pub const LOGIN_DIALOG_KEY: &str = "provider-oauth-login-modal";
 pub const MAX_POLL_ATTEMPTS: u32 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

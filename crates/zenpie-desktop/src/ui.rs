@@ -25,10 +25,8 @@ mod update_dialog;
 pub mod usage;
 
 pub use components::ContainerDynExt;
-pub use state::{format_bytes, format_synced_ago};
 pub use theme_sync::{
-    BackdropHook, apply_theme_to_ui, apply_window_backdrop, build_font_set, cpui_appearance,
-    palette_to_cpui_theme, register_backdrop_hook, theme_pair_for,
+    apply_window_backdrop, build_font_set, cpui_appearance, register_backdrop_hook, theme_pair_for,
 };
 
 use std::collections::BTreeSet;
@@ -53,7 +51,6 @@ pub use state::TOAST_AUTO_DISMISS;
 pub use state::usage_state::{
     clean_mcp_tool_name, is_mcp_noise_inflight, is_mcp_noise_request_trace, strip_mcp_tool_prefix,
 };
-pub use state::{compact_host_port, pipeline_status_to_config};
 pub use usage::format_token_count;
 
 const BRAND_ICON_LIGHT_PNG: &[u8] =

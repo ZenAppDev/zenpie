@@ -494,15 +494,6 @@ fn status_rank(status: &ExternalSkillStatus) -> u8 {
     }
 }
 
-pub fn scan_external_skills(
-    home_dir: &Path,
-    _config_dir: Option<&Path>,
-    data_dir: &Path,
-    registered_ids: &BTreeSet<String>,
-) -> Result<Vec<ExternalSkill>, HostError> {
-    scan_external_skills_with_roots(home_dir, data_dir, &[], registered_ids)
-}
-
 fn broken_external_skill(
     id: String,
     primary_path: PathBuf,
