@@ -1,9 +1,9 @@
 #![deny(unsafe_code)]
 
-use serde_json::{Value, json};
+use zenpie_abi::json::{Value, json};
 
-pub use serde_json;
 pub use zenpie_abi::core as abi;
+pub use zenpie_abi::json as json_abi;
 
 #[cfg(target_arch = "wasm32")]
 pub mod guest;
@@ -149,6 +149,6 @@ macro_rules! export {
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
-        const _: fn($crate::serde_json::Value) -> Option<$crate::serde_json::Value> = $handler;
+        const _: fn($crate::json_abi::Value) -> Option<$crate::json_abi::Value> = $handler;
     };
 }

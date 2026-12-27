@@ -1,8 +1,8 @@
-use serde_json::Value;
 pub(crate) use zenpie_api::{
     EFFORT_ORDER, clamp_effort, is_canonical_effort, normalize_effort_list,
 };
 use zenpie_api::{ProviderModelItem, ProviderModelLimit};
+use zenpie_x::json::Value;
 pub(super) use zenpie_x::protocol::is_pure_passthrough_protocols;
 
 pub(crate) fn capabilities_disables_reasoning(capabilities: &Option<Value>) -> bool {

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::tokens::{
@@ -14,19 +14,19 @@ pub const CURRENT_PREFS_SCHEMA: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowPrefs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub x: Option<f32>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub y: Option<f32>,
 
-    #[serde(default = "default_width")]
+    #[deser(default = default_width())]
     pub width: f32,
 
-    #[serde(default = "default_height")]
+    #[deser(default = default_height())]
     pub height: f32,
 
-    #[serde(default)]
+    #[deser(default)]
     pub maximized: bool,
 }
 
@@ -52,61 +52,61 @@ impl Default for WindowPrefs {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DesktopPrefs {
-    #[serde(default = "legacy_schema")]
+    #[deser(default = legacy_schema())]
     pub schema_version: u32,
 
-    #[serde(default)]
+    #[deser(default)]
     pub theme_preset: ThemePreset,
 
-    #[serde(default)]
+    #[deser(default)]
     pub appearance_mode: AppearanceMode,
 
-    #[serde(default = "default_text_scale")]
+    #[deser(default = default_text_scale())]
     pub text_scale: f32,
 
-    #[serde(default = "default_close_to_tray")]
+    #[deser(default = default_close_to_tray())]
     pub close_to_tray: bool,
 
-    #[serde(default)]
+    #[deser(default)]
     pub reduce_motion: bool,
 
-    #[serde(default)]
+    #[deser(default)]
     pub hide_accounts: bool,
 
-    #[serde(default)]
+    #[deser(default)]
     pub oobe_completed: bool,
 
-    #[serde(default)]
+    #[deser(default)]
     pub window: WindowPrefs,
 
-    #[serde(default)]
+    #[deser(default)]
     pub sidebar_collapsed: bool,
 
-    #[serde(default = "default_page")]
+    #[deser(default = default_page())]
     pub last_page: String,
 
-    #[serde(default)]
+    #[deser(default)]
     pub plugin_section: PluginSection,
 
-    #[serde(default)]
+    #[deser(default)]
     pub installed_plugin_category: PluginCategory,
 
-    #[serde(default)]
+    #[deser(default)]
     pub marketplace_plugin_category: PluginCategory,
 
-    #[serde(default = "default_scope")]
+    #[deser(default = default_scope())]
     pub last_scope: String,
 
-    #[serde(default)]
+    #[deser(default)]
     pub selections: BTreeMap<String, String>,
 
-    #[serde(default)]
+    #[deser(default)]
     pub filters: BTreeMap<String, usize>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub quota_provider_order: Vec<String>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub hidden_quota_providers: Vec<String>,
 }
 

@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use deser::{Deserialize, Serialize};
+use zenpie_abi::json::Value;
 use zenpie_decl::{Assignment, LoadMode};
 
 use crate::{McpServerToolInfo, NetworkZone, ProviderModelLimit, default_true};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PeerHealth {
     Online,
@@ -21,17 +21,17 @@ pub enum PeerHealth {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FederationModel {
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub protocols: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub health: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub upstream_summary: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub reasoning_efforts: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub default_reasoning_effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub limit: Option<ProviderModelLimit>,
 }
 
@@ -39,26 +39,26 @@ pub struct FederationModel {
 pub struct FederationMcpTool {
     pub id: String,
     pub name: String,
-    #[serde(default)]
+    #[deser(default)]
     pub description: String,
-    #[serde(default)]
+    #[deser(default)]
     pub suggested_load_mode: LoadMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub input_schema: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub service_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct FederationMcpService {
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub endpoint: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub tool_count: usize,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub tools: Vec<McpServerToolInfo>,
 }
 
@@ -162,16 +162,16 @@ pub struct FederationCatalog {
     pub instance_id: String,
     pub name: String,
     pub zone: NetworkZone,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub env: Option<String>,
     pub revision: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub capabilities: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub models: Vec<FederationModel>,
-    #[serde(default)]
+    #[deser(default)]
     pub mcp_tools: Vec<FederationMcpTool>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub mcp_services: Vec<FederationMcpService>,
 }
 
@@ -179,56 +179,56 @@ pub struct FederationCatalog {
 pub struct PeerInfo {
     pub id: String,
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub instance_id: Option<String>,
     pub zone: NetworkZone,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub env: Option<String>,
     pub inference_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub admin_url: Option<String>,
     pub enabled: bool,
     pub health: PeerHealth,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub latency_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub last_error: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub model_count: usize,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub models: Vec<FederationModel>,
-    #[serde(default)]
+    #[deser(default)]
     pub mcp_tool_count: usize,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub mcp_services: Vec<FederationMcpService>,
-    #[serde(default)]
+    #[deser(default)]
     pub revision: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub proxy: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub allow_insecure_http: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AddPeerRequest {
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub name: String,
-    #[serde(default)]
+    #[deser(default)]
     pub zone: Option<NetworkZone>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub env: Option<String>,
     pub inference_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub admin_url: Option<String>,
     pub api_key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub proxy: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub extra_roots: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub allow_insecure_http: bool,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub enabled: bool,
 }
 
@@ -251,25 +251,25 @@ impl fmt::Debug for AddPeerRequest {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct UpdatePeerRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub zone: Option<NetworkZone>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub env: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub inference_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub admin_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub api_key: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub proxy: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub enabled: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub allow_insecure_http: Option<bool>,
 }
 
@@ -302,7 +302,7 @@ fn default_sync_proxy() -> String {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SyncConflictPolicy {
     #[default]
@@ -311,35 +311,35 @@ pub enum SyncConflictPolicy {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct SyncConfigDto {
     pub enabled: bool,
     pub remote_url: String,
     pub github_owner: String,
     pub github_repo: String,
-    #[serde(default = "default_sync_branch")]
+    #[deser(default = default_sync_branch())]
     pub branch: String,
     pub device_name: String,
     pub sync_secrets: bool,
     pub sync_peers_template: bool,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub sync_desktop_prefs: bool,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub sync_agents_md: bool,
-    #[serde(default = "default_sync_auto_fetch")]
+    #[deser(default = default_sync_auto_fetch())]
     pub auto_fetch_interval_mins: u32,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub auto_sync: bool,
     pub conflict_policy: SyncConflictPolicy,
-    #[serde(default = "default_sync_proxy")]
+    #[deser(default = default_sync_proxy())]
     pub proxy: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub sync_key_phrase: Option<String>,
     pub generate_sync_key: bool,
     pub has_sync_key: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub sync_key_fingerprint: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub git_token: Option<String>,
     pub clear_git_token: bool,
     pub has_git_token: bool,
@@ -397,7 +397,7 @@ impl fmt::Debug for SyncConfigDto {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SyncConfigUpdateResponse {
     pub config: SyncConfigDto,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub generated_sync_key: Option<String>,
 }
 
@@ -416,20 +416,20 @@ impl fmt::Debug for SyncConfigUpdateResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SyncConflictItem {
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub base_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub local_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub remote_hash: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub local_preview: String,
-    #[serde(default)]
+    #[deser(default)]
     pub remote_preview: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SyncResolutionChoice {
     #[default]
@@ -438,48 +438,48 @@ pub enum SyncResolutionChoice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SyncBackendUiHints {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub dialog_title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub dialog_description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub owner_label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub owner_placeholder: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub repo_label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub repo_placeholder: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub target_label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub target_placeholder: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub token_label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub token_placeholder: Option<String>,
     pub supports_owner_repo: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SyncStatus {
     pub enabled: bool,
     pub git_available: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub git_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub sync_plugin_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub sync_plugin_name: Option<String>,
     pub config: SyncConfigDto,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub last_synced_commit: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub last_synced_at: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub last_remote_commit: Option<String>,
     pub local_ahead: Vec<String>,
     pub remote_ahead: Vec<String>,
@@ -487,17 +487,17 @@ pub struct SyncStatus {
     pub conflicts: Vec<SyncConflictItem>,
     pub pending_install_plugins: Vec<String>,
     pub pending_sync_agents: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub backend_ui: Option<Box<SyncBackendUiHints>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SyncTestRequest {
     pub remote_url: String,
-    #[serde(default = "default_sync_branch")]
+    #[deser(default = default_sync_branch())]
     pub branch: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub git_token: Option<String>,
 }
 
@@ -512,23 +512,23 @@ impl fmt::Debug for SyncTestRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SyncTestResult {
     pub ok: bool,
     pub plugin_id: String,
     pub slug: String,
     pub branch: String,
     pub private: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub head_commit: Option<String>,
     pub message: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SyncGatewaySnapshot {
     pub files: BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(skip_serializing_if = BTreeMap::is_empty)]
     pub secrets: BTreeMap<String, String>,
 }
 
@@ -542,7 +542,7 @@ impl fmt::Debug for SyncGatewaySnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SyncImportResult {
     pub applied_files: Vec<String>,
     pub pending_install_plugins: Vec<String>,
@@ -550,16 +550,16 @@ pub struct SyncImportResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SyncPullRequest {
     pub apply: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SyncPullResult {
     pub applied: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub commit: Option<String>,
     pub applied_files: Vec<String>,
     pub remote_ahead: Vec<String>,
@@ -569,17 +569,17 @@ pub struct SyncPullResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SyncPushRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SyncPushResult {
     pub pushed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub commit: Option<String>,
     pub pushed_files: Vec<String>,
     pub auto_merged_remote_files: Vec<String>,
@@ -601,39 +601,39 @@ fn default_schema_v1() -> u32 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct AgentRulesDto {
     pub exists: bool,
     pub content: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct AgentSyncPolicyDto {
-    #[serde(default = "default_agent_mode")]
+    #[deser(default = default_agent_mode())]
     pub mode: String,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub sync_models: bool,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub sync_mcp: bool,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub sync_skills: bool,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub sync_rules: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub default_model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub reasoning_effort: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[deser(skip_serializing_if = Vec::is_empty)]
     pub hidden_models: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub picked_models: Option<Vec<String>>,
     pub tier_rows_hidden: bool,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub yolo_mode: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub commit_attribution: Option<String>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(skip_serializing_if = BTreeMap::is_empty)]
     pub tier_models: BTreeMap<String, String>,
 }
 
@@ -658,9 +658,9 @@ impl Default for AgentSyncPolicyDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct AgentPoliciesDto {
-    #[serde(default = "default_schema_v1")]
+    #[deser(default = default_schema_v1())]
     pub schema_version: u32,
     pub policies: BTreeMap<String, AgentSyncPolicyDto>,
 }
@@ -677,22 +677,22 @@ impl Default for AgentPoliciesDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RemoteSkillSummary {
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub summary: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub origin: String,
-    #[serde(default)]
+    #[deser(default)]
     pub path: String,
-    #[serde(default)]
+    #[deser(default)]
     pub file_count: usize,
-    #[serde(default)]
+    #[deser(default)]
     pub total_bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct RemoteSkillsResponse {
     pub skills: Vec<RemoteSkillSummary>,
     pub assignments: Vec<Assignment>,
@@ -701,6 +701,6 @@ pub struct RemoteSkillsResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RemoteSkillMarkdownResponse {
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub content: String,
 }

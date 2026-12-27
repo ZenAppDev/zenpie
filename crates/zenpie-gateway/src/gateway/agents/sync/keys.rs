@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 use zenpie_agent::LocalHost;
 use zenpie_api::{KeySummary, NetworkZone};
 use zenpie_core::config::GatewayConfig;
@@ -87,17 +87,17 @@ pub fn is_managed_desktop_sync_key(key: &KeySummary, agent_id: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredAgentKey {
-    #[serde(default)]
+    #[deser(default)]
     key_id: String,
-    #[serde(default)]
+    #[deser(default)]
     secret: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct AgentKeyStoreFile {
-    #[serde(default = "schema_v1")]
+    #[deser(default = schema_v1())]
     schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     agents: BTreeMap<String, StoredAgentKey>,
 }
 

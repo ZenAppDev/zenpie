@@ -15,7 +15,7 @@ pub use client::{HubStream, HubStreamEvent, PendingReply, SessionClient};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::unbounded_channel;
 use zenpie_api::{
     AddPeerRequest, AdoptExternalSkillRequest, BudgetStatusDto, ExternalSkill, FlowMetricsDto,
     InFlightRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo,
@@ -350,10 +350,6 @@ pub enum Command {
         host: PluginHost,
         pinned: bool,
     },
-    SwitchPluginToRegistrySource {
-        id: String,
-        host: PluginHost,
-    },
     ReloadPlugin {
         id: String,
         host: PluginHost,
@@ -426,7 +422,7 @@ pub enum Command {
     DeleteMcpServer {
         id: String,
     },
-    SaveRouterSettings(serde_json::Value),
+    SaveRouterSettings(zenpie_x::json::Value),
     SavePipeline(PipelineConfig),
     SaveProtocol(ProtocolConfig),
     FlushObserver {
@@ -512,9 +508,10 @@ pub enum Command {
     InvokePluginAction {
         plugin_id: String,
         action_id: String,
-        payload: serde_json::Value,
+        payload: zenpie_x::json::Value,
     },
     ScanExternalSkills,
+    UpdateSkillsSafe,
     AdoptExternalSkill(AdoptExternalSkillRequest),
     RemoveBrokenExternalLink(PathBuf),
     RemoveInvalidLocalSkill(PathBuf),
@@ -530,7 +527,7 @@ pub enum Command {
         reply: Sender<Result<zenpie_api::SkillsBatchInstallResponse, String>>,
     },
     ProbeLocalImport {
-        authorize_response: serde_json::Value,
+        authorize_response: zenpie_x::json::Value,
         reply: Sender<Result<Option<zenpie_api::ProbedLocalImport>, String>>,
     },
     StartOAuthLoopback {
@@ -582,12 +579,12 @@ pub enum Update {
     ProviderModelsRefreshing(bool),
     McpServers(Vec<McpServerInfo>),
     ReflectedTools(Vec<ReflectedToolInfo>),
-    McpSettings(serde_json::Value),
+    McpSettings(zenpie_x::json::Value),
     McpServerTested(McpServerTestResult),
-    RouterSettings(serde_json::Value),
+    RouterSettings(zenpie_x::json::Value),
     RouterConfig(RouterConfigDto),
     RouterStatus(RouterStatus),
-    ProviderStdSettings(serde_json::Value),
+    ProviderStdSettings(zenpie_x::json::Value),
     ModelPolicy(ModelPolicyDto),
     WebSearchPolicy(WebSearchPolicyDto),
     DetailedModels(Vec<InferenceModelItem>),
@@ -617,7 +614,7 @@ pub enum Update {
     PluginActionResult {
         plugin_id: String,
         action_id: String,
-        result: serde_json::Value,
+        result: zenpie_x::json::Value,
     },
     McpCuratedMeta {
         plugin_id: Option<String>,
@@ -680,6 +677,7 @@ pub enum Update {
     CatalogIcons(std::collections::BTreeMap<String, String>),
     CatalogSyncing(bool),
     SafePluginUpdatesRunning(bool),
+    SkillsUpdating(bool),
     PluginUpdating {
         plugin_id: String,
         updating: bool,
@@ -732,43 +730,6 @@ pub fn notify_wake_slot(slot: &SessionWakeSlot) {
     {
         waker();
     }
-}
-
-pub fn connect_with_waker_and_ui_busy(
-    wake_slot: SessionWakeSlot,
-    ui_busy: UiBusyFlag,
-) -> (UnboundedSender<Command>, UnboundedReceiver<Update>) {
-    let (commands, requests) = unbounded_channel();
-    let (raw_events, mut raw_rx) = unbounded_channel();
-    let (events, updates) = unbounded_channel();
-    let spawn_res = std::thread::Builder::new().name("zenpie-session".into()).stack_size(8 * 1024 * 1024).spawn(move || {
-        let result = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string()).and_then(|rt| {
-            let (fwd_ev, fwd_wake, wrk_wake) = (events.clone(), wake_slot.clone(), wake_slot.clone());
-            rt.block_on(async move {
-                let forwarder = tokio::spawn(async move {
-                    loop {
-                        tokio::select! {
-                            _ = fwd_ev.closed() => break,
-                            ev = raw_rx.recv() => match ev {
-                                Some(u) => { if fwd_ev.send(u).is_err() { break; } notify_wake_slot(&fwd_wake); }
-                                None => break,
-                            }
-                        }
-                    }
-                });
-                let res = Box::pin(worker::run(requests, &raw_events, ui_busy, wrk_wake)).await;
-                drop(raw_events);
-                let _ = forwarder.await;
-                res
-            })
-        });
-        if let Err(msg) = result { let _ = events.send(Update::Error(msg)); notify_wake_slot(&wake_slot); }
-        crate::tray_memory::collect_allocator_memory();
-    });
-    if let Err(err) = spawn_res {
-        tracing::error!("failed to spawn zenpie-session thread: {err}");
-    }
-    (commands, updates)
 }
 
 pub fn connect_client_with_waker_and_ui_busy(

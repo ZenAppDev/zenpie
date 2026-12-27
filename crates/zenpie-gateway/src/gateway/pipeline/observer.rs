@@ -3,13 +3,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use zenpie_api::{ObserverCircuitState, ObserverFlushResult};
 use zenpie_core::config::{MAX_OBSERVER_QUEUE_CAPACITY, ObserverConfigRecord};
 use zenpie_host::Slot;
 use zenpie_host::wasm::unwrap_result;
+use zenpie_x::json::{Value, json};
 use zenpie_x::now_unix_ms;
 
 use super::{OBSERVER_DRAIN_BUDGET, PipelineManager, Shared, lock, redact_value_in_place};

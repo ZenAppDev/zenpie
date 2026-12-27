@@ -10,8 +10,8 @@ pub use desktop_model::viewmodels::plugins_decl_merge::{
     is_field_visible, parse_integer_field, parse_json_object_field, parse_number_field,
     select_options, value_to_string,
 };
-use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use zenpie_api::json::{Map, Value};
 use zenpie_decl::{FieldKind, FieldSpec};
 
 #[derive(Debug, Clone, Default)]
@@ -119,7 +119,7 @@ impl DeclActionFormState {
                 }
                 FieldKind::JsonObject => {
                     if let Some(v) = self.text.get(&field.key)
-                        && let Ok(parsed) = serde_json::from_str::<Value>(v.trim())
+                        && let Ok(parsed) = zenpie_api::json::from_str::<Value>(v.trim())
                         && parsed.is_object()
                     {
                         preview.insert(field.key.clone(), parsed);

@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{LazyLock, RwLock};
 
-use serde_json::{Map, Value};
 pub use zenpie_api::{AgentAuthDelivery, AgentCapabilities, AgentModelSupport};
 use zenpie_decl::AgentLaunchSpec;
+use zenpie_x::json::{Map, Value};
 
 use crate::plugins::{LocalPluginsSnapshot, RemoteCatalogSnapshot};
 use crate::session::LiveAgentRow;

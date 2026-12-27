@@ -57,7 +57,7 @@ impl ModelPickerEntry {
 pub struct ModelPickerInput<'a> {
     pub detailed_models: &'a [InferenceModelItem],
     pub provider_models: &'a ProviderModelsResponse,
-    pub router_settings: &'a serde_json::Value,
+    pub router_settings: &'a zenpie_x::json::Value,
     pub model_policy: &'a ModelPolicyDto,
     pub agent_id: &'a str,
     pub keypools: Option<&'a [PoolStatus]>,
@@ -79,7 +79,7 @@ pub fn build_model_picker_entries_for_router(input: ModelPickerInput<'_>) -> Vec
     let effective_router = if router_active {
         router_settings
     } else {
-        &serde_json::Value::Null
+        &zenpie_x::json::Value::Null
     };
     let passthrough_ids = crate::agent_sync::collect_known_pure_passthrough_ids(
         Some(effective_router),
@@ -643,20 +643,20 @@ pub struct RouteMeta {
     pub max_context_tokens: Option<u64>,
 }
 
-fn json_trimmed_str<'a>(val: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+fn json_trimmed_str<'a>(val: &'a zenpie_x::json::Value, key: &str) -> Option<&'a str> {
     val.get(key)
-        .and_then(serde_json::Value::as_str)
+        .and_then(zenpie_x::json::Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
 
-pub fn extract_disabled_direct_models(router_settings: &serde_json::Value) -> BTreeSet<String> {
+pub fn extract_disabled_direct_models(router_settings: &zenpie_x::json::Value) -> BTreeSet<String> {
     router_settings
         .get("disabled_direct_models")
-        .and_then(serde_json::Value::as_array)
+        .and_then(zenpie_x::json::Value::as_array)
         .map(|arr| {
             arr.iter()
-                .filter_map(serde_json::Value::as_str)
+                .filter_map(zenpie_x::json::Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
@@ -665,14 +665,16 @@ pub fn extract_disabled_direct_models(router_settings: &serde_json::Value) -> BT
         .unwrap_or_default()
 }
 
-pub fn extract_disabled_route_names(router_settings: &serde_json::Value) -> BTreeSet<String> {
+pub fn extract_disabled_route_names(router_settings: &zenpie_x::json::Value) -> BTreeSet<String> {
     router_settings
         .get("routes")
-        .and_then(serde_json::Value::as_array)
+        .and_then(zenpie_x::json::Value::as_array)
         .map(|arr| {
             arr.iter()
-                .filter(|r| r.get("enabled").and_then(serde_json::Value::as_bool) == Some(false))
-                .filter_map(|r| r.get("name").and_then(serde_json::Value::as_str))
+                .filter(|r| {
+                    r.get("enabled").and_then(zenpie_x::json::Value::as_bool) == Some(false)
+                })
+                .filter_map(|r| r.get("name").and_then(zenpie_x::json::Value::as_str))
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
@@ -682,18 +684,18 @@ pub fn extract_disabled_route_names(router_settings: &serde_json::Value) -> BTre
 }
 
 pub fn extract_router_routes(
-    router_settings: &serde_json::Value,
+    router_settings: &zenpie_x::json::Value,
 ) -> (Vec<String>, BTreeMap<String, RouteMeta>) {
     let mut order = Vec::new();
     let mut routes = BTreeMap::new();
     let Some(arr) = router_settings
         .get("routes")
-        .and_then(serde_json::Value::as_array)
+        .and_then(zenpie_x::json::Value::as_array)
     else {
         return (order, routes);
     };
     for r in arr {
-        if r.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
+        if r.get("enabled").and_then(zenpie_x::json::Value::as_bool) == Some(false) {
             continue;
         }
         let Some(name) = json_trimmed_str(r, "name") else {
@@ -701,11 +703,11 @@ pub fn extract_router_routes(
         };
         let auto_discovered = r
             .get("auto_discovered")
-            .and_then(serde_json::Value::as_bool)
+            .and_then(zenpie_x::json::Value::as_bool)
             .unwrap_or(false);
         let raw_explicit: Vec<String> = r
             .get("reasoning_efforts")
-            .and_then(serde_json::Value::as_array)
+            .and_then(zenpie_x::json::Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|v| v.as_str().map(str::to_string))
@@ -713,11 +715,11 @@ pub fn extract_router_routes(
         let explicit_efforts = zenpie_api::normalize_effort_list(&raw_explicit);
         let candidates: Vec<RouteCandidateMeta> = r
             .get("candidates")
-            .and_then(serde_json::Value::as_array)
+            .and_then(zenpie_x::json::Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|c| {
-                if c.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
+                if c.get("enabled").and_then(zenpie_x::json::Value::as_bool) == Some(false) {
                     return None;
                 }
                 let is_peer = r_is_peer_json(c);
@@ -742,7 +744,7 @@ pub fn extract_router_routes(
         let display_name = json_trimmed_str(r, "display_name").map(str::to_string);
         let max_context_tokens = r
             .get("max_context_tokens")
-            .and_then(serde_json::Value::as_u64)
+            .and_then(zenpie_x::json::Value::as_u64)
             .filter(|&v| v > 0);
         if !routes.contains_key(name) {
             order.push(name.to_string());
@@ -761,9 +763,9 @@ pub fn extract_router_routes(
     (order, routes)
 }
 
-fn r_is_peer_json(c: &serde_json::Value) -> bool {
-    c.get("target").and_then(serde_json::Value::as_str) == Some("peer")
-        || c.get("plugin").and_then(serde_json::Value::as_str) == Some("peer")
+fn r_is_peer_json(c: &zenpie_x::json::Value) -> bool {
+    c.get("target").and_then(zenpie_x::json::Value::as_str) == Some("peer")
+        || c.get("plugin").and_then(zenpie_x::json::Value::as_str) == Some("peer")
         || json_trimmed_str(c, "peer_id").is_some()
 }
 

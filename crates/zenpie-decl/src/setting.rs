@@ -1,19 +1,7 @@
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum SettingType {
-    #[default]
-    KeyPool,
-    AgentTargets,
-    LoadMode,
-    #[serde(other)]
-    Unknown,
-}
+use deser::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum LoadMode {
     #[default]
@@ -31,7 +19,7 @@ impl LoadMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(tag = "mode", rename_all = "snake_case")]
+#[deser(tag = "mode", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Targets {
     #[default]
@@ -53,13 +41,13 @@ impl Targets {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub label: String,
-    #[serde(default = "yes")]
+    #[deser(default = yes())]
     pub enabled: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub targets: Targets,
-    #[serde(default)]
+    #[deser(default)]
     pub load_mode: LoadMode,
 }
 
@@ -85,9 +73,9 @@ impl Assignment {
     }
 }
 
-pub fn assignments_of(settings: &serde_json::Value) -> Vec<Assignment> {
+pub fn assignments_of(settings: &zenpie_abi::json::Value) -> Vec<Assignment> {
     settings
         .get("assignments")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .and_then(|v| zenpie_abi::json::from_value(v.clone()).ok())
         .unwrap_or_default()
 }

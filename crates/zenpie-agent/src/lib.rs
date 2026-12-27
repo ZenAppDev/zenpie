@@ -5,6 +5,7 @@ mod host;
 pub mod skills_discovery;
 pub mod skills_external;
 mod skills_library;
+mod skills_update;
 mod sync;
 
 pub use host::{AgentSyncRecord, HostError, LocalApplyOutcome, LocalHost, LocalPlugin, LocalState};

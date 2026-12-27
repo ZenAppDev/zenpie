@@ -42,9 +42,7 @@ pub use ws::EventStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use deser::{Deserialize, Serialize};
 use zenpie_api::{
     AddMcpServerRequest, AddPoolKeyRequest, ConfirmRequest, KeySummary, LogFileInfo,
     LogTailResponse, McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse, McpOAuthFinishRequest,
@@ -56,6 +54,7 @@ use zenpie_api::{
     RequestTrace, RouterConfigDto, Status, UpdatePoolKeyRequest, UpdateProviderCustomModelsRequest,
     UpdateProviderModelsSelectionRequest, WebSearchPolicyDto, paths,
 };
+use zenpie_x::json::{Value, json};
 
 #[derive(Debug)]
 #[non_exhaustive]
@@ -85,7 +84,7 @@ impl std::fmt::Display for ClientError {
 
 impl std::error::Error for ClientError {}
 
-pub fn encode_query(raw: &str) -> String {
+pub(crate) fn encode_query(raw: &str) -> String {
     zenpie_x::percent_encode(raw)
 }
 
@@ -107,6 +106,7 @@ fn query_path(base: &str, params: Vec<String>) -> String {
 pub struct AdminClient {
     pub base: String,
     pub admin_key: String,
+    is_local: bool,
     ws: Arc<ws::WsMux>,
 }
 
@@ -119,12 +119,17 @@ impl AdminClient {
         Self::from_parts(base.into(), admin_key.into(), true)
     }
 
+    pub fn is_local(&self) -> bool {
+        self.is_local
+    }
+
     fn from_parts(mut base: String, admin_key: String, use_proxy: bool) -> Self {
         base.truncate(base.trim_end_matches('/').len());
         let ws = Arc::new(ws::WsMux::new(&base, &admin_key, use_proxy));
         Self {
             base,
             admin_key,
+            is_local: !use_proxy,
             ws,
         }
     }
@@ -155,26 +160,34 @@ impl AdminClient {
         self.ws.request(method, path, body, timeout).await
     }
 
-    pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
+    pub async fn get<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T, ClientError> {
         let bytes = self
             .request_bytes("GET", path, Vec::new(), Duration::from_secs(15))
             .await?;
         zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
-    pub async fn post<B: Serialize + ?Sized, T: DeserializeOwned>(
+    pub async fn post<B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
         &self,
         path: &str,
         body: &B,
     ) -> Result<T, ClientError> {
+        self.post_with_timeout(path, body, Duration::from_secs(60))
+            .await
+    }
+
+    pub async fn post_with_timeout<B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
+        &self,
+        path: &str,
+        body: &B,
+        timeout: Duration,
+    ) -> Result<T, ClientError> {
         let raw = zenpie_x::json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()))?;
-        let bytes = self
-            .request_bytes("POST", path, raw, Duration::from_secs(60))
-            .await?;
+        let bytes = self.request_bytes("POST", path, raw, timeout).await?;
         zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
-    pub async fn put<B: Serialize + ?Sized, T: DeserializeOwned>(
+    pub async fn put<B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
         &self,
         path: &str,
         body: &B,
@@ -186,7 +199,7 @@ impl AdminClient {
         zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
-    pub async fn delete<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
+    pub async fn delete<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T, ClientError> {
         let bytes = self
             .request_bytes("DELETE", path, Vec::new(), Duration::from_secs(60))
             .await?;

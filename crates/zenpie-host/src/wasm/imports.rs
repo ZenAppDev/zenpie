@@ -3,13 +3,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use serde_json::{Value, json};
 use tokio::sync::mpsc::error::TrySendError;
 use wasmi::errors::HostError;
 use wasmi::{Caller, Engine, Error, Linker, Memory, StoreLimits};
 use zenpie_abi::core::{
     ABI_MODULE, HOST_MODULE, LOCAL_PROBE_MODULE, MAX_MESSAGE_BYTES, STATUS_NONE,
 };
+use zenpie_x::json::{Value, json};
 
 use super::body::{Body, BodyTable, TryNextChunk};
 use super::mcp_stdio::StdioRequest;

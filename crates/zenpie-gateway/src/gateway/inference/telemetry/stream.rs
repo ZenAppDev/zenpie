@@ -1,12 +1,12 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use serde_json::{Value, json};
 use zenpie_api::{
     BillingMode, ModelPricing, RequestPhase, RequestTrace, UsageCostInput, UsagePurpose,
     calculate_usage_cost,
 };
 use zenpie_host::wasm::{Body, TryNextChunk};
+use zenpie_x::json::{Value, json};
 
 use super::{
     StreamTelemetryTracker, extract_served_model_from_bytes, extract_served_model_from_sse_line,
@@ -310,7 +310,7 @@ pub(in crate::gateway::inference) fn build_inference_observer_event(
         "target_type": dmeta.target_type,
         "zone": dmeta.zone,
     });
-    let mut m = serde_json::Map::with_capacity(56);
+    let mut m = zenpie_x::json::Map::with_capacity(56);
     if let Value::Object(part) = json!({
         "request_id": trace.request_id,
         "instance_id": trace.instance_id,

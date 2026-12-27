@@ -164,7 +164,7 @@ fn describe_ota_state(
             Some((Status::Warn, "下载中")),
         ),
         UpdateState::Ready(prep) => {
-            let desc = if prefs.auto_check && prefs.auto_apply_when_idle && !auto_disabled {
+            let desc = if prefs.auto_apply_when_idle && !auto_disabled {
                 "更新包已下载并校验完成，将在网关空闲后自动重启更新（也可立即手动重启）"
             } else {
                 "更新包已下载并校验完成，重启即可生效"
@@ -542,7 +542,11 @@ impl ShellView {
                             restart_apply = true;
                         }
                     } else if ui
-                        .button(if matches!(ota_state, UpdateState::Checking) { "检查中…" } else { "检查更新" })
+                        .button(match &ota_state {
+                            UpdateState::Checking => "检查中…",
+                            UpdateState::Downloading { .. } => "下载中…",
+                            _ => "检查更新",
+                        })
                         .icon(IconName::Refresh)
                         .primary()
                         .disabled(is_busy)

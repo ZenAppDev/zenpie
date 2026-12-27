@@ -3,8 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use deser::Deserialize;
 use zenpie_api::{PluginState, SyncGatewaySnapshot, SyncImportResult};
 use zenpie_core::Strategy;
 use zenpie_core::config::{
@@ -13,6 +12,7 @@ use zenpie_core::config::{
 };
 use zenpie_core::router::RouterConfig;
 use zenpie_host::{Candidate, Slot, TrustLedger, digest_dir, scan_root};
+use zenpie_x::json::{Value, json};
 use zenpie_x::sync::{
     PathContext, SyncConfig, SyncError, canonical_json_bytes, is_hard_excluded, normalize_lf,
     resolve_value_paths, sanitize_value_paths,
@@ -36,7 +36,7 @@ fn put_json(
     Ok(())
 }
 
-fn parse_field<T: DeserializeOwned>(
+fn parse_field<T: for<'de> Deserialize<'de>>(
     doc: Option<&Value>,
     file: &str,
     field: &str,
@@ -73,7 +73,7 @@ fn opt_str(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(Value::as_str).map(str::to_string)
 }
 
-fn write_restricted_pretty(path: &Path, val: &impl serde::Serialize) -> Result<(), SyncError> {
+fn write_restricted_pretty(path: &Path, val: &impl deser::Serialize) -> Result<(), SyncError> {
     let bytes =
         zenpie_x::json::to_vec_pretty(val).map_err(|e| SyncError::Invalid(e.to_string()))?;
     atomic_write_restricted(path, &bytes).map_err(|e| SyncError::Io(e.to_string()))

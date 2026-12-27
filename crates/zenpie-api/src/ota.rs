@@ -1,8 +1,8 @@
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use deser::{Deserialize, Serialize};
+use zenpie_abi::json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum OtaChannelDto {
     #[default]
     Stable,
@@ -10,13 +10,14 @@ pub enum OtaChannelDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct OtaPreferencesDto {
     pub channel: OtaChannelDto,
     pub auto_check: bool,
     pub auto_download: bool,
     pub auto_apply: bool,
     pub auto_update_plugins: bool,
+    pub auto_update_skills: bool,
 }
 
 impl Default for OtaPreferencesDto {
@@ -24,32 +25,16 @@ impl Default for OtaPreferencesDto {
         Self {
             channel: OtaChannelDto::Stable,
             auto_check: true,
-            auto_download: false,
+            auto_download: true,
             auto_apply: true,
             auto_update_plugins: true,
+            auto_update_skills: true,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
-pub struct OtaReleaseOfferDto {
-    pub version: String,
-    pub channel: OtaChannelDto,
-    pub published_at: Option<String>,
-    pub release_url: Option<String>,
-    pub notes: Option<String>,
-    pub asset_name: String,
-    pub download_url: String,
-    pub sha256_url: Option<String>,
-    pub expected_sha256: Option<String>,
-    pub size_bytes: Option<u64>,
-    #[serde(default)]
-    pub raw: Value,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct OtaSnapshotDto {
     pub prefs: OtaPreferencesDto,
     pub state: Value,
@@ -61,7 +46,7 @@ pub struct OtaSnapshotDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct OtaCheckResponse {
     pub snapshot: OtaSnapshotDto,
     pub notice: Option<String>,
@@ -74,6 +59,6 @@ pub struct OtaDownloadRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct OtaApplyRequest {
-    #[serde(default)]
+    #[deser(default)]
     pub relaunch_mode: Option<String>,
 }

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use serde_json::Value;
+use zenpie_x::json::Value;
 
 #[derive(Debug)]
 pub enum JsoncEditError {
@@ -98,8 +98,8 @@ impl<'a> Parser<'a> {
             } else if b == b'"' {
                 self.pos += 1;
                 let raw = &self.src[start..self.pos];
-                let decoded: String =
-                    serde_json::from_str(raw).map_err(|e| JsoncEditError::Parse(e.to_string()))?;
+                let decoded: String = zenpie_x::json::from_str(raw)
+                    .map_err(|e| JsoncEditError::Parse(e.to_string()))?;
                 return Ok((start, self.pos, decoded));
             } else {
                 self.pos += 1;
@@ -156,7 +156,7 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                 }
                 let raw = &self.src[num_start..self.pos];
-                serde_json::from_str::<serde_json::Number>(raw)
+                zenpie_x::json::from_str::<zenpie_x::json::Number>(raw)
                     .map_err(|e| JsoncEditError::Parse(e.to_string()))?;
             }
             _ => return Err(JsoncEditError::Parse(format!("unexpected byte at {start}"))),
@@ -263,7 +263,7 @@ fn indent_of_pos(src: &str, pos: usize) -> String {
 fn format_nested(keys: &[String], value: &Value) -> Value {
     let mut cur = value.clone();
     for k in keys.iter().rev() {
-        let mut map = serde_json::Map::new();
+        let mut map = zenpie_x::json::Map::new();
         map.insert(k.clone(), cur);
         cur = Value::Object(map);
     }
@@ -271,7 +271,7 @@ fn format_nested(keys: &[String], value: &Value) -> Value {
 }
 
 fn format_value_indented(value: &Value, base_indent: &str, eol: &str) -> String {
-    let raw = serde_json::to_string_pretty(value).unwrap_or_else(|_| "null".into());
+    let raw = zenpie_x::json::to_string_pretty(value).unwrap_or_else(|_| "null".into());
     if base_indent.is_empty() && eol == "\n" {
         return raw;
     }
@@ -290,7 +290,7 @@ fn format_value_indented(value: &Value, base_indent: &str, eol: &str) -> String 
 
 fn insert_prop(src: &str, obj: &ObjSpan, key: &str, value: &Value) -> String {
     let eol = detect_eol(src);
-    let key_json = serde_json::to_string(key).unwrap_or_else(|_| "\"\"".into());
+    let key_json = zenpie_x::json::to_string(key).unwrap_or_else(|_| "\"\"".into());
     let close_indent = indent_of_pos(src, obj.close_brace);
     let item_indent = obj
         .props

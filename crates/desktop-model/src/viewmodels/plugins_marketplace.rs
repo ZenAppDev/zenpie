@@ -1,5 +1,5 @@
-use serde_json::Value;
 use zenpie_api::PluginUpdateStatus;
+use zenpie_x::json::Value;
 
 use crate::plugins::{CatalogPluginRow, LocalPluginsSnapshot, RemoteCatalogSnapshot};
 use crate::shell::PluginCategory;

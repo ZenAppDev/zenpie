@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Map, Value};
 use zenpie_api::{
     InferenceModelItem, ModelPolicyDto, PoolStatus, ProviderModelFetchStatus, ProviderModelItem,
     ProviderModelsEntry, ProviderModelsResponse,
 };
+use zenpie_x::json::{Map, Value};
 
 use super::AgentModelDetail;
 pub use super::efforts::{

@@ -17,8 +17,10 @@ use crate::protocol_meta::{
     parse_protocol_snippets_meta,
 };
 
-fn parse_action_meta<T: serde::de::DeserializeOwned + Default>(mut value: serde_json::Value) -> T {
-    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+fn parse_action_meta<T: for<'de> deser::Deserialize<'de> + Default>(
+    mut value: zenpie_x::json::Value,
+) -> T {
+    if value.get("ok").and_then(zenpie_x::json::Value::as_bool) == Some(false) {
         return T::default();
     }
     let root = value
@@ -84,7 +86,7 @@ pub async fn fetch_custom_provider_presets(
         let extra_raw = root
             .get("providers")
             .or_else(|| root.get("templates"))
-            .and_then(serde_json::Value::as_array);
+            .and_then(zenpie_x::json::Value::as_array);
         if let Some(arr) = extra_raw {
             let mut seen: std::collections::BTreeSet<String> = meta
                 .builtins
@@ -194,7 +196,7 @@ pub fn spawn_invoke_plugin_action(
     tx: UnboundedSender<Update>,
     plugin_id: String,
     action_id: String,
-    payload: serde_json::Value,
+    payload: zenpie_x::json::Value,
 ) {
     let _ = tx.send(Update::PluginActionRunning {
         plugin_id: plugin_id.clone(),
@@ -209,12 +211,12 @@ pub fn spawn_invoke_plugin_action(
             Ok(res) => {
                 let msg = res
                     .get("message")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(zenpie_x::json::Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("已执行插件 {plugin_id} 操作 {action_id}"));
-                let is_err = res.get("ok").and_then(serde_json::Value::as_bool) == Some(false);
+                let is_err = res.get("ok").and_then(zenpie_x::json::Value::as_bool) == Some(false);
                 let (describe, status_view, error) = fetch_plugin_ui(&admin, &plugin_id).await;
                 let _ = tx.send(Update::PluginUiLoaded {
                     plugin_id: plugin_id.clone(),
@@ -243,7 +245,7 @@ pub fn spawn_invoke_plugin_action(
                 let _ = tx.send(Update::PluginActionResult {
                     plugin_id: plugin_id.clone(),
                     action_id,
-                    result: serde_json::json!({ "ok": false, "message": err_msg }),
+                    result: zenpie_x::json::json!({ "ok": false, "message": err_msg }),
                 });
                 let _ = tx.send(Update::PluginActionRunning {
                     plugin_id,

@@ -27,7 +27,7 @@ const PROGRESS_PERSIST_BYTES: u64 = 256 * 1024;
 const PROGRESS_PERSIST_INTERVAL: Duration = Duration::from_millis(250);
 
 pub async fn download_and_stage(
-    client: &reqwest::Client,
+    client: &crate::http::Client,
     cfg: &OtaConfig,
     offer: &ReleaseOffer,
     data_dir: &Path,
@@ -37,7 +37,7 @@ pub async fn download_and_stage(
 }
 
 pub async fn download_and_stage_with_progress<F>(
-    client: &reqwest::Client,
+    client: &crate::http::Client,
     cfg: &OtaConfig,
     offer: &ReleaseOffer,
     data_dir: &Path,
@@ -206,10 +206,10 @@ fn persist_download_progress(
 }
 
 async fn send_ok(
-    client: &reqwest::Client,
+    client: &crate::http::Client,
     url: &str,
     what: &str,
-) -> Result<reqwest::Response, OtaError> {
+) -> Result<crate::http::Response, OtaError> {
     let resp = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, client.get(url).send())
         .await
         .map_err(|_| OtaError::Http(format!("{what}响应超时")))?
@@ -222,7 +222,7 @@ async fn send_ok(
 }
 
 async fn fetch_small(
-    client: &reqwest::Client,
+    client: &crate::http::Client,
     url: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>, OtaError> {
@@ -245,7 +245,7 @@ async fn fetch_small(
 }
 
 async fn stream_download_to_file<F>(
-    client: &reqwest::Client,
+    client: &crate::http::Client,
     url: &str,
     dest: &Path,
     max_bytes: u64,

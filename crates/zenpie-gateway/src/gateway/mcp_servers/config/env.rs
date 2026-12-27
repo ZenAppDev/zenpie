@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use serde_json::{Value, json};
 use zenpie_api::McpEnvInput;
+use zenpie_x::json::{Value, json};
 
 use super::GatewayError;
 use super::SecretSlot;

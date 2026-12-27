@@ -17,9 +17,8 @@ default = ["gui"]
 gui = ["dep:desktop-model", "dep:zenpie-desktop", "dep:cpui", "dep:cpui-desktop", "dep:windows"]
 
 [dependencies]
+deser.workspace = true
 mimalloc.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 tracing.workspace = true
 zenpie-api.workspace = true

@@ -1,4 +1,4 @@
-use serde_json::Value;
+use zenpie_x::json::Value;
 
 use super::FALLBACK_MODEL_PATHS;
 use crate::gateway::Shared;
@@ -311,7 +311,7 @@ pub(super) fn is_complete_json_bytes(raw: &[u8]) -> bool {
     if !looks_closed {
         return false;
     }
-    zenpie_x::json::from_slice::<serde::de::IgnoredAny>(trimmed).is_ok()
+    zenpie_x::json::from_slice::<zenpie_x::json::Value>(trimmed).is_ok()
 }
 
 pub(in crate::gateway::inference) fn summarize_error_text(

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 use zenpie_x::crypto::Sha256Hasher;
 
 use crate::{HostPolicy, Manifest, ManifestError, ScanError};
@@ -246,11 +246,11 @@ pub struct FileStat {
     pub size: u64,
     pub mtime_secs: u64,
     pub mtime_nanos: u32,
-    #[serde(default)]
+    #[deser(default)]
     pub ctime_secs: i64,
-    #[serde(default)]
+    #[deser(default)]
     pub ctime_nanos: i64,
-    #[serde(default)]
+    #[deser(default)]
     pub ino: u64,
 }
 
@@ -263,9 +263,9 @@ pub struct ScanIndexEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanIndex {
-    #[serde(default = "scan_index_schema")]
+    #[deser(default = scan_index_schema())]
     pub schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     pub entries: BTreeMap<String, ScanIndexEntry>,
 }
 

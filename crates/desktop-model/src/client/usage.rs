@@ -1,8 +1,8 @@
-use serde_json::{Value, json};
 use zenpie_api::{
     BudgetStatusDto, InFlightRequest, TraceDetailDto, TracePreviewDto, UsageSummaryDto,
     UsageSummaryQuery, UsageTracesQuery, paths,
 };
+use zenpie_x::json::{Value, json};
 
 use super::{AdminClient, ClientError, encode_query, push_opt_param, query_path};
 

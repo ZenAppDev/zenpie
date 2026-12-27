@@ -1,8 +1,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use deser::{Deserialize, Serialize};
+use zenpie_abi::json::{Map, Value};
 
 use crate::{ProviderFinishRequest, redacted};
 
@@ -14,7 +14,7 @@ pub struct CompanionFieldSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[deser(tag = "kind", rename_all = "snake_case")]
 pub enum LocalSourceKind {
     JsonFile {
         companion_from_field: Option<CompanionFieldSpec>,
@@ -73,7 +73,7 @@ impl ProbedLocalSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProbedLocalImport {
     pub sources: Vec<ProbedLocalSource>,
-    #[serde(default)]
+    #[deser(default)]
     pub allow_manual_paste: bool,
 }
 
@@ -99,7 +99,7 @@ pub struct OAuthLoopbackStartRequest {
     pub use_localhost: bool,
     pub port: u16,
     pub path: String,
-    #[serde(default)]
+    #[deser(default)]
     pub paths: Vec<String>,
 }
 
@@ -112,7 +112,7 @@ pub struct OAuthLoopbackStartResponse {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum OAuthLoopbackStatus {
     #[default]
     Pending,
@@ -124,9 +124,9 @@ pub enum OAuthLoopbackStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct OAuthLoopbackPollResponse {
     pub status: OAuthLoopbackStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub target: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub error: Option<String>,
 }
 
@@ -134,13 +134,13 @@ pub struct OAuthLoopbackPollResponse {
 pub struct PreparedMcpSecretDto {
     pub kind: String,
     pub name: String,
-    #[serde(default)]
+    #[deser(default)]
     pub bearer: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub secret: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub existing_pool: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub has_existing_secret: bool,
 }
 
@@ -161,9 +161,9 @@ impl fmt::Debug for PreparedMcpSecretDto {
 pub struct HubMcpPrepareAddRequest {
     pub plugin_id: String,
     pub values: Map<String, Value>,
-    #[serde(default)]
+    #[deser(default)]
     pub secrets: Vec<PreparedMcpSecretDto>,
-    #[serde(default)]
+    #[deser(default)]
     pub agents: Vec<String>,
 }
 
@@ -172,7 +172,7 @@ pub struct HubMcpPrepareUpdateRequest {
     pub plugin_id: String,
     pub server_id: String,
     pub values: Map<String, Value>,
-    #[serde(default)]
+    #[deser(default)]
     pub secrets: Vec<PreparedMcpSecretDto>,
 }
 
@@ -199,7 +199,7 @@ pub struct HubRouterSaveRequest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum CliInstallStatusDto {
     Installed,
     NeedsUpdate,
@@ -209,7 +209,7 @@ pub enum CliInstallStatusDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct CliInstallInfoDto {
     pub status: CliInstallStatusDto,
     pub executable_path: Option<PathBuf>,
@@ -221,7 +221,7 @@ pub struct CliInstallInfoDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SystemInfoDto {
     pub os: String,
     pub arch: String,

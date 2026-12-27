@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use serde_json::{Map, Value, json};
 use zenpie_api::{ModelPricing, ProviderModelItem, ProviderModelLimit};
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, PluginError};
 use zenpie_x::SingleFlight;
+use zenpie_x::json::{Map, Value, json};
 
 use super::reasoning::{
     clamp_model_limit, is_canonical_effort, is_pure_passthrough_protocols, normalize_effort_list,

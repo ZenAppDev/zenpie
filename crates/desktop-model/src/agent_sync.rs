@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
 pub use zenpie_api::{
     AgentLaunchUiStatus, AgentModelDetail, AgentOwnershipMode, AgentPrivateState,
     AgentRulesSupport, AgentSyncPolicy, GlobalRulesSnapshot,
@@ -9,6 +8,7 @@ use zenpie_api::{
     InferenceModelItem, PoolStatus, ProviderModelFetchStatus, ProviderModelItem,
     ProviderModelsEntry, ProviderModelsResponse,
 };
+use zenpie_x::json::Value;
 
 pub fn is_provider_entry_configured(
     entry: &ProviderModelsEntry,

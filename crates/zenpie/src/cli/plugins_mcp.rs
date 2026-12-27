@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use serde::Serialize;
+use deser::Serialize;
 use zenpie_host::probe::CrashGuard;
 use zenpie_host::{
     Candidate, GateOutcome, HostPolicy, TrustLedger, Version, digest_dir, gate, scan_root,
@@ -131,7 +131,7 @@ pub(super) fn safe_mode(state_dir: PathBuf, command: SafeModeCommand) -> ExitCod
                 Err(e) => return fail(e),
             };
             if json {
-                return print_json(&serde_json::json!({
+                return print_json(&zenpie_x::json::json!({
                     "safe_mode": safe,
                     "quarantined": guard.quarantined(),
                 }));
@@ -177,20 +177,20 @@ pub(super) fn install_or_update(
 ) -> ExitCode {
     let diff = match ipc(
         home,
-        serde_json::json!({"cmd": "plugins.preview", "id": id, "source": source}),
+        zenpie_x::json::json!({"cmd": "plugins.preview", "id": id, "source": source}),
     ) {
         Ok(d) => d,
         Err(e) => return fail(e),
     };
     let Some(sha256) = diff
         .get("new_combined_sha256")
-        .and_then(serde_json::Value::as_str)
+        .and_then(zenpie_x::json::Value::as_str)
     else {
         return fail("预览响应缺少 new_combined_sha256");
     };
     ipc_print(
         home,
-        serde_json::json!({"cmd": "plugins.apply", "id": id, "sha256": sha256}),
+        zenpie_x::json::json!({"cmd": "plugins.apply", "id": id, "sha256": sha256}),
     )
 }
 
@@ -223,13 +223,13 @@ pub(super) fn mcp_stdio(
 ) -> ExitCode {
     use std::io::{BufRead, Write};
 
-    let status = match ipc(home, serde_json::json!({"cmd": "status"})) {
+    let status = match ipc(home, zenpie_x::json::json!({"cmd": "status"})) {
         Ok(v) => v,
         Err(e) => return fail(e),
     };
     let Some(inference_addr) = status
         .get("inference_addr")
-        .and_then(serde_json::Value::as_str)
+        .and_then(zenpie_x::json::Value::as_str)
         .filter(|s| !s.is_empty())
     else {
         return fail("运行中的本地服务未返回 AI 接口地址（inference_addr）");
@@ -242,7 +242,7 @@ pub(super) fn mcp_stdio(
             let label = format!("mcp-stdio:{}", profile.as_deref().unwrap_or("default"));
             match ipc(
                 home,
-                serde_json::json!({
+                zenpie_x::json::json!({
                     "cmd": "api-key.add",
                     "label": label,
                     "agent": profile,
@@ -251,11 +251,11 @@ pub(super) fn mcp_stdio(
                 Ok(v) => {
                     let id = v
                         .get("id")
-                        .and_then(serde_json::Value::as_str)
+                        .and_then(zenpie_x::json::Value::as_str)
                         .map(str::to_string);
                     let secret = v
                         .get("secret")
-                        .and_then(serde_json::Value::as_str)
+                        .and_then(zenpie_x::json::Value::as_str)
                         .map(str::to_string);
                     match (id, secret) {
                         (Some(id), Some(secret)) => (secret, Some(id)),
@@ -275,7 +275,10 @@ pub(super) fn mcp_stdio(
         Ok(c) => c,
         Err(e) => {
             if let Some(id) = &ephemeral_id {
-                let _ = ipc(home, serde_json::json!({"cmd": "api-key.remove", "id": id}));
+                let _ = ipc(
+                    home,
+                    zenpie_x::json::json!({"cmd": "api-key.remove", "id": id}),
+                );
             }
             return fail(format!("初始化 HTTP 客户端失败：{e}"));
         }
@@ -299,12 +302,12 @@ pub(super) fn mcp_stdio(
         if trimmed.is_empty() {
             continue;
         }
-        let parsed: serde_json::Value = match zenpie_x::json::from_str(trimmed) {
+        let parsed: zenpie_x::json::Value = match zenpie_x::json::from_str(trimmed) {
             Ok(v) => v,
             Err(e) => {
-                let err_line = serde_json::json!({
+                let err_line = zenpie_x::json::json!({
                     "jsonrpc": "2.0",
-                    "id": serde_json::Value::Null,
+                    "id": zenpie_x::json::Value::Null,
                     "error": {"code": -32700, "message": format!("非法 JSON：{e}")},
                 });
                 let _ = writeln!(out, "{err_line}");
@@ -330,14 +333,14 @@ pub(super) fn mcp_stdio(
                 if bytes.is_empty() {
                     continue;
                 }
-                if let Ok(v) = zenpie_x::json::from_slice::<serde_json::Value>(&bytes) {
+                if let Ok(v) = zenpie_x::json::from_slice::<zenpie_x::json::Value>(&bytes) {
                     if let Ok(compact) = zenpie_x::json::to_string(&v) {
                         let _ = writeln!(out, "{compact}");
                         let _ = out.flush();
                     }
                 } else if let Some(id) = req_id {
                     let msg = String::from_utf8_lossy(&bytes);
-                    let err_line = serde_json::json!({
+                    let err_line = zenpie_x::json::json!({
                         "jsonrpc": "2.0",
                         "id": id,
                         "error": {"code": -32603, "message": format!("HTTP {status}: {msg}")},
@@ -348,7 +351,7 @@ pub(super) fn mcp_stdio(
             }
             Err(e) => {
                 if let Some(id) = req_id {
-                    let err_line = serde_json::json!({
+                    let err_line = zenpie_x::json::json!({
                         "jsonrpc": "2.0",
                         "id": id,
                         "error": {"code": -32603, "message": format!("连接本地服务 /mcp 接口失败：{e}")},
@@ -363,7 +366,10 @@ pub(super) fn mcp_stdio(
     }
 
     if let Some(id) = ephemeral_id {
-        let _ = ipc(home, serde_json::json!({"cmd": "api-key.remove", "id": id}));
+        let _ = ipc(
+            home,
+            zenpie_x::json::json!({"cmd": "api-key.remove", "id": id}),
+        );
     }
     code
 }

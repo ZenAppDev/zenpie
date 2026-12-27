@@ -3,13 +3,13 @@ mod env;
 use std::collections::BTreeSet;
 
 use axum::http::HeaderValue;
-use serde_json::{Value, json};
 use zenpie_api::{
     McpAuthHeaderInput, McpOAuthAppInput, McpServerAuthHeaderInfo, McpServerEnvInfo, McpServerInfo,
     McpServerOAuthInfo,
 };
 use zenpie_core::config::{GatewayConfig, NewPoolKey, UpdatePoolKey};
 use zenpie_core::crypto::MasterKey;
+use zenpie_x::json::{Value, json};
 
 use super::{MAX_HEADERS, MODULE, Shared, safe_header_name};
 use crate::gateway::GatewayError;
@@ -206,7 +206,7 @@ pub(super) fn extract_oauth_secret_and_meta(
     Ok((slot, meta))
 }
 
-fn opt_trimmed_field(obj: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
+fn opt_trimmed_field(obj: &zenpie_x::json::Map<String, Value>, key: &str) -> Option<String> {
     obj.get(key)
         .and_then(Value::as_str)
         .map(str::trim)

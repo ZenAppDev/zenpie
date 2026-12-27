@@ -4,7 +4,6 @@ use cpui::Ui;
 use super::inspector::{InspectorSyncInput, PluginInspectorState};
 use super::inspector_render::InspectorHostAction;
 use super::installed::should_report_source_unavailable;
-use super::modals::InstallPreviewSpec;
 use super::search::with_plugins_ui_mut;
 use crate::ui::ShellView;
 use crate::ui::components::{hairline_h, label, modal_window_sized};
@@ -54,11 +53,6 @@ impl ShellView {
             let ui_loading = live.plugin_ui_loading.contains(&plugin_id);
             let ui_error = live.plugin_ui_errors.get(&plugin_id).cloned();
             let keypools = live.keypools.clone();
-            let diagnostic = live
-                .local_plugins
-                .as_ref()
-                .and_then(|snap| snap.diagnostic(&plugin_id))
-                .cloned();
             let running_action_id = live.plugin_action_running.get(&plugin_id).cloned();
             let latest_action_result = live.plugin_action_latest.get(&plugin_id).cloned();
             let can_report_source_unavailable = should_report_source_unavailable(
@@ -71,8 +65,6 @@ impl ShellView {
             with_plugins_ui_mut(self, |st| {
                 st.last_closing_row = Some(row.clone());
                 let mut insp = st.inspector.take().unwrap_or_else(|| {
-                    st.inspector_seq = st.inspector_seq.wrapping_add(1);
-                    st.inspector_instance_id = Some(st.inspector_seq);
                     PluginInspectorState::new(
                         p,
                         hide_accounts,
@@ -92,7 +84,6 @@ impl ShellView {
                     ui_loading,
                     ui_error,
                     keypools,
-                    diagnostic,
                     running_action_id,
                     latest_action_result,
                     can_report_source_unavailable,
@@ -199,23 +190,6 @@ impl ShellView {
             }
             Some(InspectorHostAction::UpgradeApp) => {
                 self.navigate_to(PageId::Settings(SettingsSection::About));
-            }
-            Some(InspectorHostAction::PreviewInstall {
-                id,
-                display_name,
-                source,
-                host,
-            }) => {
-                let loading_msg = format!("正在加载替代插件 {id}…");
-                self.start_install_preview(InstallPreviewSpec {
-                    id,
-                    display_name,
-                    description: None,
-                    target_version: None,
-                    source,
-                    host,
-                    loading_message: Some(loading_msg),
-                });
             }
             Some(InspectorHostAction::PreviewUpdate { id, host }) => {
                 self.start_plugin_update(id, host);

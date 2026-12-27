@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 use zenpie_x::crypto::sha256_hex;
 
 use super::keychain::KeychainChange;
@@ -42,7 +42,7 @@ impl std::fmt::Display for SyncError {
 impl std::error::Error for SyncError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum ChangeKind {
     Create,
     #[default]
@@ -51,16 +51,16 @@ pub enum ChangeKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(tag = "tier", rename_all = "snake_case")]
+#[deser(tag = "tier", rename_all = "snake_case")]
 pub enum ChangeGroup {
     #[default]
     Config,
     Skill {
         skill: String,
         rel_path: String,
-        #[serde(default)]
+        #[deser(default)]
         dynamic: bool,
-        #[serde(default)]
+        #[deser(default)]
         is_manifest: bool,
     },
 }
@@ -69,23 +69,23 @@ pub enum ChangeGroup {
 pub struct FileChange {
     pub path: String,
     pub real: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub before: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub after: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub before_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub after_sha256: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub before_bytes: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub after_bytes: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub source_real: Option<PathBuf>,
-    #[serde(default)]
+    #[deser(default)]
     pub group: ChangeGroup,
-    #[serde(default)]
+    #[deser(default)]
     pub is_binary: bool,
 }
 
@@ -162,12 +162,12 @@ impl FileChange {
 pub struct Preview {
     pub agent: String,
     pub changes: Vec<FileChange>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub keychain: Vec<KeychainChange>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub launcher: Option<LauncherPlanOp>,
     pub digest: String,
-    #[serde(skip)]
+    #[deser(skip)]
     pub applied_fields: BTreeMap<String, Option<String>>,
 }
 
@@ -178,13 +178,6 @@ impl Preview {
 
     #[must_use]
     pub fn with_computed_digest(mut self) -> Self {
-        self.digest = digest_of(&self.changes, &self.keychain, self.launcher.as_ref());
-        self
-    }
-
-    #[must_use]
-    pub fn without_keychain(mut self) -> Self {
-        self.keychain.clear();
         self.digest = digest_of(&self.changes, &self.keychain, self.launcher.as_ref());
         self
     }

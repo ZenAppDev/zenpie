@@ -5,7 +5,6 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, put};
-use serde_json::{Value, json};
 use zenpie_api::{
     Assignment, CapabilityPluginDto, LoadMode, MatrixCapability, MatrixRowDto, MatrixSnapshotDto,
     PluginState, ReflectedToolInfo, SaveMatrixBatchRequest, SkillOriginKind, SkillOriginMeta,
@@ -13,6 +12,7 @@ use zenpie_api::{
 };
 use zenpie_decl::assignments_of;
 use zenpie_host::Slot;
+use zenpie_x::json::{Value, json};
 
 use super::Shared;
 use super::admin::{AdminError, AdminResult};

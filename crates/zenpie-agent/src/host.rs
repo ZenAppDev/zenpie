@@ -6,8 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use deser::{Deserialize, Serialize};
 use zenpie_host::bus::{CallContext, SlotBus};
 use zenpie_host::discovery::{self, Staged};
 use zenpie_host::loader::Loader;
@@ -17,6 +16,7 @@ use zenpie_host::wasm::{
 };
 use zenpie_host::{Candidate, HostPolicy, Manifest, Slot, TrustLedger, Version};
 use zenpie_x::dirs::Dirs;
+use zenpie_x::json::{Value, json};
 
 use crate::skills_discovery::{self, RepositorySkills, Review, SearchPage};
 use crate::skills_external::{
@@ -74,7 +74,7 @@ pub(super) fn io(e: impl fmt::Display) -> HostError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[deser(tag = "state", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum LocalState {
     Active,
@@ -84,11 +84,10 @@ pub enum LocalState {
     Failed { reason: String },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone)]
 pub struct LocalPlugin {
     pub id: String,
     pub name: String,
-    #[serde(default)]
     pub description: String,
     pub version: String,
     pub kind: String,
@@ -96,17 +95,12 @@ pub struct LocalPlugin {
     pub sha256: Option<String>,
     pub source: String,
     pub enabled: bool,
-    #[serde(default)]
     pub pinned: bool,
     pub can_rollback: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_paths: Vec<String>,
     pub capabilities: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_svg: Option<String>,
-    #[serde(flatten)]
     pub state: LocalState,
 }
 
@@ -123,23 +117,23 @@ pub struct LocalApplyOutcome {
 pub struct AgentSyncRecord {
     pub last_snapshot_id: String,
     pub last_synced_at: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub managed_files_sha256: BTreeMap<String, String>,
-    #[serde(default)]
+    #[deser(default)]
     pub drift_detected: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub keychain: Vec<KeychainRecord>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub launcher_rollback: Option<LauncherRollbackRecord>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
     pub applied_fields: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct AgentSyncStateFile {
-    #[serde(default = "sync_state_schema")]
+    #[deser(default = sync_state_schema())]
     pub(super) schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     pub(super) agents: BTreeMap<String, AgentSyncRecord>,
 }
 
@@ -210,15 +204,6 @@ impl fmt::Debug for LocalHost {
 }
 
 impl LocalHost {
-    pub fn open_for_current_user_dirs(dirs: Dirs) -> Result<Self, HostError> {
-        let ledger = TrustLedger::load_file_migrating_legacy(
-            &dirs.trust_ledger_path(),
-            &dirs.legacy_agent_trust_ledger_path(),
-        )
-        .map_err(io)?;
-        Self::open_for_current_user_with_ledger(dirs, Arc::new(Mutex::new(ledger)))
-    }
-
     pub fn open_for_current_user_with_ledger(
         dirs: Dirs,
         ledger: Arc<Mutex<TrustLedger>>,
@@ -351,6 +336,15 @@ impl LocalHost {
         if let Some(client) = next {
             *self.http.write().unwrap_or_else(PoisonError::into_inner) = client;
         }
+        let plugin_net = zenpie_core::net::NetConfig {
+            network: net_cfg,
+            ..zenpie_core::net::NetConfig::default()
+        };
+        if let Ok(next_plugin) =
+            zenpie_core::net::plugin_http_client(&plugin_net, !self.http_policy.allow_private_ip)
+        {
+            self.plugin_transport.swap_client(next_plugin);
+        }
     }
 
     #[must_use]
@@ -396,21 +390,6 @@ impl LocalHost {
             capability_granted,
             probe_binaries,
         )
-    }
-
-    pub fn refresh_http_client(&self) -> Result<(), HostError> {
-        let cfg = zenpie_x::proxy::load_network_config(&self.dirs).map_err(io)?;
-        let next = zenpie_x::ota::http_client_with_network_config(&[], &cfg).map_err(io)?;
-        let plugin_net = zenpie_core::net::NetConfig {
-            network: Some(cfg),
-            ..zenpie_core::net::NetConfig::default()
-        };
-        let next_plugin =
-            zenpie_core::net::plugin_http_client(&plugin_net, !self.http_policy.allow_private_ip)
-                .map_err(io)?;
-        *self.http.write().unwrap_or_else(PoisonError::into_inner) = next;
-        self.plugin_transport.swap_client(next_plugin);
-        Ok(())
     }
 
     pub fn set_settings(
@@ -485,10 +464,6 @@ impl LocalHost {
         skills_discovery::parse_plugin_search_page(raw)
     }
 
-    pub async fn cached_skill_search(&self, query: &str) -> Result<Option<SearchPage>, HostError> {
-        self.search_skills_inner(query, true, false).await
-    }
-
     pub async fn search_skills(
         &self,
         query: &str,
@@ -541,6 +516,54 @@ impl LocalHost {
 
     pub fn delete_remote_skill(&self, id: &str) -> Result<bool, HostError> {
         self.settings.delete_remote_skill(id)
+    }
+
+    pub(crate) fn skills_settings_root(&self) -> PathBuf {
+        self.settings.skills_root()
+    }
+
+    pub(crate) fn locked_skills_for_plugin(
+        &self,
+        plugin: &str,
+    ) -> Result<Vec<crate::skills_library::LockedSkillInfo>, HostError> {
+        self.settings.locked_skills_for_plugin(plugin)
+    }
+
+    pub(crate) fn update_locked_skill(
+        &self,
+        plugin: &str,
+        id: &str,
+        review: &Review,
+    ) -> Result<bool, HostError> {
+        self.settings.update_locked_skill(plugin, id, review)
+    }
+
+    pub(crate) fn promote_local_skill_to_locked(
+        &self,
+        plugin: &str,
+        id: &str,
+        local_rel_path: &str,
+        review: &Review,
+        assignment: zenpie_decl::Assignment,
+    ) -> Result<(), HostError> {
+        self.settings
+            .promote_local_to_locked(plugin, id, local_rel_path, review, assignment)?;
+        let mut current = self.settings(plugin, "default");
+        if let Some(arr) = current.get_mut("skills").and_then(Value::as_array_mut) {
+            arr.retain(|entry| {
+                !entry
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|old| old.eq_ignore_ascii_case(id))
+            });
+        }
+        self.set_settings(plugin, "default", current)
+    }
+
+    pub async fn update_skills_safe(
+        &self,
+    ) -> Result<zenpie_api::SkillsSafeUpdateResponse, HostError> {
+        crate::skills_update::update_skills_safe(self).await
     }
 
     fn skills_settings_plugin_ids(&self) -> Vec<String> {
@@ -764,6 +787,7 @@ impl LocalHost {
             agent_roots: &agent_roots,
         };
         let adopted_from_logical = skills_external::sanitize_adopted_from(&req.source_path, &dirs);
+        let git_repository = skills_external::detect_github_repository(&req.source_path);
         skills_external::adopt_external_skill_with(
             &dirs,
             &req,
@@ -773,12 +797,15 @@ impl LocalHost {
                 let current = self.settings(&plugin_id, "default");
                 let updated = skills_external::upsert_adopted_skill_settings(
                     current,
-                    id,
-                    name,
-                    description,
-                    managed_rel_path,
-                    &adopted_from_logical,
-                    assignment,
+                    &skills_external::AdoptedSkillRecord {
+                        id,
+                        name,
+                        description,
+                        managed_rel_path,
+                        adopted_from_logical: &adopted_from_logical,
+                        git_repository: git_repository.as_deref(),
+                        assignment,
+                    },
                 )?;
                 self.set_settings(&plugin_id, "default", updated)
             },
@@ -810,14 +837,6 @@ impl LocalHost {
             &registered,
             paths,
         )
-    }
-
-    pub fn has_installed_skills_plugin(&self) -> bool {
-        lock(&self.records).values().any(|r| {
-            r.candidate
-                .as_ref()
-                .is_some_and(|c| c.manifest.modules.iter().any(|m| m.slot == Slot::Skills))
-        })
     }
 
     pub fn skills_enabled(&self) -> bool {
@@ -1041,7 +1060,7 @@ mod tests {
         };
         target_state.agents.insert(
             "agent-claude".to_string(),
-            serde_json::json!({
+            zenpie_x::json::json!({
                 "last_snapshot_id": "snap-target",
                 "last_synced_at": 200
             }),
@@ -1052,7 +1071,7 @@ mod tests {
 
         std::fs::write(
             dirs.legacy_agent_sync_state_path(),
-            serde_json::json!({
+            zenpie_x::json::json!({
                 "schema_version": 1,
                 "agents": {
                     "agent-claude": {

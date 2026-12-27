@@ -1,63 +1,63 @@
-use serde::Deserialize;
+use deser::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ProtocolCatalogItem {
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub category: String,
-    #[serde(default)]
+    #[deser(default)]
     pub label: String,
-    #[serde(default)]
+    #[deser(default)]
     pub short_label: String,
-    #[serde(default)]
+    #[deser(default)]
     pub method: String,
-    #[serde(default)]
+    #[deser(default)]
     pub endpoint_path: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub method_path: String,
-    #[serde(default)]
+    #[deser(default)]
     pub typical_clients: String,
-    #[serde(default)]
+    #[deser(default)]
     pub usage_note: String,
-    #[serde(default)]
+    #[deser(default)]
     pub full_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct ProtocolCatalogMeta {
-    #[serde(default)]
+    #[deser(default)]
     pub base_url: String,
-    #[serde(default)]
+    #[deser(default)]
     pub protocols: Vec<ProtocolCatalogItem>,
-    #[serde(default)]
+    #[deser(default)]
     pub supports_strict: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub matrix_note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ProtocolSnippetItem {
     pub protocol_id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub label: String,
-    #[serde(default)]
+    #[deser(default)]
     pub short_label: String,
-    #[serde(default)]
+    #[deser(default)]
     pub curl: String,
-    #[serde(default)]
+    #[deser(default)]
     pub python_sdk: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct ProtocolSnippetsMeta {
-    #[serde(default)]
+    #[deser(default)]
     pub base_url: String,
-    #[serde(default)]
+    #[deser(default)]
     pub snippets: Vec<ProtocolSnippetItem>,
 }
 
-pub fn parse_protocol_catalog_meta(value: &serde_json::Value) -> Option<ProtocolCatalogMeta> {
-    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+pub fn parse_protocol_catalog_meta(value: &zenpie_x::json::Value) -> Option<ProtocolCatalogMeta> {
+    if value.get("ok").and_then(zenpie_x::json::Value::as_bool) == Some(false) {
         return None;
     }
     let root = value.get("data").unwrap_or(value);
@@ -69,8 +69,8 @@ pub fn parse_protocol_catalog_meta(value: &serde_json::Value) -> Option<Protocol
     Some(cat)
 }
 
-pub fn parse_protocol_snippets_meta(value: &serde_json::Value) -> Option<ProtocolSnippetsMeta> {
-    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+pub fn parse_protocol_snippets_meta(value: &zenpie_x::json::Value) -> Option<ProtocolSnippetsMeta> {
+    if value.get("ok").and_then(zenpie_x::json::Value::as_bool) == Some(false) {
         return None;
     }
     let root = value.get("data").unwrap_or(value);

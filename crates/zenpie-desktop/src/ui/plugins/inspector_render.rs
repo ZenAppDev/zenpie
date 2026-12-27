@@ -32,12 +32,6 @@ pub(super) enum InspectorHostAction {
         plugin_id: String,
     },
     UpgradeApp,
-    PreviewInstall {
-        id: String,
-        display_name: String,
-        source: Option<String>,
-        host: PluginHost,
-    },
     PreviewUpdate {
         id: String,
         host: PluginHost,
@@ -120,66 +114,25 @@ impl PluginInspectorState {
                 });
             }
             Some(PluginUpdateStatus::LocalOnly { .. }) => {
-                let switchable = self
-                    .diagnostic
-                    .as_ref()
-                    .and_then(|d| d.switchable_source_id.as_deref());
-                let (fg, msg) = match switchable {
-                    Some(src) => (
-                        p.warn,
-                        format!("当前为本地/单仓库来源，可切换至插件来源「{src}」自动检测更新。"),
-                    ),
-                    None => (
-                        p.text_secondary,
-                        "当前为仅本地开发或手动安装来源，不会自动检查远端更新。".into(),
-                    ),
-                };
-                banner_strip(ui, &p, None, fg, &msg, |ui| {
-                    if switchable.is_some() && ui.button("切换官方源").outline().clicked() {
-                        let _ = self.tx.send(Command::SwitchPluginToRegistrySource {
-                            id: self.row.id.clone(),
-                            host,
-                        });
-                        next_notice = Some("正在切换至已订阅插件来源…".into());
-                    }
-                });
+                banner_strip(
+                    ui,
+                    &p,
+                    None,
+                    p.text_secondary,
+                    "当前为仅本地开发或手动安装来源，不会自动检查远端更新。",
+                    |_| {},
+                );
             }
             Some(PluginUpdateStatus::SourceUnavailable { reason, .. }) => {
-                let rep = self.diagnostic.as_ref().and_then(|d| {
-                    d.replacement_id.as_deref().map(|id| {
-                        (
-                            id,
-                            d.replacement_name.as_deref(),
-                            d.replacement_source_id.as_deref(),
-                            d.replacement_is_local,
-                        )
-                    })
-                });
-                if rep.is_some() || self.can_report_source_unavailable {
-                    let msg = if let Some((rep_id, rep_name, _, _)) = rep {
-                        let lbl = rep_name.filter(|s| !s.trim().is_empty()).unwrap_or(rep_id);
-                        format!("原插件已更名或下架，建议迁移至替代插件「{lbl}」（{rep_id}）。")
-                    } else {
-                        format!("无法检查更新：{reason}")
-                    };
-                    banner_strip(ui, &p, Some(p.warn_soft), p.warn, &msg, |ui| {
-                        if let Some((rep_id, rep_name, rep_src, rep_local)) = rep {
-                            let lbl = rep_name.filter(|s| !s.trim().is_empty()).unwrap_or(rep_id);
-                            if ui.button(format!("安装 {lbl}")).primary().clicked() {
-                                next_notice = Some(format!("正在加载替代插件 {rep_id}…"));
-                                host_action = Some(InspectorHostAction::PreviewInstall {
-                                    id: rep_id.to_owned(),
-                                    display_name: lbl.to_owned(),
-                                    source: rep_src.map(str::to_owned),
-                                    host: if rep_local {
-                                        PluginHost::Local
-                                    } else {
-                                        PluginHost::Gateway
-                                    },
-                                });
-                            }
-                        }
-                    });
+                if self.can_report_source_unavailable {
+                    banner_strip(
+                        ui,
+                        &p,
+                        Some(p.warn_soft),
+                        p.warn,
+                        &format!("无法检查更新：{reason}"),
+                        |_| {},
+                    );
                 }
             }
             Some(PluginUpdateStatus::Rejected { reason, .. }) => {

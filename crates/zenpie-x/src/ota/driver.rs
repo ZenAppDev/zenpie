@@ -1,9 +1,8 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use crate::dirs::Dirs;
 
-use super::locks::{ExternalPackageManager, OtaLock, detect_external_package_manager};
+use super::locks::{ExternalPackageManager, detect_external_package_manager};
 use super::replace::{ensure_target_writable, writable_target_dir_for_exe};
 use super::stage::download_and_stage_with_progress;
 use super::status::{BlockedVersions, OtaMachine, OtaPhase, OtaStatus};
@@ -11,6 +10,16 @@ use super::{
     HttpClient, OtaConfig, OtaError, PreparedUpdate, ReleaseOffer, UpdatePreferences,
     check_latest_cached,
 };
+
+#[derive(Debug, Clone)]
+pub enum DownloadPrep {
+    AlreadyReady(PreparedUpdate),
+    Proceed {
+        config: OtaConfig,
+        data_dir: PathBuf,
+        target_dir: PathBuf,
+    },
+}
 
 #[derive(Debug, Clone)]
 pub struct OtaDriver {
@@ -137,18 +146,8 @@ impl OtaDriver {
         OtaMachine::apply_channel_switch(&self.dirs.data, &mut self.status, self.prefs.channel);
     }
 
-    pub fn try_acquire_lock(&self) -> Option<OtaLock> {
-        OtaLock::try_acquire(&self.update_dir())
-    }
-
     pub fn can_auto_attempt(&self, version: &str) -> bool {
         OtaMachine::can_auto_attempt(&self.status, version, crate::now_unix_secs())
-    }
-
-    pub fn retry_after_delay(&self) -> Option<Duration> {
-        let now = crate::now_unix_secs();
-        let until = self.status.retry_after_unix?;
-        (until > now).then(|| Duration::from_secs(until - now))
     }
 
     pub fn record_auto_failure(&mut self, err: &OtaError) {
@@ -156,17 +155,21 @@ impl OtaDriver {
         self.save_status();
     }
 
+    pub fn begin_check(&mut self) -> Result<(OtaConfig, PathBuf), OtaError> {
+        self.ensure_not_externally_managed()?;
+        self.status.phase = OtaPhase::Checking;
+        self.status.last_error = None;
+        self.save_status();
+        Ok((self.config.clone(), self.dirs.ota_cache_path()))
+    }
+
     pub async fn check_cached(
         &mut self,
         client: &HttpClient,
         force: bool,
     ) -> Result<Option<ReleaseOffer>, OtaError> {
-        self.ensure_not_externally_managed()?;
-        self.status.phase = OtaPhase::Checking;
-        self.status.last_error = None;
-        self.save_status();
-        let res =
-            check_latest_cached(client, &self.config, &self.dirs.ota_cache_path(), force).await;
+        let (config, cache_path) = self.begin_check()?;
+        let res = check_latest_cached(client, &config, &cache_path, force).await;
         self.record_check_outcome(res, force)
     }
 
@@ -176,7 +179,10 @@ impl OtaDriver {
         manual: bool,
     ) -> Result<Option<ReleaseOffer>, OtaError> {
         self.status.checked_at = Some(crate::now_unix_secs());
-        let is_ready = matches!(self.status.phase, OtaPhase::Ready { .. });
+        let ready_version = match &self.status.phase {
+            OtaPhase::Ready { version, .. } => Some(version.clone()),
+            _ => None,
+        };
         let out = match result {
             Ok(Some(offer)) => {
                 if manual {
@@ -189,7 +195,11 @@ impl OtaDriver {
                 }
                 self.status.offer = Some(offer.clone());
                 self.status.last_error = None;
-                if !is_ready {
+                if ready_version.as_deref() != Some(offer.version.as_str()) {
+                    if ready_version.is_some() {
+                        self.status.staged_sha256 = None;
+                        self.status.staged_at = None;
+                    }
                     self.status.phase = OtaPhase::Available;
                 }
                 Ok(Some(offer))
@@ -197,7 +207,7 @@ impl OtaDriver {
             Ok(None) => {
                 self.status.offer = None;
                 self.status.last_error = None;
-                if !is_ready {
+                if ready_version.is_none() {
                     self.status.phase = OtaPhase::UpToDate;
                 }
                 Ok(None)
@@ -205,8 +215,99 @@ impl OtaDriver {
             Err(err) => {
                 let msg = err.to_string();
                 self.status.last_error = Some(msg.clone());
-                if !is_ready {
+                if !manual {
+                    self.record_auto_failure(&err);
+                }
+                if ready_version.is_none() {
                     self.status.phase = OtaPhase::Failed { message: msg };
+                }
+                Err(err)
+            }
+        };
+        self.save_status();
+        out
+    }
+
+    pub fn begin_download(
+        &mut self,
+        offer: &ReleaseOffer,
+        manual: bool,
+    ) -> Result<DownloadPrep, OtaError> {
+        self.ensure_not_externally_managed()?;
+        if manual {
+            self.unblock(&offer.version);
+        }
+        if let Some(existing) = self.verify_staged()
+            && OtaMachine::should_skip_download_for_fresh_staged(
+                &existing,
+                self.status.staged_at,
+                offer,
+                crate::now_unix_secs(),
+                manual,
+            )
+        {
+            self.status.set_ready_from(&existing);
+            self.save_status();
+            return Ok(DownloadPrep::AlreadyReady(existing));
+        }
+        let target_dir = self
+            .current_exe
+            .parent()
+            .ok_or_else(|| OtaError::Io("无法确定当前安装目录".into()))?
+            .to_path_buf();
+        let writable_dir =
+            writable_target_dir_for_exe(&self.current_exe, offer.asset_name.ends_with(".dmg"))?;
+        ensure_target_writable(&writable_dir)?;
+
+        self.status.offer = Some(offer.clone());
+        self.status.downloaded_bytes = 0;
+        self.status.total_bytes = None;
+        self.status.last_error = None;
+        self.status.phase = OtaPhase::Downloading {
+            version: offer.version.clone(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+        };
+        self.save_status();
+        Ok(DownloadPrep::Proceed {
+            config: self.config.clone(),
+            data_dir: self.dirs.data.clone(),
+            target_dir,
+        })
+    }
+
+    pub fn record_download_progress(
+        &mut self,
+        version: &str,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    ) {
+        self.status.downloaded_bytes = downloaded_bytes;
+        self.status.total_bytes = total_bytes;
+        self.status.phase = OtaPhase::Downloading {
+            version: version.to_string(),
+            downloaded_bytes,
+            total_bytes,
+        };
+    }
+
+    pub fn finish_download(
+        &mut self,
+        result: Result<PreparedUpdate, OtaError>,
+        manual: bool,
+    ) -> Result<PreparedUpdate, OtaError> {
+        let out = match result {
+            Ok(prepared) => {
+                self.status.set_ready_from(&prepared);
+                self.status.staged_at = Some(crate::now_unix_secs());
+                self.status.previous_version = Some(self.config.current_version.clone());
+                self.status.last_error = None;
+                Ok(prepared)
+            }
+            Err(err) => {
+                self.status.set_failed(err.to_string());
+                if !manual {
+                    self.record_auto_failure(&err);
                 }
                 Err(err)
             }
@@ -225,65 +326,23 @@ impl OtaDriver {
     where
         F: Fn(u64, Option<u64>) + Send + Sync + 'static,
     {
-        self.ensure_not_externally_managed()?;
-        if manual {
-            self.unblock(&offer.version);
-        }
-        if let Some(existing) = self.verify_staged()
-            && OtaMachine::should_skip_download_for_fresh_staged(
-                &existing,
-                self.status.staged_at,
-                offer,
-                crate::now_unix_secs(),
-                manual,
-            )
-        {
-            self.status.set_ready_from(&existing);
-            self.save_status();
-            return Ok(existing);
-        }
-        let target_dir = self
-            .current_exe
-            .parent()
-            .ok_or_else(|| OtaError::Io("无法确定当前安装目录".into()))?;
-        let writable_dir =
-            writable_target_dir_for_exe(&self.current_exe, offer.asset_name.ends_with(".dmg"))?;
-        ensure_target_writable(&writable_dir)?;
-
-        self.status.offer = Some(offer.clone());
-        self.status.downloaded_bytes = 0;
-        self.status.total_bytes = None;
-        self.status.last_error = None;
-        self.status.phase = OtaPhase::Downloading {
-            version: offer.version.clone(),
-            downloaded_bytes: 0,
-            total_bytes: None,
+        let (config, data_dir, target_dir) = match self.begin_download(offer, manual)? {
+            DownloadPrep::AlreadyReady(existing) => return Ok(existing),
+            DownloadPrep::Proceed {
+                config,
+                data_dir,
+                target_dir,
+            } => (config, data_dir, target_dir),
         };
-        self.save_status();
-
-        let out = match download_and_stage_with_progress(
+        let res = download_and_stage_with_progress(
             client,
-            &self.config,
+            &config,
             offer,
-            &self.dirs.data,
-            target_dir,
+            &data_dir,
+            &target_dir,
             on_progress,
         )
-        .await
-        {
-            Ok(prepared) => {
-                self.status.set_ready_from(&prepared);
-                self.status.staged_at = Some(crate::now_unix_secs());
-                self.status.previous_version = Some(self.config.current_version.clone());
-                self.status.last_error = None;
-                Ok(prepared)
-            }
-            Err(err) => {
-                self.status.set_failed(err.to_string());
-                Err(err)
-            }
-        };
-        self.save_status();
-        out
+        .await;
+        self.finish_download(res, manual)
     }
 }

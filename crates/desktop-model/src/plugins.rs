@@ -6,11 +6,11 @@ pub use preview::*;
 use std::collections::BTreeMap;
 
 use crate::client::AdminClient;
-use serde_json::Value;
 use zenpie_api::{
     PluginHostKind, PluginState, PluginSyncRequest, PluginUpdateStatus, RegistryEntryInfo,
     SourceInfo, SourceSyncInfo,
 };
+use zenpie_x::json::Value;
 
 pub const EXCLUSIVE_SLOTS: [&str; 4] = ["router", "protocol", "mcp", "skills"];
 
@@ -180,17 +180,6 @@ pub enum PluginDrawerResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExclusiveSlotRow {
-    pub slot: String,
-
-    pub host: PluginHost,
-
-    pub active_id: Option<String>,
-
-    pub candidates: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogPluginRow {
     pub source_id: String,
 
@@ -205,33 +194,11 @@ pub struct CatalogPluginRow {
     pub incompatible: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub struct PluginUpdateDiagnostic {
-    #[serde(default)]
-    pub switchable_source_id: Option<String>,
-
-    #[serde(default)]
-    pub replacement_id: Option<String>,
-
-    #[serde(default)]
-    pub replacement_name: Option<String>,
-
-    #[serde(default)]
-    pub replacement_source_id: Option<String>,
-
-    #[serde(default)]
-    pub replacement_is_local: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LocalPluginsSnapshot {
     pub installed: Vec<InstalledPluginRow>,
 
-    pub exclusive_slots: Vec<ExclusiveSlotRow>,
-
     pub update_count: usize,
-
-    pub diagnostics: BTreeMap<String, PluginUpdateDiagnostic>,
 
     pub descriptions: BTreeMap<String, String>,
 
@@ -239,10 +206,6 @@ pub struct LocalPluginsSnapshot {
 }
 
 impl LocalPluginsSnapshot {
-    pub fn diagnostic(&self, id: &str) -> Option<&PluginUpdateDiagnostic> {
-        self.diagnostics.get(id)
-    }
-
     pub fn description(&self, id: &str) -> Option<&str> {
         self.descriptions
             .get(id)
@@ -339,19 +302,6 @@ impl RemoteCatalogSnapshot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginCenterSnapshot {
-    pub installed: Vec<InstalledPluginRow>,
-
-    pub catalog: Vec<CatalogPluginRow>,
-
-    pub exclusive_slots: Vec<ExclusiveSlotRow>,
-
-    pub update_count: usize,
-
-    pub new_count: usize,
-}
-
 #[derive(Debug, Clone)]
 pub struct PluginCenter {
     pub admin: AdminClient,
@@ -433,32 +383,6 @@ impl PluginCenter {
         }
         installed.sort_by(|a, b| a.id.cmp(&b.id));
 
-        let exclusive_slots: Vec<ExclusiveSlotRow> = EXCLUSIVE_SLOTS
-            .iter()
-            .map(|slot| {
-                let host = if *slot == "skills" {
-                    PluginHost::Local
-                } else {
-                    PluginHost::Gateway
-                };
-                let candidates: Vec<String> = installed
-                    .iter()
-                    .filter(|p| p.slots.iter().any(|s| s == slot))
-                    .map(|p| p.id.clone())
-                    .collect();
-                let active_id = installed
-                    .iter()
-                    .find(|p| p.active && p.slots.iter().any(|s| s == slot))
-                    .map(|p| p.id.clone());
-                ExclusiveSlotRow {
-                    slot: (*slot).to_string(),
-                    host,
-                    active_id,
-                    candidates,
-                }
-            })
-            .collect();
-
         let update_count = installed
             .iter()
             .filter(|p| {
@@ -468,9 +392,7 @@ impl PluginCenter {
 
         Ok(LocalPluginsSnapshot {
             installed,
-            exclusive_slots,
             update_count,
-            diagnostics: BTreeMap::new(),
             descriptions,
             icons,
         })
@@ -537,20 +459,5 @@ impl PluginCenter {
             .await
             .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
         self.cached_catalog(mark_seen).await
-    }
-
-    pub async fn snapshot(
-        &self,
-        mark_seen: bool,
-    ) -> Result<PluginCenterSnapshot, PluginCenterError> {
-        let remote = self.sync_catalog(None, true, mark_seen).await?;
-        let local = self.local_snapshot().await?;
-        Ok(PluginCenterSnapshot {
-            installed: local.installed,
-            catalog: remote.catalog,
-            exclusive_slots: local.exclusive_slots,
-            update_count: local.update_count,
-            new_count: remote.new_count,
-        })
     }
 }

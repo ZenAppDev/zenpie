@@ -252,7 +252,7 @@ impl SlotBus {
         slot: &str,
         method: &str,
         payload: &[u8],
-    ) -> Result<serde_json::Value, BusError> {
+    ) -> Result<zenpie_x::json::Value, BusError> {
         let (parsed, target_id) = parse_raw_slot(slot)?;
         match target_id {
             Some(id) => {
@@ -270,7 +270,7 @@ impl SlotBus {
         plugin_id: &str,
         method: &str,
         payload: &[u8],
-    ) -> Result<serde_json::Value, BusError> {
+    ) -> Result<zenpie_x::json::Value, BusError> {
         self.check_grant(ctx, slot)?;
         let (route, _guard) = self.resolve_multi(slot, plugin_id)?;
         self.dispatch_call(ctx, route, method, payload).await
@@ -282,7 +282,7 @@ impl SlotBus {
         slot: Slot,
         method: &str,
         payload: &[u8],
-    ) -> Result<serde_json::Value, BusError> {
+    ) -> Result<zenpie_x::json::Value, BusError> {
         self.check_grant(ctx, slot)?;
         let (route, _guard) = self.resolve_exclusive(slot)?;
         self.dispatch_call(ctx, route, method, payload).await
@@ -442,7 +442,7 @@ impl FromBusOutput for Vec<u8> {
     }
 }
 
-impl FromBusOutput for serde_json::Value {
+impl FromBusOutput for zenpie_x::json::Value {
     fn invoke<'a>(
         handler: &'a dyn SlotHandler,
         ctx: &'a CallContext,

@@ -1,12 +1,12 @@
 use axum::http::HeaderMap;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use deser::{Deserialize, Serialize};
 use zenpie_api::{BillingMode, ModelPricing, RouteDecisionTrace, UsagePurpose, federation_headers};
 use zenpie_core::config::GatewayConfig;
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode};
 use zenpie_host::wasm::{HostKeyPools, KeyPoolRegistry};
 use zenpie_x::crypto::{Sha256Hasher, hex_lower};
+use zenpie_x::json::Value;
 
 use crate::gateway::Shared;
 use crate::gateway::admin::parse_provider_descriptors;
@@ -25,13 +25,13 @@ const REDACT_LOOKAHEAD_CHARS: usize = 256;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub(crate) struct InboundRoutingFeatures {
-    #[serde(default)]
+    #[deser(default)]
     pub(crate) raw_session_id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub(crate) first_user_hash: String,
-    #[serde(default)]
+    #[deser(default)]
     pub(crate) has_images: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub(crate) is_compact: bool,
 }
 
@@ -46,7 +46,7 @@ pub(crate) struct RouteFeatures {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PromptDigest {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub(crate) first_user: Option<String>,
     pub(crate) last_user: String,
     pub(crate) input_chars: u32,
@@ -62,7 +62,9 @@ pub(crate) enum RouterStepReply<C> {
     },
 }
 
-pub(crate) fn parse_router_reply<C: serde::de::DeserializeOwned>(v: Value) -> RouterStepReply<C> {
+pub(crate) fn parse_router_reply<C: for<'de> deser::Deserialize<'de>>(
+    v: Value,
+) -> RouterStepReply<C> {
     match v {
         Value::Array(_) => RouterStepReply::Resolved {
             candidates: zenpie_x::json::from_value_direct(v).unwrap_or_default(),

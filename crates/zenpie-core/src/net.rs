@@ -102,18 +102,22 @@ pub fn allowed_outbound_destination(ip: IpAddr) -> bool {
 #[derive(Debug)]
 struct OutboundDns;
 
-impl reqwest::dns::Resolve for OutboundDns {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let host = name.as_str().to_owned();
+impl zenpie_x::http::DnsResolver for OutboundDns {
+    fn resolve(
+        &self,
+        host: &str,
+    ) -> zenpie_x::http::BoxFuture<'static, Result<Vec<SocketAddr>, String>> {
+        let host = host.to_owned();
         Box::pin(async move {
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
-                .await?
+                .await
+                .map_err(|e| e.to_string())?
                 .filter(|address| allowed_outbound_destination(address.ip()))
                 .collect();
             if addrs.is_empty() {
-                return Err(std::io::Error::other("主机未解析到允许的公网、内网或回环地址").into());
+                return Err("主机未解析到允许的公网、内网或回环地址".into());
             }
-            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+            Ok(addrs)
         })
     }
 }
@@ -127,7 +131,7 @@ enum DnsPolicy {
 pub fn plugin_http_client(
     config: &NetConfig,
     filter_dangerous: bool,
-) -> Result<reqwest::Client, NetError> {
+) -> Result<zenpie_x::http::Client, NetError> {
     build_http_client(
         config,
         if filter_dangerous {
@@ -138,7 +142,7 @@ pub fn plugin_http_client(
     )
 }
 
-pub fn http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
+pub fn http_client(config: &NetConfig) -> Result<zenpie_x::http::Client, NetError> {
     build_http_client(config, DnsPolicy::Unrestricted)
 }
 
@@ -153,7 +157,7 @@ fn map_tls_err(err: zenpie_x::tls::TlsError) -> NetError {
 fn build_http_client(
     config: &NetConfig,
     dns_policy: DnsPolicy,
-) -> Result<reqwest::Client, NetError> {
+) -> Result<zenpie_x::http::Client, NetError> {
     let tls = if config.extra_roots_pem.is_empty() {
         (*zenpie_x::tls::shared_client_config(config.webpki_roots, config.native_roots)
             .map_err(map_tls_err)?)
@@ -168,16 +172,13 @@ fn build_http_client(
         )
         .map_err(map_tls_err)?
     };
-    let builder = reqwest::Client::builder()
+    let builder = zenpie_x::http::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(config.connect_timeout)
         .pool_idle_timeout(Duration::from_secs(90))
         .pool_max_idle_per_host(32)
         .user_agent(&config.user_agent)
-        .redirect(match config.max_redirects {
-            0 => reqwest::redirect::Policy::none(),
-            n => reqwest::redirect::Policy::limited(n),
-        });
+        .redirect_limit(config.max_redirects);
     let resolved: std::borrow::Cow<'_, zenpie_x::proxy::ResolvedProxy> = if config.no_proxy {
         std::borrow::Cow::Owned(zenpie_x::proxy::ResolvedProxy::direct())
     } else if let Some(explicit) = &config.resolved_proxy {
@@ -202,10 +203,12 @@ fn build_http_client(
         let net_cfg = zenpie_x::proxy::load_default_network_config();
         std::borrow::Cow::Owned(zenpie_x::proxy::resolve_proxy(&net_cfg, None))
     };
-    let (mut builder, _) = zenpie_x::proxy::try_apply_proxy_to_reqwest(builder, &resolved)
-        .map_err(|e| NetError::Proxy {
-            url: e.url,
-            reason: e.reason,
+    let (mut builder, _) =
+        zenpie_x::proxy::try_apply_proxy_to_http(builder, &resolved).map_err(|e| {
+            NetError::Proxy {
+                url: e.url,
+                reason: e.reason,
+            }
         })?;
     if dns_policy != DnsPolicy::Unrestricted {
         builder = builder.dns_resolver(Arc::new(OutboundDns));

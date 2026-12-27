@@ -438,10 +438,6 @@ impl TrayCoordinator {
         }
     }
 
-    pub(super) fn notify_ota_changed(&self) {
-        self.sync.notify_ota_changed();
-    }
-
     pub(super) fn shutdown_now(&mut self, app: &mut AppControl<'_>) {
         self.close_popups(app);
         self.native_tray = None;

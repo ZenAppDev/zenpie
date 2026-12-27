@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use serde_json::Value;
+use zenpie_api::json::Value;
 use zenpie_decl::{ActionSpec, ActionStyle, DeclNode, PluginUiDescribe};
 
 use super::decl_nodes::render_decl_key_value_row;
@@ -25,10 +25,10 @@ fn parse_action_decl_nodes(value: &Value) -> Vec<DeclNode> {
     if decl.is_null() {
         return Vec::new();
     }
-    if let Ok(single) = serde_json::from_value::<DeclNode>(decl.clone()) {
+    if let Ok(single) = zenpie_api::json::from_value::<DeclNode>(decl.clone()) {
         return vec![single];
     }
-    serde_json::from_value::<Vec<DeclNode>>(decl.clone()).unwrap_or_default()
+    zenpie_api::json::from_value::<Vec<DeclNode>>(decl.clone()).unwrap_or_default()
 }
 
 fn action_result_is_ok(value: &Value) -> bool {
@@ -119,10 +119,10 @@ fn format_array_item_summary(item: &Value) -> String {
             (Some(t), Some(d)) if t != d => format!("{t} — {d}"),
             (Some(t), _) => t.to_string(),
             (None, Some(d)) => d.to_string(),
-            (None, None) => serde_json::to_string(item).unwrap_or_default(),
+            (None, None) => zenpie_api::json::to_string(item).unwrap_or_default(),
         };
     }
-    serde_json::to_string(item).unwrap_or_default()
+    zenpie_api::json::to_string(item).unwrap_or_default()
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -443,7 +443,7 @@ impl PluginInspectorState {
                 }
 
                 for (k, v) in &nested_objects {
-                    if let Ok(pretty) = serde_json::to_string_pretty(v) {
+                    if let Ok(pretty) = zenpie_api::json::to_string_pretty(v) {
                         let clipped = truncate_chars(
                             &mask_account(&pretty, self.hide_accounts),
                             ACTION_RESULT_JSON_MAX_CHARS,
@@ -463,7 +463,7 @@ impl PluginInspectorState {
                 }
             } else if headline.is_none()
                 && !value.is_null()
-                && let Ok(pretty) = serde_json::to_string_pretty(&value)
+                && let Ok(pretty) = zenpie_api::json::to_string_pretty(&value)
             {
                 let clipped = truncate_chars(
                     &mask_account(&pretty, self.hide_accounts),

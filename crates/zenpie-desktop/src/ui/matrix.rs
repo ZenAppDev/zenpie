@@ -79,6 +79,8 @@ pub struct WorkbenchProps {
     pub peers: Vec<PeerInfo>,
     pub external_skills: Vec<zenpie_api::ExternalSkill>,
     pub external_skills_loading: bool,
+    pub skills_updating: bool,
+    pub auto_update_skills: bool,
     pub current_entry_id: Option<String>,
     pub live_status: Status,
     pub live_message: Option<String>,
@@ -123,6 +125,8 @@ pub enum MatrixSideEffect {
         message: String,
         is_error: bool,
     },
+
+    ToggleAutoUpdateSkills(bool),
 }
 
 #[derive(Default)]
@@ -475,6 +479,12 @@ impl MatrixWorkbenchState {
                 }
                 if header_actions.open_external_skills {
                     open_external_skills = true;
+                }
+                if header_actions.trigger_skills_update {
+                    let _ = props.tx.send(Command::UpdateSkillsSafe);
+                }
+                if let Some(checked) = header_actions.toggle_auto_update_skills {
+                    effects.push(MatrixSideEffect::ToggleAutoUpdateSkills(checked));
                 }
                 if let Some(src) = header_actions.switch_mcp_source {
                     switch_mcp_source = Some(src);

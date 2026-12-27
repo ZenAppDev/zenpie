@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use deser::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use zenpie_api::LogEntry;
 use zenpie_host::wasm::{EventSink, HostKeyPools, LogRecord, LogSink};
+use zenpie_x::json::Value;
 
 pub const MEMORY_LOG_CAPACITY: usize = 500;
 pub const FLUSH_BATCH_THRESHOLD: usize = 64;
@@ -23,7 +23,7 @@ struct DiskLogLine {
     ts: u64,
     plugin: String,
     level: String,
-    #[serde(default)]
+    #[deser(default)]
     target: String,
     message: String,
 }

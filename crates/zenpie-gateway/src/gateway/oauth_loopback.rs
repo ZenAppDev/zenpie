@@ -7,7 +7,6 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -15,6 +14,7 @@ use zenpie_api::{
     OAuthLoopbackPollResponse, OAuthLoopbackStartRequest, OAuthLoopbackStartResponse,
     OAuthLoopbackStatus, paths,
 };
+use zenpie_x::json::json;
 
 use super::Shared;
 use super::admin::{AdminError, AdminResult};
@@ -307,7 +307,7 @@ async fn poll_route(
 async fn cancel_route(
     State(s): State<Arc<Shared>>,
     Path(id): Path<String>,
-) -> AdminResult<serde_json::Value> {
+) -> AdminResult<zenpie_x::json::Value> {
     s.require_local_host()?;
     s.oauth_loopback.cancel(&id);
     Ok(Json(json!({"ok": true})))

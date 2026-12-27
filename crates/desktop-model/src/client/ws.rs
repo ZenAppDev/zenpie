@@ -3,13 +3,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::Message;
 use zenpie_api::{
     ApiError, Event, WsClientFrame, WsServerFrame, decode_ws_server_frame, encode_ws_client_frame,
 };
-use zenpie_x::ws_rpc::{WsDialError, dial_admin_ws, pack_wire, unpack_wire};
+use zenpie_x::ws_rpc::{WsDialError, WsMessage, dial_admin_ws, pack_wire, unpack_wire};
 
 use super::ClientError;
 
@@ -43,7 +41,7 @@ enum EventSink {
 
 struct WsActive {
     id_seq: Arc<AtomicU64>,
-    out_tx: mpsc::Sender<Message>,
+    out_tx: mpsc::Sender<WsMessage>,
     pending: Arc<Mutex<PendingMap>>,
     event_sink: Arc<Mutex<EventSink>>,
     driver: tokio::task::JoinHandle<()>,
@@ -191,7 +189,7 @@ impl WsMux {
             .await
             .map_err(map_dial_error)?;
         let (mut sink, mut stream) = ws_stream.split();
-        let (out_tx, mut out_rx) = mpsc::channel::<Message>(OUT_CHANNEL_CAP);
+        let (out_tx, mut out_rx) = mpsc::channel::<WsMessage>(OUT_CHANNEL_CAP);
         let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
         let event_sink = Arc::new(Mutex::new(EventSink::Buffered(VecDeque::new())));
         let weak_inner = Arc::downgrade(&self.inner);
@@ -207,8 +205,8 @@ impl WsMux {
                 }
             });
             let reason = loop {
-                match tokio::time::timeout(HEARTBEAT_TIMEOUT, stream.next()).await {
-                    Ok(Some(Ok(Message::Binary(bytes)))) => {
+                match tokio::time::timeout(HEARTBEAT_TIMEOUT, stream.recv()).await {
+                    Ok(Ok(Some(WsMessage::Binary(bytes)))) => {
                         let Ok(raw) = unpack_wire(&bytes) else {
                             break "WebSocket 帧解压失败".to_string();
                         };
@@ -231,16 +229,16 @@ impl WsMux {
                             Err(e) => break format!("WebSocket 协议错误：{e}"),
                         }
                     }
-                    Ok(Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)))) => {
+                    Ok(Ok(Some(WsMessage::Ping(_) | WsMessage::Pong(_)))) => {
                         continue;
                     }
-                    Ok(Some(Ok(Message::Close(_)))) | Ok(None) => {
+                    Ok(Ok(Some(WsMessage::Close))) | Ok(Ok(None)) => {
                         break "WebSocket 连接已断开".to_string();
                     }
-                    Ok(Some(Ok(Message::Text(_)))) => {
+                    Ok(Ok(Some(WsMessage::Text(_)))) => {
                         break "WebSocket 收到非预期文本帧".to_string();
                     }
-                    Ok(Some(Err(e))) => break format!("WebSocket 读取失败：{e}"),
+                    Ok(Err(e)) => break format!("WebSocket 读取失败：{e}"),
                     Err(_) => break "实时事件流心跳超时，正在自动重连".to_string(),
                 }
             };
@@ -296,7 +294,7 @@ impl WsMux {
         &self,
     ) -> Option<(
         u64,
-        mpsc::Sender<Message>,
+        mpsc::Sender<WsMessage>,
         Arc<Mutex<PendingMap>>,
         oneshot::Receiver<Result<(u16, Vec<u8>), ClientError>>,
     )> {
@@ -336,7 +334,7 @@ impl WsMux {
                 path: path.to_string(),
                 body: body.clone(),
             });
-            let msg = Message::Binary(pack_wire(raw).into());
+            let msg = WsMessage::Binary(pack_wire(raw));
             if out_tx.send(msg).await.is_err() {
                 pending
                     .lock()

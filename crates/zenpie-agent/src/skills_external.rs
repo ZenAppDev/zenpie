@@ -5,9 +5,9 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
 use zenpie_decl::Assignment;
 use zenpie_host::{Manifest, Slot};
+use zenpie_x::json::{Value, json};
 
 pub use zenpie_api::{
     AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptExternalSkillResult, AdoptMode,
@@ -190,7 +190,7 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
     text[..end].to_string()
 }
 
-fn normalize_skill_slug(raw: &str) -> Result<String, HostError> {
+pub(crate) fn normalize_skill_slug(raw: &str) -> Result<String, HostError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(err("技能标识不能为空"));
@@ -290,7 +290,10 @@ impl DirWalk {
             };
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
-            let entry_count = want_count && name_str != ".git" && name_str != SKILL_MANIFEST;
+            if name_str == ".git" || name_str.eq_ignore_ascii_case(SKILL_MANIFEST) {
+                continue;
+            }
+            let entry_count = want_count;
 
             if is_link_path(&path, &lmeta) {
                 self.is_empty = false;
@@ -578,7 +581,7 @@ pub fn scan_external_skills_with_roots(
                 continue;
             }
 
-            if entry_path.join(SKILL_MANIFEST).exists() {
+            if already_in_library && entry_path.join(SKILL_MANIFEST).exists() {
                 continue;
             }
 
@@ -727,7 +730,7 @@ pub fn remove_invalid_local_skill_under(
             path.display()
         )));
     }
-    if is_registered_name(registered_ids, raw_name) || path.join(SKILL_MANIFEST).exists() {
+    if is_registered_name(registered_ids, raw_name) {
         return Err(err(format!(
             "目录 {} 属于已登记或受管技能，拒绝删除",
             path.display()
@@ -799,7 +802,10 @@ pub fn remove_external_skill_under_roots(
         if !is_symlink && !lmeta.is_dir() {
             return Err(err(format!("路径 {} 不是目录，拒绝删除", path.display())));
         }
-        if !is_symlink && path.join(SKILL_MANIFEST).exists() {
+        if !is_symlink
+            && is_registered_name(registered_ids, raw_name)
+            && path.join(SKILL_MANIFEST).exists()
+        {
             return Err(err(format!(
                 "目录 {} 属于 ZenPie 受管同步目录，拒绝删除",
                 path.display()
@@ -827,7 +833,7 @@ pub fn remove_external_skill_under_roots(
 }
 
 fn upsert_json_by_id(
-    obj: &mut serde_json::Map<String, Value>,
+    obj: &mut zenpie_x::json::Map<String, Value>,
     key: &str,
     id: &str,
     item: Value,
@@ -847,14 +853,86 @@ fn upsert_json_by_id(
     Ok(())
 }
 
+pub(crate) fn detect_github_repository(path: &Path) -> Option<String> {
+    let start = canonical_or_self(path);
+    let mut cur = start.as_path();
+    for _ in 0..6 {
+        let dot_git = cur.join(".git");
+        let config_path = if dot_git.is_dir() {
+            Some(dot_git.join("config"))
+        } else if dot_git.is_file() {
+            fs::read_to_string(&dot_git)
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .find_map(|l| l.trim().strip_prefix("gitdir:"))
+                        .map(|p| p.trim().to_string())
+                })
+                .map(|raw| {
+                    let p = PathBuf::from(raw);
+                    if p.is_absolute() {
+                        p.join("config")
+                    } else {
+                        cur.join(p).join("config")
+                    }
+                })
+        } else {
+            None
+        };
+        if let Some(cfg_path) = config_path
+            && let Ok(text) = fs::read_to_string(&cfg_path)
+            && let Some(repo) = parse_git_config_origin_github(&text)
+        {
+            return Some(repo);
+        }
+        cur = cur.parent()?;
+    }
+    None
+}
+
+fn parse_git_config_origin_github(text: &str) -> Option<String> {
+    let mut in_origin = false;
+    let mut fallback_url = None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let inner = line[1..line.len() - 1].trim();
+            in_origin = inner.eq_ignore_ascii_case("remote \"origin\"");
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=')
+            && k.trim().eq_ignore_ascii_case("url")
+        {
+            let url = v.trim().trim_matches('"');
+            if let Some(repo) = crate::skills_discovery::normalize_github_repo_slug(url) {
+                if in_origin {
+                    return Some(repo);
+                }
+                if fallback_url.is_none() {
+                    fallback_url = Some(repo);
+                }
+            }
+        }
+    }
+    fallback_url
+}
+
+pub(crate) struct AdoptedSkillRecord<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) description: &'a str,
+    pub(crate) managed_rel_path: &'a str,
+    pub(crate) adopted_from_logical: &'a str,
+    pub(crate) git_repository: Option<&'a str>,
+    pub(crate) assignment: &'a Assignment,
+}
+
 pub(crate) fn upsert_adopted_skill_settings(
     mut settings: Value,
-    id: &str,
-    name: &str,
-    description: &str,
-    managed_rel_path: &str,
-    adopted_from_logical: &str,
-    assignment: &Assignment,
+    record: &AdoptedSkillRecord<'_>,
 ) -> Result<Value, HostError> {
     if !settings.is_object() {
         settings = json!({});
@@ -862,27 +940,34 @@ pub(crate) fn upsert_adopted_skill_settings(
     let obj = settings
         .as_object_mut()
         .ok_or_else(|| err("技能设置不是 JSON 对象"))?;
+    let mut source = zenpie_x::json::Map::new();
+    source.insert("kind".into(), json!("local"));
+    source.insert("adopted_from".into(), json!(record.adopted_from_logical));
+    if let Some(repo) = record
+        .git_repository
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        source.insert("git_repository".into(), json!(repo));
+    }
     upsert_json_by_id(
         obj,
         "skills",
-        id,
+        record.id,
         json!({
-            "id": id,
-            "name": name,
-            "summary": description,
+            "id": record.id,
+            "name": record.name,
+            "summary": record.description,
             "origin": "local",
-            "path": managed_rel_path,
-            "source": {
-                "kind": "local",
-                "adopted_from": adopted_from_logical,
-            },
+            "path": record.managed_rel_path,
+            "source": Value::Object(source),
         }),
     )?;
     upsert_json_by_id(
         obj,
         "assignments",
-        id,
-        zenpie_x::json::to_value(assignment).map_err(io_err)?,
+        record.id,
+        zenpie_x::json::to_value(record.assignment).map_err(io_err)?,
     )?;
     Ok(settings)
 }

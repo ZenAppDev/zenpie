@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 use zenpie_x::crypto::sha256_hex;
 
 use super::skill::stream_hash_and_probe;
@@ -16,27 +16,27 @@ const BLOBS_SUBDIR: &str = "blobs";
 pub(super) struct SnapshotEntry {
     pub(super) path: String,
     pub(super) real: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub(super) before: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub(super) before_blob: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub(super) before_sha256: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub(super) after_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct SnapshotFile {
-    #[serde(default)]
+    #[deser(default)]
     pub(super) schema_version: u32,
     pub(super) id: String,
     pub(super) agent: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub(super) entries: Vec<SnapshotEntry>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub(super) changes: Vec<FileChange>,
-    #[serde(default)]
+    #[deser(default)]
     pub(super) created_dirs: Vec<PathBuf>,
 }
 

@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::State;
-use serde_json::Value;
 use zenpie_agent::LocalHost;
 use zenpie_api::{
     McpServerInfo, ModelPolicyDto, PeerInfo, PluginInfo, PluginState, PoolStatus,
     ProviderModelsResponse, ReflectedToolInfo,
 };
+use zenpie_x::json::Value;
 
 use super::progressive::build_agent_mcp_description;
 use super::skills::SharedSkillsCatalog;

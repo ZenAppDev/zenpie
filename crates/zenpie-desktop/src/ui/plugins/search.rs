@@ -28,8 +28,6 @@ pub(super) struct PluginsShellUiState {
     pub(super) last_closing_row: Option<InstalledPluginRow>,
     pub(super) sources: SourcesDrawerState,
     pub(super) inspector: Option<PluginInspectorState>,
-    pub(super) inspector_seq: u64,
-    pub(super) inspector_instance_id: Option<u64>,
     pub(super) approval_checksums_expanded: bool,
     pub(super) approval_checksums_key: Option<String>,
 }
@@ -48,8 +46,6 @@ impl PluginsShellUiState {
             last_closing_row: None,
             sources: SourcesDrawerState::default(),
             inspector: None,
-            inspector_seq: 0,
-            inspector_instance_id: None,
             approval_checksums_expanded: false,
             approval_checksums_key: None,
         }

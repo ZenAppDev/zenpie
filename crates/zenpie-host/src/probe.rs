@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
 const CRASH_THRESHOLD: usize = 3;

@@ -1,7 +1,7 @@
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PageLayout {
     #[default]
@@ -9,6 +9,6 @@ pub enum PageLayout {
     GridCards,
     FormSettings,
     Dashboard,
-    #[serde(other)]
+    #[deser(other)]
     Unknown,
 }

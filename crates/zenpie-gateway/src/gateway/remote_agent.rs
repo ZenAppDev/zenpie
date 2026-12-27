@@ -8,12 +8,12 @@ use axum::Router;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get};
-use serde_json::{Value, json};
 use zenpie_api::{
     AgentPoliciesDto, AgentRulesDto, Assignment, RemoteSkillMarkdownResponse, RemoteSkillSummary,
     RemoteSkillsResponse, paths,
 };
 use zenpie_host::Slot;
+use zenpie_x::json::{Value, json};
 use zenpie_x::sync::{canonical_json_bytes, normalize_lf};
 use zenpie_x::{atomic_write, atomic_write_restricted};
 
@@ -226,14 +226,14 @@ async fn put_agent_policies(
 
 pub(crate) fn read_agent_settings_map(
     s: &Shared,
-) -> Result<serde_json::Map<String, Value>, AdminError> {
+) -> Result<zenpie_x::json::Map<String, Value>, AdminError> {
     let path = agent_settings_path(s);
     match fs::read_to_string(&path) {
         Ok(raw) => zenpie_x::json::from_str::<Value>(&raw)
             .ok()
             .and_then(|mut v| v.as_object_mut().map(std::mem::take))
             .ok_or_else(|| internal_err("agent-settings.json 格式无效")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(zenpie_x::json::Map::new()),
         Err(e) => Err(internal_err(format!("读取 agent-settings.json 失败：{e}"))),
     }
 }
@@ -288,7 +288,7 @@ fn read_skills_lock(s: &Shared) -> Option<Value> {
 
 fn resolve_skills_plugin_id_with_lock(
     s: &Shared,
-    settings_map: &serde_json::Map<String, Value>,
+    settings_map: &zenpie_x::json::Map<String, Value>,
     lock_val: Option<&Value>,
 ) -> Option<String> {
     if let Some(skills_obj) = lock_val
@@ -325,7 +325,7 @@ fn resolve_skills_plugin_id_with_lock(
 
 pub(crate) fn resolve_skills_plugin_id(
     s: &Shared,
-    settings_map: &serde_json::Map<String, Value>,
+    settings_map: &zenpie_x::json::Map<String, Value>,
 ) -> Option<String> {
     let lock_val = read_skills_lock(s);
     resolve_skills_plugin_id_with_lock(s, settings_map, lock_val.as_ref())
@@ -473,7 +473,7 @@ pub(crate) fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse
 
 fn write_hub_default(
     s: &Shared,
-    mut update: impl FnMut(&mut serde_json::Map<String, Value>),
+    mut update: impl FnMut(&mut zenpie_x::json::Map<String, Value>),
 ) -> Result<(), AdminError> {
     let mut root = read_agent_settings_map(s)?;
     root.remove("");

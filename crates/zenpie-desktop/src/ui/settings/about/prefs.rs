@@ -61,7 +61,7 @@ impl ShellView {
             if ota_pref_row(
                 ui,
                 &p,
-                "启动与每日自动检查更新",
+                "启动与每小时自动检查更新",
                 "发现新版本时在顶部栏给出轻提示，不打断工作",
                 &mut prefs.auto_check,
             ) {
@@ -114,6 +114,17 @@ impl ShellView {
                 "自动更新常规插件",
                 "每 15 分钟自动检查插件更新，自动升级未锁定且无新增权限的插件，新增权限仍需手动确认",
                 &mut prefs.auto_update_plugins,
+            ) {
+                prefs_changed = true;
+            }
+            hairline_h(ui, &p);
+
+            if ota_pref_row(
+                ui,
+                &p,
+                "自动更新技能",
+                "每 30 分钟自动检查 Git 技能更新，并自动关联同名 Git 技能（无新增风险提示时静默升级）",
+                &mut prefs.auto_update_skills,
             ) {
                 prefs_changed = true;
             }

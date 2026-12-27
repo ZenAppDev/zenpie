@@ -93,26 +93,26 @@ impl PluginError {
         Self::new(ErrorCode::InvalidInput, message)
     }
 
-    pub fn to_wire(&self) -> serde_json::Value {
-        serde_json::json!({
+    pub fn to_wire(&self) -> zenpie_x::json::Value {
+        zenpie_x::json::json!({
             "code": self.code.as_wit(),
             "message": self.message,
             "retry-after-ms": self.retry_after_ms,
         })
     }
 
-    pub fn from_wire(value: &serde_json::Value) -> Self {
+    pub fn from_wire(value: &zenpie_x::json::Value) -> Self {
         let code = value
             .get("code")
-            .and_then(serde_json::Value::as_str)
+            .and_then(zenpie_x::json::Value::as_str)
             .map_or(ErrorCode::Internal, ErrorCode::from_wit);
         let message = value
             .get("message")
-            .and_then(serde_json::Value::as_str)
+            .and_then(zenpie_x::json::Value::as_str)
             .map_or_else(|| value.to_string(), str::to_string);
         let retry_after_ms = value
             .get("retry-after-ms")
-            .and_then(serde_json::Value::as_u64);
+            .and_then(zenpie_x::json::Value::as_u64);
         Self {
             code,
             message,

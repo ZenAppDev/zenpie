@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde_json::Value;
 use zenpie_api::{RequestPhase, TraceToolCall};
+use zenpie_x::json::Value;
 
 pub(in crate::gateway::inference) use self::eval::extract_served_model_from_bytes;
 use self::eval::{

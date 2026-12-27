@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
-use serde_json::Value;
+use zenpie_x::json::Value;
 
 use crate::bus::{BusError, CallContext, ErrorCode, PluginError, Retired, SlotBus};
 use crate::probe::CrashGuard;
@@ -136,10 +136,7 @@ pub struct LoadedInfo {
 
 #[derive(Debug)]
 pub struct ReloadReport {
-    pub old_generation: u64,
     pub new_generation: u64,
-    pub drained: bool,
-    pub old_module: Option<WeakModule>,
 }
 
 struct Shared {
@@ -611,16 +608,12 @@ impl Loader {
     ) -> Result<ReloadReport, LoadError> {
         self.preflight(dir, candidate)?;
         let manifest = candidate.manifest.clone();
-        let (old_generation, old_module, old_active) = {
+        let old_active = {
             let plugins = lock_m(&self.plugins);
             let old = plugins.get(&manifest.id).ok_or_else(|| {
                 LoadError::Instantiate(format!("插件 `{}` 未上线，无法重载", manifest.id))
             })?;
-            (
-                old.generation,
-                old.cell.get().map(|p| p.module().downgrade()),
-                Arc::clone(&old.volatile_active),
-            )
+            Arc::clone(&old.volatile_active)
         };
         let new_active = Arc::new(RwLock::new(true));
         let plugin = if manifest.kind == PluginKind::Wasm {
@@ -650,14 +643,9 @@ impl Loader {
             cell,
             new_active,
         );
-        let drained = self.retire(retired, previous).await;
+        let _ = self.retire(retired, previous).await;
         self.shared.prune_dead_modules();
-        Ok(ReloadReport {
-            old_generation,
-            new_generation,
-            drained,
-            old_module,
-        })
+        Ok(ReloadReport { new_generation })
     }
 
     pub async fn deactivate(&self, plugin_id: &str) -> bool {

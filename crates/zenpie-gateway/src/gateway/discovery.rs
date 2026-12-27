@@ -8,7 +8,6 @@ pub(crate) use self::stage::admin_routes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
-use serde_json::{Value, json};
 use zenpie_api::{
     CacheMode, DiscoveredPlugin, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse,
     RegistryEntryInfo, RegistrySlot, SourceSyncInfo,
@@ -19,6 +18,7 @@ use zenpie_host::discovery::{
     Sources, UpdateStatus, UpdateSummaryCache, cleanup_staging_dirs, read_manifest,
 };
 use zenpie_x::dirs::Dirs;
+use zenpie_x::json::{Value, json};
 use zenpie_x::remove_dir_all_resilient;
 
 use super::state::host_version;

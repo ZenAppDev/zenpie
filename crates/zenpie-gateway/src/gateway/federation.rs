@@ -7,14 +7,14 @@ use crate::gateway::Json;
 use axum::Router;
 use axum::extract::{Path as UrlPath, State};
 use axum::routing::{get, post};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use deser::{Deserialize, Serialize};
 use zenpie_api::{
     AddPeerRequest, FederationCatalog, NetworkZone, PeerHealth, PeerInfo, UpdatePeerRequest,
     federation_headers, paths,
 };
 use zenpie_core::config::{GatewayConfig, PeerRecord, validate_peer_url};
 use zenpie_core::crypto::generate_secret;
+use zenpie_x::json::{Value, json};
 
 use super::admin::AdminError;
 use super::{GatewayError, Shared};
@@ -98,7 +98,7 @@ impl PeerRuntime {
 pub(crate) struct PeerManager {
     epoch: std::sync::atomic::AtomicU64,
     states: Mutex<BTreeMap<String, PeerRuntime>>,
-    clients: Mutex<BTreeMap<String, Arc<reqwest::Client>>>,
+    clients: Mutex<BTreeMap<String, Arc<zenpie_x::http::Client>>>,
     keys: Mutex<BTreeMap<String, (String, String)>>,
 }
 
@@ -116,7 +116,9 @@ impl PeerManager {
         self.states.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn lock_clients(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<reqwest::Client>>> {
+    fn lock_clients(
+        &self,
+    ) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<zenpie_x::http::Client>>> {
         self.clients.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -145,7 +147,7 @@ impl PeerManager {
         dirs: &zenpie_x::dirs::Dirs,
         global: &zenpie_core::config::NetSettings,
         peer: &PeerRecord,
-    ) -> Result<Arc<reqwest::Client>, GatewayError> {
+    ) -> Result<Arc<zenpie_x::http::Client>, GatewayError> {
         let cached = self.lock_clients().get(&peer.id).cloned();
         if let Some(cached) = cached {
             return Ok(cached);
@@ -224,7 +226,7 @@ impl PeerManager {
 }
 
 fn is_loopback_peer_url(raw_url: &str) -> bool {
-    let Ok(parsed) = reqwest::Url::parse(raw_url.trim()) else {
+    let Ok(parsed) = zenpie_x::url::Url::parse(raw_url.trim()) else {
         return false;
     };
     let Some(host) = parsed.host_str() else {
@@ -245,7 +247,7 @@ pub(crate) fn build_peer_http(
     dirs: &zenpie_x::dirs::Dirs,
     global: &zenpie_core::config::NetSettings,
     peer: &PeerRecord,
-) -> Result<reqwest::Client, GatewayError> {
+) -> Result<zenpie_x::http::Client, GatewayError> {
     let (proxy, no_proxy, network) = match peer.proxy.as_deref().map(str::trim) {
         Some("direct") => (None, true, None),
         Some(p) if !p.is_empty() && p != "inherit" => (Some(p.to_string()), false, None),
@@ -314,7 +316,7 @@ fn to_peer_info(rec: &PeerRecord, rt: &PeerRuntime) -> PeerInfo {
 
 async fn fetch_peer_catalog(
     self_instance_id: &str,
-    client: &reqwest::Client,
+    client: &zenpie_x::http::Client,
     inference_url: &str,
     api_key: &str,
 ) -> Result<(FederationCatalog, u64), (PeerHealth, String)> {

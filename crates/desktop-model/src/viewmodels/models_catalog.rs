@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
 use zenpie_api::{
     KeyPoolSpec, PeerInfo, PluginUiDescribe, PoolKeyStatus, PoolStatus, ProviderCapabilityInfo,
     ProviderDescriptorInfo, ProviderModelsEntry, ProviderQuotaResponse,
 };
 use zenpie_decl::FieldKind;
+use zenpie_x::json::Value;
 
 pub use super::models_capabilities::{
     canonical_provider_protocol_key, push_unique_protocol, resolve_custom_instance_protocols,

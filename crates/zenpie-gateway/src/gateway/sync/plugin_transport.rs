@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use serde_json::{Map, Value, json};
 use zenpie_api::{SyncBackendUiHints, SyncTestResult};
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
+use zenpie_x::json::{Map, Value, json};
 use zenpie_x::sync::{
     ConflictEntry, ConflictResolution, FileStatus, SyncConfig, SyncConflictPolicy, SyncError,
     SyncManifest, ThreeWayPlan, is_hard_excluded, parse_repo_slug, sha256_hex,

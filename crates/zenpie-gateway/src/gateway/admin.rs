@@ -17,11 +17,11 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use serde_json::{Value, json};
 use zenpie_api::{ADMIN_HEADER, ApiError, ConfirmRequest, Status, paths};
 use zenpie_core::crypto::{hash_secret, verify_secret_hash};
 use zenpie_core::router::RouterConfig;
 use zenpie_host::wasm::{CallError, unwrap_result};
+use zenpie_x::json::{Value, json};
 
 use self::config_routes::{
     add_zone_profile, clear_cache, clear_logs, flush_observer, get_grants, get_model_policy,
@@ -178,7 +178,6 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             get(get_web_search_policy).put(put_web_search_policy),
         )
         .route("/api/v1/observers/{id}/flush", post(flush_observer))
-        .route(paths::MODELS_DETAILED, get(models_detailed))
         .route(
             "/api/v1/plugins/{id}/curated-meta/{kind}",
             get(plugin_curated_meta),
@@ -446,9 +445,9 @@ async fn shutdown(State(s): State<Arc<Shared>>) -> Json<Value> {
     Json(json!({"ok": true}))
 }
 
-#[derive(serde::Deserialize, Default)]
+#[derive(deser::Deserialize, Default)]
 struct CuratedMetaQuery {
-    #[serde(default)]
+    #[deser(default)]
     base_url: Option<String>,
 }
 
@@ -531,7 +530,7 @@ pub(crate) async fn invoke_plugin_action_any(
 async fn plugin_curated_meta(
     State(s): State<Arc<Shared>>,
     Path((id, kind)): Path<(String, String)>,
-    axum::extract::Query(q): axum::extract::Query<CuratedMetaQuery>,
+    crate::gateway::Query(q): crate::gateway::Query<CuratedMetaQuery>,
 ) -> AdminResult<Value> {
     match kind.as_str() {
         "mcp_curated" => Ok(Json(
@@ -577,10 +576,4 @@ async fn plugin_curated_meta(
 
 pub(crate) async fn build_detailed_models(s: &Shared) -> Vec<zenpie_api::InferenceModelItem> {
     super::inference::catalog::detailed_models_for_admin(s, None).await
-}
-
-async fn models_detailed(
-    State(s): State<Arc<Shared>>,
-) -> Json<Vec<zenpie_api::InferenceModelItem>> {
-    Json(build_detailed_models(&s).await)
 }

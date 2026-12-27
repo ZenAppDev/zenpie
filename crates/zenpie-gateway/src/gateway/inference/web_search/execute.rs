@@ -3,9 +3,9 @@ use std::sync::Arc;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use futures_util::future::join_all;
-use serde_json::{Value, json};
 use zenpie_host::bus::{CallContext, PluginError};
 use zenpie_host::wasm::{Body, CallOutput, WasmPlugin, unwrap_result};
+use zenpie_x::json::{Value, json};
 
 use super::{
     InboundWebSearchInfo, MAX_EMULATED_ROUNDS, SearchCallMeta, mint_synthetic_search_id,

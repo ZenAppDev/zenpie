@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use serde_json::Value;
+use zenpie_x::json::Value;
 
 use super::body::Body;
 use crate::Capabilities;
@@ -75,7 +75,7 @@ impl HttpPolicy {
         caps: &Capabilities,
         granted: &[String],
     ) -> Result<(), PluginError> {
-        let parsed = reqwest::Url::parse(url)
+        let parsed = zenpie_x::url::Url::parse(url)
             .map_err(|e| PluginError::invalid_input(format!("URL 不合法：{e}")))?;
         match parsed.scheme() {
             "https" | "http" => {}

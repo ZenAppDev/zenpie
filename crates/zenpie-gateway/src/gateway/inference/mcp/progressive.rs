@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
 use zenpie_decl::LoadMode;
 use zenpie_host::Slot;
+use zenpie_x::json::{Value, json};
 
 use super::CatalogEntry;
 use crate::gateway::Shared;

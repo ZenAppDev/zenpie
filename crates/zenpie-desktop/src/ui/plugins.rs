@@ -215,7 +215,6 @@ impl ShellView {
         self.inspected_plugin_id = None;
         with_plugins_ui_mut(self, |st| {
             st.inspector = None;
-            st.inspector_instance_id = None;
         });
     }
 
@@ -356,7 +355,6 @@ impl ShellView {
         if inspected_row.is_none() {
             with_plugins_ui_mut(self, |st| {
                 st.inspector = None;
-                st.inspector_instance_id = None;
             });
         }
 
@@ -488,13 +486,21 @@ impl ShellView {
                         }
                         match section {
                             PluginSection::Installed => {
-                                let mut auto_upd = auto_update_plugins;
-                                ui.row().items_center().gap(6.0).show(|ui| {
-                                    label(ui, type_scale::SUB, p.text_secondary, "自动更新插件");
-                                    if ui.switch(&mut auto_upd, "").changed() {
-                                        row1_action = Some(Row1Action::ToggleAutoUpdate(auto_upd));
-                                    }
-                                });
+                                if !self.is_remote_workspace() {
+                                    let mut auto_upd = auto_update_plugins;
+                                    ui.row().items_center().gap(6.0).show(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::SUB,
+                                            p.text_secondary,
+                                            "自动更新插件",
+                                        );
+                                        if ui.switch(&mut auto_upd, "").changed() {
+                                            row1_action =
+                                                Some(Row1Action::ToggleAutoUpdate(auto_upd));
+                                        }
+                                    });
+                                }
                             }
                             PluginSection::Marketplace => {
                                 let mut hide_inst = hide_installed;

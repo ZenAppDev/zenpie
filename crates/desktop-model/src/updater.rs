@@ -7,9 +7,8 @@ pub use zenpie_api::{OtaChannelDto, OtaPreferencesDto, OtaSnapshotDto};
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ota::replace::spawn_apply_helper;
 pub use zenpie_x::ota::{
-    DEFAULT_IDLE_AUTO_UPDATE_SECS, ExternalPackageManager, IdleAutoUpdateCheck,
-    IdleAutoUpdateGuard, OtaError, OtaPhase, OtaStatus, PendingUpdate, ReleaseOffer, SemVer,
-    UpdateChannel, UpdatePreferences, UpdateState,
+    DEFAULT_IDLE_AUTO_UPDATE_SECS, ExternalPackageManager, IdleAutoUpdateCheck, OtaError, OtaPhase,
+    OtaStatus, PendingUpdate, ReleaseOffer, SemVer, UpdateChannel, UpdatePreferences, UpdateState,
 };
 use zenpie_x::ota::{
     cleanup_previous_binaries, cleanup_stale_stages, detect_external_package_manager,
@@ -20,10 +19,7 @@ use crate::daemonctl::stop_local_daemon_blocking;
 
 static OTA_APPLY_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
-type OtaChangedHook = Arc<dyn Fn() + Send + Sync>;
-
 static GUI_UI_BUSY_FLAG: OnceLock<RwLock<Option<Arc<AtomicBool>>>> = OnceLock::new();
-static LOCAL_OTA_CHANGED_HOOK: OnceLock<RwLock<Option<OtaChangedHook>>> = OnceLock::new();
 
 pub fn register_gui_ui_busy(flag: Arc<AtomicBool>) {
     let slot = GUI_UI_BUSY_FLAG.get_or_init(|| RwLock::new(None));
@@ -38,23 +34,6 @@ pub fn is_gui_ui_busy() -> bool {
         .and_then(|slot| slot.read().ok())
         .and_then(|guard| guard.as_ref().map(|f| f.load(Ordering::Acquire)))
         .unwrap_or(false)
-}
-
-pub fn register_ota_changed_notifier(notifier: Arc<dyn Fn() + Send + Sync>) {
-    let slot = LOCAL_OTA_CHANGED_HOOK.get_or_init(|| RwLock::new(None));
-    if let Ok(mut guard) = slot.write() {
-        *guard = Some(notifier);
-    }
-}
-
-pub fn notify_local_ota_changed() {
-    let hook = LOCAL_OTA_CHANGED_HOOK
-        .get()
-        .and_then(|slot| slot.read().ok())
-        .and_then(|guard| guard.clone());
-    if let Some(cb) = hook {
-        cb();
-    }
 }
 
 pub fn is_ota_apply_in_progress() -> bool {
@@ -165,8 +144,13 @@ pub fn ota_snapshot_from_dto(dto: OtaSnapshotDto) -> super::session::OtaSnapshot
         auto_download: dto.prefs.auto_download,
         auto_apply_when_idle: dto.prefs.auto_apply,
         auto_update_plugins: dto.prefs.auto_update_plugins,
+        auto_update_skills: dto.prefs.auto_update_skills,
     };
-    let state = match dto.state.get("kind").and_then(serde_json::Value::as_str) {
+    let state = match dto
+        .state
+        .get("kind")
+        .and_then(zenpie_x::json::Value::as_str)
+    {
         Some("checking") => UpdateState::Checking,
         Some("available") => dto
             .state
@@ -177,7 +161,7 @@ pub fn ota_snapshot_from_dto(dto: OtaSnapshotDto) -> super::session::OtaSnapshot
             let version = dto
                 .state
                 .get("version")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .unwrap_or_default()
                 .to_string();
             UpdateState::Downloading { version }
@@ -186,18 +170,18 @@ pub fn ota_snapshot_from_dto(dto: OtaSnapshotDto) -> super::session::OtaSnapshot
             let version = dto
                 .state
                 .get("version")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .unwrap_or_default()
                 .to_string();
             let notes = dto
                 .state
                 .get("notes")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .map(str::to_string);
             let notes_url = dto
                 .state
                 .get("notes_url")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .map(str::to_string);
             UpdateState::Ready(zenpie_x::ota::PreparedUpdate {
                 version: version.clone(),
@@ -220,14 +204,25 @@ pub fn ota_snapshot_from_dto(dto: OtaSnapshotDto) -> super::session::OtaSnapshot
             let msg = dto
                 .state
                 .get("message")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .unwrap_or("更新失败")
                 .to_string();
             UpdateState::Failed(msg)
         }
         _ => UpdateState::Idle,
     };
-    let status: OtaStatus = zenpie_x::json::from_value(dto.status).unwrap_or_default();
+    let mut status: OtaStatus = zenpie_x::json::from_value(dto.status).unwrap_or_default();
+    if let UpdateState::Downloading { ref version } = state
+        && let Some((done, total)) = dto.download_progress
+    {
+        status.downloaded_bytes = done;
+        status.total_bytes = total;
+        status.phase = OtaPhase::Downloading {
+            version: version.clone(),
+            downloaded_bytes: done,
+            total_bytes: total,
+        };
+    }
     super::session::OtaSnapshot {
         prefs,
         state,
@@ -247,5 +242,6 @@ pub fn ota_prefs_to_dto(prefs: &UpdatePreferences) -> OtaPreferencesDto {
         auto_download: prefs.auto_download,
         auto_apply: prefs.auto_apply_when_idle,
         auto_update_plugins: prefs.auto_update_plugins,
+        auto_update_skills: prefs.auto_update_skills,
     }
 }

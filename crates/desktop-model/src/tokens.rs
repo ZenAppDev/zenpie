@@ -1,4 +1,7 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+use deser::{Deserialize, Serialize};
 
 pub mod fonts;
 mod surfaces;
@@ -36,8 +39,11 @@ pub struct ShadowLayerSpec {
     pub alpha: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[deser(
+    serialize_as = deser::adapters::DisplayFromStr,
+    deserialize_as = deser::adapters::DefaultOnError<deser::adapters::DisplayFromStr>
+)]
 pub enum ThemePreset {
     #[default]
     GoogleBlue,
@@ -52,10 +58,17 @@ pub enum ThemePreset {
     ForestMoss,
 }
 
-impl<'de> Deserialize<'de> for ThemePreset {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Ok(Self::parse(&raw).unwrap_or_default())
+impl fmt::Display for ThemePreset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_key())
+    }
+}
+
+impl FromStr for ThemePreset {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or("unknown theme preset")
     }
 }
 
@@ -158,7 +171,7 @@ impl ThemePreset {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum AppearanceMode {
     System,
     #[default]

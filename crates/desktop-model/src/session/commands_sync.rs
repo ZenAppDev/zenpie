@@ -55,7 +55,7 @@ async fn run_external_cleanup(
     tx: &UnboundedSender<Update>,
     err_prefix: &str,
     req: ExternalSkillCleanupRequest,
-    on_ok: impl FnOnce(serde_json::Value) -> String,
+    on_ok: impl FnOnce(zenpie_x::json::Value) -> String,
 ) {
     match rt.admin.cleanup_external_skill(&req).await {
         Ok(val) => {
@@ -376,6 +376,69 @@ pub async fn dispatch_sync_and_io_command(
                 spawn_external_skills_scan(&rt.admin, tx);
             }
         }
+        Command::UpdateSkillsSafe => {
+            if rt
+                .skills_update_in_flight
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+            {
+                send_notice(tx, "正在检查技能更新，请稍候…");
+            } else {
+                let flag = std::sync::Arc::clone(&rt.skills_update_in_flight);
+                let admin = rt.local_admin.clone();
+                let matrix = rt.matrix.clone();
+                let is_local = rt.active_workspace.is_local();
+                let tx = tx.clone();
+                let _ = tx.send(Update::SkillsUpdating(true));
+                tokio::spawn(async move {
+                    struct Guard(
+                        std::sync::Arc<std::sync::atomic::AtomicBool>,
+                        UnboundedSender<Update>,
+                    );
+                    impl Drop for Guard {
+                        fn drop(&mut self) {
+                            self.0.store(false, std::sync::atomic::Ordering::Release);
+                            let _ = self.1.send(Update::SkillsUpdating(false));
+                        }
+                    }
+                    let _guard = Guard(flag, tx.clone());
+                    match admin.update_skills_safe().await {
+                        Ok(res) => {
+                            let bound = res.bound.len();
+                            let updated = res.updated.len();
+                            let review = res.needs_review.len();
+                            let failed = res.failed.len();
+                            if is_local && (bound > 0 || updated > 0) {
+                                if let Ok(s) = snapshot(&admin, &matrix).await {
+                                    let _ = tx.send(s);
+                                }
+                                spawn_external_skills_scan(&admin, &tx);
+                            }
+                            let msg = match (bound, updated, review, failed) {
+                                (0, 0, 0, 0) => "所有技能均已是最新版本".into(),
+                                _ => {
+                                    let mut parts = Vec::new();
+                                    if bound > 0 {
+                                        parts.push(format!("已关联 {bound} 个 Git 技能"));
+                                    }
+                                    if updated > 0 {
+                                        parts.push(format!("已更新 {updated} 个技能"));
+                                    }
+                                    if review > 0 {
+                                        parts.push(format!("{review} 个更新需手动审阅"));
+                                    }
+                                    if failed > 0 {
+                                        parts.push(format!("{failed} 个检查失败"));
+                                    }
+                                    parts.join("，")
+                                }
+                            };
+                            send_notice(&tx, msg);
+                        }
+                        Err(e) => send_err(&tx, format!("检查技能更新失败：{e}")),
+                    }
+                });
+            }
+        }
         Command::AdoptExternalSkill(req) => dispatch_adopt_external_skill(rt, req, tx).await,
         Command::RemoveBrokenExternalLink(path) => {
             let display = path.display().to_string();
@@ -409,7 +472,7 @@ pub async fn dispatch_sync_and_io_command(
                 |val| {
                     let count = val
                         .get("removed")
-                        .and_then(serde_json::Value::as_u64)
+                        .and_then(zenpie_x::json::Value::as_u64)
                         .unwrap_or(1);
                     if count > 1 {
                         format!("已删除未纳管技能「{label}」（清理 {count} 处路径）")
@@ -599,7 +662,6 @@ pub async fn dispatch_sync_and_io_command(
             }
         }
         Command::CloseForTray => {
-            rt.closing_for_tray = true;
             return CommandFlow::Break;
         }
         _ => {}

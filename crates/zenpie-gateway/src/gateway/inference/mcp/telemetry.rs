@@ -1,8 +1,8 @@
-use serde_json::{Map, Value, json};
 use zenpie_api::{
     BillingMode, ModelPricing, ProviderModelItem, RequestTrace, TraceHop, UsageCostBreakdown,
     UsageCostInput, UsagePurpose, calculate_usage_cost,
 };
+use zenpie_x::json::{Map, Value, json};
 
 use super::CatalogEntry;
 use crate::gateway::Shared;

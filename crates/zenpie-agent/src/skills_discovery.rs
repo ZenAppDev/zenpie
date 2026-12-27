@@ -2,10 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-use reqwest::{Client, Response, Url};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use deser::{Deserialize, Serialize};
 use zenpie_x::crypto::sha256_hex;
+use zenpie_x::http::{Client, Response};
+use zenpie_x::json::Value;
+use zenpie_x::url::Url;
 
 pub use zenpie_api::{SearchHit, SearchPage};
 
@@ -33,7 +34,7 @@ fn valid_github_ident(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-fn valid_owner_repo(s: &str) -> bool {
+pub(crate) fn valid_owner_repo(s: &str) -> bool {
     let mut parts = s.trim().split('/');
     let Some(owner) = parts.next() else {
         return false;
@@ -44,13 +45,48 @@ fn valid_owner_repo(s: &str) -> bool {
     parts.next().is_none() && valid_github_ident(owner) && valid_github_ident(repo)
 }
 
+pub(crate) fn normalize_github_repo_slug(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let rest = if let Some(r) = trimmed.strip_prefix("git@github.com:") {
+        r
+    } else if let Some(r) = trimmed
+        .strip_prefix("https://github.com/")
+        .or_else(|| trimmed.strip_prefix("http://github.com/"))
+        .or_else(|| trimmed.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| trimmed.strip_prefix("git://github.com/"))
+        .or_else(|| trimmed.strip_prefix("github.com/"))
+    {
+        r
+    } else if !trimmed.contains("://") && !trimmed.contains('@') && !trimmed.contains(':') {
+        trimmed
+    } else {
+        return None;
+    };
+    let rest = rest
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(rest)
+        .trim_matches('/');
+    let mut parts = rest.split('/');
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    let slug = format!("{owner}/{repo}");
+    valid_owner_repo(&slug).then_some(slug)
+}
+
 fn raw_github_url(owner: &str, repo: &str, sha: &str, path: &str) -> Url {
-    let mut url = Url::parse("https://raw.githubusercontent.com/").expect("固定 GitHub HTTPS 主机");
-    url.path_segments_mut()
-        .expect("分层 URL")
-        .pop_if_empty()
-        .extend([owner, repo, sha].into_iter().chain(path.split('/')));
-    url
+    let encoded_path = [owner, repo, sha]
+        .into_iter()
+        .chain(path.split('/'))
+        .map(zenpie_x::percent_encode)
+        .collect::<Vec<_>>()
+        .join("/");
+    Url::parse(&format!("https://raw.githubusercontent.com/{encoded_path}"))
+        .expect("固定 GitHub HTTPS 主机")
 }
 
 pub(super) fn portable_part(value: &str) -> bool {
@@ -92,20 +128,6 @@ fn hidden(c: char) -> bool {
                 | '\u{2060}'..='\u{206f}'
                 | '\u{feff}'
         )
-}
-
-pub fn review_text(text: &str) -> String {
-    use std::fmt::Write as _;
-
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if hidden(c) && !matches!(c, '\n' | '\r' | '\t') {
-            let _ = write!(out, "⟦U+{:04X}⟧", u32::from(c));
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn portable_path(path: &str) -> bool {
@@ -162,20 +184,20 @@ pub(super) fn parse_plugin_search_page(value: Value) -> Result<Option<SearchPage
 #[derive(Debug, Clone, Deserialize)]
 struct PluginBlob {
     path: String,
-    #[serde(default)]
+    #[deser(default)]
     size: Option<usize>,
-    #[serde(default)]
+    #[deser(default)]
     executable: bool,
-    #[serde(default)]
+    #[deser(default)]
     mode: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct PluginCandidate {
     subpath: String,
-    #[serde(default)]
+    #[deser(default)]
     blobs: Vec<PluginBlob>,
 }
 
@@ -184,9 +206,9 @@ struct PluginDiscoverPayload {
     owner: String,
     repo: String,
     commit_sha: String,
-    #[serde(default)]
+    #[deser(default)]
     source_id: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     source_label: Option<String>,
     candidates: Vec<PluginCandidate>,
 }
@@ -213,6 +235,10 @@ pub struct RepositorySkills {
 impl RepositorySkills {
     pub fn repository(&self) -> String {
         format!("https://github.com/{}/{}", self.owner, self.repo)
+    }
+
+    pub(crate) fn repository_slug(&self) -> String {
+        format!("{}/{}", self.owner, self.repo)
     }
 
     pub fn commit(&self) -> &str {
@@ -298,9 +324,9 @@ pub struct Finding {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Metadata {
     pub(super) name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub(super) source_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub(super) source_label: Option<String>,
     pub(super) summary: String,
     pub(super) repository: String,
@@ -325,6 +351,14 @@ impl Review {
 
     pub fn sha256(&self) -> &str {
         &self.metadata.content_sha256
+    }
+
+    pub(crate) fn summary(&self) -> &str {
+        &self.metadata.summary
+    }
+
+    pub(crate) fn repository(&self) -> &str {
+        &self.metadata.repository
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &str> {
@@ -436,7 +470,7 @@ pub(crate) fn audit(path: &str, file: &str, executable: bool, findings: &mut Vec
     }
 }
 
-pub(super) fn directory_digest(hashes: &BTreeMap<String, String>) -> String {
+pub(crate) fn directory_digest(hashes: &BTreeMap<String, String>) -> String {
     sha256_hex(&zenpie_x::json::to_vec(hashes).expect("字符串映射可编码为 JSON"))
 }
 

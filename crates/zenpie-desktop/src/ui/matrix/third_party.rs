@@ -1,5 +1,5 @@
 use crate::ui::plugins::decl_action_form::DeclActionFormState;
-use serde_json::Map;
+use zenpie_api::json::Map;
 use zenpie_decl::ActionSpec;
 
 pub struct ThirdPartyPendingAction {
@@ -216,7 +216,7 @@ impl ShellView {
                 let _ = live.tx.send(Command::InvokePluginAction {
                     plugin_id: plugin.to_string(),
                     action_id: act_id,
-                    payload: serde_json::json!({}),
+                    payload: zenpie_api::json::json!({}),
                 });
             }
         }
@@ -235,7 +235,7 @@ impl ShellView {
                         let _ = live.tx.send(Command::InvokePluginAction {
                             plugin_id: pa.plugin_id,
                             action_id: pa.action.id,
-                            payload: serde_json::Value::Object(map),
+                            payload: zenpie_api::json::Value::Object(map),
                         });
                     }
                 }

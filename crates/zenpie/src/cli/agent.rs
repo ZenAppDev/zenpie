@@ -3,10 +3,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use serde::Deserialize;
-use serde_json::Value;
+use deser::Deserialize;
 use zenpie_api::{AgentLauncherEntry, AgentLaunchersFile};
 use zenpie_x::dirs::Dirs;
+use zenpie_x::json::Value;
 use zenpie_x::shell_wrapper::{exec_or_run, find_real_binary_with};
 
 const AGENT_KEYS_FILE: &str = "desktop-agent-keys.json";
@@ -20,13 +20,13 @@ pub(crate) enum AgentCommand {
 
 #[derive(Debug, Default, Deserialize)]
 struct StoredAgentKey {
-    #[serde(default)]
+    #[deser(default)]
     secret: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct AgentKeyStoreFile {
-    #[serde(default)]
+    #[deser(default)]
     agents: BTreeMap<String, StoredAgentKey>,
 }
 

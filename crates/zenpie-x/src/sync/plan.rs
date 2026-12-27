@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 use super::SyncError;
 use super::paths::canonical_json_bytes;
@@ -29,7 +29,7 @@ fn default_manifest_format() -> String {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum SyncConflictPolicy {
     #[default]
     LatestWins,
@@ -38,31 +38,31 @@ pub enum SyncConflictPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncConfig {
-    #[serde(default = "default_schema_version")]
+    #[deser(default = default_schema_version())]
     pub schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     pub enabled: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub remote_url: String,
-    #[serde(default = "default_branch")]
+    #[deser(default = default_branch())]
     pub branch: String,
-    #[serde(default)]
+    #[deser(default)]
     pub device_name: String,
-    #[serde(default)]
+    #[deser(default)]
     pub sync_secrets: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub sync_peers_template: bool,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub sync_desktop_prefs: bool,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub sync_agents_md: bool,
-    #[serde(default = "default_auto_fetch_mins")]
+    #[deser(default = default_auto_fetch_mins())]
     pub auto_fetch_interval_mins: u32,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub auto_sync: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub conflict_policy: SyncConflictPolicy,
-    #[serde(default = "default_proxy")]
+    #[deser(default = default_proxy())]
     pub proxy: String,
 }
 
@@ -98,7 +98,7 @@ impl SyncConfig {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(SyncError::Io(e.to_string())),
         };
-        let cfg: Self = toml_edit::de::from_str(&text)
+        let cfg: Self = crate::toml_codec::from_str(&text)
             .map_err(|e| SyncError::Invalid(format!("解析 {} 失败：{e}", path.display())))?;
         cfg.validate()?;
         Ok(cfg)
@@ -106,7 +106,7 @@ impl SyncConfig {
 
     pub fn save(&self, path: &Path) -> Result<(), SyncError> {
         self.validate()?;
-        let text = toml_edit::ser::to_string_pretty(self)
+        let text = crate::toml_codec::to_string_pretty(self)
             .map_err(|e| SyncError::Invalid(format!("序列化 sync.toml 失败：{e}")))?;
         atomic_write(path, text.as_bytes()).map_err(|e| SyncError::Io(e.to_string()))
     }
@@ -199,17 +199,17 @@ pub fn format_repo_slug(owner: &str, repo: &str) -> Option<String> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncManifest {
-    #[serde(default = "default_schema_version")]
+    #[deser(default = default_schema_version())]
     pub schema_version: u32,
-    #[serde(default = "default_manifest_format")]
+    #[deser(default = default_manifest_format())]
     pub format: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub sync_key_fingerprint: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub last_device: String,
-    #[serde(default)]
+    #[deser(default)]
     pub updated_at: u64,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
     pub file_updated_at: BTreeMap<String, u64>,
 }
 
@@ -227,7 +227,7 @@ impl Default for SyncManifest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum FileStatus {
     Clean,
     RemoteAhead,
@@ -237,7 +237,7 @@ pub enum FileStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum ConflictResolution {
     KeepLocal,
     AcceptRemote,
@@ -246,48 +246,48 @@ pub enum ConflictResolution {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ConflictEntry {
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub base_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub local_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub remote_hash: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub local_preview: String,
-    #[serde(default)]
+    #[deser(default)]
     pub remote_preview: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncState {
-    #[serde(default = "default_schema_version")]
+    #[deser(default = default_schema_version())]
     pub schema_version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub last_synced_commit: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub last_synced_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub last_remote_commit: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub base_hashes: BTreeMap<String, String>,
-    #[serde(default)]
+    #[deser(default)]
     pub local_file_hashes: BTreeMap<String, String>,
-    #[serde(default)]
+    #[deser(default)]
     pub local_file_updated_at: BTreeMap<String, u64>,
-    #[serde(default)]
+    #[deser(default)]
     pub pending_conflicts: Vec<ConflictEntry>,
-    #[serde(default)]
+    #[deser(default)]
     pub resolutions: BTreeMap<String, ConflictResolution>,
-    #[serde(default)]
+    #[deser(default)]
     pub local_path_overrides: BTreeMap<String, String>,
-    #[serde(default)]
+    #[deser(default)]
     pub pending_install_plugins: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub pending_agent_active: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub pending_sync_agents: Vec<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub agents: BTreeMap<String, serde_json::Value>,
+    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
+    pub agents: BTreeMap<String, crate::json::Value>,
 }
 
 impl Default for SyncState {
@@ -313,8 +313,8 @@ impl Default for SyncState {
 
 #[derive(Deserialize)]
 struct LegacyAgentSyncState {
-    #[serde(default)]
-    agents: BTreeMap<String, serde_json::Value>,
+    #[deser(default)]
+    agents: BTreeMap<String, crate::json::Value>,
 }
 
 impl SyncState {
@@ -324,7 +324,7 @@ impl SyncState {
 
     pub fn merge_missing_agents(
         &mut self,
-        legacy_agents: BTreeMap<String, serde_json::Value>,
+        legacy_agents: BTreeMap<String, crate::json::Value>,
     ) -> bool {
         let mut changed = false;
         for (id, record) in legacy_agents {
@@ -336,29 +336,6 @@ impl SyncState {
         changed
     }
 
-    /// Read-only view of `state/sync-state.json` merged in memory with any missing
-    /// legacy `state/agent-sync-state.json` agent records. Never writes, quarantines,
-    /// or deletes files on disk; persistent migration is owned by `LocalHost`.
-    pub fn load_readonly_with_legacy_agents(target: &Path, legacy: &Path) -> Self {
-        let mut state = std::fs::read(target)
-            .ok()
-            .and_then(|bytes| crate::json::from_slice::<Self>(&bytes).ok())
-            .unwrap_or_default();
-        if target == legacy {
-            return state;
-        }
-        if let Ok(bytes) = std::fs::read(legacy)
-            && let Ok(legacy_state) = crate::json::from_slice::<LegacyAgentSyncState>(&bytes)
-        {
-            state.merge_missing_agents(legacy_state.agents);
-        }
-        state
-    }
-
-    /// One-shot migration of legacy `state/agent-sync-state.json` records into
-    /// `state/sync-state.json`. Existing agent records and git-sync metadata in `target`
-    /// take precedence; once persisted (or when no new records needed merging), `legacy`
-    /// is removed so later rollbacks/disconnects cannot be resurrected on restart.
     pub fn load_migrating_legacy_agents(target: &Path, legacy: &Path) -> Self {
         if target == legacy {
             return Self::load(target);
@@ -425,7 +402,7 @@ impl SyncState {
 
     pub fn save_agents(
         path: &Path,
-        agents: BTreeMap<String, serde_json::Value>,
+        agents: BTreeMap<String, crate::json::Value>,
     ) -> Result<(), SyncError> {
         let mut state = Self::load(path);
         state.agents = agents;
@@ -497,14 +474,14 @@ mod tests {
             &target,
             BTreeMap::from([(
                 "agent-claude".to_string(),
-                serde_json::json!({ "last_snapshot_id": "snap-new" }),
+                crate::json::json!({ "last_snapshot_id": "snap-new" }),
             )]),
         )
         .expect("save target agents");
 
         std::fs::write(
             &legacy,
-            serde_json::json!({
+            crate::json::json!({
                 "schema_version": 1,
                 "agents": {
                     "agent-claude": { "last_snapshot_id": "snap-old" },
@@ -519,11 +496,11 @@ mod tests {
         assert_eq!(loaded.last_synced_commit.as_deref(), Some("abc123"));
         assert_eq!(
             loaded.agents.get("agent-claude"),
-            Some(&serde_json::json!({ "last_snapshot_id": "snap-new" }))
+            Some(&crate::json::json!({ "last_snapshot_id": "snap-new" }))
         );
         assert_eq!(
             loaded.agents.get("agent-cursor"),
-            Some(&serde_json::json!({ "last_snapshot_id": "snap-cursor" }))
+            Some(&crate::json::json!({ "last_snapshot_id": "snap-cursor" }))
         );
         assert!(!legacy.exists());
 
@@ -540,7 +517,7 @@ mod tests {
 
         std::fs::write(
             &legacy,
-            serde_json::json!({
+            crate::json::json!({
                 "schema_version": 1,
                 "agents": {
                     "agent-opencode": { "last_snapshot_id": "snap-1" }
@@ -553,7 +530,7 @@ mod tests {
         let loaded = SyncState::load_migrating_legacy_agents(&target, &legacy);
         assert_eq!(
             loaded.agents.get("agent-opencode"),
-            Some(&serde_json::json!({ "last_snapshot_id": "snap-1" }))
+            Some(&crate::json::json!({ "last_snapshot_id": "snap-1" }))
         );
         assert!(target.exists());
         assert!(!legacy.exists());
@@ -569,13 +546,13 @@ mod tests {
             &target,
             BTreeMap::from([(
                 "agent-claude".to_string(),
-                serde_json::json!({ "last_snapshot_id": "snap-new" }),
+                crate::json::json!({ "last_snapshot_id": "snap-new" }),
             )]),
         )
         .expect("save target agents");
         std::fs::write(
             &legacy,
-            serde_json::json!({
+            crate::json::json!({
                 "schema_version": 1,
                 "agents": {
                     "agent-claude": { "last_snapshot_id": "snap-old" }
@@ -588,7 +565,7 @@ mod tests {
         let loaded = SyncState::load_migrating_legacy_agents(&target, &legacy);
         assert_eq!(
             loaded.agents.get("agent-claude"),
-            Some(&serde_json::json!({ "last_snapshot_id": "snap-new" }))
+            Some(&crate::json::json!({ "last_snapshot_id": "snap-new" }))
         );
         assert!(!legacy.exists());
 
@@ -607,7 +584,7 @@ mod tests {
             &target,
             BTreeMap::from([(
                 "agent-claude".to_string(),
-                serde_json::json!({ "last_snapshot_id": "snap-1" }),
+                crate::json::json!({ "last_snapshot_id": "snap-1" }),
             )]),
         )
         .expect("save target");
@@ -641,7 +618,7 @@ mod tests {
 
         std::fs::write(
             &legacy,
-            serde_json::json!({
+            crate::json::json!({
                 "schema_version": 1,
                 "agents": {
                     "agent-claude": { "last_snapshot_id": "snap-1" }
@@ -663,14 +640,14 @@ mod tests {
         let mut target_agents = BTreeMap::new();
         target_agents.insert(
             "agent-claude".to_string(),
-            serde_json::json!({ "last_snapshot_id": "snap-claude", "last_synced_at": 100 }),
+            crate::json::json!({ "last_snapshot_id": "snap-claude", "last_synced_at": 100 }),
         );
         SyncState::save_agents(&target, target_agents).expect("write target");
 
         let direct = SyncState::load_migrating_legacy_agents(&target, &target);
         assert_eq!(
             direct.agents.get("agent-claude"),
-            Some(&serde_json::json!({ "last_snapshot_id": "snap-claude", "last_synced_at": 100 }))
+            Some(&crate::json::json!({ "last_snapshot_id": "snap-claude", "last_synced_at": 100 }))
         );
         assert!(target.exists());
 
@@ -678,75 +655,8 @@ mod tests {
         let aliased = SyncState::load_migrating_legacy_agents(&target, &alias);
         assert_eq!(
             aliased.agents.get("agent-claude"),
-            Some(&serde_json::json!({ "last_snapshot_id": "snap-claude", "last_synced_at": 100 }))
+            Some(&crate::json::json!({ "last_snapshot_id": "snap-claude", "last_synced_at": 100 }))
         );
         assert!(target.exists());
-    }
-
-    #[test]
-    fn load_readonly_with_legacy_agents_merges_without_touching_disk() {
-        let tmp = TempDir::new("readonly-legacy");
-        let target = tmp.0.join("sync-state.json");
-        let legacy = tmp.0.join("agent-sync-state.json");
-
-        std::fs::write(
-            &legacy,
-            serde_json::json!({
-                "schema_version": 1,
-                "agents": {
-                    "agent-claude": { "last_snapshot_id": "snap-legacy", "last_synced_at": 100 },
-                    "agent-opencode": { "last_snapshot_id": "snap-opencode", "last_synced_at": 150 }
-                }
-            })
-            .to_string(),
-        )
-        .expect("write legacy");
-
-        // Legacy-only: merges in memory, creates no target file, keeps legacy intact.
-        let legacy_only = SyncState::load_readonly_with_legacy_agents(&target, &legacy);
-        assert_eq!(legacy_only.agents.len(), 2);
-        assert!(!target.exists());
-        assert!(legacy.exists());
-
-        // Both present: target takes precedence, missing legacy agent merged, neither file mutated.
-        let mut target_agents = BTreeMap::new();
-        target_agents.insert(
-            "agent-claude".to_string(),
-            serde_json::json!({ "last_snapshot_id": "snap-target", "last_synced_at": 200 }),
-        );
-        SyncState::save_agents(&target, target_agents).expect("write target");
-        let target_before = std::fs::read(&target).expect("read target before");
-
-        let merged = SyncState::load_readonly_with_legacy_agents(&target, &legacy);
-        assert_eq!(
-            merged.agents.get("agent-claude"),
-            Some(&serde_json::json!({ "last_snapshot_id": "snap-target", "last_synced_at": 200 }))
-        );
-        assert_eq!(
-            merged.agents.get("agent-opencode"),
-            Some(
-                &serde_json::json!({ "last_snapshot_id": "snap-opencode", "last_synced_at": 150 })
-            )
-        );
-        assert_eq!(
-            std::fs::read(&target).expect("read target after"),
-            target_before
-        );
-        assert!(legacy.exists());
-
-        // Corrupt target: never quarantines target on disk and still exposes legacy agents.
-        std::fs::write(&target, b"{broken json").expect("write corrupt target");
-        let fallback = SyncState::load_readonly_with_legacy_agents(&target, &legacy);
-        assert_eq!(fallback.agents.len(), 2);
-        assert_eq!(
-            std::fs::read(&target).expect("read corrupt target"),
-            b"{broken json"
-        );
-        assert!(legacy.exists());
-        let file_count = std::fs::read_dir(&tmp.0).expect("read dir").count();
-        assert_eq!(
-            file_count, 2,
-            "read-only load must not create quarantine files"
-        );
     }
 }

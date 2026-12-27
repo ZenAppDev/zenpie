@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
-use serde_json::{Map, Value};
 use zenpie_api::{McpServerInfo, PeerInfo, ReflectedToolInfo};
 use zenpie_decl::assignments_of;
+use zenpie_x::json::{Map, Value};
 
 pub use zenpie_agent::DYNAMIC_SKILLS_ROUTER_NAME;
 

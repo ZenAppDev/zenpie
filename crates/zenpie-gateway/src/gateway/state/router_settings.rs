@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
 use zenpie_api::ProviderModelFetchStatus;
 use zenpie_core::config::GatewayConfig;
 use zenpie_core::router::{
@@ -9,6 +8,7 @@ use zenpie_core::router::{
 };
 use zenpie_host::Slot;
 use zenpie_host::bus::SlotBus;
+use zenpie_x::json::{Value, json};
 
 use super::Shared;
 use crate::gateway::provider_models::{ProviderModelsStore, effective_entry_pool};
@@ -175,7 +175,7 @@ fn synthesize_router_settings_inner(
     }
     let mut out = match base {
         Value::Object(m) => m,
-        _ => serde_json::Map::new(),
+        _ => zenpie_x::json::Map::new(),
     };
     let routes_val = if filter_disabled_candidates {
         let mut active_routes: Vec<_> = cfg

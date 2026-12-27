@@ -3,12 +3,12 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use serde_json::{Value, json};
 use zenpie_host::discovery::{
     self, DEFAULT_FRESH_TTL_SECS, IndexSyncCoordinator, InstallState, Sources, Staged,
     cleanup_staging_dirs, read_manifest,
 };
 use zenpie_host::{Candidate, Manifest, TrustRecord, digest_dir};
+use zenpie_x::json::Value;
 use zenpie_x::remove_dir_all_resilient;
 
 use super::{HostError, LocalApplyOutcome, LocalHost, LocalState, host_version, io, lock};
@@ -68,82 +68,8 @@ impl LocalHost {
         zenpie_x::json::to_value(out).map_err(io)
     }
 
-    pub fn plugin_update_diagnostics_json(&self, cache_dir: &Path, ids: &[String]) -> Value {
-        let Ok(sources) = Sources::load(&self.dirs.plugin_sources_path()) else {
-            return Value::Object(serde_json::Map::new());
-        };
-        let (indexes, _) = load_cached_indexes(&sources, cache_dir);
-        let installed = discovery::find_installed_plugins(&self.plugins_dir());
-        let mut out = serde_json::Map::new();
-        for id in ids {
-            let switchable_source_id = installed.get(id).and_then(|(_, manifest)| {
-                let state = InstallState::load(&self.data_dir, id);
-                discovery::matching_registry_source_for_local(
-                    manifest,
-                    state.as_ref(),
-                    &sources,
-                    &indexes,
-                )
-                .map(|s| s.id.clone())
-            });
-            let replacement = discovery::find_replacement_entry(id, &indexes);
-            if switchable_source_id.is_none() && replacement.is_none() {
-                continue;
-            }
-            let (replacement_id, replacement_name, replacement_source_id, replacement_is_local) =
-                match replacement {
-                    Some((src_id, entry)) => (
-                        Some(entry.id.clone()),
-                        Some(entry.name.clone()),
-                        Some(src_id.to_string()),
-                        entry
-                            .slots
-                            .iter()
-                            .any(|s| s.slot == "skills" || s.slot == "agent"),
-                    ),
-                    None => (None, None, None, false),
-                };
-            out.insert(
-                id.clone(),
-                json!({
-                    "switchable_source_id": switchable_source_id,
-                    "replacement_id": replacement_id,
-                    "replacement_name": replacement_name,
-                    "replacement_source_id": replacement_source_id,
-                    "replacement_is_local": replacement_is_local,
-                }),
-            );
-        }
-        Value::Object(out)
-    }
-
-    pub fn local_plugins_rev(&self) -> u64 {
-        InstallState::read_local_rev(&self.plugins_dir())
-    }
-
-    pub fn bump_local_plugins_rev(&self) -> u64 {
-        InstallState::bump_local_rev(&self.plugins_dir())
-    }
-
     pub fn is_official_installed(data_dir: &Path, id: &str, fallback_source: &str) -> bool {
         InstallState::is_official_installed(data_dir, id, fallback_source)
-    }
-
-    pub fn is_auto_update_suppressed(
-        data_dir: &Path,
-        id: &str,
-        latest_version: &str,
-        now: u64,
-    ) -> bool {
-        InstallState::is_auto_update_suppressed(data_dir, id, latest_version, now)
-    }
-
-    pub fn record_auto_update_manual_review(data_dir: &Path, id: &str, version: &str) {
-        InstallState::record_auto_update_manual_review(data_dir, id, version);
-    }
-
-    pub fn record_auto_update_failure(data_dir: &Path, id: &str, version: &str, now: u64) {
-        InstallState::record_auto_update_failure(data_dir, id, version, now);
     }
 
     pub fn clear_auto_update_suppression(data_dir: &Path, id: &str) {
@@ -157,22 +83,6 @@ impl LocalHost {
     pub fn discard_staged(&self, id: &str) {
         let dir = lock(&self.staged).remove(id).map(|s| s.dir);
         Staged::discard(&self.plugins_dir(), &self.dirs.state, id, dir.as_deref());
-    }
-
-    pub fn rebind_plugin_to_registry_source(&self, id: &str) -> Result<String, HostError> {
-        let sources = Sources::load(&self.dirs.plugin_sources_path()).map_err(io)?;
-        let st = discovery::rebind_installed_to_registry(
-            &self.plugins_dir(),
-            &self.data_dir,
-            id,
-            &sources,
-        )
-        .map_err(|e| HostError::InvalidPlan(e.to_string()))?;
-        InstallState::clear_auto_update_suppression(&self.data_dir, id);
-        self.bump_local_plugins_rev();
-        Ok(st
-            .source_id
-            .unwrap_or_else(|| discovery::OFFICIAL_SOURCE_ID.to_string()))
     }
 
     pub async fn preview_update_json(
@@ -348,23 +258,6 @@ impl LocalHost {
         id: &str,
         confirmed_sha256: &str,
     ) -> Result<LocalApplyOutcome, HostError> {
-        self.apply_staged_inner(id, confirmed_sha256, true).await
-    }
-
-    pub async fn apply_staged_in_batch(
-        &self,
-        id: &str,
-        confirmed_sha256: &str,
-    ) -> Result<LocalApplyOutcome, HostError> {
-        self.apply_staged_inner(id, confirmed_sha256, false).await
-    }
-
-    async fn apply_staged_inner(
-        &self,
-        id: &str,
-        confirmed_sha256: &str,
-        bump_rev: bool,
-    ) -> Result<LocalApplyOutcome, HostError> {
         let staged = lock(&self.staged)
             .remove(id)
             .ok_or_else(|| HostError::InvalidPlan(format!("没有 {id} 的暂存预览，请先查看更新")))?;
@@ -416,9 +309,6 @@ impl LocalHost {
             });
         }
         InstallState::clear_auto_update_suppression(&self.data_dir, id);
-        if bump_rev {
-            self.bump_local_plugins_rev();
-        }
         Ok(LocalApplyOutcome {
             applied: true,
             id: id.to_string(),
@@ -565,7 +455,6 @@ impl LocalHost {
         if let Some(rec) = lock(&self.records).get_mut(id) {
             rec.pinned = pinned;
         }
-        self.bump_local_plugins_rev();
         Ok(())
     }
 }

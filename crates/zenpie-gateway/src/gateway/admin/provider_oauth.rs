@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use deser::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 use zenpie_core::Health;
 use zenpie_core::config::UpdatePoolKey;
 use zenpie_host::bus::{CallContext, ErrorCode};
 use zenpie_host::wasm::{CallError, KeyOutcome, unwrap_result};
+use zenpie_x::json::{Value, json};
 
 use self::inspect::{
     OAuthSecretInfo, inspect_oauth_secret, is_valid_refreshed_credential, matches_refresh_origin,
@@ -69,17 +69,17 @@ enum RefreshErr {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PersistedKeyKeepAlive {
     secret_sha256: String,
-    #[serde(default)]
+    #[deser(default)]
     last_refreshed_at: u64,
-    #[serde(default)]
+    #[deser(default)]
     unsupported: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct KeepAliveStateFile {
-    #[serde(default)]
+    #[deser(default)]
     schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     entries: BTreeMap<String, PersistedKeyKeepAlive>,
 }
 

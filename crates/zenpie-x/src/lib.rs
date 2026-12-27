@@ -4,6 +4,7 @@ pub mod base64;
 pub mod crypto;
 pub mod daemon;
 pub mod dirs;
+pub mod http;
 pub mod icon;
 pub mod ipc;
 pub mod json;
@@ -18,6 +19,8 @@ pub mod single_flight;
 pub mod sync;
 pub mod tls;
 pub mod tmp;
+pub mod toml_codec;
+pub mod url;
 pub mod ws_rpc;
 
 pub use single_flight::SingleFlight;
@@ -28,8 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use deser::{Deserialize, Serialize};
 
 static UNIQUE_STAMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -37,7 +39,7 @@ pub(crate) fn is_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub(crate) fn read_json_opt<T: DeserializeOwned>(path: &Path) -> Option<T> {
+pub(crate) fn read_json_opt<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     json::from_slice(&fs::read(path).ok()?).ok()
 }
 
@@ -359,7 +361,9 @@ pub fn remove_file_resilient(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn load_json_or_quarantine<T: DeserializeOwned + Default>(path: &Path) -> (T, Option<PathBuf>) {
+pub fn load_json_or_quarantine<T: for<'de> Deserialize<'de> + Default>(
+    path: &Path,
+) -> (T, Option<PathBuf>) {
     let Ok(bytes) = fs::read(path) else {
         return (T::default(), None);
     };
@@ -387,7 +391,7 @@ pub fn quarantine_corrupt_file(path: &Path) -> Option<PathBuf> {
     None
 }
 
-pub fn load_cache_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+pub fn load_cache_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     let bytes = fs::read(path).ok()?;
     json::from_slice::<T>(&bytes).ok().or_else(|| {
         let _ = remove_if_exists(path);

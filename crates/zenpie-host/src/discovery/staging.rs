@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 use crate::package::{self, MAX_ARCHIVE_BYTES, PackageError};
 use crate::{Capabilities, CapabilityDelta, HostPolicy, Manifest, PluginKind, digest_dir};
@@ -168,7 +168,10 @@ fn validate_sidecar_url(
     if let Some(api_url) = release_api_url
         && !url.contains(['?', '#', '\\', '%'])
         && url.ends_with(".sha256")
-        && let (Ok(api), Ok(sidecar)) = (reqwest::Url::parse(api_url), reqwest::Url::parse(url))
+        && let (Ok(api), Ok(sidecar)) = (
+            zenpie_x::url::Url::parse(api_url),
+            zenpie_x::url::Url::parse(url),
+        )
         && api.origin() == sidecar.origin()
         && !sidecar.path().split('/').any(|s| s == "." || s == "..")
     {
@@ -236,12 +239,15 @@ impl Staged {
     }
 }
 
-pub async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, DiscoveryError> {
+pub async fn download(
+    client: &zenpie_x::http::Client,
+    url: &str,
+) -> Result<Vec<u8>, DiscoveryError> {
     download_with_limit(client, url, MAX_ARCHIVE_BYTES).await
 }
 
 async fn download_with_limit(
-    client: &reqwest::Client,
+    client: &zenpie_x::http::Client,
     url: &str,
     max_bytes: u64,
 ) -> Result<Vec<u8>, DiscoveryError> {
@@ -405,7 +411,7 @@ pub fn stage_archive(
 #[derive(Debug, Deserialize)]
 struct StandaloneRelease {
     tag_name: String,
-    #[serde(default)]
+    #[deser(default)]
     assets: Vec<StandaloneAsset>,
 }
 
@@ -416,7 +422,7 @@ struct StandaloneAsset {
 }
 
 pub async fn resolve_standalone_release(
-    client: &reqwest::Client,
+    client: &zenpie_x::http::Client,
     repository: &str,
     release_api_url: Option<&str>,
 ) -> Result<(String, String, String), DiscoveryError> {

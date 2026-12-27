@@ -249,6 +249,7 @@ impl ShellView {
             next.auto_download = on;
             next.auto_apply_when_idle = on;
             next.auto_update_plugins = on;
+            next.auto_update_skills = on;
             next.channel = if on {
                 UpdateChannel::Prerelease
             } else {

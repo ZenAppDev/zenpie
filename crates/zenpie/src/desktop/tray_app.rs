@@ -86,7 +86,7 @@ impl App for TrayApp {
             return;
         }
 
-        while let Ok(cmd) = self.tray_cmd_rx.try_recv() {
+        if let Ok(cmd) = self.tray_cmd_rx.try_recv() {
             match cmd {
                 TrayCommand::Quit => {
                     self.tray.shutdown_now(app);
@@ -97,9 +97,6 @@ impl App for TrayApp {
                     self.tray
                         .begin_quit(QuitScope::UiOnly, app, Arc::clone(&self.quit_ready));
                     return;
-                }
-                TrayCommand::OtaChanged => {
-                    self.tray.notify_ota_changed();
                 }
             }
         }

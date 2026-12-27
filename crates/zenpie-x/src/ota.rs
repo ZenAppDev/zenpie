@@ -13,14 +13,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 pub use auto::{
-    DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, IdleAutoUpdateGuard,
-    MAX_AUTO_APPLY_FAILURES, UPDATE_PREFS_FILE, UpdatePreferences, auto_apply_backoff,
-    should_auto_apply_when_idle,
+    DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, MAX_AUTO_APPLY_FAILURES, UPDATE_PREFS_FILE,
+    UpdatePreferences, auto_apply_backoff, should_auto_apply_when_idle,
 };
-pub use driver::OtaDriver;
+pub use driver::{DownloadPrep, OtaDriver};
 pub use locks::{
     ExternalPackageManager, OtaLock, UPDATE_LOCK_FILE, detect_external_package_manager,
 };
@@ -223,7 +222,7 @@ impl fmt::Display for SemVer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[deser(rename_all = "kebab-case")]
 pub enum UpdateChannel {
     #[default]
     Stable,
@@ -237,7 +236,7 @@ impl UpdateChannel {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[deser(rename_all = "kebab-case")]
 pub enum AssetFamily {
     Zenpie,
 }
@@ -413,10 +412,10 @@ pub struct ReleaseOffer {
     pub download_url: String,
     pub checksum_url: String,
     pub notes_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub release_notes: Option<String>,
     pub is_zip: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub is_prerelease: bool,
 }
 
@@ -439,15 +438,15 @@ pub struct PendingManifest {
     pub version: String,
     pub family: AssetFamily,
     pub entries: Vec<PendingBinary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub app_bundle: Option<PendingAppBundle>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub relaunch_target: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub relaunch_args: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub release_notes: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub notes_url: Option<String>,
 }
 
@@ -472,15 +471,6 @@ pub enum UpdateState {
     Failed(String),
 }
 
-impl UpdateState {
-    pub fn is_busy_or_ready(&self) -> bool {
-        matches!(
-            self,
-            Self::Checking | Self::Downloading { .. } | Self::Ready(_)
-        )
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingUpdate {
     Applied(String),
@@ -488,7 +478,7 @@ pub enum PendingUpdate {
     None,
 }
 
-pub type HttpClient = reqwest::Client;
+pub type HttpClient = crate::http::Client;
 
 pub fn http_client() -> Result<HttpClient, OtaError> {
     http_client_with_extra_roots(&[])
@@ -512,14 +502,14 @@ pub fn http_client_with_network_config(
     let slices: Vec<&[u8]> = extra_pems.iter().map(Vec::as_slice).collect();
     let tls = crate::tls::client_config_with_options(true, true, &slices, false)
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
-    let builder = reqwest::Client::builder()
+    let builder = crate::http::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(Duration::from_secs(10))
         .pool_idle_timeout(Duration::from_secs(30))
         .pool_max_idle_per_host(2)
         .user_agent(format!("zenpie-ota/{}", env!("CARGO_PKG_VERSION")));
     let resolved = network_cfg.resolve_for_scope(crate::proxy::ProxyScope::OtaUpdate);
-    let (builder, _) = crate::proxy::try_apply_proxy_to_reqwest(builder, &resolved)
+    let (builder, _) = crate::proxy::try_apply_proxy_to_http(builder, &resolved)
         .map_err(|e| OtaError::Http(brief(&e.to_string())))?;
     builder
         .build()
@@ -540,15 +530,15 @@ pub(crate) fn brief(msg: &str) -> String {
 #[derive(Debug, Clone, Deserialize)]
 struct GithubRelease {
     tag_name: String,
-    #[serde(default)]
+    #[deser(default)]
     draft: bool,
-    #[serde(default)]
+    #[deser(default)]
     prerelease: bool,
-    #[serde(default)]
+    #[deser(default)]
     html_url: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     body: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     assets: Vec<GithubAsset>,
 }
 
@@ -592,17 +582,17 @@ pub fn validate_download_url(
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct OtaLatestCache {
-    #[serde(default)]
+    #[deser(default)]
     schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     channel: UpdateChannel,
-    #[serde(default)]
+    #[deser(default)]
     etag: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     fetched_at: u64,
-    #[serde(default)]
+    #[deser(default)]
     body: String,
-    #[serde(default)]
+    #[deser(default)]
     not_found: bool,
 }
 
@@ -696,7 +686,7 @@ fn parse_current_semver(cfg: &OtaConfig) -> Result<SemVer, OtaError> {
         .ok_or_else(|| OtaError::Http(format!("当前版本号 {} 不合法", cfg.current_version)))
 }
 
-fn releases_request(client: &reqwest::Client, cfg: &OtaConfig) -> reqwest::RequestBuilder {
+fn releases_request(client: &crate::http::Client, cfg: &OtaConfig) -> crate::http::RequestBuilder {
     let url = format!(
         "{}/releases?per_page=20",
         cfg.api_base.trim_end_matches('/')
@@ -707,13 +697,13 @@ fn releases_request(client: &reqwest::Client, cfg: &OtaConfig) -> reqwest::Reque
         .timeout(DOWNLOAD_IDLE_TIMEOUT)
 }
 
-async fn read_http_error(resp: reqwest::Response, status: u16) -> OtaError {
+async fn read_http_error(resp: crate::http::Response, status: u16) -> OtaError {
     let body = resp.text().await.unwrap_or_default();
     OtaError::Http(brief(&format!("HTTP {status} {body}")))
 }
 
 pub async fn check_latest(
-    client: &reqwest::Client,
+    client: &crate::http::Client,
     cfg: &OtaConfig,
 ) -> Result<Option<ReleaseOffer>, OtaError> {
     let current = parse_current_semver(cfg)?;
@@ -736,7 +726,7 @@ pub async fn check_latest(
 }
 
 pub async fn check_latest_cached(
-    client: &reqwest::Client,
+    client: &crate::http::Client,
     cfg: &OtaConfig,
     cache_path: &Path,
     force: bool,

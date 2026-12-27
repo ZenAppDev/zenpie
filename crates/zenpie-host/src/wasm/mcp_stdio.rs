@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
-use serde_json::{Value, json};
+use deser::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
+use zenpie_x::json::{Value, json};
 
 use crate::bus::{ErrorCode, PluginError};
 
@@ -52,20 +52,20 @@ fn lock_sync<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Clone, Deserialize)]
 struct StdioStep {
     write: Value,
-    #[serde(default)]
+    #[deser(default)]
     expect_id: Option<Value>,
 }
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct StdioRequest {
     command: String,
-    #[serde(default)]
+    #[deser(default)]
     args: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     env: BTreeMap<String, String>,
-    #[serde(default)]
+    #[deser(default)]
     timeout_ms: Option<u64>,
-    #[serde(default)]
+    #[deser(default)]
     init_steps: usize,
     steps: Vec<StdioStep>,
 }

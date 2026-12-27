@@ -386,7 +386,7 @@ pub(super) fn detect_os_system_proxy(
     None
 }
 
-pub(super) fn url_bypassed_by_no_proxy(no_proxy: Option<&str>, url: &reqwest::Url) -> bool {
+pub(super) fn url_bypassed_by_no_proxy(no_proxy: Option<&str>, url: &crate::url::Url) -> bool {
     let Some(no_proxy) = no_proxy.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
     };

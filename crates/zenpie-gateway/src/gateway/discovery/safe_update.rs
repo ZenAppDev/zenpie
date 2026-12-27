@@ -7,7 +7,7 @@ use zenpie_api::{
     PluginUpdateStatus, SafeBatchUpdateResult,
 };
 use zenpie_host::discovery::InstallState;
-use zenpie_x::ota::UpdatePreferences;
+use zenpie_x::json::json;
 
 use crate::gateway::{GatewayError, Shared};
 
@@ -48,7 +48,7 @@ pub(crate) async fn run_safe_batch_update_with_mode(
             continue;
         };
         let now = zenpie_x::now_unix_secs();
-        if InstallState::is_auto_update_suppressed(&s.dirs.data, &id, &latest, now) {
+        if background && InstallState::is_auto_update_suppressed(&s.dirs.data, &id, &latest, now) {
             continue;
         }
         match s.preview_unified(&id, None).await {
@@ -69,22 +69,22 @@ pub(crate) async fn run_safe_batch_update_with_mode(
                         Ok(res) => {
                             let ok = res
                                 .get("applied")
-                                .and_then(serde_json::Value::as_bool)
+                                .and_then(zenpie_x::json::Value::as_bool)
                                 .unwrap_or(false);
                             let item = ApplyUpdateResult {
                                 applied: ok,
                                 id: Some(id.clone()),
                                 version: res
                                     .get("version")
-                                    .and_then(serde_json::Value::as_str)
+                                    .and_then(zenpie_x::json::Value::as_str)
                                     .map(str::to_string),
                                 rolled_back: res
                                     .get("rolled_back")
-                                    .and_then(serde_json::Value::as_str)
+                                    .and_then(zenpie_x::json::Value::as_str)
                                     .map(str::to_string),
                                 reason: res
                                     .get("reason")
-                                    .and_then(serde_json::Value::as_str)
+                                    .and_then(zenpie_x::json::Value::as_str)
                                     .map(str::to_string),
                             };
                             if ok {
@@ -123,6 +123,12 @@ pub(crate) async fn run_safe_batch_update_with_mode(
             }
         }
     }
+    if background && !needs_individual_review.is_empty() && applied.is_empty() {
+        s.emit(
+            "plugin.updates_checked",
+            json!({ "needs_review": needs_individual_review.len() }),
+        );
+    }
     Ok(SafeBatchUpdateResult {
         applied,
         needs_individual_review,
@@ -135,7 +141,7 @@ async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
 }
 
 async fn run_background_plugin_sync_pass(shared: &Arc<Shared>) {
-    if shared.safe_mode {
+    if shared.safe_mode || !shared.ota.sync_prefs_from_disk().auto_update_plugins {
         return;
     }
     let req = PluginSyncRequest {
@@ -149,9 +155,7 @@ async fn run_background_plugin_sync_pass(shared: &Arc<Shared>) {
     if shared.local_host_enabled || shared.has_event_subscribers() {
         shared.sync_catalog_icons_now().await;
     }
-    if UpdatePreferences::load_from_dirs(&shared.dirs).auto_update_plugins
-        && let Err(e) = run_safe_batch_update_with_mode(shared, CacheMode::CacheOnly, true).await
-    {
+    if let Err(e) = run_safe_batch_update_with_mode(shared, CacheMode::CacheOnly, true).await {
         tracing::warn!(error = %e, "background plugin auto-update failed");
     }
 }

@@ -60,7 +60,6 @@ pub enum PendingHostGrant {
 #[derive(Debug)]
 pub struct McpOAuthSheetState {
     pub server: McpServerInfo,
-    pub opened_in_ui: bool,
     pub pending_start: bool,
     pub use_ephemeral_port_fallback: bool,
     pub awaiting_loopback_start: bool,
@@ -82,7 +81,6 @@ impl McpOAuthSheetState {
     pub fn open(server: McpServerInfo) -> Self {
         Self {
             server,
-            opened_in_ui: false,
             pending_start: true,
             use_ephemeral_port_fallback: false,
             awaiting_loopback_start: false,
@@ -400,7 +398,6 @@ impl McpOAuthSheetState {
         if let Some(done) = self.poll_async(ui, tx) {
             return done;
         }
-        self.opened_in_ui = true;
 
         let busy = self.pending_call.is_some();
         let (

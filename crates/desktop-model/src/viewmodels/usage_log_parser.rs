@@ -98,36 +98,36 @@ pub fn parse_jsonl_log_line(trimmed: &str) -> Option<ParsedLogLine> {
     if !trimmed.starts_with('{') {
         return None;
     }
-    let val: serde_json::Value = zenpie_x::json::from_str(trimmed).ok()?;
+    let val: zenpie_x::json::Value = zenpie_x::json::from_str(trimmed).ok()?;
     let obj = val.as_object()?;
     let ts_hms = obj
         .get("ts")
         .or_else(|| obj.get("timestamp"))
         .and_then(|v| match v {
-            serde_json::Value::Number(n) => n.as_u64().and_then(format_log_ts_hms),
-            serde_json::Value::String(s) => parse_iso8601_unix_secs(s)
+            zenpie_x::json::Value::Number(n) => n.as_u64().and_then(format_log_ts_hms),
+            zenpie_x::json::Value::String(s) => parse_iso8601_unix_secs(s)
                 .and_then(format_log_ts_hms)
                 .or_else(|| extract_hms_slice(s)),
             _ => None,
         });
     let (level, level_badge) = obj
         .get("level")
-        .and_then(serde_json::Value::as_str)
+        .and_then(zenpie_x::json::Value::as_str)
         .and_then(parse_level_token)
         .map_or((ParsedLogLevel::Other, None), |(l, b)| {
             (l, Some(b.to_string()))
         });
     let source = combine_plugin_and_target(
-        obj.get("plugin").and_then(serde_json::Value::as_str),
-        obj.get("target").and_then(serde_json::Value::as_str),
+        obj.get("plugin").and_then(zenpie_x::json::Value::as_str),
+        obj.get("target").and_then(zenpie_x::json::Value::as_str),
     );
     let message = obj
         .get("message")
-        .and_then(serde_json::Value::as_str)
+        .and_then(zenpie_x::json::Value::as_str)
         .or_else(|| {
             obj.get("fields")
                 .and_then(|f| f.get("message"))
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
         })
         .unwrap_or(trimmed)
         .to_string();

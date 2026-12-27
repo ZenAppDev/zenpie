@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 use zenpie_api::{
     BillingMode, ModelPricing, ProviderModelFetchStatus, ProviderModelItem, ProviderModelsEntry,
     ProviderModelsResponse,
@@ -58,17 +58,17 @@ impl Default for RefreshFilter {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct CacheFile {
-    #[serde(default)]
+    #[deser(default)]
     schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     updated_at: u64,
-    #[serde(default)]
+    #[deser(default)]
     entries: Vec<ProviderModelsEntry>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
     entry_plugin_versions: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     catalog_plugin: Option<(String, String)>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     anonymous_providers: Vec<(String, String)>,
 }
 

@@ -9,8 +9,6 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::{HeaderName, StatusCode};
 use axum::routing::{get, post, put};
-use reqwest::Url;
-use serde_json::{Value, json};
 use zenpie_api::{
     AddMcpServerRequest, McpServerInfo, McpServerTestResult, McpServerToolInfo,
     UpdateMcpServerRequest, paths,
@@ -20,6 +18,8 @@ use zenpie_decl::{Targets, assignments_of};
 use zenpie_host::bus::{ErrorCode, PluginError};
 use zenpie_host::wasm::HttpPolicy;
 use zenpie_host::{Capabilities, Slot};
+use zenpie_x::json::{Value, json};
+use zenpie_x::url::Url;
 
 use self::config::{
     PreparedUpsertCommit, commit_prepared_delete, commit_prepared_upsert,

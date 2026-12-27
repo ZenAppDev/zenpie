@@ -254,6 +254,11 @@ impl ShellView {
             peers: live.peers.clone(),
             external_skills: self.external_skills.clone(),
             external_skills_loading: self.external_skills_loading,
+            skills_updating: live.skills_updating,
+            auto_update_skills: live
+                .ota
+                .as_ref()
+                .is_some_and(|o| o.prefs.auto_update_skills),
             current_entry_id,
             live_status: live.status,
             live_message: live.message.clone(),
@@ -311,6 +316,17 @@ impl ShellView {
             }
             MatrixSideEffect::ShowToast { message, is_error } => {
                 self.push_toast(message, is_error);
+            }
+            MatrixSideEffect::ToggleAutoUpdateSkills(checked) => {
+                if let Some(live) = &self.live {
+                    let mut next = live
+                        .ota
+                        .as_ref()
+                        .map(|o| o.prefs.clone())
+                        .unwrap_or_default();
+                    next.auto_update_skills = checked;
+                    let _ = live.tx.send(Command::SetUpdatePrefs(next));
+                }
             }
             MatrixSideEffect::OpenPluginConfig { plugin_id } => {
                 self.matrix_search.workbench.close_inspector();

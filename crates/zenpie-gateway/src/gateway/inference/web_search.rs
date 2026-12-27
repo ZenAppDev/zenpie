@@ -2,10 +2,10 @@ mod execute;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{Map, Value, json};
 use zenpie_api::ModelWebSearchCapability;
 use zenpie_core::config::WebSearchMode;
 use zenpie_host::Slot;
+use zenpie_x::json::{Map, Value, json};
 
 pub(super) use self::execute::{EmulateDispatchError, EmulateParams, execute_emulated_web_search};
 use super::CONTROL_BUDGET;

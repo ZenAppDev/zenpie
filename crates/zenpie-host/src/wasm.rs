@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use serde_json::Value;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use wasmi::{CompilationMode, Config, CustomFuelCosts, Engine, Linker, Module};
 use zenpie_abi::core;
 use zenpie_core::config::{DEFAULT_PROTOCOL_MAX_INSTANCES, MAX_PROTOCOL_MAX_INSTANCES};
+use zenpie_x::json::Value;
 
 pub use body::{Body, BodyTable, MAX_LIVE_HANDLES, PIPE_CAPACITY, TryNextChunk, live_body_handles};
 pub use instance::{CallError, CallOptions};
@@ -765,7 +765,7 @@ async fn invoke_provider_call_over_bus(
     payload: &[u8],
 ) -> Result<Vec<u8>, BusError> {
     let mut parsed: Value = if payload.is_empty() {
-        serde_json::json!({})
+        zenpie_x::json::json!({})
     } else {
         zenpie_x::json::from_slice(payload).map_err(|e| {
             BusError::Plugin(PluginError::invalid_input(format!(

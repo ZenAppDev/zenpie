@@ -3,7 +3,7 @@ mod parse;
 
 use std::collections::HashSet;
 
-use serde_json::Value;
+use zenpie_x::json::Value;
 
 use self::format::{
     build_nested_value, format_comment_suffix, format_inline_value, format_yaml_key,

@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
-use serde_json::Value;
 use zenpie_api::{FederationMcpService, McpServerInfo, PeerInfo, ReflectedToolInfo};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
+use zenpie_x::json::Value;
 
 use super::catalog::non_empty_or;
 use super::{

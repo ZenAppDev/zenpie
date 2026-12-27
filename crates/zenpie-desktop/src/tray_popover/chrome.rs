@@ -448,9 +448,10 @@ impl TrayPopoverView {
         let has_update = snap.summary.update_version.is_some();
         let update_busy = snap.update_phase.is_busy();
         let footer_label = match &snap.update_phase {
-            TrayUpdatePhase::Downloading { version } => {
-                format!("正在下载 v{}…", strip_leading_v(version))
-            }
+            TrayUpdatePhase::Downloading { version, percent } => match percent {
+                Some(pct) => format!("正在下载 v{} ({pct}%)…", strip_leading_v(version)),
+                None => format!("正在下载 v{}…", strip_leading_v(version)),
+            },
             TrayUpdatePhase::Applying { version } => {
                 format!("正在重启更新 v{}…", strip_leading_v(version))
             }

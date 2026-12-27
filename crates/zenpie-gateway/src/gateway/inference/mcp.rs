@@ -6,11 +6,11 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
 use zenpie_api::{InFlightRequest, PeerHealth, PipelineSurface, RequestPhase, federation_headers};
 use zenpie_decl::LoadMode;
 use zenpie_host::Slot;
 use zenpie_host::bus::PluginError;
+use zenpie_x::json::{Value, json};
 
 mod oauth_retry;
 mod peer_services;

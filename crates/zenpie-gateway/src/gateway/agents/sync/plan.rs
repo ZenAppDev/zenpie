@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::{Map, Value, json};
 use zenpie_agent::{LocalHost, Preview};
 use zenpie_api::{InferenceModelItem, PluginInfo, PluginState};
+use zenpie_x::json::{Map, Value, json};
 
 use crate::gateway::Shared;
 

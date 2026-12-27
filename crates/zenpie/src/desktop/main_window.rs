@@ -229,7 +229,6 @@ impl App for DesktopApp {
                     self.quit_app(app);
                     return;
                 }
-                GuiCommand::OtaChanged => {}
             }
         }
 

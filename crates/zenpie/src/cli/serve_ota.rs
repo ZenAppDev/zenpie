@@ -119,7 +119,7 @@ pub(super) fn serve(
         }
         println!(
             "{}",
-            serde_json::json!({
+            zenpie_x::json::json!({
                 "event": "ready",
                 "instance_id": running.shared.instance_id(),
                 "inference": running.inference_addr.to_string(),
@@ -232,7 +232,7 @@ fn update_cli_inner(home: Option<&PathBuf>, command: UpdateCommand) -> Result<Ex
                 .block_on(zenpie_x::ota::check_latest(&client, &cfg))
                 .map_err(|e| e.to_string())?;
             if json {
-                return Ok(print_json(&serde_json::json!({
+                return Ok(print_json(&zenpie_x::json::json!({
                     "current_version": cfg.current_version,
                     "channel": cfg.channel,
                     "update_available": offer.is_some(),
@@ -372,9 +372,15 @@ fn update_cli_inner(home: Option<&PathBuf>, command: UpdateCommand) -> Result<Ex
             if on || off {
                 prefs.auto_apply_when_idle = on;
                 prefs.save_to_dirs(&d).map_err(|e| e.to_string())?;
+                let ep = zenpie_x::ipc::Endpoint::for_runtime(&d.runtime);
+                let _ = zenpie_x::ipc::call_blocking_ok(
+                    &ep,
+                    br#"{"cmd":"ota.reload-prefs"}"#,
+                    Duration::from_millis(400),
+                );
             }
             if json {
-                return Ok(print_json(&serde_json::json!({
+                return Ok(print_json(&zenpie_x::json::json!({
                     "auto_apply_when_idle": prefs.auto_apply_when_idle,
                     "auto_check": prefs.auto_check,
                     "auto_download": prefs.auto_download,
@@ -403,18 +409,18 @@ struct RunningDaemonLaunchConfig {
     allow_stdio_mcp: bool,
 }
 
-fn parse_running_daemon_launch(status: &serde_json::Value) -> RunningDaemonLaunchConfig {
+fn parse_running_daemon_launch(status: &zenpie_x::json::Value) -> RunningDaemonLaunchConfig {
     let opt_str = |k| {
         status
             .get(k)
-            .and_then(serde_json::Value::as_str)
+            .and_then(zenpie_x::json::Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
     let flag = |k| {
         status
             .get(k)
-            .and_then(serde_json::Value::as_bool)
+            .and_then(zenpie_x::json::Value::as_bool)
             .unwrap_or(false)
     };
     RunningDaemonLaunchConfig {
@@ -480,7 +486,7 @@ fn stop_daemon_at_runtime(
         .ok()
         .map(|raw| (ep, raw))
     })?;
-    let status_val: serde_json::Value = zenpie_x::json::from_slice(&status_raw).ok()?;
+    let status_val: zenpie_x::json::Value = zenpie_x::json::from_slice(&status_raw).ok()?;
     let status = status_val.get("ok")?;
     let launch = parse_running_daemon_launch(status);
     let prev_pid = zenpie_x::daemon::extract_status_pid(status);
@@ -570,10 +576,10 @@ fn query_peer_pid_blocking(runtime_dir: &Path, name: &str) -> Option<u32> {
             Duration::from_millis(500),
         ))
         .ok()?;
-    let mut val: serde_json::Value = zenpie_x::json::from_slice(&raw).ok()?;
+    let mut val: zenpie_x::json::Value = zenpie_x::json::from_slice(&raw).ok()?;
     let ok = zenpie_x::ipc::take_envelope_response(&mut val)?.ok()?;
     ok.get("pid")
-        .and_then(serde_json::Value::as_u64)
+        .and_then(zenpie_x::json::Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
 }
 

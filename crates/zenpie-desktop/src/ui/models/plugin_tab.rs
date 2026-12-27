@@ -16,8 +16,8 @@ use desktop_model::session::Command;
 use desktop_model::session::{PendingReply, SessionClient};
 use desktop_model::shell::{PluginCategory, PluginSection};
 use desktop_model::tokens::{Palette, size, type_scale};
-use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use zenpie_api::json::{Map, Value, json};
 use zenpie_api::{PluginUiDescribe, StatusView};
 use zenpie_decl::{ActionSpec, ActionStyle, FieldKind, StatusTone};
 

@@ -127,10 +127,9 @@ pub struct WorkspaceRuntime {
     pub managed_nodes: Vec<DesktopNodeRecord>,
     pub remote_health: BTreeMap<String, RemoteHealthEntry>,
     pub wake_slot: SessionWakeSlot,
-    pub last_user_cmd_at: Instant,
-    pub restarting_for_update: bool,
-    pub closing_for_tray: bool,
     pub plugin_batch_update_in_flight: Arc<AtomicBool>,
+    pub skills_update_in_flight: Arc<AtomicBool>,
+    pub ota_action_in_flight: Arc<AtomicBool>,
     pub quota_in_flight: Arc<AtomicU64>,
     pub last_quota_fetch: QuotaFetchStamp,
     pub models_fresh_in_flight: Arc<AtomicU64>,
@@ -332,9 +331,10 @@ impl WorkspaceRuntime {
 pub async fn run(
     mut commands: UnboundedReceiver<Command>,
     tx: &UnboundedSender<Update>,
-    _ui_busy: Arc<AtomicBool>,
+    ui_busy: Arc<AtomicBool>,
     wake_slot: SessionWakeSlot,
 ) -> Result<(), String> {
+    crate::updater::register_gui_ui_busy(ui_busy);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let autostart_cfg = crate::win_install::autostart_desktop_config(&exe);
     let _ = tx.send(Update::Autostart(
@@ -443,10 +443,9 @@ pub async fn run(
         managed_nodes,
         remote_health: BTreeMap::new(),
         wake_slot,
-        last_user_cmd_at: Instant::now(),
-        restarting_for_update: false,
-        closing_for_tray: false,
         plugin_batch_update_in_flight: Arc::new(AtomicBool::new(false)),
+        skills_update_in_flight: Arc::new(AtomicBool::new(false)),
+        ota_action_in_flight: Arc::new(AtomicBool::new(false)),
         quota_in_flight: Arc::new(AtomicU64::new(0)),
         last_quota_fetch: Arc::new(Mutex::new(None)),
         models_fresh_in_flight: Arc::new(AtomicU64::new(0)),
@@ -656,7 +655,6 @@ pub async fn run(
             }
             req = commands.recv() => {
                 let Some(cmd) = req else { break };
-                rt.last_user_cmd_at = Instant::now();
                 let prev_workspace = rt.active_workspace.clone();
                 if Box::pin(dispatch_command(&mut rt, cmd, tx)).await == CommandFlow::Break {
                     break;
@@ -704,15 +702,19 @@ pub async fn run(
                         }
                     }
                     SseAction::Ota => {
-                        if let Ok(dto) = zenpie_x::json::from_value::<zenpie_api::OtaSnapshotDto>(e.data) {
+                        if rt.active_workspace.is_local()
+                            && let Ok(dto) =
+                                zenpie_x::json::from_value::<zenpie_api::OtaSnapshotDto>(e.data)
+                        {
                             let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(dto)));
                         }
                     }
                     SseAction::OtaApplying => {
-                        crate::updater::set_ota_apply_in_progress(true);
-                        rt.restarting_for_update = true;
-                        let _ = tx.send(Update::QuitApp);
-                        break;
+                        if rt.active_workspace.is_local() {
+                            crate::updater::set_ota_apply_in_progress(true);
+                            let _ = tx.send(Update::QuitApp);
+                            break;
+                        }
                     }
                     SseAction::Peers => {
                         if rt.active_workspace.is_local() {
@@ -767,6 +769,6 @@ pub async fn run(
         }
     }
 
-    drain_pending_shutdown_commands(&rt.config_dir, &mut rt.closing_for_tray, &mut commands);
+    drain_pending_shutdown_commands(&rt.config_dir, &mut commands);
     Ok(())
 }

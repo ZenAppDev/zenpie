@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use deser::{Deserialize, Serialize};
+use zenpie_x::json::Value;
 
 use crate::bus::PluginError;
 use crate::wasm::SettingsProvider;
@@ -19,7 +19,7 @@ fn lock_m<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct SettingsDep {
     pub(super) module_id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub(super) scope: Option<String>,
     pub(super) value_hash: String,
 }
@@ -28,16 +28,16 @@ pub(super) struct SettingsDep {
 pub(super) struct MetadataCacheEntry {
     pub(super) sha256: String,
     pub(super) args_hash: String,
-    #[serde(default)]
+    #[deser(default)]
     pub(super) settings_deps: Vec<SettingsDep>,
     pub(super) value: Value,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct MetadataCacheFile {
-    #[serde(default)]
+    #[deser(default)]
     schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     entries: BTreeMap<String, MetadataCacheEntry>,
 }
 

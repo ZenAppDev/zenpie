@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 
-use serde_json::Value;
 use zenpie_api::{
     InferenceModelItem, ModelPolicyDto, PeerInfo, PoolStatus, ProviderCapabilityInfo,
     ProviderModelsEntry, RouterCandidateDto, RouterConfigDto, RouterRouteDto,
 };
+use zenpie_x::json::Value;
 
 use super::agents_model_picker::extract_disabled_direct_models;
 use super::models_catalog::effective_extra_pools;
@@ -595,11 +595,11 @@ pub fn router_config_to_legacy_settings(base_settings: &Value, cfg: &RouterConfi
             obj.insert(
                 "disabled_direct_models".into(),
                 zenpie_x::json::to_value(&cfg.disabled_direct_models)
-                    .unwrap_or_else(|_| serde_json::json!([])),
+                    .unwrap_or_else(|_| zenpie_x::json::json!([])),
             );
         }
         if cfg.auto_group_models {
-            obj.insert("auto_group_models".into(), serde_json::json!(true));
+            obj.insert("auto_group_models".into(), zenpie_x::json::json!(true));
         } else {
             obj.remove("auto_group_models");
         }

@@ -94,7 +94,7 @@ pub(super) async fn fetch_filtered_traces(
     let Ok(resp) = admin.usage_traces_query(query).await else {
         return Vec::new();
     };
-    let Some(items) = resp.get("items").and_then(serde_json::Value::as_array) else {
+    let Some(items) = resp.get("items").and_then(zenpie_x::json::Value::as_array) else {
         return Vec::new();
     };
     items
@@ -231,7 +231,7 @@ pub async fn push_monitor_views(
         .ok()?;
     let need_peer_enrichment =
         traces_query.is_none() && !nodes.is_empty() && traces_have_forwarded_peer_hop(&dto.traces);
-    let active_ids = apply_monitor_dto(dto, tx);
+    let active_ids = apply_monitor_dto(admin.is_local(), dto, tx);
     if let Some(q) = traces_query.as_ref() {
         let _ = tx.send(Update::Traces(fetch_filtered_traces(admin, q).await));
     } else if need_peer_enrichment {

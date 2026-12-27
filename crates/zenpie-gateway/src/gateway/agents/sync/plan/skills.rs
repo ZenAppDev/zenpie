@@ -4,9 +4,9 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde_json::{Map, Value, json};
 use zenpie_agent::{LocalHost, SKILL_MANIFEST, SkillRefTable};
 use zenpie_decl::{Assignment, LoadMode, assignments_of};
+use zenpie_x::json::{Map, Value, json};
 
 use super::progressive::{
     collapse_whitespace, is_safe_skill_rel_path, sanitize_dynamic_skill_name, sanitize_skill_files,

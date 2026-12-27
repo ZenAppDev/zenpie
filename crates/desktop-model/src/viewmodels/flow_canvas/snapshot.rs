@@ -91,14 +91,12 @@ pub struct TickerItem {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FlowTelemetry {
     pub tok_per_sec: f64,
-    pub meter_ratio: f32,
     pub lit_ticks: usize,
     pub ttft_ms: Option<u64>,
     pub is_ttft: bool,
     pub healthy_keys: usize,
     pub total_keys: usize,
     pub requests_last_min: usize,
-    pub configured_providers: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -275,21 +273,14 @@ pub fn compute_telemetry(
         _ => (pool_healthy, pool_total),
     };
 
-    let configured_providers = keypools
-        .iter()
-        .filter(|kp| kp.keys.iter().any(|k| k.health == "healthy"))
-        .count();
-
     FlowTelemetry {
         tok_per_sec,
-        meter_ratio: meter_fill_ratio(tok_per_sec),
         lit_ticks: lit_tick_count(tok_per_sec, METER_TICK_COUNT),
         ttft_ms,
         is_ttft,
         healthy_keys,
         total_keys,
         requests_last_min,
-        configured_providers,
     }
 }
 
@@ -524,7 +515,6 @@ pub fn build_snapshot_from_parts(input: FlowSnapshotInput<'_>) -> FlowSnapshot {
     if let Some(fm) = active_metrics {
         if fm.tok_per_sec > 0.0 {
             telemetry.tok_per_sec = fm.tok_per_sec;
-            telemetry.meter_ratio = meter_fill_ratio(fm.tok_per_sec);
             telemetry.lit_ticks = lit_tick_count(fm.tok_per_sec, METER_TICK_COUNT);
         }
         if let Some(p50) = fm.p50_ttft_ms {

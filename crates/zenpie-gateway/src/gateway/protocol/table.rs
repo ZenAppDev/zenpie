@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
-use serde_json::Value;
 use zenpie_api::{
     ProtocolCapabilities, ProtocolConfig, ProtocolEndpointSpec, ProtocolLossyMode, protocol_headers,
 };
 use zenpie_core::config::ProtocolConfigRecord;
+use zenpie_x::json::Value;
 
 pub(crate) use zenpie_x::protocol::normalize_protocol;
 

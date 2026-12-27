@@ -191,10 +191,6 @@ pub const TOOLS: ExportInterface = ExportInterface {
     functions: &["discover-tools", "load-tool-schema", "call-tool"],
 };
 
-pub const EXPORT_INTERFACES: &[ExportInterface] = &[
-    UI_DECL, PROVIDER, ROUTER, MCP_HUB, SKILLS_HUB, AGENT, MIDDLEWARE, OBSERVER, PROTOCOL, TOOLS,
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct World {
     pub name: &'static str,
@@ -274,13 +270,6 @@ pub fn slot_interface(slot: &str) -> Option<&'static ExportInterface> {
 
 pub fn export_name(interface: &str, function: &str) -> String {
     format!("zenpie:plugin/{interface}@{WIT_VERSION}#{function}")
-}
-
-pub fn parse_export_name(name: &str) -> Option<(&str, &str)> {
-    let rest = name.strip_prefix("zenpie:plugin/")?;
-    let (iface, rest) = rest.split_once('@')?;
-    let (version, function) = rest.split_once('#')?;
-    (version == WIT_VERSION).then_some((iface, function))
 }
 
 pub fn import(module: &str, name: &str) -> Option<&'static CoreFn> {

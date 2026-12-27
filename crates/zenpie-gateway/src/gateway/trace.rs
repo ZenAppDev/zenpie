@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
-use serde_json::{Value, json};
 pub(crate) use zenpie_api::{InFlightRequest, RequestPhase};
 use zenpie_api::{RequestTrace, TraceHop, TraceToolCall};
+use zenpie_x::json::{Value, json};
 
 pub(crate) const PHASE_THROTTLE_MS: u64 = 150;
 const LOCAL_PHASE_SKIP_MS: u64 = 100;
@@ -427,7 +427,7 @@ pub(crate) fn build_phase_payload(
     total_ms: Option<u64>,
     ts_ms: u64,
 ) -> Value {
-    let mut obj = serde_json::Map::new();
+    let mut obj = zenpie_x::json::Map::new();
     obj.insert("request_id".into(), Value::String(req.request_id.clone()));
     obj.insert("instance_id".into(), Value::String(req.instance_id.clone()));
     obj.insert("kind".into(), Value::String(req.kind.clone()));

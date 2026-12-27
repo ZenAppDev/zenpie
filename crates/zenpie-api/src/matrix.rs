@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 use zenpie_decl::Assignment;
 
 use crate::ReflectedToolInfo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum MatrixCapability {
     Mcp,
     Skills,
@@ -52,7 +52,7 @@ pub struct CapabilityPluginDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[deser(tag = "kind", rename_all = "snake_case")]
 pub enum SkillOriginKind {
     Remote {
         source_label: Option<String>,
@@ -64,7 +64,7 @@ pub enum SkillOriginKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SkillOriginMeta {
     pub origin: SkillOriginKind,
     pub display_path: String,
@@ -98,7 +98,7 @@ impl SkillOriginMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct MatrixSnapshotDto {
     pub capabilities: Vec<CapabilityPluginDto>,
     pub rows: Vec<MatrixRowDto>,
