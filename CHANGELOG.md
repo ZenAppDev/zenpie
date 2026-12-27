@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-27
+
 ### Changed
 
 - 彻底拆分无头网关、客户端模型层与桌面渲染壳：配置、OTA 自动更新循环、本机凭据导入、OAuth 本地回调、AI 工具同步、Skills/MCP 管理、节点与系统信息接口统一收口至 `zenpie-gateway`（`--headless` 模式下本机专用接口返回 `400 local_only`）；`desktop-model` 精简为不依赖 `cpui`/`zenpie-agent`/`zenpie-gateway` 的纯客户端 SDK、状态与视图模型库；`zenpie-desktop` 精简为仅依赖 6 个 crate 的薄 `cpui` 渲染壳；单二进制 `zenpie` 继续按 Cargo feature 切换无头（`--no-default-features`）或内置桌面（默认 `gui`）构建，保留全部现有启动与打包模式。
@@ -663,7 +665,8 @@
 - 全仓代码按职责拆成更内聚的子模块。
 - 工作区加了常驻检查：不许死代码、不许 `mod.rs`、不许 `allow(...)`。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.7...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.8...HEAD
+[0.2.8]: https://github.com/ZenAppDev/zenpie/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/ZenAppDev/zenpie/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/ZenAppDev/zenpie/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/ZenAppDev/zenpie/compare/v0.2.4...v0.2.5
