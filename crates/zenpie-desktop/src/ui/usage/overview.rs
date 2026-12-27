@@ -18,7 +18,7 @@ use analytics::{
 use cpui::{Rect, Sizing, Ui};
 use cpui_icons::IconName;
 use desktop_model::pages::Status;
-use desktop_model::session::Command;
+use desktop_model::session::{Command, WorkspaceTarget};
 use desktop_model::shell::{PageId, PluginCategory, PluginSection};
 use desktop_model::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 use quota_cards::{QuotaSectionCtx, render_provider_quota_section};
@@ -62,6 +62,10 @@ pub enum QuotaSetupAction {
         pool: String,
     },
     GotoProvider(String),
+    SwitchRemoteProvider {
+        node_id: String,
+        provider_id: String,
+    },
 }
 
 pub enum QuotaDisplayAction {
@@ -71,6 +75,7 @@ pub enum QuotaDisplayAction {
         delta: isize,
     },
     ToggleHide {
+        node_id: Option<String>,
         plugin_id: String,
         provider_id: String,
     },
@@ -83,7 +88,7 @@ pub struct UsageOverviewActions {
     pub open_usage_marketplace: bool,
     pub ensure_quotas_fresh: bool,
     pub refresh_quotas: bool,
-    pub refresh_single_quota: Option<(String, String)>,
+    pub refresh_single_quota: Option<(Option<String>, String, String)>,
     pub quota_setup_action: Option<QuotaSetupAction>,
     pub quota_display_action: Option<QuotaDisplayAction>,
     pub set_manage_quota_mode: Option<bool>,
@@ -823,12 +828,16 @@ impl ShellView {
             live.provider_quotas_loading = true;
             let _ = live.tx.send(Command::RefreshProviderQuotas);
         }
-        if let Some((plugin_id, provider_id)) = actions.refresh_single_quota
+        if let Some((node_id, plugin_id, provider_id)) = actions.refresh_single_quota
             && let Some(live) = &mut self.live
         {
-            live.provider_quotas_refreshing
-                .insert((plugin_id.clone(), provider_id.clone()));
+            live.provider_quotas_refreshing.insert((
+                node_id.clone(),
+                plugin_id.clone(),
+                provider_id.clone(),
+            ));
             let _ = live.tx.send(Command::RefreshProviderQuota {
+                node_id,
                 plugin_id,
                 provider_id,
             });
@@ -853,6 +862,20 @@ impl ShellView {
                     self.models_ui.focus_provider_for_key_setup(pid);
                     actions.nav_target = Some(PageId::Providers);
                 }
+                QuotaSetupAction::SwitchRemoteProvider {
+                    node_id,
+                    provider_id,
+                } => {
+                    if let Some(live) = &self.live {
+                        let _ =
+                            live.tx
+                                .send(Command::SelectWorkspaceScope(WorkspaceTarget::Remote(
+                                    node_id,
+                                )));
+                    }
+                    self.models_ui.selected_group = Some(provider_id);
+                    actions.nav_target = Some(PageId::Providers);
+                }
             }
         }
         if let Some(next_manage) = actions.set_manage_quota_mode {
@@ -873,12 +896,15 @@ impl ShellView {
                         delta,
                     } => changed = live.prefs.move_quota_provider(&all_keys, &key, delta),
                     QuotaDisplayAction::ToggleHide {
+                        node_id,
                         plugin_id,
                         provider_id,
                     } => {
-                        let _ = live
-                            .prefs
-                            .toggle_quota_provider_hidden(&plugin_id, &provider_id);
+                        let _ = live.prefs.toggle_quota_provider_hidden_scoped(
+                            node_id.as_deref(),
+                            &plugin_id,
+                            &provider_id,
+                        );
                         changed = true;
                     }
                     QuotaDisplayAction::Reset => {

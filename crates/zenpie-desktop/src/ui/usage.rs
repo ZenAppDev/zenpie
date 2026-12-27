@@ -153,6 +153,14 @@ pub fn visible_quota_entries(resp: &ProviderQuotaResponse) -> Vec<&ProviderQuota
         .collect()
 }
 
+pub fn resolve_remote_node_label(node_name: Option<&str>, node_id: &str) -> String {
+    node_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| node_id.trim())
+        .to_string()
+}
+
 pub fn actionable_unconfigured_quotas<'a>(
     resp: &'a ProviderQuotaResponse,
     keypools: &[PoolStatus],
@@ -161,7 +169,7 @@ pub fn actionable_unconfigured_quotas<'a>(
     resp.entries
         .iter()
         .filter(|e| {
-            if !matches!(e.status, ProviderQuotaStatus::Unconfigured) {
+            if e.node_id.is_some() || !matches!(e.status, ProviderQuotaStatus::Unconfigured) {
                 return false;
             }
             let pool = e
@@ -433,5 +441,81 @@ impl ShellView {
             PageId::Logs => self.live_logs_page(ui),
             _ => self.live_usage_overview_page(ui),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_entry(
+        node_id: Option<&str>,
+        plugin_id: &str,
+        provider_id: &str,
+        status: ProviderQuotaStatus,
+        quota_pool: Option<&str>,
+    ) -> ProviderQuotaEntry {
+        ProviderQuotaEntry {
+            plugin_id: plugin_id.into(),
+            provider_id: provider_id.into(),
+            label: provider_id.into(),
+            quota_pool: quota_pool.map(str::to_string),
+            status,
+            node_id: node_id.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn actionable_unconfigured_quotas_excludes_remote_entries() {
+        let resp = ProviderQuotaResponse {
+            fetched_at: 1_700_000_000,
+            entries: vec![
+                make_entry(
+                    None,
+                    "provider-openai",
+                    "openai",
+                    ProviderQuotaStatus::Unconfigured,
+                    Some("admin"),
+                ),
+                make_entry(
+                    Some("hk"),
+                    "provider-openai",
+                    "openai",
+                    ProviderQuotaStatus::Unconfigured,
+                    Some("admin"),
+                ),
+                make_entry(
+                    Some("us"),
+                    "provider-anthropic",
+                    "anthropic",
+                    ProviderQuotaStatus::Unconfigured,
+                    Some("admin"),
+                ),
+                make_entry(
+                    None,
+                    "provider-anthropic",
+                    "anthropic",
+                    ProviderQuotaStatus::Ok,
+                    Some("admin"),
+                ),
+            ],
+            remote_nodes: vec![],
+        };
+
+        let actionable = actionable_unconfigured_quotas(&resp, &[]);
+        assert_eq!(actionable.len(), 1);
+        assert_eq!(actionable[0].node_id, None);
+        assert_eq!(actionable[0].provider_id, "openai");
+    }
+
+    #[test]
+    fn resolve_remote_node_label_prefers_trimmed_name_and_falls_back_to_id() {
+        assert_eq!(
+            resolve_remote_node_label(Some("  香港网关  "), "hk-01"),
+            "香港网关"
+        );
+        assert_eq!(resolve_remote_node_label(Some("   "), "hk-01"), "hk-01");
+        assert_eq!(resolve_remote_node_label(None, " us-west "), "us-west");
     }
 }
