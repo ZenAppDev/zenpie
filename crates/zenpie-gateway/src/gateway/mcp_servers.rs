@@ -486,7 +486,7 @@ async fn upsert_server(
     Ok(Json(info))
 }
 
-async fn add_server(
+pub(crate) async fn add_server(
     State(s): State<Arc<Shared>>,
     Json(req): Json<AddMcpServerRequest>,
 ) -> AdminResult<McpServerInfo> {
@@ -509,7 +509,7 @@ async fn add_server(
     .await
 }
 
-async fn update_server(
+pub(crate) async fn update_server(
     State(s): State<Arc<Shared>>,
     Path(id): Path<String>,
     Json(req): Json<UpdateMcpServerRequest>,

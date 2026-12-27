@@ -3,7 +3,6 @@ use super::route_catalog::{
 };
 use super::route_editor::{RouteEditorSnapshot, RouteEditorState};
 use super::route_reasoning::{is_peer_candidate, set_candidate_protocols};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     bounded_scroll_box, c, c_alpha, hairline_h, info_pill, label, mono_chip, mono_text,
@@ -13,6 +12,7 @@ use crate::ui::key_sheet::format_context_tokens;
 use crate::ui::svg_icon::render_plugin_icon;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::tokens::{Palette, size, type_scale};
 use zenpie_api::{RouterCandidateDto, RouterRouteDto};
 
 pub const CANDIDATE_MODEL_TRIGGER_MAX_W: f32 = 240.0;

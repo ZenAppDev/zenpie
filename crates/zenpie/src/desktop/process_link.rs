@@ -5,9 +5,9 @@ use std::time::Duration;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use cpui::Waker;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-use tokio::sync::watch;
+use desktop_model::tray::MainWindowState;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-use zenpie_desktop::tray::MainWindowState;
+use tokio::sync::watch;
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use super::single_instance::{GUI_INSTANCE_NAME, IPC_PONG};
@@ -47,7 +47,7 @@ pub(super) fn ensure_tray_running(runtime: &Path, home: Option<&Path>) {
 pub(super) fn open_main_window_async(
     home: Option<std::path::PathBuf>,
     runtime: std::path::PathBuf,
-    page: Option<zenpie_desktop::shell::PageId>,
+    page: Option<desktop_model::shell::PageId>,
     agent: Option<String>,
     trace: Option<String>,
 ) {
@@ -160,7 +160,9 @@ mod tests {
             }),
         );
         let expect_state = |state| {
-            wake_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            wake_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("main window watch update");
             assert_eq!(*watch.borrow(), state);
         };
 
@@ -172,8 +174,8 @@ mod tests {
             &GuiIpcRequest::focus(),
             &Arc::new(RwLock::new(None)),
         )
-        .unwrap()
-        .unwrap();
+        .expect("acquire gui instance")
+        .expect("gui instance acquired");
         expect_state(MainWindowState::Open);
         assert!(gui_rx.try_recv().is_err(), "probing must not focus the GUI");
 

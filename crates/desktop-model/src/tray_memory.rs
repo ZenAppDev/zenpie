@@ -55,6 +55,9 @@ pub fn should_process_tray_sse_event(event: &str) -> bool {
             | "mcp.changed"
             | "skills.changed"
             | "sync.status_changed"
+            | "agents.updated"
+            | "ota.updated"
+            | "ota.applying"
     ) || trimmed.starts_with("plugin.")
         || trimmed.starts_with("peer.")
 }

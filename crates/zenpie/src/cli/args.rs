@@ -27,7 +27,7 @@ pub(crate) struct CliArgs {
 
 #[derive(Debug)]
 pub(crate) enum ParseOutcome {
-    Parsed(CliArgs),
+    Parsed(Box<CliArgs>),
     Help(String),
     Version,
 }
@@ -175,7 +175,7 @@ pub(crate) fn parse_cli(raw: &[OsString]) -> Result<ParseOutcome, String> {
         || cli.size.is_some()
         || cli.exit_after_ms.is_some();
     conflict(gui_only && !cli.gui, "GUI flags require `--gui`")?;
-    Ok(ParseOutcome::Parsed(cli))
+    Ok(ParseOutcome::Parsed(Box::new(cli)))
 }
 
 fn parse_command(

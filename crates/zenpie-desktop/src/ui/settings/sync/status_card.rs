@@ -1,7 +1,4 @@
 use super::SyncCardActions;
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, empty_state_card, hairline_h, label, mask_account, mono_chip,
@@ -11,6 +8,9 @@ use crate::ui::settings::truncating_mono_chip;
 use crate::ui::state::format_synced_ago;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::tokens::{Palette, size, type_scale};
 use zenpie_api::{SyncConflictPolicy, SyncStatus};
 
 #[inline(never)]

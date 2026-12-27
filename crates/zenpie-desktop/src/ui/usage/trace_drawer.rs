@@ -12,9 +12,6 @@ use super::{
     format_billing_mode_label, format_duration_ms, format_purpose_label, format_request_usd,
     format_timestamp_full, format_token_count, format_usd,
 };
-use crate::federation::TraceRow;
-use crate::pages::Status;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
     ContainerDynExt, c, c_alpha, dot, hairline_h, info_pill, kv_cell, label, mask_account,
     mono_text, scroll_column, soft_badge, stat_tile, status_pill, subtle_pill, surface_card,
@@ -22,6 +19,9 @@ use crate::ui::components::{
 };
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::federation::TraceRow;
+use desktop_model::pages::Status;
+use desktop_model::tokens::{Palette, type_scale};
 use zenpie_api::{TraceDetailDto, TraceHop};
 
 #[derive(Default)]

@@ -7,10 +7,10 @@ use super::paint::{
 use super::scene_nodes::paint_hub_and_nodes;
 use super::snapshot::FlowSnapshot;
 use super::{CubicBezier, FlowLayout, HoverTarget, Vec2};
-use crate::tokens::Palette;
 use crate::ui::components::{c, weight};
 use crate::ui::svg_icon::ParsedSvgIcon;
 use cpui::Painter;
+use desktop_model::tokens::Palette;
 use std::sync::Arc;
 use zenpie_api::RequestPhase;
 

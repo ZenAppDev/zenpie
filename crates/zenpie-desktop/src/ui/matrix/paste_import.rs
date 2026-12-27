@@ -1,13 +1,4 @@
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
-use crate::hub::{Request, Response};
-use crate::matrix::Capability;
-use crate::matrix::paste::{
-    ParsedMcpImportResponse, ParsedMcpServerItem, decode_mcp_import_response,
-    decode_skill_import_response,
-};
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     ModalSize, c, label, modal_header_bar, modal_window, scroll_column, segmented_control,
@@ -17,11 +8,20 @@ use crate::ui::hub_drawer::HubStream;
 use crate::ui::motion::modal_progress;
 use crate::ui::plugins::decl_action_form::{DeclActionFormState, find_action};
 use cpui::Ui;
+use desktop_model::hub::{Request, Response};
+use desktop_model::matrix::Capability;
+use desktop_model::matrix::paste::{
+    ParsedMcpImportResponse, ParsedMcpServerItem, decode_mcp_import_response,
+    decode_skill_import_response,
+};
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::tokens::{Palette, type_scale};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
-use zenpie_agent::skills_discovery as skills;
+use zenpie_api::{RepositorySkillsDto, SkillReviewDto};
 use zenpie_decl::{ActionSpec, PluginUiDescribe};
 
 pub const ACTION_PASTE_MCP: &str = "paste_mcp_import";
@@ -76,8 +76,8 @@ impl fmt::Debug for MaskedSecretRow {
 
 pub enum SheetStep {
     Compose,
-    SkillCandidates(Arc<skills::RepositorySkills>),
-    SkillReview(Arc<skills::Review>),
+    SkillCandidates(Arc<RepositorySkillsDto>),
+    SkillReview(Arc<SkillReviewDto>),
     Done(String),
 }
 
@@ -278,7 +278,7 @@ impl PasteImportState {
 
     pub fn send_hub_with_kind(
         &mut self,
-        ui: &mut Ui<'_>,
+        _ui: &mut Ui<'_>,
         props: &WorkbenchProps,
         request: Request,
         kind: PendingActionKind,
@@ -286,7 +286,7 @@ impl PasteImportState {
         self.busy = true;
         self.error = None;
         self.pending_kind = kind;
-        match HubStream::send(&props.tx, ui.waker(), request) {
+        match HubStream::send(&props.tx, request) {
             Ok(stream) => self.stream = Some(stream),
             Err(err) => {
                 self.busy = false;
@@ -321,11 +321,11 @@ impl PasteImportState {
                     PendingActionKind::Other => {}
                 },
                 Ok(Response::SkillsCandidates(repo)) => {
-                    self.step = SheetStep::SkillCandidates(repo);
+                    self.step = SheetStep::SkillCandidates(Arc::new(repo));
                 }
                 Ok(Response::SkillsReview(review)) => {
                     self.active_file = "SKILL.md".into();
-                    self.step = SheetStep::SkillReview(review);
+                    self.step = SheetStep::SkillReview(Arc::new(review));
                 }
                 Ok(Response::Added(msg)) => {
                     self.paste_secrets.clear();

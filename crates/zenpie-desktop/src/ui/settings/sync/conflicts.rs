@@ -1,6 +1,4 @@
 use super::sheets::{SyncConflictModalState, SyncDrawerCtx, sheet_footer};
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, ModalSize, c, c_alpha, hairline_h, label, modal_header_bar, modal_window,
@@ -9,6 +7,8 @@ use crate::ui::components::{
 use crate::ui::motion::modal_progress;
 use crate::ui::settings::truncate_preview;
 use cpui::Ui;
+use desktop_model::session::Command;
+use desktop_model::tokens::{Palette, size, type_scale};
 use zenpie_api::{SyncConflictItem, SyncResolutionChoice};
 
 fn conflict_meta(item: &SyncConflictItem, suffix: &str) -> String {

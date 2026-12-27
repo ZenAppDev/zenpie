@@ -1,6 +1,6 @@
-use crate::tokens::Palette;
 use crate::ui::components::filter_chip;
 use cpui::Ui;
+use desktop_model::tokens::Palette;
 
 pub fn inline_choice_pill(
     ui: &mut Ui<'_>,
@@ -15,9 +15,9 @@ pub fn inline_choice_pill(
 use zenpie_api::ModelPolicyDto;
 
 use super::{canonical_agent_id, format_context_tokens};
-use crate::agent_sync::AgentSyncPolicy;
-use crate::session::Command;
 use crate::ui::ShellView;
+use desktop_model::agent_sync::AgentSyncPolicy;
+use desktop_model::session::Command;
 
 impl ShellView {
     pub(super) fn save_agent_context_cap(

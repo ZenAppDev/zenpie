@@ -7,12 +7,12 @@ use cpui_icons::IconName;
 
 use super::inspector::PluginInspectorState;
 use super::sources_sheet::SourcesDrawerState;
-use crate::plugins::InstalledPluginRow;
-use crate::shell::PluginSection;
-use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{c, label, pointer_on_hover, state_layer_hover};
 use crate::ui::state::LiveMatrix;
+use desktop_model::plugins::InstalledPluginRow;
+use desktop_model::shell::PluginSection;
+use desktop_model::tokens::{size, type_scale};
 
 type WakeSlot = RwLock<Option<Arc<dyn Fn() + Send + Sync>>>;
 

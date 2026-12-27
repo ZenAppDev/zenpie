@@ -38,7 +38,7 @@ use self::config_routes::{
 };
 pub(crate) use self::keys::{
     ApiKeySpec, create_admin_key, create_api_key, delete_admin_key, delete_api_key,
-    generate_pkce_s256, pool_key_statuses,
+    finish_provider_inner, generate_pkce_s256, pool_key_statuses,
 };
 use self::keys::{
     add_admin_key, add_api_key, add_pool_key, authorize, finish, keypools, list_admin_keys,
@@ -61,6 +61,12 @@ pub(crate) struct AdminError(StatusCode, String, String);
 impl AdminError {
     pub(crate) fn new(status: StatusCode, code: &str, msg: impl Into<String>) -> Self {
         Self(status, code.to_string(), msg.into())
+    }
+}
+
+impl std::fmt::Display for AdminError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.2)
     }
 }
 
@@ -193,10 +199,25 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             get(get_web_search_policy).put(put_web_search_policy),
         )
         .route("/api/v1/observers/{id}/flush", post(flush_observer))
+        .route(paths::MODELS_DETAILED, get(models_detailed))
+        .route(
+            "/api/v1/plugins/{id}/curated-meta/{kind}",
+            get(plugin_curated_meta),
+        )
         .merge(discovery::admin_routes())
+        .merge(super::agents::admin_routes())
         .merge(super::federation::admin_routes())
+        .merge(super::hub::admin_routes())
+        .merge(super::local_import::admin_routes())
+        .merge(super::matrix::admin_routes())
+        .merge(super::oauth_loopback::admin_routes())
+        .merge(super::ota::admin_routes())
+        .merge(super::prefs::admin_routes())
         .merge(super::remote_agent::admin_routes())
+        .merge(super::skills_hub::admin_routes())
         .merge(super::sync::admin_routes())
+        .merge(super::system::admin_routes())
+        .merge(super::workspace_nodes::admin_routes())
         .merge(super::mcp_registry::routes())
         .merge(super::mcp_servers::routes())
         .merge(super::tools_reflect::admin_routes())
@@ -278,11 +299,15 @@ impl Shared {
             safe_mode: self.safe_mode,
             revision: self.revision(),
             mcp_enabled: self.mcp_enabled(),
-            skills_enabled: false,
+            skills_enabled: self
+                .local_host
+                .as_ref()
+                .is_some_and(|h| h.active_skills_plugin().is_some()),
             router_enabled: self.router_enabled(),
             web_search_mode: cfg.web_search_mode,
             active_requests: self.active_requests(),
             idle_secs: self.idle_secs(),
+            headless: !self.local_host_enabled,
         }
     }
 }
@@ -383,6 +408,15 @@ async fn ui_call(
             format!("未知方法 {method}"),
         ));
     }
+    if s.is_local_plugin(&id)
+        && let Some(host) = &s.local_host
+    {
+        let value = host
+            .ui_call(&id, &method, args)
+            .await
+            .map_err(|e| AdminError::new(StatusCode::BAD_GATEWAY, "plugin_error", e.to_string()))?;
+        return Ok(Json(value));
+    }
     let plugin = s.loader.plugin(&id).await.map_err(|e| {
         AdminError::new(StatusCode::BAD_REQUEST, "plugin_unavailable", e.to_string())
     })?;
@@ -417,6 +451,11 @@ async fn get_settings(
     State(s): State<Arc<Shared>>,
     Path((id, module)): Path<(String, String)>,
 ) -> Json<Value> {
+    if s.is_local_plugin(&id)
+        && let Some(host) = &s.local_host
+    {
+        return Json(host.settings(&id, &module));
+    }
     let cfg = s.config();
     Json(super::state::synthesize_router_settings(
         &cfg, &s.bus, &id, &module,
@@ -434,6 +473,17 @@ async fn put_settings(
             "invalid_input",
             "设置必须是 JSON 对象",
         ));
+    }
+    if s.is_local_plugin(&id)
+        && let Some(host) = &s.local_host
+    {
+        host.set_settings(&id, &module, value)
+            .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "plugin_error", e.to_string()))?;
+        s.emit(
+            "plugin.settings_changed",
+            json!({"id": id, "module": module}),
+        );
+        return Ok(Json(json!({"ok": true, "revision": s.revision()})));
     }
     let is_active_router = match s.bus.active(zenpie_host::Slot::Router) {
         Some(r) => r.plugin_id == id,
@@ -465,4 +515,143 @@ async fn put_settings(
 async fn shutdown(State(s): State<Arc<Shared>>) -> Json<Value> {
     s.request_shutdown();
     Json(json!({"ok": true}))
+}
+
+#[derive(serde::Deserialize, Default)]
+struct CuratedMetaQuery {
+    #[serde(default)]
+    base_url: Option<String>,
+}
+
+pub(crate) async fn invoke_plugin_action_any(
+    s: &Arc<Shared>,
+    plugin_id: &str,
+    module: &str,
+    action_id: &str,
+    input: Value,
+) -> Result<Value, AdminError> {
+    let args = json!({
+        "module": module,
+        "call": {
+            "action": action_id,
+            "input": input,
+        }
+    });
+    if s.is_local_plugin(plugin_id)
+        && let Some(host) = &s.local_host
+    {
+        return host
+            .ui_call(plugin_id, "invoke-action", args)
+            .await
+            .map_err(|e| AdminError::new(StatusCode::BAD_GATEWAY, "plugin_error", e.to_string()));
+    }
+    let gw_res = match s.loader.plugin(plugin_id).await {
+        Ok(plugin) => {
+            let scope = if s.loader.has_slot(plugin_id, zenpie_host::Slot::Provider) {
+                zenpie_x::proxy::ProxyScope::Inference {
+                    agent_id: None,
+                    plugin_id,
+                    provider_id: None,
+                }
+            } else {
+                zenpie_x::proxy::ProxyScope::McpAndTools {
+                    plugin_id: Some(plugin_id),
+                }
+            };
+            match plugin
+                .call(
+                    &s.call_ctx_for_scope(Duration::from_secs(15), scope),
+                    "ui-decl",
+                    "invoke-action",
+                    zenpie_x::json::to_vec(&args).unwrap_or_default(),
+                )
+                .await
+            {
+                Ok(out) => unwrap_result(out.value.unwrap_or(Value::Null)).map_err(|e| {
+                    AdminError::new(StatusCode::BAD_GATEWAY, e.code.as_wit(), e.message)
+                }),
+                Err(e) => Err(AdminError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "plugin_error",
+                    e.to_string(),
+                )),
+            }
+        }
+        Err(e) => Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "plugin_unavailable",
+            e.to_string(),
+        )),
+    };
+    let err = match gw_res {
+        Ok(ok) => return Ok(ok),
+        Err(err) => err,
+    };
+    if plugin_id == "skills"
+        && let Some(host) = &s.local_host
+        && let Some(fallback_pid) = host.active_skills_plugin()
+    {
+        return host
+            .ui_call(&fallback_pid, "invoke-action", args)
+            .await
+            .map_err(|_| err);
+    }
+    Err(err)
+}
+
+async fn plugin_curated_meta(
+    State(s): State<Arc<Shared>>,
+    Path((id, kind)): Path<(String, String)>,
+    axum::extract::Query(q): axum::extract::Query<CuratedMetaQuery>,
+) -> AdminResult<Value> {
+    match kind.as_str() {
+        "mcp_curated" => Ok(Json(
+            invoke_plugin_action_any(&s, &id, "default", "mcp-curated-meta", json!({})).await?,
+        )),
+        "skills_curated" => Ok(Json(
+            invoke_plugin_action_any(&s, &id, "default", "skills-curated-meta", json!({})).await?,
+        )),
+        "protocol" => {
+            let input = json!({ "base_url": q.base_url.unwrap_or_default() });
+            let (cat_res, snip_res) = tokio::join!(
+                invoke_plugin_action_any(&s, &id, "default", "protocol-catalog", input.clone()),
+                invoke_plugin_action_any(&s, &id, "default", "protocol-snippets", input),
+            );
+            Ok(Json(json!({
+                "catalog": cat_res.ok(),
+                "snippets": snip_res.ok(),
+            })))
+        }
+        "custom_provider_presets" => {
+            let (base_res, catalog_res) = tokio::join!(
+                invoke_plugin_action_any(&s, &id, "default", "list_presets", json!({})),
+                invoke_plugin_action_any(
+                    &s,
+                    "tools-model-catalog",
+                    "default",
+                    "model-catalog-providers",
+                    json!({}),
+                ),
+            );
+            Ok(Json(json!({
+                "base": base_res.ok(),
+                "catalog": catalog_res.ok(),
+            })))
+        }
+        _ => Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            format!("未知元数据类别 `{kind}`"),
+        )),
+    }
+}
+
+pub(crate) async fn build_detailed_models(s: &Shared) -> Vec<zenpie_api::InferenceModelItem> {
+    super::inference::catalog::detailed_models_for_admin(s, None).await
+}
+
+async fn models_detailed(
+    State(s): State<Arc<Shared>>,
+) -> Json<Vec<zenpie_api::InferenceModelItem>> {
+    Json(build_detailed_models(&s).await)
 }

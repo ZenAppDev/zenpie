@@ -28,14 +28,14 @@ use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_decl::{ActionStyle, StatusTone};
 
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, dot, empty_state_card, hairline_h, label, mask_account, mono_text, padded_page,
     page_header_bar, scroll_column, section_divider, status_color, surface_card, weight,
 };
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::tokens::{Palette, type_scale};
 
 impl ShellView {
     pub(super) fn live_third_party_capability(&mut self, ui: &mut Ui<'_>, plugin: &str) {

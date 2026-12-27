@@ -1,13 +1,11 @@
 mod bootstrap;
 
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 pub(crate) use self::bootstrap::{apply_bootstrap_dto, apply_monitor_dto};
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_agent::LocalHost;
 use zenpie_api::{PluginState, RequestTrace, UsageSummaryQuery, UsageTracesQuery};
 
 use super::{LiveOverview, Update};
@@ -191,14 +189,10 @@ fn has_active_gateway_skills_plugin(plugins: &[zenpie_api::PluginInfo]) -> bool 
 
 pub fn build_live_overview(
     mut status: super::GatewayStatus,
-    local_host: Option<&LocalHost>,
     active_gateway_skills: bool,
     pools: &[zenpie_api::PoolStatus],
 ) -> LiveOverview {
-    status.skills_enabled = match local_host {
-        Some(h) => h.active_skills_plugin().is_some(),
-        None => status.skills_enabled || active_gateway_skills,
-    };
+    status.skills_enabled = status.skills_enabled || active_gateway_skills;
     let key_count: usize = pools.iter().map(|p| p.keys.len()).sum();
     let healthy_keys: usize = pools
         .iter()
@@ -207,33 +201,25 @@ pub fn build_live_overview(
         .count();
     LiveOverview {
         status,
-        agent_count: local_host
-            .map(|h| h.detected_agent_ids().len())
-            .unwrap_or(0),
+        agent_count: 0,
         pool_count: pools.len(),
         key_count,
         healthy_keys,
     }
 }
 
-pub async fn push_runtime_views(
-    admin: &AdminClient,
-    local_host: Option<&LocalHost>,
-    data_dir: &Path,
-    tx: &UnboundedSender<Update>,
-) {
+pub async fn push_runtime_views(admin: &AdminClient, tx: &UnboundedSender<Update>) {
     let summary_query = active_usage_summary_query();
     if let Ok(dto) = admin
         .workspace_bootstrap(summary_query.range.as_deref(), summary_query.tz_offset_mins)
         .await
     {
-        let _ = apply_bootstrap_dto(admin, local_host, data_dir, dto, tx).await;
+        let _ = apply_bootstrap_dto(admin, dto, tx).await;
     }
 }
 
 pub async fn push_monitor_views(
     admin: &AdminClient,
-    local_host: Option<&LocalHost>,
     nodes: &[DesktopNodeRecord],
     tx: &UnboundedSender<Update>,
 ) -> Option<BTreeSet<String>> {
@@ -245,7 +231,7 @@ pub async fn push_monitor_views(
         .ok()?;
     let need_peer_enrichment =
         traces_query.is_none() && !nodes.is_empty() && traces_have_forwarded_peer_hop(&dto.traces);
-    let active_ids = apply_monitor_dto(local_host, dto, tx);
+    let active_ids = apply_monitor_dto(dto, tx);
     if let Some(q) = traces_query.as_ref() {
         let _ = tx.send(Update::Traces(fetch_filtered_traces(admin, q).await));
     } else if need_peer_enrichment {
@@ -271,16 +257,12 @@ pub async fn reconcile_inflight_snapshot(
     }
 }
 
-pub fn spawn_external_skills_scan(host: &std::sync::Arc<LocalHost>, tx: &UnboundedSender<Update>) {
-    let host = std::sync::Arc::clone(host);
+pub fn spawn_external_skills_scan(admin: &AdminClient, tx: &UnboundedSender<Update>) {
+    let admin = admin.clone();
     let tx = tx.clone();
     let _ = tx.send(Update::ExternalSkillsLoading(true));
     tokio::spawn(async move {
-        let res = tokio::task::spawn_blocking(move || host.scan_external_skills())
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r.map_err(|e| e.to_string()));
-        match res {
+        match admin.external_skills().await {
             Ok(skills) => {
                 let _ = tx.send(Update::ExternalSkills(skills));
             }

@@ -1,17 +1,18 @@
 mod mcp_oauth;
 mod provider_router;
 
-use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_agent::{LocalHost, skills_discovery as skills};
 use zenpie_api::{
-    AddMcpServerRequest, AddPoolKeyRequest, McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse,
-    McpOAuthFinishRequest, McpOAuthFinishResponse, McpOAuthLogoutResponse, McpServerInfo,
-    ProviderAuthorizeRequest, ProviderFinishRequest, UpdatePoolKeyRequest, mcp_registry as mcp,
+    AddMcpServerRequest, AddPoolKeyRequest, HubMcpPrepareAddRequest, HubMcpPrepareUpdateRequest,
+    HubProviderStdDeleteRequest, HubProviderStdSaveRequest, HubRouterSaveRequest,
+    McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse, McpOAuthFinishRequest,
+    McpOAuthFinishResponse, McpOAuthLogoutResponse, McpServerInfo, PreparedMcpSecretDto,
+    ProviderAuthorizeRequest, ProviderFinishLocalImportRequest, ProviderFinishRequest,
+    RepositorySkillsDto, SearchPage, SkillReviewDto, SkillsConfirmRequest, SkillsDiscoverRequest,
+    SkillsReviewRequest, SkillsSearchRequest, UpdatePoolKeyRequest, mcp_registry as mcp,
 };
 
 use crate::client::AdminClient;
@@ -57,6 +58,17 @@ impl PreparedMcpSecret {
             "has_value": has_value,
             "keep_existing": self.existing_pool.is_some() && self.has_existing_secret && !has_value,
         })
+    }
+
+    pub fn to_dto(&self) -> PreparedMcpSecretDto {
+        PreparedMcpSecretDto {
+            kind: self.kind.clone(),
+            name: self.name.clone(),
+            bearer: self.bearer,
+            secret: self.secret.clone(),
+            existing_pool: self.existing_pool.clone(),
+            has_existing_secret: self.has_existing_secret,
+        }
     }
 }
 
@@ -168,12 +180,12 @@ pub enum Request {
         skill: Option<String>,
     },
     SkillsReview {
-        repository: Arc<skills::RepositorySkills>,
+        discovery_id: String,
         path: String,
     },
     SkillsConfirm {
-        plugin: String,
-        review: Arc<skills::Review>,
+        plugin: Option<String>,
+        review_id: String,
         agents: Vec<String>,
     },
 }
@@ -194,9 +206,9 @@ pub enum Response {
         req: ProviderFinishRequest,
         host: String,
     },
-    SkillsPage(Option<skills::SearchPage>),
-    SkillsCandidates(Arc<skills::RepositorySkills>),
-    SkillsReview(Arc<skills::Review>),
+    SkillsPage(Option<SearchPage>),
+    SkillsCandidates(RepositorySkillsDto),
+    SkillsReview(SkillReviewDto),
     Added(String),
 }
 
@@ -316,65 +328,6 @@ pub fn find_installed_mcp_server<'a>(
     })
 }
 
-pub async fn invoke_plugin_ui_action(
-    admin: &AdminClient,
-    host: &LocalHost,
-    plugin_id: &str,
-    module: &str,
-    call: &Value,
-) -> Result<Value, String> {
-    if host.has_plugin(plugin_id) {
-        return match host
-            .ui_call(
-                plugin_id,
-                "invoke-action",
-                json!({ "module": module, "call": call }),
-            )
-            .await
-        {
-            Ok(v) => Ok(v),
-            Err(local_err) => admin
-                .plugin_ui_invoke_action(plugin_id, module, call)
-                .await
-                .map_err(|_| local_err.to_string()),
-        };
-    }
-    match admin.plugin_ui_invoke_action(plugin_id, module, call).await {
-        Ok(v) => Ok(v),
-        Err(gw_err) => {
-            let fallback = (plugin_id == "skills")
-                .then(|| host.active_skills_plugin())
-                .flatten();
-            if let Some(pid) = fallback {
-                host.ui_call(
-                    &pid,
-                    "invoke-action",
-                    json!({ "module": module, "call": call }),
-                )
-                .await
-                .map_err(|_| gw_err.to_string())
-            } else {
-                Err(gw_err.to_string())
-            }
-        }
-    }
-}
-
-pub fn build_prepare_mcp_call(
-    mode: &str,
-    values: &Map<String, Value>,
-    secrets: &[PreparedMcpSecret],
-) -> Value {
-    let secret_meta: Vec<Value> = secrets
-        .iter()
-        .map(PreparedMcpSecret::metadata_json)
-        .collect();
-    json!({
-        "action": "prepare_mcp_server",
-        "input": { "mode": mode, "values": Value::Object(values.clone()), "secrets": secret_meta }
-    })
-}
-
 pub async fn ensure_hosts_granted(
     admin: &AdminClient,
     plugin_id: &str,
@@ -477,34 +430,7 @@ async fn provider_finish_with_consent(
         .map_err(|e| e.to_string())
 }
 
-async fn load_instance_settings_and_builtins(
-    admin: &AdminClient,
-    host: &LocalHost,
-    plugin_id: &str,
-) -> Result<(String, Value, Vec<CustomProviderPreset>), String> {
-    let target_pid = resolve_custom_instances_plugin_id(admin, plugin_id).await?;
-    let current = admin
-        .settings(&target_pid, "default")
-        .await
-        .unwrap_or_else(|_| json!({}));
-    let builtins = if current
-        .get("instances")
-        .and_then(Value::as_object)
-        .is_none_or(|m| m.is_empty())
-    {
-        fetch_custom_provider_builtins(admin, host, &target_pid).await
-    } else {
-        Vec::new()
-    };
-    Ok((target_pid, current, builtins))
-}
-
-pub async fn run(
-    request: Request,
-    admin: &AdminClient,
-    host: &LocalHost,
-    reply: Reply,
-) -> Option<String> {
+pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<String> {
     let result = match request {
         Request::McpSearch(mut req) => {
             req.cache_only = true;
@@ -574,20 +500,17 @@ pub async fn run(
             secrets,
             agents,
         } => {
-            let call = build_prepare_mcp_call("add", &values, &secrets);
-            match invoke_plugin_ui_action(admin, host, &plugin_id, "default", &call).await {
-                Ok(prepared) => {
-                    match add_request_from_prepared(&plugin_id, &prepared, &secrets, agents) {
-                        Ok(req) => admin
-                            .add_mcp_server(&req)
-                            .await
-                            .map(Response::McpServerSaved)
-                            .map_err(|e| e.to_string()),
-                        Err(e) => Err(e),
-                    }
-                }
-                Err(e) => Err(e),
-            }
+            let req = HubMcpPrepareAddRequest {
+                plugin_id,
+                values,
+                secrets: secrets.iter().map(PreparedMcpSecret::to_dto).collect(),
+                agents,
+            };
+            admin
+                .hub_mcp_prepare_add(&req)
+                .await
+                .map(Response::McpServerSaved)
+                .map_err(|e| e.to_string())
         }
         Request::McpPrepareAndUpdate {
             plugin_id,
@@ -595,19 +518,17 @@ pub async fn run(
             values,
             secrets,
         } => {
-            let call = build_prepare_mcp_call("edit", &values, &secrets);
-            match invoke_plugin_ui_action(admin, host, &plugin_id, "default", &call).await {
-                Ok(prepared) => match update_request_from_prepared(&plugin_id, &prepared, &secrets)
-                {
-                    Ok(req) => admin
-                        .update_mcp_server(&server_id, &req)
-                        .await
-                        .map(Response::McpServerSaved)
-                        .map_err(|e| e.to_string()),
-                    Err(e) => Err(e),
-                },
-                Err(e) => Err(e),
-            }
+            let req = HubMcpPrepareUpdateRequest {
+                plugin_id,
+                server_id,
+                values,
+                secrets: secrets.iter().map(PreparedMcpSecret::to_dto).collect(),
+            };
+            admin
+                .hub_mcp_prepare_update(&req)
+                .await
+                .map(Response::McpServerSaved)
+                .map_err(|e| e.to_string())
         }
         Request::McpDeleteServer { id } => admin
             .delete_mcp_server(&id)
@@ -644,9 +565,11 @@ pub async fn run(
             plugin_id,
             module,
             call,
-        } => invoke_plugin_ui_action(admin, host, &plugin_id, &module, &call)
+        } => admin
+            .plugin_ui_invoke_action(&plugin_id, &module, &call)
             .await
-            .map(Response::PluginUiAction),
+            .map(Response::PluginUiAction)
+            .map_err(|e| e.to_string()),
         Request::AddPoolKey { plugin, pool, req } => admin
             .add_pool_key(&plugin, &pool, &req)
             .await
@@ -688,15 +611,16 @@ pub async fn run(
         Request::ProviderFinishLocalImport {
             plugin,
             provider,
-            mut req,
+            req,
             source,
-        } => match crate::local_import::read_local_import_source(&source) {
-            Ok(input) => {
-                req.input = input;
-                provider_finish_with_consent(admin, &plugin, &provider, req).await
-            }
-            Err(e) => Err(e),
-        },
+        } => {
+            let body = ProviderFinishLocalImportRequest { req, source };
+            admin
+                .provider_finish_local_import(&plugin, &provider, &body)
+                .await
+                .map(|_| Response::Added(format!("已完成 {plugin}/{provider} 账号登录并保存密钥")))
+                .map_err(|e| e.to_string())
+        }
         Request::GrantProviderHostAndFinish {
             plugin,
             provider,
@@ -716,91 +640,89 @@ pub async fn run(
             label,
             protocol,
             base_url,
-        } => match load_instance_settings_and_builtins(admin, host, &plugin_id).await {
-            Ok((target_pid, current, builtins)) => {
-                match upsert_provider_std_instance(
-                    &current, &builtins, &id, &label, &protocol, &base_url,
-                ) {
-                    Ok((next, host_grant)) => {
-                        let hosts: Vec<String> = host_grant.into_iter().collect();
-                        match ensure_hosts_granted(admin, &target_pid, &hosts).await {
-                            Ok(()) => admin
-                                .put_settings(&target_pid, "default", &next)
-                                .await
-                                .map(|_| Response::Added(format!("已保存自定义接口「{id}」")))
-                                .map_err(|e| e.to_string()),
-                            Err(e) => Err(e),
-                        }
-                    }
-                    Err(e) => Err(e),
-                }
-            }
-            Err(e) => Err(e),
-        },
+        } => {
+            let req = HubProviderStdSaveRequest {
+                plugin_id,
+                id: id.clone(),
+                label,
+                protocol,
+                base_url,
+            };
+            admin
+                .hub_provider_std_save(&req)
+                .await
+                .map(|_| Response::Added(format!("已保存自定义接口「{id}」")))
+                .map_err(|e| e.to_string())
+        }
         Request::DeleteProviderStdInstance { plugin_id, id } => {
-            match load_instance_settings_and_builtins(admin, host, &plugin_id).await {
-                Ok((target_pid, current, builtins)) => {
-                    let next = remove_provider_std_instance(&current, &builtins, &id);
-                    admin
-                        .put_settings(&target_pid, "default", &next)
-                        .await
-                        .map(|_| Response::Added(format!("已删除自定义接口「{id}」")))
-                        .map_err(|e| e.to_string())
-                }
-                Err(e) => Err(e),
-            }
+            let req = HubProviderStdDeleteRequest {
+                plugin_id,
+                id: id.clone(),
+            };
+            admin
+                .hub_provider_std_delete(&req)
+                .await
+                .map(|_| Response::Added(format!("已删除自定义接口「{id}」")))
+                .map_err(|e| e.to_string())
         }
         Request::ValidateAndSaveRouterSettings {
             plugin_id,
             validate_call,
             next,
-        } => match resolve_router_plugin_id(admin, &plugin_id).await {
-            Ok(pid) => {
-                match invoke_plugin_ui_action(admin, host, &pid, "default", &validate_call).await {
-                    Ok(_) => admin
-                        .put_settings(&pid, "default", &next)
-                        .await
-                        .map(|_| Response::Added("模型路线与默认模型已保存".into()))
-                        .map_err(|e| e.to_string()),
-                    Err(e) => Err(e),
-                }
-            }
-            Err(e) => Err(e),
-        },
-        Request::SkillsSearch { query, force } => {
-            if let Ok(page) = host.cached_skill_search(&query).await
-                && reply.send((false, Ok(Response::SkillsPage(page)))).is_err()
-            {
-                return None;
-            }
-            host.search_skills(&query, force)
+        } => {
+            let req = HubRouterSaveRequest {
+                plugin_id,
+                validate_call,
+                next,
+            };
+            admin
+                .hub_router_save(&req)
                 .await
-                .map(Response::SkillsPage)
+                .map(|_| Response::Added("模型路线与默认模型已保存".into()))
                 .map_err(|e| e.to_string())
         }
+        Request::SkillsSearch { query, force } => admin
+            .skills_search(&SkillsSearchRequest { query, force })
+            .await
+            .map(Response::SkillsPage)
+            .map_err(|e| e.to_string()),
         Request::SkillsDiscover { repository, skill } => {
-            match host.discover_skills(&repository, skill.as_deref()).await {
-                Ok(repository) if repository.candidates().len() == 1 => host
-                    .review_skill(&repository, &repository.candidates()[0])
+            match admin
+                .skills_discover(&SkillsDiscoverRequest { repository, skill })
+                .await
+            {
+                Ok(repo) if repo.candidates.len() == 1 => admin
+                    .skills_review(&SkillsReviewRequest {
+                        discovery_id: repo.session_id,
+                        path: repo.candidates[0].clone(),
+                    })
                     .await
-                    .map(|review| Response::SkillsReview(Arc::new(review)))
+                    .map(Response::SkillsReview)
                     .map_err(|e| e.to_string()),
-                Ok(repository) => Ok(Response::SkillsCandidates(Arc::new(repository))),
-                Err(error) => Err(error.to_string()),
+                Ok(repo) => Ok(Response::SkillsCandidates(repo)),
+                Err(e) => Err(e.to_string()),
             }
         }
-        Request::SkillsReview { repository, path } => host
-            .review_skill(&repository, &path)
+        Request::SkillsReview { discovery_id, path } => admin
+            .skills_review(&SkillsReviewRequest { discovery_id, path })
             .await
-            .map(|review| Response::SkillsReview(Arc::new(review)))
+            .map(Response::SkillsReview)
             .map_err(|e| e.to_string()),
         Request::SkillsConfirm {
             plugin,
-            review,
+            review_id,
             agents,
-        } => host
-            .install_skill(&plugin, &review, agents)
-            .map(|id| Response::Added(format!("{id} 已加入本机技能库")))
+        } => admin
+            .skills_confirm(&SkillsConfirmRequest {
+                plugin,
+                review_id,
+                agents,
+            })
+            .await
+            .map(|v| {
+                let id = v.get("id").and_then(Value::as_str).unwrap_or("技能");
+                Response::Added(format!("{id} 已加入本机技能库"))
+            })
             .map_err(|e| e.to_string()),
     };
     let added = match &result {
@@ -810,78 +732,4 @@ pub async fn run(
     };
     let _ = reply.send((true, result));
     added
-}
-
-async fn resolve_custom_instances_plugin_id(
-    admin: &AdminClient,
-    requested: &str,
-) -> Result<String, String> {
-    let trimmed = requested.trim();
-    if !trimmed.is_empty() {
-        return Ok(trimmed.to_string());
-    }
-    let mut listed = BTreeSet::new();
-    if let Ok(caps) = admin.provider_capabilities().await {
-        for cap in &caps {
-            listed.insert(cap.plugin_id.clone());
-        }
-        if let Some(cap) = caps.into_iter().find(|c| c.supports_custom_instances) {
-            return Ok(cap.plugin_id);
-        }
-    }
-    if let Ok(plugins) = admin.plugins().await {
-        if let Some(pl) = plugins.iter().find(|p| {
-            matches!(p.state, zenpie_api::PluginState::Active { .. })
-                && p.capabilities
-                    .get("supports_custom_instances")
-                    .and_then(Value::as_bool)
-                    == Some(true)
-        }) {
-            return Ok(pl.id.clone());
-        }
-        for pl in plugins.iter().filter(|p| {
-            matches!(p.state, zenpie_api::PluginState::Active { .. })
-                && p.slots.iter().any(|s| s.slot == "provider")
-                && !listed.contains(&p.id)
-        }) {
-            if let Ok(desc) = admin.plugin_ui_describe(&pl.id, "default").await
-                && describe_supports_custom_instances(&desc)
-            {
-                return Ok(pl.id.clone());
-            }
-        }
-    }
-    Err("未安装支持自定义接口的模型供应商插件".into())
-}
-
-async fn resolve_router_plugin_id(admin: &AdminClient, requested: &str) -> Result<String, String> {
-    let trimmed = requested.trim();
-    if !trimmed.is_empty() {
-        return Ok(trimmed.to_string());
-    }
-    admin
-        .plugins()
-        .await
-        .ok()
-        .and_then(|list| {
-            list.into_iter()
-                .find(|p| {
-                    matches!(p.state, zenpie_api::PluginState::Active { .. })
-                        && p.slots.iter().any(|s| s.slot == "router")
-                })
-                .map(|p| p.id)
-        })
-        .ok_or_else(|| "未安装或未启用路由组件".into())
-}
-
-async fn fetch_custom_provider_builtins(
-    admin: &AdminClient,
-    host: &LocalHost,
-    plugin_id: &str,
-) -> Vec<CustomProviderPreset> {
-    let call = json!({ "action": "list_presets", "input": {} });
-    invoke_plugin_ui_action(admin, host, plugin_id, "default", &call)
-        .await
-        .map(|val| parse_custom_provider_presets(&val).builtins)
-        .unwrap_or_default()
 }

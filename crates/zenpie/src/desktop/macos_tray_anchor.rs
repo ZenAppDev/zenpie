@@ -5,7 +5,7 @@
 
 use std::ffi::CStr;
 
-use zenpie_desktop::tray::{
+use zenpie_desktop::tray_popup::{
     PopoverAnchorEdge, RectF, TrayAnchor, infer_anchor_edge, normalize_scale_factor,
 };
 
@@ -249,5 +249,5 @@ pub(super) fn probe_anchor(_raw_physical_rect: Option<(f64, f64, f64, f64)>) -> 
 }
 
 pub(super) fn register_probe() {
-    zenpie_desktop::tray::register_anchor_probe(probe_anchor);
+    zenpie_desktop::tray_popup::register_anchor_probe(probe_anchor);
 }

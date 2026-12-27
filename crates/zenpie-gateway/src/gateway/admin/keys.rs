@@ -519,15 +519,16 @@ pub(super) struct FinishReq {
     label: String,
 }
 
-pub(super) async fn finish(
-    State(s): State<Arc<Shared>>,
-    Path((plugin, provider)): Path<(String, String)>,
-    Json(req): Json<FinishReq>,
+pub(crate) async fn finish_provider_inner(
+    s: &Arc<Shared>,
+    plugin: &str,
+    provider: &str,
+    req: zenpie_api::ProviderFinishRequest,
 ) -> AdminResult<Value> {
     let cred = call_provider(
-        &s,
-        &plugin,
-        &provider,
+        s,
+        plugin,
+        provider,
         "finish",
         json!({
             "provider-id": provider,
@@ -555,11 +556,13 @@ pub(super) async fn finish(
     } else {
         "subscription".to_string()
     };
+    let plugin_s = plugin.to_string();
+    let provider_s = provider.to_string();
     let id = s.mutate_config("keypool.changed", |cfg| {
         cfg.add_pool_key(
             &key,
-            &plugin,
-            &provider,
+            &plugin_s,
+            &provider_s,
             NewPoolKey {
                 label: &label,
                 secret: &secret,
@@ -575,4 +578,22 @@ pub(super) async fn finish(
         json!({"plugin": plugin, "pool": provider}),
     );
     Ok(Json(json!({"id": id})))
+}
+
+pub(super) async fn finish(
+    State(s): State<Arc<Shared>>,
+    Path((plugin, provider)): Path<(String, String)>,
+    Json(req): Json<FinishReq>,
+) -> AdminResult<Value> {
+    finish_provider_inner(
+        &s,
+        &plugin,
+        &provider,
+        zenpie_api::ProviderFinishRequest {
+            auth_id: req.auth_id,
+            input: req.input,
+            label: req.label,
+        },
+    )
+    .await
 }

@@ -18,14 +18,6 @@ use super::components::{
 };
 use super::models::resolve_router_engine_availability;
 use super::models::route_catalog::effective_router_settings_value;
-use crate::agent_labels::AgentModelSupport;
-use crate::agent_sync::{
-    AgentOwnershipMode, AgentSyncPolicy, available_agent_models_with_keypools,
-};
-use crate::matrix::MatrixRow;
-use crate::pages::Status;
-use crate::session::LiveAgentRow;
-use crate::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 pub use crate::ui::key_sheet::format_context_tokens;
 use crate::ui::motion::modal_progress;
 use crate::ui::state::LiveMatrix;
@@ -34,6 +26,14 @@ use actions::{agent_sync_fingerprint, resolve_agent_has_pending_changes};
 use attribution::{AgentAttributionSheetState, render_agent_attribution_sheet};
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::agent_labels::AgentModelSupport;
+use desktop_model::agent_sync::{
+    AgentOwnershipMode, AgentSyncPolicy, available_agent_models_with_keypools,
+};
+use desktop_model::matrix::MatrixRow;
+use desktop_model::pages::Status;
+use desktop_model::session::LiveAgentRow;
+use desktop_model::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 use detail::{AgentDetailTab, AgentDetailViewFlags, render_agent_detail_card};
 use model_list::{AgentModelListSheetState, render_agent_model_list_sheet};
 use model_picker::{
@@ -50,7 +50,8 @@ use std::sync::{LazyLock, Mutex};
 use tier_models::{AgentTierSheetState, render_agent_tier_sheet};
 use zenpie_api::{ModelPolicyDto, WebSearchMode};
 
-pub const AGENT_CONTEXT_PRESETS: &[(&str, u64)] = crate::context_presets::TRAY_CONTEXT_PRESETS;
+pub const AGENT_CONTEXT_PRESETS: &[(&str, u64)] =
+    desktop_model::context_presets::TRAY_CONTEXT_PRESETS;
 pub const GLOBAL_CONTEXT_LIMIT_PRESETS: &[(&str, Option<u64>)] = &[
     ("不限制", None),
     ("128K", Some(128_000)),
@@ -196,11 +197,11 @@ pub enum AgentUiAction {
 }
 
 pub fn canonical_agent_id(plugin_id: &str) -> String {
-    crate::agent_labels::canonical_agent_key(plugin_id)
+    desktop_model::agent_labels::canonical_agent_key(plugin_id)
 }
 
 pub fn friendly_tool_name(plugin_id: &str, fallback_name: &str) -> String {
-    crate::agent_labels::resolve_agent_label_with_fallback(plugin_id, fallback_name)
+    desktop_model::agent_labels::resolve_agent_label_with_fallback(plugin_id, fallback_name)
 }
 
 pub fn keep_existing_model_label(agent_name: &str) -> String {
@@ -216,13 +217,7 @@ pub fn partition_installed_agent_rows(
     )
 }
 
-pub fn effort_display_label(level: &str, has_both_off_and_none: bool) -> String {
-    let low = level.trim().to_ascii_lowercase();
-    match low.as_str() {
-        "none" if !has_both_off_and_none => "off".into(),
-        _ => low,
-    }
-}
+pub use desktop_model::format::effort_display_label;
 
 #[inline(never)]
 fn render_connecting(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle: &str) {

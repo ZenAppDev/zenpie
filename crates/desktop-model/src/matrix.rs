@@ -4,11 +4,11 @@ pub mod skills_catalog;
 pub mod tool_groups;
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use serde_json::{Value, json};
-use zenpie_agent::LocalHost;
-use zenpie_api::{PeerHealth, PeerInfo, ReflectedToolInfo, RemoteSkillsResponse};
+use zenpie_api::{
+    MatrixCapability, MatrixRowDto, PeerHealth, PeerInfo, ReflectedToolInfo, RemoteSkillsResponse,
+};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 
 use self::catalog::non_empty_or;
@@ -580,179 +580,49 @@ fn api_err<E: std::fmt::Display>(e: E) -> MatrixError {
 #[derive(Debug, Clone)]
 pub struct Matrix {
     admin: AdminClient,
-    agent: Option<Arc<LocalHost>>,
 }
 
 impl Matrix {
-    pub fn new(admin: AdminClient, agent: Option<Arc<LocalHost>>) -> Self {
-        Self { admin, agent }
+    pub fn new(admin: AdminClient) -> Self {
+        Self { admin }
     }
 
-    async fn gateway_hub(&self, slot: &str) -> Result<Option<String>, MatrixError> {
-        Ok(self
-            .admin
-            .plugins()
-            .await
-            .map_err(api_err)?
-            .into_iter()
-            .find(|p| {
-                p.enabled
-                    && matches!(p.state, zenpie_api::PluginState::Active { .. })
-                    && p.slots.iter().any(|s| s.slot == slot)
-            })
-            .map(|p| p.id))
-    }
-
-    async fn hub(&self, c: Capability) -> Result<Option<String>, MatrixError> {
+    fn to_api_cap(c: Capability) -> MatrixCapability {
         match c {
-            Capability::Skills => Ok(self.agent.as_ref().and_then(|a| a.skills_hub())),
-            o => self.gateway_hub(o.slot()).await,
+            Capability::Mcp => MatrixCapability::Mcp,
+            Capability::Skills => MatrixCapability::Skills,
         }
     }
 
-    async fn settings(&self, c: Capability, plugin: &str) -> Result<Value, MatrixError> {
-        match (c, &self.agent) {
-            (Capability::Skills, Some(a)) => Ok(a.settings(plugin, MODULE)),
-            (Capability::Skills, None) => Err(MatrixError::NoHub("skills")),
-            _ => self.admin.settings(plugin, MODULE).await.map_err(api_err),
+    fn from_api_cap(c: MatrixCapability) -> Capability {
+        match c {
+            MatrixCapability::Mcp => Capability::Mcp,
+            MatrixCapability::Skills => Capability::Skills,
         }
-    }
-
-    async fn persist(&self, c: Capability, plugin: &str, next: &Value) -> Result<(), MatrixError> {
-        match (c, &self.agent) {
-            (Capability::Skills, Some(a)) => a
-                .set_settings(plugin, MODULE, next.clone())
-                .map_err(|e| MatrixError::Local(e.to_string())),
-            _ => {
-                self.admin
-                    .put_settings(plugin, MODULE, next)
-                    .await
-                    .map_err(api_err)?;
-                Ok(())
-            }
-        }
-    }
-
-    async fn save_remote_skills(&self, assignments: Vec<Assignment>) -> Result<Value, MatrixError> {
-        let saved = self
-            .admin
-            .put_remote_skill_assignments(assignments)
-            .await
-            .map_err(api_err)?;
-        Ok(json!({ "assignments": saved.assignments }))
-    }
-
-    async fn peers(&self) -> Vec<PeerInfo> {
-        self.admin.peers().await.unwrap_or_default()
-    }
-    async fn reflected_tools(&self) -> Vec<ReflectedToolInfo> {
-        self.admin
-            .mcp_tools()
-            .await
-            .map(|r| r.tools)
-            .unwrap_or_default()
-    }
-
-    async fn normalize(
-        &self,
-        plugin: &str,
-        settings: &Value,
-        reflected: &[ReflectedToolInfo],
-        upsert: Option<&Assignment>,
-    ) -> Option<tool_groups::NormalizedToolGroupsReply> {
-        let call = build_tool_groups_normalize_call(settings, reflected, upsert, &[]);
-        parse_tool_groups_normalize_response(
-            &self
-                .admin
-                .plugin_ui_invoke_action(plugin, MODULE, &call)
-                .await
-                .ok()?,
-        )
     }
 
     pub async fn rows_and_reflected_tools(
         &self,
     ) -> Result<(Vec<MatrixRow>, Vec<ReflectedToolInfo>), MatrixError> {
-        let (mut out, mut tools) = (Vec::new(), Vec::new());
-        if let Some(plugin) = self.hub(Capability::Mcp).await? {
-            let settings = self.settings(Capability::Mcp, &plugin).await?;
-            let (peers, reflected) = tokio::join!(self.peers(), self.reflected_tools());
-            let mut mcp_rows =
-                rows_with_peers_and_tools(Capability::Mcp, &plugin, &settings, &peers, &reflected);
-            if let Some(reply) = self.normalize(&plugin, &settings, &reflected, None).await {
-                for grp in reply.groups {
-                    let mut a = grp.assignment;
-                    if !grp.label.trim().is_empty() {
-                        a.label = grp.label;
-                    }
-                    if let Some(ex) = mcp_rows
-                        .iter_mut()
-                        .find(|r| tool_plugin_id(&r.assignment.id) == Some(grp.plugin_id.as_str()))
-                    {
-                        ex.assignment = a;
-                    } else {
-                        mcp_rows.push(MatrixRow {
-                            capability: Capability::Mcp,
-                            plugin_id: plugin.clone(),
-                            assignment: a,
-                        });
-                    }
-                }
-            }
-            out.extend(mcp_rows);
-            tools = reflected;
-        }
-        if self.agent.is_some() {
-            if let Some(plugin) = self.hub(Capability::Skills).await? {
-                out.extend(rows_of(
-                    Capability::Skills,
-                    &plugin,
-                    &self.settings(Capability::Skills, &plugin).await?,
-                ));
-            }
-        } else if let Ok(remote) = self.admin.remote_skills().await {
-            let pid = self
-                .gateway_hub(Capability::Skills.slot())
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| Capability::Skills.slot().into());
-            out.extend(rows_from_remote_skills(&pid, &remote));
-        }
-        Ok((out, tools))
+        let snap = self.admin.matrix_snapshot().await.map_err(api_err)?;
+        crate::skill_meta::sync_from_api_map(snap.skill_meta);
+        let rows = snap
+            .rows
+            .into_iter()
+            .map(|r| MatrixRow {
+                capability: Self::from_api_cap(r.capability),
+                plugin_id: r.plugin_id,
+                assignment: r.assignment,
+            })
+            .collect();
+        Ok((rows, snap.reflected_tools))
     }
 
     pub async fn remove(&self, c: Capability, entry_id: &str) -> Result<Value, MatrixError> {
-        if c == Capability::Skills && self.agent.is_none() {
-            let cur = self.admin.remote_skills().await.map_err(api_err)?;
-            let target = entry_id.trim();
-            return self
-                .save_remote_skills(
-                    cur.assignments
-                        .into_iter()
-                        .filter(|a| a.id != target)
-                        .collect(),
-                )
-                .await;
-        }
-        let plugin = self.hub(c).await?.ok_or(MatrixError::NoHub(c.slot()))?;
-        let cur = self.settings(c, &plugin).await?;
-        let next = if c == Capability::Mcp
-            && let Some(t_pid) = tool_plugin_id(entry_id)
-        {
-            let reflected = self.reflected_tools().await;
-            let extra = self
-                .normalize(&plugin, &cur, &reflected, None)
-                .await
-                .and_then(|r| r.groups.into_iter().find(|g| g.plugin_id == t_pid))
-                .map(|g| g.legacy_ids)
-                .unwrap_or_default();
-            remove_assignment_with_tools(&cur, entry_id, &reflected, &extra)
-        } else {
-            remove_assignment(&cur, entry_id)
-        };
-        self.persist(c, &plugin, &next).await?;
-        Ok(next)
+        self.admin
+            .delete_matrix_entry(Self::to_api_cap(c), entry_id)
+            .await
+            .map_err(api_err)
     }
 
     pub async fn set(&self, c: Capability, assignment: Assignment) -> Result<Value, MatrixError> {
@@ -764,58 +634,16 @@ impl Matrix {
         c: Capability,
         assignments: &[Assignment],
     ) -> Result<Value, MatrixError> {
-        if c == Capability::Skills && self.agent.is_none() {
-            let cur = self.admin.remote_skills().await.map_err(api_err)?;
-            if let Some(bad) = assignments
-                .iter()
-                .find(|a| !cur.skills.iter().any(|s| s.id == a.id))
-            {
-                return Err(MatrixError::UnknownEntry(bad.id.clone()));
-            }
-            return self
-                .save_remote_skills(merge_remote_skill_assignments(
-                    &cur.assignments,
-                    assignments,
-                ))
-                .await;
-        }
-        let plugin = self.hub(c).await?.ok_or(MatrixError::NoHub(c.slot()))?;
-        let mut next = self.settings(c, &plugin).await?;
-        let (known, reflected) = match c {
-            Capability::Mcp => {
-                let (peers, tools) = tokio::join!(self.peers(), self.reflected_tools());
-                (
-                    rows_with_peers_and_tools(c, &plugin, &next, &peers, &tools),
-                    tools,
-                )
-            }
-            Capability::Skills => (rows_of(c, &plugin, &next), Vec::new()),
-        };
-        for a in assignments {
-            if !known.iter().any(|r| {
-                r.assignment.id == a.id
-                    || (tool_plugin_id(&r.assignment.id).is_some()
-                        && tool_plugin_id(&r.assignment.id) == tool_plugin_id(&a.id))
-            }) {
-                return Err(MatrixError::UnknownEntry(a.id.clone()));
-            }
-            if c == Capability::Mcp {
-                if let Some(reply) = self.normalize(&plugin, &next, &reflected, Some(a)).await {
-                    if let Some(obj) = next.as_object_mut() {
-                        obj.insert(
-                            "assignments".into(),
-                            zenpie_x::json::to_value(&reply.normalized_assignments)
-                                .unwrap_or(Value::Null),
-                        );
-                    }
-                    continue;
-                }
-                next = upsert_with_tools(&next, a, &reflected, &[]);
-            } else {
-                next = upsert(&next, a);
-            }
-        }
-        self.persist(c, &plugin, &next).await?;
-        Ok(next)
+        let cap = Self::to_api_cap(c);
+        let rows: Vec<MatrixRowDto> = assignments
+            .iter()
+            .map(|a| MatrixRowDto {
+                capability: cap,
+                plugin_id: String::new(),
+                assignment: a.clone(),
+            })
+            .collect();
+        let saved = self.admin.save_matrix_batch(rows).await.map_err(api_err)?;
+        Ok(json!({ "rows": saved }))
     }
 }

@@ -73,6 +73,8 @@ pub(super) fn serve(
     opts.admin_addr = admin_addr;
     opts.zone = zone;
     opts.env = env_label;
+    opts.local_host_enabled = !flags.headless;
+    opts.ota_relaunch_args = std::env::args().skip(1).collect();
     if flags.headless {
         opts.host_policy = HostPolicy::headless();
     }
@@ -130,19 +132,6 @@ pub(super) fn serve(
             let _ = tokio::signal::ctrl_c().await;
             shared.request_shutdown();
         });
-        if !zenpie_x::ota::is_update_disabled()
-            && let Ok(exe) = std::env::current_exe()
-            && zenpie_x::ota::detect_external_package_manager(&exe).is_none()
-        {
-            let relaunch_args: Vec<String> = std::env::args().skip(1).collect();
-            let ota_shared = std::sync::Arc::clone(&running.shared);
-            tokio::spawn(run_headless_idle_ota_loop(
-                ota_shared,
-                dirs_for_ota,
-                exe,
-                relaunch_args,
-            ));
-        }
         running.wait().await;
         zenpie_x::logging::set_runtime_log_sink(None);
         ExitCode::SUCCESS
@@ -162,214 +151,11 @@ fn load_stored_update_channel(home: Option<&PathBuf>) -> zenpie_x::ota::UpdateCh
     zenpie_x::ota::UpdatePreferences::load_from_dirs(&d).channel
 }
 
-pub(crate) async fn is_desktop_running(runtime_dir: &Path) -> bool {
-    is_named_peer_running(runtime_dir, "zenpie-gui").await
-        || is_named_peer_running(runtime_dir, "zenpie-tray").await
-}
-
 async fn is_named_peer_running(runtime_dir: &Path, name: &str) -> bool {
     let ep = zenpie_x::ipc::Endpoint::for_named(runtime_dir, name);
     zenpie_x::ipc::call_with_timeout(&ep, br#"{"cmd":"ping"}"#, Duration::from_secs(1))
         .await
         .is_ok()
-}
-
-async fn run_headless_idle_ota_loop(
-    shared: std::sync::Arc<zenpie_gateway::gateway::Shared>,
-    dirs: zenpie_x::dirs::Dirs,
-    exe: PathBuf,
-    relaunch_args: Vec<String>,
-) {
-    use zenpie_x::ota::{
-        DEFAULT_IDLE_AUTO_UPDATE_SECS, IdleAutoUpdateCheck, OtaConfig, OtaDriver, OtaError,
-        OtaMachine, OtaPhase, http_client_with_network_config, replace,
-        should_auto_apply_when_idle,
-    };
-
-    const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
-    const INITIAL_DELAY: Duration = Duration::from_secs(60);
-    let grace = Duration::from_secs(DEFAULT_IDLE_AUTO_UPDATE_SECS);
-
-    async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
-        let _ = rx.wait_for(|stop| *stop).await;
-    }
-
-    let mut shutdown_rx = shared.subscribe_shutdown();
-    let cfg = OtaConfig::official(current_asset_family(), env!("CARGO_PKG_VERSION"));
-    let mut driver = OtaDriver::new(cfg, dirs.clone(), exe.clone());
-    let mut idle_deadline: Option<tokio::time::Instant> = None;
-
-    tokio::select! {
-        () = wait_for_shutdown(&mut shutdown_rx) => return,
-        () = tokio::time::sleep(INITIAL_DELAY) => {}
-    }
-
-    let mut check_tick = tokio::time::interval(CHECK_INTERVAL);
-    check_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let next_idle_wait = || {
-        let wait = OtaMachine::next_idle_wait_secs(
-            shared.active_requests(),
-            shared.idle_secs(),
-            DEFAULT_IDLE_AUTO_UPDATE_SECS,
-        )
-        .max(1);
-        tokio::time::Instant::now() + Duration::from_secs(wait)
-    };
-    let retry_deadline = |d: &OtaDriver| {
-        d.retry_after_delay()
-            .map(|delay| tokio::time::Instant::now() + delay)
-    };
-
-    loop {
-        let has_work = idle_deadline.is_some();
-        tokio::select! {
-            () = wait_for_shutdown(&mut shutdown_rx) => break,
-            _ = check_tick.tick() => {
-                if is_desktop_running(&dirs.runtime).await {
-                    idle_deadline = None;
-                    continue;
-                }
-                let staged = driver.reload_from_disk();
-                if !driver.prefs().auto_check || !driver.prefs().auto_apply_when_idle {
-                    idle_deadline = None;
-                    continue;
-                }
-                if let Some(prep) = staged {
-                    if driver.can_auto_attempt(&prep.version) && idle_deadline.is_none() {
-                        idle_deadline = Some(next_idle_wait());
-                    }
-                    continue;
-                }
-                let net_cfg = zenpie_x::proxy::load_network_config(&dirs).unwrap_or_default();
-                let Ok(client) = http_client_with_network_config(&[], &net_cfg) else {
-                    continue;
-                };
-                match driver.check_cached(&client, false).await {
-                    Ok(Some(offer)) if driver.can_auto_attempt(&offer.version) => {
-                        idle_deadline = Some(tokio::time::Instant::now());
-                    }
-                    Ok(_) => idle_deadline = None,
-                    Err(err) => tracing::debug!("后台服务自动检查更新失败：{err}"),
-                }
-            }
-            () = async {
-                if let Some(at) = idle_deadline {
-                    tokio::time::sleep_until(at).await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            }, if has_work => {
-                idle_deadline = None;
-                if is_desktop_running(&dirs.runtime).await {
-                    continue;
-                }
-                let mut staged = driver.reload_from_disk();
-                if !driver.prefs().auto_check || !driver.prefs().auto_apply_when_idle {
-                    continue;
-                }
-
-                if staged.is_none()
-                    && let Some(offer) = driver.status().offer.clone()
-                {
-                    if !driver.can_auto_attempt(&offer.version) {
-                        idle_deadline = retry_deadline(&driver);
-                        continue;
-                    }
-                    let net_cfg = zenpie_x::proxy::load_network_config(&dirs).unwrap_or_default();
-                    let Ok(client) = http_client_with_network_config(&[], &net_cfg) else {
-                        idle_deadline = Some(tokio::time::Instant::now() + grace);
-                        continue;
-                    };
-                    match driver
-                        .download_and_stage_with_progress(&client, &offer, false, |_, _| {})
-                        .await
-                    {
-                        Ok(prep) => staged = Some(prep),
-                        Err(err) => {
-                            driver.record_auto_failure(&err);
-                            idle_deadline = retry_deadline(&driver);
-                            tracing::warn!(version = %offer.version, "后台服务自动下载更新失败：{err}");
-                            continue;
-                        }
-                    }
-                }
-
-                let Some(mut prep) = staged else {
-                    continue;
-                };
-                if !driver.can_auto_attempt(&prep.version) {
-                    idle_deadline = retry_deadline(&driver);
-                    continue;
-                }
-                let check = IdleAutoUpdateCheck {
-                    auto_disabled: zenpie_x::ota::is_update_disabled(),
-                    auto_check: driver.prefs().auto_check,
-                    auto_apply_when_idle: driver.prefs().auto_apply_when_idle,
-                    apply_in_progress: false,
-                    gateway_active_requests: shared.active_requests(),
-                    gateway_idle_secs: shared.idle_secs(),
-                    grace_secs: DEFAULT_IDLE_AUTO_UPDATE_SECS,
-                    ui_busy: false,
-                };
-                if !should_auto_apply_when_idle(check) {
-                    idle_deadline = Some(next_idle_wait());
-                    continue;
-                }
-                if is_desktop_running(&dirs.runtime).await {
-                    continue;
-                }
-                let Some(apply_lock) = driver.try_acquire_lock() else {
-                    idle_deadline = Some(tokio::time::Instant::now() + grace);
-                    continue;
-                };
-                if !shared.is_idle_for(grace) {
-                    idle_deadline = Some(next_idle_wait());
-                    continue;
-                }
-                prep.manifest.relaunch_args = relaunch_args.clone();
-                if let Ok(bytes) = zenpie_x::json::to_vec_pretty(&prep.manifest)
-                    && let Err(err) = zenpie_x::atomic_write(&prep.manifest_path, &bytes)
-                {
-                    driver.record_auto_failure(&OtaError::Io(err.to_string()));
-                    idle_deadline = retry_deadline(&driver);
-                    continue;
-                }
-                driver.status_mut().previous_version = Some(env!("CARGO_PKG_VERSION").to_string());
-                driver.status_mut().phase = OtaPhase::Applying {
-                    version: prep.version.clone(),
-                };
-                let _ = driver.status().save(&dirs.data);
-                #[cfg(windows)]
-                crate::win_console::clear_std_handle_inheritance();
-                match replace::spawn_apply_helper(
-                    &dirs.data,
-                    Some(&dirs.runtime),
-                    &prep.manifest_path,
-                    &exe,
-                    &[std::process::id()],
-                    true,
-                    true,
-                ) {
-                    Ok(armed) => {
-                        armed.keep_until_exit();
-                        apply_lock.keep_until_exit();
-                        tracing::info!(
-                            version = %prep.version,
-                            idle_secs = shared.idle_secs(),
-                            "后台服务连续空闲，已准备好更新并将自动重启应用"
-                        );
-                        shared.request_shutdown();
-                        break;
-                    }
-                    Err(err) => {
-                        driver.record_auto_failure(&err);
-                        idle_deadline = retry_deadline(&driver);
-                        tracing::warn!(version = %prep.version, "后台服务准备自动重启更新失败：{err}");
-                    }
-                }
-            }
-        }
-    }
 }
 
 pub(super) fn update_cli(home: Option<&PathBuf>, command: UpdateCommand) -> ExitCode {

@@ -6,15 +6,14 @@ use super::route_reasoning::{
     render_strategy_property_row, rewrite_route_references, route_copy_btn, track_focus_blur,
 };
 use super::route_schema::build_validate_route_call;
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{hairline_h, info_pill, label, mono_text, subtle_pill, weight};
 use crate::ui::key_sheet::{format_context_tokens, sheet_error_box};
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::session::SessionClient;
+use desktop_model::tokens::{Palette, type_scale};
 use std::time::Instant;
-use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{RouterConfigDto, RouterRouteDto};
 
 pub struct DetailRenderOutcome {
@@ -87,7 +86,7 @@ impl RouteEditorState {
 
     pub fn commit_instant_route_update(
         &mut self,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &RouteEditorSnapshot,
         original_name: &str,
         updated: RouterRouteDto,
@@ -99,7 +98,7 @@ impl RouteEditorState {
 
     pub fn commit_inline_route_rename(
         &mut self,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &RouteEditorSnapshot,
         route: &RouterRouteDto,
         raw_name: &str,
@@ -160,7 +159,7 @@ impl RouteEditorState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &RouteEditorSnapshot,
         route: &RouterRouteDto,
         read_only: bool,

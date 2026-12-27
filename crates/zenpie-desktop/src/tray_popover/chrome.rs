@@ -4,10 +4,10 @@ use crate::ui::components::{
 use cpui::{Align, Color, Container, Font, Response, Side, Ui};
 use cpui_icons::IconName;
 
-use crate::tokens::Palette;
-use crate::tray::{
-    MainWindowState, POPOVER_WIDTH, QUICK_MENU_WIDTH, TrayEvent, TraySnapshot, TrayUpdatePhase,
-    format_endpoint_url,
+use crate::tray_popup::{POPOVER_WIDTH, QUICK_MENU_WIDTH};
+use desktop_model::tokens::Palette;
+use desktop_model::tray::{
+    MainWindowState, TrayEvent, TraySnapshot, TrayUpdatePhase, format_endpoint_url,
 };
 
 use super::{

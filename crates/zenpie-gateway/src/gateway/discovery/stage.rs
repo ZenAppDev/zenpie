@@ -21,6 +21,119 @@ use crate::gateway::state::host_version;
 use crate::gateway::{GatewayError, Shared, lock};
 
 impl Shared {
+    pub(crate) async fn preview_unified(
+        &self,
+        id: &str,
+        source: Option<&str>,
+    ) -> Result<zenpie_api::PluginUpdateDiff, GatewayError> {
+        if self.is_local_plugin(id)
+            && let Some(host) = &self.local_host
+        {
+            let val = host
+                .preview_update_json(&self.dirs.cache, id, source)
+                .await
+                .map_err(de)?;
+            return zenpie_x::json::from_value(val).map_err(de);
+        }
+        let diff = match self.preview_with_force(id, source, false).await {
+            Ok(d) => d,
+            Err(e) if e.to_string().contains("桌面端本地插件") => {
+                let Some(host) = &self.local_host else {
+                    return Err(e);
+                };
+                let val = host
+                    .preview_update_json(&self.dirs.cache, id, source)
+                    .await
+                    .map_err(de)?;
+                return zenpie_x::json::from_value(val).map_err(de);
+            }
+            Err(e) => return Err(e),
+        };
+        let val = zenpie_x::json::to_value(diff).map_err(de)?;
+        zenpie_x::json::from_value(val).map_err(de)
+    }
+
+    pub(crate) async fn preview_repo_unified(
+        &self,
+        repository: &str,
+        release_api_url: Option<&str>,
+    ) -> Result<zenpie_api::PluginUpdateDiff, GatewayError> {
+        match self.preview_repo(repository, release_api_url).await {
+            Ok(diff) => {
+                let val = zenpie_x::json::to_value(diff).map_err(de)?;
+                zenpie_x::json::from_value(val).map_err(de)
+            }
+            Err(e) if e.to_string().contains("桌面端本地插件") => {
+                let Some(host) = &self.local_host else {
+                    return Err(e);
+                };
+                let val = host
+                    .preview_repo_json(&self.dirs.cache, repository, release_api_url)
+                    .await
+                    .map_err(de)?;
+                zenpie_x::json::from_value(val).map_err(de)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(crate) async fn apply_staged_unified(
+        self: &Arc<Self>,
+        id: &str,
+        confirmed_sha256: &str,
+        enable: Option<bool>,
+    ) -> Result<Value, GatewayError> {
+        if lock(&self.staged).contains_key(id) {
+            return self
+                .apply_staged_with_options(id, confirmed_sha256, enable)
+                .await;
+        }
+        if let Some(host) = &self.local_host {
+            let outcome = host.apply_staged(id, confirmed_sha256).await.map_err(de)?;
+            if outcome.applied && enable == Some(true) {
+                let _ = host.set_enabled(id, true).await;
+            }
+            self.on_plugin_mutated(
+                id,
+                true,
+                "plugin.updated",
+                json!({"id": id, "version": outcome.version}),
+            );
+            return zenpie_x::json::to_value(outcome).map_err(de);
+        }
+        self.apply_staged_with_options(id, confirmed_sha256, enable)
+            .await
+    }
+
+    pub(crate) fn discard_staged_unified(&self, id: &str) {
+        self.discard_staged(id);
+        if let Some(host) = &self.local_host {
+            host.discard_staged(id);
+        }
+    }
+
+    pub(crate) async fn check_updates_unified(
+        &self,
+        mode: CacheMode,
+    ) -> Result<Vec<zenpie_api::PluginUpdateStatus>, GatewayError> {
+        let mut list: Vec<zenpie_api::PluginUpdateStatus> = zenpie_x::json::from_value(
+            zenpie_x::json::to_value(self.check_updates_with_mode(mode).await?).map_err(de)?,
+        )
+        .map_err(de)?;
+        if let Some(host) = &self.local_host
+            && let Ok(val) = host.check_updates_from_cache_json(&self.dirs.cache)
+            && let Ok(local) =
+                zenpie_x::json::from_value::<Vec<zenpie_api::PluginUpdateStatus>>(val)
+        {
+            for item in local {
+                if !list.iter().any(|existing| existing.id() == item.id()) {
+                    list.push(item);
+                }
+            }
+        }
+        Ok(list)
+    }
+
     pub async fn preview(
         &self,
         id: &str,
@@ -606,6 +719,18 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
             post(activate_exclusive_route),
         )
         .route("/api/v1/plugins/{id}", axum::routing::delete(remove_route))
+        .route(
+            zenpie_api::paths::PLUGINS_CATALOG_ICONS,
+            get(catalog_icons_route),
+        )
+        .route(
+            zenpie_api::paths::PLUGINS_UPDATE_SAFE,
+            post(update_safe_route),
+        )
+        .route(
+            zenpie_api::paths::PLUGINS_INSTALL_RECOMMENDED,
+            post(install_recommended_route),
+        )
 }
 
 async fn list_sources(State(s): State<Arc<Shared>>) -> R<Sources> {
@@ -648,8 +773,21 @@ async fn catalog_route(
     Ok(Json(s.catalog_local(q.source.as_deref(), q.mark_seen)?))
 }
 
-async fn updates_route(State(s): State<Arc<Shared>>) -> R<Vec<UpdateStatus>> {
-    Ok(Json(s.updates_local()?))
+async fn updates_route(State(s): State<Arc<Shared>>) -> R<Vec<zenpie_api::PluginUpdateStatus>> {
+    let mut list: Vec<zenpie_api::PluginUpdateStatus> =
+        zenpie_x::json::from_value(zenpie_x::json::to_value(s.updates_local()?).map_err(de)?)
+            .map_err(de)?;
+    if let Some(host) = &s.local_host
+        && let Ok(val) = host.check_updates_from_cache_json(&s.dirs.cache)
+        && let Ok(local) = zenpie_x::json::from_value::<Vec<zenpie_api::PluginUpdateStatus>>(val)
+    {
+        for item in local {
+            if !list.iter().any(|existing| existing.id() == item.id()) {
+                list.push(item);
+            }
+        }
+    }
+    Ok(Json(list))
 }
 
 async fn sync_route(
@@ -688,11 +826,11 @@ struct CheckUpdatesReq {
 async fn check_updates_route(
     State(s): State<Arc<Shared>>,
     body: Option<Json<CheckUpdatesReq>>,
-) -> R<Vec<UpdateStatus>> {
+) -> R<Vec<zenpie_api::PluginUpdateStatus>> {
     let mode = body
         .and_then(|b| b.0.cache_mode)
         .unwrap_or(CacheMode::ForceRefresh);
-    Ok(Json(s.check_updates_with_mode(mode).await?))
+    Ok(Json(s.check_updates_unified(mode).await?))
 }
 
 #[derive(Deserialize)]
@@ -707,10 +845,14 @@ struct InstallReq {
     release_api_url: Option<String>,
 }
 
-async fn install_preview(State(s): State<Arc<Shared>>, Json(r): Json<InstallReq>) -> R<UpdateDiff> {
+async fn install_preview(
+    State(s): State<Arc<Shared>>,
+    Json(r): Json<InstallReq>,
+) -> R<zenpie_api::PluginUpdateDiff> {
     if let Some(repo) = r.repository.as_deref().filter(|s| !s.trim().is_empty()) {
         return Ok(Json(
-            s.preview_repo(repo, r.release_api_url.as_deref()).await?,
+            s.preview_repo_unified(repo, r.release_api_url.as_deref())
+                .await?,
         ));
     }
     let id = r.id.ok_or_else(|| {
@@ -720,14 +862,14 @@ async fn install_preview(State(s): State<Arc<Shared>>, Json(r): Json<InstallReq>
             "需要提供插件 id 或单插件仓库 repository",
         )
     })?;
-    Ok(Json(s.preview(&id, r.source.as_deref()).await?))
+    Ok(Json(s.preview_unified(&id, r.source.as_deref()).await?))
 }
 
 async fn update_preview(
     State(s): State<Arc<Shared>>,
     UrlPath(id): UrlPath<String>,
-) -> R<UpdateDiff> {
-    Ok(Json(s.preview(&id, None).await?))
+) -> R<zenpie_api::PluginUpdateDiff> {
+    Ok(Json(s.preview_unified(&id, None).await?))
 }
 
 #[derive(Deserialize)]
@@ -743,7 +885,7 @@ async fn update_apply(
     Json(r): Json<ApplyReq>,
 ) -> R<Value> {
     Ok(Json(
-        s.apply_staged_with_options(&id, &r.expected_combined_sha256, r.enable)
+        s.apply_staged_unified(&id, &r.expected_combined_sha256, r.enable)
             .await?,
     ))
 }
@@ -752,7 +894,7 @@ async fn discard_staged_route(
     State(s): State<Arc<Shared>>,
     UrlPath(id): UrlPath<String>,
 ) -> R<Value> {
-    s.discard_staged(&id);
+    s.discard_staged_unified(&id);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -760,27 +902,77 @@ async fn rebind_source_route(
     State(s): State<Arc<Shared>>,
     UrlPath(id): UrlPath<String>,
 ) -> R<RebindSourceResult> {
-    let source_id = s.rebind_plugin_source(&id)?;
+    let source_id = if s.is_local_plugin(&id)
+        && let Some(host) = &s.local_host
+    {
+        host.rebind_plugin_to_registry_source(&id).map_err(de)?
+    } else {
+        s.rebind_plugin_source(&id)?
+    };
     Ok(Json(RebindSourceResult { source_id }))
 }
 
 async fn rollback_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
-    let v = s.rollback_plugin(&id).await?;
+    let v = if s.is_local_plugin(&id)
+        && let Some(host) = &s.local_host
+    {
+        let ver = host.rollback_plugin(&id).await.map_err(de)?;
+        s.on_plugin_mutated(
+            &id,
+            true,
+            "plugin.rolled_back",
+            json!({"id": id, "version": ver}),
+        );
+        ver
+    } else {
+        s.rollback_plugin(&id).await?
+    };
     Ok(Json(json!({"version": v})))
 }
 
 async fn pin_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
-    s.set_pinned(&id, true)?;
+    if s.is_local_plugin(&id)
+        && let Some(host) = &s.local_host
+    {
+        host.set_pinned(&id, true).map_err(de)?;
+        s.on_plugin_mutated(
+            &id,
+            false,
+            "plugin.state_changed",
+            json!([{"id": id, "pinned": true}]),
+        );
+    } else {
+        s.set_pinned(&id, true)?;
+    }
     Ok(Json(json!({"ok": true})))
 }
 
 async fn unpin_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
-    s.set_pinned(&id, false)?;
+    if s.is_local_plugin(&id)
+        && let Some(host) = &s.local_host
+    {
+        host.set_pinned(&id, false).map_err(de)?;
+        s.on_plugin_mutated(
+            &id,
+            false,
+            "plugin.state_changed",
+            json!([{"id": id, "pinned": false}]),
+        );
+    } else {
+        s.set_pinned(&id, false)?;
+    }
     Ok(Json(json!({"ok": true})))
 }
 
 async fn remove_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {
-    s.remove_plugin(&id).await?;
+    if s.is_local_plugin(&id)
+        && let Some(host) = &s.local_host
+    {
+        host.remove_plugin(&id).await.map_err(de)?;
+        s.on_plugin_mutated(&id, true, "plugin.removed", json!({"id": id}));
+    } else {
+        s.remove_plugin(&id).await?;
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -788,5 +980,59 @@ async fn activate_exclusive_route(
     State(s): State<Arc<Shared>>,
     UrlPath(id): UrlPath<String>,
 ) -> R<Value> {
+    if s.is_local_plugin(&id)
+        && let Some(host) = &s.local_host
+    {
+        host.switch_exclusive("skills", &id).await.map_err(de)?;
+        s.on_plugin_mutated(
+            &id,
+            true,
+            "plugin.exclusive_switched",
+            json!({"id": id, "slot": "skills"}),
+        );
+        return Ok(Json(json!({"ok": true, "active": id})));
+    }
     Ok(Json(s.activate_exclusive(&id).await?))
+}
+
+async fn catalog_icons_route(State(s): State<Arc<Shared>>) -> R<zenpie_api::CatalogIconsResponse> {
+    let cat = s.catalog_local(None, false)?;
+    let cached = super::icons::load_cached_catalog_icons(&s.dirs.cache, &cat.plugins);
+    {
+        *lock(&s.catalog_icons_cache) = cached.clone();
+    }
+    let s_bg = Arc::clone(&s);
+    let plugins = cat.plugins;
+    tokio::spawn(async move {
+        let Ok(sources) = s_bg.sources() else { return };
+        let client = (*s_bg.http_client()).clone();
+        if let Some(updated) = super::icons::sync_missing_catalog_icons(
+            &s_bg.dirs.cache,
+            client,
+            &plugins,
+            &sources.sources,
+        )
+        .await
+        {
+            *lock(&s_bg.catalog_icons_cache) = updated.clone();
+            s_bg.emit(
+                "plugin.catalog_icons_updated",
+                json!({"count": updated.len()}),
+            );
+        }
+    });
+    Ok(Json(zenpie_api::CatalogIconsResponse { icons: cached }))
+}
+
+async fn update_safe_route(State(s): State<Arc<Shared>>) -> R<zenpie_api::SafeBatchUpdateResult> {
+    Ok(Json(super::safe_update::run_safe_batch_update(&s).await?))
+}
+
+async fn install_recommended_route(
+    State(s): State<Arc<Shared>>,
+    Json(req): Json<zenpie_api::InstallRecommendedRequest>,
+) -> R<Value> {
+    Ok(Json(
+        super::recommended::install_recommended_plugins(&s, &req.ids).await,
+    ))
 }

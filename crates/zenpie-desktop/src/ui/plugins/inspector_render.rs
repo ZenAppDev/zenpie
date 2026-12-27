@@ -11,11 +11,6 @@ use super::inspector::{
     SAVE_BLOCKED_NOT_LOADED, native_settings_page,
 };
 use super::{friendly_plugin_status, plugin_icon_tile, plugin_inspector_scroll_id};
-use crate::pages::Status;
-use crate::plugins::{PluginHost, RemoveConfirmModel, format_capability_summary};
-use crate::session::Command;
-use crate::shell::{PageId, PluginCategory, SettingsSection};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, dot, hairline_h, label, mono_text, pointer_on_hover, scroll_column,
@@ -23,6 +18,11 @@ use crate::ui::components::{
 };
 use crate::ui::key_sheet::{sheet_error_box, sheet_ok_box};
 use crate::ui::settings::GatewayTab;
+use desktop_model::pages::Status;
+use desktop_model::plugins::{PluginHost, RemoveConfirmModel, format_capability_summary};
+use desktop_model::session::Command;
+use desktop_model::shell::{PageId, PluginCategory, SettingsSection};
+use desktop_model::tokens::{Palette, size, type_scale};
 
 pub(super) enum InspectorHostAction {
     Close,

@@ -6,9 +6,6 @@ use std::collections::BTreeSet;
 
 use super::about_notes::{ParsedReleaseNotes, parse_release_notes};
 use super::{ZENPIE_HOMEPAGE_URL, open_external_url};
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, banner_card, c, dot, hairline_h, info_pill, label, mono_chip, padded_page,
@@ -21,7 +18,10 @@ use crate::ui::update_dialog::{
 use changelog::{render_expand_toggle, render_notes_sections};
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_x::ota::{ReleaseOffer, UpdatePreferences, UpdateState};
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::tokens::{Palette, size, type_scale};
+use desktop_model::util::{ReleaseOffer, UpdatePreferences, UpdateState};
 
 pub(super) const ZENPIE_REPO_URL: &str = "https://github.com/ZenAppDev/zenpie";
 pub(super) const ZENPIE_RELEASES_URL: &str = "https://github.com/ZenAppDev/zenpie/releases";
@@ -258,8 +258,7 @@ impl ShellView {
             .live
             .as_ref()
             .and_then(|l| l.ota.as_ref())
-            .map(|o| &o.status)
-            .or(self.ota_disk_status.as_ref());
+            .map(|o| &o.status);
         let prev_ver =
             ota_previous_version(ota_status).map(|v| v.trim_start_matches('v').to_string());
         let pre_channel = self
@@ -425,11 +424,7 @@ impl ShellView {
 
         let (st, status_title, status_desc, status_badge) =
             describe_ota_state(&ota_state, &prefs, auto_disabled);
-        let ota_status = live
-            .ota
-            .as_ref()
-            .map(|o| &o.status)
-            .or(self.ota_disk_status.as_ref());
+        let ota_status = live.ota.as_ref().map(|o| &o.status);
         let offer_for = |ver: &str| {
             ota_status
                 .and_then(|s| s.offer.as_ref())
@@ -498,7 +493,7 @@ impl ShellView {
         let mut open_url = None;
         let mut copy_mgr_cmd = None;
         let ext_manager = ota_external_manager(ota_status);
-        let restarting = self.ota_restarting || crate::updater::is_ota_apply_in_progress();
+        let restarting = self.ota_restarting || desktop_model::updater::is_ota_apply_in_progress();
 
         surface_card(ui, &p).p(20.0).gap(16.0).show(|ui| {
             about_card_header(ui, &p, IconName::Refresh, "软件更新", |ui| {

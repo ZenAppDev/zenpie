@@ -256,3 +256,45 @@ pub struct RollbackResult {
 pub struct RebindSourceResult {
     pub source_id: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BatchUpdateReviewItem {
+    pub id: String,
+    pub version: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BatchUpdateFailedItem {
+    pub id: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SafeBatchUpdateResult {
+    pub applied: Vec<ApplyUpdateResult>,
+    pub needs_individual_review: Vec<BatchUpdateReviewItem>,
+    pub failed: Vec<BatchUpdateFailedItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CatalogIconsResponse {
+    pub icons: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct InstallRecommendedRequest {
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PluginUpdateDiagnostic {
+    pub switchable_source_id: Option<String>,
+    pub replacement_id: Option<String>,
+    pub replacement_name: Option<String>,
+    pub replacement_source_id: Option<String>,
+    pub replacement_is_local: bool,
+}

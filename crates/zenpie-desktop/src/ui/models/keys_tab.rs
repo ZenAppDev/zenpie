@@ -3,10 +3,6 @@ use super::catalog::{
 };
 use super::login_sheet::LoginTargetSpec;
 use super::pool_card::PoolCardSpec;
-use crate::hub::{Request, Response};
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, label, pointer_on_hover, scroll_column, state_layer_hover, tonal_section,
@@ -19,8 +15,12 @@ use crate::ui::key_sheet::{
 use crate::ui::state::LiveMatrix;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::hub::{Request, Response};
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::session::SessionClient;
+use desktop_model::tokens::{Palette, type_scale};
 use std::collections::{BTreeMap, BTreeSet};
-use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     AddPoolKeyRequest, KeyPoolSpec, PoolKeyStatus, PoolStatus, ProviderModelFetchStatus,
     UpdatePoolKeyRequest,
@@ -219,7 +219,7 @@ impl ProviderKeysTabState {
         }
     }
 
-    pub fn submit_inline_form(&mut self, tx: &UnboundedSender<Command>, snap: &KeysTabSnapshot) {
+    pub fn submit_inline_form(&mut self, tx: &SessionClient, snap: &KeysTabSnapshot) {
         let Some(form) = self.active_form.clone() else {
             return;
         };
@@ -263,11 +263,7 @@ impl ProviderKeysTabState {
         self.pending_submit = Some(PendingHubCall::start(tx, request));
     }
 
-    pub fn trigger_connectivity_test(
-        &mut self,
-        tx: &UnboundedSender<Command>,
-        snap: &KeysTabSnapshot,
-    ) {
+    pub fn trigger_connectivity_test(&mut self, tx: &SessionClient, snap: &KeysTabSnapshot) {
         self.probe_requested = true;
         self.error = None;
         self.notice = Some("正在测试接口连通性…".into());
@@ -282,7 +278,7 @@ impl ProviderKeysTabState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &KeysTabSnapshot,
     ) -> Option<KeysTabAction> {
         self.sync_target(snap);

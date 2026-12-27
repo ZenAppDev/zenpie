@@ -1,12 +1,15 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AgentPoliciesDto, AgentRulesDto, InFlightRequest, KeySummary, LogEntry, LogFileInfo,
-    McpServerInfo, ModelPolicyDto, NetworkConfigDto, PeerInfo, PipelineStatus, PluginInfo,
+    AgentLabelEntry, AgentPoliciesDto, AgentRowDto, AgentRulesDto, CliInstallInfoDto,
+    InFlightRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo,
+    ModelPolicyDto, NetworkConfigDto, OtaSnapshotDto, PeerInfo, PipelineStatus, PluginInfo,
     PoolStatus, ProtocolStatus, ProviderCapabilityInfo, ProviderModelsResponse,
-    ReflectedToolsResponse, RequestTrace, RouterConfigDto, RouterStatus, Status, StorageStats,
-    SyncStatus, WebSearchPolicyDto, ZoneProfile,
+    ReflectedToolsResponse, RequestTrace, RouterConfigDto, RouterStatus, SkillOriginMeta, Status,
+    StorageStats, SyncStatus, WebSearchPolicyDto, ZoneProfile,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -45,6 +48,16 @@ pub struct WorkspaceBootstrapDto {
     pub usage_budget: Value,
     pub flow_metrics: Value,
     pub traces: Vec<RequestTrace>,
+    pub detailed_models: Vec<InferenceModelItem>,
+    pub agents: Vec<AgentRowDto>,
+    pub agent_labels: Vec<AgentLabelEntry>,
+    pub skill_meta: BTreeMap<String, SkillOriginMeta>,
+    pub ota: Option<OtaSnapshotDto>,
+    pub prefs: Option<Value>,
+    pub autostart: Option<bool>,
+    pub cli_install: Option<CliInstallInfoDto>,
+    pub skills_count: usize,
+    pub catalog_icons: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -60,4 +73,7 @@ pub struct WorkspaceMonitorDto {
     pub usage_summary: Value,
     pub usage_budget: Value,
     pub flow_metrics: Value,
+    pub agents: Vec<AgentRowDto>,
+    pub ota: Option<OtaSnapshotDto>,
+    pub skills_count: usize,
 }

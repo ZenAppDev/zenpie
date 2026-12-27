@@ -1,7 +1,5 @@
 #![forbid(unsafe_code)]
 
-pub use desktop_model::*;
-
-pub mod tray;
 pub mod tray_popover;
+pub mod tray_popup;
 pub mod ui;

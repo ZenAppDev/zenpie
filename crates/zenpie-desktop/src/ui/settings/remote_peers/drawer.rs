@@ -1,8 +1,5 @@
 use super::super::{ConfirmDeleteClick, settings_delete_confirm_btns, settings_form_field};
 use super::PeerFormState;
-use crate::pages::Status;
-use crate::session::{Command, WorkspaceServerSummary, WorkspaceTarget};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     ModalSize, c, c_alpha, dot, hairline_h, label, mask_account, modal_footer_bar,
@@ -10,8 +7,11 @@ use crate::ui::components::{
 };
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
+use desktop_model::pages::Status;
+use desktop_model::session::SessionClient;
+use desktop_model::session::{Command, WorkspaceServerSummary, WorkspaceTarget};
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::collections::BTreeSet;
-use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{PeerHealth, PeerInfo};
 
 pub struct PeerDrawerRenderCtx<'a> {
@@ -20,7 +20,7 @@ pub struct PeerDrawerRenderCtx<'a> {
     pub active_workspace: &'a WorkspaceTarget,
     pub probing_servers: &'a BTreeSet<String>,
     pub hide: bool,
-    pub tx: Option<&'a UnboundedSender<Command>>,
+    pub tx: Option<&'a SessionClient>,
     pub reduce_motion: bool,
     pub allow_escape: bool,
 }

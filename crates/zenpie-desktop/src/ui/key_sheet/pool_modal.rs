@@ -1,13 +1,12 @@
 use super::{PendingHubCall, field_label, sheet_cancel_save, sheet_error_box};
-use crate::hub;
-use crate::session::Command;
-use crate::tokens::Palette;
 use crate::ui::components::{
     ContainerDynExt, modal_footer_bar, modal_header_bar, modal_window_sized, scroll_column,
 };
 use crate::ui::motion::entrance;
 use cpui::Ui;
-use tokio::sync::mpsc::UnboundedSender;
+use desktop_model::hub;
+use desktop_model::session::SessionClient;
+use desktop_model::tokens::Palette;
 use zenpie_api::{AddPoolKeyRequest, PoolKeyStatus, UpdatePoolKeyRequest};
 
 pub struct PoolKeyModalOutcome {
@@ -70,7 +69,7 @@ impl PoolKeyModalState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         reduce_motion: bool,
     ) -> PoolKeyModalOutcome {
         if let Some(call) = self.inflight.as_mut()

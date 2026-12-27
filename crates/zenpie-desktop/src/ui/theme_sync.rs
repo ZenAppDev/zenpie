@@ -2,12 +2,12 @@ mod panel;
 
 use super::components::{c, c_alpha};
 use super::font_store;
-use crate::tokens::{
-    AppearanceMode, Palette, ThemePreset, WindowBackdrop, clamp_text_scale, fonts, size, type_scale,
-};
 use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use cpui::{
     Appearance, Color, FontKind, FontSet, FontSpec, FontStack, GenericFamily, TextScale, Theme, Ui,
+};
+use desktop_model::tokens::{
+    AppearanceMode, Palette, ThemePreset, WindowBackdrop, clamp_text_scale, fonts, size, type_scale,
 };
 use std::collections::BTreeSet;
 use std::sync::RwLock;
@@ -104,7 +104,7 @@ fn push_family_spec(specs: &mut Vec<FontSpec>, family: &str) {
             specs.push(FontSpec::Path(cached));
         }
     }
-    if zenpie_x::system_font::has_exact_system_font(trimmed) {
+    if desktop_model::util::has_exact_system_font(trimmed) {
         specs.push(FontSpec::Name(trimmed.to_string()));
     }
 }

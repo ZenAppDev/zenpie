@@ -1,9 +1,5 @@
 use super::ProviderDetailTab;
 use super::catalog::ProviderBrandGroup;
-use crate::hub::ProviderStdInstance;
-use crate::pages::Status;
-use crate::plugins::{InstalledPluginRow, PluginHost};
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
     ContainerDynExt, c, empty_state_card, filter_chip, hairline_h, label, pointer_on_hover,
     scroll_column, status_pill, subtle_pill, weight,
@@ -12,6 +8,10 @@ use crate::ui::key_sheet::format_protocols_line;
 use crate::ui::svg_icon::plugin_icon_badge;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::hub::ProviderStdInstance;
+use desktop_model::pages::Status;
+use desktop_model::plugins::{InstalledPluginRow, PluginHost};
+use desktop_model::tokens::{Palette, type_scale};
 
 pub(super) struct ProviderPluginToggle {
     pub(super) plugin_id: String,

@@ -2,9 +2,6 @@ use super::format_unix_secs_short;
 use super::log_parser::{
     ParsedLogLevel, ParsedLogLine, format_log_ts_hms, parse_and_filter_log_tail,
 };
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, empty_state_card, hairline_h, label, modal_window_sized, mono_chip,
@@ -16,6 +13,9 @@ use crate::ui::motion::modal_progress;
 use crate::ui::state::format_bytes;
 use cpui::{Container, Ui};
 use cpui_icons::IconName;
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use zenpie_api::{LogEntry, LogFileInfo, StorageStats};

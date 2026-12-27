@@ -189,6 +189,23 @@ pub(super) async fn workspace_bootstrap(
         usage_budget,
         flow_metrics,
         traces: traces_val,
+        detailed_models: super::build_detailed_models(&s).await,
+        agents: crate::gateway::agents::build_agent_rows(&s),
+        agent_labels: crate::gateway::agents::build_agent_labels(&s),
+        skill_meta: crate::gateway::matrix::load_skill_meta_from_disk(&s),
+        ota: Some(s.ota.snapshot()),
+        prefs: Some(crate::gateway::prefs::load_prefs_value(&s)),
+        autostart: s.local_host_enabled.then(|| {
+            zenpie_x::autostart::is_enabled(
+                &crate::gateway::system::autostart_config_for_current_exe(),
+            )
+            .unwrap_or(false)
+        }),
+        cli_install: s
+            .local_host_enabled
+            .then(|| crate::gateway::system::cli_install::inspect(&s.dirs)),
+        skills_count: crate::gateway::matrix::load_skill_meta_from_disk(&s).len(),
+        catalog_icons: crate::gateway::lock(&s.catalog_icons_cache).clone(),
     })
 }
 
@@ -240,5 +257,8 @@ pub(super) async fn workspace_monitor(
         usage_summary,
         usage_budget,
         flow_metrics,
+        agents: crate::gateway::agents::build_agent_rows(&s),
+        ota: Some(s.ota.snapshot()),
+        skills_count: crate::gateway::matrix::load_skill_meta_from_disk(&s).len(),
     })
 }

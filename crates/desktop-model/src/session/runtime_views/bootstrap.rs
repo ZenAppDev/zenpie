@@ -1,15 +1,9 @@
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_agent::LocalHost;
 use zenpie_api::{PluginState, ProviderDescriptorInfo, WorkspaceBootstrapDto, WorkspaceMonitorDto};
 
-use super::super::models::{
-    DetailedModelsQuery, append_peer_models_from_info, fetch_detailed_models,
-    synthesize_detailed_models_for_router,
-};
-use super::super::views::{active_mcp_plugin_id, rules_snapshot_from_dto};
+use super::super::views::{active_mcp_plugin_id, live_agent_row_from_dto, rules_snapshot_from_dto};
 use super::{build_live_overview, has_active_gateway_skills_plugin};
 use crate::client::AdminClient;
 use crate::federation::trace_row;
@@ -17,8 +11,6 @@ use crate::session::Update;
 
 pub(crate) async fn apply_bootstrap_dto(
     admin: &AdminClient,
-    local_host: Option<&LocalHost>,
-    data_dir: &Path,
     dto: WorkspaceBootstrapDto,
     tx: &UnboundedSender<Update>,
 ) -> (u64, String, BTreeSet<String>) {
@@ -31,11 +23,33 @@ pub(crate) async fn apply_bootstrap_dto(
         .filter(|f| !f.phase.is_terminal() && !f.request_id.trim().is_empty())
         .map(|f| f.request_id.clone())
         .collect();
+    if !dto.agent_labels.is_empty() {
+        crate::agent_labels::sync_from_api_entries(&dto.agent_labels);
+    }
+    if !dto.skill_meta.is_empty() {
+        crate::skill_meta::sync_from_api_map(dto.skill_meta);
+    }
+    if !dto.catalog_icons.is_empty() {
+        let _ = tx.send(Update::CatalogIcons(dto.catalog_icons));
+    }
+    if let Some(ota) = dto.ota {
+        let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(ota)));
+    }
+    if let Some(prefs_val) = dto.prefs
+        && let Ok(prefs) = zenpie_x::json::from_value(prefs_val)
+    {
+        let _ = tx.send(Update::DesktopPrefs(prefs));
+    }
+    if let Some(autostart) = dto.autostart {
+        let _ = tx.send(Update::Autostart(autostart));
+    }
+    if let Some(cli) = dto.cli_install {
+        let _ = tx.send(Update::CliInstallInfo(cli));
+    }
     let _ = tx.send(Update::InFlightSnapshot(dto.inflight));
     let inference_url = crate::federation::normalize_http_url(&dto.status.inference_addr);
     let _ = tx.send(Update::Overview(build_live_overview(
         dto.status,
-        local_host,
         active_gateway_skills,
         &dto.keypools,
     )));
@@ -66,29 +80,19 @@ pub(crate) async fn apply_bootstrap_dto(
         });
     let _ = tx.send(Update::Providers(descriptors));
     let _ = tx.send(Update::ProviderCapabilities(dto.providers));
-    let _ = tx.send(Update::ProviderModels(dto.provider_models.clone()));
+    let _ = tx.send(Update::ProviderModels(dto.provider_models));
     let _ = tx.send(Update::WebSearchPolicy(dto.web_search_policy));
     let _ = tx.send(Update::McpServers(dto.mcp_servers));
     let _ = tx.send(Update::ReflectedTools(dto.mcp_tools.tools));
     let active_mcp = active_mcp_plugin_id(&dto.plugins);
-    let active_skills = local_host
-        .and_then(|h| h.active_skills_plugin())
-        .or_else(|| {
-            dto.plugins
-                .iter()
-                .find(|p| {
-                    matches!(p.state, PluginState::Active { .. })
-                        && p.slots.iter().any(|s| s.slot == "skills")
-                })
-                .map(|p| p.id.clone())
-        });
-    let router_active = dto.plugins.iter().any(|p| {
-        matches!(p.state, PluginState::Active { .. }) && p.slots.iter().any(|s| s.slot == "router")
-    }) || dto
-        .router_status
-        .plugin_id
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
+    let active_skills = dto
+        .plugins
+        .iter()
+        .find(|p| {
+            matches!(p.state, PluginState::Active { .. })
+                && p.slots.iter().any(|s| s.slot == "skills")
+        })
+        .map(|p| p.id.clone());
     let _ = tx.send(Update::RouterConfig(dto.router_config.clone()));
     let _ = tx.send(Update::RouterStatus(dto.router_status));
     let _ = tx.send(Update::McpSettings(dto.mcp_settings));
@@ -101,31 +105,29 @@ pub(crate) async fn apply_bootstrap_dto(
     } else {
         zenpie_x::json::to_value_direct(&dto.router_config).unwrap_or(serde_json::Value::Null)
     };
-    let _ = tx.send(Update::RouterSettings(router_settings.clone()));
+    let _ = tx.send(Update::RouterSettings(router_settings));
     if !dto.provider_std_settings.is_null() {
         let _ = tx.send(Update::ProviderStdSettings(dto.provider_std_settings));
     }
-    let mut api_keys = dto.api_keys;
-    if local_host.is_some() {
-        let store = crate::agent_sync::AgentKeyStore::in_data_dir(data_dir);
-        if let Ok(pruned) =
-            crate::agent_sync::self_heal_duplicate_agent_api_keys(admin, &store, &api_keys).await
-            && pruned > 0
-            && let Ok(refreshed) = admin.api_keys().await
-        {
-            api_keys = refreshed;
-        }
-    }
-    let _ = tx.send(Update::Peers(dto.peers.clone()));
-    let _ = tx.send(Update::ApiKeys(api_keys.clone()));
+    let _ = tx.send(Update::Peers(dto.peers));
+    let _ = tx.send(Update::ApiKeys(dto.api_keys));
     let _ = tx.send(Update::AdminKeys(dto.admin_keys));
     let _ = tx.send(Update::ZoneProfiles(dto.zone_profiles));
-    let _ = tx.send(Update::ModelPolicy(dto.model_policy.clone()));
+    let _ = tx.send(Update::ModelPolicy(dto.model_policy));
     let _ = tx.send(Update::NetworkConfig(dto.network_config));
     let _ = tx.send(Update::Logs(dto.logs));
     let _ = tx.send(Update::LogFiles(dto.log_files));
     if let Some(rules) = dto.agent_rules {
         let _ = tx.send(Update::GlobalRules(rules_snapshot_from_dto(rules)));
+    }
+    if !dto.agents.is_empty() {
+        let rows: Vec<_> = dto
+            .agents
+            .into_iter()
+            .map(live_agent_row_from_dto)
+            .collect();
+        crate::agent_labels::sync_from_live_agent_rows(&rows);
+        let _ = tx.send(Update::Agents(rows));
     }
     let _ = tx.send(Update::Pipeline(dto.pipeline));
     let active_proto_pid = dto
@@ -150,7 +152,6 @@ pub(crate) async fn apply_bootstrap_dto(
             .collect();
         let _ = tx.send(Update::Traces(traces));
     }
-
     if let Ok(st) = zenpie_x::json::from_value_direct(dto.usage_status) {
         let _ = tx.send(Update::UsageStatus(st));
     }
@@ -163,61 +164,25 @@ pub(crate) async fn apply_bootstrap_dto(
     if let Ok(fm) = zenpie_x::json::from_value_direct(dto.flow_metrics) {
         let _ = tx.send(Update::FlowMetrics(fm));
     }
-
-    let detailed_models = if local_host.is_some() {
-        fetch_detailed_models(DetailedModelsQuery {
-            admin,
-            local_host,
-            data_dir,
-            inference_url: &inference_url,
-            api_keys: &api_keys,
-            peers: &dto.peers,
-            provider_models: &dto.provider_models,
-            router_settings: &router_settings,
-            model_policy: &dto.model_policy,
-            router_active,
-        })
-        .await
-    } else {
-        let mut out = synthesize_detailed_models_for_router(
-            &dto.provider_models,
-            &router_settings,
-            &dto.model_policy,
-            router_active,
-        );
-        append_peer_models_from_info(&mut out, &dto.peers);
-        out
-    };
-    let _ = tx.send(Update::DetailedModels(detailed_models));
+    let _ = tx.send(Update::DetailedModels(dto.detailed_models));
 
     let (mcp_meta, skills_meta, proto_meta, custom_presets) = tokio::join!(
         async {
             match active_mcp.as_deref() {
-                Some(pid) => {
-                    crate::session::plugin_ui::fetch_mcp_curated_meta(admin, local_host, pid).await
-                }
+                Some(pid) => crate::session::plugin_ui::fetch_mcp_curated_meta(admin, pid).await,
                 None => Default::default(),
             }
         },
         async {
             match active_skills.as_deref() {
-                Some(pid) => {
-                    crate::session::plugin_ui::fetch_skills_curated_meta(admin, local_host, pid)
-                        .await
-                }
+                Some(pid) => crate::session::plugin_ui::fetch_skills_curated_meta(admin, pid).await,
                 None => Default::default(),
             }
         },
         async {
             match active_proto_pid.as_deref() {
                 Some(pid) => {
-                    crate::session::plugin_ui::fetch_protocol_meta(
-                        admin,
-                        local_host,
-                        pid,
-                        &inference_url,
-                    )
-                    .await
+                    crate::session::plugin_ui::fetch_protocol_meta(admin, pid, &inference_url).await
                 }
                 None => (None, None),
             }
@@ -225,8 +190,7 @@ pub(crate) async fn apply_bootstrap_dto(
         async {
             match custom_pid.as_deref() {
                 Some(pid) => {
-                    crate::session::plugin_ui::fetch_custom_provider_presets(admin, local_host, pid)
-                        .await
+                    crate::session::plugin_ui::fetch_custom_provider_presets(admin, pid).await
                 }
                 None => None,
             }
@@ -254,7 +218,6 @@ pub(crate) async fn apply_bootstrap_dto(
 }
 
 pub(crate) fn apply_monitor_dto(
-    local_host: Option<&LocalHost>,
     dto: WorkspaceMonitorDto,
     tx: &UnboundedSender<Update>,
 ) -> BTreeSet<String> {
@@ -264,10 +227,21 @@ pub(crate) fn apply_monitor_dto(
         .filter(|f| !f.phase.is_terminal() && !f.request_id.trim().is_empty())
         .map(|f| f.request_id.clone())
         .collect();
+    if let Some(ota) = dto.ota {
+        let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(ota)));
+    }
+    if !dto.agents.is_empty() {
+        let rows: Vec<_> = dto
+            .agents
+            .into_iter()
+            .map(live_agent_row_from_dto)
+            .collect();
+        crate::agent_labels::sync_from_live_agent_rows(&rows);
+        let _ = tx.send(Update::Agents(rows));
+    }
     let active_gateway_skills = dto.status.skills_enabled;
     let _ = tx.send(Update::Overview(build_live_overview(
         dto.status,
-        local_host,
         active_gateway_skills,
         &dto.keypools,
     )));

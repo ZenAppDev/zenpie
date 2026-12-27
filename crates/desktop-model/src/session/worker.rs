@@ -1,4 +1,3 @@
-mod ota_bg;
 mod startup;
 mod switch;
 
@@ -10,21 +9,13 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::Instant;
-use zenpie_agent::LocalHost;
 use zenpie_api::PeerInfo;
-use zenpie_x::ota::UpdateState;
 
-pub use ota_bg::OtaBgEvent;
-use ota_bg::{
-    handle_ota_bg_event, maybe_auto_apply_when_idle, next_idle_ota_deadline,
-    spawn_background_ota_check,
-};
 use startup::drain_pending_shutdown_commands;
 pub use startup::{StartupBackoffOutcome, startup_retry_delay_secs, wait_startup_retry_backoff};
 pub(in crate::session) use switch::BgWorkerMsg;
 use switch::{FullRefreshParams, SwitchJobParams, spawn_full_refresh, spawn_switch_bootstrap};
 
-use super::agent_autosync::AutoResyncContext;
 use super::commands::{CommandFlow, dispatch_command};
 use super::plugin_sync::{
     ModelsFreshStamp, PluginSyncContext, push_plugins_local, spawn_catalog_sync,
@@ -36,12 +27,11 @@ use super::remote::{
     spawn_initial_managed_probes,
 };
 use super::views::{
-    list_local_only_log_files, live_agent_rows, load_managed_nodes, load_workspace_log_files,
-    ota_snapshot, push_global_rules, push_monitor_views, push_runtime_views,
-    session_autostart_config, snapshot, spawn_external_skills_scan,
+    fetch_agent_rows, list_local_only_log_files, load_managed_nodes, load_workspace_log_files,
+    push_global_rules, push_monitor_views, push_runtime_views, snapshot,
+    spawn_external_skills_scan,
 };
 use super::{Command, InstanceConnectionState, SessionWakeSlot, Update, WorkspaceTarget};
-use crate::autostart;
 use crate::client::{
     AdminClient, ClientError, EventStream, build_http_client, build_ws_http_client,
 };
@@ -50,25 +40,8 @@ use crate::federation::{DesktopNodeRecord, FederationError};
 use crate::matrix::Matrix;
 use crate::plugins::PluginCenter;
 use crate::prefs::DesktopPrefs;
-use crate::updater::{DesktopUpdater, IdleAutoUpdateGuard, UpdatePreferences};
 
-pub const PERIODIC_OTA_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 pub const PERIODIC_PLUGIN_SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
-
-pub fn should_run_periodic_ota_check(
-    auto_disabled: bool,
-    auto_check: bool,
-    manual_check_in_flight: bool,
-    state: &UpdateState,
-) -> bool {
-    !auto_disabled
-        && auto_check
-        && !manual_check_in_flight
-        && !matches!(
-            state,
-            UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Ready(_)
-        )
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SseAction {
@@ -78,6 +51,8 @@ pub enum SseAction {
     Storage,
     Pipeline,
     Peers,
+    Ota,
+    OtaApplying,
     Full { refresh_traces: bool },
     Ignore,
 }
@@ -90,6 +65,8 @@ pub fn classify_sse_event(event: &str) -> SseAction {
         "storage.changed" => SseAction::Storage,
         "observer.health_changed" | "pipeline.updated" | "protocol.updated" => SseAction::Pipeline,
         "peer.state_changed" | "peer.catalog_changed" => SseAction::Peers,
+        "ota.updated" => SseAction::Ota,
+        "ota.applying" => SseAction::OtaApplying,
         "hello" | "resync" => SseAction::Full {
             refresh_traces: true,
         },
@@ -100,15 +77,18 @@ pub fn classify_sse_event(event: &str) -> SseAction {
         | "web_search.policy_changed"
         | "network.updated"
         | "router.changed"
+        | "router.updated"
         | "mcp.changed"
         | "skills.changed"
         | "skills.updated"
         | "agent_rules.updated"
         | "agent_policies.updated"
+        | "agents.updated"
         | "plugin.settings_changed"
         | "plugin.state_changed"
         | "plugin.reloaded"
         | "plugin.catalog_updated"
+        | "plugin.catalog_icons_updated"
         | "plugin.index_refreshed"
         | "plugin.updates_checked"
         | "plugin.updated"
@@ -116,7 +96,9 @@ pub fn classify_sse_event(event: &str) -> SseAction {
         | "plugin.removed"
         | "plugin.sources_changed"
         | "plugin.exclusive_switched"
-        | "sync.status_changed" => SseAction::Full {
+        | "sync.status_changed"
+        | "system.changed"
+        | "prefs.updated" => SseAction::Full {
             refresh_traces: false,
         },
         _ => SseAction::Ignore,
@@ -134,9 +116,7 @@ pub struct WorkspaceRuntime {
     pub dirs: zenpie_x::dirs::Dirs,
     pub config_dir: PathBuf,
     pub data_dir: PathBuf,
-    pub cache_dir: PathBuf,
     pub daemon_path: PathBuf,
-    pub autostart_cfg: zenpie_x::autostart::AutostartConfig,
     pub ctl: Option<DaemonCtl>,
     pub local_admin: AdminClient,
     pub remote_http: reqwest::Client,
@@ -146,7 +126,6 @@ pub struct WorkspaceRuntime {
     pub local_connection: InstanceConnectionState,
     pub local_version: Option<String>,
     pub local_peers: Vec<PeerInfo>,
-    pub host: Arc<LocalHost>,
     pub active_workspace: WorkspaceTarget,
     pub admin: AdminClient,
     pub inference_url: String,
@@ -154,15 +133,8 @@ pub struct WorkspaceRuntime {
     pub plugins: PluginCenter,
     pub managed_nodes: Vec<DesktopNodeRecord>,
     pub remote_health: BTreeMap<String, RemoteHealthEntry>,
-    pub updater: Option<DesktopUpdater>,
-    pub ota_bg_tx: UnboundedSender<OtaBgEvent>,
-    pub idle_ota_guard: IdleAutoUpdateGuard,
-    pub idle_ota_earliest_at: Option<Instant>,
-    pub ui_busy: Arc<AtomicBool>,
     pub wake_slot: SessionWakeSlot,
     pub last_user_cmd_at: Instant,
-    pub manual_check_in_flight: bool,
-    pub pending_manual_download: bool,
     pub restarting_for_update: bool,
     pub closing_for_tray: bool,
     pub auto_update_plugins: Arc<AtomicBool>,
@@ -171,7 +143,6 @@ pub struct WorkspaceRuntime {
     pub last_quota_fetch: QuotaFetchStamp,
     pub models_fresh_in_flight: Arc<AtomicU64>,
     pub last_models_fresh_check: ModelsFreshStamp,
-    pub agent_autosync_lock: Arc<tokio::sync::Mutex<()>>,
     pub workspace_gen: Arc<AtomicU64>,
     pub last_applied_revision: Arc<AtomicU64>,
     pub bg_tx: UnboundedSender<BgWorkerMsg>,
@@ -181,7 +152,7 @@ pub struct WorkspaceRuntime {
     pub pending_monitor_task: Option<tokio::task::JoinHandle<()>>,
     pub pending_full_refresh_task: Option<tokio::task::JoinHandle<()>>,
     pub sse_debounce_at: Option<Instant>,
-    pub pending_full_refresh: Option<(bool, Option<String>)>,
+    pub pending_full_refresh: Option<bool>,
     pub last_monitor_at: Option<Instant>,
     pub stream: Option<EventStream>,
     pub sse_reconnect_at: Option<Instant>,
@@ -190,20 +161,6 @@ pub struct WorkspaceRuntime {
 impl WorkspaceRuntime {
     pub fn wake_ui(&self) {
         super::notify_wake_slot(&self.wake_slot);
-    }
-
-    pub fn active_local_host(&self) -> Option<&LocalHost> {
-        self.active_workspace.is_local().then_some(&self.host)
-    }
-
-    pub fn active_local_host_arc(&self) -> Option<Arc<LocalHost>> {
-        self.active_workspace
-            .is_local()
-            .then(|| Arc::clone(&self.host))
-    }
-
-    pub fn ui_host_for_plugin(&self, plugin_id: &str) -> Option<Arc<LocalHost>> {
-        (self.active_workspace.is_local() || plugin_id == "skills").then(|| Arc::clone(&self.host))
     }
 
     pub fn active_local_logs_dir(&self) -> Option<&Path> {
@@ -247,27 +204,10 @@ impl WorkspaceRuntime {
         PluginSyncContext {
             plugins: self.plugins.clone(),
             admin: self.admin.clone(),
-            local_host: self.active_local_host_arc(),
             matrix: self.matrix.clone(),
-            config_dir: self.config_dir.clone(),
-            data_dir: self.data_dir.clone(),
             tx: tx.clone(),
-            auto_update_plugins: Arc::clone(&self.auto_update_plugins),
             batch_update_in_flight: Arc::clone(&self.plugin_batch_update_in_flight),
-            autosync_ctx: self.make_auto_resync_ctx(tx),
         }
-    }
-
-    pub fn make_auto_resync_ctx(&self, tx: &UnboundedSender<Update>) -> Option<AutoResyncContext> {
-        self.active_workspace.is_local().then(|| AutoResyncContext {
-            admin: self.local_admin.clone(),
-            host: Arc::clone(&self.host),
-            config_dir: self.config_dir.clone(),
-            data_dir: self.data_dir.clone(),
-            inference_url: self.local_inference_url.clone(),
-            lock: Arc::clone(&self.agent_autosync_lock),
-            tx: tx.clone(),
-        })
     }
 
     pub async fn refresh_local_health(&mut self) {
@@ -325,11 +265,10 @@ impl WorkspaceRuntime {
         announce: bool,
         tx: &UnboundedSender<Update>,
     ) -> Result<(), String> {
-        let (next_admin, next_inf_url, next_host, remote_name) = match &target {
+        let (next_admin, next_inf_url, remote_name) = match &target {
             WorkspaceTarget::Local => (
                 self.local_admin.clone(),
                 self.local_inference_url.clone(),
-                Some(Arc::clone(&self.host)),
                 None,
             ),
             WorkspaceTarget::Remote(id) => {
@@ -358,7 +297,7 @@ impl WorkspaceRuntime {
                     normalized_admin,
                     admin_key,
                 );
-                (client, inf_url, None, Some(record.name))
+                (client, inf_url, Some(record.name))
             }
         };
 
@@ -375,13 +314,8 @@ impl WorkspaceRuntime {
         self.active_workspace = target.clone();
         self.admin = next_admin.clone();
         self.inference_url = next_inf_url;
-        self.matrix = Matrix::new(next_admin.clone(), next_host.clone());
-        self.plugins = PluginCenter::new(
-            next_admin.clone(),
-            next_host,
-            self.data_dir.clone(),
-            self.cache_dir.clone(),
-        );
+        self.matrix = Matrix::new(next_admin.clone());
+        self.plugins = PluginCenter::new(next_admin.clone());
         let _ = tx.send(Update::SseConnected(false));
         self.persist_workspace_scope();
         self.emit_workspace_state(tx);
@@ -394,11 +328,8 @@ impl WorkspaceRuntime {
             workspace_gen: Arc::clone(&self.workspace_gen),
             last_applied_revision: Arc::clone(&self.last_applied_revision),
             admin: next_admin,
-            host: Arc::clone(&self.host),
             matrix: self.matrix.clone(),
             plugins: self.plugins.clone(),
-            config_dir: self.config_dir.clone(),
-            data_dir: self.data_dir.clone(),
             managed_nodes: self.managed_nodes.clone(),
             tx: tx.clone(),
             bg_tx: self.bg_tx.clone(),
@@ -414,13 +345,13 @@ impl WorkspaceRuntime {
 pub async fn run(
     mut commands: UnboundedReceiver<Command>,
     tx: &UnboundedSender<Update>,
-    ui_busy: Arc<AtomicBool>,
+    _ui_busy: Arc<AtomicBool>,
     wake_slot: SessionWakeSlot,
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let autostart_cfg = session_autostart_config(&exe);
+    let autostart_cfg = crate::win_install::autostart_desktop_config(&exe);
     let _ = tx.send(Update::Autostart(
-        autostart::is_enabled(&autostart_cfg).unwrap_or(false),
+        zenpie_x::autostart::is_enabled(&autostart_cfg).unwrap_or(false),
     ));
     let fallback_logs_dir = zenpie_x::dirs::Dirs::resolve(None).ok().map(|d| d.logs);
 
@@ -474,9 +405,7 @@ pub async fn run(
     let _ = tx.send(Update::InstallInfo(
         crate::win_install::windows_install_info(&dirs),
     ));
-    let _ = tx.send(Update::CliInstallInfo(crate::cli_install::inspect(&dirs)));
-    let (config_dir, data_dir, cache_dir) =
-        (dirs.config.clone(), dirs.data.clone(), dirs.cache.clone());
+    let (config_dir, data_dir) = (dirs.config.clone(), dirs.data.clone());
     let local_inference_url = ctl.inference_url().to_string();
     let local_admin = ctl.admin().clone();
 
@@ -493,16 +422,8 @@ pub async fn run(
         )));
     }
 
-    let host =
-        Arc::new(LocalHost::open_for_current_user_dirs(dirs.clone()).map_err(|e| e.to_string())?);
-    host.refresh().await.map_err(|e| e.to_string())?;
-    let matrix = Matrix::new(local_admin.clone(), Some(Arc::clone(&host)));
-    let plugins = PluginCenter::new(
-        local_admin.clone(),
-        Some(Arc::clone(&host)),
-        data_dir.clone(),
-        cache_dir.clone(),
-    );
+    let matrix = Matrix::new(local_admin.clone());
+    let plugins = PluginCenter::new(local_admin.clone());
     let managed_nodes = load_managed_nodes(data_dir.clone()).await;
     let initial_local_status = local_admin.status().await.ok();
     let initial_local_connection = initial_local_status
@@ -513,18 +434,6 @@ pub async fn run(
     let initial_local_version = initial_local_status.map(|s| s.version);
     let local_peers = local_admin.peers().await.unwrap_or_default();
 
-    let mut updater = DesktopUpdater::for_current_process_dirs(dirs.clone()).ok();
-    let hydrated_ota = updater
-        .as_mut()
-        .is_some_and(DesktopUpdater::hydrate_from_shared_or_staged);
-    if let Some(u) = &updater {
-        let _ = tx.send(Update::Ota(ota_snapshot(u)));
-    }
-    let auto_update_plugins = Arc::new(AtomicBool::new(updater.as_ref().map_or_else(
-        || UpdatePreferences::load_from_dirs(&dirs).auto_update_plugins,
-        |u| u.prefs().auto_update_plugins,
-    )));
-    let (ota_bg_tx, mut ota_bg_rx) = unbounded_channel();
     let (bg_tx, mut bg_rx) = unbounded_channel();
     let remote_http = build_http_client(None, true).unwrap_or_else(|_| local_admin.http.clone());
     let remote_ws_http =
@@ -534,9 +443,7 @@ pub async fn run(
         dirs: dirs.clone(),
         config_dir,
         data_dir,
-        cache_dir,
         daemon_path,
-        autostart_cfg,
         ctl: Some(ctl),
         local_admin: local_admin.clone(),
         remote_http,
@@ -546,7 +453,6 @@ pub async fn run(
         local_connection: initial_local_connection,
         local_version: initial_local_version,
         local_peers,
-        host,
         active_workspace: WorkspaceTarget::Local,
         admin: local_admin,
         inference_url: local_inference_url,
@@ -554,24 +460,16 @@ pub async fn run(
         plugins,
         managed_nodes,
         remote_health: BTreeMap::new(),
-        updater,
-        ota_bg_tx: ota_bg_tx.clone(),
-        idle_ota_guard: IdleAutoUpdateGuard::default(),
-        idle_ota_earliest_at: None,
-        ui_busy,
         wake_slot,
         last_user_cmd_at: Instant::now(),
-        manual_check_in_flight: false,
-        pending_manual_download: false,
         restarting_for_update: false,
         closing_for_tray: false,
-        auto_update_plugins,
+        auto_update_plugins: Arc::new(AtomicBool::new(true)),
         plugin_batch_update_in_flight: Arc::new(AtomicBool::new(false)),
         quota_in_flight: Arc::new(AtomicU64::new(0)),
         last_quota_fetch: Arc::new(Mutex::new(None)),
         models_fresh_in_flight: Arc::new(AtomicU64::new(0)),
         last_models_fresh_check: Arc::new(Mutex::new(None)),
-        agent_autosync_lock: Arc::new(tokio::sync::Mutex::new(())),
         workspace_gen: Arc::new(AtomicU64::new(1)),
         last_applied_revision: Arc::new(AtomicU64::new(0)),
         bg_tx,
@@ -587,18 +485,15 @@ pub async fn run(
     };
 
     rt.emit_workspace_state(tx);
-    push_global_rules(&rt.config_dir, tx);
-    crate::agent_labels::refresh_from_local_host_async(&rt.host).await;
-    let _ = tx.send(Update::Agents(
-        live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
-    ));
-    if let Ok(s) = snapshot(&rt.admin, Some(&rt.host), &rt.matrix).await {
+    let _ = rt.admin.connect_ws().await;
+    push_global_rules(&rt.admin, tx).await;
+    let _ = tx.send(Update::Agents(fetch_agent_rows(&rt.admin).await));
+    if let Ok(s) = snapshot(&rt.admin, &rt.matrix).await {
         let _ = tx.send(s);
     }
-    let _ = rt.admin.connect_ws().await;
-    spawn_external_skills_scan(&rt.host, tx);
+    spawn_external_skills_scan(&rt.admin, tx);
     push_plugins_local(&rt.plugins, false, tx).await;
-    push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
+    push_runtime_views(&rt.admin, tx).await;
     let init_gen = rt.current_gen();
     spawn_quota_refresh(
         rt.admin.clone(),
@@ -626,24 +521,12 @@ pub async fn run(
     if !rt.managed_nodes.is_empty() {
         spawn_initial_managed_probes(&rt.managed_nodes, &rt.local_admin, &probe_tx);
     }
-    if !hydrated_ota
-        && let Some(u) = &rt.updater
-        && !DesktopUpdater::auto_disabled()
-        && u.prefs().auto_check
-    {
-        spawn_background_ota_check(u, &dirs, &ota_bg_tx, Some(Duration::from_millis(1500)));
-    }
 
-    let mut ota_check_interval = tokio::time::interval(PERIODIC_OTA_CHECK_INTERVAL);
-    ota_check_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    ota_check_interval.tick().await;
     let mut plugin_sync_interval = tokio::time::interval(PERIODIC_PLUGIN_SYNC_INTERVAL);
     plugin_sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     plugin_sync_interval.tick().await;
 
     let mut active_inflight_ids: BTreeSet<String> = BTreeSet::new();
-    let _ = rt.host.cleanup_stale_staging_dirs();
-    let mut last_local_plugins_rev = rt.host.local_plugins_rev();
 
     loop {
         let local_intentionally_stopped = rt.active_workspace.is_local() && rt.local_daemon_stopped;
@@ -667,8 +550,6 @@ pub async fn run(
         let reconnect_deadline = rt.sse_reconnect_at;
         let debounce_deadline = rt.sse_debounce_at;
         let (has_stream, has_sse_connect) = (rt.stream.is_some(), rt.pending_sse_connect.is_some());
-        let idle_ota_deadline =
-            next_idle_ota_deadline(&rt, has_stream && !active_inflight_ids.is_empty());
         tokio::select! {
             _ = tx.closed() => break,
             Some(bg_msg) = bg_rx.recv() => match bg_msg {
@@ -711,7 +592,6 @@ pub async fn run(
                     if let Some(nodes) = managed_nodes { rt.managed_nodes = nodes; }
                     if let Some(peers) = local_peers { rt.local_peers = peers; }
                     if rt.active_workspace.is_local() {
-                        last_local_plugins_rev = rt.host.local_plugins_rev();
                         rt.emit_workspace_state(tx);
                     }
                     if let Some(err) = error && tx.send(Update::Error(err)).is_err() { break; }
@@ -759,35 +639,24 @@ pub async fn run(
             }
             _ = sleep_until_opt(debounce_deadline), if debounce_deadline.is_some() => {
                 rt.sse_debounce_at = None;
-                if let Some((refresh_traces, ev_name)) = rt.pending_full_refresh.take() {
+                if let Some(refresh_traces) = rt.pending_full_refresh.take() {
                     if let Some(h) = rt.pending_full_refresh_task.take() { h.abort(); }
                     let is_local = rt.active_workspace.is_local();
-                    if is_local {
-                        super::commands_sync::reload_local_prefs(&mut rt, tx);
-                    }
-                    let autosync_ctx = rt.make_auto_resync_ctx(tx);
                     rt.pending_full_refresh_task = Some(spawn_full_refresh(FullRefreshParams {
                         ws_gen: rt.current_gen(),
                         workspace_gen: Arc::clone(&rt.workspace_gen),
                         is_local,
                         refresh_traces,
-                        ev_name,
                         admin: rt.admin.clone(),
                         local_admin: rt.local_admin.clone(),
-                        host: Arc::clone(&rt.host),
                         matrix: rt.matrix.clone(),
                         plugins: rt.plugins.clone(),
-                        config_dir: rt.config_dir.clone(),
                         data_dir: rt.data_dir.clone(),
                         managed_nodes: rt.managed_nodes.clone(),
-                        autosync_ctx,
                         tx: tx.clone(),
                         bg_tx: rt.bg_tx.clone(),
                     }));
                 }
-            }
-            _ = sleep_until_opt(idle_ota_deadline), if idle_ota_deadline.is_some() => {
-                if maybe_auto_apply_when_idle(&mut rt, tx).await { break; }
             }
             _ = sleep_until_opt(reconnect_deadline), if !has_stream && !has_sse_connect => {}
             _ = sleep_until_opt(startup_deferred_at), if startup_deferred_at.is_some() => {
@@ -809,30 +678,9 @@ pub async fn run(
                 rt.remote_health.entry(id).or_insert(entry);
                 rt.emit_workspace_state(tx);
             }
-            _ = ota_check_interval.tick() => {
-                if let Some(u) = &rt.updater
-                    && should_run_periodic_ota_check(
-                        DesktopUpdater::auto_disabled(),
-                        u.prefs().auto_check,
-                        rt.manual_check_in_flight,
-                        u.state(),
-                    )
-                {
-                    spawn_background_ota_check(u, &rt.dirs, &rt.ota_bg_tx, None);
-                }
-            }
             _ = plugin_sync_interval.tick(), if !local_intentionally_stopped => {
-                if rt.active_workspace.is_local() {
-                    let rev = rt.host.local_plugins_rev();
-                    if rev != last_local_plugins_rev {
-                        last_local_plugins_rev = rev;
-                        let _ = rt.host.refresh().await;
-                        push_plugins_local(&rt.plugins, false, tx).await;
-                    }
-                }
                 spawn_catalog_sync(rt.make_sync_ctx(tx), false, false);
             }
-            Some(bg) = ota_bg_rx.recv() => handle_ota_bg_event(&mut rt, bg, tx),
             req = commands.recv() => {
                 let Some(cmd) = req else { break };
                 rt.last_user_cmd_at = Instant::now();
@@ -841,7 +689,6 @@ pub async fn run(
                     break;
                 }
                 if rt.active_workspace != prev_workspace { active_inflight_ids.clear(); }
-                if rt.active_workspace.is_local() { last_local_plugins_rev = rt.host.local_plugins_rev(); }
             }
             ev = async {
                 match rt.stream.as_mut() {
@@ -866,7 +713,7 @@ pub async fn run(
                         if !throttled && rt.pending_monitor_task.is_none() {
                             rt.last_monitor_at = Some(now);
                             let ws_gen = rt.current_gen();
-                            let (admin, active_host, trace_nodes) = (rt.admin.clone(), rt.active_local_host_arc(), rt.trace_nodes_slice().to_vec());
+                            let (admin, trace_nodes) = (rt.admin.clone(), rt.trace_nodes_slice().to_vec());
                             let (tx_c, bg_tx, q_in, q_last, wgen) = (
                                 tx.clone(),
                                 rt.bg_tx.clone(),
@@ -875,13 +722,24 @@ pub async fn run(
                                 Arc::clone(&rt.workspace_gen),
                             );
                             rt.pending_monitor_task = Some(tokio::spawn(async move {
-                                let ids = push_monitor_views(&admin, active_host.as_deref(), &trace_nodes, &tx_c).await;
+                                let ids = push_monitor_views(&admin, &trace_nodes, &tx_c).await;
                                 if wgen.load(Ordering::Acquire) == ws_gen {
                                     spawn_quota_refresh(admin, tx_c, q_in, q_last, (wgen, ws_gen), false, false);
                                     let _ = bg_tx.send(BgWorkerMsg::MonitorFinished { ws_gen, active_inflight: ids });
                                 }
                             }));
                         }
+                    }
+                    SseAction::Ota => {
+                        if let Ok(dto) = zenpie_x::json::from_value::<zenpie_api::OtaSnapshotDto>(e.data) {
+                            let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(dto)));
+                        }
+                    }
+                    SseAction::OtaApplying => {
+                        crate::updater::set_ota_apply_in_progress(true);
+                        rt.restarting_for_update = true;
+                        let _ = tx.send(Update::QuitApp);
+                        break;
                     }
                     SseAction::Peers => {
                         if rt.active_workspace.is_local() {
@@ -893,7 +751,7 @@ pub async fn run(
                         }
                     }
                     SseAction::Logs => {
-                        if let Some(ids) = push_monitor_views(&rt.admin, rt.active_local_host(), rt.trace_nodes_slice(), tx).await {
+                        if let Some(ids) = push_monitor_views(&rt.admin, rt.trace_nodes_slice(), tx).await {
                             active_inflight_ids = ids;
                         }
                         let _ = tx.send(Update::LogFiles(load_workspace_log_files(&rt.admin, rt.active_local_logs_dir()).await));
@@ -914,8 +772,8 @@ pub async fn run(
                         if e.revision > 0 && e.revision <= applied_rev && (e.event == "hello" || !refresh_traces) {
                             continue;
                         }
-                        let prev_traces = rt.pending_full_refresh.as_ref().is_some_and(|p| p.0);
-                        rt.pending_full_refresh = Some((refresh_traces || prev_traces, Some(e.event)));
+                        let prev_traces = rt.pending_full_refresh.unwrap_or(false);
+                        rt.pending_full_refresh = Some(refresh_traces || prev_traces);
                         rt.sse_debounce_at = Some(Instant::now() + Duration::from_millis(80));
                     }
                     SseAction::Ignore => {}

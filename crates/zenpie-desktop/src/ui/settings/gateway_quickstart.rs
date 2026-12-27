@@ -8,9 +8,6 @@ use super::gateway_quickstart_cards::{
     render_numbered_code_box,
 };
 use super::keys_zones::outlined_card;
-use crate::pages::Status;
-use crate::shell::{PageId, PluginCategory, PluginSection};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, dot, empty_state_card, hairline_h, label, mono_text, pointer_on_hover,
@@ -23,6 +20,9 @@ use crate::ui::protocol::{
     normalize_gateway_base_url, normalize_protocol_id, passthrough_list_protocols, protocol_spec,
     render_target_mapping_chip, resolve_engine_state, summarize_configured_provider_protocols,
 };
+use desktop_model::pages::Status;
+use desktop_model::shell::{PageId, PluginCategory, PluginSection};
+use desktop_model::tokens::{Palette, size, type_scale};
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct GatewayQuickStartState {

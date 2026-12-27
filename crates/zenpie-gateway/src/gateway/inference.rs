@@ -1,5 +1,5 @@
 mod auth;
-mod catalog;
+pub(crate) mod catalog;
 mod dispatch;
 mod dispatch_peer;
 mod dispatch_provider;

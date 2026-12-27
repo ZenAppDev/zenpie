@@ -2,8 +2,6 @@ use super::model_picker::{
     AgentModelChoice, ModelPickerEntry, apply_agent_model_choice, resolve_model_entry,
 };
 use super::{AgentUiAction, keep_existing_model_label, with_agents_ui};
-use crate::agent_sync::AgentSyncPolicy;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     bounded_scroll_box, c, filter_chip, hairline_h, label, modal_footer_bar, modal_header_bar,
@@ -12,6 +10,8 @@ use crate::ui::components::{
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::agent_sync::AgentSyncPolicy;
+use desktop_model::tokens::{Palette, type_scale};
 use zenpie_api::ModelPolicyDto;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -300,7 +300,7 @@ fn render_agent_model_picker_body(
         .map(|found| {
             format!(
                 "跟随路由默认模型（{}）",
-                crate::model_names::display_model_name(&found.display_model)
+                desktop_model::model_names::display_model_name(&found.display_model)
             )
         });
     let follow_selected = sync_models && current.is_none() && follow_label.is_some();

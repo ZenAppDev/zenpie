@@ -3,10 +3,10 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::autostart;
 use crate::session::commands_sync::format_clear_logs_notice;
 use crate::session::views::{list_local_only_log_files, open_directory_in_explorer};
 use crate::session::{Command, InstanceConnectionState, Update};
+use zenpie_x::autostart;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupBackoffOutcome {

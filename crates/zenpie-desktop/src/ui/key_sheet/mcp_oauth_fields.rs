@@ -1,9 +1,9 @@
 use super::field_label;
-use crate::hub::PreparedMcpSecret;
-use crate::tokens::{Palette, size};
 use crate::ui::components::{ContainerDynExt, c};
 use crate::ui::plugins::decl_action_form::DeclActionFormState;
 use cpui::Ui;
+use desktop_model::hub::PreparedMcpSecret;
+use desktop_model::tokens::{Palette, size};
 use serde_json::{Map, Value, json};
 use std::fmt;
 use zenpie_api::McpServerInfo;

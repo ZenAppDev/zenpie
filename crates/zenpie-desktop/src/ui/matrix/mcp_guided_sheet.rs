@@ -1,8 +1,5 @@
 use super::WorkbenchProps;
 use super::mcp_directory::{McpDirectoryState, McpHubOp};
-use crate::hub::Request;
-use crate::matrix::catalog::resolve_header_console_url;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
     ContainerDynExt, hairline_h, label, modal_footer_bar, modal_header_bar, modal_window_sized,
     mono_text, scroll_column, segmented_control, tonal_section, weight,
@@ -11,6 +8,9 @@ use crate::ui::hub_drawer::{HubStream, open_external_url};
 use crate::ui::key_sheet::{sheet_cancel_save, sheet_error_box};
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
+use desktop_model::hub::Request;
+use desktop_model::matrix::catalog::resolve_header_console_url;
+use desktop_model::tokens::{Palette, type_scale};
 use std::collections::{BTreeMap, BTreeSet};
 use zenpie_api::{AddMcpServerRequest, McpOAuthAppInput, mcp_registry as mcp};
 
@@ -47,14 +47,14 @@ pub(super) fn render_agent_selection_section(
 impl McpDirectoryState {
     pub fn dispatch_confirm(
         &mut self,
-        ui: &mut Ui<'_>,
+        _ui: &mut Ui<'_>,
         props: &WorkbenchProps,
         busy_name: String,
         request: Request,
     ) {
         self.action_busy_name = Some(busy_name);
         self.error = None;
-        match HubStream::send(&props.tx, ui.waker(), request) {
+        match HubStream::send(&props.tx, request) {
             Ok(stream) => self.active_stream = Some((McpHubOp::Confirm, stream)),
             Err(err) => {
                 self.action_busy_name = None;

@@ -2,13 +2,13 @@ use crate::ui::components::ContainerDynExt;
 use cpui::{Color, Rect, Sizing, Ui};
 use cpui_icons::IconName;
 
-use crate::shell::PageId;
-use crate::tokens::Palette;
-use crate::tray::{
+use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, weight};
+use desktop_model::shell::PageId;
+use desktop_model::tokens::Palette;
+use desktop_model::tray::{
     TrayEvent, TrayInFlightItem, TrayQuotaItem, TrayRequestItem, TraySnapshot,
     format_compact_tokens,
 };
-use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, weight};
 use zenpie_api::RequestPhase;
 
 use super::chrome::PagerAction;

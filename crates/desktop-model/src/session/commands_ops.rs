@@ -3,31 +3,28 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{ProviderModelFetchStatus, ProviderModelsResponse, RefreshProviderModelsRequest};
-use zenpie_x::ota::UpdateState;
-
-use super::agent_autosync::{
-    AutoResyncScope, auto_resync_local_agents, spawn_auto_resync_local_agents, stop_agent_takeover,
+use zenpie_api::{
+    AgentProbePendingRequest, AgentRollbackRequest, OtaApplyRequest, OtaDownloadRequest,
+    ProviderModelFetchStatus, ProviderModelsResponse, RefreshProviderModelsRequest,
 };
+
 use super::commands::{CommandFlow, send_err, send_notice};
 use super::commands_sync::dispatch_sync_and_io_command;
-use super::plugin_sync::{mark_models_fresh_checked, push_plugins_local, run_safe_plugin_updates};
+use super::plugin_sync::{mark_models_fresh_checked, push_plugins_local};
 use super::quota_cache::mark_quota_fetched;
 use super::runtime_views::{
     federated_traces, fetch_filtered_traces, has_active_trace_filter,
     set_active_usage_summary_query, set_active_usage_traces_query,
 };
 use super::views::{
-    fetch_plugin_ui, live_agent_rows, manual_ota_check_feedback, ota_snapshot, policy_to_dto,
-    push_runtime_views, remote_agent_rows, rules_snapshot_from_dto, snapshot,
+    fetch_agent_rows, fetch_plugin_ui, live_agent_row_from_dto, manual_ota_check_feedback,
+    push_runtime_views, rules_snapshot_from_dto, snapshot,
 };
-use super::worker::{OtaBgEvent, WorkspaceRuntime};
+use super::worker::WorkspaceRuntime;
 use super::{Command, InstanceConnectionState, IssuedKeyBanner, Update};
-use crate::agent_sync::AgentOwnershipMode;
-use crate::autostart;
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::matrix::Matrix;
-use crate::plugins::{PluginCenter, is_safe_batch_update_candidate};
+use crate::plugins::PluginCenter;
 
 fn format_refresh_models_outcome(
     req: &RefreshProviderModelsRequest,
@@ -87,18 +84,6 @@ fn format_refresh_models_outcome(
     Ok(format!("模型列表已刷新（共 {total} 个模型{suffix}）"))
 }
 
-fn reject_if_remote_for_local_files(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) -> bool {
-    if !rt.active_workspace.is_local() {
-        send_err(
-            tx,
-            "当前正在操作远程服务器；为保护本机 AI 工具配置不被误改，请先切回「本机」",
-        );
-        true
-    } else {
-        false
-    }
-}
-
 async fn finish_issued_key(
     rt: &WorkspaceRuntime,
     tx: &UnboundedSender<Update>,
@@ -116,7 +101,7 @@ async fn finish_issued_key(
         tx,
         format!("已生成新{kind}（请及时复制保存，关闭后不再显示）"),
     );
-    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+    push_runtime_views(&rt.admin, tx).await;
 }
 
 async fn finish_peer_change(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>, msg: String) {
@@ -125,12 +110,12 @@ async fn finish_peer_change(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Upda
         rt.refresh_local_peers().await;
         rt.emit_workspace_state(tx);
     }
-    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+    push_runtime_views(&rt.admin, tx).await;
 }
 
 async fn finish_runtime_notice(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>, msg: String) {
     send_notice(tx, msg);
-    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+    push_runtime_views(&rt.admin, tx).await;
 }
 
 pub async fn dispatch_ops_command(
@@ -211,8 +196,7 @@ pub async fn dispatch_ops_command(
             Ok(_) => {
                 finish_runtime_notice(rt, tx, format!("已从 {plugin}/{pool} 移除密钥 #{key_id}"))
                     .await;
-                let (describe, status_view, error) =
-                    fetch_plugin_ui(&rt.admin, rt.active_local_host(), &plugin).await;
+                let (describe, status_view, error) = fetch_plugin_ui(&rt.admin, &plugin).await;
                 let _ = tx.send(Update::PluginUiLoaded {
                     plugin_id: plugin,
                     describe,
@@ -222,9 +206,6 @@ pub async fn dispatch_ops_command(
                 if let Ok(quotas) = rt.admin.provider_quotas_configured_with_force(true).await {
                     mark_quota_fetched(&rt.last_quota_fetch, Instant::now());
                     let _ = tx.send(Update::ProviderQuotas(quotas));
-                }
-                if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                    spawn_auto_resync_local_agents(ctx, AutoResyncScope::models(), None);
                 }
             }
             Err(e) => send_err(tx, e),
@@ -236,9 +217,6 @@ pub async fn dispatch_ops_command(
         } => {
             let _ = tx.send(Update::ProviderModelsRefreshing(true));
             let m_admin = rt.admin.clone();
-            let m_host = rt.active_local_host_arc();
-            let m_data = rt.data_dir.clone();
-            let m_autosync = rt.make_auto_resync_ctx(tx);
             let m_stamp = Arc::clone(&rt.last_models_fresh_check);
             let m_tx = tx.clone();
             tokio::spawn(async move {
@@ -252,16 +230,7 @@ pub async fn dispatch_ops_command(
                         mark_models_fresh_checked(&m_stamp, Instant::now());
                         let outcome = format_refresh_models_outcome(&req, &resp);
                         let _ = m_tx.send(Update::ProviderModels(resp));
-                        push_runtime_views(&m_admin, m_host.as_deref(), &m_data, &m_tx).await;
-                        if let Some(ctx) = m_autosync {
-                            let _ = auto_resync_local_agents(
-                                &ctx,
-                                AutoResyncScope::models(),
-                                None,
-                                None,
-                            )
-                            .await;
-                        }
+                        push_runtime_views(&m_admin, &m_tx).await;
                         match outcome {
                             Ok(msg) => send_notice(&m_tx, msg),
                             Err(err) => send_err(&m_tx, err),
@@ -306,14 +275,11 @@ pub async fn dispatch_ops_command(
         }
         Command::DeleteMcpServer { id } => match rt.admin.delete_mcp_server(&id).await {
             Ok(_) => {
-                if let Ok(update) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+                if let Ok(update) = snapshot(&rt.admin, &rt.matrix).await {
                     let _ = tx.send(update);
                 }
                 finish_runtime_notice(rt, tx, format!("已删除 MCPs「{id}」并清理已保存的密钥"))
                     .await;
-                if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                    spawn_auto_resync_local_agents(ctx, AutoResyncScope::mcp(), None);
-                }
             }
             Err(e) => send_err(tx, e),
         },
@@ -333,9 +299,6 @@ pub async fn dispatch_ops_command(
             match rt.admin.put_settings(&router_pid, "default", &next).await {
                 Ok(_) => {
                     finish_runtime_notice(rt, tx, "模型路线与默认模型已保存".into()).await;
-                    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                        spawn_auto_resync_local_agents(ctx, AutoResyncScope::models(), None);
-                    }
                 }
                 Err(e) => send_err(tx, e),
             }
@@ -379,37 +342,17 @@ pub async fn dispatch_ops_command(
             }
             Err(e) => send_err(tx, e),
         },
-        Command::SaveGlobalRules { content } => {
-            if rt.active_workspace.is_local() {
-                match crate::agent_sync::save_global_rules(&rt.config_dir, &content) {
-                    Ok(snap) => {
-                        let _ = tx.send(Update::GlobalRules(snap));
-                        let _ = tx.send(Update::Agents(
-                            live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
-                        ));
-                        if let Ok(st) = rt.admin.sync_status().await {
-                            let _ = tx.send(Update::Sync(st));
-                        }
-                        if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                            spawn_auto_resync_local_agents(ctx, AutoResyncScope::rules(), None);
-                        }
-                        send_notice(tx, "全局指令规则（AGENTS.md）已保存");
-                    }
-                    Err(e) => send_err(tx, e),
+        Command::SaveGlobalRules { content } => match rt.admin.put_agent_rules(&content).await {
+            Ok(dto) => {
+                let _ = tx.send(Update::GlobalRules(rules_snapshot_from_dto(dto)));
+                let _ = tx.send(Update::Agents(fetch_agent_rows(&rt.admin).await));
+                if let Ok(st) = rt.admin.sync_status().await {
+                    let _ = tx.send(Update::Sync(st));
                 }
-            } else {
-                match rt.admin.put_agent_rules(&content).await {
-                    Ok(dto) => {
-                        let _ = tx.send(Update::GlobalRules(rules_snapshot_from_dto(dto)));
-                        let _ = tx.send(Update::Agents(
-                            remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await,
-                        ));
-                        send_notice(tx, "远程服务器全局指令规则（AGENTS.md）已保存");
-                    }
-                    Err(e) => send_err(tx, format!("保存远程全局规则失败：{e}")),
-                }
+                send_notice(tx, "全局指令规则（AGENTS.md）已保存");
             }
-        }
+            Err(e) => send_err(tx, format!("保存全局规则失败：{e}")),
+        },
         Command::SaveAgentSyncPolicy { plugin_id, policy } => {
             dispatch_save_agent_policy(rt, plugin_id, policy, tx).await;
         }
@@ -418,20 +361,13 @@ pub async fn dispatch_ops_command(
             policy,
             fingerprint,
         } => {
-            if !rt.active_workspace.is_local() {
-                return CommandFlow::Continue;
-            }
-            let has_changes = Box::pin(crate::agent_sync::probe_agent_sync_has_changes(
-                &rt.local_admin,
-                &rt.host,
-                &rt.config_dir,
-                &rt.data_dir,
-                &rt.local_inference_url,
-                &plugin_id,
-                &policy,
-            ))
-            .await
-            .unwrap_or(true);
+            let req = AgentProbePendingRequest { policy };
+            let has_changes = rt
+                .admin
+                .probe_agent_pending(&plugin_id, &req)
+                .await
+                .map(|r| r.has_changes)
+                .unwrap_or(true);
             let _ = tx.send(Update::AgentPendingChanges {
                 plugin_id,
                 fingerprint,
@@ -442,15 +378,13 @@ pub async fn dispatch_ops_command(
             plugin_id,
             snapshot: snap_id,
         } => {
-            if reject_if_remote_for_local_files(rt, tx) {
-                return CommandFlow::Continue;
-            }
-            match rt.host.rollback(&snap_id) {
-                Ok(()) => {
-                    let _ = tx.send(Update::Agents(
-                        live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
-                    ));
-                    send_notice(tx, format!("{plugin_id} 已恢复到备份版本 {snap_id}"));
+            let req = AgentRollbackRequest { snapshot: snap_id };
+            match rt.admin.rollback_agent(&plugin_id, &req).await {
+                Ok(resp) => {
+                    let rows: Vec<_> = resp.rows.into_iter().map(live_agent_row_from_dto).collect();
+                    crate::agent_labels::sync_from_live_agent_rows(&rows);
+                    let _ = tx.send(Update::Agents(rows));
+                    send_notice(tx, resp.notice);
                 }
                 Err(e) => send_err(tx, e),
             }
@@ -458,89 +392,63 @@ pub async fn dispatch_ops_command(
         Command::CopyAgentLaunchCmd { plugin_id } => {
             dispatch_copy_launch_cmd(rt, plugin_id, tx).await;
         }
-        Command::RedetectAgents => {
-            let detections = rt.host.redetect_agents();
-            let rows = live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await;
-            let detected_active = rows.iter().filter(|r| r.active && r.detected).count();
-            let detected_total = detections.values().filter(|(d, _)| *d).count();
-            let _ = tx.send(Update::Agents(rows));
-            if rt.active_workspace.is_local() {
-                if let Ok(s) = snapshot(&rt.admin, Some(&rt.host), &rt.matrix).await {
+        Command::RedetectAgents => match rt.admin.redetect_agents().await {
+            Ok(raw_rows) => {
+                let rows: Vec<_> = raw_rows.into_iter().map(live_agent_row_from_dto).collect();
+                let detected_active = rows.iter().filter(|r| r.active && r.detected).count();
+                let detected_total = rows.iter().filter(|r| r.detected).count();
+                crate::agent_labels::sync_from_live_agent_rows(&rows);
+                let _ = tx.send(Update::Agents(rows));
+                if let Ok(s) = snapshot(&rt.admin, &rt.matrix).await {
                     let _ = tx.send(s);
                 }
-                push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
+                push_runtime_views(&rt.admin, tx).await;
+                let notice = if detected_total == 0 {
+                    "重新检测完成：本机暂未检测到已安装的 AI 工具".into()
+                } else if detected_active == detected_total {
+                    format!("重新检测完成：本机已检测到 {detected_total} 个 AI 工具")
+                } else {
+                    format!(
+                        "重新检测完成：本机已检测到 {detected_total} 个 AI 工具（其中 {detected_active} 个已启用）"
+                    )
+                };
+                send_notice(tx, notice);
             }
-            let notice = if detected_total == 0 {
-                "重新检测完成：本机暂未检测到已安装的 AI 工具".into()
-            } else if detected_active == detected_total {
-                format!("重新检测完成：本机已检测到 {detected_total} 个 AI 工具")
-            } else {
-                format!(
-                    "重新检测完成：本机已检测到 {detected_total} 个 AI 工具（其中 {detected_active} 个已启用）"
-                )
-            };
-            send_notice(tx, notice);
-        }
-        Command::SetAutostart(enabled) => {
-            let res = if enabled {
-                autostart::enable(&rt.autostart_cfg)
-            } else {
-                autostart::disable(&rt.autostart_cfg)
-            };
-            match res {
-                Ok(()) => {
-                    let _ = tx.send(Update::Autostart(enabled));
-                    send_notice(
-                        tx,
-                        if enabled {
-                            "已开启登录自启（启动系统托盘）"
-                        } else {
-                            "已关闭登录自启"
-                        },
-                    );
-                }
-                Err(e) => {
-                    let _ = tx.send(Update::Autostart(
-                        autostart::is_enabled(&rt.autostart_cfg).unwrap_or(false),
-                    ));
-                    send_err(tx, e);
-                }
+            Err(e) => send_err(tx, format!("重新检测 AI 工具失败：{e}")),
+        },
+        Command::SetAutostart(enabled) => match rt.admin.set_autostart(enabled).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Autostart(enabled));
+                send_notice(
+                    tx,
+                    if enabled {
+                        "已开启登录自启（启动系统托盘）"
+                    } else {
+                        "已关闭登录自启"
+                    },
+                );
             }
-        }
+            Err(e) => {
+                if let Ok(info) = rt.admin.system_info().await {
+                    let _ = tx.send(Update::Autostart(info.autostart));
+                }
+                send_err(tx, e);
+            }
+        },
         Command::SetUpdatePrefs(prefs) => {
-            let prev_auto_plugins = rt.auto_update_plugins.load(Ordering::Acquire);
-            let next_auto_plugins = prefs.auto_update_plugins;
-            let saved_res = if let Some(u) = &mut rt.updater {
-                u.set_prefs(prefs).map(|()| Some(ota_snapshot(u)))
-            } else {
-                prefs.save(&rt.config_dir).map(|()| None)
-            };
-            match saved_res {
-                Ok(maybe_snap) => {
-                    if let Some(snap) = maybe_snap {
-                        let _ = tx.send(Update::Ota(snap));
-                    }
-                    rt.idle_ota_guard.reset();
-                    rt.idle_ota_earliest_at = None;
+            let dto = crate::updater::ota_prefs_to_dto(&prefs);
+            match rt.admin.ota_set_prefs(&dto).await {
+                Ok(snap_dto) => {
                     rt.auto_update_plugins
-                        .store(next_auto_plugins, Ordering::Release);
+                        .store(snap_dto.prefs.auto_update_plugins, Ordering::Release);
+                    let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(snap_dto)));
                     send_notice(tx, "更新偏好已保存");
-                    if !prev_auto_plugins && next_auto_plugins {
-                        let ctx = rt.make_sync_ctx(tx);
-                        tokio::spawn(async move {
-                            if let Ok(local) = ctx.plugins.local_snapshot().await
-                                && local.installed.iter().any(is_safe_batch_update_candidate)
-                            {
-                                run_safe_plugin_updates(&ctx, false).await;
-                            }
-                        });
-                    }
                 }
                 Err(e) => send_err(tx, e),
             }
         }
-        Command::OtaCheck => dispatch_ota_check(rt, tx),
-        Command::OtaDownload(offer) => dispatch_ota_download(rt, offer, tx),
+        Command::OtaCheck => dispatch_ota_check(rt, tx).await,
+        Command::OtaDownload(offer) => dispatch_ota_download(rt, offer, tx).await,
         Command::OtaRestartAndApply => return dispatch_ota_restart(rt, tx).await,
         Command::LoadUsageSummary(query) => {
             set_active_usage_summary_query(query.clone());
@@ -623,8 +531,7 @@ pub async fn dispatch_ops_command(
                     } else {
                         &[]
                     };
-                super::views::push_monitor_views(&rt.admin, rt.active_local_host(), nodes, tx)
-                    .await;
+                super::views::push_monitor_views(&rt.admin, nodes, tx).await;
             }
             Err(e) => send_err(tx, format!("清空用量历史失败：{e}")),
         },
@@ -667,22 +574,17 @@ async fn dispatch_restart_daemon(rt: &mut WorkspaceRuntime, tx: &UnboundedSender
             rt.inference_url = rt.local_inference_url.clone();
             rt.admin = rt.local_admin.clone();
             rt.ctl = Some(new_ctl);
-            rt.matrix = Matrix::new(rt.admin.clone(), Some(Arc::clone(&rt.host)));
-            rt.plugins = PluginCenter::new(
-                rt.admin.clone(),
-                Some(Arc::clone(&rt.host)),
-                rt.data_dir.clone(),
-                rt.cache_dir.clone(),
-            );
+            rt.matrix = Matrix::new(rt.admin.clone());
+            rt.plugins = PluginCenter::new(rt.admin.clone());
             rt.sse_reconnect_at = None;
             rt.refresh_local_health().await;
             rt.refresh_local_peers().await;
             rt.emit_workspace_state(tx);
-            if let Ok(s) = snapshot(&rt.admin, Some(&rt.host), &rt.matrix).await {
+            if let Ok(s) = snapshot(&rt.admin, &rt.matrix).await {
                 let _ = tx.send(s);
             }
             push_plugins_local(&rt.plugins, false, tx).await;
-            push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
+            push_runtime_views(&rt.admin, tx).await;
             send_notice(tx, "本地服务已重启");
         }
         Err(e) => {
@@ -737,53 +639,20 @@ async fn dispatch_save_agent_policy(
     policy: crate::agent_sync::AgentSyncPolicy,
     tx: &UnboundedSender<Update>,
 ) {
-    if rt.active_workspace.is_local() {
-        let was_taken_over = crate::agent_sync::load_agent_sync_policies(&rt.config_dir)
-            .get(&plugin_id)
-            .is_some_and(|p| p.mode != AgentOwnershipMode::Private);
-        let stops_takeover = policy.mode == AgentOwnershipMode::Private;
-        match crate::agent_sync::save_agent_sync_policy(&rt.config_dir, &plugin_id, policy) {
-            Ok(_) => {
-                send_notice(tx, format!("已保存 {plugin_id} 同步方式与范围"));
-                if was_taken_over && stops_takeover {
-                    stop_agent_takeover(rt, &plugin_id, tx).await;
-                } else {
-                    if !stops_takeover && let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                        let _ = auto_resync_local_agents(
-                            &ctx,
-                            AutoResyncScope::all(),
-                            Some(&plugin_id),
-                            None,
-                        )
-                        .await;
-                    }
-                    let _ = tx.send(Update::Agents(
-                        live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
-                    ));
-                }
+    match rt.admin.save_agent_policy(&plugin_id, &policy).await {
+        Ok(resp) => {
+            let rows: Vec<_> = resp.rows.into_iter().map(live_agent_row_from_dto).collect();
+            crate::agent_labels::sync_from_live_agent_rows(&rows);
+            let _ = tx.send(Update::Agents(rows));
+            if let Some(snapshot) = resp.snapshot {
+                let _ = tx.send(Update::AgentSynced {
+                    plugin_id,
+                    snapshot,
+                });
             }
-            Err(e) => send_err(tx, e),
+            send_notice(tx, resp.notice);
         }
-    } else {
-        let mut policies_dto = match rt.admin.agent_policies().await {
-            Ok(dto) => dto,
-            Err(e) => {
-                send_err(tx, format!("读取远程同步策略失败：{e}"));
-                return;
-            }
-        };
-        policies_dto
-            .policies
-            .insert(plugin_id.clone(), policy_to_dto(&policy));
-        match rt.admin.put_agent_policies(&policies_dto).await {
-            Ok(_) => {
-                let _ = tx.send(Update::Agents(
-                    remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await,
-                ));
-                send_notice(tx, format!("已保存远程服务器 {plugin_id} 同步策略"));
-            }
-            Err(e) => send_err(tx, format!("保存远程同步策略失败：{e}")),
-        }
+        Err(e) => send_err(tx, format!("保存同步策略失败：{e}")),
     }
 }
 
@@ -792,165 +661,52 @@ async fn dispatch_copy_launch_cmd(
     plugin_id: String,
     tx: &UnboundedSender<Update>,
 ) {
-    if reject_if_remote_for_local_files(rt, tx) {
-        return;
-    }
-    crate::agent_labels::refresh_from_local_host_async(&rt.host).await;
-    let Some(spec) = crate::agent_labels::launch_spec_for(&plugin_id) else {
-        send_err(tx, "该 AI 工具未声明终端启动命令配置");
-        return;
-    };
-    if let Err(e) = spec.validate() {
-        send_err(tx, format!("启动配置无效：{e}"));
-        return;
-    }
-    let agent_id = crate::agent_labels::canonical_agent_key(&plugin_id);
-    let display_name =
-        crate::agent_labels::resolve_agent_label_with_fallback(&plugin_id, &plugin_id);
-    if !rt
-        .host
-        .inspect_shell_wrapper_status(&plugin_id, &agent_id)
-        .launcher_active
-    {
-        send_err(
-            tx,
-            "终端自动启动尚未写入，请先打开「接管」开关并重新保存后再复制启动命令",
-        );
-        return;
-    }
-    let cli_info = crate::cli_install::inspect(&rt.dirs);
-    let zenpie_in_path =
-        cli_info.status == crate::cli_install::CliInstallStatus::Installed && cli_info.dir_in_path;
-    let zenpie_exe = cli_info
-        .executable_path
-        .or_else(|| std::env::current_exe().ok());
-    match crate::agent_sync::build_manual_launch_command(
-        crate::agent_sync::ManualLaunchCommandInput {
-            agent_id: &agent_id,
-            zenpie_exe: zenpie_exe.as_deref(),
-            zenpie_in_path,
-            is_windows: cfg!(windows),
-        },
-    ) {
-        Ok(command) => {
+    match rt.admin.agent_launch_cmd(&plugin_id).await {
+        Ok(resp) => {
             let _ = tx.send(Update::AgentLaunchCommandReady {
-                display_name,
-                command,
+                display_name: resp.display_name,
+                command: resp.command,
             });
         }
         Err(e) => send_err(tx, e),
     }
 }
 
-fn dispatch_ota_check(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
-    rt.idle_ota_guard.reset();
-    rt.idle_ota_earliest_at = None;
-    let Some(u) = &mut rt.updater else {
-        send_err(tx, "更新器未初始化，无法检查更新");
-        return;
-    };
-    match u.begin_background_check() {
-        Ok(Some((bg_client, bg_cfg, bg_cache))) => {
-            rt.manual_check_in_flight = true;
-            let _ = tx.send(Update::Ota(ota_snapshot(u)));
-            let bg_ota_tx = rt.ota_bg_tx.clone();
-            tokio::spawn(async move {
-                let result =
-                    zenpie_x::ota::check_latest_cached(&bg_client, &bg_cfg, &bg_cache, true).await;
-                let _ = bg_ota_tx.send(OtaBgEvent::Checked {
-                    manual: true,
-                    result,
-                });
-            });
-        }
-        Ok(None) => {
-            let _ = tx.send(Update::Ota(ota_snapshot(u)));
-            if matches!(u.state(), UpdateState::Checking) {
-                rt.manual_check_in_flight = true;
-            } else if let Some(feedback) = manual_ota_check_feedback(u.state(), false) {
-                let _ = tx.send(feedback);
+async fn dispatch_ota_check(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
+    match rt.admin.ota_check().await {
+        Ok(resp) => {
+            let snap = crate::updater::ota_snapshot_from_dto(resp.snapshot);
+            let feedback = resp
+                .notice
+                .map(Update::Notice)
+                .or_else(|| manual_ota_check_feedback(&snap.state, false));
+            let _ = tx.send(Update::Ota(snap));
+            if let Some(msg) = feedback {
+                let _ = tx.send(msg);
             }
         }
-        Err(e) => {
-            let _ = tx.send(Update::Ota(ota_snapshot(u)));
-            send_err(tx, format!("检查更新失败：{e}"));
-        }
+        Err(e) => send_err(tx, format!("检查更新失败：{e}")),
     }
 }
 
-fn dispatch_ota_download(
+async fn dispatch_ota_download(
     rt: &mut WorkspaceRuntime,
     offer: zenpie_x::ota::ReleaseOffer,
     tx: &UnboundedSender<Update>,
 ) {
-    rt.idle_ota_guard.reset();
-    rt.idle_ota_earliest_at = None;
-    let Some(u) = &mut rt.updater else {
-        send_err(tx, "更新器未初始化，无法下载更新");
+    let Ok(offer_val) = zenpie_x::json::to_value(offer) else {
+        send_err(tx, "序列化更新版本信息失败");
         return;
     };
-    if matches!(u.state(), UpdateState::Downloading { .. }) {
-        rt.pending_manual_download = true;
-        let _ = tx.send(Update::Ota(ota_snapshot(u)));
-        return;
-    }
-    if let UpdateState::Ready(prep) = u.state() {
-        let ready_ver = prep.version.clone();
-        let _ = tx.send(Update::Ota(ota_snapshot(u)));
-        send_notice(
-            tx,
-            format!("更新包 v{ready_ver} 已校验就绪，点击「立即重启更新」应用"),
-        );
-        return;
-    }
-    let version = offer.version.clone();
-    match u.begin_background_download(version.clone()) {
-        Ok((dl_client, dl_cfg, dl_data, dl_target)) => {
-            let _ = tx.send(Update::Ota(ota_snapshot(u)));
-            let bg_ota_tx = rt.ota_bg_tx.clone();
-            let prog_tx = rt.ota_bg_tx.clone();
-            let prog_ver = version.clone();
-            let last_sent = std::sync::Mutex::new(Instant::now() - Duration::from_secs(1));
-            tokio::spawn(async move {
-                let result = zenpie_x::ota::download_and_stage_with_progress(
-                    &dl_client,
-                    &dl_cfg,
-                    &offer,
-                    &dl_data,
-                    &dl_target,
-                    move |downloaded_bytes, total_bytes| {
-                        let emit = last_sent
-                            .lock()
-                            .map(|mut ts| {
-                                let due = ts.elapsed() >= Duration::from_millis(250)
-                                    || total_bytes.is_some_and(|t| downloaded_bytes >= t);
-                                if due {
-                                    *ts = Instant::now();
-                                }
-                                due
-                            })
-                            .unwrap_or(false);
-                        if emit {
-                            let _ = prog_tx.send(OtaBgEvent::Progress {
-                                version: prog_ver.clone(),
-                                downloaded_bytes,
-                                total_bytes,
-                            });
-                        }
-                    },
-                )
-                .await;
-                let _ = bg_ota_tx.send(OtaBgEvent::Staged {
-                    manual: true,
-                    version,
-                    result,
-                });
-            });
+    match rt
+        .admin
+        .ota_download(&OtaDownloadRequest { offer: offer_val })
+        .await
+    {
+        Ok(snap_dto) => {
+            let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(snap_dto)));
         }
-        Err(e) => {
-            let _ = tx.send(Update::Ota(ota_snapshot(u)));
-            send_err(tx, format!("无法开始下载更新：{e}"));
-        }
+        Err(e) => send_err(tx, format!("下载更新失败：{e}")),
     }
 }
 
@@ -958,39 +714,18 @@ async fn dispatch_ota_restart(
     rt: &mut WorkspaceRuntime,
     tx: &UnboundedSender<Update>,
 ) -> CommandFlow {
-    rt.idle_ota_guard.reset();
-    rt.idle_ota_earliest_at = None;
-    let Some(apply_lock) = crate::updater::OtaApplyLock::try_acquire(&rt.dirs.data.join("update"))
-    else {
-        send_notice(tx, "正在重启并完成更新，请稍候…");
-        return CommandFlow::Continue;
+    let req = OtaApplyRequest {
+        relaunch_mode: Some("gui".into()),
     };
-    let Some(u) = &mut rt.updater else {
-        drop(apply_lock);
-        send_err(tx, "更新器未初始化，无法重启更新");
-        return CommandFlow::Continue;
-    };
-    if !u.is_ready() {
-        let _ = u.hydrate_staged_from_disk();
-    }
-    if !u.is_ready() {
-        drop(apply_lock);
-        let _ = tx.send(Update::Ota(ota_snapshot(u)));
-        send_err(tx, "尚未下载就绪，无法重启更新");
-        return CommandFlow::Continue;
-    }
-    match u.restart_to_apply(rt.ctl.take()).await {
-        Ok(armed) => {
-            armed.keep_until_exit();
-            apply_lock.keep_until_exit();
+    match rt.admin.ota_apply(&req).await {
+        Ok(_) => {
+            crate::updater::set_ota_apply_in_progress(true);
             rt.restarting_for_update = true;
             let _ = tx.send(Update::QuitApp);
             CommandFlow::Break
         }
         Err(e) => {
-            drop(apply_lock);
-            let _ = tx.send(Update::Ota(ota_snapshot(u)));
-            send_err(tx, e);
+            send_err(tx, format!("重启更新失败：{e}"));
             CommandFlow::Continue
         }
     }

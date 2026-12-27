@@ -8,15 +8,15 @@ use super::usage::{
     ReasoningBadgeTone, format_duration_ms, format_row_reasoning_badge, format_token_count,
     normalized_trace_input_tokens, trace_cache_hit_pct, trace_output_tps,
 };
-use crate::federation::{TraceRow, zone_label};
-use crate::pages::Status;
-use crate::session::{Command, LiveAgentRow};
-use crate::shell::{PageId, SettingsSection};
-use crate::tokens::type_scale;
 use crate::ui::usage::mismatch::trace_model_mismatch;
 use crate::ui::usage::requests::trace_status_kind;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::federation::{TraceRow, zone_label};
+use desktop_model::pages::Status;
+use desktop_model::session::{Command, LiveAgentRow};
+use desktop_model::shell::{PageId, SettingsSection};
+use desktop_model::tokens::type_scale;
 use zenpie_api::PeerHealth;
 
 #[derive(Default)]
@@ -65,7 +65,7 @@ fn format_trace_ago(started_at_ms: u64, now_ms: u64) -> String {
 }
 
 fn friendly_agent_name(raw: &str) -> String {
-    let resolved = crate::agent_labels::resolve_agent_label(raw);
+    let resolved = desktop_model::agent_labels::resolve_agent_label(raw);
     if resolved.is_empty() {
         "直接调用".into()
     } else {
@@ -98,12 +98,10 @@ impl ShellView {
         let is_remote = self.is_remote_workspace();
         let gateway_copied = self.gateway_copied;
         let (endpoint_url, gw_status) = self.gateway_endpoint_and_status();
-        let active_conn = self
-            .live
-            .as_ref()
-            .map_or(crate::session::InstanceConnectionState::Running, |l| {
-                l.active_connection()
-            });
+        let active_conn = self.live.as_ref().map_or(
+            desktop_model::session::InstanceConnectionState::Running,
+            |l| l.active_connection(),
+        );
         let gw_online = active_conn.is_online();
         let allow_trace_escape =
             !self.palette_open && !self.remote_sheet_open && !self.update_dialog_open;
@@ -111,7 +109,7 @@ impl ShellView {
         let (Some(live), flow_canvas) = (self.live.as_ref(), &mut self.flow_canvas_state) else {
             return;
         };
-        let now_ms = zenpie_x::now_unix_ms();
+        let now_ms = desktop_model::util::now_unix_ms();
         let today = summarize_today_traces(&live.traces, now_ms);
         let visible_traces: Vec<&TraceRow> = live
             .traces
@@ -440,7 +438,7 @@ impl ShellView {
 
 fn render_overview_trace_tile(
     ui: &mut Ui<'_>,
-    p: &crate::tokens::Palette,
+    p: &desktop_model::tokens::Palette,
     idx: usize,
     tr: &TraceRow,
     selected: bool,

@@ -1,39 +1,13 @@
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, label, pointer_on_hover, state_layer_hover, weight};
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::tokens::{Palette, size, type_scale};
 use zenpie_decl::FieldSpec;
 
-pub fn field_display_label(field: &FieldSpec) -> &str {
-    let trimmed = field.label.trim();
-    if trimmed.is_empty() {
-        field.key.as_str()
-    } else {
-        trimmed
-    }
-}
-
-pub fn field_required_label(field: &FieldSpec) -> String {
-    let base = field_display_label(field);
-    if field.required {
-        format!("{base} *")
-    } else {
-        base.to_string()
-    }
-}
-
-pub fn field_placeholder(field: &FieldSpec) -> &str {
-    field.placeholder.as_deref().unwrap_or("")
-}
-
-pub fn field_description(field: &FieldSpec) -> Option<&str> {
-    field
-        .description
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
+pub use desktop_model::viewmodels::plugins_decl_merge::{
+    field_description, field_display_label, field_placeholder, field_required_label,
+};
 
 pub fn format_range_hint<T: std::fmt::Display>(min: Option<&T>, max: Option<&T>) -> Option<String> {
     match (min, max) {
@@ -181,10 +155,10 @@ use zenpie_decl::{ConfigSchema, FieldKind, StatusTone, StatusView};
 
 use super::decl_merge::{is_field_visible, status_tone_to_status};
 use super::inspector::PluginInspectorState;
-use crate::pages::Status;
-use crate::session::Command;
 use crate::ui::components::{dot, hairline_h, mask_account, mono_text, tonal_section};
 use crate::ui::key_sheet::PoolKeyModalState;
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
 
 pub(super) fn save_row(
     ui: &mut Ui<'_>,

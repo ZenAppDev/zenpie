@@ -3,21 +3,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use cpui::{AppControl, Ui, Waker, Window};
+use desktop_model::prefs::{DESKTOP_PREFS_FILE, DesktopPrefs};
+use desktop_model::shell::PageId;
+use desktop_model::tray::{
+    MainWindowState, QuitScope, TrayEvent, TraySnapshot, TrayStore, TraySyncHandle,
+    spawn_tray_sync_worker_with_callbacks, tray_tooltip,
+};
+use desktop_model::tray_memory::{TrayWindowLifecycle, reclaim_tray_idle_memory};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::watch;
-use zenpie_desktop::prefs::{DESKTOP_PREFS_FILE, DesktopPrefs};
-use zenpie_desktop::shell::PageId;
-#[cfg(windows)]
-use zenpie_desktop::tray::compute_quick_menu_placement;
-use zenpie_desktop::tray::{
-    MainWindowState, POPUP_TOGGLE_DEBOUNCE, QuitScope, TrayAnchor, TrayEvent, TraySnapshot,
-    TrayStore, TraySyncHandle, compute_popover_placement, spawn_tray_sync_worker_with_callbacks,
-    tray_tooltip,
-};
-use zenpie_desktop::tray_memory::{TrayWindowLifecycle, reclaim_tray_idle_memory};
 #[cfg(windows)]
 use zenpie_desktop::tray_popover::desired_quick_menu_height;
 use zenpie_desktop::tray_popover::{TrayMenuView, TrayPopoverView, fixed_popover_height};
+#[cfg(windows)]
+use zenpie_desktop::tray_popup::compute_quick_menu_placement;
+use zenpie_desktop::tray_popup::{POPUP_TOGGLE_DEBOUNCE, TrayAnchor, compute_popover_placement};
 
 use super::launcher::build_tray_popup_options;
 use super::native_tray::{NativeTray, NativeTrayEvent, note_tray_click, resolve_popover_anchor};
@@ -467,9 +467,9 @@ impl TrayCoordinator {
         let spawn_res = std::thread::Builder::new()
             .name("zenpie-quit".into())
             .spawn(move || {
-                let restarting_for_ota = zenpie_desktop::updater::is_ota_apply_in_progress();
+                let restarting_for_ota = desktop_model::updater::is_ota_apply_in_progress();
                 let pending_ota = scope != QuitScope::UiOnly
-                    && zenpie_desktop::updater::has_pending_update(
+                    && desktop_model::updater::has_pending_update(
                         &dirs.data,
                         env!("CARGO_PKG_VERSION"),
                     );
@@ -485,8 +485,8 @@ impl TrayCoordinator {
                     false
                 };
                 if drain {
-                    let daemon_bin = zenpie_desktop::daemonctl::DaemonCtl::current_binary();
-                    zenpie_desktop::updater::drain_local_daemon_blocking(
+                    let daemon_bin = desktop_model::daemonctl::DaemonCtl::current_binary();
+                    desktop_model::updater::drain_local_daemon_blocking(
                         &dirs.runtime,
                         daemon_bin.as_deref(),
                         Duration::from_secs(4),

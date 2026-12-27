@@ -6,7 +6,7 @@
 use std::ffi::{CStr, c_void};
 
 use cpui::raw_window_handle::RawWindowHandle;
-use zenpie_desktop::tokens::WindowBackdrop;
+use desktop_model::tokens::WindowBackdrop;
 
 use super::macos_objc::{
     AutoreleasePool, class, msg_add_subview_positioned, msg_bool_ptr, msg_id, msg_id_ptr,

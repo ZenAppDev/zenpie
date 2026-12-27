@@ -1,0 +1,16 @@
+pub mod about_notes;
+pub mod agents_model_picker;
+pub mod agents_sync_diff;
+pub mod flow_canvas;
+pub mod font_store;
+pub mod models_capabilities;
+pub mod models_catalog;
+pub mod plugins_decl_merge;
+pub mod plugins_marketplace;
+pub mod protocol;
+pub mod route_catalog;
+pub mod route_schema;
+pub mod svg_path;
+pub mod usage_log_parser;
+pub mod usage_mismatch;
+pub mod usage_summary;

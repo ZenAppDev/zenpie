@@ -2,7 +2,31 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use serde::Deserialize;
-use zenpie_agent::skills_discovery as skills;
+use zenpie_api::SearchHit;
+
+pub fn review_text(text: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let is_hidden = c.is_control()
+            || matches!(
+                c,
+                '\u{00ad}'
+                    | '\u{061c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}'
+                    | '\u{feff}'
+            );
+        if is_hidden && !matches!(c, '\n' | '\r' | '\t') {
+            let _ = write!(out, "⟦U+{:04X}⟧", u32::from(c));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
 
 use super::catalog::{filter_code, has_all_tokens, non_empty_or, search_tokens};
 
@@ -114,10 +138,10 @@ impl SkillsCuratedCatalogMeta {
     }
 }
 
-pub fn default_curated_skill_hits(meta: &SkillsCuratedCatalogMeta) -> Vec<skills::SearchHit> {
+pub fn default_curated_skill_hits(meta: &SkillsCuratedCatalogMeta) -> Vec<SearchHit> {
     meta.entries
         .iter()
-        .map(|k| skills::SearchHit {
+        .map(|k| SearchHit {
             name: non_empty_or(&k.name, &k.skill_id).into(),
             repository: k.repository.clone(),
             skill_id: k.skill_id.clone(),
@@ -190,7 +214,7 @@ fn infer_skill_topic(
 
 pub fn enrich_skill_hit(
     meta: &SkillsCuratedCatalogMeta,
-    hit: &skills::SearchHit,
+    hit: &SearchHit,
     explicit_topic: Option<&str>,
     explicit_summary: Option<&str>,
     installed_ids: &BTreeSet<String>,
@@ -221,7 +245,7 @@ pub fn enrich_skill_hit(
     SkillCatalogEntry {
         repository: repo.into(),
         skill_id: id.into(),
-        name: skills::review_text(hit.name.trim()),
+        name: review_text(hit.name.trim()),
         topic_label: meta.topic_label(&topic_code),
         topic_code,
         summary_zh,

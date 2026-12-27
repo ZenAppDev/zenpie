@@ -5,12 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_agent::LocalHost;
 use zenpie_api::PeerInfo;
 
-use super::super::agent_autosync::{
-    AutoResyncContext, AutoResyncScope, spawn_auto_resync_local_agents,
-};
 use super::super::plugin_sync::{
     ModelsFreshStamp, invalidate_models_fresh_stamp, push_plugins_local,
     spawn_ensure_provider_models_fresh,
@@ -22,8 +18,7 @@ use super::super::runtime_views::{
     spawn_external_skills_scan, traces_have_forwarded_peer_hop,
 };
 use super::super::views::{
-    live_agent_rows, load_managed_nodes, push_global_rules, push_remote_global_rules,
-    remote_agent_rows, rules_snapshot_from_dto, snapshot,
+    fetch_agent_rows, load_managed_nodes, push_global_rules, rules_snapshot_from_dto, snapshot,
 };
 use super::super::{InstanceConnectionState, Update, WorkspaceTarget};
 use crate::client::AdminClient;
@@ -65,16 +60,12 @@ pub(super) struct FullRefreshParams {
     pub(super) workspace_gen: Arc<AtomicU64>,
     pub(super) is_local: bool,
     pub(super) refresh_traces: bool,
-    pub(super) ev_name: Option<String>,
     pub(super) admin: AdminClient,
     pub(super) local_admin: AdminClient,
-    pub(super) host: Arc<LocalHost>,
     pub(super) matrix: Matrix,
     pub(super) plugins: PluginCenter,
-    pub(super) config_dir: PathBuf,
     pub(super) data_dir: PathBuf,
     pub(super) managed_nodes: Vec<DesktopNodeRecord>,
-    pub(super) autosync_ctx: Option<AutoResyncContext>,
     pub(super) tx: UnboundedSender<Update>,
     pub(super) bg_tx: UnboundedSender<BgWorkerMsg>,
 }
@@ -87,11 +78,8 @@ pub(super) struct SwitchJobParams {
     pub(super) workspace_gen: Arc<AtomicU64>,
     pub(super) last_applied_revision: Arc<AtomicU64>,
     pub(super) admin: AdminClient,
-    pub(super) host: Arc<LocalHost>,
     pub(super) matrix: Matrix,
     pub(super) plugins: PluginCenter,
-    pub(super) config_dir: PathBuf,
-    pub(super) data_dir: PathBuf,
     pub(super) managed_nodes: Vec<DesktopNodeRecord>,
     pub(super) tx: UnboundedSender<Update>,
     pub(super) bg_tx: UnboundedSender<BgWorkerMsg>,
@@ -134,7 +122,6 @@ fn send_bootstrap_err(p: &SwitchJobParams, err_msg: String) {
 pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let is_local = p.target.is_local();
-        let active_host = is_local.then_some(p.host.as_ref());
         let started = Instant::now();
         let summary_query = active_usage_summary_query();
 
@@ -171,8 +158,7 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
         let need_peer_enrichment =
             is_local && !p.managed_nodes.is_empty() && traces_have_forwarded_peer_hop(&dto.traces);
         if is_local {
-            push_global_rules(&p.config_dir, &p.tx);
-            spawn_external_skills_scan(&p.host, &p.tx);
+            spawn_external_skills_scan(&p.admin, &p.tx);
         } else {
             let _ = p.tx.send(Update::ExternalSkills(Vec::new()));
             let _ = p.tx.send(Update::ExternalSkillsLoading(false));
@@ -182,16 +168,9 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
             }
         }
         let (agents_res, snap_res, (_, _, active_inflight), ()) = tokio::join!(
-            async {
-                if is_local {
-                    crate::agent_labels::refresh_from_local_host_async(&p.host).await;
-                    live_agent_rows(&p.host, &p.config_dir, &p.data_dir).await
-                } else {
-                    remote_agent_rows(&p.admin, &p.host, &p.data_dir).await
-                }
-            },
-            snapshot(&p.admin, active_host, &p.matrix),
-            apply_bootstrap_dto(&p.admin, active_host, &p.data_dir, dto, &p.tx),
+            fetch_agent_rows(&p.admin),
+            snapshot(&p.admin, &p.matrix),
+            apply_bootstrap_dto(&p.admin, dto, &p.tx),
             push_plugins_local(&p.plugins, false, &p.tx),
         );
         if !is_current(&p.workspace_gen, p.ws_gen) {
@@ -257,12 +236,9 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
 
 pub(super) fn spawn_full_refresh(p: FullRefreshParams) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let active_host = p.is_local.then_some(p.host.as_ref());
+        push_global_rules(&p.admin, &p.tx).await;
         if p.is_local {
-            push_global_rules(&p.config_dir, &p.tx);
-            spawn_external_skills_scan(&p.host, &p.tx);
-        } else {
-            push_remote_global_rules(&p.admin, &p.tx).await;
+            spawn_external_skills_scan(&p.admin, &p.tx);
         }
         if !is_current(&p.workspace_gen, p.ws_gen) {
             return;
@@ -280,22 +256,10 @@ pub(super) fn spawn_full_refresh(p: FullRefreshParams) -> tokio::task::JoinHandl
             &[]
         };
         let (snap_res, agents, (), (), local_peers, ()) = tokio::join!(
-            snapshot(&p.admin, active_host, &p.matrix),
-            async {
-                if p.is_local {
-                    crate::agent_labels::refresh_from_local_host_async(&p.host).await;
-                    live_agent_rows(&p.host, &p.config_dir, &p.data_dir).await
-                } else {
-                    remote_agent_rows(&p.admin, &p.host, &p.data_dir).await
-                }
-            },
-            push_runtime_views(&p.admin, active_host, &p.data_dir, &p.tx),
-            async {
-                if p.is_local {
-                    let _ = p.host.refresh().await;
-                }
-                push_plugins_local(&p.plugins, false, &p.tx).await;
-            },
+            snapshot(&p.admin, &p.matrix),
+            fetch_agent_rows(&p.admin),
+            push_runtime_views(&p.admin, &p.tx),
+            push_plugins_local(&p.plugins, false, &p.tx),
             async {
                 if p.is_local {
                     p.local_admin.peers().await.ok()
@@ -320,12 +284,6 @@ pub(super) fn spawn_full_refresh(p: FullRefreshParams) -> tokio::task::JoinHandl
             Err(e) => Some(e),
         };
         let _ = p.tx.send(Update::Agents(agents));
-        if let Some(name) = p.ev_name.as_deref()
-            && let Some(scope) = AutoResyncScope::for_sse_event(name)
-            && let Some(ctx) = p.autosync_ctx
-        {
-            spawn_auto_resync_local_agents(ctx, scope, None);
-        }
         let _ = p.bg_tx.send(BgWorkerMsg::FullRefreshFinished {
             ws_gen: p.ws_gen,
             managed_nodes,

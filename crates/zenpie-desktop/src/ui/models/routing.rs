@@ -1,4 +1,4 @@
-use crate::plugins::{LocalPluginsSnapshot, PluginHost};
+use desktop_model::plugins::{LocalPluginsSnapshot, PluginHost};
 use zenpie_api::RouterStatus;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,10 +64,10 @@ use cpui_icons::IconName;
 use super::catalog::effective_provider_capabilities;
 use super::route_catalog::effective_router_config;
 use super::route_editor::RouteEditorState;
-use crate::session::Command;
-use crate::shell::{PluginCategory, PluginSection};
 use crate::ui::ShellView;
 use crate::ui::components::{c, empty_state_card, padded_page, scroll_column};
+use desktop_model::session::Command;
+use desktop_model::shell::{PluginCategory, PluginSection};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RouterBannerAction {

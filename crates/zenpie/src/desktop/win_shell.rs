@@ -9,6 +9,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use desktop_model::win_install::{InstallBackends, ShortcutSpec};
 use windows::Win32::Foundation::{LPARAM, RPC_E_CHANGED_MODE, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -22,7 +23,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, SendMessageW, WM_SETICON,
 };
 use windows::core::{GUID, HSTRING, Interface};
-use zenpie_desktop::win_install::{InstallBackends, ShortcutSpec};
 
 const ICON_VERSION: u32 = 0x0003_0000;
 const APP_ICO: &[u8] = include_bytes!("../../../../assets/brand/icons/zenpie-graphite-light.ico");
@@ -197,7 +197,7 @@ fn known_programs_dir() -> Option<PathBuf> {
 }
 
 pub(super) fn register_backends() {
-    zenpie_desktop::win_install::register_install_backends(InstallBackends {
+    desktop_model::win_install::register_install_backends(InstallBackends {
         write_shortcut: create_shortcut,
         desktop_dir: known_desktop_dir,
         programs_dir: known_programs_dir,

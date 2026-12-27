@@ -1,6 +1,4 @@
 use super::conflicts::render_sync_conflict_sheet;
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
     ContainerDynExt, hairline_h, label, modal_header_bar, modal_window_sized, scroll_column,
     segmented_control,
@@ -8,15 +6,16 @@ use crate::ui::components::{
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
 use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::oneshot;
+use desktop_model::session::Command;
+use desktop_model::session::{PendingReply, SessionClient};
+use desktop_model::tokens::{Palette, type_scale};
+use desktop_model::util::{format_repo_slug, parse_repo_slug};
 use zenpie_api::{
     SyncBackendUiHints, SyncConfigDto, SyncConflictItem, SyncConflictPolicy, SyncTestRequest,
     SyncTestResult,
 };
-use zenpie_x::sync::{format_repo_slug, parse_repo_slug};
 
-type OneshotRes<T> = Option<oneshot::Receiver<Result<T, String>>>;
+type OneshotRes<T> = Option<PendingReply<Result<T, String>>>;
 
 #[derive(Debug, Default)]
 pub struct SyncConfigFormState {
@@ -126,7 +125,7 @@ impl SyncSheetsState {
 }
 
 pub struct SyncDrawerCtx<'a> {
-    pub tx: Option<&'a UnboundedSender<Command>>,
+    pub tx: Option<&'a SessionClient>,
     pub reduce_motion: bool,
     pub allow_escape: bool,
     pub backend_ui: Option<&'a SyncBackendUiHints>,
@@ -184,16 +183,16 @@ fn status_msgs(ui: &mut Ui<'_>, p: &Palette, err: Option<&str>, ok: Option<&str>
 }
 
 fn poll_oneshot<T>(slot: &mut OneshotRes<T>) -> Option<Result<T, String>> {
-    match slot.as_mut()?.try_recv() {
-        Ok(res) => {
+    match slot.as_ref()?.poll() {
+        Some(Ok(res)) => {
             *slot = None;
             Some(res)
         }
-        Err(oneshot::error::TryRecvError::Closed) => {
+        Some(Err(())) => {
             *slot = None;
             Some(Err("本地服务连接已关闭".into()))
         }
-        Err(oneshot::error::TryRecvError::Empty) => None,
+        None => None,
     }
 }
 
@@ -220,23 +219,23 @@ fn finish_oneshot<T>(
 }
 
 fn dispatch_oneshot<T>(
-    tx: Option<&UnboundedSender<Command>>,
+    tx: Option<&SessionClient>,
     busy: &mut bool,
     err: &mut Option<String>,
     slot: &mut OneshotRes<T>,
-    build: impl FnOnce(oneshot::Sender<Result<T, String>>) -> Command,
+    build: impl FnOnce(std::sync::mpsc::Sender<Result<T, String>>) -> Command,
 ) {
     let Some(sender) = tx else {
         *err = Some("连不上本地服务".into());
         return;
     };
-    let (reply, rx) = oneshot::channel();
-    if sender.send(build(reply)).is_ok() {
-        *busy = true;
-        *slot = Some(rx);
-    } else {
+    if sender.is_closed() {
         *err = Some("本地服务连接已关闭".into());
+        return;
     }
+    let rx = sender.request(build);
+    *busy = true;
+    *slot = Some(rx);
 }
 
 fn hint<'a>(

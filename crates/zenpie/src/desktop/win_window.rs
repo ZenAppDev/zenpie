@@ -1,5 +1,5 @@
 use cpui::raw_window_handle::RawWindowHandle;
-use zenpie_desktop::tokens::WindowBackdrop;
+use desktop_model::tokens::WindowBackdrop;
 
 #[cfg(windows)]
 #[expect(
@@ -12,6 +12,7 @@ mod platform {
     use std::ops::ControlFlow;
 
     use cpui::raw_window_handle::RawWindowHandle;
+    use desktop_model::tokens::WindowBackdrop;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
         DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -22,7 +23,6 @@ mod platform {
         SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
     };
     use windows::core::BOOL;
-    use zenpie_desktop::tokens::WindowBackdrop;
 
     const DWMSBT_DISABLE: u32 = 1;
     const DWMSBT_TRANSIENTWINDOW: u32 = 3;

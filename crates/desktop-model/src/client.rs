@@ -32,6 +32,7 @@ macro_rules! rest_action {
 
 mod discovery_sync;
 pub mod manager;
+mod ops;
 mod sse;
 mod usage;
 mod ws;

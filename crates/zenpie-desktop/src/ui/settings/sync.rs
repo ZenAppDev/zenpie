@@ -3,13 +3,13 @@ mod policy_cards;
 pub mod sheets;
 mod status_card;
 
-use crate::session::Command;
-use crate::shell::{PageId, PluginCategory, PluginSection};
-use crate::tokens::size;
 use crate::ui::ShellView;
 use crate::ui::components::{ContainerDynExt, padded_page, page_header_bar, scroll_column};
 use crate::ui::settings::sync::sheets::{SyncDrawerCtx, SyncSheetsState, render_sync_sheets};
 use cpui::Ui;
+use desktop_model::session::Command;
+use desktop_model::shell::{PageId, PluginCategory, PluginSection};
+use desktop_model::tokens::size;
 use zenpie_api::{SyncConfigDto, SyncConflictItem};
 
 pub const SYNC_PAGE_STATE_KEY: &str = "settings-sync-page-state";

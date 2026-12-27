@@ -1,8 +1,4 @@
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
-use crate::matrix::{MatrixRow, tool_plugin_id};
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
     ContainerDynExt, bounded_scroll_box, c, dot, hairline_h, info_pill, label, mask_account,
     mono_text, pointer_on_hover, state_layer_hover, status_color, subtle_pill, tonal_section,
@@ -11,6 +7,10 @@ use crate::ui::components::{
 use crate::ui::motion::motion_for;
 use cpui::{Key, Response, Ui};
 use cpui_icons::IconName;
+use desktop_model::matrix::{MatrixRow, tool_plugin_id};
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::tokens::{Palette, type_scale};
 use std::borrow::Cow;
 use std::f32::consts::FRAC_PI_2;
 use zenpie_api::{McpServerInfo, McpServerToolInfo, PoolKeyStatus, ReflectedToolInfo};

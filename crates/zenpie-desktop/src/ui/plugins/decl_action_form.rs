@@ -2,48 +2,17 @@ use super::decl_form::{
     DeclChipStyle, field_required_label, render_advanced_toggle, render_decl_field_header,
     render_decl_select_chips,
 };
-pub use super::decl_form::{field_description, field_display_label, field_placeholder};
-use super::decl_merge::{
-    is_field_visible, parse_integer_field, parse_json_object_field, parse_number_field,
-};
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{ContainerDynExt, label};
 use cpui::Ui;
+use desktop_model::tokens::{Palette, type_scale};
+pub use desktop_model::viewmodels::plugins_decl_merge::{
+    field_description, field_display_label, field_placeholder, find_action, find_input,
+    is_field_visible, parse_integer_field, parse_json_object_field, parse_number_field,
+    select_options, value_to_string,
+};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use zenpie_decl::{ActionSpec, FieldKind, FieldSpec, PluginUiDescribe, SelectOption};
-
-pub fn find_action<'a>(describe: &'a PluginUiDescribe, action_id: &str) -> Option<&'a ActionSpec> {
-    describe.actions.iter().find(|a| a.id == action_id)
-}
-
-pub fn find_input<'a>(action: &'a ActionSpec, key: &str) -> Option<&'a FieldSpec> {
-    action.inputs.iter().find(|f| f.key == key)
-}
-
-pub fn select_options(field: &FieldSpec) -> &[SelectOption] {
-    match &field.kind {
-        FieldKind::Select { options } | FieldKind::MultiSelect { options } => options.as_slice(),
-        _ => &[],
-    }
-}
-
-pub fn value_to_string(value: &Value, kind: &FieldKind) -> String {
-    match (kind, value) {
-        (FieldKind::StringList, Value::Array(items)) => items
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join("\n"),
-        (FieldKind::JsonObject, Value::Object(_)) => {
-            zenpie_x::json::to_string_pretty(value).unwrap_or_default()
-        }
-        (_, Value::String(s)) => s.clone(),
-        (_, Value::Number(n)) => n.to_string(),
-        (_, Value::Bool(b)) => b.to_string(),
-        _ => String::new(),
-    }
-}
+use zenpie_decl::{FieldKind, FieldSpec};
 
 #[derive(Debug, Clone, Default)]
 pub struct DeclActionFormState {
@@ -150,7 +119,7 @@ impl DeclActionFormState {
                 }
                 FieldKind::JsonObject => {
                     if let Some(v) = self.text.get(&field.key)
-                        && let Ok(parsed) = zenpie_x::json::from_str::<Value>(v.trim())
+                        && let Ok(parsed) = serde_json::from_str::<Value>(v.trim())
                         && parsed.is_object()
                     {
                         preview.insert(field.key.clone(), parsed);

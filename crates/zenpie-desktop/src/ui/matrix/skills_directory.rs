@@ -1,14 +1,5 @@
 use super::mcp_directory::{directory_card, directory_grid_metrics};
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
-use crate::hub::{Request, Response};
-use crate::matrix::Capability;
-use crate::matrix::catalog::{
-    SkillCatalogEntry, SkillDirectoryCard, default_curated_skill_hits, enrich_skill_hit,
-    filter_and_group_skills,
-};
-use crate::matrix::paste::looks_like_paste_shortcut;
-use crate::pages::Status;
-use crate::tokens::type_scale;
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     empty_state_card, info_pill, label, pointer_on_hover, scroll_column, status_pill, subtle_pill,
@@ -17,17 +8,27 @@ use crate::ui::hub_drawer::{HubStream, open_external_url};
 use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::hub::{Request, Response};
+use desktop_model::matrix::Capability;
+use desktop_model::matrix::catalog::{
+    SkillCatalogEntry, SkillDirectoryCard, default_curated_skill_hits, enrich_skill_hit,
+    filter_and_group_skills,
+};
+use desktop_model::matrix::paste::looks_like_paste_shortcut;
+use desktop_model::pages::Status;
+use desktop_model::session::PendingReply;
+use desktop_model::tokens::type_scale;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::Instant;
-use zenpie_agent::skills_discovery as skills;
+use zenpie_api::{RepositorySkillsDto, SearchHit, SkillReviewDto, SkillsBatchInstallResponse};
 
 pub struct RepoSelectionModalState {
     pub repository: String,
     pub items: Vec<(String, String, bool)>,
     pub checked: BTreeSet<String>,
-    pub repo_discovered: Option<Arc<skills::RepositorySkills>>,
-    pub reviews: BTreeMap<String, Arc<skills::Review>>,
+    pub repo_discovered: Option<Arc<RepositorySkillsDto>>,
+    pub reviews: BTreeMap<String, Arc<SkillReviewDto>>,
     pub previewing_id: Option<String>,
     pub active_file: String,
     pub selected_agents: BTreeSet<String>,
@@ -48,7 +49,7 @@ pub struct SkillsDirectoryState {
     pub query: String,
     pub topic_code: String,
     pub debounce_deadline: Option<Instant>,
-    pub raw_hits: Vec<skills::SearchHit>,
+    pub raw_hits: Vec<SearchHit>,
     pub fetched_at: Option<u64>,
     pub offline: bool,
     pub loading: bool,
@@ -56,7 +57,7 @@ pub struct SkillsDirectoryState {
     pub notice: Option<String>,
     pub error: Option<String>,
     pub active_stream: Option<(SkillsHubOp, HubStream)>,
-    pub batch_install_rx: Option<mpsc::Receiver<(usize, Option<String>)>>,
+    pub batch_install_rx: Option<PendingReply<Result<SkillsBatchInstallResponse, String>>>,
 }
 
 impl SkillsDirectoryState {
@@ -64,17 +65,13 @@ impl SkillsDirectoryState {
         props.rows.iter().map(|r| r.assignment.id.clone()).collect()
     }
 
-    pub fn start_search(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps, force: bool) {
+    pub fn start_search(&mut self, _ui: &mut Ui<'_>, props: &WorkbenchProps, force: bool) {
         self.debounce_deadline = None;
         let query = self.query.trim().to_string();
         let query_is_empty = query.is_empty();
         self.loading = true;
         self.error = None;
-        match HubStream::send(
-            &props.tx,
-            ui.waker(),
-            Request::SkillsSearch { query, force },
-        ) {
+        match HubStream::send(&props.tx, Request::SkillsSearch { query, force }) {
             Ok(stream) => {
                 self.active_stream = Some((SkillsHubOp::Search { query_is_empty }, stream));
             }
@@ -109,13 +106,15 @@ impl SkillsDirectoryState {
             }
         }
 
-        if let Some(rx) = &self.batch_install_rx {
-            match rx.try_recv() {
-                Ok((added_count, last_err)) => {
-                    self.batch_install_rx = None;
-                    if let Some(m) = &mut self.modal {
-                        m.installing = false;
-                    }
+        if let Some(outcome) = self.batch_install_rx.as_ref().and_then(PendingReply::poll) {
+            self.batch_install_rx = None;
+            if let Some(m) = &mut self.modal {
+                m.installing = false;
+            }
+            match outcome {
+                Ok(Ok(res)) => {
+                    let added_count = res.installed.len();
+                    let last_err = res.failed.first().cloned();
                     if added_count > 0 {
                         self.modal = None;
                         self.notice = Some(format!("已成功添加 {added_count} 个技能至技能库"));
@@ -125,13 +124,12 @@ impl SkillsDirectoryState {
                         m.error = Some(err);
                     }
                 }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.batch_install_rx = None;
+                Ok(Err(err)) => {
                     if let Some(m) = &mut self.modal {
-                        m.installing = false;
+                        m.error = Some(err);
                     }
                 }
-                Err(mpsc::TryRecvError::Empty) => {}
+                Err(()) => {}
             }
         }
 
@@ -140,7 +138,7 @@ impl SkillsDirectoryState {
         };
         let (events, disconnected) = stream.drain();
         let mut finished = false;
-        let mut auto_review: Option<(Arc<skills::RepositorySkills>, String)> = None;
+        let mut auto_review: Option<(Arc<RepositorySkillsDto>, String)> = None;
 
         for (done, res) in events {
             if done {
@@ -185,29 +183,25 @@ impl SkillsDirectoryState {
                         match res {
                             Ok(Response::SkillsReview(rev)) => {
                                 let key = rev
-                                    .subpath()
+                                    .subpath
                                     .rsplit('/')
                                     .next()
                                     .filter(|s| !s.is_empty())
-                                    .unwrap_or_else(|| rev.name())
+                                    .unwrap_or(&rev.name)
                                     .to_string();
                                 if modal.items.is_empty() {
-                                    let is_inst = installed.contains(rev.name());
-                                    modal.items.push((
-                                        key.clone(),
-                                        rev.name().to_string(),
-                                        is_inst,
-                                    ));
+                                    let is_inst = installed.contains(&rev.name);
+                                    modal.items.push((key.clone(), rev.name.clone(), is_inst));
                                     if !is_inst {
                                         modal.checked.insert(key.clone());
                                     }
                                 }
                                 modal.previewing_id = Some(key.clone());
-                                modal.reviews.insert(key, rev);
+                                modal.reviews.insert(key, Arc::new(rev));
                             }
                             Ok(Response::SkillsCandidates(repo_arc)) => {
                                 if modal.items.is_empty() {
-                                    for cand in repo_arc.candidates() {
+                                    for cand in &repo_arc.candidates {
                                         let tail = cand
                                             .rsplit('/')
                                             .next()
@@ -229,6 +223,7 @@ impl SkillsDirectoryState {
                                     .previewing_id
                                     .clone()
                                     .or_else(|| modal.items.first().map(|(id, _, _)| id.clone()));
+                                let repo_arc = Arc::new(repo_arc);
                                 modal.repo_discovered = Some(repo_arc.clone());
                                 if let Some(target_id) = auto_preview {
                                     auto_review = Some((repo_arc, target_id));
@@ -246,7 +241,7 @@ impl SkillsDirectoryState {
                         }
                         match res {
                             Ok(Response::SkillsReview(rev)) => {
-                                modal.reviews.insert(item_key.clone(), rev);
+                                modal.reviews.insert(item_key.clone(), Arc::new(rev));
                             }
                             Ok(_) => {}
                             Err(err) => modal.error = Some(err),
@@ -401,7 +396,7 @@ impl MatrixWorkbenchState {
                     let hover_shadow = card_hover_shadow(&p);
                     ui.grid_cols(cols as u32)
                         .w_fill()
-                        .gap(crate::tokens::size::GRID_GAP)
+                        .gap(desktop_model::tokens::size::GRID_GAP)
                         .items_stretch()
                         .show(|ui| {
                             for (idx, card) in grouped_cards.iter().enumerate() {

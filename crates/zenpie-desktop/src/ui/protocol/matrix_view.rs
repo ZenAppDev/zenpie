@@ -1,8 +1,4 @@
 use super::{ProtocolCatalogMeta, ProtocolEngineState, ProtocolMatrixModel, normalize_protocol_id};
-use crate::pages::Status;
-use crate::plugins::InstalledPluginRow;
-use crate::shell::{PageId, PluginCategory, PluginSection};
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     dot, hairline_h, label, mono_chip, section_heading, status_pill, tonal_section, weight,
@@ -11,6 +7,10 @@ use crate::ui::state::LiveMatrix;
 use crate::ui::svg_icon::render_plugin_icon;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::pages::Status;
+use desktop_model::plugins::InstalledPluginRow;
+use desktop_model::shell::{PageId, PluginCategory, PluginSection};
+use desktop_model::tokens::{Palette, type_scale};
 use zenpie_api::{ProtocolCapabilities, ProtocolConfig};
 
 #[derive(Debug, Default)]
@@ -222,9 +222,9 @@ pub fn render_slot_block(
     });
 }
 
-use crate::plugins::PluginHost;
-use crate::session::Command;
 use crate::ui::ShellView;
+use desktop_model::plugins::PluginHost;
+use desktop_model::session::Command;
 
 impl ShellView {
     pub(in crate::ui) fn apply_protocol_actions(&mut self, actions: Vec<ProtocolAction>) {

@@ -1,13 +1,6 @@
 pub mod drawer;
 
 use super::network_zone_text;
-use crate::federation::{infer_network_zone, looks_like_pairing_uri, parse_connect_input};
-use crate::pages::Status;
-use crate::session::{
-    Command, ConnectRemoteRequest, InstanceConnectionState, UpdateRemoteServerRequest,
-    WorkspaceServerSummary, WorkspaceTarget,
-};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, dot, hairline_h, label, mask_account, mono_text, padded_page,
@@ -16,6 +9,13 @@ use crate::ui::components::{
 use crate::ui::settings::remote_peers::drawer::{PeerDrawerRenderCtx, render_peer_sheet};
 use cpui::{Container, Ui};
 use cpui_icons::IconName;
+use desktop_model::federation::{infer_network_zone, looks_like_pairing_uri, parse_connect_input};
+use desktop_model::pages::Status;
+use desktop_model::session::{
+    Command, ConnectRemoteRequest, InstanceConnectionState, UpdateRemoteServerRequest,
+    WorkspaceServerSummary, WorkspaceTarget,
+};
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::collections::BTreeSet;
 use zenpie_api::{AddPeerRequest, NetworkZone, PeerHealth, PeerInfo};
 

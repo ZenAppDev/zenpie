@@ -1,6 +1,6 @@
-use crate::tokens::Palette;
 use crate::ui::components::surface_card;
 use cpui::Ui;
+use desktop_model::tokens::Palette;
 use zenpie_api::KeySummary;
 
 pub fn format_api_key_display(key: &KeySummary) -> (String, Option<&'static str>) {
@@ -11,8 +11,8 @@ pub fn format_api_key_display(key: &KeySummary) -> (String, Option<&'static str>
     if raw == "initial-api" {
         return ("默认通用密钥".to_string(), Some("系统初始"));
     }
-    if let Some(agent_slug) = crate::agent_sync::parse_desktop_sync_key_agent(raw) {
-        let resolved = crate::agent_labels::resolve_agent_label(agent_slug);
+    if let Some(agent_slug) = desktop_model::agent_sync::parse_desktop_sync_key_agent(raw) {
+        let resolved = desktop_model::agent_labels::resolve_agent_label(agent_slug);
         let name = if resolved.is_empty() {
             agent_slug.to_string()
         } else {
@@ -35,13 +35,13 @@ use zenpie_api::{NetworkZone, ZoneProfile};
 use super::gateway::compact_copy_icon_button;
 use super::sheets_keys::KeysZonesSheetsState;
 use super::{ConfirmDeleteClick, network_zone_text, settings_delete_confirm_btns};
-use crate::session::{Command, IssuedKeyBanner};
-use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, hairline_h, label, mask_account, mono_chip, mono_text, section_heading,
     state_layer_hover, subtle_pill, weight,
 };
+use desktop_model::session::{Command, IssuedKeyBanner};
+use desktop_model::tokens::{size, type_scale};
 
 const KEY_TOOL_COL_W: f32 = 128.0;
 const KEY_ACTIONS_COL_W: f32 = 76.0;
@@ -556,7 +556,7 @@ impl ShellView {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
-                        let resolved = crate::agent_labels::resolve_agent_label(agent);
+                        let resolved = desktop_model::agent_labels::resolve_agent_label(agent);
                         let shown_agent = if resolved.is_empty() {
                             agent.to_string()
                         } else {

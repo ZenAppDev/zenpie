@@ -183,7 +183,7 @@ pub struct LocalHost {
     pub(super) loader: Loader,
     pub(super) probe: FsLocalProbe,
     pub(super) executor: SyncExecutor,
-    pub(super) ledger: Mutex<TrustLedger>,
+    pub(super) ledger: Arc<Mutex<TrustLedger>>,
     pub(super) active: Mutex<BTreeSet<String>>,
     pub(super) records: Mutex<BTreeMap<String, Record>>,
     pub(super) agent_probe_paths: Mutex<BTreeMap<String, Vec<String>>>,
@@ -211,10 +211,22 @@ impl fmt::Debug for LocalHost {
 
 impl LocalHost {
     pub fn open_for_current_user_dirs(dirs: Dirs) -> Result<Self, HostError> {
+        let ledger = TrustLedger::load_file_migrating_legacy(
+            &dirs.trust_ledger_path(),
+            &dirs.legacy_agent_trust_ledger_path(),
+        )
+        .map_err(io)?;
+        Self::open_for_current_user_with_ledger(dirs, Arc::new(Mutex::new(ledger)))
+    }
+
+    pub fn open_for_current_user_with_ledger(
+        dirs: Dirs,
+        ledger: Arc<Mutex<TrustLedger>>,
+    ) -> Result<Self, HostError> {
         let home =
             zenpie_x::dirs::home_dir().ok_or_else(|| HostError::Io("未找到用户目录".into()))?;
         Ok(
-            Self::open_with_dirs(dirs, FsLocalProbe::for_current_user(home))?
+            Self::open_with_dirs_and_ledger(dirs, FsLocalProbe::for_current_user(home), ledger)?
                 .with_keychain(os_keychain()),
         )
     }
@@ -226,13 +238,21 @@ impl LocalHost {
     }
 
     pub fn open_with_dirs(dirs: Dirs, probe: FsLocalProbe) -> Result<Self, HostError> {
-        let data_dir = dirs.data.clone();
-        let probe = probe.with_skills_dir(data_dir.join("skills"));
         let ledger = TrustLedger::load_file_migrating_legacy(
             &dirs.trust_ledger_path(),
             &dirs.legacy_agent_trust_ledger_path(),
         )
         .map_err(io)?;
+        Self::open_with_dirs_and_ledger(dirs, probe, Arc::new(Mutex::new(ledger)))
+    }
+
+    pub fn open_with_dirs_and_ledger(
+        dirs: Dirs,
+        probe: FsLocalProbe,
+        ledger: Arc<Mutex<TrustLedger>>,
+    ) -> Result<Self, HostError> {
+        let data_dir = dirs.data.clone();
+        let probe = probe.with_skills_dir(data_dir.join("skills"));
         let active: BTreeSet<String> = std::fs::read(data_dir.join(ACTIVE_FILE))
             .ok()
             .and_then(|b| zenpie_x::json::from_slice(&b).ok())
@@ -296,7 +316,7 @@ impl LocalHost {
             dirs,
             data_dir,
             loader,
-            ledger: Mutex::new(ledger),
+            ledger,
             active: Mutex::new(active),
             records: Mutex::new(BTreeMap::new()),
             agent_probe_paths: Mutex::new(BTreeMap::new()),
@@ -319,6 +339,17 @@ impl LocalHost {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub fn reload_http_client(&self) {
+        let net_cfg = zenpie_x::proxy::load_network_config(&self.dirs).ok();
+        let next = net_cfg
+            .as_ref()
+            .and_then(|cfg| zenpie_x::ota::http_client_with_network_config(&[], cfg).ok())
+            .or_else(|| zenpie_x::ota::http_client().ok());
+        if let Some(client) = next {
+            *self.http.write().unwrap_or_else(PoisonError::into_inner) = client;
+        }
     }
 
     #[must_use]

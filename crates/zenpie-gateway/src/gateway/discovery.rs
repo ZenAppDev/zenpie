@@ -1,3 +1,6 @@
+pub(crate) mod icons;
+pub(crate) mod recommended;
+pub(crate) mod safe_update;
 mod stage;
 
 pub(crate) use self::stage::admin_routes;

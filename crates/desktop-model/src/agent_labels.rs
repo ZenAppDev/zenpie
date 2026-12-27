@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{LazyLock, RwLock};
 
-use serde_json::{Map, Value, json};
-use zenpie_agent::{LocalHost, LocalState};
+use serde_json::{Map, Value};
+pub use zenpie_api::{AgentAuthDelivery, AgentCapabilities, AgentModelSupport};
 use zenpie_decl::AgentLaunchSpec;
 
 use crate::plugins::{LocalPluginsSnapshot, RemoteCatalogSnapshot};
@@ -15,98 +15,6 @@ pub enum AgentLabelSource {
     BareId = 2,
     DisplayName = 3,
     ListAgents = 4,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentAuthDelivery {
-    pub kind: String,
-    pub agent_key_id: String,
-    pub notice: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AgentModelSupport {
-    #[default]
-    Sync,
-    Manual,
-    None,
-}
-
-impl AgentModelSupport {
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "sync" => Some(Self::Sync),
-            "manual" => Some(Self::Manual),
-            "none" => Some(Self::None),
-            _ => None,
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Sync => "sync",
-            Self::Manual => "manual",
-            Self::None => "none",
-        }
-    }
-
-    pub const fn supports_model_sync(self) -> bool {
-        matches!(self, Self::Sync)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentCapabilities {
-    pub model_support: AgentModelSupport,
-    pub supports_mcp: bool,
-    pub supports_reasoning_effort: bool,
-    pub progressive_skills: bool,
-    pub rules_paths: Vec<String>,
-    pub skills_dir: Option<String>,
-    pub launch: Option<AgentLaunchSpec>,
-    pub auth_delivery: Option<AgentAuthDelivery>,
-}
-
-impl Default for AgentCapabilities {
-    fn default() -> Self {
-        Self {
-            model_support: AgentModelSupport::Sync,
-            supports_mcp: true,
-            supports_reasoning_effort: true,
-            progressive_skills: true,
-            rules_paths: Vec::new(),
-            skills_dir: None,
-            launch: None,
-            auth_delivery: None,
-        }
-    }
-}
-
-impl AgentCapabilities {
-    pub const fn supports_model_sync(&self) -> bool {
-        self.model_support.supports_model_sync()
-    }
-
-    pub const fn supports_model_config(&self) -> bool {
-        !matches!(self.model_support, AgentModelSupport::None)
-    }
-
-    pub const fn supports_effort(&self) -> bool {
-        self.supports_model_sync() && self.supports_reasoning_effort
-    }
-
-    pub const fn supports_launch(&self) -> bool {
-        self.launch.is_some()
-    }
-
-    pub fn primary_rules_filename(&self) -> Option<&str> {
-        self.rules_paths
-            .iter()
-            .find(|p| !p.starts_with("$WORKSPACE/"))
-            .or_else(|| self.rules_paths.first())
-            .and_then(|p| p.rsplit('/').next())
-            .filter(|s| !s.is_empty())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -717,7 +625,6 @@ impl AgentLabelRegistry {
 #[derive(Default)]
 struct GlobalAgentLabelState {
     registry: AgentLabelRegistry,
-    queried_wasm_plugins: BTreeMap<String, Option<String>>,
 }
 
 static GLOBAL_AGENT_LABELS: LazyLock<RwLock<GlobalAgentLabelState>> =
@@ -792,76 +699,28 @@ pub fn sync_from_remote_catalog(snap: &RemoteCatalogSnapshot) {
     write_global(|state| state.registry.register_remote_catalog(snap));
 }
 
-pub fn sync_from_local_host(host: &LocalHost) {
-    let plugins = host.plugins();
+pub fn sync_from_api_entries(entries: &[zenpie_api::AgentLabelEntry]) {
     write_global(|state| {
-        for p in plugins
-            .iter()
-            .filter(|p| p.slots.iter().any(|s| s == "agent"))
-        {
-            let display = p.ui_label.as_deref().unwrap_or(&p.name);
+        for e in entries {
+            let entry = AgentLabelEntry {
+                id: e.id.clone(),
+                label: e.label.clone(),
+                short_label: e.short_label.clone(),
+                aliases: e.aliases.clone(),
+                skills_dir: e.capabilities.skills_dir.clone(),
+                auth_delivery: e.capabilities.auth_delivery.clone(),
+                launch: e.capabilities.launch.clone(),
+                binary: e.binary.clone(),
+                probe_paths: Vec::new(),
+                progressive_skills: Some(e.capabilities.progressive_skills),
+                rules_paths: e.capabilities.rules_paths.clone(),
+                model_support: Some(e.capabilities.model_support),
+                supports_mcp: Some(e.capabilities.supports_mcp),
+                supports_reasoning_effort: Some(e.capabilities.supports_reasoning_effort),
+            };
             state
                 .registry
-                .register_plugin_name(&p.id, display, AgentLabelSource::DisplayName);
+                .register_entry(entry, AgentLabelSource::ListAgents);
         }
     });
-}
-
-pub async fn refresh_from_local_host_async(host: &LocalHost) {
-    sync_from_local_host(host);
-    let installed_agents: Vec<_> = host
-        .plugins()
-        .into_iter()
-        .filter(|p| p.slots.iter().any(|s| s == "agent"))
-        .collect();
-    let installed_ids: BTreeSet<String> = installed_agents.iter().map(|p| p.id.clone()).collect();
-    let active_wasm_ids: BTreeSet<String> = installed_agents
-        .iter()
-        .filter(|p| p.state == LocalState::Active && p.kind == "wasm")
-        .map(|p| p.id.clone())
-        .collect();
-    write_global(|state| {
-        let removed: Vec<String> = state
-            .queried_wasm_plugins
-            .keys()
-            .filter(|id| !installed_ids.contains(*id))
-            .cloned()
-            .collect();
-        for pid in &removed {
-            state.registry.remove_plugin(pid);
-        }
-        state
-            .queried_wasm_plugins
-            .retain(|id, _| active_wasm_ids.contains(id));
-    });
-
-    let candidates: Vec<(String, Option<String>)> = {
-        let guard = GLOBAL_AGENT_LABELS
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        installed_agents
-            .into_iter()
-            .filter(|p| {
-                p.state == LocalState::Active
-                    && p.kind == "wasm"
-                    && guard.queried_wasm_plugins.get(&p.id) != Some(&p.sha256)
-            })
-            .map(|p| (p.id, p.sha256))
-            .collect()
-    };
-
-    for (plugin_id, sha256) in candidates {
-        let payload = host
-            .call_agent(&plugin_id, "list-agents", json!({}))
-            .await
-            .ok();
-        write_global(|state| {
-            if let Some(p) = payload {
-                state
-                    .registry
-                    .register_from_list_agents_json(&p, Some(&plugin_id));
-            }
-            state.queried_wasm_plugins.insert(plugin_id, sha256);
-        });
-    }
 }

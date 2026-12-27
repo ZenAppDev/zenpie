@@ -1,5 +1,4 @@
 use super::SyncCardActions;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c_alpha, hairline_h, label, mask_account, mono_text, section_heading,
@@ -8,6 +7,7 @@ use crate::ui::components::{
 use crate::ui::state::format_bytes;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::tokens::{Palette, size, type_scale};
 use zenpie_api::{SyncConflictPolicy, SyncStatus};
 
 #[inline(never)]

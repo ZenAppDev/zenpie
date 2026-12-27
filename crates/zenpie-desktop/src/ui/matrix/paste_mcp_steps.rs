@@ -1,11 +1,11 @@
 use super::WorkbenchProps;
 use super::paste_import::PasteImportState;
-use crate::hub::{PreparedMcpSecret, Request, find_installed_mcp_server};
-use crate::matrix::Capability;
-use crate::tokens::type_scale;
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{label, tonal_section};
 use cpui::Ui;
+use desktop_model::hub::{PreparedMcpSecret, Request, find_installed_mcp_server};
+use desktop_model::matrix::Capability;
+use desktop_model::tokens::type_scale;
 use serde_json::Value;
 use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput, McpEnvInput};
 use zenpie_decl::ActionSpec;

@@ -9,19 +9,19 @@ use super::marketplace_model::{
 use super::modals::InstallPreviewSpec;
 use super::search::with_plugins_ui_mut;
 use super::{exclusive_slot_of, plugin_icon_tile};
-use crate::pages::Status;
-use crate::plugins::{
-    CatalogPluginRow, LocalPluginsSnapshot, PluginHost, RemoveConfirmModel, resolve_plugin_icon_svg,
-};
-use crate::session::Command;
-use crate::shell::PluginCategory;
-use crate::tokens::{grid_columns, sidebar_collapsed, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, empty_state_card, hairline_h, info_pill, label, mono_chip, pointer_on_hover,
     state_layer_hover, status_pill, subtle_pill, surface_card,
 };
 use crate::ui::motion::mount_gated_skeleton_cards;
+use desktop_model::pages::Status;
+use desktop_model::plugins::{
+    CatalogPluginRow, LocalPluginsSnapshot, PluginHost, RemoveConfirmModel, resolve_plugin_icon_svg,
+};
+use desktop_model::session::Command;
+use desktop_model::shell::PluginCategory;
+use desktop_model::tokens::{grid_columns, sidebar_collapsed, size, type_scale};
 
 pub(super) struct MarketplaceViewFilter<'a> {
     pub(super) category: PluginCategory,

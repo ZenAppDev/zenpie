@@ -1,6 +1,5 @@
 use super::route_catalog::DirectModelEntry;
 use super::route_editor::{RouteEditorSnapshot, RouteEditorState};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, hairline_h, label, mono_text, pointer_on_hover, section_heading, state_layer_hover,
@@ -9,7 +8,8 @@ use crate::ui::components::{
 use crate::ui::key_sheet::sheet_error_box;
 use cpui::Ui;
 use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
+use desktop_model::session::SessionClient;
+use desktop_model::tokens::{Palette, size, type_scale};
 use zenpie_api::RouterRouteDto;
 
 pub const ALIAS_KEY_COL_W: f32 = 200.0;
@@ -20,7 +20,7 @@ impl RouteEditorState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<crate::session::Command>,
+        tx: &SessionClient,
         snap: &RouteEditorSnapshot,
         (custom_routes, direct_models): (&[&RouterRouteDto], &[DirectModelEntry]),
         read_only: bool,

@@ -8,16 +8,16 @@ use zenpie_api::{MiddlewareErrorPolicy, ObserverCircuitState, PipelineStatus, Pi
 use zenpie_decl::FieldKind;
 
 use super::keys_zones::outlined_card;
-use crate::pages::Status;
-use crate::session::Command;
-use crate::shell::{PluginCategory, PluginSection};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, dot, hairline_h, label, mono_chip, segmented_control, status_pill, subtle_pill,
     weight,
 };
 use crate::ui::state::{LiveMatrix, pipeline_status_to_config};
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::shell::{PluginCategory, PluginSection};
+use desktop_model::tokens::{Palette, size, type_scale};
 
 fn has_hosts(val: Option<&Value>) -> bool {
     val.and_then(Value::as_array).is_some_and(|a| {

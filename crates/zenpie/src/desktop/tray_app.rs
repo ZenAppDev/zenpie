@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use cpui::{App, AppControl, Options, Ui, Waker, Window};
+use desktop_model::prefs::DesktopPrefs;
+use desktop_model::shell::PageId;
+use desktop_model::tray::QuitScope;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use zenpie_desktop::prefs::DesktopPrefs;
-use zenpie_desktop::shell::PageId;
-use zenpie_desktop::tray::QuitScope;
 
 use super::launcher::build_tray_base_options;
 use super::process_link::{open_main_window_async, quit_gui_async};
@@ -163,7 +163,7 @@ impl App for TrayApp {
 
 fn ensure_default_autostart(dirs: &zenpie_x::dirs::Dirs, exe: &std::path::Path) {
     let marker = dirs.config.join("tray-autostart-default-v1");
-    let cfg = zenpie_desktop::win_install::autostart_desktop_config(exe);
+    let cfg = desktop_model::win_install::autostart_desktop_config(exe);
     if marker.is_file() {
         if zenpie_x::autostart::is_enabled(&cfg).unwrap_or(false) {
             let _ = zenpie_x::autostart::enable(&cfg);
@@ -219,11 +219,12 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
         }
     };
     let _ = zenpie_x::ota::PendingHealth::confirm_healthy(&dirs.data, env!("CARGO_PKG_VERSION"));
-    if !zenpie_desktop::updater::DesktopUpdater::auto_disabled() {
-        match zenpie_desktop::updater::DesktopUpdater::startup_reconcile(
-            &dirs.data,
-            env!("CARGO_PKG_VERSION"),
+    if !desktop_model::updater::DesktopUpdater::auto_disabled() {
+        match desktop_model::updater::DesktopUpdater::startup_reconcile(
+            &dirs,
             &exe,
+            env!("CARGO_PKG_VERSION"),
+            "--tray",
         ) {
             zenpie_x::ota::PendingUpdate::Armed(_) => return ExitCode::SUCCESS,
             zenpie_x::ota::PendingUpdate::Applied(ver) => {
@@ -231,11 +232,11 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
             }
             zenpie_x::ota::PendingUpdate::None => {}
         }
-        if let Err(e) = zenpie_desktop::daemonctl::align_running_daemon_version_blocking(
+        if let Err(e) = desktop_model::daemonctl::align_running_daemon_version_blocking(
             &dirs,
             &exe,
             env!("CARGO_PKG_VERSION"),
-            zenpie_desktop::daemonctl::DEFAULT_STOP_TIMEOUT,
+            desktop_model::daemonctl::DEFAULT_STOP_TIMEOUT,
         ) {
             tracing::warn!("启动时对齐本地服务版本未完成：{e}");
         }

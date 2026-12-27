@@ -5,15 +5,15 @@ use cpui::Ui;
 use cpui_icons::IconName;
 
 use super::{AgentColumnSpec, MatrixSideEffect, WorkbenchProps};
-use crate::agent_labels::snapshot_registry;
-use crate::agent_sync::AgentOwnershipMode;
-use crate::matrix::{Capability, MatrixRow, canonical_agent_id};
-use crate::session::{Command, LiveAgentRow};
-use crate::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection};
-use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{empty_state_card, hairline_h, label, padded_page, surface_card};
 use crate::ui::state::{LiveMatrix, row_key};
+use desktop_model::agent_labels::snapshot_registry;
+use desktop_model::agent_sync::AgentOwnershipMode;
+use desktop_model::matrix::{Capability, MatrixRow, canonical_agent_id};
+use desktop_model::session::{Command, LiveAgentRow};
+use desktop_model::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection};
+use desktop_model::tokens::type_scale;
 
 fn slot_for_plugin_in_live(
     capabilities: &[CapabilityPlugin],

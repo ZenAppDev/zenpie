@@ -2,7 +2,6 @@
 
 pub mod agent_labels;
 pub mod agent_sync;
-pub mod autostart;
 pub mod cli_install;
 pub mod client;
 pub mod context_presets;
@@ -13,6 +12,7 @@ pub mod hub;
 pub mod local_import;
 pub mod matrix;
 pub mod model_names;
+pub mod oauth_loopback;
 pub mod pages;
 pub mod plugins;
 pub mod prefs;
@@ -20,7 +20,11 @@ pub mod protocol_meta;
 pub mod session;
 pub mod shell;
 pub mod skill_meta;
+pub mod state;
 pub mod tokens;
+pub mod tray;
 pub mod tray_memory;
 pub mod updater;
+pub mod util;
+pub mod viewmodels;
 pub mod win_install;

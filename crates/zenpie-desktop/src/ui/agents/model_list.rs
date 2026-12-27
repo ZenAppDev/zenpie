@@ -5,8 +5,6 @@ use super::canonical_agent_id;
 use super::model_picker::{ModelPickerEntry, resolve_model_entry};
 use super::sheets::{filter_model_entry_indices, model_option_meta_line};
 use super::{AgentUiAction, with_agents_ui};
-use crate::agent_sync::AgentSyncPolicy;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
     bounded_scroll_box, c, hairline_h, label, modal_footer_bar, modal_header_bar,
     modal_window_sized, pointer_on_hover, scroll_column, state_layer_hover, weight,
@@ -14,6 +12,8 @@ use crate::ui::components::{
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::agent_sync::AgentSyncPolicy;
+use desktop_model::tokens::{Palette, type_scale};
 
 #[derive(Clone)]
 pub struct AgentModelListSheetState {

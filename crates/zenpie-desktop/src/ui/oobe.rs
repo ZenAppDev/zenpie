@@ -2,15 +2,15 @@ use crate::ui::components::ContainerDynExt;
 use std::collections::BTreeSet;
 
 use cpui::Ui;
-use zenpie_x::ota::UpdateChannel;
+use desktop_model::util::UpdateChannel;
 
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, label, modal_footer_bar, modal_header_bar, modal_window_sized, scroll_column,
 };
 use crate::ui::motion::modal_progress;
+use desktop_model::session::Command;
+use desktop_model::tokens::{Palette, size, type_scale};
 
 const CORE_REQUIRED_PLUGINS: &[(&str, &str, &str)] = &[
     (

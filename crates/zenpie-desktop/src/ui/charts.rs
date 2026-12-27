@@ -1,6 +1,6 @@
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{ContainerDynExt, c, c_alpha, label, weight};
 use cpui::{CursorIcon, Font, FontWeight, Painter, Rect, Sizing, Ui};
+use desktop_model::tokens::{Palette, type_scale};
 
 pub fn chart_series_color(p: &Palette, index: usize) -> u32 {
     let colors: [u32; 8] = if p.is_dark() {

@@ -1,8 +1,4 @@
 use super::catalog::ProviderBrandGroup;
-use crate::federation::zone_label;
-use crate::pages::Status;
-use crate::plugins::{InstalledPluginRow, PluginHost};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     ContainerDynExt, c, dot, filter_chip, info_pill, label, pointer_on_hover, state_layer_hover,
     status_color, subtle_pill, surface_card, weight,
@@ -11,6 +7,10 @@ use crate::ui::state::LiveMatrix;
 use crate::ui::svg_icon::{plugin_icon_badge, render_plugin_icon};
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::federation::zone_label;
+use desktop_model::pages::Status;
+use desktop_model::plugins::{InstalledPluginRow, PluginHost};
+use desktop_model::tokens::{Palette, size, type_scale};
 use zenpie_api::{PeerHealth, PeerInfo};
 
 pub struct ProviderGridParams<'a> {

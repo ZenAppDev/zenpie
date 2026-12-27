@@ -3,14 +3,14 @@ use cpui::Ui;
 use cpui_icons::IconName;
 
 use super::{settings_labeled_value_row, settings_row_split, truncating_mono_chip};
-use crate::cli_install::CliInstallStatus;
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::type_scale;
 use crate::ui::ShellView;
 #[cfg(target_os = "windows")]
 use crate::ui::components::dot;
 use crate::ui::components::{hairline_h, label, section_heading, status_pill, surface_card};
+use desktop_model::cli_install::CliInstallStatus;
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::tokens::type_scale;
 
 impl ShellView {
     pub(super) fn settings_startup_tray_card(&mut self, ui: &mut Ui<'_>) {

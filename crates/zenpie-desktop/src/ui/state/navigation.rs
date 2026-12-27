@@ -1,6 +1,8 @@
-use crate::session::Command;
-use crate::shell::{NavGroupId, NavModel, PageId, PluginCategory, PluginSection, SettingsSection};
 use crate::ui::ShellView;
+use desktop_model::session::Command;
+use desktop_model::shell::{
+    NavGroupId, NavModel, PageId, PluginCategory, PluginSection, SettingsSection,
+};
 
 impl ShellView {
     pub fn navigate_to(&mut self, page: PageId) {
@@ -144,7 +146,7 @@ impl ShellView {
                 });
             }
             PageId::Usage | PageId::Overview => {
-                let now = zenpie_x::now_unix_secs();
+                let now = desktop_model::util::now_unix_secs();
                 let stale = live.provider_quotas.is_none()
                     || live.provider_quotas_fetched_at.is_none_or(|ts| {
                         now.saturating_sub(ts) >= zenpie_api::PROVIDER_QUOTA_TTL_SECS

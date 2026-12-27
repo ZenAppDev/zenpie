@@ -1,12 +1,12 @@
 use super::{AgentUiAction, with_agents_ui};
-use crate::agent_sync::AgentSyncPolicy;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     label, modal_footer_bar, modal_header_bar, modal_window_sized, scroll_column,
 };
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
+use desktop_model::agent_sync::AgentSyncPolicy;
+use desktop_model::tokens::{Palette, type_scale};
 
 #[derive(Clone)]
 pub struct AgentAttributionSheetState {

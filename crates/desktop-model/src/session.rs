@@ -1,32 +1,33 @@
-mod agent_autosync;
+mod client;
 mod commands;
 mod commands_ops;
 mod commands_sync;
-mod models;
 mod plugin_sync;
 mod plugin_ui;
 pub mod quota_cache;
 mod remote;
 mod runtime_views;
-mod sync_auto_install;
 mod views;
 mod worker;
 
+pub use client::{HubStream, HubStreamEvent, PendingReply, SessionClient};
+
 use std::path::PathBuf;
+use std::sync::mpsc::Sender;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use zenpie_agent::{AdoptExternalSkillRequest, ExternalSkill};
 use zenpie_api::{
-    AddPeerRequest, BudgetStatusDto, FlowMetricsDto, InFlightRequest, InferenceModelItem,
-    KeySummary, LogEntry, LogFileInfo, McpServerInfo, McpServerTestResult, ModelPolicyDto,
-    NetworkConfigDto, NetworkZone, NewKeyRequest, PeerInfo, PipelineConfig, PipelineStatus,
-    PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus, ProviderCapabilityInfo,
-    ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaEntry, ProviderQuotaResponse,
-    ReflectedToolInfo, RouterConfigDto, RouterStatus, Status as GatewayStatus, StatusView,
-    StorageStats, SyncConfigDto, SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult,
-    TraceDetailDto, TracePreviewDto, UpdateProviderCustomModelsRequest,
-    UpdateProviderModelsSelectionRequest, UsageStatusDto, UsageSummaryDto, UsageSummaryQuery,
-    UsageTracesQuery, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
+    AddPeerRequest, AdoptExternalSkillRequest, BudgetStatusDto, ExternalSkill, FlowMetricsDto,
+    InFlightRequest, InferenceModelItem, KeySummary, LogEntry, LogFileInfo, McpServerInfo,
+    McpServerTestResult, ModelPolicyDto, NetworkConfigDto, NetworkZone, NewKeyRequest, PeerInfo,
+    PipelineConfig, PipelineStatus, PluginUiDescribe, PoolStatus, ProtocolConfig, ProtocolStatus,
+    ProviderCapabilityInfo, ProviderDescriptorInfo, ProviderModelsResponse, ProviderQuotaEntry,
+    ProviderQuotaResponse, ReflectedToolInfo, RouterConfigDto, RouterStatus,
+    Status as GatewayStatus, StatusView, StorageStats, SyncConfigDto, SyncResolutionChoice,
+    SyncStatus, SyncTestRequest, SyncTestResult, TraceDetailDto, TracePreviewDto,
+    UpdateProviderCustomModelsRequest, UpdateProviderModelsSelectionRequest, UsageStatusDto,
+    UsageSummaryDto, UsageSummaryQuery, UsageTracesQuery, WebSearchMode, WebSearchPolicyDto,
+    ZoneProfile,
 };
 use zenpie_x::ota::{OtaStatus, ReleaseOffer, UpdateState};
 
@@ -277,7 +278,7 @@ pub enum Command {
     },
     Hub {
         request: Box<crate::hub::Request>,
-        reply: crate::hub::Reply,
+        reply: Sender<(bool, Result<crate::hub::Response, String>)>,
     },
     SaveMatrix(MatrixRow),
     SaveMatrixBatch(Vec<MatrixRow>),
@@ -291,7 +292,7 @@ pub enum Command {
     ReadSkillMarkdown {
         skill_id: String,
         rel_path_hint: Option<String>,
-        reply: tokio::sync::oneshot::Sender<Option<String>>,
+        reply: Sender<Option<String>>,
     },
     RefreshProviderQuotas,
     RefreshProviderQuota {
@@ -364,7 +365,7 @@ pub enum Command {
     },
     PluginAction {
         request: Box<PluginDrawerRequest>,
-        reply: tokio::sync::oneshot::Sender<Result<PluginDrawerResponse, String>>,
+        reply: Sender<Result<PluginDrawerResponse, String>>,
     },
     LoadUsageSummary(UsageSummaryQuery),
     LoadUsageTraces(UsageTracesQuery),
@@ -470,15 +471,15 @@ pub enum Command {
     SyncUpdateConfig(SyncConfigDto),
     SyncTestConnection {
         request: SyncTestRequest,
-        reply: tokio::sync::oneshot::Sender<Result<SyncTestResult, String>>,
+        reply: Sender<Result<SyncTestResult, String>>,
     },
     SyncExportSnapshot {
         include_secrets: bool,
-        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+        reply: Sender<Result<String, String>>,
     },
     SyncImportSnapshot {
         json: String,
-        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+        reply: Sender<Result<String, String>>,
     },
     SaveRouterConfig(RouterConfigDto),
     UpdateProviderModelsSelection(UpdateProviderModelsSelectionRequest),
@@ -520,6 +521,24 @@ pub enum Command {
     DeleteExternalSkill {
         name: String,
         paths: Vec<PathBuf>,
+    },
+    SkillsBatchInstall {
+        discovery_id: String,
+        plugin: Option<String>,
+        paths: Vec<String>,
+        agents: Vec<String>,
+        reply: Sender<Result<zenpie_api::SkillsBatchInstallResponse, String>>,
+    },
+    ProbeLocalImport {
+        authorize_response: serde_json::Value,
+        reply: Sender<Result<Option<zenpie_api::ProbedLocalImport>, String>>,
+    },
+    StartOAuthLoopback {
+        request: zenpie_api::OAuthLoopbackStartRequest,
+        reply: Sender<crate::oauth_loopback::OAuthLoopbackEvent>,
+    },
+    CancelOAuthLoopback {
+        session_id: String,
     },
     RefreshCliInstall,
     InstallCli,
@@ -750,4 +769,50 @@ pub fn connect_with_waker_and_ui_busy(
         tracing::error!("failed to spawn zenpie-session thread: {err}");
     }
     (commands, updates)
+}
+
+pub fn connect_client_with_waker_and_ui_busy(
+    wake_slot: SessionWakeSlot,
+    ui_busy: UiBusyFlag,
+) -> (SessionClient, std::sync::mpsc::Receiver<Update>) {
+    let (commands, requests) = unbounded_channel();
+    let (raw_events, mut raw_rx) = unbounded_channel();
+    let (events, updates) = std::sync::mpsc::channel();
+    let spawn_res = std::thread::Builder::new()
+        .name("zenpie-session".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())
+                .and_then(|rt| {
+                    let (fwd_ev, fwd_wake, wrk_wake) =
+                        (events.clone(), wake_slot.clone(), wake_slot.clone());
+                    rt.block_on(async move {
+                        let forwarder = tokio::spawn(async move {
+                            while let Some(u) = raw_rx.recv().await {
+                                if fwd_ev.send(u).is_err() {
+                                    break;
+                                }
+                                notify_wake_slot(&fwd_wake);
+                            }
+                        });
+                        let res =
+                            Box::pin(worker::run(requests, &raw_events, ui_busy, wrk_wake)).await;
+                        drop(raw_events);
+                        let _ = forwarder.await;
+                        res
+                    })
+                });
+            if let Err(msg) = result {
+                let _ = events.send(Update::Error(msg));
+                notify_wake_slot(&wake_slot);
+            }
+            crate::tray_memory::collect_allocator_memory();
+        });
+    if let Err(err) = spawn_res {
+        tracing::error!("failed to spawn zenpie-session thread: {err}");
+    }
+    (SessionClient::new(commands), updates)
 }

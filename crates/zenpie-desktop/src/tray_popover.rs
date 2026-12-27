@@ -11,17 +11,17 @@ use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use cpui::{Bitmap, Color, Key, Ui};
 use cpui_icons::IconName;
 
-use crate::prefs::DesktopPrefs;
-use crate::tokens::{Palette, WindowBackdrop, clamp_text_scale};
-use crate::tray::{
-    MainWindowState, POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT,
-    POPUP_OUTSIDE_CLICK_GRACE, PopupDismissDecision, PopupDismissTracker, PopupFocusWatcher,
-    TrayAnchor, TrayEvent, TraySnapshot, TrayStore, compute_popover_placement,
-    configure_popup_hwnd_with_bounds, hide_popup_window, logical_rect_to_physical,
-    sample_popup_focus,
+use crate::tray_popup::{
+    POPOVER_FIXED_HEIGHT, POPOVER_MAX_HEIGHT, POPOVER_MIN_HEIGHT, POPUP_OUTSIDE_CLICK_GRACE,
+    PopupDismissDecision, PopupDismissTracker, PopupFocusWatcher, TrayAnchor,
+    compute_popover_placement, configure_popup_hwnd_with_bounds, hide_popup_window,
+    logical_rect_to_physical, sample_popup_focus,
 };
 use crate::ui::components::c_alpha;
 use crate::ui::{apply_window_backdrop, brand_icon_dark, brand_icon_light};
+use desktop_model::prefs::DesktopPrefs;
+use desktop_model::tokens::{Palette, WindowBackdrop, clamp_text_scale};
+use desktop_model::tray::{MainWindowState, TrayEvent, TraySnapshot, TrayStore};
 
 pub use self::menu::{TrayMenuView, desired_quick_menu_height};
 
@@ -158,7 +158,7 @@ pub fn mask_if_hidden(value: &str, hide_accounts: bool) -> String {
 pub type PopoverEventCallback = Arc<dyn Fn(TrayEvent) + Send + Sync>;
 pub type PopoverDismissCallback = Arc<dyn Fn() + Send + Sync>;
 
-pub(super) use crate::tray::strip_leading_v;
+pub(super) use desktop_model::tray::strip_leading_v;
 
 pub(super) fn status_dot_color(palette: &Palette, snap: &TraySnapshot) -> u32 {
     if snap.gateway_busy {

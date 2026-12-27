@@ -9,9 +9,6 @@ use super::route_schema::{
     build_validate_alias_call,
 };
 use super::routing::{RouterEngineAvailability, resolve_router_engine_availability};
-use crate::hub::{Request, Response};
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, empty_state_card, filter_chip, info_pill, label, modal_header_bar, modal_window_sized,
@@ -23,10 +20,13 @@ use crate::ui::motion::modal_progress;
 use crate::ui::state::LiveMatrix;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::hub::{Request, Response};
+use desktop_model::session::Command;
+use desktop_model::session::SessionClient;
+use desktop_model::tokens::{Palette, type_scale};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
-use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{ProviderCapabilityInfo, RouterCandidateDto, RouterConfigDto, RouterRouteDto};
 
 #[derive(Clone, PartialEq)]
@@ -227,7 +227,7 @@ impl RouteEditorState {
 
     pub fn start_plugin_validation(
         &mut self,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &RouteEditorSnapshot,
         plugin_id: String,
         validate_call: Value,
@@ -260,7 +260,7 @@ impl RouteEditorState {
         &mut self,
         kind: PendingRouterValidationKind,
         res: Result<Response, String>,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
     ) {
         match (kind, res) {
             (
@@ -343,7 +343,7 @@ impl RouteEditorState {
 
     pub fn dispatch_save(
         &self,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &RouteEditorSnapshot,
         next_cfg: RouterConfigDto,
     ) {
@@ -356,7 +356,7 @@ impl RouteEditorState {
         let _ = tx.send(cmd);
     }
 
-    pub fn save_alias(&mut self, tx: &UnboundedSender<Command>, snap: &RouteEditorSnapshot) {
+    pub fn save_alias(&mut self, tx: &SessionClient, snap: &RouteEditorSnapshot) {
         let (key, target) = (
             self.alias_key_text.trim().to_string(),
             self.alias_target_text.trim().to_string(),
@@ -443,7 +443,7 @@ impl RouteEditorState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &RouteEditorSnapshot,
         read_only: bool,
     ) -> Option<String> {
