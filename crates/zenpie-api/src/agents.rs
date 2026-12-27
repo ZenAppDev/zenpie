@@ -141,14 +141,6 @@ pub struct AgentPrivateState {
     pub skills_dir: Option<String>,
 }
 
-impl AgentPrivateState {
-    pub fn has_any_private(&self) -> bool {
-        self.has_private_rules
-            || !self.private_mcp_names.is_empty()
-            || !self.private_skill_names.is_empty()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AgentLaunchUiStatus {

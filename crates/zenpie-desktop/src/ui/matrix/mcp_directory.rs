@@ -1,63 +1,72 @@
+use super::catalog_ui::{
+    MarketplaceCardSpec, McpCardAuthKind, catalog_grid_metrics, category_icon,
+    directory_status_banners, marketplace_section_header, render_marketplace_card,
+    resolve_mcp_auth_kind,
+};
 use super::{MatrixWorkbenchState, WorkbenchProps};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, empty_state_card, info_pill, label, pointer_on_hover, scroll_column, status_pill,
-    subtle_pill,
+    empty_state_card, info_pill, label, scroll_column, status_pill, subtle_pill,
 };
-use crate::ui::hub_drawer::{HubStream, open_external_url};
-use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
+use crate::ui::hub_drawer::HubStream;
+use crate::ui::motion::mount_gated_skeleton_cards;
 use cpui::Ui;
 use cpui_icons::IconName;
 use desktop_model::hub::{Request, Response, find_installed_mcp_server};
 use desktop_model::matrix::Capability;
 use desktop_model::matrix::catalog::{
-    McpAuthBadge, attribution_display_and_url, filter_mcp_listings, mcp_source_badge,
-    resolve_mcp_auth_badge, resolve_mcp_category,
+    McpCuratedCatalogMeta, attribution_display_and_url, filter_mcp_listings, mcp_source_badge,
+    resolve_mcp_category,
 };
 use desktop_model::pages::Status;
-use desktop_model::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 use zenpie_api::mcp_registry as mcp;
 
-pub fn directory_grid_metrics(ui: &Ui<'_>) -> (usize, f32) {
-    let (vp_w, _) = ui.window_size();
-    let sb_w = if sidebar_collapsed(vp_w) {
-        size::SIDEBAR_COLLAPSED_W
-    } else {
-        size::SIDEBAR_W
-    };
-    let avail = (vp_w - sb_w - 2.0 * size::CONTENT_PAD.1)
-        .min(size::CONTENT_MAX_W - 2.0 * size::CONTENT_PAD.1)
-        .max(340.0);
-    let mut cols = grid_columns(vp_w).clamp(1, 3);
-    let calc_w = |n: usize| ((avail - size::GRID_GAP * (n as f32 - 1.0)) / n as f32).floor();
-    while cols > 1 && calc_w(cols) < 280.0 {
-        cols -= 1;
-    }
-    (cols, calc_w(cols))
+pub fn default_curated_mcp_listings(meta: &McpCuratedCatalogMeta) -> Vec<mcp::Listing> {
+    meta.entries
+        .iter()
+        .map(|entry| mcp::Listing {
+            name: entry.name.clone(),
+            version: "curated".into(),
+            title: if entry.title.trim().is_empty() {
+                entry.name.clone()
+            } else {
+                entry.title.clone()
+            },
+            description: entry.description.clone(),
+            streamable_http: true,
+            source: Some("curated".into()),
+            attribution: None,
+            canonical_slug: None,
+        })
+        .collect()
 }
 
-pub fn directory_card(
-    ui: &mut Ui<'_>,
-    p: &Palette,
-    hover_shadow: (f32, f32, cpui::Color),
-    f: impl FnOnce(&mut Ui<'_>),
-) {
-    let (hover_blur, hover_oy, hover_col) = hover_shadow;
-    ui.column()
-        .w_fill()
-        .p(16.0)
-        .rounded(size::CARD_RADIUS)
-        .bg(c(p.canvas))
-        .border(1.0, c(p.hairline))
-        .hover(|s| {
-            s.border(1.0, c(p.border_strong))
-                .shadow(hover_blur, hover_oy, hover_col)
+fn is_curated_listing(meta: &McpCuratedCatalogMeta, item: &mcp::Listing) -> bool {
+    item.source
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("curated"))
+        || meta
+            .entries
+            .iter()
+            .any(|e| e.name.eq_ignore_ascii_case(&item.name))
+}
+
+fn listing_host_subtitle<'a>(
+    meta: &'a McpCuratedCatalogMeta,
+    item: &'a mcp::Listing,
+) -> Option<&'a str> {
+    meta.entries
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case(&item.name))
+        .map(|e| e.host.trim())
+        .filter(|h| !h.is_empty())
+        .or_else(|| {
+            let trimmed = item.name.trim();
+            (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(&item.title)).then_some(trimmed)
         })
-        .justify_between()
-        .gap(12.0)
-        .show(f);
 }
 
 pub struct GuidedSetupState {
@@ -81,7 +90,9 @@ pub struct McpDirectoryState {
     pub query: String,
     pub debounce_deadline: Option<Instant>,
     pub source_id: String,
+    pub source_menu_open: bool,
     pub category_code: String,
+    pub hide_installed: bool,
     pub page: mcp::SearchPage,
     pub visible_limit: usize,
     pub loading: bool,
@@ -125,6 +136,12 @@ impl McpDirectoryState {
             }
             Err(err) => {
                 self.loading = false;
+                if self.query.trim().is_empty()
+                    && self.page.items.is_empty()
+                    && !props.mcp_curated_meta.entries.is_empty()
+                {
+                    self.page.items = default_curated_mcp_listings(&props.mcp_curated_meta);
+                }
                 self.error = Some(err);
             }
         }
@@ -164,6 +181,16 @@ impl McpDirectoryState {
     }
 
     pub fn poll_async(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
+        let can_seed_curated = self.source_id.is_empty()
+            || self.source_id.eq_ignore_ascii_case("all")
+            || self.source_id.eq_ignore_ascii_case("curated");
+        if self.page.items.is_empty()
+            && self.query.trim().is_empty()
+            && can_seed_curated
+            && !props.mcp_curated_meta.entries.is_empty()
+        {
+            self.page.items = default_curated_mcp_listings(&props.mcp_curated_meta);
+        }
         if !self.initialized {
             self.initialized = true;
             self.start_search(ui, props, false, None);
@@ -207,6 +234,14 @@ impl McpDirectoryState {
                                 || !next_page.items.is_empty()
                                 || done
                             {
+                                if next_page.items.is_empty()
+                                    && self.query.trim().is_empty()
+                                    && can_seed_curated
+                                    && !props.mcp_curated_meta.entries.is_empty()
+                                {
+                                    next_page.items =
+                                        default_curated_mcp_listings(&props.mcp_curated_meta);
+                                }
                                 std::mem::swap(&mut self.page, &mut next_page);
                             }
                         }
@@ -303,11 +338,10 @@ impl McpDirectoryState {
                 secret_values.insert(field.name.clone(), String::new());
             }
         }
-        let oauth_recommended = props
-            .mcp_curated_meta
-            .entries
-            .iter()
-            .any(|e| e.oauth_supported && e.name.eq_ignore_ascii_case(&preview.listing.name));
+        let oauth_recommended = props.mcp_curated_meta.entries.iter().any(|e| {
+            (e.oauth_supported || e.auth_mode.eq_ignore_ascii_case("oauth"))
+                && e.name.eq_ignore_ascii_case(&preview.listing.name)
+        });
         self.guided = Some(GuidedSetupState {
             preview,
             endpoint_idx: 0,
@@ -319,260 +353,347 @@ impl McpDirectoryState {
     }
 }
 
+fn render_mcp_listing_card(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    props: &WorkbenchProps,
+    item: &mcp::Listing,
+    busy_name: Option<&str>,
+    jump_manage_id: &mut Option<String>,
+    add_listing: &mut Option<(mcp::Listing, bool)>,
+) {
+    let meta = &props.mcp_curated_meta;
+    let installed = find_installed_mcp_server(
+        &props.mcp_servers,
+        None,
+        None,
+        Some(&item.name),
+        item.canonical_slug.as_deref(),
+    );
+    let curated = is_curated_listing(meta, item);
+    let auth_kind = resolve_mcp_auth_kind(meta, item);
+    let cat_code = resolve_mcp_category(meta, None, item);
+    let src_badge = mcp_source_badge(meta, item.source.as_deref());
+    let attribution = item
+        .attribution
+        .as_deref()
+        .and_then(attribution_display_and_url);
+    let is_busy = busy_name == Some(item.name.as_str());
+    let host_sub = listing_host_subtitle(meta, item);
+    let (subtitle, subtitle_href): (Option<String>, Option<String>) = match attribution {
+        Some((lbl, href)) => (Some(lbl), href),
+        None => (host_sub.map(str::to_string), None),
+    };
+    let description = if item.description.trim().is_empty() {
+        "暂无服务简介。"
+    } else {
+        item.description.trim()
+    };
+
+    let display_title = if item.title.trim().is_empty() {
+        item.name.as_str()
+    } else {
+        item.title.as_str()
+    };
+
+    render_marketplace_card(
+        ui,
+        p,
+        MarketplaceCardSpec {
+            icon: category_icon(Capability::Mcp, &cat_code),
+            emphasized_icon: curated || installed.is_some(),
+            title: display_title,
+            subtitle: subtitle.as_deref(),
+            subtitle_href: subtitle_href.as_deref(),
+            description,
+            featured: curated,
+            installed_badge: installed.map(|_| "已配置"),
+        },
+        |ui| {
+            if installed.is_none()
+                && !curated
+                && let Some(b) = src_badge
+            {
+                subtle_pill(ui, p, b);
+            }
+        },
+        |_| {},
+        |ui| {
+            if !cat_code.eq_ignore_ascii_case("all") {
+                subtle_pill(ui, p, meta.category_label(&cat_code));
+            }
+            match auth_kind {
+                McpCardAuthKind::OAuth => info_pill(ui, p, "OAuth 2.1"),
+                McpCardAuthKind::Keyless { .. } => status_pill(ui, p, Status::Ok, "免密钥"),
+                McpCardAuthKind::RequiredKey => subtle_pill(ui, p, "需密钥"),
+            }
+            if !item.streamable_http {
+                subtle_pill(ui, p, "仅本地");
+            }
+        },
+        |ui| {
+            if let Some(existing) = installed {
+                if ui.button("管理").outline().clicked() {
+                    *jump_manage_id = Some(existing.id.clone());
+                }
+            } else if !item.streamable_http {
+                label(ui, type_scale::CAPTION, p.text_tertiary, "仅命令行包");
+            } else {
+                match auth_kind {
+                    McpCardAuthKind::OAuth => {
+                        if ui
+                            .button(if is_busy {
+                                "准备中…"
+                            } else {
+                                "OAuth 接入"
+                            })
+                            .primary()
+                            .loading(is_busy)
+                            .clicked()
+                        {
+                            *add_listing = Some((item.clone(), false));
+                        }
+                    }
+                    McpCardAuthKind::RequiredKey => {
+                        if ui
+                            .button(if is_busy {
+                                "读取中…"
+                            } else {
+                                "配置并添加"
+                            })
+                            .primary()
+                            .loading(is_busy)
+                            .clicked()
+                        {
+                            *add_listing = Some((item.clone(), false));
+                        }
+                    }
+                    McpCardAuthKind::Keyless { optional_key } => {
+                        if optional_key
+                            && ui
+                                .button("填密钥")
+                                .icon(IconName::Key)
+                                .ghost()
+                                .icon_only()
+                                .tooltip("填写可选密钥后添加")
+                                .disabled(is_busy)
+                                .clicked()
+                        {
+                            *add_listing = Some((item.clone(), false));
+                        }
+                        if ui
+                            .button(if is_busy {
+                                "添加中…"
+                            } else {
+                                "一键添加"
+                            })
+                            .primary()
+                            .loading(is_busy)
+                            .clicked()
+                        {
+                            *add_listing = Some((item.clone(), true));
+                        }
+                    }
+                }
+            }
+        },
+    );
+}
+
 impl MatrixWorkbenchState {
     pub fn render_mcp_directory_tab(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
         self.mcp_directory.poll_async(ui, props);
 
         let p = props.palette;
+        let meta = &props.mcp_curated_meta;
+        let query_trimmed = self.mcp_directory.query.trim().to_string();
+        let hide_installed = self.mcp_directory.hide_installed;
+
         let mut jump_manage_id: Option<String> = None;
         let mut load_more_cursor: Option<String> = None;
         let mut add_listing: Option<(mcp::Listing, bool)> = None;
-        let meta = &props.mcp_curated_meta;
-
-        let (cols, card_w) = directory_grid_metrics(ui);
-        let (_, vp_h) = ui.window_size();
-        let default_cap = ((vp_h / 180.0).ceil().max(4.0) as usize * cols * 2).max(24);
-        let visible_limit = self.mcp_directory.visible_limit.max(default_cap);
         let mut expand_more = false;
+        let mut reset_filters = false;
+        let mut open_sources = false;
+        let mut open_manual = false;
 
-        let filtered = filter_mcp_listings(
+        let (cols, card_w) = catalog_grid_metrics(ui);
+        let (_, vp_h) = ui.window_size();
+        let default_cap = ((vp_h / 180.0).ceil().max(4.0) as usize * cols as usize * 2).max(24);
+        let visible_limit = self.mcp_directory.visible_limit.max(default_cap);
+
+        let local_q = if self.mcp_directory.loading && !query_trimmed.is_empty() {
+            query_trimmed.as_str()
+        } else {
+            ""
+        };
+        let filtered: Vec<mcp::Listing> = filter_mcp_listings(
             meta,
             &self.mcp_directory.page.items,
             &self.mcp_directory.category_code,
-            "",
-        );
-        let shown_count = filtered.len().min(visible_limit);
-        let hidden_count = filtered.len().saturating_sub(shown_count);
+            local_q,
+        )
+        .into_iter()
+        .filter(|item| {
+            !hide_installed
+                || find_installed_mcp_server(
+                    &props.mcp_servers,
+                    None,
+                    None,
+                    Some(&item.name),
+                    item.canonical_slug.as_deref(),
+                )
+                .is_none()
+        })
+        .collect();
 
-        scroll_column(ui)
-            .pt(4.0)
-            .gap(14.0)
-            .show(|ui| {
-                if let Some(msg) = &self.mcp_directory.notice {
-                    ui.row().show(|ui| status_pill(ui, &p, Status::Ok, msg));
-                }
-                if let Some(err) = &self.mcp_directory.error
-                    && self.mcp_directory.guided.is_none()
-                {
-                    ui.row()
-                        .show(|ui| status_pill(ui, &p, Status::Error, err));
-                }
+        let (curated_items, community_items): (Vec<&mcp::Listing>, Vec<&mcp::Listing>) = filtered
+            .iter()
+            .partition(|item| is_curated_listing(meta, item));
 
-                if self.mcp_directory.loading && self.mcp_directory.page.items.is_empty() {
-                    mount_gated_skeleton_cards(ui, &p, 6, card_w, true, true);
-                } else if filtered.is_empty() {
-                    empty_state_card(
-                        ui,
-                        &p,
-                        IconName::Search,
-                        "未找到匹配的 MCPs",
-                        "可切换上方分类筛选或点击顶部「管理市场源」切换来源，也可以点击「手动添加」直接填入或粘贴服务配置。",
-                        |_| {},
-                    );
+        let shown_community = community_items.len().min(visible_limit);
+        let hidden_community = community_items.len().saturating_sub(shown_community);
+        let loading_note =
+            if self.mcp_directory.loading && !self.mcp_directory.page.items.is_empty() {
+                Some(if query_trimmed.is_empty() {
+                    "正在同步社区 MCP 目录…".to_string()
                 } else {
-                    let hover_shadow = card_hover_shadow(&p);
-                    ui.grid_cols(cols as u32)
-                        .w_fill()
-                        .gap(size::GRID_GAP)
-                        .items_stretch()
-                        .show(|ui| {
-                            for (idx, item) in filtered[..shown_count].iter().enumerate() {
-                            let installed = find_installed_mcp_server(
-                                &props.mcp_servers,
-                                None,
-                                None,
-                                Some(&item.name),
-                                item.canonical_slug.as_deref(),
-                            );
-                            let auth_badge = resolve_mcp_auth_badge(meta, None, item);
-                            let cat_code = resolve_mcp_category(meta, None, item);
-                            let src_badge = mcp_source_badge(meta, item.source.as_deref());
-                            let attribution = item
-                                .attribution
-                                .as_deref()
-                                .and_then(attribution_display_and_url);
-                            let is_busy = self.mcp_directory.action_busy_name.as_deref()
-                                == Some(item.name.as_str());
+                    format!("正在在线检索「{query_trimmed}」…")
+                })
+            } else {
+                None
+            };
+        let busy_name = self.mcp_directory.action_busy_name.clone();
+        let has_active_filters = !query_trimmed.is_empty()
+            || !self.mcp_directory.category_code.eq_ignore_ascii_case("all")
+            || hide_installed
+            || !self.mcp_directory.source_id.eq_ignore_ascii_case("all");
 
-                            ui.key(("mcp-card", (idx, item.name.as_str())), |ui| {
-                                directory_card(ui, &p, hover_shadow, |ui| {
-                                        ui.column().w_fill().gap(8.0).show(|ui| {
-                                            ui.row()
-                                                .w_fill()
-                                                .items_start()
-                                                .justify_between()
-                                                .gap(8.0)
-                                                .show(|ui| {
-                                                    ui.column().w_fill().min_w(0.0).show(|ui| {
-                                                        label(
-                                                            ui,
-                                                            type_scale::GROUP,
-                                                            p.text_primary,
-                                                            &item.title,
-                                                        )
-                                                        .w_fill()
-                                                        .truncate();
-                                                    });
-                                                    let pill_txt =
-                                                        auth_badge.pill_label(&meta.auth_badge_rules);
-                                                    match auth_badge {
-                                                        McpAuthBadge::Keyless { .. } => {
-                                                            status_pill(ui, &p, Status::Ok, pill_txt);
-                                                        }
-                                                        McpAuthBadge::RequiredKey => {
-                                                            status_pill(
-                                                                ui, &p, Status::Warn, pill_txt,
-                                                            );
-                                                        }
-                                                    }
-                                                });
+        scroll_column(ui).pt(4.0).gap(18.0).show(|ui| {
+            directory_status_banners(
+                ui,
+                &p,
+                self.mcp_directory.notice.as_deref(),
+                (self.mcp_directory.guided.is_none())
+                    .then_some(self.mcp_directory.error.as_deref())
+                    .flatten(),
+                loading_note.as_deref(),
+            );
 
-                                            ui.row()
-                                                .w_fill()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .gap(6.0)
-                                                .show(|ui| {
-                                                    if let Some(b) = src_badge {
-                                                        if item
-                                                            .source
-                                                            .as_deref()
-                                                            .is_some_and(|s| {
-                                                                s.eq_ignore_ascii_case("curated")
-                                                            })
-                                                        {
-                                                            info_pill(ui, &p, b);
-                                                        } else {
-                                                            subtle_pill(ui, &p, b);
-                                                        }
-                                                    }
-                                                    if item.streamable_http {
-                                                        subtle_pill(ui, &p, "HTTP");
-                                                    }
-                                                    if !cat_code.eq_ignore_ascii_case("all") {
-                                                        subtle_pill(
-                                                            ui,
-                                                            &p,
-                                                            meta.category_label(&cat_code),
-                                                        );
-                                                    }
-                                                    if let Some((lbl, url_opt)) = attribution {
-                                                        if let Some(href) = url_opt {
-                                                            let (_, lk_resp) = ui
-                                                                .row()
-                                                                .show_with_response(|ui| {
-                                                                    label(
-                                                                        ui,
-                                                                        type_scale::CAPTION,
-                                                                        p.text_tertiary,
-                                                                        format!("来源 {lbl} ↗"),
-                                                                    );
-                                                                });
-                                                            pointer_on_hover(ui, &lk_resp);
-                                                            if lk_resp.clicked() {
-                                                                open_external_url(&href);
-                                                            }
-                                                        } else {
-                                                            label(
-                                                                ui,
-                                                                type_scale::CAPTION,
-                                                                p.text_tertiary,
-                                                                format!("来源 {lbl}"),
-                                                            );
-                                                        }
-                                                    }
-                                                });
-
-                                            ui.column()
-                                                .w_fill()
-                                                .min_h(38.0)
-                                                .show(|ui| {
-                                                    label(
-                                                        ui,
-                                                        type_scale::SUB,
-                                                        p.text_secondary,
-                                                        &item.description,
-                                                    )
-                                                    .w_fill()
-                                                    .line_clamp(2);
-                                                });
-                                        });
-
-
-                                        ui.row()
-                                            .w_fill()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .justify_end()
-                                            .gap(6.0)
-                                            .show(|ui| {
-                                                if let Some(existing) = installed {
-                                                    if ui
-                                                        .button("已添加 · 管理")
-                                                        .outline()
-                                                        .clicked()
-                                                    {
-                                                        jump_manage_id = Some(existing.id.clone());
-                                                    }
-                                                } else if !item.streamable_http {
-                                                    label(
-                                                        ui,
-                                                        type_scale::CAPTION,
-                                                        p.text_tertiary,
-                                                        "暂仅提供本地命令行包",
-                                                    );
-                                                } else if auth_badge.requires_secret() {
-                                                    if ui
-                                                        .button(if is_busy {
-                                                            "读取中…"
-                                                        } else {
-                                                            "填入密钥并添加…"
-                                                        })
-                                                        .primary()
-                                                        .disabled(is_busy)
-                                                        .clicked()
-                                                    {
-                                                        add_listing = Some((item.clone(), false));
-                                                    }
-                                                } else {
-                                                    let has_opt_key = matches!(
-                                                        auth_badge,
-                                                        McpAuthBadge::Keyless {
-                                                            optional_key_available: true
-                                                        }
-                                                    );
-                                                    if has_opt_key
-                                                        && ui
-                                                            .button("填密钥…")
-                                                            .ghost()
-                                                            .disabled(is_busy)
-                                                            .clicked()
-                                                    {
-                                                        add_listing = Some((item.clone(), false));
-                                                    }
-                                                    if ui
-                                                        .button(if is_busy {
-                                                            "添加中…"
-                                                        } else {
-                                                            "一键添加"
-                                                        })
-                                                        .primary()
-                                                        .disabled(is_busy)
-                                                        .clicked()
-                                                    {
-                                                        add_listing = Some((item.clone(), true));
-                                                    }
-                                                }
-                                            });
+            if self.mcp_directory.loading && self.mcp_directory.page.items.is_empty() {
+                mount_gated_skeleton_cards(ui, &p, 6, card_w, true, true);
+            } else if filtered.is_empty() {
+                empty_state_card(
+                    ui,
+                    &p,
+                    IconName::Search,
+                    "未找到匹配的 MCPs",
+                    "可重置筛选条件或切换市场来源，也可以点击「手动添加」直接填入或粘贴服务配置。",
+                    |ui| {
+                        ui.row().flex_wrap().items_center().gap(8.0).show(|ui| {
+                            if has_active_filters && ui.button("重置筛选").outline().clicked() {
+                                reset_filters = true;
+                            }
+                            if ui.button("管理来源").outline().clicked() {
+                                open_sources = true;
+                            }
+                            if ui.button("手动添加").primary().clicked() {
+                                open_manual = true;
+                            }
+                        });
+                    },
+                );
+            } else {
+                if !curated_items.is_empty() {
+                    ui.column().w_fill().gap(10.0).show(|ui| {
+                        let sub = if query_trimmed.is_empty() {
+                            Some("开箱即用的主流官方远程 MCP，支持免密钥或 OAuth 2.1 一键接入")
+                        } else {
+                            None
+                        };
+                        marketplace_section_header(
+                            ui,
+                            &p,
+                            IconName::Sparkle,
+                            "官方精选",
+                            curated_items.len(),
+                            sub,
+                            |_| {},
+                        );
+                        ui.grid_cols(cols)
+                            .w_fill()
+                            .gap(size::GRID_GAP)
+                            .items_stretch()
+                            .show(|ui| {
+                                for (idx, item) in curated_items.iter().enumerate() {
+                                    ui.key(("mcp-curated", (idx, item.name.as_str())), |ui| {
+                                        render_mcp_listing_card(
+                                            ui,
+                                            &p,
+                                            props,
+                                            item,
+                                            busy_name.as_deref(),
+                                            &mut jump_manage_id,
+                                            &mut add_listing,
+                                        );
                                     });
+                                }
                             });
-                        }
+                    });
+                }
+
+                if !community_items.is_empty() {
+                    ui.column().w_fill().gap(10.0).show(|ui| {
+                        let title = if query_trimmed.is_empty() {
+                            "社区与更多目录"
+                        } else {
+                            "在线目录结果"
+                        };
+                        let sub = if query_trimmed.is_empty() {
+                            Some("来自官方 MCP Registry 与社区市场源")
+                        } else {
+                            None
+                        };
+                        marketplace_section_header(
+                            ui,
+                            &p,
+                            IconName::Globe,
+                            title,
+                            community_items.len(),
+                            sub,
+                            |ui| {
+                                if ui.button("切换来源").ghost().clicked() {
+                                    open_sources = true;
+                                }
+                            },
+                        );
+                        ui.grid_cols(cols)
+                            .w_fill()
+                            .gap(size::GRID_GAP)
+                            .items_stretch()
+                            .show(|ui| {
+                                for (idx, item) in
+                                    community_items[..shown_community].iter().enumerate()
+                                {
+                                    ui.key(("mcp-community", (idx, item.name.as_str())), |ui| {
+                                        render_mcp_listing_card(
+                                            ui,
+                                            &p,
+                                            props,
+                                            item,
+                                            busy_name.as_deref(),
+                                            &mut jump_manage_id,
+                                            &mut add_listing,
+                                        );
+                                    });
+                                }
+                            });
                     });
 
-                    if hidden_count > 0 {
-                        ui.row().w_fill().pt(6.0).justify_center().show(|ui| {
+                    if hidden_community > 0 {
+                        ui.row().w_fill().pt(4.0).justify_center().show(|ui| {
                             if ui
-                                .button(format!("展开更多（剩余 {hidden_count} 项）"))
+                                .button(format!("展开更多（剩余 {hidden_community} 项）"))
                                 .outline()
                                 .clicked()
                             {
@@ -580,7 +701,7 @@ impl MatrixWorkbenchState {
                             }
                         });
                     } else if let Some(cursor) = &self.mcp_directory.page.next_cursor {
-                        ui.row().w_fill().pt(6.0).justify_center().show(|ui| {
+                        ui.row().w_fill().pt(4.0).justify_center().show(|ui| {
                             if ui
                                 .button("加载更多服务")
                                 .outline()
@@ -591,9 +712,33 @@ impl MatrixWorkbenchState {
                             }
                         });
                     }
+                } else if let Some(cursor) = &self.mcp_directory.page.next_cursor {
+                    ui.row().w_fill().pt(4.0).justify_center().show(|ui| {
+                        if ui
+                            .button("加载更多社区服务")
+                            .outline()
+                            .disabled(self.mcp_directory.loading)
+                            .clicked()
+                        {
+                            load_more_cursor = Some(cursor.clone());
+                        }
+                    });
                 }
-            });
+            }
+        });
 
+        if reset_filters {
+            let need_reload = !self.mcp_directory.query.trim().is_empty()
+                || !self.mcp_directory.source_id.eq_ignore_ascii_case("all");
+            self.mcp_directory.query.clear();
+            self.mcp_directory.category_code = "all".into();
+            self.mcp_directory.hide_installed = false;
+            self.mcp_directory.source_id = "all".into();
+            self.mcp_directory.source_menu_open = false;
+            if need_reload {
+                self.mcp_directory.start_search(ui, props, false, None);
+            }
+        }
         if expand_more {
             self.mcp_directory.visible_limit = visible_limit.saturating_add(48);
         }
@@ -601,12 +746,16 @@ impl MatrixWorkbenchState {
             self.mcp_directory
                 .start_search(ui, props, false, Some(cursor));
         }
-
         if let Some((hit, quick)) = add_listing {
             self.mcp_directory.start_listing_add(ui, props, &hit, quick);
         }
         if let Some(existing_id) = jump_manage_id {
             self.jump_to_assigned_entry(ui, Capability::Mcp, existing_id);
+        }
+        if open_sources {
+            self.open_mcp_sources_drawer();
+        } else if open_manual {
+            self.open_paste_sheet(ui, props, None);
         }
     }
 }

@@ -266,42 +266,44 @@ pub(super) fn render_provider_header(
             (ProviderDetailTab::Models, models_lbl.as_str()),
             (ProviderDetailTab::PluginConfig, "连接设置与诊断"),
         ];
-        ui.row().w_fill().items_end().gap(20.0).show(|ui| {
-            for (tab, title) in tabs {
-                let active = params.active_tab == tab;
-                let (_, resp) = ui
-                    .column()
-                    .pt(2.0)
-                    .gap(8.0)
-                    .items_center()
-                    .show_with_response(|ui| {
-                        label(
-                            ui,
-                            type_scale::BODY,
-                            if active {
-                                p.accent_text
-                            } else {
-                                p.text_secondary
-                            },
-                            title,
-                        )
-                        .font_weight(weight(if active {
-                            600
-                        } else {
-                            500
-                        }));
-                        ui.row()
-                            .w_fill()
-                            .h(2.0)
-                            .rounded(1.0)
-                            .when(active, |r| r.bg(c(p.accent)));
-                    });
-                pointer_on_hover(ui, &resp);
-                if resp.clicked() && !active {
-                    action = Some(HeaderAction::SelectTab(tab));
+        ui.row()
+            .w_fill()
+            .flex_wrap()
+            .items_end()
+            .gap(24.0)
+            .show(|ui| {
+                for (tab, title) in tabs {
+                    let active = params.active_tab == tab;
+                    let (_, resp) =
+                        ui.column()
+                            .gap(9.0)
+                            .items_center()
+                            .show_with_response(|ui| {
+                                ui.row().px(4.0).items_center().show(|ui| {
+                                    label(
+                                        ui,
+                                        type_scale::BODY,
+                                        if active {
+                                            p.accent_text
+                                        } else {
+                                            p.text_secondary
+                                        },
+                                        title,
+                                    )
+                                    .font_weight(weight(if active { 600 } else { 500 }));
+                                });
+                                ui.row()
+                                    .w_fill()
+                                    .h(2.5)
+                                    .rounded_full()
+                                    .when(active, |r| r.bg(c(p.accent)));
+                            });
+                    pointer_on_hover(ui, &resp);
+                    if resp.clicked() && !active {
+                        action = Some(HeaderAction::SelectTab(tab));
+                    }
                 }
-            }
-        });
+            });
     });
     action
 }

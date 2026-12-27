@@ -526,7 +526,7 @@ impl McpOAuthSheetState {
                             Some("若在另一台设备完成登录或浏览器未自动跳回，可将地址栏回调 URL 粘贴到此处"),
                         );
                         let resp = ui.text_input(&mut self.manual_callback)
-                            .placeholder("http://127.0.0.1:.../callback?code=...&state=...")
+                            .placeholder("http://127.0.0.1:8080/callback?code=…&state=…")
                             .w_fill();
                         submit_manual |= resp.submitted() && !busy;
                     });
@@ -619,17 +619,17 @@ pub fn render_inspector_oauth_section(
     let Some(oauth) = server.oauth.as_ref().filter(|o| o.enabled || o.signed_in) else {
         ui.row()
             .w_fill()
-            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(8.0)
+            .gap(10.0)
             .show(|ui| {
                 label(
                     ui,
                     type_scale::SUB,
                     p.text_secondary,
                     "支持 OAuth 2.1 的远程服务可直接通过浏览器授权登录",
-                );
+                )
+                .w_fill();
                 if ui.button("OAuth 授权登录").outline().clicked() {
                     action = InspectorOAuthAction::StartLogin;
                 }

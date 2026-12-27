@@ -136,7 +136,7 @@ pub fn pill_tab_bar<S: AsRef<str>>(
     selected: usize,
 ) -> Option<usize> {
     let mut picked = None;
-    ui.flow().w_fill().gap(6.0).show(|ui| {
+    ui.row().flex_wrap().items_center().gap(6.0).show(|ui| {
         for (idx, opt) in options.iter().enumerate() {
             if filter_chip(ui, p, opt.as_ref(), idx == selected).clicked() && idx != selected {
                 picked = Some(idx);
@@ -156,8 +156,8 @@ pub enum Row1Action {
 
 use super::ShellView;
 use super::components::{
-    label, padded_page, page_header_bar, pointer_on_hover, scroll_column, segmented_control,
-    state_layer_hover, tonal_section,
+    label, padded_page, page_header_bar, page_header_bar_with_title_slot, pointer_on_hover,
+    scroll_column, segmented_control, state_layer_hover, tonal_section,
 };
 use super::state::format_synced_ago;
 pub(in crate::ui) use decl_actions::merged_actions;
@@ -383,42 +383,28 @@ impl ShellView {
 
         ui.column().fill().overflow_hidden().show(|ui| {
             padded_page(ui).gap(12.0).show(|ui| {
-                ui.row()
-                    .w_fill()
-                    .pb(6.0)
-                    .items_center()
-                    .justify_between()
-                    .gap(16.0)
-                    .show(|ui| {
-                        ui.column().w_fill().gap(3.0).show(|ui| {
-                            ui.row().items_center().gap(6.0).show(|ui| {
-                                ui.row().items_center().show(|ui| {
-                                    label(ui, type_scale::H1, p.text_primary, "插件管理");
-                                });
-
-                                if ui
-                                    .button("刷新插件目录")
-                                    .icon(IconName::Refresh)
-                                    .ghost()
-                                    .icon_only()
-                                    .tooltip("刷新插件目录与更新状态")
-                                    .disabled(catalog_syncing)
-                                    .clicked()
-                                {
-                                    row1_action = Some(Row1Action::SyncMarketplace);
-                                }
-                            });
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_secondary,
-                                "管理已安装的核心组件与扩展插件，或从插件市场发现新功能",
-                            );
-                        });
-                        ui.row().items_center().gap(8.0).show(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, &sync_status);
-                        });
-                    });
+                page_header_bar_with_title_slot(
+                    ui,
+                    &p,
+                    "插件管理",
+                    Some("管理已安装的核心组件与扩展插件，或从插件市场发现新功能"),
+                    |ui| {
+                        if ui
+                            .button("刷新插件目录")
+                            .icon(IconName::Refresh)
+                            .ghost()
+                            .icon_only()
+                            .tooltip("刷新插件目录与更新状态")
+                            .disabled(catalog_syncing)
+                            .clicked()
+                        {
+                            row1_action = Some(Row1Action::SyncMarketplace);
+                        }
+                    },
+                    |ui| {
+                        label(ui, type_scale::SUB, p.text_secondary, &sync_status);
+                    },
+                );
 
                 ui.row()
                     .w_fill()

@@ -141,6 +141,7 @@ fn inspect_private_mcp_from_jsonc(raw: &str, out: &mut BTreeSet<String>) {
             .and_then(|m| m.get("servers"))
             .and_then(Value::as_object),
         val.get("mcpServers").and_then(Value::as_object),
+        val.get("mcp_servers").and_then(Value::as_object),
         val.get("context_servers").and_then(Value::as_object),
     ]
     .into_iter()

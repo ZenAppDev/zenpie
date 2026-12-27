@@ -1,4 +1,5 @@
 pub mod app_grid;
+pub mod catalog_ui;
 pub mod external_skills;
 pub mod grid_rows;
 pub mod inspector;
@@ -450,6 +451,8 @@ impl MatrixWorkbenchState {
         let active_tab = self.active_tab(cap);
         let mut effects = Vec::new();
         let mut open_paste_req: Option<Option<String>> = None;
+        let mut open_external_skills = false;
+        let mut switch_mcp_source: Option<String> = None;
         let mut trigger_refresh = false;
         let mut trigger_search_now = false;
 
@@ -469,6 +472,12 @@ impl MatrixWorkbenchState {
                 );
                 if let Some(prefill) = header_actions.open_paste {
                     open_paste_req = Some(prefill);
+                }
+                if header_actions.open_external_skills {
+                    open_external_skills = true;
+                }
+                if let Some(src) = header_actions.switch_mcp_source {
+                    switch_mcp_source = Some(src);
                 }
                 if header_actions.trigger_refresh {
                     trigger_refresh = true;
@@ -490,27 +499,18 @@ impl MatrixWorkbenchState {
                     ui.row()
                         .w_fill()
                         .px(14.0)
-                        .py(9.0)
+                        .py(10.0)
                         .rounded(size::CARD_RADIUS)
                         .bg(c(p.primary_container))
                         .border(1.0, c(p.hairline))
-                        .flex_wrap()
                         .items_center()
-                        .justify_between()
-                        .gap(12.0)
+                        .gap(9.0)
                         .show(|ui| {
-                            ui.row()
-                                .w_fill()
-                                .min_w(220.0)
-                                .items_center()
-                                .gap(8.0)
-                                .show(|ui| {
-                                    ui.icon(IconName::Server)
-                                        .size(14.0)
-                                        .text_color(c(p.on_primary_container));
-                                    label(ui, type_scale::SUB, p.on_primary_container, banner_text)
-                                        .w_fill();
-                                });
+                            ui.icon(IconName::Server)
+                                .size(15.0)
+                                .text_color(c(p.on_primary_container));
+                            label(ui, type_scale::SUB, p.on_primary_container, banner_text)
+                                .w_fill();
                         });
                 }
 
@@ -541,6 +541,12 @@ impl MatrixWorkbenchState {
 
             if let Some(prefill) = open_paste_req {
                 self.open_paste_sheet(ui, props, prefill);
+            }
+            if open_external_skills {
+                if props.external_skills.is_empty() && !props.external_skills_loading {
+                    let _ = props.tx.send(Command::ScanExternalSkills);
+                }
+                self.open_external_skills_drawer();
             }
 
 
@@ -600,7 +606,13 @@ impl MatrixWorkbenchState {
             }
         });
 
-        if trigger_refresh {
+        if let Some(src_id) = switch_mcp_source {
+            self.mcp_directory.source_id = src_id;
+            self.mcp_directory.source_menu_open = false;
+            self.mcp_directory.page = zenpie_api::mcp_registry::SearchPage::default();
+            self.mcp_directory.initialized = true;
+            self.mcp_directory.start_search(ui, props, false, None);
+        } else if trigger_refresh {
             match cap {
                 Capability::Mcp => {
                     self.mcp_directory.initialized = true;

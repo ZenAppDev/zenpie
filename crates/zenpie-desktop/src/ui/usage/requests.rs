@@ -6,7 +6,7 @@ use super::{
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, c_alpha, dot, empty_state_card, filter_chip, hairline_h, label,
-    meta_dot_strip, padded_page, page_header_bar, pointer_on_hover, scroll_column,
+    leading_slot, meta_dot_strip, padded_page, page_header_bar, pointer_on_hover, scroll_column,
     soft_badge_colors, state_layer_hover, status_pill, subtle_pill, surface_card, weight,
     window_pager_bar,
 };
@@ -566,22 +566,13 @@ impl ShellView {
                             }
                         }
                     });
-                    ui.row()
-                        .w(272.0)
-                        .h(32.0)
-                        .px(11.0)
-                        .gap(6.0)
-                        .rounded_full()
-                        .bg(c(p.surface_container))
-                        .border(1.0, c_alpha(p.hairline, 0.85))
-                        .items_center()
-                        .show(|ui| {
-                            ui.icon(IconName::Search).size(13.0).text_color(c(p.text_tertiary));
-                            ui.text_input(&mut req_query_filter.search)
-                                .placeholder("搜索模型、Agent、供应商或编号…")
-                                .w_fill()
-                                .unframed();
-                        });
+                    ui.row().w(272.0).items_center().show(|ui| {
+                        ui.text_input(&mut req_query_filter.search)
+                            .placeholder("搜索模型、Agent、供应商或编号…")
+                            .icon(IconName::Search)
+                            .clearable()
+                            .w_fill();
+                    });
                 });
                 if !scoped_chips.is_empty() || has_active_filters {
                     wrap_r(ui, 6.0).show(|ui| {
@@ -817,7 +808,7 @@ fn render_request_compact_row(
             .show_with_response(|ui| {
                 row_b(ui, 12.0).show(|ui| {
                     wrap_r(ui, 8.0).min_w(0.0).show(|ui| {
-                        dot(ui, p, st);
+                        leading_slot(ui, 12.0, |ui| dot(ui, p, st));
                         let target = format_trace_target_label(t);
                         label(ui, type_scale::BODY, sel_fg(p.text_primary), target)
                             .font_weight(weight(600));
@@ -907,7 +898,7 @@ fn render_request_compact_row(
                                     .font_weight(weight(600))
                                     .text_color(c(status_fg));
                             });
-                        ui.row().w(14.0).justify_end().show(|ui| {
+                        ui.row().w(14.0).items_center().justify_end().show(|ui| {
                             ui.icon(IconName::ChevronRight)
                                 .size(14.0)
                                 .text_color(c(p.text_tertiary()));
@@ -915,7 +906,7 @@ fn render_request_compact_row(
                     });
                 });
                 if !meta.is_empty() {
-                    ui.row().w_fill().pl(15.0).show(|ui| {
+                    ui.row().w_fill().pl(20.0).show(|ui| {
                         let (c1, c2) = (sel_fg(p.text_secondary), sel_fg(p.text_tertiary()));
                         meta_dot_strip(ui, &meta, c1, c2, true);
                     });

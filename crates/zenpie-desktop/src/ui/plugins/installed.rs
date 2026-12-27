@@ -362,72 +362,77 @@ impl ShellView {
                 .when(selected, |r| r.bg(sel_bg))
                 .hover(|s| s.bg(state_layer_hover(&p, selected)))
                 .show_with_response(|ui| {
-                    ui.row().w_fill().items_center().gap(12.0).show(|ui| {
-                        let icon = local.resolve_icon_svg(&row.id, remote);
-                        let cat_slot = [String::from("catalog")];
-                        let slots = if slot_label == "模型目录" {
-                            &cat_slot[..]
-                        } else {
-                            &row.slots[..]
-                        };
-                        plugin_icon_tile(ui, &p, icon, slots, row.active);
-                        ui.column().w_fill().gap(4.0).show(|ui| {
-                            ui.flow().w_fill().items_center().gap(7.0).show(|ui| {
-                                let fg = if selected {
+                    ui.row()
+                        .w_fill()
+                        .min_w(0.0)
+                        .items_center()
+                        .gap(12.0)
+                        .show(|ui| {
+                            let icon = local.resolve_icon_svg(&row.id, remote);
+                            let cat_slot = [String::from("catalog")];
+                            let slots = if slot_label == "模型目录" {
+                                &cat_slot[..]
+                            } else {
+                                &row.slots[..]
+                            };
+                            plugin_icon_tile(ui, &p, icon, slots, row.active);
+                            ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                                ui.flow().w_fill().items_center().gap(7.0).show(|ui| {
+                                    let fg = if selected {
+                                        p.on_primary_container
+                                    } else {
+                                        p.text_primary
+                                    };
+                                    label(ui, type_scale::BODY, fg, name)
+                                        .font_weight(weight(600))
+                                        .truncate();
+                                    mono_chip(ui, &p, &ver_chip);
+                                    if core {
+                                        info_pill(ui, &p, "核心组件");
+                                    }
+                                    subtle_pill(ui, &p, slot_label);
+                                    if row.pinned {
+                                        subtle_pill(ui, &p, "已锁定");
+                                    }
+                                    if avail.is_some()
+                                        && (host == PluginHost::Local
+                                            || !row.kind.eq_ignore_ascii_case("wasm"))
+                                    {
+                                        status_pill(ui, &p, Status::Warn, "需确认权限");
+                                    }
+                                    if let Some((bs, bt)) = &badge {
+                                        status_pill(ui, &p, *bs, bt);
+                                    }
+                                });
+                                let dfg = if selected {
                                     p.on_primary_container
                                 } else {
-                                    p.text_primary
+                                    p.text_secondary
                                 };
-                                label(ui, type_scale::BODY, fg, name)
-                                    .font_weight(weight(600))
-                                    .truncate();
-                                mono_chip(ui, &p, &ver_chip);
-                                if core {
-                                    info_pill(ui, &p, "核心组件");
-                                }
-                                subtle_pill(ui, &p, slot_label);
-                                if row.pinned {
-                                    subtle_pill(ui, &p, "已锁定");
-                                }
-                                if avail.is_some()
-                                    && (host == PluginHost::Local
-                                        || !row.kind.eq_ignore_ascii_case("wasm"))
-                                {
-                                    status_pill(ui, &p, Status::Warn, "需确认权限");
-                                }
-                                if let Some((bs, bt)) = &badge {
-                                    status_pill(ui, &p, *bs, bt);
+                                label(ui, type_scale::SUB, dfg, &desc_line).line_clamp(2);
+                                if pending {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        p.warn,
+                                        format!("待确认权限：{}", row.pending_reasons.join("；")),
+                                    )
+                                    .w_fill();
+                                } else if let Some((hs, ht)) = &hint {
+                                    label(
+                                        ui,
+                                        type_scale::SUB,
+                                        if *hs == Status::Error {
+                                            p.error
+                                        } else {
+                                            p.warn
+                                        },
+                                        ht,
+                                    )
+                                    .w_fill();
                                 }
                             });
-                            let dfg = if selected {
-                                p.on_primary_container
-                            } else {
-                                p.text_secondary
-                            };
-                            label(ui, type_scale::SUB, dfg, &desc_line).line_clamp(2);
-                            if pending {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.warn,
-                                    format!("待确认权限：{}", row.pending_reasons.join("；")),
-                                )
-                                .w_fill();
-                            } else if let Some((hs, ht)) = &hint {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    if *hs == Status::Error {
-                                        p.error
-                                    } else {
-                                        p.warn
-                                    },
-                                    ht,
-                                )
-                                .w_fill();
-                            }
                         });
-                    });
                     ui.row().items_center().gap(8.0).show(|ui| {
                         if pending
                             && let Some(sha) = &row.sha256

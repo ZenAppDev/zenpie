@@ -393,11 +393,27 @@ fn validate_model_segment(seg: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn validate_leaf_model_segment(seg: &str) -> Result<(), &'static str> {
+    match seg.split_once(':') {
+        Some((base, tag)) => {
+            validate_model_segment(base)?;
+            validate_model_segment(tag)
+        }
+        None => validate_model_segment(seg),
+    }
+}
+
 pub(crate) fn validate_path_model(model: &str) -> Result<(), &'static str> {
     if model.is_empty() || model.starts_with('/') || model.ends_with('/') {
         return Err("模型名不能为空或以 / 开头结尾");
     }
-    model.split('/').try_for_each(validate_model_segment)
+    match model.rsplit_once('/') {
+        Some((prefix, leaf)) => {
+            prefix.split('/').try_for_each(validate_model_segment)?;
+            validate_leaf_model_segment(leaf)
+        }
+        None => validate_leaf_model_segment(model),
+    }
 }
 
 pub(crate) fn sanitize_query_api_key(raw_query: Option<&str>) -> (Option<String>, Option<String>) {
@@ -500,7 +516,7 @@ impl ActionTemplateInfo {
             Some(raw_pub) => {
                 let decoded_pub = percent_decode_utf8(raw_pub).map_err(str::to_string)?;
                 validate_model_segment(&decoded_pub).map_err(str::to_string)?;
-                validate_model_segment(&decoded_model).map_err(str::to_string)?;
+                validate_leaf_model_segment(&decoded_model).map_err(str::to_string)?;
                 format!("{decoded_pub}/{decoded_model}")
             }
             None => {

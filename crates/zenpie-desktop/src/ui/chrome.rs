@@ -1,6 +1,6 @@
 use super::ShellView;
 use super::components::{
-    ContainerDynExt, c, c_alpha, dot, hairline_h, icon_action_btn, label, mono_text,
+    ContainerDynExt, c, c_alpha, dot, hairline_h, icon_action_btn, label, leading_slot, mono_text,
     pointer_on_hover, scroll_column, state_layer_hover, weight,
 };
 use super::motion::motion_for;
@@ -787,20 +787,21 @@ impl ShellView {
                             InstanceConnectionState::Running => "",
                         };
                         let px = if effective_collapsed { 0.0 } else { 10.0 };
+                        let gap = if effective_collapsed { 0.0 } else { 10.0 };
                         let (_, resp) = ui
                             .row()
                             .w_fill()
                             .mx(10.0)
                             .h(32.0)
                             .px(px)
-                            .gap(8.0)
+                            .gap(gap)
                             .rounded(size::CONTROL_RADIUS)
                             .bg(c(p.surface_container))
                             .hover(|s| s.bg(state_layer_hover(&p, false)))
                             .items_center()
                             .when(effective_collapsed, |r| r.justify_center())
                             .show_with_response(|ui| {
-                                dot(ui, &p, gw_status);
+                                leading_slot(ui, 16.0, |ui| dot(ui, &p, gw_status));
                                 if !effective_collapsed {
                                     let fg = if gw_status == Status::Error {
                                         p.error

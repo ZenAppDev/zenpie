@@ -493,7 +493,7 @@ fn stop_daemon_at_runtime(
         ))
         .is_ok();
     if !ipc_stop_ok {
-        let _ = rt.block_on(try_http_shutdown_at_runtime(
+        let _ = rt.block_on(try_ws_shutdown_at_runtime(
             runtime_dir,
             launch.admin_addr.as_deref(),
         ));
@@ -504,7 +504,7 @@ fn stop_daemon_at_runtime(
     rt.block_on(async move {
         let started = tokio::time::Instant::now();
         let grace_budget = deadline.min(Duration::from_secs(4));
-        let mut http_fallback_sent = !ipc_stop_ok;
+        let mut ws_fallback_sent = !ipc_stop_ok;
         let mut forced_kill_sent = false;
         while started.elapsed() < deadline {
             let ipc_alive = zenpie_x::ipc::call_with_timeout(
@@ -514,10 +514,10 @@ fn stop_daemon_at_runtime(
             )
             .await
             .is_ok();
-            if ipc_alive && !http_fallback_sent && started.elapsed() >= Duration::from_millis(350) {
-                http_fallback_sent = true;
+            if ipc_alive && !ws_fallback_sent && started.elapsed() >= Duration::from_millis(350) {
+                ws_fallback_sent = true;
                 let _ =
-                    try_http_shutdown_at_runtime(&runtime_dir_buf, admin_addr_for_wait.as_deref())
+                    try_ws_shutdown_at_runtime(&runtime_dir_buf, admin_addr_for_wait.as_deref())
                         .await;
             }
             let ports_busy =
@@ -546,8 +546,8 @@ fn stop_daemon_at_runtime(
     Some(launch)
 }
 
-async fn try_http_shutdown_at_runtime(runtime_dir: &Path, admin_addr: Option<&str>) -> bool {
-    zenpie_x::daemon::try_http_admin_shutdown(
+async fn try_ws_shutdown_at_runtime(runtime_dir: &Path, admin_addr: Option<&str>) -> bool {
+    zenpie_x::daemon::try_ws_admin_shutdown(
         runtime_dir,
         admin_addr,
         zenpie_api::DEFAULT_ADMIN_PORT,

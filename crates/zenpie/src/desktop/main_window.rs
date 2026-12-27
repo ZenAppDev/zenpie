@@ -107,12 +107,8 @@ impl DesktopApp {
             self.initial_theme,
             self.initial_drawer,
         );
-        if !self.demo && !self.explicit_theme {
-            view = view.with_preview_appearance(
-                prefs.theme_preset,
-                prefs.appearance_mode,
-                prefs.reduce_motion,
-            );
+        if !self.demo {
+            view = view.with_initial_prefs(prefs, self.explicit_theme);
         }
         if self.demo {
             view = view.with_preview_live();

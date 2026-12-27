@@ -6,7 +6,7 @@ use crate::ui::components::{
     state_layer_hover, status_color, status_pill, weight,
 };
 use crate::ui::motion::modal_progress;
-use cpui::{Container, Ui};
+use cpui::{Align, Container, Ui};
 use cpui_icons::IconName;
 use desktop_model::matrix::Capability;
 use desktop_model::pages::Status;
@@ -251,12 +251,11 @@ impl MatrixWorkbenchState {
             .bg(c(p.surface_container_low))
             .border(1.0, c(p.hairline))
             .hover(|s| s.bg(hover_bg))
-            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(12.0)
             .show_with_response(|ui| {
-                row_m(ui, 8.0).w_fill().min_w(220.0).show(|ui| {
+                row_m(ui, 8.0).w_fill().min_w(0.0).show(|ui| {
                     dot(ui, p, dot_status);
                     label(ui, type_scale::SUB, p.text_primary, &summary)
                         .font_weight(weight(500))
@@ -315,7 +314,7 @@ impl MatrixWorkbenchState {
 
         let w = EXTERNAL_SKILLS_DRAWER_W;
         let modal = modal_window_sized(ui, &p, w, 660.0, progress, allow_escape, |ui| {
-            row_b(ui, 12.0).px(20.0).py(16.0).show(|ui| {
+            row_b(ui, 12.0).px(20.0).py(15.0).show(|ui| {
                 ui.column().w_fill().min_w(0.0).gap(3.0).show(|ui| {
                     row_m(ui, 8.0).show(|ui| {
                         label(
@@ -375,7 +374,9 @@ impl MatrixWorkbenchState {
                         .items_center()
                         .gap(10.0)
                         .show(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, msg);
+                            label(ui, type_scale::SUB, p.text_secondary, msg)
+                                .w_fill()
+                                .text_align(Align::Center);
                             if !loading && ui.button("重新扫描").outline().clicked() {
                                 let _ = props.tx.send(Command::ScanExternalSkills);
                             }

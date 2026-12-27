@@ -12,20 +12,31 @@ pub fn bare_id<'a>(id: &'a str, provider: &str) -> &'a str {
         .unwrap_or(id)
 }
 
+fn split_colon_variant(id: &str) -> Option<(&str, &str)> {
+    id.rsplit_once(':').filter(|(head, tail)| {
+        head.contains('/')
+            && !tail.is_empty()
+            && !tail.contains(char::is_whitespace)
+            && !tail.contains('/')
+    })
+}
+
 pub fn display_model_name(model_id: &str) -> String {
     let trimmed = model_id.trim();
-    let base = trimmed
-        .rsplit_once(':')
-        .filter(|(head, tail)| {
-            head.contains('/') && !tail.is_empty() && !tail.contains(char::is_whitespace)
-        })
-        .map_or(trimmed, |(head, _)| head);
+    let (base, suffix) = match split_colon_variant(trimmed) {
+        Some((head, tail)) => (head, (!tail.eq_ignore_ascii_case("latest")).then_some(tail)),
+        None => (trimmed, None),
+    };
     let bare = base
         .rsplit('/')
         .next()
         .filter(|s| !s.is_empty())
         .unwrap_or(base);
-    title(bare, "", None).into_owned()
+    let base_title = title(bare, "", None);
+    match suffix {
+        Some(tag) => format!("{base_title} · {tag}"),
+        None => base_title.into_owned(),
+    }
 }
 
 fn same_spelling(name: &str, canonical: &str) -> bool {
@@ -89,8 +100,62 @@ fn catalog_name(item: &ProviderModelItem) -> Option<&str> {
         .filter(|s| !s.is_empty() && *s != item.id && !s.contains(char::is_control))
 }
 
+fn item_provider_suffix<'a>(id: &'a str, item: Option<&'a ProviderModelItem>) -> Option<&'a str> {
+    item.and_then(|m| {
+        m.provider_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                m.provider_slug
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    })
+    .or_else(|| {
+        split_colon_variant(id)
+            .map(|(_, tail)| tail)
+            .filter(|t| !t.eq_ignore_ascii_case("latest"))
+    })
+}
+
+fn title_with_variant<'a>(
+    id: &'a str,
+    name: &'a str,
+    catalog: Option<&'a str>,
+    provider: Option<&'a str>,
+) -> Cow<'a, str> {
+    let Some(provider) = provider else {
+        return title(id, name, catalog);
+    };
+    let base_id = split_colon_variant(id).map_or(id, |(head, _)| head);
+    let raw_name = name.trim();
+    let base_name = if raw_name.eq_ignore_ascii_case(id) {
+        ""
+    } else if let Some((head, tail)) = raw_name.rsplit_once(" · ")
+        && (tail.trim().eq_ignore_ascii_case(provider)
+            || split_colon_variant(id)
+                .is_some_and(|(_, slug)| tail.trim().eq_ignore_ascii_case(slug)))
+    {
+        head.trim()
+    } else {
+        raw_name
+    };
+    let base_title = title(base_id, base_name, catalog);
+    if base_title == base_id {
+        return Cow::Borrowed(id);
+    }
+    Cow::Owned(format!("{base_title} · {provider}"))
+}
+
 pub fn item_title(item: &ProviderModelItem) -> Cow<'_, str> {
-    title(&item.id, &item.name, catalog_name(item))
+    title_with_variant(
+        &item.id,
+        &item.name,
+        catalog_name(item),
+        item_provider_suffix(&item.id, Some(item)),
+    )
 }
 
 pub fn matches_search(item: &ProviderModelItem, query: &str) -> bool {
@@ -110,7 +175,13 @@ pub fn agent_title(id: &str, item: Option<&ProviderModelItem>, label: &str) -> S
         .or_else(|| strip_label(label.split_once(" (")?.0))
         .filter(|base| !base.is_empty())
         .unwrap_or(name);
-    title(id, name, item.and_then(catalog_name)).into_owned()
+    title_with_variant(
+        id,
+        name,
+        item.and_then(catalog_name),
+        item_provider_suffix(id, item),
+    )
+    .into_owned()
 }
 
 pub fn agent_display_name(

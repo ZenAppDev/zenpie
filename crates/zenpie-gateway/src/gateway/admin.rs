@@ -1,5 +1,4 @@
 mod bootstrap;
-mod compression;
 mod config_routes;
 mod keys;
 pub(crate) mod provider_oauth;
@@ -7,7 +6,6 @@ mod providers;
 mod quota_cache;
 mod ws;
 
-use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -17,7 +15,6 @@ use axum::Router;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
-use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use serde_json::{Value, json};
@@ -26,15 +23,13 @@ use zenpie_core::crypto::{hash_secret, verify_secret_hash};
 use zenpie_core::router::RouterConfig;
 use zenpie_host::wasm::{CallError, unwrap_result};
 
-pub(crate) use self::config_routes::router_status;
 use self::config_routes::{
     add_zone_profile, clear_cache, clear_logs, flush_observer, get_grants, get_model_policy,
     get_network, get_pipeline, get_protocol, get_router, get_web_search_policy, list_log_files,
-    list_zone_profiles, logs, put_grants, put_model_policy, put_network, put_pipeline,
-    put_protocol, put_router, put_web_search_policy, remove_zone_profile, requests,
-    requests_inflight, storage_stats, tail_log_file, test_network, update_zone_profile,
-    usage_budget, usage_clear, usage_flow_metrics, usage_list_traces, usage_status, usage_summary,
-    usage_trace_detail, usage_trace_preview,
+    list_zone_profiles, put_grants, put_model_policy, put_network, put_pipeline, put_protocol,
+    put_router, put_web_search_policy, remove_zone_profile, requests, requests_inflight,
+    storage_stats, tail_log_file, test_network, update_zone_profile, usage_budget, usage_clear,
+    usage_list_traces, usage_summary, usage_trace_detail, usage_trace_preview,
 };
 pub(crate) use self::keys::{
     ApiKeySpec, create_admin_key, create_api_key, delete_admin_key, delete_api_key,
@@ -99,18 +94,6 @@ impl From<GatewayError> for AdminError {
 
 pub(crate) type AdminResult<T> = Result<Json<T>, AdminError>;
 
-async fn admin_root() -> Json<Value> {
-    Json(json!({
-        "service": "zenpie",
-        "surface": "admin",
-        "ok": true,
-        "version": env!("CARGO_PKG_VERSION"),
-        "healthz": paths::HEALTHZ,
-        "api_prefix": "/api/v1",
-        "auth_header": ADMIN_HEADER,
-    }))
-}
-
 pub(crate) fn router(shared: Arc<Shared>) -> Router {
     let api_rpc = Router::new()
         .route(paths::STATUS, get(status))
@@ -157,7 +140,6 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         )
         .route("/api/v1/providers/{plugin}/{provider}/finish", post(finish))
         .route(paths::SHUTDOWN, post(shutdown))
-        .route(paths::LOGS, get(logs))
         .route(paths::LOGS_FILES, get(list_log_files))
         .route(paths::LOGS_TAIL, get(tail_log_file))
         .route(paths::LOGS_CLEAR, post(clear_logs))
@@ -171,7 +153,6 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route(paths::STORAGE_CLEAR_CACHE, post(clear_cache))
         .route(paths::REQUESTS, get(requests))
         .route(paths::REQUESTS_INFLIGHT, get(requests_inflight))
-        .route(paths::USAGE_STATUS, get(usage_status))
         .route(paths::USAGE_SUMMARY, get(usage_summary))
         .route(paths::USAGE_TRACES, get(usage_list_traces))
         .route("/api/v1/usage/traces/{id}", get(usage_trace_detail))
@@ -179,10 +160,8 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             "/api/v1/usage/traces/{id}/preview",
             get(usage_trace_preview),
         )
-        .route(paths::USAGE_FLOW_METRICS, get(usage_flow_metrics))
         .route(paths::USAGE_BUDGET, get(usage_budget))
         .route(paths::USAGE_CLEAR, post(usage_clear))
-        .route(paths::ROUTER_STATUS, get(router_status))
         .route(
             paths::ZONE_PROFILES,
             get(list_zone_profiles).post(add_zone_profile),
@@ -217,7 +196,6 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .merge(super::skills_hub::admin_routes())
         .merge(super::sync::admin_routes())
         .merge(super::system::admin_routes())
-        .merge(super::workspace_nodes::admin_routes())
         .merge(super::mcp_registry::routes())
         .merge(super::mcp_servers::routes())
         .merge(super::tools_reflect::admin_routes())
@@ -231,27 +209,15 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route(paths::WS, get(ws::upgrade))
         .with_state(ws::WsState {
             shared: Arc::clone(&shared),
-            rpc_router: api_rpc.clone(),
+            rpc_router: api_rpc,
         })
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&shared),
             require_admin,
         ));
-    let http_events = Router::new()
-        .route(paths::EVENTS, get(events))
-        .with_state(Arc::clone(&shared));
-    let http_api = api_rpc
-        .merge(http_events)
-        .route_layer(middleware::from_fn(compression::gzip_response))
-        .route_layer(middleware::from_fn_with_state(
-            Arc::clone(&shared),
-            require_admin,
-        ));
     Router::new()
-        .route("/", get(admin_root))
         .route(paths::HEALTHZ, get(|| async { Json(json!({"ok": true})) }))
         .merge(ws_route)
-        .merge(http_api)
 }
 
 pub(super) fn admin_key_hash_valid(shared: &Shared, key_hash: &str) -> bool {
@@ -316,56 +282,19 @@ async fn status(State(s): State<Arc<Shared>>) -> Json<Status> {
     Json(s.status_snapshot())
 }
 
-pub(super) struct SseClientGuard(Arc<Shared>);
+pub(super) struct EventClientGuard(Arc<Shared>);
 
-impl SseClientGuard {
+impl EventClientGuard {
     pub(super) fn acquire(shared: &Arc<Shared>) -> Self {
         shared.sse_clients.fetch_add(1, Ordering::AcqRel);
         Self(Arc::clone(shared))
     }
 }
 
-impl Drop for SseClientGuard {
+impl Drop for EventClientGuard {
     fn drop(&mut self) {
         self.0.sse_clients.fetch_sub(1, Ordering::AcqRel);
     }
-}
-
-async fn events(
-    State(s): State<Arc<Shared>>,
-) -> Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>> {
-    let client_guard = SseClientGuard::acquire(&s);
-    let rx = s.events.subscribe();
-    let hello = zenpie_api::Event {
-        event: "hello".into(),
-        revision: s.revision(),
-        data: Value::Null,
-    };
-    let stop = s.shutdown.subscribe();
-    let stream = futures_util::stream::unfold(
-        (Some(hello), rx, stop, client_guard),
-        |(first, mut rx, mut stop, client_guard)| async move {
-            let ev = match first {
-                Some(ev) => ev,
-                None => tokio::select! {
-                    _ = stop.wait_for(|v| *v) => return None,
-                    received = rx.recv() => match received {
-                        Ok(ev) => ev,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            zenpie_api::Event { event: "resync".into(), revision: 0, data: Value::Null }
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                    },
-                },
-            };
-            let data = zenpie_x::json::to_string(&ev).unwrap_or_default();
-            Some((
-                Ok(SseEvent::default().event(ev.event).data(data)),
-                (None, rx, stop, client_guard),
-            ))
-        },
-    );
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
 async fn plugins(State(s): State<Arc<Shared>>) -> Json<Vec<zenpie_api::PluginInfo>> {

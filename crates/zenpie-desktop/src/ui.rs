@@ -3,7 +3,6 @@ pub mod charts;
 mod chrome;
 pub mod components;
 pub mod flow_canvas;
-pub mod font_store;
 mod global_rules;
 pub mod hub_drawer;
 pub mod key_sheet;
@@ -43,7 +42,7 @@ use desktop_model::tokens::{
 use zenpie_api::ExternalSkill;
 
 use components::c;
-use state::{FontDownloadOutcome, LiveMatrix};
+use state::LiveMatrix;
 
 pub use state::TOAST_AUTO_DISMISS;
 pub use state::usage_state::{
@@ -80,19 +79,6 @@ pub struct ShellView {
     mode: ThemeMode,
     theme_preset: ThemePreset,
     appearance_mode: AppearanceMode,
-    ui_font: Option<String>,
-    mono_font: Option<String>,
-    startup_ui_font: Option<String>,
-    startup_mono_font: Option<String>,
-    startup_fonts_captured: bool,
-    fonts_initialized: bool,
-    installed_fonts: BTreeSet<String>,
-    startup_registered_fonts: BTreeSet<String>,
-    downloading_fonts: BTreeSet<String>,
-    font_download_error: Option<String>,
-    font_restart_notice: Option<String>,
-    font_download_rx: Option<mpsc::Receiver<FontDownloadOutcome>>,
-    font_probe_rx: Option<mpsc::Receiver<BTreeSet<String>>>,
     text_scale: f32,
     reduce_motion: bool,
     hide_accounts: bool,
@@ -181,19 +167,6 @@ impl ShellView {
             mode,
             theme_preset,
             appearance_mode,
-            ui_font: None,
-            mono_font: None,
-            startup_ui_font: None,
-            startup_mono_font: None,
-            startup_fonts_captured: false,
-            fonts_initialized: false,
-            installed_fonts: BTreeSet::new(),
-            startup_registered_fonts: BTreeSet::new(),
-            downloading_fonts: BTreeSet::new(),
-            font_download_error: None,
-            font_restart_notice: None,
-            font_download_rx: None,
-            font_probe_rx: None,
             text_scale: DEFAULT_TEXT_SCALE,
             reduce_motion: false,
             hide_accounts: false,
@@ -349,7 +322,6 @@ impl ShellView {
             || self.update_dialog_open
             || self.quota_key_modal.is_some()
             || self.inspected_plugin_id.is_some()
-            || !self.downloading_fonts.is_empty()
             || self.models_ui.key_sheets.has_open_sheet()
         {
             return true;
@@ -378,10 +350,6 @@ impl ShellView {
         if self.pending_quit {
             ui.waker().wake();
         }
-        if !self.fonts_initialized {
-            self.load_cached_fonts_once(ui.waker());
-        }
-        self.poll_font_probe();
         self.sync_window_theme(ui);
         self.record_window_bounds(ui);
         self.handle_global_shortcuts(ui);
@@ -389,45 +357,42 @@ impl ShellView {
         let p = *self.palette();
         let (width, _) = ui.window_size();
         let effective_collapsed = self.sidebar_collapsed || sidebar_collapsed(width);
-        let active_ui_font = self.active_ui_font_kind();
+        let wall_grad = theme_sync::wallpaper_gradient_for(&p);
 
-        ui.column()
-            .fill()
-            .font(active_ui_font)
-            .bg(c(p.canvas))
-            .show(|ui| {
-                self.top_bar(ui, effective_collapsed);
+        ui.column().fill().bg(c(p.canvas)).show(|ui| {
+            self.top_bar(ui, effective_collapsed);
 
-                ui.row().fill().show(|ui| {
-                    self.sidebar(ui, effective_collapsed);
-                    ui.column().w(1.0).h_fill().bg(c(p.hairline));
-                    ui.column()
-                        .fill()
-                        .overflow_hidden()
-                        .bg(c(p.canvas))
-                        .show(|ui| {
-                            self.remote_workspace_banner(ui);
-                            self.ota_workspace_banner(ui);
-                            ui.column().fill().overflow_hidden().show(|ui| {
-                                let page_progress = crate::ui::motion::entrance(
-                                    ui,
-                                    ("page-content", &self.page),
-                                    self.reduce_motion,
-                                    0.16,
-                                );
-                                ui.column()
-                                    .fill()
-                                    .min_w(0.0)
-                                    .offset(0.0, 6.0 * (1.0 - page_progress))
-                                    .opacity(page_progress)
-                                    .show(|ui| {
-                                        self.content(ui);
-                                    });
-                                self.render_key_sheets_overlay(ui);
-                            });
+            ui.row().fill().show(|ui| {
+                self.sidebar(ui, effective_collapsed);
+                ui.column().w(1.0).h_fill().bg(c(p.hairline));
+                ui.column()
+                    .fill()
+                    .overflow_hidden()
+                    .bg(c(p.canvas))
+                    .when_some(wall_grad, |col, grad| col.bg_gradient(grad))
+                    .show(|ui| {
+                        self.remote_workspace_banner(ui);
+                        self.ota_workspace_banner(ui);
+                        ui.column().fill().overflow_hidden().show(|ui| {
+                            let page_progress = crate::ui::motion::entrance(
+                                ui,
+                                ("page-content", &self.page),
+                                self.reduce_motion,
+                                0.16,
+                            );
+                            ui.column()
+                                .fill()
+                                .min_w(0.0)
+                                .offset(0.0, 6.0 * (1.0 - page_progress))
+                                .opacity(page_progress)
+                                .show(|ui| {
+                                    self.content(ui);
+                                });
+                            self.render_key_sheets_overlay(ui);
                         });
-                });
+                    });
             });
+        });
 
         self.command_palette_overlay(ui);
         self.remote_pairing_sheet_overlay(ui);
@@ -450,7 +415,6 @@ impl App for ShellView {
             self.attach_waker(app.waker());
         }
         self.poll_updates();
-        self.poll_font_probe();
         if self.take_quit_request() {
             app.quit();
         }

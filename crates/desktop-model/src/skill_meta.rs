@@ -13,27 +13,6 @@ pub fn friendly_tool_label(raw: &str) -> String {
     }
 }
 
-fn format_skill_display_path(raw_path: Option<&str>, id: &str, is_remote: bool) -> String {
-    let cleaned = raw_path
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.replace('\\', "/"))
-        .map(|s| {
-            let mut cur = s.as_str();
-            while let Some(rest) = cur.strip_prefix("./") {
-                cur = rest;
-            }
-            cur.trim_start_matches('/').to_string()
-        });
-    match cleaned {
-        Some(p) if p.starts_with("skills/") => p,
-        Some(p) if p.starts_with("local/") => format!("skills/{p}"),
-        Some(p) => p,
-        None if is_remote => id.to_string(),
-        None => format!("skills/local/{id}"),
-    }
-}
-
 static SKILL_META_CACHE: LazyLock<RwLock<BTreeMap<String, SkillOriginMeta>>> =
     LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
@@ -44,35 +23,6 @@ pub fn sync_from_api_map(entries: BTreeMap<String, SkillOriginMeta>) {
     *cache = entries;
 }
 
-pub fn refresh_remote_skill_meta_cache(resp: &zenpie_api::RemoteSkillsResponse) {
-    let mut entries = BTreeMap::new();
-    for skill in &resp.skills {
-        let is_remote = skill.origin.eq_ignore_ascii_case("remote");
-        let origin = if is_remote {
-            SkillOriginKind::Remote {
-                source_label: Some("远程服务器".into()),
-                repository: String::new(),
-                commit_sha: String::new(),
-            }
-        } else {
-            SkillOriginKind::Local
-        };
-        entries.insert(
-            skill.id.clone(),
-            SkillOriginMeta {
-                origin,
-                display_path: format_skill_display_path(
-                    Some(skill.path.as_str()),
-                    &skill.id,
-                    is_remote,
-                ),
-                summary: skill.summary.clone().unwrap_or_default().trim().to_string(),
-            },
-        );
-    }
-    sync_from_api_map(entries);
-}
-
 pub fn cached_skill_meta(_plugin_id: &str, skill_id: &str) -> SkillOriginMeta {
     if let Ok(cache) = SKILL_META_CACHE.read()
         && let Some(found) = cache.get(skill_id)
@@ -81,7 +31,7 @@ pub fn cached_skill_meta(_plugin_id: &str, skill_id: &str) -> SkillOriginMeta {
     }
     SkillOriginMeta {
         origin: SkillOriginKind::Local,
-        display_path: format_skill_display_path(None, skill_id, false),
+        display_path: format!("skills/local/{skill_id}"),
         summary: String::new(),
     }
 }

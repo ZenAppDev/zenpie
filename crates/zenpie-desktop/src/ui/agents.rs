@@ -12,9 +12,9 @@ pub mod tier_models;
 
 use super::ShellView;
 use super::components::{
-    ContainerDynExt, c, c_alpha, dot, empty_state_card, filter_chip, label, modal_window_sized,
-    padded_page, page_header_bar, pointer_on_hover, scroll_column, segmented_control,
-    state_layer_hover, status_pill, tonal_section, weight,
+    ContainerDynExt, c, dot, empty_state_card, filter_chip, label, modal_window_sized, padded_page,
+    page_header_bar, pointer_on_hover, scroll_column, segmented_control, state_layer_hover,
+    status_pill, tonal_section, weight,
 };
 use super::models::resolve_router_engine_availability;
 use super::models::route_catalog::effective_router_settings_value;
@@ -299,10 +299,6 @@ fn render_agent_grid_card(
         (Status::Idle, "已停用")
     } else if !row.detected {
         (Status::Idle, "本机未安装")
-    } else if row.policy.mode == AgentOwnershipMode::FullTakeover
-        && row.private_state.has_any_private()
-    {
-        (Status::Warn, "覆盖本地")
     } else if row.policy.mode == AgentOwnershipMode::Private {
         (Status::Idle, "未接管")
     } else {
@@ -316,9 +312,11 @@ fn render_agent_grid_card(
     let (_, resp) = ui
         .column()
         .w_fill()
+        .h_fill()
         .min_w(0.0)
         .p(16.0)
         .gap(10.0)
+        .justify_center()
         .rounded(size::CARD_RADIUS)
         .bg(c(p.elevated))
         .border(1.0, c(p.hairline))
@@ -529,19 +527,13 @@ impl ShellView {
                             }
                         }
                     });
-                    ui.row()
-                        .w(260.0)
-                        .h(34.0)
-                        .px(12.0)
-                        .gap(6.0)
-                        .rounded_full()
-                        .bg(c(p.surface_container))
-                        .border(1.0, c_alpha(p.hairline, 0.85))
-                        .items_center()
-                        .show(|ui| {
-                            ui.icon(IconName::Search).size(13.0).text_color(c(p.text_tertiary));
-                            ui.text_input(&mut search_query).placeholder("搜索 AI 工具名称…").w_fill().unframed();
-                        });
+                    ui.row().w(260.0).items_center().show(|ui| {
+                        ui.text_input(&mut search_query)
+                            .placeholder("搜索 AI 工具名称…")
+                            .icon(IconName::Search)
+                            .clearable()
+                            .w_fill();
+                    });
                 });
 
                 scroll_column(ui).gap(16.0).show(|ui| {

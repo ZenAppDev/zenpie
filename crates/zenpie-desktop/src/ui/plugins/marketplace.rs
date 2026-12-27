@@ -386,6 +386,8 @@ impl ShellView {
 
         ui.key(format!("market-card-{id}"), |ui| {
             surface_card(ui, &p)
+                .h_fill()
+                .min_w(0.0)
                 .p(16.0)
                 .gap(12.0)
                 .hover(|s| s.bg(hover_bg))

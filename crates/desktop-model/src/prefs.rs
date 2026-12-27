@@ -61,12 +61,6 @@ pub struct DesktopPrefs {
     #[serde(default)]
     pub appearance_mode: AppearanceMode,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ui_font: Option<String>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mono_font: Option<String>,
-
     #[serde(default = "default_text_scale")]
     pub text_scale: f32,
 
@@ -142,8 +136,6 @@ impl Default for DesktopPrefs {
             schema_version: CURRENT_PREFS_SCHEMA,
             theme_preset: ThemePreset::GoogleBlue,
             appearance_mode: AppearanceMode::Light,
-            ui_font: None,
-            mono_font: None,
             text_scale: DEFAULT_TEXT_SCALE,
             close_to_tray: true,
             reduce_motion: false,
@@ -178,16 +170,6 @@ impl DesktopPrefs {
         }
         self.schema_version = CURRENT_PREFS_SCHEMA;
         self.text_scale = clamp_text_scale(self.text_scale);
-        self.ui_font = self
-            .ui_font
-            .take()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        self.mono_font = self
-            .mono_font
-            .take()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
         if self.last_scope.trim().is_empty() || self.last_scope == "federation_all" {
             self.last_scope = default_scope();
         }

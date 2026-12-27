@@ -38,8 +38,6 @@ const DESKTOP_PREFS_FIELDS: &[&str] = &[
     "schema_version",
     "theme_preset",
     "appearance_mode",
-    "ui_font",
-    "mono_font",
     "text_scale",
     "close_to_tray",
     "reduce_motion",

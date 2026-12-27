@@ -25,7 +25,6 @@ pub(crate) mod sync;
 pub(crate) mod system;
 pub(crate) mod tools_reflect;
 pub(crate) mod trace;
-pub(crate) mod workspace_nodes;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -543,6 +542,12 @@ async fn start_inner(
         Arc::clone(&shared),
         shared.shutdown.subscribe(),
     )));
+    tasks.push(tokio::spawn(
+        discovery::safe_update::background_plugin_sync_loop(
+            Arc::clone(&shared),
+            shared.shutdown.subscribe(),
+        ),
+    ));
     tasks.push(tokio::spawn(agents::autosync::background_autosync_loop(
         Arc::clone(&shared),
         shared.shutdown.subscribe(),

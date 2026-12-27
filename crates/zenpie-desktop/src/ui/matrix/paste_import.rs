@@ -177,9 +177,13 @@ fn render_secret_list(
                     }
                 });
                 if !is_manual {
-                    ui.text_input(&mut row.name);
+                    ui.text_input(&mut row.name).w_fill();
                 }
-                let secret = ui.text_input(&mut row.secret).password().revealable();
+                let secret = ui
+                    .text_input(&mut row.secret)
+                    .password()
+                    .revealable()
+                    .w_fill();
                 if is_manual {
                     let ph = if is_stdio {
                         "填写环境变量值（本地加密存储）"
@@ -656,7 +660,10 @@ impl MatrixWorkbenchState {
                 };
                 scroll_column(ui).px(20.0).py(16.0).gap(10.0).show(|ui| {
                     if sheet.busy {
-                        label(ui, type_scale::SUB, p.text_secondary, "正在调用插件处理…");
+                        ui.row().w_fill().items_center().gap(8.0).show(|ui| {
+                            ui.spinner().size(13.0);
+                            label(ui, type_scale::SUB, p.text_secondary, "正在调用插件处理…");
+                        });
                     }
                     if let Some(err) = &sheet.error {
                         tone_banner(ui, p.error_soft, p.error, err);

@@ -8,7 +8,7 @@ use cpui_icons::IconName;
 use super::inspector::PluginInspectorState;
 use super::sources_sheet::SourcesDrawerState;
 use crate::ui::ShellView;
-use crate::ui::components::{c, label, pointer_on_hover, state_layer_hover};
+use crate::ui::components::{c, filter_chip, label};
 use crate::ui::state::LiveMatrix;
 use desktop_model::plugins::InstalledPluginRow;
 use desktop_model::shell::PluginSection;
@@ -128,7 +128,6 @@ impl ShellView {
             return;
         }
         let p = *self.palette();
-        let hover_bg = state_layer_hover(&p, false);
         let mut next_filter: Option<Option<String>> = None;
 
         ui.row()
@@ -143,67 +142,16 @@ impl ShellView {
             .gap(6.0)
             .show(|ui| {
                 label(ui, type_scale::SUB, p.text_secondary, "筛选插件来源：");
-
-                let all_active = active_source.is_none();
-                let (_, all_resp) = ui
-                    .row()
-                    .h(32.0)
-                    .px(12.0)
-                    .rounded(size::COMPACT_TRACK_RADIUS)
-                    .bg(c(if all_active {
-                        p.primary_container
-                    } else {
-                        p.surface_container_high
-                    }))
-                    .when(!all_active, |r| r.hover(|s| s.bg(hover_bg)))
-                    .items_center()
-                    .show_with_response(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            if all_active {
-                                p.on_primary_container
-                            } else {
-                                p.text_primary
-                            },
-                            "全部来源",
-                        );
-                    });
-                pointer_on_hover(ui, &all_resp);
-                if all_resp.clicked() {
+                if filter_chip(ui, &p, "全部来源", active_source.is_none()).clicked() {
                     next_filter = Some(None);
                 }
-
                 for src in &remote.sources {
                     let sid = src.source.clone();
                     let active = active_source == Some(sid.as_str());
-                    let (_, resp) = ui.key(format!("plugin-src-pill-{sid}"), |ui| {
-                        ui.row()
-                            .h(32.0)
-                            .px(12.0)
-                            .rounded(size::COMPACT_TRACK_RADIUS)
-                            .bg(c(if active {
-                                p.primary_container
-                            } else {
-                                p.surface_container_high
-                            }))
-                            .when(!active, |r| r.hover(|s| s.bg(hover_bg)))
-                            .items_center()
-                            .show_with_response(|ui| {
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    if active {
-                                        p.on_primary_container
-                                    } else {
-                                        p.text_primary
-                                    },
-                                    &sid,
-                                );
-                            })
+                    let clicked = ui.key(format!("plugin-src-pill-{sid}"), |ui| {
+                        filter_chip(ui, &p, &sid, active).clicked()
                     });
-                    pointer_on_hover(ui, &resp);
-                    if resp.clicked() {
+                    if clicked {
                         next_filter = Some(Some(sid));
                     }
                 }

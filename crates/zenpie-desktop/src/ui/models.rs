@@ -89,26 +89,31 @@ impl ModelsWindowState {
             .primary_pool
             .as_ref()
             .is_none_or(|kp| kp.keys.is_empty());
-        if !primary_empty {
+        if !primary_empty || group.variants.len() != 1 {
             return false;
         }
-        if auth_supports_api_key(&snap.active_auth) {
-            self.keys_tab
-                .open_add_form(snap.active_provider_id.clone(), Vec::new());
-            return true;
-        }
         let oauth_methods = login_methods(&snap.active_auth);
-        if !oauth_methods.is_empty() {
-            self.login_overlay.open(LoginTargetSpec {
-                plugin_id: snap.plugin_id.clone(),
-                provider_id: snap.active_provider_id.clone(),
-                provider_name: snap.active_name.clone(),
-                methods: oauth_methods,
-                method_labels: snap.active_auth_labels.clone(),
-            });
-            return true;
+        match (
+            auth_supports_api_key(&snap.active_auth),
+            oauth_methods.len(),
+        ) {
+            (true, 0) => {
+                self.keys_tab
+                    .open_add_form(snap.active_provider_id.clone(), Vec::new());
+                true
+            }
+            (false, 1) => {
+                self.login_overlay.open(LoginTargetSpec {
+                    plugin_id: snap.plugin_id.clone(),
+                    provider_id: snap.active_provider_id.clone(),
+                    provider_name: snap.active_name.clone(),
+                    methods: oauth_methods,
+                    method_labels: snap.active_auth_labels.clone(),
+                });
+                true
+            }
+            _ => false,
         }
-        false
     }
 }
 

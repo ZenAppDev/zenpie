@@ -95,7 +95,7 @@ impl McpDirectoryState {
                 let has_ep = guided.endpoint_idx < preview.endpoints.len();
 
                 scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
-                label(ui, type_scale::SUB, p.text_secondary, &preview.listing.description);
+                label(ui, type_scale::SUB, p.text_secondary, &preview.listing.description).w_fill();
                 if preview.endpoints.len() > 1 {
                     ui.row().w_fill().flex_wrap().gap(6.0).show(|ui| {
                         for (idx, ep) in preview.endpoints.iter().enumerate() {
@@ -140,23 +140,25 @@ impl McpDirectoryState {
                                 field,
                             );
                             ui.column().w_fill().gap(6.0).show(|ui| {
-                                ui.row().w_fill().flex_wrap().items_center().justify_between().gap(8.0).show(|ui| {
+                                ui.row().w_fill().items_center().justify_between().gap(8.0).show(|ui| {
                                     label(
                                         ui,
                                         type_scale::BODY,
                                         p.text_primary,
                                         format!("{}（{}）", field.name, if field.required { "必填" } else { "选填" }),
                                     )
-                                    .font_weight(weight(600));
+                                    .font_weight(weight(600))
+                                    .w_fill()
+                                    .truncate();
                                     if let Some(href) = console_url && ui.button("去官网获取密钥 ↗").ghost().clicked() {
                                         open_external_url(&href);
                                     }
                                 });
                                 if !field.description.trim().is_empty() {
-                                    label(ui, type_scale::SUB, p.text_secondary, &field.description);
+                                    label(ui, type_scale::SUB, p.text_secondary, &field.description).w_fill();
                                 }
                                 let val = guided.secret_values.entry(field.name.clone()).or_default();
-                                ui.text_input(val).password().revealable().placeholder(
+                                ui.text_input(val).password().revealable().w_fill().placeholder(
                                     if field.required { "必填密钥（自动加密存储）" } else { "选填密钥（留空则免密钥连接）" },
                                 );
                             });

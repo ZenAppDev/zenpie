@@ -21,6 +21,14 @@ pub enum WindowBackdrop {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WallpaperGradient {
+    pub angle: f32,
+    pub from: u32,
+    pub via: u32,
+    pub to: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShadowLayerSpec {
     pub offset_y: f32,
     pub blur: f32,
@@ -36,6 +44,12 @@ pub enum ThemePreset {
     GoogleGreen,
     GoogleIndigo,
     GoogleNeutral,
+    AuroraMint,
+    SunsetAmber,
+    SakuraRose,
+    OceanMist,
+    TwilightViolet,
+    ForestMoss,
 }
 
 impl<'de> Deserialize<'de> for ThemePreset {
@@ -46,11 +60,33 @@ impl<'de> Deserialize<'de> for ThemePreset {
 }
 
 impl ThemePreset {
+    pub const CLASSIC: &'static [Self] = &[
+        Self::GoogleBlue,
+        Self::GoogleGreen,
+        Self::GoogleIndigo,
+        Self::GoogleNeutral,
+    ];
+
+    pub const GRADIENTS: &'static [Self] = &[
+        Self::AuroraMint,
+        Self::OceanMist,
+        Self::TwilightViolet,
+        Self::SakuraRose,
+        Self::SunsetAmber,
+        Self::ForestMoss,
+    ];
+
     pub const ALL: &'static [Self] = &[
         Self::GoogleBlue,
         Self::GoogleGreen,
         Self::GoogleIndigo,
         Self::GoogleNeutral,
+        Self::AuroraMint,
+        Self::OceanMist,
+        Self::TwilightViolet,
+        Self::SakuraRose,
+        Self::SunsetAmber,
+        Self::ForestMoss,
     ];
 
     pub const fn as_key(self) -> &'static str {
@@ -59,6 +95,12 @@ impl ThemePreset {
             Self::GoogleGreen => "google_green",
             Self::GoogleIndigo => "google_indigo",
             Self::GoogleNeutral => "google_neutral",
+            Self::AuroraMint => "aurora_mint",
+            Self::SunsetAmber => "sunset_amber",
+            Self::SakuraRose => "sakura_rose",
+            Self::OceanMist => "ocean_mist",
+            Self::TwilightViolet => "twilight_violet",
+            Self::ForestMoss => "forest_moss",
         }
     }
 
@@ -70,6 +112,12 @@ impl ThemePreset {
             "google_green" | "green" => Some(Self::GoogleGreen),
             "google_indigo" | "indigo" => Some(Self::GoogleIndigo),
             "google_neutral" | "neutral" | "graphite" => Some(Self::GoogleNeutral),
+            "aurora_mint" | "aurora" | "mint" | "teal" => Some(Self::AuroraMint),
+            "sunset_amber" | "sunset" | "amber" => Some(Self::SunsetAmber),
+            "sakura_rose" | "sakura" | "rose" => Some(Self::SakuraRose),
+            "ocean_mist" | "ocean" | "sky" => Some(Self::OceanMist),
+            "twilight_violet" | "twilight" | "violet" => Some(Self::TwilightViolet),
+            "forest_moss" | "forest" | "moss" => Some(Self::ForestMoss),
             _ => None,
         }
     }
@@ -80,6 +128,12 @@ impl ThemePreset {
             Self::GoogleGreen => "Google 绿",
             Self::GoogleIndigo => "Gemini 靛紫",
             Self::GoogleNeutral => "纯净石墨",
+            Self::AuroraMint => "极光青岚",
+            Self::SunsetAmber => "落日琥珀",
+            Self::SakuraRose => "樱雾绯红",
+            Self::OceanMist => "海雾蔚蓝",
+            Self::TwilightViolet => "暮光紫岚",
+            Self::ForestMoss => "松林苔绿",
         }
     }
 
@@ -89,12 +143,17 @@ impl ThemePreset {
             Self::GoogleGreen => "Google Sage Green",
             Self::GoogleIndigo => "Gemini Indigo",
             Self::GoogleNeutral => "Google Neutral",
+            Self::AuroraMint => "Aurora Mint",
+            Self::SunsetAmber => "Sunset Amber",
+            Self::SakuraRose => "Sakura Rose",
+            Self::OceanMist => "Ocean Mist",
+            Self::TwilightViolet => "Twilight Violet",
+            Self::ForestMoss => "Forest Moss",
         }
     }
 
-    pub const fn preview_colors(self, dark: bool) -> (u32, u32, u32) {
-        let p = Palette::resolve(self, dark);
-        (p.sidebar, p.canvas, p.accent)
+    pub const fn wallpaper_gradient(self, dark: bool) -> Option<WallpaperGradient> {
+        Palette::resolve(self, dark).canvas_gradient
     }
 }
 
@@ -138,6 +197,7 @@ impl AppearanceMode {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub canvas: u32,
+    pub canvas_gradient: Option<WallpaperGradient>,
     pub sidebar: u32,
     pub elevated: u32,
     pub surface_container_low: u32,

@@ -10,7 +10,6 @@ pub use zenpie_x::ota::{
 };
 pub use zenpie_x::process::open_external_url;
 pub use zenpie_x::sync::{format_repo_slug, parse_repo_slug};
-pub use zenpie_x::system_font::has_exact_system_font;
 pub use zenpie_x::{now_unix_ms, now_unix_secs, percent_encode};
 
 pub fn hex_nibble(b: u8) -> Option<u8> {
@@ -20,22 +19,4 @@ pub fn hex_nibble(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
-}
-
-pub fn json_to_string_pretty<T: serde::Serialize + ?Sized>(value: &T) -> Result<String, String> {
-    zenpie_x::json::to_string_pretty(value).map_err(|e| e.to_string())
-}
-
-pub fn json_from_str<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
-    zenpie_x::json::from_str(raw).map_err(|e| e.to_string())
-}
-
-pub fn json_from_value<T: serde::de::DeserializeOwned>(
-    value: serde_json::Value,
-) -> Result<T, String> {
-    zenpie_x::json::from_value(value).map_err(|e| e.to_string())
-}
-
-pub fn json_to_value<T: serde::Serialize>(value: T) -> Result<serde_json::Value, String> {
-    zenpie_x::json::to_value(value).map_err(|e| e.to_string())
 }

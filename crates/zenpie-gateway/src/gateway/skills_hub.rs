@@ -138,7 +138,10 @@ async fn adopt_external(
     Json(req): Json<AdoptExternalSkillRequest>,
 ) -> AdminResult<AdoptExternalSkillResult> {
     let host = s.require_local_host()?;
-    let out = host.adopt_external_skill(req).map_err(host_err)?;
+    let out = tokio::task::spawn_blocking(move || host.adopt_external_skill(req))
+        .await
+        .map_err(|e| AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string()))?
+        .map_err(host_err)?;
     s.emit("skills.changed", json!({"adopted": out.id}));
     Ok(Json(out))
 }

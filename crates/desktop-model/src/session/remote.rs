@@ -80,26 +80,13 @@ fn peer_online_state(health: PeerHealth) -> Option<bool> {
     }
 }
 
-fn build_remote_client(
-    normalized_admin: &str,
-    admin_key: &str,
-    http_template: Option<&AdminClient>,
-) -> Result<AdminClient, String> {
-    match http_template {
-        Some(base) => Ok(base.with_shared_http(normalized_admin, admin_key)),
-        None => AdminClient::new(normalized_admin, admin_key)
-            .map_err(|e| format!("无法初始化服务器连接：{e}")),
-    }
-}
-
 async fn probe_status(
     admin_url: &str,
     admin_key: &str,
-    http_template: Option<&AdminClient>,
 ) -> Result<(String, AdminClient, Status, u64), String> {
     let (normalized_admin, _) = derive_endpoints(admin_url, None, None)
         .map_err(|e| format!("服务器地址格式不正确：{e}"))?;
-    let client = build_remote_client(&normalized_admin, admin_key, http_template)?;
+    let client = AdminClient::for_remote(&normalized_admin, admin_key);
     let started = Instant::now();
     let status = match tokio::time::timeout(Duration::from_secs(6), client.status()).await {
         Ok(Ok(s)) => s,
@@ -114,16 +101,11 @@ async fn probe_status(
     Ok((normalized_admin, client, status, latency_ms))
 }
 
-async fn issue_forwarding_key(
-    local_admin: &AdminClient,
-    admin_url: &str,
-    admin_key: &str,
-) -> Option<String> {
+async fn issue_forwarding_key(admin_url: &str, admin_key: &str) -> Option<String> {
     let normalized = derive_endpoints(admin_url, None, None)
         .map(|(adm, _)| adm)
         .unwrap_or_else(|_| admin_url.trim().trim_end_matches('/').to_string());
-    local_admin
-        .with_shared_http(normalized.as_str(), admin_key.trim())
+    AdminClient::for_remote(normalized.as_str(), admin_key.trim())
         .add_api_key(&NewKeyRequest {
             label: "desktop-local-forwarding".into(),
             ..NewKeyRequest::default()
@@ -183,16 +165,12 @@ fn default_server_name_from_url(url: &str) -> String {
         .to_string()
 }
 
-pub async fn probe_remote_health(
-    admin_url: &str,
-    admin_key: &str,
-    http_template: Option<&AdminClient>,
-) -> RemoteHealthEntry {
+pub async fn probe_remote_health(admin_url: &str, admin_key: &str) -> RemoteHealthEntry {
     let (clean_url, clean_key) = (admin_url.trim().trim_end_matches('/'), admin_key.trim());
     if clean_url.is_empty() || clean_key.is_empty() {
         return RemoteHealthEntry::offline("未配置远程服务器管理接口地址或管理密钥");
     }
-    match probe_status(clean_url, clean_key, http_template).await {
+    match probe_status(clean_url, clean_key).await {
         Ok((_, _, status, latency_ms)) => RemoteHealthEntry {
             online: true,
             latency_ms: Some(latency_ms),
@@ -206,7 +184,6 @@ pub async fn probe_remote_health(
 pub async fn probe_remote_server(
     admin_url: &str,
     admin_key: &str,
-    http_template: Option<&AdminClient>,
 ) -> Result<RemoteProbeReport, String> {
     let (clean_url, clean_key) = (admin_url.trim().trim_end_matches('/'), admin_key.trim());
     if clean_url.is_empty() {
@@ -215,8 +192,7 @@ pub async fn probe_remote_server(
     if clean_key.is_empty() {
         return Err("请填写管理密钥（zpa_...），或粘贴完整 zenpie://connect 配对串".into());
     }
-    let (normalized_admin, client, status, latency_ms) =
-        probe_status(clean_url, clean_key, http_template).await?;
+    let (normalized_admin, client, status, latency_ms) = probe_status(clean_url, clean_key).await?;
     let inference_url = resolve_reachable_inference_url(&normalized_admin, &status.inference_addr);
     let zone = if status.zone != NetworkZone::Local {
         status.zone
@@ -257,7 +233,7 @@ pub async fn connect_remote_server(
     local_admin: &AdminClient,
     req: ConnectRemoteRequest,
 ) -> Result<ConnectedRemoteOutcome, String> {
-    let probe = probe_remote_server(&req.admin_url, &req.admin_key, Some(local_admin)).await?;
+    let probe = probe_remote_server(&req.admin_url, &req.admin_key).await?;
     let inference_url = if req.inference_url.trim().is_empty() {
         probe.inference_url.clone()
     } else {
@@ -307,7 +283,7 @@ pub async fn connect_remote_server(
         let api_key_for_peer = if provided_key.is_some() || already_exists {
             provided_key
         } else {
-            issue_forwarding_key(local_admin, &probe.admin_url, &req.admin_key).await
+            issue_forwarding_key(&probe.admin_url, &req.admin_key).await
         };
         let allow_http = req.allow_insecure_http || inference_url.starts_with("http://");
         let peer_res = if already_exists {
@@ -499,7 +475,7 @@ pub async fn update_remote_server(
         let resolved_api_key = match api_key_opt {
             Some(secret) => Some(secret),
             None if req.enabled => match saved_record.as_ref().and_then(record_admin_creds) {
-                Some((url, key)) => issue_forwarding_key(local_admin, url, key).await,
+                Some((url, key)) => issue_forwarding_key(url, key).await,
                 None => None,
             },
             None => None,
@@ -533,9 +509,9 @@ pub async fn update_remote_server(
     }
 
     let health = match saved_record.as_ref().and_then(record_admin_creds) {
-        Some((url, key)) => Some(
-            RemoteHealthEntry::from_probe(probe_remote_server(url, key, Some(local_admin)).await).0,
-        ),
+        Some((url, key)) => {
+            Some(RemoteHealthEntry::from_probe(probe_remote_server(url, key).await).0)
+        }
         None => None,
     };
     Ok(UpdatedRemoteOutcome {
@@ -612,20 +588,14 @@ pub fn build_workspace_summaries(
 
 pub async fn probe_all_managed_servers(
     managed: &[DesktopNodeRecord],
-    http_template: Option<&AdminClient>,
 ) -> BTreeMap<String, RemoteHealthEntry> {
     let handles: Vec<_> = managed
         .iter()
         .filter_map(|rec| {
             let (url, key) = record_admin_creds(rec)?;
-            let (id, url, key, tpl) = (
-                rec.id.clone(),
-                url.to_string(),
-                key.to_string(),
-                http_template.cloned(),
-            );
+            let (id, url, key) = (rec.id.clone(), url.to_string(), key.to_string());
             Some(tokio::spawn(async move {
-                (id, probe_remote_health(&url, &key, tpl.as_ref()).await)
+                (id, probe_remote_health(&url, &key).await)
             }))
         })
         .collect();
@@ -640,22 +610,20 @@ pub async fn probe_all_managed_servers(
 
 pub fn spawn_initial_managed_probes(
     managed: &[DesktopNodeRecord],
-    http_template: &AdminClient,
     probe_tx: &UnboundedSender<(String, RemoteHealthEntry)>,
 ) {
     for rec in managed {
         let Some((url, key)) = record_admin_creds(rec) else {
             continue;
         };
-        let (id, url, key, tpl, tx) = (
+        let (id, url, key, tx) = (
             rec.id.clone(),
             url.to_string(),
             key.to_string(),
-            http_template.clone(),
             probe_tx.clone(),
         );
         tokio::spawn(async move {
-            let _ = tx.send((id, probe_remote_health(&url, &key, Some(&tpl)).await));
+            let _ = tx.send((id, probe_remote_health(&url, &key).await));
         });
     }
 }
@@ -674,9 +642,8 @@ pub async fn handle_probe_managed_server(
     match rt.managed_nodes.iter().find(|r| r.id == id).cloned() {
         Some(rec) => match record_admin_creds(&rec) {
             Some((url, key)) => {
-                let (entry, rep) = RemoteHealthEntry::from_probe(
-                    probe_remote_server(url, key, Some(&rt.local_admin)).await,
-                );
+                let (entry, rep) =
+                    RemoteHealthEntry::from_probe(probe_remote_server(url, key).await);
                 let err_msg = entry.last_error.clone();
                 rt.remote_health.insert(id.clone(), entry);
                 rt.emit_workspace_state(tx);
@@ -755,9 +722,7 @@ pub async fn handle_probe_peer(
                 && let Some(rec) = rt.managed_nodes.iter().find(|r| r.id == id).cloned()
                 && let Some((url, key)) = record_admin_creds(&rec)
             {
-                let (entry, _) = RemoteHealthEntry::from_probe(
-                    probe_remote_server(url, key, Some(&rt.local_admin)).await,
-                );
+                let (entry, _) = RemoteHealthEntry::from_probe(probe_remote_server(url, key).await);
                 rt.remote_health.insert(id.clone(), entry);
             }
             let _ = tx.send(Update::Notice(format!(

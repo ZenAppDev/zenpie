@@ -446,8 +446,7 @@ impl ResolvedProxy {
         Some(parts.join("; "))
     }
 
-    #[must_use]
-    pub fn effective_proxy_for_url(&self, target_url: &str) -> Option<String> {
+    pub(crate) fn raw_proxy_for_url(&self, target_url: &str) -> Option<&str> {
         if !self.has_proxy() {
             return None;
         }
@@ -455,12 +454,16 @@ impl ResolvedProxy {
         if url_bypassed_by_no_proxy(self.no_proxy.as_deref(), &parsed) {
             return None;
         }
-        let raw = match parsed.scheme() {
+        match parsed.scheme() {
             "http" => self.http.as_deref().or(self.all.as_deref()),
             "https" => self.https.as_deref().or(self.all.as_deref()),
             _ => None,
-        }?;
-        Some(redact_proxy_url(raw))
+        }
+    }
+
+    #[must_use]
+    pub fn effective_proxy_for_url(&self, target_url: &str) -> Option<String> {
+        self.raw_proxy_for_url(target_url).map(redact_proxy_url)
     }
 }
 

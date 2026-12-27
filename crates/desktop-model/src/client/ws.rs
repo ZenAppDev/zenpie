@@ -1,28 +1,18 @@
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use flate2::Compression;
-use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
 use futures_util::{SinkExt, StreamExt};
-use reqwest::{StatusCode, Version};
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::handshake::client::generate_key;
-use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
-use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use zenpie_api::{
-    ADMIN_HEADER, ApiError, Event, WS_ENVELOPE_GZIP, WS_ENVELOPE_RAW, WS_MAX_FRAME_BYTES,
-    WsClientFrame, WsServerFrame, decode_ws_server_frame, encode_ws_client_frame, paths,
+    ApiError, Event, WsClientFrame, WsServerFrame, decode_ws_server_frame, encode_ws_client_frame,
 };
+use zenpie_x::ws_rpc::{WsDialError, dial_admin_ws, pack_wire, unpack_wire};
 
-use super::{ClientError, http_err};
+use super::ClientError;
 
-const MIN_COMPRESS_BYTES: usize = 1024;
 const MAX_BUFFERED_EVENTS: usize = 64;
 const OUT_CHANNEL_CAP: usize = 256;
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(45);
@@ -31,10 +21,18 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 type PendingMap = HashMap<u64, oneshot::Sender<Result<(u16, Vec<u8>), ClientError>>>;
 
 #[derive(Debug)]
-pub(super) enum WsConnectError {
-    Fallback,
-    Auth(ClientError),
-    Transport(ClientError),
+pub struct EventStream {
+    rx: mpsc::UnboundedReceiver<Result<Event, ClientError>>,
+}
+
+impl EventStream {
+    pub(super) fn new(rx: mpsc::UnboundedReceiver<Result<Event, ClientError>>) -> Self {
+        Self { rx }
+    }
+
+    pub async fn next(&mut self) -> Option<Result<Event, ClientError>> {
+        self.rx.recv().await
+    }
 }
 
 enum EventSink {
@@ -58,7 +56,7 @@ struct WsMuxState {
 pub(super) struct WsMux {
     base: String,
     admin_key: String,
-    ws_http: reqwest::Client,
+    use_proxy: bool,
     connect_lock: tokio::sync::Mutex<()>,
     inner: Arc<Mutex<WsMuxState>>,
 }
@@ -69,58 +67,29 @@ impl std::fmt::Debug for WsMux {
     }
 }
 
-pub(super) fn build_ws_http_client(use_proxy: bool) -> Result<reqwest::Client, ClientError> {
-    let tls = zenpie_x::tls::client_config_http1_with_options(true, true, &[], false)
-        .map_err(|e| ClientError::Http(e.to_string()))?;
-    let mut b = reqwest::Client::builder()
-        .use_preconfigured_tls(tls)
-        .http1_only()
-        .connect_timeout(Duration::from_secs(5))
-        .tcp_keepalive(Some(Duration::from_secs(15)));
-    if !use_proxy {
-        b = b.no_proxy();
+impl Drop for WsMux {
+    fn drop(&mut self) {
+        self.disconnect();
     }
-    b.build().map_err(|e| http_err(&e))
 }
 
-fn pack_wire(raw: Vec<u8>) -> Vec<u8> {
-    if raw.len() >= MIN_COMPRESS_BYTES {
-        let mut encoder = GzEncoder::new(Vec::with_capacity(raw.len() / 2), Compression::fast());
-        if encoder.write_all(&raw).is_ok()
-            && let Ok(compressed) = encoder.finish()
-            && compressed.len() + 1 < raw.len()
-        {
-            let mut out = Vec::with_capacity(1 + compressed.len());
-            out.push(WS_ENVELOPE_GZIP);
-            out.extend_from_slice(&compressed);
-            return out;
-        }
-    }
-    let mut out = Vec::with_capacity(1 + raw.len());
-    out.push(WS_ENVELOPE_RAW);
-    out.extend_from_slice(&raw);
-    out
-}
-
-fn unpack_wire(data: &[u8]) -> Result<Vec<u8>, String> {
-    let (&flag, payload) = data
-        .split_first()
-        .ok_or_else(|| "empty ws frame".to_string())?;
-    match flag {
-        WS_ENVELOPE_RAW => Ok(payload.to_vec()),
-        WS_ENVELOPE_GZIP => {
-            let limit = u64::try_from(WS_MAX_FRAME_BYTES).unwrap_or(u64::MAX);
-            let mut decoder = GzDecoder::new(payload).take(limit.saturating_add(1));
-            let mut decoded = Vec::with_capacity(payload.len().saturating_mul(2).min(64 * 1024));
-            decoder
-                .read_to_end(&mut decoded)
-                .map_err(|e| format!("gzip decode failed: {e}"))?;
-            if decoded.len() > WS_MAX_FRAME_BYTES {
-                return Err("decompressed frame exceeds limit".to_string());
-            }
-            Ok(decoded)
-        }
-        _ => Err(format!("unknown ws envelope flag: {flag}")),
+fn map_dial_error(err: WsDialError) -> ClientError {
+    match err {
+        WsDialError::Auth {
+            status,
+            code,
+            message,
+        } => ClientError::Api {
+            status,
+            code,
+            message,
+        },
+        WsDialError::HandshakeStatus(status) => ClientError::Api {
+            status,
+            code: "ws_upgrade_failed".into(),
+            message: format!("WebSocket 握手失败（HTTP {status}）"),
+        },
+        WsDialError::Transport(msg) => ClientError::Http(msg),
     }
 }
 
@@ -188,11 +157,11 @@ fn decode_response(status: u16, bytes: Vec<u8>) -> Result<Vec<u8>, ClientError> 
 }
 
 impl WsMux {
-    pub(super) fn new(base: &str, admin_key: &str, ws_http: reqwest::Client) -> Self {
+    pub(super) fn new(base: &str, admin_key: &str, use_proxy: bool) -> Self {
         Self {
             base: base.to_string(),
             admin_key: admin_key.to_string(),
-            ws_http,
+            use_proxy,
             connect_lock: tokio::sync::Mutex::new(()),
             inner: Arc::new(Mutex::new(WsMuxState { active: None })),
         }
@@ -206,7 +175,7 @@ impl WsMux {
             .is_some_and(|a| !a.out_tx.is_closed() && !a.driver.is_finished())
     }
 
-    pub(super) async fn connect(&self) -> Result<(), WsConnectError> {
+    pub(super) async fn connect(&self) -> Result<(), ClientError> {
         if self.is_connected() {
             return Ok(());
         }
@@ -217,46 +186,10 @@ impl WsMux {
         self.dial_locked().await
     }
 
-    async fn dial_locked(&self) -> Result<(), WsConnectError> {
-        let key = generate_key();
-        let expected_accept = derive_accept_key(key.as_bytes());
-        let resp = self
-            .ws_http
-            .get(format!("{}{}", self.base, paths::WS))
-            .version(Version::HTTP_11)
-            .header(ADMIN_HEADER, &self.admin_key)
-            .header("connection", "upgrade")
-            .header("upgrade", "websocket")
-            .header("sec-websocket-version", "13")
-            .header("sec-websocket-key", &key)
-            .timeout(CONNECT_TIMEOUT)
-            .send()
+    async fn dial_locked(&self) -> Result<(), ClientError> {
+        let ws_stream = dial_admin_ws(&self.base, &self.admin_key, self.use_proxy, CONNECT_TIMEOUT)
             .await
-            .map_err(|e| WsConnectError::Transport(http_err(&e)))?;
-        if resp.status() == StatusCode::UNAUTHORIZED {
-            return Err(WsConnectError::Auth(ClientError::Api {
-                status: 401,
-                code: "unauthorized".into(),
-                message: "缺少管理密钥或密钥无效".into(),
-            }));
-        }
-        if resp.status() != StatusCode::SWITCHING_PROTOCOLS {
-            return Err(WsConnectError::Fallback);
-        }
-        let accept_ok = resp
-            .headers()
-            .get("sec-websocket-accept")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.trim() == expected_accept);
-        if !accept_ok {
-            return Err(WsConnectError::Fallback);
-        }
-        let upgraded = resp.upgrade().await.map_err(|_| WsConnectError::Fallback)?;
-        let ws_cfg = WebSocketConfig::default()
-            .max_message_size(Some(WS_MAX_FRAME_BYTES))
-            .max_frame_size(Some(WS_MAX_FRAME_BYTES));
-        let ws_stream =
-            WebSocketStream::from_raw_socket(upgraded, Role::Client, Some(ws_cfg)).await;
+            .map_err(map_dial_error)?;
         let (mut sink, mut stream) = ws_stream.split();
         let (out_tx, mut out_rx) = mpsc::channel::<Message>(OUT_CHANNEL_CAP);
         let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
@@ -334,7 +267,7 @@ impl WsMux {
 
     pub(super) async fn subscribe_events(
         &self,
-    ) -> Result<mpsc::UnboundedReceiver<Result<Event, ClientError>>, WsConnectError> {
+    ) -> Result<mpsc::UnboundedReceiver<Result<Event, ClientError>>, ClientError> {
         self.connect().await?;
         let event_sink = {
             let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -342,7 +275,7 @@ impl WsMux {
                 .active
                 .as_ref()
                 .map(|a| Arc::clone(&a.event_sink))
-                .ok_or(WsConnectError::Fallback)?
+                .ok_or_else(|| ClientError::Http("WebSocket 连接已断开".into()))?
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let mut sink_guard = event_sink.lock().unwrap_or_else(PoisonError::into_inner);
@@ -358,54 +291,76 @@ impl WsMux {
         Ok(rx)
     }
 
+    #[allow(clippy::type_complexity)]
+    fn begin_request(
+        &self,
+    ) -> Option<(
+        u64,
+        mpsc::Sender<Message>,
+        Arc<Mutex<PendingMap>>,
+        oneshot::Receiver<Result<(u16, Vec<u8>), ClientError>>,
+    )> {
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let active = guard.active.as_ref()?;
+        if active.out_tx.is_closed() || active.driver.is_finished() {
+            return None;
+        }
+        let id = active.id_seq.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        active
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, tx);
+        Some((id, active.out_tx.clone(), Arc::clone(&active.pending), rx))
+    }
+
     pub(super) async fn request(
         &self,
         method: &str,
         path: &str,
         body: Vec<u8>,
         timeout: Duration,
-    ) -> Option<Result<Vec<u8>, ClientError>> {
-        let (id, out_tx, pending, rx) = {
-            let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            let active = guard.active.as_ref()?;
-            if active.out_tx.is_closed() || active.driver.is_finished() {
-                return None;
-            }
-            let id = active.id_seq.fetch_add(1, Ordering::Relaxed);
-            let (tx, rx) = oneshot::channel();
-            active
-                .pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(id, tx);
-            (id, active.out_tx.clone(), Arc::clone(&active.pending), rx)
-        };
-        let raw = encode_ws_client_frame(&WsClientFrame::Request {
-            id,
-            method: method.to_string(),
-            path: path.to_string(),
-            body,
-        });
-        let msg = Message::Binary(pack_wire(raw).into());
-        if out_tx.send(msg).await.is_err() {
-            pending
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&id);
-            return None;
-        }
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(Ok((status, bytes)))) => Some(decode_response(status, bytes)),
-            Ok(Ok(Err(e))) => Some(Err(e)),
-            Ok(Err(_)) => Some(Err(ClientError::Http("WebSocket 连接已断开".into()))),
-            Err(_) => {
+    ) -> Result<Vec<u8>, ClientError> {
+        for attempt in 0..2 {
+            self.connect().await?;
+            let Some((id, out_tx, pending, rx)) = self.begin_request() else {
+                if attempt == 0 {
+                    continue;
+                }
+                return Err(ClientError::Http("WebSocket 连接已断开".into()));
+            };
+            let raw = encode_ws_client_frame(&WsClientFrame::Request {
+                id,
+                method: method.to_string(),
+                path: path.to_string(),
+                body: body.clone(),
+            });
+            let msg = Message::Binary(pack_wire(raw).into());
+            if out_tx.send(msg).await.is_err() {
                 pending
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .remove(&id);
-                Some(Err(ClientError::Http("请求超时".into())))
+                if attempt == 0 {
+                    continue;
+                }
+                return Err(ClientError::Http("WebSocket 连接已断开".into()));
             }
+            return match tokio::time::timeout(timeout, rx).await {
+                Ok(Ok(Ok((status, bytes)))) => decode_response(status, bytes),
+                Ok(Ok(Err(e))) => Err(e),
+                Ok(Err(_)) => Err(ClientError::Http("WebSocket 连接已断开".into())),
+                Err(_) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&id);
+                    Err(ClientError::Http("请求超时".into()))
+                }
+            };
         }
+        Err(ClientError::Http("WebSocket 连接已断开".into()))
     }
 
     pub(super) fn disconnect(&self) {

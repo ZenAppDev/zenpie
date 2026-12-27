@@ -13,31 +13,21 @@ use desktop_model::matrix::{
 use desktop_model::pages::Status;
 use std::collections::BTreeSet;
 use zenpie_api::{McpServerInfo, PeerHealth, ReflectedToolInfo};
-use zenpie_decl::{Assignment, LoadMode};
+use zenpie_decl::{Assignment, LoadMode, Targets};
 
-pub const TABLE_LOAD_MODE_COL_W: f32 = 84.0;
-pub const TABLE_SWITCH_COL_W: f32 = 72.0;
-pub const TABLE_ROW_PX: f32 = 20.0;
-
-pub fn responsive_agent_col_w(viewport_w: f32, agent_count: usize) -> f32 {
-    if agent_count == 0 {
-        return 104.0;
-    }
-    let reserved = 240.0
-        + 48.0
-        + 2.0 * TABLE_ROW_PX
-        + 180.0
-        + TABLE_LOAD_MODE_COL_W
-        + TABLE_SWITCH_COL_W
-        + 48.0;
-    let avail = (viewport_w - reserved).max(agent_count as f32 * 64.0);
-    (avail / agent_count as f32).floor().clamp(64.0, 104.0)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignedEntryKind {
+    McpServer,
+    ToolPlugin,
+    RemotePeer,
+    Skill,
 }
 
 #[derive(Clone)]
 pub struct DisplayGridRow {
     pub row_id: String,
     pub underlying_rows: Vec<MatrixRow>,
+    pub kind: AssignedEntryKind,
     pub icon: IconName,
     pub title: String,
     pub source_chip: String,
@@ -49,7 +39,10 @@ pub struct DisplayGridRow {
     pub is_unassigned: bool,
     pub enabled: bool,
     pub load_mode: LoadMode,
+    pub is_global_targets: bool,
     pub is_detached_peer: bool,
+    pub oauth_needs_login: bool,
+    pub tool_plugin_id: Option<String>,
 }
 
 pub fn matches_terms(query: &str, fields: &[&str]) -> bool {
@@ -208,9 +201,11 @@ pub fn compute_display_rows(
                     };
                     let summary_line = reflected_tool_summary(t_pid, &plugin_tools);
                     let merged_unassigned = assignment_is_unassigned(&merged, &col_ids);
+                    let is_global_targets = matches!(merged.targets, Targets::Global);
                     out.push(DisplayGridRow {
                         row_id: canonical_id,
                         underlying_rows: normalized_underlying,
+                        kind: AssignedEntryKind::ToolPlugin,
                         icon,
                         title: merged.label,
                         source_chip,
@@ -222,7 +217,10 @@ pub fn compute_display_rows(
                         is_unassigned: merged_unassigned,
                         enabled: merged.enabled,
                         load_mode: merged.load_mode,
+                        is_global_targets,
                         is_detached_peer: false,
+                        oauth_needs_login: false,
+                        tool_plugin_id: Some(t_pid.to_string()),
                     });
                 } else if let Some((peer_id, service_id)) = parse_peer_service_assignment_id(id) {
                     let active_match = find_peer_service(&props.peers, peer_id, service_id);
@@ -311,11 +309,12 @@ pub fn compute_display_rows(
                     let icon = if service_id.starts_with(TOOL_PREFIX) {
                         IconName::Wrench
                     } else {
-                        IconName::Server
+                        IconName::Cloud
                     };
                     out.push(DisplayGridRow {
                         row_id: row.assignment.id.clone(),
                         underlying_rows: vec![row.clone()],
+                        kind: AssignedEntryKind::RemotePeer,
                         icon,
                         title: display_title,
                         source_chip: format!("远程 · {peer_name}"),
@@ -327,7 +326,10 @@ pub fn compute_display_rows(
                         is_unassigned,
                         enabled: row.assignment.enabled,
                         load_mode: row.assignment.load_mode,
+                        is_global_targets: matches!(row.assignment.targets, Targets::Global),
                         is_detached_peer: detached,
+                        oauth_needs_login: false,
+                        tool_plugin_id: None,
                     });
                 } else if id.starts_with(PEER_PREFIX) {
                     continue;
@@ -339,6 +341,9 @@ pub fn compute_display_rows(
                     let oauth_issue = srv
                         .and_then(|s| s.oauth.as_ref())
                         .and_then(|o| mcp_oauth_row_status(o, now_secs));
+                    let oauth_needs_login = srv
+                        .and_then(|s| s.oauth.as_ref())
+                        .is_some_and(|o| o.enabled && (!o.signed_in || o.dead));
                     let oauth_signed_in = srv
                         .and_then(|s| s.oauth.as_ref())
                         .is_some_and(|o| o.signed_in && !o.dead);
@@ -375,10 +380,16 @@ pub fn compute_display_rows(
                     let summary_line = srv
                         .map(zenpie_api::McpServerInfo::endpoint)
                         .unwrap_or_else(|| row.assignment.id.clone());
+                    let icon = if srv.is_some_and(|s| s.command.is_some()) {
+                        IconName::Terminal
+                    } else {
+                        IconName::Server
+                    };
                     out.push(DisplayGridRow {
                         row_id: row.assignment.id.clone(),
                         underlying_rows: vec![row.clone()],
-                        icon: IconName::Server,
+                        kind: AssignedEntryKind::McpServer,
+                        icon,
                         title,
                         source_chip: source_chip.to_string(),
                         source_is_accent,
@@ -389,7 +400,10 @@ pub fn compute_display_rows(
                         is_unassigned,
                         enabled: row.assignment.enabled,
                         load_mode: row.assignment.load_mode,
+                        is_global_targets: matches!(row.assignment.targets, Targets::Global),
                         is_detached_peer: false,
+                        oauth_needs_login,
+                        tool_plugin_id: None,
                     });
                 }
             }
@@ -415,7 +429,12 @@ pub fn compute_display_rows(
                 out.push(DisplayGridRow {
                     row_id: row.assignment.id.clone(),
                     underlying_rows: vec![row.clone()],
-                    icon: IconName::FileText,
+                    kind: AssignedEntryKind::Skill,
+                    icon: if meta.is_remote() {
+                        IconName::Sparkle
+                    } else {
+                        IconName::FileText
+                    },
                     title,
                     source_chip,
                     source_is_accent,
@@ -426,7 +445,10 @@ pub fn compute_display_rows(
                     is_unassigned,
                     enabled: row.assignment.enabled,
                     load_mode: row.assignment.load_mode,
+                    is_global_targets: matches!(row.assignment.targets, Targets::Global),
                     is_detached_peer: false,
+                    oauth_needs_login: false,
+                    tool_plugin_id: None,
                 });
             }
         }
@@ -498,9 +520,9 @@ impl MatrixWorkbenchState {
                     empty_state_card(
                         ui,
                         p,
-                        IconName::FileText,
+                        IconName::Sparkle,
                         "还没有纳入 ZenPie 共管的技能",
-                        "点击上方「审阅并纳管」在弹窗中批量接管本机已有技能，或前往「技能市场」/ 点击「手动添加」导入 GitHub 仓库。",
+                        "点击上方「审阅并纳管」批量接管本机已有技能，或前往「精选市场」一键挑选常用开源技能。",
                         |ui| {
                             ui.row().flex_wrap().items_center().gap(10.0).show(|ui| {
                                 let review_label = if ext_count > 0 {
@@ -511,7 +533,12 @@ impl MatrixWorkbenchState {
                                 if ui.button(review_label).primary().clicked() {
                                     open_external_drawer = true;
                                 }
-                                if ui.button("浏览市场").outline().clicked() {
+                                if ui
+                                    .button("浏览精选市场")
+                                    .icon(IconName::Sparkle)
+                                    .outline()
+                                    .clicked()
+                                {
                                     switch_to_directory = true;
                                 }
                                 if ui.button("手动添加").ghost().clicked() {
@@ -530,29 +557,34 @@ impl MatrixWorkbenchState {
                         ui,
                         p,
                         if cap == Capability::Skills {
-                            IconName::FileText
+                            IconName::Sparkle
                         } else {
                             IconName::Server
                         },
                         if cap == Capability::Skills {
-                            "还没有添加任何技能"
+                            "还没有安装任何技能"
                         } else {
-                            "还没有添加任何 MCPs"
+                            "还没有配置任何 MCPs"
                         },
                         if cap == Capability::Skills {
                             if props.workspace_is_local {
-                                "前往「技能市场」一键浏览精选开源技能与社区目录，或点击「手动添加」粘贴 owner/repo 仓库地址。"
+                                "前往「精选市场」浏览官方精选与社区技能并安全审阅安装，或点击「手动添加」导入任意 GitHub 仓库。"
                             } else {
-                                "当前远程服务器尚未安装任何技能。可在「技能市场」挑选并审阅后安装到该服务器，或点击「手动添加」粘贴 owner/repo 仓库地址。"
+                                "当前远程服务器尚未安装任何技能。可在「精选市场」审阅安装到该服务器，或点击「手动添加」导入仓库。"
                             }
                         } else if props.workspace_is_local {
-                            "默认不预装任何 MCPs。可在「MCP市场」按需添加远程 MCPs、点击「手动添加」粘贴 HTTP/stdio 配置，或在「插件管理」安装工具插件后自动出现在此列表。"
+                            "默认不预装外部 MCPs。前往「精选市场」一键接入 GitHub、Context7、Notion、Figma 等精选服务，或点击「手动添加」粘贴配置。"
                         } else {
-                            "当前远程服务器尚未添加任何 MCPs。可在「MCP市场」添加 HTTP / SSE 远程 MCPs，或点击「手动添加」粘贴远程服务配置。"
+                            "当前远程服务器尚未配置任何 MCPs。可在「精选市场」添加 HTTP / SSE 远程服务，或点击「手动添加」导入配置。"
                         },
                         |ui| {
                             ui.row().items_center().gap(10.0).show(|ui| {
-                                if ui.button("浏览市场").primary().clicked() {
+                                if ui
+                                    .button("浏览精选市场")
+                                    .icon(IconName::Sparkle)
+                                    .primary()
+                                    .clicked()
+                                {
                                     switch_to_directory = true;
                                 }
                                 if ui.button("手动添加").outline().clicked() {

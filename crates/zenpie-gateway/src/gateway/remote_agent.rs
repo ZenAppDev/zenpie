@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
@@ -7,12 +7,11 @@ use crate::gateway::Json;
 use axum::Router;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get};
 use serde_json::{Value, json};
 use zenpie_api::{
-    AgentPoliciesDto, AgentRulesDto, Assignment, InstallRemoteSkillRequest,
-    RemoteSkillMarkdownResponse, RemoteSkillSummary, RemoteSkillsResponse,
-    UpdateRemoteSkillAssignmentsRequest, paths,
+    AgentPoliciesDto, AgentRulesDto, Assignment, RemoteSkillMarkdownResponse, RemoteSkillSummary,
+    RemoteSkillsResponse, paths,
 };
 use zenpie_host::Slot;
 use zenpie_x::sync::{canonical_json_bytes, normalize_lf};
@@ -21,9 +20,7 @@ use zenpie_x::{atomic_write, atomic_write_restricted};
 use super::Shared;
 use super::admin::{AdminError, AdminResult};
 
-const MAX_SKILL_FILES: usize = 128;
 const MAX_SKILL_FILE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SKILL_BUNDLE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SKILL_WALK_DEPTH: usize = 16;
 const MAX_SKILL_WALK_ENTRIES: usize = 1024;
 
@@ -71,9 +68,6 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
             paths::AGENT_POLICIES,
             get(get_agent_policies).put(put_agent_policies),
         )
-        .route(paths::SKILLS, get(list_skills))
-        .route(paths::SKILLS_ASSIGNMENTS, put(put_skill_assignments))
-        .route(paths::SKILLS_INSTALL, post(install_skill))
         .route("/api/v1/skills/{id}", delete(delete_skill))
         .route("/api/v1/skills/{id}/markdown", get(get_skill_markdown))
 }
@@ -312,6 +306,9 @@ fn resolve_skills_plugin_id_with_lock(
         return Some(pid);
     }
     if let Some(pid) = settings_map.iter().find_map(|(pid, v)| {
+        if pid.trim().is_empty() {
+            return None;
+        }
         let def = v.get("default")?.as_object()?;
         (def.get("skills").is_some_and(Value::is_array)
             || def.get("assignments").is_some_and(Value::is_array))
@@ -339,7 +336,7 @@ pub(crate) fn resolve_skills_plugin_id_from_disk(s: &Shared) -> Option<String> {
     resolve_skills_plugin_id(s, &settings_map)
 }
 
-fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse, AdminError> {
+pub(crate) fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse, AdminError> {
     let settings_map = read_agent_settings_map(s)?;
     let lock_val = read_skills_lock(s);
     let resolved_pid = resolve_skills_plugin_id_with_lock(s, &settings_map, lock_val.as_ref());
@@ -479,6 +476,7 @@ fn write_hub_default(
     mut update: impl FnMut(&mut serde_json::Map<String, Value>),
 ) -> Result<(), AdminError> {
     let mut root = read_agent_settings_map(s)?;
+    root.remove("");
     let plugin_key = resolve_skills_plugin_id(s, &root).unwrap_or_else(|| "skills".to_string());
     let hub_entry = root.entry(plugin_key).or_insert_with(|| json!({}));
     if !hub_entry.is_object() {
@@ -537,10 +535,6 @@ fn target_skill_candidate_rel_dirs(s: &Shared, id: &str) -> Vec<String> {
     candidate_rel_dirs
 }
 
-async fn list_skills(State(s): State<Arc<Shared>>) -> AdminResult<RemoteSkillsResponse> {
-    run_io_read(&s, |s| Ok(Json(collect_skills_snapshot(s)?))).await
-}
-
 async fn get_skill_markdown(
     State(s): State<Arc<Shared>>,
     AxumPath(id): AxumPath<String>,
@@ -581,135 +575,6 @@ async fn get_skill_markdown(
         ))
     })
     .await
-}
-
-async fn put_skill_assignments(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<UpdateRemoteSkillAssignmentsRequest>,
-) -> AdminResult<RemoteSkillsResponse> {
-    let mut seen = BTreeSet::new();
-    for a in &req.assignments {
-        if !is_valid_skill_id(&a.id) {
-            return Err(bad_req(format!("非法的技能 ID `{}`", a.id)));
-        }
-        if !seen.insert(a.id.clone()) {
-            return Err(bad_req(format!("重复的技能分配条目 `{}`", a.id)));
-        }
-    }
-    let val = zenpie_x::json::to_value(&req.assignments)
-        .map_err(|e| bad_req(format!("序列化分配矩阵失败：{e}")))?;
-    let snap = run_io_write(&s, move |s| {
-        write_hub_default(s, |def| {
-            def.insert("assignments".into(), val.clone());
-        })?;
-        Ok(Json(collect_skills_snapshot(s)?))
-    })
-    .await?;
-    s.emit("skills.updated", json!({"what": "assignments"}));
-    Ok(snap)
-}
-
-async fn install_skill(
-    State(s): State<Arc<Shared>>,
-    Json(req): Json<InstallRemoteSkillRequest>,
-) -> AdminResult<RemoteSkillsResponse> {
-    if !is_valid_skill_id(&req.id) {
-        return Err(bad_req(format!("非法的技能 ID `{}`", req.id)));
-    }
-    if req.files.is_empty() || !req.files.contains_key("SKILL.md") {
-        return Err(bad_req("技能文件包不能为空，且必须包含 SKILL.md"));
-    }
-    if req.files.len() > MAX_SKILL_FILES {
-        return Err(bad_req(format!(
-            "技能文件数超出上限（最多 {MAX_SKILL_FILES} 个）"
-        )));
-    }
-    let mut total_bytes = 0usize;
-    let mut prepared: Vec<(String, Vec<u8>)> = Vec::with_capacity(req.files.len());
-    for (rel, content) in &req.files {
-        if !is_valid_rel_file(rel) {
-            return Err(bad_req(format!("非法技能文件路径 `{rel}`")));
-        }
-        let bytes = normalize_lf(content);
-        if bytes.len() > MAX_SKILL_FILE_BYTES {
-            return Err(bad_req(format!("技能文件 `{rel}` 超出单文件上限")));
-        }
-        total_bytes = total_bytes.saturating_add(bytes.len());
-        if total_bytes > MAX_SKILL_BUNDLE_BYTES {
-            return Err(bad_req("技能包总大小超出 16 MiB 上限"));
-        }
-        prepared.push((rel.clone(), bytes));
-    }
-
-    let skill_id = req.id.clone();
-    let snap = run_io_write(&s, move |s| {
-        let skill_dir = skills_local_dir(s).join(&req.id);
-        if skill_dir.exists() {
-            let meta = fs::symlink_metadata(&skill_dir)
-                .map_err(|e| internal_err(format!("检查技能目录失败：{e}")))?;
-            if meta.file_type().is_symlink() {
-                return Err(bad_req("目标技能目录不得为符号链接"));
-            }
-            fs::remove_dir_all(&skill_dir)
-                .map_err(|e| internal_err(format!("清理旧技能目录失败：{e}")))?;
-        }
-        for (rel, bytes) in prepared {
-            let mut dest = skill_dir.clone();
-            for seg in rel.split('/') {
-                dest.push(seg);
-            }
-            atomic_write(&dest, &bytes)
-                .map_err(|e| internal_err(format!("写入技能文件 `{rel}` 失败：{e}")))?;
-        }
-
-        let display_name = req
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .unwrap_or(&req.id)
-            .to_string();
-        let skill_meta = json!({
-            "id": req.id,
-            "name": display_name,
-            "summary": req.summary,
-            "origin": "local",
-            "path": format!("local/{}", req.id),
-        });
-        let assignment = json!(Assignment {
-            id: req.id.clone(),
-            label: display_name,
-            enabled: true,
-            targets: req.targets,
-            load_mode: req.load_mode,
-        });
-
-        write_hub_default(s, |def| {
-            let skills_arr = def
-                .entry("skills".to_string())
-                .or_insert_with(|| json!([]))
-                .as_array_mut();
-            if let Some(arr) = skills_arr {
-                arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(req.id.as_str()));
-                arr.push(skill_meta.clone());
-            }
-            let assign_arr = def
-                .entry("assignments".to_string())
-                .or_insert_with(|| json!([]))
-                .as_array_mut();
-            if let Some(arr) = assign_arr {
-                arr.retain(|item| item.get("id").and_then(Value::as_str) != Some(req.id.as_str()));
-                arr.push(assignment.clone());
-            }
-        })?;
-        Ok(Json(collect_skills_snapshot(s)?))
-    })
-    .await?;
-    s.emit(
-        "skills.updated",
-        json!({"what": "installed", "id": skill_id}),
-    );
-    Ok(snap)
 }
 
 async fn delete_skill(

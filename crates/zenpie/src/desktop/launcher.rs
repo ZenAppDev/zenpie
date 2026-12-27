@@ -10,10 +10,7 @@ fn themed_options(title: &str, prefs: &DesktopPrefs) -> Options {
         .themes(light, dark)
         .appearance(cpui_appearance(prefs.appearance_mode))
         .text_scale(TextScale::Fixed(clamp_text_scale(prefs.text_scale)))
-        .fonts(build_font_set(
-            prefs.ui_font.as_deref(),
-            prefs.mono_font.as_deref(),
-        ))
+        .fonts(build_font_set())
 }
 
 pub(super) fn build_main_window_options(

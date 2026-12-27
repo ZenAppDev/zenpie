@@ -82,7 +82,6 @@ pub mod paths {
     pub const STATUS: &str = "/api/v1/status";
     pub const WORKSPACE_BOOTSTRAP: &str = "/api/v1/workspace/bootstrap";
     pub const WORKSPACE_MONITOR: &str = "/api/v1/workspace/monitor";
-    pub const EVENTS: &str = "/api/v1/events";
     pub const WS: &str = "/api/v1/ws";
     pub const PLUGINS: &str = "/api/v1/plugins";
     pub const ADMIN_KEYS: &str = "/api/v1/admin-keys";
@@ -107,17 +106,13 @@ pub mod paths {
     pub const PLUGIN_CATALOG: &str = "/api/v1/plugins/catalog";
     pub const PLUGIN_UPDATES: &str = "/api/v1/plugins/updates";
     pub const PLUGIN_SYNC: &str = "/api/v1/plugins/sync";
-    pub const MCP_REGISTRY_SOURCES: &str = "/api/v1/mcp/registries/sources";
     pub const MCP_REGISTRY_SEARCH: &str = "/api/v1/mcp/registries/search";
     pub const MCP_REGISTRY_PREVIEW: &str = "/api/v1/mcp/registries/preview";
     pub const MCP_REGISTRY_CONFIRM: &str = "/api/v1/mcp/registries/confirm";
-    pub const DISCOVER: &str = "/api/v1/plugins/discover";
-    pub const CHECK_UPDATES: &str = "/api/v1/plugins/check-updates";
     pub const INSTALL: &str = "/api/v1/plugins/install";
     pub const STORAGE: &str = "/api/v1/storage";
     pub const STORAGE_CLEAR_CACHE: &str = "/api/v1/storage/clear-cache";
     pub const SHUTDOWN: &str = "/api/v1/shutdown";
-    pub const LOGS: &str = "/api/v1/logs";
     pub const LOGS_FILES: &str = "/api/v1/logs/files";
     pub const LOGS_TAIL: &str = "/api/v1/logs/tail";
     pub const LOGS_CLEAR: &str = "/api/v1/logs/clear";
@@ -126,10 +121,8 @@ pub mod paths {
     pub const ZONE_PROFILES: &str = "/api/v1/zone-profiles";
     pub const REQUESTS: &str = "/api/v1/requests";
     pub const REQUESTS_INFLIGHT: &str = "/api/v1/requests/inflight";
-    pub const USAGE_STATUS: &str = "/api/v1/usage/status";
     pub const USAGE_SUMMARY: &str = "/api/v1/usage/summary";
     pub const USAGE_TRACES: &str = "/api/v1/usage/traces";
-    pub const USAGE_FLOW_METRICS: &str = "/api/v1/usage/flow-metrics";
     pub const USAGE_BUDGET: &str = "/api/v1/usage/budget";
     pub const USAGE_CLEAR: &str = "/api/v1/usage/clear";
     pub const PIPELINE: &str = "/api/v1/pipeline";
@@ -149,11 +142,7 @@ pub mod paths {
     pub const AGENTS_REDETECT: &str = "/api/v1/agents/redetect";
     pub const AGENTS_LABELS: &str = "/api/v1/agents/labels";
     pub const MATRIX: &str = "/api/v1/matrix";
-    pub const MATRIX_ROWS: &str = "/api/v1/matrix/rows";
     pub const MATRIX_ROWS_BATCH: &str = "/api/v1/matrix/rows/batch";
-    pub const SKILLS: &str = "/api/v1/skills";
-    pub const SKILLS_ASSIGNMENTS: &str = "/api/v1/skills/assignments";
-    pub const SKILLS_INSTALL: &str = "/api/v1/skills/install";
     pub const SKILLS_EXTERNAL: &str = "/api/v1/skills/external";
     pub const SKILLS_EXTERNAL_ADOPT: &str = "/api/v1/skills/external/adopt";
     pub const SKILLS_EXTERNAL_CLEANUP: &str = "/api/v1/skills/external/cleanup";
@@ -178,15 +167,12 @@ pub mod paths {
     pub const OTA_CHECK: &str = "/api/v1/ota/check";
     pub const OTA_DOWNLOAD: &str = "/api/v1/ota/download";
     pub const OTA_APPLY: &str = "/api/v1/ota/apply";
-    pub const WORKSPACE_NODES: &str = "/api/v1/workspace/nodes";
-    pub const WORKSPACE_NODES_PROBE: &str = "/api/v1/workspace/nodes/probe";
     pub const PREFS: &str = "/api/v1/prefs";
     pub const SYSTEM_INFO: &str = "/api/v1/system/info";
     pub const SYSTEM_AUTOSTART: &str = "/api/v1/system/autostart";
     pub const SYSTEM_CLI_INSTALL: &str = "/api/v1/system/cli/install";
     pub const SYSTEM_CLI_UNINSTALL: &str = "/api/v1/system/cli/uninstall";
     pub const SYSTEM_LOGS_OPEN: &str = "/api/v1/system/logs/open";
-    pub const ROUTER_STATUS: &str = "/api/v1/router/status";
 
     macro_rules! path_fn {
         ($name:ident($($arg:ident: $ty:ty),*) => $fmt:literal) => {
@@ -203,8 +189,6 @@ pub mod paths {
     path_fn!(plugin_curated_meta(id: &str, kind: &str) => "/api/v1/plugins/{id}/curated-meta/{kind}");
     path_fn!(provider_finish_local_import(plugin: &str, provider: &str) => "/api/v1/providers/{plugin}/{provider}/finish-local-import");
     path_fn!(oauth_loopback(session_id: &str) => "/api/v1/oauth/loopback/{session_id}");
-    path_fn!(workspace_node(id: &str) => "/api/v1/workspace/nodes/{id}");
-    path_fn!(workspace_node_probe(id: &str) => "/api/v1/workspace/nodes/{id}/probe");
     path_fn!(skill(id: &str) => "/api/v1/skills/{id}");
     path_fn!(skill_markdown(id: &str) => "/api/v1/skills/{id}/markdown");
     path_fn!(observer_flush(id: &str) => "/api/v1/observers/{id}/flush");

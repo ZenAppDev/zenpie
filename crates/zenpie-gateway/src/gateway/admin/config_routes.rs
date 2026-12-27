@@ -315,19 +315,9 @@ pub(super) struct UsagePreviewQuery {
 }
 
 #[derive(Deserialize)]
-pub(super) struct UsageFlowMetricsQuery {
-    #[serde(default)]
-    window_secs: Option<u64>,
-}
-
-#[derive(Deserialize)]
 pub(super) struct UsageBudgetQuery {
     #[serde(default)]
     tz_offset_mins: Option<i32>,
-}
-
-pub(super) async fn usage_status(State(s): State<Arc<Shared>>) -> Json<Value> {
-    Json(pipeline::usage_plugin::usage_status(&s).await)
 }
 
 pub(super) async fn usage_summary(
@@ -375,19 +365,12 @@ pub(super) async fn usage_trace_preview(
     )
 }
 
-pub(super) async fn usage_flow_metrics(
-    State(s): State<Arc<Shared>>,
-    Query(q): Query<UsageFlowMetricsQuery>,
-) -> Json<Value> {
-    Json(pipeline::usage_plugin::usage_flow_metrics(&s, q.window_secs).await)
-}
-
 pub(super) async fn usage_clear(State(s): State<Arc<Shared>>) -> Json<Value> {
     invalidate_storage_stats_cache();
     Json(pipeline::usage_plugin::usage_clear(&s).await)
 }
 
-pub(crate) async fn router_status(State(s): State<Arc<Shared>>) -> Json<RouterStatus> {
+pub(super) async fn router_status(State(s): State<Arc<Shared>>) -> Json<RouterStatus> {
     let Some(active) = s.bus.active(Slot::Router) else {
         return Json(RouterStatus::default());
     };

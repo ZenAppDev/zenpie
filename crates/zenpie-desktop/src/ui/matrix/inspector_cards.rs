@@ -562,8 +562,13 @@ impl MatrixWorkbenchState {
                         label(ui, type_scale::CAPTION, p.text_tertiary, hint).w_fill();
                     }
                 }
+            } else if is_stdio {
+                label(ui, type_scale::CAPTION, p.text_tertiary, "点击上方「测试连接」以探测连通性并读取接口列表。").w_fill();
             } else {
-                label(ui, type_scale::CAPTION, p.text_tertiary, if is_stdio { "点击上方「测试连接」以探测连通性并读取接口列表。" } else { "正在读取服务接口列表…" });
+                ui.row().w_fill().items_center().gap(6.0).show(|ui| {
+                    ui.spinner().size(12.0);
+                    label(ui, type_scale::CAPTION, p.text_tertiary, "正在读取服务接口列表…");
+                });
             }
 
             if is_stdio {

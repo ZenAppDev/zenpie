@@ -387,7 +387,7 @@ fn parse_frontmatter_fields(yaml: &str) -> Result<(Option<String>, Option<String
                     let sub_trim = sub.trim();
                     if sub_trim.is_empty()
                         || sub_trim.starts_with('#')
-                        || sub.starts_with(' ')
+                        || sub.starts_with([' ', '\t'])
                         || sub == "-"
                         || sub.starts_with("- ")
                     {

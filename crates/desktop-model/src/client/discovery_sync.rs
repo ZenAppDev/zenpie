@@ -1,14 +1,13 @@
 use serde_json::{Value, json};
 use zenpie_api::{
     AddPeerRequest, AgentPoliciesDto, AgentRulesDto, ApplyUpdateResult, ClearCacheResult,
-    ClearLogsResult, InstallRemoteSkillRequest, ObserverFlushResult, PeerInfo, PipelineConfig,
-    PipelineStatus, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff,
+    ClearLogsResult, ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus,
+    PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse, PluginUpdateDiff,
     PluginUpdateStatus, ProtocolConfig, ProtocolStatus, RemoteSkillMarkdownResponse,
     RemoteSkillsResponse, RollbackResult, SourceInfo, SourcesList, StorageStats, SyncConfigDto,
     SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult, SyncPullRequest,
     SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
-    SyncStatus, SyncTestRequest, SyncTestResult, UpdatePeerRequest,
-    UpdateRemoteSkillAssignmentsRequest, ZoneProfile, paths,
+    SyncStatus, SyncTestRequest, SyncTestResult, UpdatePeerRequest, ZoneProfile, paths,
 };
 
 use super::{AdminClient, ClientError, push_opt_param, query_path};
@@ -23,7 +22,6 @@ impl AdminClient {
         sync_status => paths::SYNC_STATUS => SyncStatus,
         agent_rules => paths::AGENT_RULES => AgentRulesDto,
         agent_policies => paths::AGENT_POLICIES => AgentPoliciesDto,
-        remote_skills => paths::SKILLS => RemoteSkillsResponse,
     );
 
     rest_post!(
@@ -32,7 +30,6 @@ impl AdminClient {
         add_peer(req: &AddPeerRequest) => paths::PEERS => PeerInfo,
         sync_test(req: &SyncTestRequest) => paths::SYNC_TEST => SyncTestResult,
         sync_import(snapshot: &SyncGatewaySnapshot) => paths::SYNC_IMPORT => SyncImportResult,
-        install_remote_skill(req: &InstallRemoteSkillRequest) => paths::SKILLS_INSTALL => RemoteSkillsResponse,
     );
 
     rest_put!(
@@ -215,17 +212,6 @@ impl AdminClient {
                 exists: true,
                 content: content.to_string(),
             },
-        )
-        .await
-    }
-
-    pub async fn put_remote_skill_assignments(
-        &self,
-        assignments: Vec<zenpie_api::Assignment>,
-    ) -> Result<RemoteSkillsResponse, ClientError> {
-        self.put(
-            paths::SKILLS_ASSIGNMENTS,
-            &UpdateRemoteSkillAssignmentsRequest { assignments },
         )
         .await
     }

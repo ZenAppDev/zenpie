@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -439,8 +438,6 @@ pub async fn dispatch_ops_command(
             let dto = crate::updater::ota_prefs_to_dto(&prefs);
             match rt.admin.ota_set_prefs(&dto).await {
                 Ok(snap_dto) => {
-                    rt.auto_update_plugins
-                        .store(snap_dto.prefs.auto_update_plugins, Ordering::Release);
                     let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(snap_dto)));
                     send_notice(tx, "更新偏好已保存");
                 }
