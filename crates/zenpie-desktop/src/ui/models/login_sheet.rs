@@ -1,11 +1,9 @@
 pub mod callback;
 pub mod local_view;
 
-use self::callback::{LocalCallbackListener, extract_localhost_callback_target};
-use crate::hub::{Request, Response};
-use crate::local_import::{ProbedLocalImport, probe_local_import};
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
+use self::callback::{
+    LocalCallbackListener, OAuthLoopbackEvent, extract_localhost_callback_target,
+};
 use crate::ui::components::{
     ContainerDynExt, label, modal_footer_bar, modal_header_bar, modal_window_sized, mono_text,
     scroll_column, segmented_control, tonal_section, weight,
@@ -14,11 +12,13 @@ use crate::ui::key_sheet::{
     PendingHubCall, field_label, open_external_url, sheet_error_box, sheet_ok_box,
 };
 use cpui::Ui;
+use desktop_model::hub::{Request, Response};
+use desktop_model::local_import::ProbedLocalImport;
+use desktop_model::session::{Command, PendingReply, SessionClient};
+use desktop_model::tokens::{Palette, type_scale};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::ProviderFinishRequest;
 
 pub const MAX_POLL_ATTEMPTS: u32 = 60;
@@ -70,7 +70,14 @@ pub struct PendingProviderHostGrant {
     pub host: String,
 }
 
-#[derive(Debug, Default)]
+type PendingLocalProbe = (
+    String,
+    Option<String>,
+    u64,
+    PendingReply<Result<Option<ProbedLocalImport>, String>>,
+);
+
+#[derive(Default)]
 pub struct ProviderLoginOverlayState {
     pub is_open: bool,
     pub opened_in_ui: bool,
@@ -85,6 +92,7 @@ pub struct ProviderLoginOverlayState {
     pub poll_attempt: u32,
     pub next_poll_at: Option<Instant>,
     pub pending_authorize: Option<PendingHubCall>,
+    pub pending_local_probe: Option<PendingLocalProbe>,
     pub pending_finish: Option<PendingHubCall>,
     pub pending_poll_finish: Option<PendingHubCall>,
     pub pending_host_grant: Option<PendingProviderHostGrant>,
@@ -92,6 +100,14 @@ pub struct ProviderLoginOverlayState {
     pub status_text: Option<String>,
     pub error: Option<String>,
     pub done: Option<String>,
+}
+
+impl std::fmt::Debug for ProviderLoginOverlayState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderLoginOverlayState")
+            .field("is_open", &self.is_open)
+            .finish_non_exhaustive()
+    }
 }
 
 fn copy_btn(ui: &mut Ui<'_>, btn: &str, text: &str, status: &mut Option<String>, msg: &str) {
@@ -114,6 +130,7 @@ impl ProviderLoginOverlayState {
         self.poll_attempt = 0;
         self.next_poll_at = None;
         self.pending_authorize = None;
+        self.pending_local_probe = None;
         self.pending_finish = None;
         self.pending_poll_finish = None;
         self.pending_host_grant = None;
@@ -146,7 +163,7 @@ impl ProviderLoginOverlayState {
             .unwrap_or_else(|| "oauth".into())
     }
 
-    pub fn start_authorize(&mut self, tx: &UnboundedSender<Command>) {
+    pub fn start_authorize(&mut self, tx: &SessionClient) {
         let Some(target) = self.target.clone() else {
             return;
         };
@@ -189,11 +206,7 @@ impl ProviderLoginOverlayState {
         })
     }
 
-    pub fn finish_with_input(
-        &mut self,
-        tx: &UnboundedSender<Command>,
-        input_override: Option<String>,
-    ) {
+    pub fn finish_with_input(&mut self, tx: &SessionClient, input_override: Option<String>) {
         if let Some(grant) = self.pending_host_grant.take() {
             self.error = None;
             self.status_text = Some(format!("正在授权 {} 并完成导入…", grant.host));
@@ -239,11 +252,11 @@ impl ProviderLoginOverlayState {
         }
     }
 
-    pub fn finish_now(&mut self, tx: &UnboundedSender<Command>) {
+    pub fn finish_now(&mut self, tx: &SessionClient) {
         self.finish_with_input(tx, None);
     }
 
-    fn handle_authorized(&mut self, ui: &mut Ui<'_>, val: Value) {
+    fn handle_authorized(&mut self, tx: &SessionClient, val: Value) {
         let Some(auth_id) = json_str(&val, &["auth_id", "device_code"]) else {
             self.error = Some(format!("服务商未返回登录会话标识：{val}"));
             return;
@@ -259,35 +272,14 @@ impl ProviderLoginOverlayState {
             .and_then(Value::as_u64)
             .unwrap_or(5)
             .clamp(2, 15);
-        let probed_local = match probe_local_import(&val) {
-            Ok(p) => p,
-            Err(e) => {
-                self.challenge = None;
-                self.error = Some(e);
-                self.status_text = None;
-                return;
-            }
-        };
-        if let Some(local) = probed_local {
+        if val.get("local_import").is_some_and(|v| !v.is_null()) {
             self.clear_async();
-            self.selected_import_source = local.first_detected_index().unwrap_or(0);
-            let cnt = local.sources.iter().filter(|s| s.is_detected()).count();
-            self.status_text = Some(if cnt > 0 {
-                format!("已检测到 {cnt} 个本机客户端凭据来源，请核对路径并确认导入")
-            } else {
-                "未在本机默认路径检测到已登录客户端，请先在对应客户端登录，或在下方粘贴凭据 JSON"
-                    .into()
+            self.status_text = Some("正在检测本机客户端登录凭据…".into());
+            let probe = tx.request(|reply| Command::ProbeLocalImport {
+                authorize_response: val,
+                reply,
             });
-            self.challenge = Some(AuthChallenge {
-                auth_id,
-                verification_uri: None,
-                user_code: None,
-                instructions,
-                interval_secs,
-                local_import: Some(local),
-                host_code_verifier: None,
-                redirect_origin: None,
-            });
+            self.pending_local_probe = Some((auth_id, instructions, interval_secs, probe));
             return;
         }
         let cb = extract_localhost_callback_target(&val, verification_uri.as_deref());
@@ -305,12 +297,10 @@ impl ProviderLoginOverlayState {
         if let Some(target) = cb {
             self.polling = false;
             self.next_poll_at = None;
-            match LocalCallbackListener::start_with_waker(&target, Some(ui.waker())) {
+            match LocalCallbackListener::start(tx, &target) {
                 Ok(listener) => {
-                    self.status_text = Some(format!(
-                        "已在本机端口 {} 启动自动回调监听，请在浏览器完成登录授权…",
-                        listener.port
-                    ));
+                    self.status_text =
+                        Some("正在启动本机自动回调监听，请在浏览器完成登录授权…".into());
                     self.callback_listener = Some(listener);
                 }
                 Err(_) => {
@@ -338,13 +328,53 @@ impl ProviderLoginOverlayState {
         msg.unwrap_or_else(|| "账号登录已完成".into())
     }
 
-    pub fn poll_async(&mut self, ui: &mut Ui<'_>, tx: &UnboundedSender<Command>) -> Option<String> {
+    pub fn poll_async(&mut self, ui: &mut Ui<'_>, tx: &SessionClient) -> Option<String> {
         if let Some(res) = self.pending_authorize.as_mut().and_then(|c| c.poll(ui)) {
             self.pending_authorize = None;
             match res {
-                Ok(Response::ProviderAuthorized(val)) => self.handle_authorized(ui, val),
+                Ok(Response::ProviderAuthorized(val)) => self.handle_authorized(tx, val),
                 Ok(_) => self.error = Some("登录响应异常，请重试".into()),
                 Err(e) => self.error = Some(e),
+            }
+        }
+        if let Some((_, _, _, ref probe)) = self.pending_local_probe
+            && let Some(outcome) = probe.poll()
+        {
+            let (auth_id, instructions, interval_secs, _) = self.pending_local_probe.take()?;
+            match outcome {
+                Ok(Ok(Some(local))) => {
+                    self.selected_import_source = local.first_detected_index().unwrap_or(0);
+                    let cnt = local.sources.iter().filter(|s| s.is_detected()).count();
+                    self.status_text = Some(if cnt > 0 {
+                        format!("已检测到 {cnt} 个本机客户端凭据来源，请核对路径并确认导入")
+                    } else {
+                        "未在本机默认路径检测到已登录客户端，请先在对应客户端登录，或在下方粘贴凭据 JSON"
+                            .into()
+                    });
+                    self.challenge = Some(AuthChallenge {
+                        auth_id,
+                        verification_uri: None,
+                        user_code: None,
+                        instructions,
+                        interval_secs,
+                        local_import: Some(local),
+                        host_code_verifier: None,
+                        redirect_origin: None,
+                    });
+                }
+                Ok(Ok(None)) => {
+                    self.error = Some("插件未返回本机导入信息".into());
+                    self.status_text = None;
+                }
+                Ok(Err(e)) => {
+                    self.challenge = None;
+                    self.error = Some(e);
+                    self.status_text = None;
+                }
+                Err(()) => {
+                    self.error = Some("检测本机导入失败，服务连接已断开".into());
+                    self.status_text = None;
+                }
             }
         }
         if let Some(res) = self.pending_finish.as_mut().and_then(|c| c.poll(ui)) {
@@ -405,18 +435,29 @@ impl ProviderLoginOverlayState {
                 }
             }
         }
-        if let Some(listener) = self.callback_listener.as_ref() {
-            match listener.try_recv() {
-                Ok(url) => {
+        if let Some(ev) = self.callback_listener.as_mut().and_then(|l| l.poll()) {
+            match ev {
+                OAuthLoopbackEvent::Started(started) => {
+                    self.status_text = Some(format!(
+                        "已在本机端口 {} 启动自动回调监听，请在浏览器完成登录授权…",
+                        started.bound_port
+                    ));
+                }
+                OAuthLoopbackEvent::Received { target } => {
                     self.callback_listener = None;
-                    self.manual_text = url;
+                    self.manual_text = target;
                     self.status_text = Some("已自动接收浏览器授权回调，正在完成登录…".into());
                     self.finish_now(tx);
                 }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
+                OAuthLoopbackEvent::Timeout => {
                     self.callback_listener = None;
                     self.status_text = Some("本地授权回调等待已超时，请点击重新发起授权".into());
+                }
+                OAuthLoopbackEvent::Error(err) => {
+                    self.callback_listener = None;
+                    self.status_text = Some(format!(
+                        "自动回调监听失败（{err}），完成网页登录后请复制地址栏回调链接粘贴到下方"
+                    ));
                 }
             }
         }
@@ -441,12 +482,7 @@ impl ProviderLoginOverlayState {
         None
     }
 
-    pub fn render(
-        &mut self,
-        ui: &mut Ui<'_>,
-        p: &Palette,
-        tx: &UnboundedSender<Command>,
-    ) -> Option<String> {
+    pub fn render(&mut self, ui: &mut Ui<'_>, p: &Palette, tx: &SessionClient) -> Option<String> {
         if !self.is_open {
             return None;
         }

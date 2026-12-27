@@ -1,7 +1,4 @@
 use super::route_catalog::format_efforts_summary;
-use crate::federation::zone_label;
-use crate::pages::Status;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     dot, hairline_h, label, mono_chip, mono_text, scroll_column, state_layer_hover, status_color,
@@ -10,6 +7,9 @@ use crate::ui::components::{
 use crate::ui::key_sheet::{format_protocol_name, sheet_error_box};
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::federation::zone_label;
+use desktop_model::pages::Status;
+use desktop_model::tokens::{Palette, type_scale};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use zenpie_api::{InferenceModelItem, PeerHealth, PeerInfo};

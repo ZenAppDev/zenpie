@@ -297,7 +297,7 @@ fn main() -> ExitCode {
     }
 
     let parsed = match parse_cli(&raw_args) {
-        Ok(ParseOutcome::Parsed(c)) => c,
+        Ok(ParseOutcome::Parsed(c)) => *c,
         Ok(ParseOutcome::Help(text)) => {
             attach_console_for_cli();
             print!("{text}");

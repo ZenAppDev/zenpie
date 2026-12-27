@@ -1,16 +1,9 @@
 use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
+use desktop_model::session::SessionClient;
 use zenpie_api::NetworkZone;
 
-use crate::federation::{
-    derive_endpoints, infer_network_zone, looks_like_pairing_uri, mask_secret_preview,
-    parse_connect_input, parse_pairing_uri, zone_label,
-};
-use crate::pages::Status;
-use crate::session::{Command, ConnectRemoteRequest, RemoteProbeReport};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, label, modal_footer_bar, modal_header_bar, modal_window_sized, mono_text,
@@ -18,6 +11,13 @@ use crate::ui::components::{
 };
 use crate::ui::key_sheet::{sheet_cancel_save, sheet_error_box};
 use crate::ui::motion::{modal_progress, mount_gated_shimmer};
+use desktop_model::federation::{
+    derive_endpoints, infer_network_zone, looks_like_pairing_uri, mask_secret_preview,
+    parse_connect_input, parse_pairing_uri, zone_label,
+};
+use desktop_model::pages::Status;
+use desktop_model::session::{Command, ConnectRemoteRequest, RemoteProbeReport};
+use desktop_model::tokens::{Palette, size, type_scale};
 
 #[derive(Debug)]
 pub(super) struct RemotePairingSheetState {
@@ -51,7 +51,7 @@ impl Default for RemotePairingSheetState {
 }
 
 impl RemotePairingSheetState {
-    pub(super) fn apply_prefill(&mut self, raw: &str, tx: Option<&UnboundedSender<Command>>) {
+    pub(super) fn apply_prefill(&mut self, raw: &str, tx: Option<&SessionClient>) {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return;
@@ -70,7 +70,7 @@ impl RemotePairingSheetState {
         }
     }
 
-    pub(super) fn ingest_pairing_text(&mut self, raw: &str, tx: Option<&UnboundedSender<Command>>) {
+    pub(super) fn ingest_pairing_text(&mut self, raw: &str, tx: Option<&SessionClient>) {
         match parse_pairing_uri(raw) {
             Ok(parsed) => {
                 self.hero_input = parsed.admin_url.clone();

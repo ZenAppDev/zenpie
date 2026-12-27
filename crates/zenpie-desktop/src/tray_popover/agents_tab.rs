@@ -2,13 +2,13 @@ use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
 
-use crate::shell::PageId;
-use crate::tokens::Palette;
-use crate::tray::{
-    TRAY_CONTEXT_PRESETS, TrayAgentItem, TrayEvent, TraySnapshot, format_tray_context_cap,
-};
 use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, weight};
 use crate::ui::svg_icon::plugin_icon_badge;
+use desktop_model::shell::PageId;
+use desktop_model::tokens::Palette;
+use desktop_model::tray::{
+    TRAY_CONTEXT_PRESETS, TrayAgentItem, TrayEvent, TraySnapshot, format_tray_context_cap,
+};
 
 use super::chrome::PagerAction;
 use super::{AGENTS_PER_PAGE, TrayPopoverView, paginate_slice};
@@ -131,7 +131,7 @@ impl TrayPopoverView {
                     if offset > 0 {
                         ui.row().w_fill().h(1.0).bg(c_alpha(p.hairline, 0.65));
                     }
-                    let supports_models = crate::agent_labels::capabilities_for(&agent.id)
+                    let supports_models = desktop_model::agent_labels::capabilities_for(&agent.id)
                         .supports_model_sync()
                         && !agent.active_model.trim().is_empty();
                     let ctx_open =
@@ -377,7 +377,7 @@ impl TrayPopoverView {
                             });
                         }
                         for &(chip_label, tokens) in TRAY_CONTEXT_PRESETS {
-                            let sel = crate::tray::matches_context_cap_preset(
+                            let sel = desktop_model::tray::matches_context_cap_preset(
                                 agent.context_cap,
                                 Some(tokens),
                             );

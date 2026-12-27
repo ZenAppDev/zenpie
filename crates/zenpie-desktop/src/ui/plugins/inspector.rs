@@ -1,20 +1,19 @@
 use super::decl_action_form::DeclActionFormState;
 use super::decl_merge::{merge_schema_values, parse_and_normalize_hosts_text, parse_string_list};
-use crate::plugins::{
-    InstalledPluginRow, PluginDrawerRequest, PluginDrawerResponse, PluginHost,
-    PluginUpdateDiagnostic,
-};
-use crate::session::Command;
-use crate::shell::PageId;
-use crate::tokens::Palette;
 use crate::ui::key_sheet::PoolKeyModalState;
 use crate::ui::settings::GatewayTab;
 use cpui::Ui;
+use desktop_model::plugins::{
+    InstalledPluginRow, PluginDrawerRequest, PluginDrawerResponse, PluginHost,
+    PluginUpdateDiagnostic,
+};
+use desktop_model::session::{Command, PendingReply, SessionClient};
+use desktop_model::shell::PageId;
+use desktop_model::tokens::Palette;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc::UnboundedSender, oneshot};
 use zenpie_api::PoolStatus;
 use zenpie_decl::{ActionSpec, ConfigSchema, FieldKind, PluginUiDescribe, StatusView};
 
@@ -115,13 +114,13 @@ pub struct InflightDetailAction {
     pub started_at: Instant,
     pub started_offset: Duration,
     pub success_notice: Option<String>,
-    pub reply_rx: oneshot::Receiver<Result<PluginDrawerResponse, String>>,
+    pub reply_rx: PendingReply<Result<PluginDrawerResponse, String>>,
 }
 
 pub struct InspectorSyncInput {
     pub palette: Palette,
     pub hide_accounts: bool,
-    pub tx: UnboundedSender<Command>,
+    pub tx: SessionClient,
     pub row: InstalledPluginRow,
     pub description: String,
     pub describe: Option<PluginUiDescribe>,
@@ -139,7 +138,7 @@ pub struct InspectorSyncInput {
 pub struct PluginInspectorState {
     pub palette: Palette,
     pub hide_accounts: bool,
-    pub tx: UnboundedSender<Command>,
+    pub tx: SessionClient,
     pub row: InstalledPluginRow,
     pub description: String,
     pub loaded_plugin_id: String,
@@ -205,7 +204,7 @@ impl PluginInspectorState {
     pub fn new(
         palette: Palette,
         hide_accounts: bool,
-        tx: UnboundedSender<Command>,
+        tx: SessionClient,
         row: InstalledPluginRow,
         description: String,
     ) -> Self {
@@ -465,7 +464,7 @@ impl PluginInspectorState {
                             .collect::<Vec<_>>()
                             .join("\n"),
                         (FieldKind::JsonObject, Some(v)) if v.is_object() => {
-                            zenpie_x::json::to_string_pretty(v).unwrap_or_else(|_| "{}".into())
+                            serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".into())
                         }
                         (_, Some(Value::String(s))) => s.clone(),
                         _ => String::new(),
@@ -532,20 +531,16 @@ impl PluginInspectorState {
         }
         self.error = None;
         self.notice = None;
-        let (reply_tx, reply_rx) = oneshot::channel();
-        if self
-            .tx
-            .send(Command::PluginAction {
-                request: Box::new(request),
-                reply: reply_tx,
-            })
-            .is_err()
-        {
+        if self.tx.is_closed() {
             self.finish_busy();
             self.error = Some("本地服务连接已关闭".into());
             self.inflight = None;
             return;
         }
+        let reply_rx = self.tx.request(|reply| Command::PluginAction {
+            request: Box::new(request),
+            reply,
+        });
         self.inflight = Some(InflightDetailAction {
             seq: self.action_seq,
             saving,
@@ -557,22 +552,22 @@ impl PluginInspectorState {
     }
 
     pub fn poll_inflight(&mut self, ui: &mut Ui<'_>, clock_offset: Duration) {
-        let Some(mut inflight) = self.inflight.take() else {
+        let Some(inflight) = self.inflight.take() else {
             return;
         };
         if inflight.seq != self.action_seq {
             return;
         }
-        match inflight.reply_rx.try_recv() {
-            Ok(Ok(PluginDrawerResponse::Detail(detail))) => {
+        match inflight.reply_rx.poll() {
+            Some(Ok(Ok(PluginDrawerResponse::Detail(detail)))) => {
                 self.finish_busy();
                 self.detail_loaded = true;
                 let returned_mod = norm_module(Some(&detail.module));
                 self.loaded_module = Some(returned_mod.clone());
                 self.raw_settings = detail.settings.clone();
                 self.hosts_input = detail.granted_hosts.join("\n");
-                self.settings_input = zenpie_x::json::to_string_pretty(&detail.settings)
-                    .unwrap_or_else(|_| "{}".into());
+                self.settings_input =
+                    serde_json::to_string_pretty(&detail.settings).unwrap_or_else(|_| "{}".into());
                 self.schema_populated_for_loaded = false;
                 self.schema_signature = None;
                 if let Some(schema) = self
@@ -597,8 +592,8 @@ impl PluginInspectorState {
                 }
                 self.notice = inflight.success_notice;
             }
-            Ok(Ok(_)) => self.finish_busy(),
-            Ok(Err(err)) => {
+            Some(Ok(Ok(_))) => self.finish_busy(),
+            Some(Ok(Err(err))) => {
                 self.finish_busy();
                 let msg = if let Some(queued) = self.queued_action_after_save.take() {
                     format!("执行「{}」前保存设置失败：{err}", queued.action_label)
@@ -609,7 +604,7 @@ impl PluginInspectorState {
                 };
                 self.set_err(inflight.saving, msg);
             }
-            Err(oneshot::error::TryRecvError::Empty) => {
+            None => {
                 let elapsed = inflight.started_at.elapsed()
                     + clock_offset.saturating_sub(inflight.started_offset);
                 if elapsed >= DETAIL_ACTION_TIMEOUT {
@@ -626,7 +621,7 @@ impl PluginInspectorState {
                     ui.request_repaint_after(DETAIL_ACTION_TIMEOUT.saturating_sub(elapsed));
                 }
             }
-            Err(oneshot::error::TryRecvError::Closed) => {
+            Some(Err(())) => {
                 self.finish_busy();
                 self.queued_action_after_save = None;
                 self.set_err(inflight.saving, "操作响应中断");
@@ -685,7 +680,7 @@ impl PluginInspectorState {
                     );
                 }
                 Some(FieldKind::JsonObject) => {
-                    if let Ok(parsed) = zenpie_x::json::from_str::<Value>(v.trim())
+                    if let Ok(parsed) = serde_json::from_str::<Value>(v.trim())
                         && parsed.is_object()
                     {
                         preview.insert(k.clone(), parsed);
@@ -772,7 +767,7 @@ impl PluginInspectorState {
             self.fail_toast(reason);
             return;
         }
-        let parsed: Value = match zenpie_x::json::from_str(self.settings_input.trim()) {
+        let parsed: Value = match serde_json::from_str(self.settings_input.trim()) {
             Ok(v) => v,
             Err(e) => {
                 self.fail_toast(format!("原始设置格式有误：{e}"));

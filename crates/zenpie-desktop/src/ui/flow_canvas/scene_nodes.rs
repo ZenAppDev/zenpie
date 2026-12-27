@@ -24,8 +24,7 @@ struct NodePaintStyle {
 fn paint_node_shell(
     painter: &mut Painter<'_>,
     st: &NodePaintStyle,
-    bounds: (f32, f32, f32, f32),
-    (port, badge_y): (Vec2, f32),
+    (bounds, port, badge_y): ((f32, f32, f32, f32), Vec2, f32),
     is_hov: bool,
     state: &NodeVisualState,
     accent: (Color, Color),
@@ -393,8 +392,7 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
         let (tx, r, opacity) = paint_node_shell(
             painter,
             &node_st,
-            pos.pill_bounds,
-            (pos.port, cy),
+            (pos.pill_bounds, pos.port, cy),
             is_hov,
             &state,
             resolve_node_accent(&state, &signal),
@@ -430,8 +428,7 @@ pub fn paint_hub_and_nodes(scene: &FlowSceneArgs<'_>, painter: &mut Painter<'_>)
         let (tx, r, opacity) = paint_node_shell(
             painter,
             &node_st,
-            pos.pill_bounds,
-            (pos.port, cy),
+            (pos.pill_bounds, pos.port, cy),
             is_hov,
             &state,
             accent,

@@ -2,8 +2,6 @@ use super::super::{
     format_billing_mode_label, format_context_part_label, format_duration_ms, format_purpose_label,
     format_time_bucket_label, format_token_count, format_usd,
 };
-use crate::pages::Status;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::charts::{TimeSeriesBar, chart_series_color, render_time_series_bar_chart};
 use crate::ui::components::{
     ContainerDynExt, c, color_dot_label, filter_chip, hairline_h, label, mask_account,
@@ -12,6 +10,8 @@ use crate::ui::components::{
 };
 use cpui::{Container, Ui};
 use cpui_icons::IconName;
+use desktop_model::pages::Status;
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::collections::BTreeMap;
 use zenpie_api::{BudgetStatusDto, UsageBucketDto, UsageSummaryDto, UsageSummaryQuery};
 
@@ -192,7 +192,7 @@ fn entry_label(dim: BreakdownDimension, key: &str, b: &UsageBucketDto, hide: boo
         BreakdownDimension::Purpose => format_purpose_label(key),
         BreakdownDimension::BillingMode => format_billing_mode_label(key).into(),
         BreakdownDimension::Agent => {
-            let r = crate::agent_labels::resolve_agent_label(key);
+            let r = desktop_model::agent_labels::resolve_agent_label(key);
             if !r.is_empty() {
                 r
             } else if key == "direct" {
@@ -321,7 +321,7 @@ pub fn render_usage_filter_bar(
         if let Some(v) = &query.agent {
             pills.push(format!(
                 "Agent: {}",
-                crate::agent_labels::resolve_agent_label(v)
+                desktop_model::agent_labels::resolve_agent_label(v)
             ));
         }
         for (lbl, opt) in [

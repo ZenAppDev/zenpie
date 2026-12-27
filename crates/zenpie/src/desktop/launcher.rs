@@ -1,6 +1,6 @@
 use cpui::{Locale, Options, TextScale};
-use zenpie_desktop::prefs::{DesktopPrefs, WindowPrefs};
-use zenpie_desktop::tokens::{clamp_text_scale, size};
+use desktop_model::prefs::{DesktopPrefs, WindowPrefs};
+use desktop_model::tokens::{clamp_text_scale, size};
 use zenpie_desktop::ui::{brand_icon_light, build_font_set, cpui_appearance, theme_pair_for};
 
 fn themed_options(title: &str, prefs: &DesktopPrefs) -> Options {

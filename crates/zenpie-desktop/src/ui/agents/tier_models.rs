@@ -1,8 +1,6 @@
 use super::model_picker::ModelPickerEntry;
 use super::sheets::model_option_meta_line;
 use super::{AgentUiAction, with_agents_ui};
-use crate::agent_sync::AgentSyncPolicy;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     bounded_scroll_box, c, hairline_h, label, modal_footer_bar, modal_header_bar,
@@ -12,6 +10,8 @@ use crate::ui::components::{
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::agent_sync::AgentSyncPolicy;
+use desktop_model::tokens::{Palette, type_scale};
 use std::collections::BTreeMap;
 
 pub const TIER_MODELS: [(&str, &str); 4] = [

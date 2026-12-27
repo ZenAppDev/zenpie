@@ -5,15 +5,15 @@ use crate::ui::components::{
 use cpui::{Color, Key, Place, Ui};
 use cpui_icons::IconName;
 
-use crate::federation::{
-    looks_like_pairing_uri, mask_secret_preview, parse_pairing_uri, zone_label,
-};
-use crate::session::{Command, WorkspaceTarget};
-use crate::shell::{PageId, PluginCategory, PluginSection, SettingsSection};
-use crate::tokens::{ThemeMode, ThemePreset, format_text_scale, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::motion::{motion_for, overlay_shadow};
 use crate::ui::state::{OTA_CHECKING_MESSAGE, PaletteAction, PaletteItem, filter_palette_items};
+use desktop_model::federation::{
+    looks_like_pairing_uri, mask_secret_preview, parse_pairing_uri, zone_label,
+};
+use desktop_model::session::{Command, WorkspaceTarget};
+use desktop_model::shell::{PageId, PluginCategory, PluginSection, SettingsSection};
+use desktop_model::tokens::{ThemeMode, ThemePreset, format_text_scale, size, type_scale};
 
 fn pitem(
     title: impl Into<String>,

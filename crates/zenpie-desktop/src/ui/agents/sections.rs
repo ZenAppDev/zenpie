@@ -7,16 +7,16 @@ use super::{
     AGENT_WEB_SEARCH_MODES, AgentUiAction, GLOBAL_CONTEXT_LIMIT_PRESETS, canonical_agent_id,
     format_context_tokens, friendly_tool_name, with_agents_ui,
 };
-use crate::agent_sync::AgentOwnershipMode;
-use crate::pages::Status;
-use crate::session::LiveAgentRow;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
     c, c_alpha, dot, hairline_h, label, pointer_on_hover, state_layer_hover, subtle_pill,
     surface_card, weight,
 };
 use crate::ui::key_sheet::sheet_error_box;
 use crate::ui::models::route_catalog::{matches_context_preset, parse_context_tokens_input};
+use desktop_model::agent_sync::AgentOwnershipMode;
+use desktop_model::pages::Status;
+use desktop_model::session::LiveAgentRow;
+use desktop_model::tokens::{Palette, type_scale};
 
 fn format_context_input_value(v: Option<u64>) -> String {
     v.map(format_context_tokens).unwrap_or_default()

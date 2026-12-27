@@ -1,4 +1,3 @@
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
@@ -6,6 +5,7 @@ use crate::ui::components::{
 };
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::tokens::{Palette, size, type_scale};
 
 const REMOTE_OPS_STATE_KEY: &str = "settings-remote-ops-guide-state";
 

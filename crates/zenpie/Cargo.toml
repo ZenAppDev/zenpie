@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [features]
 default = ["gui"]
-gui = ["dep:zenpie-desktop", "dep:cpui", "dep:cpui-desktop", "dep:windows"]
+gui = ["dep:desktop-model", "dep:zenpie-desktop", "dep:cpui", "dep:cpui-desktop", "dep:windows"]
 
 [dependencies]
 mimalloc.workspace = true
@@ -28,6 +28,7 @@ zenpie-gateway.workspace = true
 zenpie-host.workspace = true
 zenpie-x.workspace = true
 
+desktop-model = { workspace = true, optional = true }
 zenpie-desktop = { workspace = true, optional = true }
 cpui = { workspace = true, optional = true }
 

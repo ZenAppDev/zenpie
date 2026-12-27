@@ -1,5 +1,4 @@
 use super::keys_zones::outlined_card;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     bounded_scroll_box, c, c_alpha, hairline_h, label, mono_text, pointer_on_hover,
@@ -11,6 +10,7 @@ use crate::ui::protocol::{
 };
 use cpui::{Align, Side, Ui};
 use cpui_icons::IconName;
+use desktop_model::tokens::{Palette, size, type_scale};
 use zenpie_api::{ProtocolCapabilities, ProtocolConfig};
 
 pub struct BottomMatrixPolicyCtx<'a> {

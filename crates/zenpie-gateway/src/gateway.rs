@@ -1,21 +1,31 @@
 pub(crate) mod admin;
+pub(crate) mod agents;
 pub mod discovery;
 pub mod federation;
+pub(crate) mod hub;
 pub(crate) mod inference;
 pub(crate) mod ipc;
+pub(crate) mod local_import;
 pub(crate) mod logs;
+pub(crate) mod matrix;
 mod mcp_registry;
 mod mcp_servers;
 pub(crate) mod media;
+pub(crate) mod oauth_loopback;
+pub(crate) mod ota;
 pub(crate) mod pipeline;
+pub(crate) mod prefs;
 pub(crate) mod protocol;
 pub(crate) mod provider_models;
 pub(crate) mod remote_agent;
 pub(crate) mod routing;
+pub(crate) mod skills_hub;
 pub(crate) mod state;
 pub(crate) mod sync;
+pub(crate) mod system;
 pub(crate) mod tools_reflect;
 pub(crate) mod trace;
+pub(crate) mod workspace_nodes;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,6 +80,8 @@ pub struct GatewayOptions {
     pub env: Option<String>,
     pub ipc: bool,
     pub allow_stdio_mcp: bool,
+    pub local_host_enabled: bool,
+    pub ota_relaunch_args: Vec<String>,
 }
 
 impl GatewayOptions {
@@ -86,6 +98,8 @@ impl GatewayOptions {
             env: None,
             ipc: true,
             allow_stdio_mcp: true,
+            local_host_enabled: true,
+            ota_relaunch_args: Vec::new(),
         }
     }
 }
@@ -360,6 +374,8 @@ async fn start_inner(
         host_policy: opts.host_policy,
         http_policy: opts.http_policy,
         allow_stdio_mcp: opts.allow_stdio_mcp,
+        local_host_enabled: opts.local_host_enabled,
+        ota_relaunch_args: opts.ota_relaunch_args,
         guard,
         safe_mode,
     })?;
@@ -383,6 +399,10 @@ async fn start_inner(
                 "处于安全模式：跳过全部插件，修复后执行 `zenpie safe-mode clear`",
             );
         }
+    }
+    if let Some(local_host) = shared.local_host.clone() {
+        let _ = local_host.refresh().await;
+        agents::labels::refresh_from_local_host_async(&local_host).await;
     }
     shared.refresh_plugins().await?;
     collect_allocator_memory();
@@ -518,6 +538,14 @@ async fn start_inner(
     )));
     tasks.push(tokio::spawn(admin::background_oauth_keepalive_loop(
         Arc::clone(&shared),
+    )));
+    tasks.push(tokio::spawn(ota::background_ota_loop(
+        Arc::clone(&shared),
+        shared.shutdown.subscribe(),
+    )));
+    tasks.push(tokio::spawn(agents::autosync::background_autosync_loop(
+        Arc::clone(&shared),
+        shared.shutdown.subscribe(),
     )));
     if !zenpie_x::logging::is_runtime_log_bridge_active() {
         shared.logs.record_gateway(

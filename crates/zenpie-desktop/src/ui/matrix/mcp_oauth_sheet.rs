@@ -1,7 +1,3 @@
-use crate::hub::{Request, Response};
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{
     ContainerDynExt, c, hairline_h, info_pill, label, modal_footer_bar, modal_header_bar,
     modal_window_sized, mono_chip, mono_text, scroll_column, status_pill, subtle_pill,
@@ -9,11 +5,15 @@ use crate::ui::components::{
 };
 use crate::ui::key_sheet::mcp_oauth_fields::render_oauth_secret_input_card;
 use crate::ui::key_sheet::{PendingHubCall, field_label, open_external_url, sheet_error_box};
-use crate::ui::models::login_sheet::callback::{LocalCallbackListener, LocalCallbackTarget};
+use crate::ui::models::login_sheet::callback::{
+    LocalCallbackListener, LocalCallbackTarget, OAuthLoopbackEvent,
+};
 use cpui::Ui;
 use cpui_icons::IconName;
-use std::sync::mpsc::TryRecvError;
-use tokio::sync::mpsc::UnboundedSender;
+use desktop_model::hub::{Request, Response};
+use desktop_model::pages::Status;
+use desktop_model::session::SessionClient;
+use desktop_model::tokens::{Palette, type_scale};
 use zenpie_api::{
     McpOAuthAuthorizeRequest, McpOAuthFinishRequest, McpServerInfo, McpServerOAuthInfo,
 };
@@ -63,6 +63,7 @@ pub struct McpOAuthSheetState {
     pub opened_in_ui: bool,
     pub pending_start: bool,
     pub use_ephemeral_port_fallback: bool,
+    pub awaiting_loopback_start: bool,
     pub callback_listener: Option<LocalCallbackListener>,
     pub last_auth_req: Option<McpOAuthAuthorizeRequest>,
     pub last_finish_req: Option<McpOAuthFinishRequest>,
@@ -84,6 +85,7 @@ impl McpOAuthSheetState {
             opened_in_ui: false,
             pending_start: true,
             use_ephemeral_port_fallback: false,
+            awaiting_loopback_start: false,
             callback_listener: None,
             last_auth_req: None,
             last_finish_req: None,
@@ -108,12 +110,13 @@ impl McpOAuthSheetState {
     fn reset_finish_state(&mut self) {
         self.auth_id = None;
         self.verification_uri = None;
+        self.awaiting_loopback_start = false;
         self.callback_listener = None;
         self.last_finish_req = None;
         self.status_text = None;
     }
 
-    pub fn start_authorize(&mut self, waker: cpui::Waker, tx: &UnboundedSender<Command>) {
+    pub fn start_authorize(&mut self, _waker: cpui::Waker, tx: &SessionClient) {
         self.clear_error();
         self.reset_finish_state();
         let oauth = self.server.oauth.as_ref();
@@ -126,7 +129,7 @@ impl McpOAuthSheetState {
             oauth.and_then(|o| o.callback_port).unwrap_or(0)
         };
         let target = LocalCallbackTarget::for_loopback(static_client, port, "/callback");
-        let listener = match LocalCallbackListener::start_with_waker(&target, Some(waker)) {
+        let listener = match LocalCallbackListener::start(tx, &target) {
             Ok(l) => l,
             Err(err) => {
                 self.error_kind = Some("port_bind_failed".into());
@@ -134,27 +137,12 @@ impl McpOAuthSheetState {
                 return;
             }
         };
-        let req = McpOAuthAuthorizeRequest {
-            redirect_uri: listener.redirect_uri.clone(),
-            client_id: oauth.and_then(|o| o.client_id.clone()),
-            scopes: oauth.and_then(|o| o.custom_scopes.clone()),
-        };
         self.callback_listener = Some(listener);
-        self.last_auth_req = Some(req.clone());
-        self.status_text = Some("正在发现 OAuth 2.1 授权端点并准备登录链接…".into());
-        self.pending_call = Some((
-            PendingCallKind::Authorize,
-            PendingHubCall::start(
-                tx,
-                Request::McpOAuthAuthorize {
-                    server_id: self.server.id.clone(),
-                    req,
-                },
-            ),
-        ));
+        self.awaiting_loopback_start = true;
+        self.status_text = Some("正在启动本机回调监听并准备 OAuth 2.1 登录链接…".into());
     }
 
-    pub fn submit_finish(&mut self, tx: &UnboundedSender<Command>, callback_url: String) {
+    pub fn submit_finish(&mut self, tx: &SessionClient, callback_url: String) {
         let Some(auth_id) = self.auth_id.clone() else {
             self.error_msg = Some("当前没有进行中的 OAuth 授权会话，请重新发起登录".into());
             return;
@@ -183,7 +171,7 @@ impl McpOAuthSheetState {
         ));
     }
 
-    pub fn approve_host_grant(&mut self, tx: &UnboundedSender<Command>) {
+    pub fn approve_host_grant(&mut self, tx: &SessionClient) {
         let Some(grant) = self.pending_host_grant.take() else {
             return;
         };
@@ -229,7 +217,7 @@ impl McpOAuthSheetState {
     pub fn poll_async(
         &mut self,
         ui: &mut Ui<'_>,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
     ) -> Option<McpOAuthSheetOutcome> {
         if let Some((kind, mut call)) = self.pending_call.take() {
             if let Some(res) = call.poll(ui) {
@@ -334,22 +322,66 @@ impl McpOAuthSheetState {
             }
         }
 
+        if self.awaiting_loopback_start
+            && let Some(ev) = self.callback_listener.as_mut().and_then(|l| l.poll())
+        {
+            match ev {
+                OAuthLoopbackEvent::Started(started) => {
+                    self.awaiting_loopback_start = false;
+                    let oauth = self.server.oauth.as_ref();
+                    let req = McpOAuthAuthorizeRequest {
+                        redirect_uri: started.redirect_uri,
+                        client_id: oauth.and_then(|o| o.client_id.clone()),
+                        scopes: oauth.and_then(|o| o.custom_scopes.clone()),
+                    };
+                    self.last_auth_req = Some(req.clone());
+                    self.status_text = Some("正在发现 OAuth 2.1 授权端点并准备登录链接…".into());
+                    self.pending_call = Some((
+                        PendingCallKind::Authorize,
+                        PendingHubCall::start(
+                            tx,
+                            Request::McpOAuthAuthorize {
+                                server_id: self.server.id.clone(),
+                                req,
+                            },
+                        ),
+                    ));
+                }
+                OAuthLoopbackEvent::Error(err) => {
+                    self.awaiting_loopback_start = false;
+                    self.callback_listener = None;
+                    self.error_kind = Some("port_bind_failed".into());
+                    self.error_msg = Some(err);
+                }
+                OAuthLoopbackEvent::Timeout => {
+                    self.awaiting_loopback_start = false;
+                    self.callback_listener = None;
+                    self.error_msg = Some("本机回调监听启动超时，请重试。".into());
+                }
+                OAuthLoopbackEvent::Received { .. } => {}
+            }
+        }
+
         if self.auth_id.is_some()
             && self.pending_call.is_none()
             && self.pending_host_grant.is_none()
-            && let Some(listener) = self.callback_listener.as_ref()
+            && let Some(ev) = self.callback_listener.as_mut().and_then(|l| l.poll())
         {
-            match listener.try_recv() {
-                Ok(cb_url) => {
+            match ev {
+                OAuthLoopbackEvent::Received { target } => {
                     self.callback_listener = None;
-                    self.submit_finish(tx, cb_url);
+                    self.submit_finish(tx, target);
                 }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
+                OAuthLoopbackEvent::Timeout => {
                     self.callback_listener = None;
                     self.status_text =
                         Some("本机回调监听已超时，请粘贴浏览器回调地址或点击重新发起登录。".into());
                 }
+                OAuthLoopbackEvent::Error(err) => {
+                    self.callback_listener = None;
+                    self.error_msg = Some(err);
+                }
+                OAuthLoopbackEvent::Started(_) => {}
             }
         }
         None
@@ -359,7 +391,7 @@ impl McpOAuthSheetState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
     ) -> McpOAuthSheetOutcome {
         if self.pending_start {
             self.pending_start = false;
@@ -582,7 +614,7 @@ pub fn render_inspector_oauth_section(
     logout_busy: bool,
 ) -> InspectorOAuthAction {
     let mut action = InspectorOAuthAction::None;
-    let now_secs = zenpie_x::now_unix_secs();
+    let now_secs = desktop_model::util::now_unix_secs();
     hairline_h(ui, p);
     let Some(oauth) = server.oauth.as_ref().filter(|o| o.enabled || o.signed_in) else {
         ui.row()

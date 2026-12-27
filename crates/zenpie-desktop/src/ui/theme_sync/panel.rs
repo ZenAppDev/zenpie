@@ -3,16 +3,16 @@ use cpui::{FontKind, Ui};
 use cpui_icons::IconName;
 
 use super::font_scheme_preview_kind;
-use crate::pages::Status;
-use crate::tokens::{
-    AppearanceMode, Palette, TEXT_SCALE_STEPS, ThemePreset, fonts, format_text_scale, size,
-    type_scale,
-};
 use crate::ui::components::{
     c, c_alpha, hairline_h, label, padded_page, page_header_bar, pointer_on_hover, scroll_column,
     segmented_control, state_layer_hover, status_pill, surface_card, weight,
 };
 use crate::ui::{ShellView, font_store};
+use desktop_model::pages::Status;
+use desktop_model::tokens::{
+    AppearanceMode, Palette, TEXT_SCALE_STEPS, ThemePreset, fonts, format_text_scale, size,
+    type_scale,
+};
 
 #[inline(never)]
 fn styled_text(ui: &mut Ui<'_>, text: &str, sz: f32, lh: f32, w: u16, fg: u32) {

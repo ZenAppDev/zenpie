@@ -1,14 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_api::{InstallRemoteSkillRequest, RefreshProviderModelsRequest};
-use zenpie_decl::{LoadMode, Targets};
+use zenpie_api::{InstallRecommendedRequest, RefreshProviderModelsRequest};
 
-use super::agent_autosync::{
-    AutoResyncContext, AutoResyncScope, auto_resync_local_agents, spawn_auto_resync_local_agents,
-};
 use super::commands_ops::dispatch_ops_command;
 use super::plugin_sync::{
     push_plugins_local, push_plugins_local_snapshot, spawn_catalog_sync,
@@ -22,9 +18,8 @@ use super::remote::{
     RemoteHealthEntry, connect_remote_server, handle_probe_managed_server,
     handle_update_remote_server, probe_all_managed_servers, probe_remote_server,
 };
-use super::sync_auto_install::auto_install_pending_sync_plugins;
 use super::views::{
-    fetch_plugin_ui, live_agent_rows, push_runtime_views, snapshot, spawn_external_skills_scan,
+    fetch_agent_rows, fetch_plugin_ui, push_runtime_views, snapshot, spawn_external_skills_scan,
 };
 use super::worker::WorkspaceRuntime;
 use super::{Command, InstanceConnectionState, Update, WorkspaceTarget};
@@ -142,13 +137,9 @@ pub fn hub_model_refresh_target(
 
 pub struct PostProviderRefreshSpec {
     pub admin: crate::client::AdminClient,
-    pub active_host: Option<Arc<zenpie_agent::LocalHost>>,
-    pub data_dir: std::path::PathBuf,
     pub tx: UnboundedSender<Update>,
     pub plugin_id: Option<String>,
     pub provider_id: Option<String>,
-    pub autosync_ctx: Option<AutoResyncContext>,
-    pub scope: AutoResyncScope,
 }
 
 pub fn spawn_provider_models_refresh_and_resync(spec: PostProviderRefreshSpec) {
@@ -160,16 +151,7 @@ pub fn spawn_provider_models_refresh_and_resync(spec: PostProviderRefreshSpec) {
         };
         if let Ok(resp) = spec.admin.refresh_provider_models(&req).await {
             let _ = spec.tx.send(Update::ProviderModels(resp));
-            push_runtime_views(
-                &spec.admin,
-                spec.active_host.as_deref(),
-                &spec.data_dir,
-                &spec.tx,
-            )
-            .await;
-        }
-        if let Some(ctx) = spec.autosync_ctx {
-            let _ = auto_resync_local_agents(&ctx, spec.scope, None, None).await;
+            push_runtime_views(&spec.admin, &spec.tx).await;
         }
     });
 }
@@ -182,13 +164,9 @@ fn spawn_model_refresh_target(
 ) {
     spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
         admin: rt.admin.clone(),
-        active_host: rt.active_local_host_arc(),
-        data_dir: rt.data_dir.clone(),
         tx: tx.clone(),
         plugin_id,
         provider_id,
-        autosync_ctx: rt.make_auto_resync_ctx(tx),
-        scope: AutoResyncScope::models(),
     });
 }
 
@@ -209,19 +187,12 @@ pub(super) async fn refresh_after_plugin_mutation(
     rt: &WorkspaceRuntime,
     tx: &UnboundedSender<Update>,
 ) -> Option<LocalPluginsSnapshot> {
-    if rt.active_workspace.is_local() {
-        let _ = tx.send(Update::Agents(
-            live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
-        ));
-    }
+    let _ = tx.send(Update::Agents(fetch_agent_rows(&rt.admin).await));
     let local = push_plugins_local_snapshot(&rt.plugins, false, tx).await;
-    if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+    if let Ok(s) = snapshot(&rt.admin, &rt.matrix).await {
         let _ = tx.send(s);
     }
-    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
-    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-        spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
-    }
+    push_runtime_views(&rt.admin, tx).await;
     local
 }
 
@@ -376,7 +347,7 @@ pub async fn dispatch_command(
                         }
                     } else {
                         if rt.active_workspace.is_local() {
-                            push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
+                            push_runtime_views(&rt.admin, tx).await;
                         }
                         send_notice(tx, format!("已连接远程服务器「{server_name}」"));
                     }
@@ -412,7 +383,7 @@ pub async fn dispatch_command(
                     } else {
                         rt.emit_workspace_state(tx);
                         if rt.active_workspace.is_local() {
-                            push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
+                            push_runtime_views(&rt.admin, tx).await;
                         }
                     }
                     send_notice(tx, format!("已移除远程服务器 {id}"));
@@ -425,9 +396,6 @@ pub async fn dispatch_command(
             match rt.matrix.set(row.capability, row.assignment.clone()).await {
                 Ok(_) => {
                     let _ = tx.send(Update::Saved(row));
-                    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                        spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
-                    }
                 }
                 Err(e) => send_err(tx, e),
             }
@@ -438,9 +406,6 @@ pub async fn dispatch_command(
                 match rt.matrix.set_batch(first.capability, &assignments).await {
                     Ok(_) => {
                         let _ = tx.send(Update::SavedBatch(rows));
-                        if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                            spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
-                        }
                     }
                     Err(e) => send_err(tx, e),
                 }
@@ -451,11 +416,8 @@ pub async fn dispatch_command(
             entry_id,
         } => match rt.matrix.remove(capability, &entry_id).await {
             Ok(_) => {
-                if let Ok(update) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+                if let Ok(update) = snapshot(&rt.admin, &rt.matrix).await {
                     let _ = tx.send(update);
-                }
-                if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                    spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
                 }
                 send_notice(tx, "已移除失效条目");
             }
@@ -463,16 +425,10 @@ pub async fn dispatch_command(
         },
         Command::ReadSkillMarkdown {
             skill_id,
-            rel_path_hint,
+            rel_path_hint: _,
             reply,
         } => {
-            let content = super::views::read_skill_markdown(
-                &rt.admin,
-                rt.active_local_host(),
-                &skill_id,
-                rel_path_hint.as_deref(),
-            )
-            .await;
+            let content = super::views::read_skill_markdown(&rt.admin, &skill_id).await;
             let _ = reply.send(content);
             rt.wake_ui();
         }
@@ -517,14 +473,16 @@ pub async fn dispatch_command(
         Command::InstallRecommendedPlugins { ids } => {
             if !ids.is_empty() {
                 send_notice(tx, "正在安装所选核心插件…");
-                let remaining = auto_install_pending_sync_plugins(rt, &ids, tx).await;
-                if remaining.is_empty() {
-                    send_notice(tx, "核心插件已安装完成");
-                } else {
-                    send_err(
-                        tx,
-                        format!("以下核心插件未能自动安装：{}", remaining.join("、")),
-                    );
+                match rt
+                    .admin
+                    .install_recommended_plugins(&InstallRecommendedRequest { ids })
+                    .await
+                {
+                    Ok(_) => {
+                        refresh_after_plugin_mutation(rt, tx).await;
+                        send_notice(tx, "核心插件已安装完成");
+                    }
+                    Err(e) => send_err(tx, format!("安装核心插件失败：{e}")),
                 }
             }
         }
@@ -532,6 +490,11 @@ pub async fn dispatch_command(
         Command::SaveDesktopPrefs(prefs) => {
             if let Err(e) = prefs.save(&rt.config_dir) {
                 send_err(tx, format!("保存桌面偏好失败：{e}"));
+            } else if let Ok(val) = zenpie_x::json::to_value(&prefs) {
+                let admin = rt.admin.clone();
+                tokio::spawn(async move {
+                    let _ = admin.put_prefs(&val).await;
+                });
             }
         }
         Command::ClearCache => match rt.admin.clear_cache().await {
@@ -540,7 +503,7 @@ pub async fn dispatch_command(
                     tx,
                     format!("已清理缓存，释放 {} KiB", res.freed_bytes.div_ceil(1024)),
                 );
-                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                push_runtime_views(&rt.admin, tx).await;
                 push_plugins_local(&rt.plugins, false, tx).await;
             }
             Err(e) => send_err(tx, e),
@@ -664,25 +627,14 @@ pub async fn dispatch_command(
             handle_plugin_drawer_action(rt, *request, reply, tx).await;
         }
         Command::LoadPluginUi(plugin_id) => {
-            spawn_load_plugin_ui(
-                rt.admin.clone(),
-                rt.ui_host_for_plugin(&plugin_id),
-                tx.clone(),
-                plugin_id,
-            );
+            spawn_load_plugin_ui(rt.admin.clone(), tx.clone(), plugin_id);
         }
         Command::LoadMcpCuratedMeta(plugin_id) => {
-            super::plugin_ui::spawn_load_mcp_curated_meta(
-                rt.admin.clone(),
-                rt.active_local_host_arc(),
-                tx.clone(),
-                plugin_id,
-            );
+            super::plugin_ui::spawn_load_mcp_curated_meta(rt.admin.clone(), tx.clone(), plugin_id);
         }
         Command::LoadSkillsCuratedMeta(plugin_id) => {
             super::plugin_ui::spawn_load_skills_curated_meta(
                 rt.admin.clone(),
-                rt.ui_host_for_plugin(&plugin_id),
                 tx.clone(),
                 plugin_id,
             );
@@ -693,7 +645,6 @@ pub async fn dispatch_command(
         } => {
             super::plugin_ui::spawn_load_protocol_meta(
                 rt.admin.clone(),
-                rt.active_local_host_arc(),
                 tx.clone(),
                 plugin_id,
                 base_url,
@@ -702,7 +653,6 @@ pub async fn dispatch_command(
         Command::LoadCustomProviderPresets(plugin_id) => {
             super::plugin_ui::spawn_load_custom_provider_presets(
                 rt.admin.clone(),
-                rt.active_local_host_arc(),
                 tx.clone(),
                 plugin_id,
             );
@@ -712,15 +662,7 @@ pub async fn dispatch_command(
             action_id,
             payload,
         } => {
-            spawn_invoke_plugin_action(
-                rt.admin.clone(),
-                rt.active_local_host_arc(),
-                rt.data_dir.clone(),
-                tx.clone(),
-                plugin_id,
-                action_id,
-                payload,
-            );
+            spawn_invoke_plugin_action(rt.admin.clone(), tx.clone(), plugin_id, action_id, payload);
         }
         other => return Box::pin(dispatch_ops_command(rt, other, tx)).await,
     }
@@ -730,92 +672,43 @@ pub async fn dispatch_command(
 async fn dispatch_hub_command(
     rt: &WorkspaceRuntime,
     request: crate::hub::Request,
-    reply: crate::hub::Reply,
+    reply: std::sync::mpsc::Sender<(bool, Result<crate::hub::Response, String>)>,
     tx: &UnboundedSender<Update>,
 ) {
     let is_mut = crate::hub::is_mutating(&request);
     let cred_mut = crate::hub::mutates_credentials(&request);
     let refresh_target = hub_model_refresh_target(&request);
-    let resync_scope = AutoResyncScope::for_hub_request(&request);
     let mutated_keypool_plugin = match &request {
         crate::hub::Request::AddPoolKey { plugin, .. }
         | crate::hub::Request::UpdatePoolKey { plugin, .. } => Some(plugin.clone()),
         _ => None,
     };
-    if matches!(request, crate::hub::Request::SkillsConfirm { .. }) {
-        if rt.active_workspace.is_local() {
-            let res = crate::hub::run(request, &rt.admin, &rt.host, reply).await;
-            rt.wake_ui();
-            if let Some(message) = res {
-                if let Ok(update) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
-                    let _ = tx.send(update);
-                }
-                if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                    spawn_auto_resync_local_agents(ctx, AutoResyncScope::skills(), None);
-                }
-                send_notice(tx, message);
-            }
-        } else if let crate::hub::Request::SkillsConfirm { review, agents, .. } = request {
-            let files: BTreeMap<String, String> = review
-                .paths()
-                .filter_map(|p| review.file(p).map(|body| (p.to_string(), body.to_string())))
-                .collect();
-            let targets = if agents.is_empty() {
-                Targets::Global
-            } else {
-                Targets::Specific { agents }
-            };
-            let install_req = InstallRemoteSkillRequest {
-                id: review.name().to_string(),
-                name: Some(review.name().to_string()),
-                summary: None,
-                files,
-                targets,
-                load_mode: LoadMode::Static,
-            };
-            match rt.admin.install_remote_skill(&install_req).await {
-                Ok(_) => {
-                    let msg = format!("{} 已加入远程服务器技能库", install_req.id);
-                    let _ = reply.send((true, Ok(crate::hub::Response::Added(msg.clone()))));
-                    rt.wake_ui();
-                    if let Ok(update) =
-                        snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await
-                    {
-                        let _ = tx.send(update);
-                    }
-                    send_notice(tx, msg);
-                }
-                Err(e) => {
-                    let err_msg = e.to_string();
-                    let _ = reply.send((true, Err(err_msg.clone())));
-                    rt.wake_ui();
-                    send_err(tx, err_msg);
-                }
-            }
-        }
-        return;
-    }
     let admin = rt.admin.clone();
-    let host = Arc::clone(&rt.host);
-    let active_host = rt.active_local_host_arc();
-    let data_dir = rt.data_dir.clone();
     let matrix = rt.matrix.clone();
-    let autosync_ctx = rt.make_auto_resync_ctx(tx);
     let quota_stamp = Arc::clone(&rt.last_quota_fetch);
     let wake_slot = rt.wake_slot.clone();
     let tx = tx.clone();
+    let (tok_tx, mut tok_rx) = tokio::sync::mpsc::unbounded_channel();
+    let fwd_wake = wake_slot.clone();
     tokio::spawn(async move {
-        let res = crate::hub::run(request, &admin, &host, reply).await;
+        while let Some(ev) = tok_rx.recv().await {
+            if reply.send(ev).is_err() {
+                break;
+            }
+            super::notify_wake_slot(&fwd_wake);
+        }
+    });
+    tokio::spawn(async move {
+        let res = crate::hub::run(request, &admin, tok_tx).await;
         super::notify_wake_slot(&wake_slot);
         if let Some(message) = res {
             if is_mut {
-                if let Ok(update) = snapshot(&admin, active_host.as_deref(), &matrix).await {
+                if let Ok(update) = snapshot(&admin, &matrix).await {
                     let _ = tx.send(update);
                 }
-                push_runtime_views(&admin, active_host.as_deref(), &data_dir, &tx).await;
+                push_runtime_views(&admin, &tx).await;
                 if let Some(pid) = mutated_keypool_plugin.as_deref() {
-                    let (describe, status_view, error) =
-                        fetch_plugin_ui(&admin, active_host.as_deref(), pid).await;
+                    let (describe, status_view, error) = fetch_plugin_ui(&admin, pid).await;
                     let _ = tx.send(Update::PluginUiLoaded {
                         plugin_id: pid.to_string(),
                         describe,
@@ -832,18 +725,10 @@ async fn dispatch_hub_command(
                 if let Some((plugin_id, provider_id)) = refresh_target {
                     spawn_provider_models_refresh_and_resync(PostProviderRefreshSpec {
                         admin,
-                        active_host,
-                        data_dir,
                         tx: tx.clone(),
                         plugin_id,
                         provider_id,
-                        autosync_ctx,
-                        scope: AutoResyncScope::models(),
                     });
-                } else if let Some(scope) = resync_scope
-                    && let Some(ctx) = autosync_ctx
-                {
-                    spawn_auto_resync_local_agents(ctx, scope, None);
                 }
             }
             send_notice(&tx, message);
@@ -852,45 +737,17 @@ async fn dispatch_hub_command(
 }
 
 async fn dispatch_delete_skill(rt: &WorkspaceRuntime, id: String, tx: &UnboundedSender<Update>) {
-    if rt.active_workspace.is_local() {
-        let res: Result<(), String> = if let Some(host) = rt.active_local_host_arc() {
-            let skill_id = id.clone();
-            let host_del = Arc::clone(&host);
-            tokio::task::spawn_blocking(move || host_del.delete_skill(&skill_id))
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r.map_err(|e| e.to_string()))
-                .map(|_| {
-                    if let Some(pid) = host.active_skills_plugin() {
-                        crate::skill_meta::refresh_skill_meta_cache(host.data_dir(), &pid);
-                    }
-                })
-        } else {
-            Err("本机插件运行环境未就绪".into())
-        };
-        match res {
-            Ok(()) => {
-                if let Ok(update) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
-                    let _ = tx.send(update);
-                }
-                if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                    spawn_auto_resync_local_agents(ctx, AutoResyncScope::skills(), None);
-                }
-                spawn_external_skills_scan(&rt.host, tx);
-                send_notice(tx, format!("已删除技能 {id}"));
+    match rt.admin.delete_remote_skill(&id).await {
+        Ok(_) => {
+            if let Ok(update) = snapshot(&rt.admin, &rt.matrix).await {
+                let _ = tx.send(update);
             }
-            Err(e) => send_err(tx, format!("删除技能 {id} 失败：{e}")),
-        }
-    } else {
-        match rt.admin.delete_remote_skill(&id).await {
-            Ok(_) => {
-                if let Ok(update) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
-                    let _ = tx.send(update);
-                }
-                send_notice(tx, format!("已从远程服务器删除技能 {id}"));
+            if rt.active_workspace.is_local() {
+                spawn_external_skills_scan(&rt.admin, tx);
             }
-            Err(e) => send_err(tx, format!("删除远程技能 {id} 失败：{e}")),
+            send_notice(tx, format!("已删除技能 {id}"));
         }
+        Err(e) => send_err(tx, format!("删除技能 {id} 失败：{e}")),
     }
 }
 

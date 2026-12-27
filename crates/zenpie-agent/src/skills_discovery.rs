@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use zenpie_x::crypto::sha256_hex;
 
+pub use zenpie_api::{SearchHit, SearchPage};
+
 use crate::HostError;
 
 pub(crate) mod frontmatter;
@@ -16,27 +18,6 @@ pub(crate) const MAX_FILES: usize = 256;
 pub(super) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_BINARY_FILE_BYTES: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SearchHit {
-    pub name: String,
-    #[serde(rename = "source", alias = "repository")]
-    pub repository: String,
-    #[serde(alias = "skillId")]
-    pub skill_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SearchPage {
-    pub data: Vec<SearchHit>,
-    pub fetched_at: u64,
-    pub stale: bool,
-    pub offline: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_label: Option<String>,
-}
 
 fn bad(message: impl Into<String>) -> HostError {
     HostError::Skill(message.into())

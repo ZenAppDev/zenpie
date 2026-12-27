@@ -1,12 +1,6 @@
 use super::plugin_fields::{
     card_chip_bg, format_field_draft_value, render_protocol_card, soft_card,
 };
-use crate::hub::ProviderStdInstance;
-use crate::pages::Status;
-use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
-use crate::session::Command;
-use crate::shell::{PluginCategory, PluginSection};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, dot, label, mono_text, scroll_column, status_soft_bg, weight};
 use crate::ui::key_sheet::{sheet_error_box, sheet_ok_box};
@@ -15,10 +9,15 @@ use crate::ui::plugins::decl_action_form::DeclActionFormState;
 use crate::ui::plugins::decl_merge::parse_and_normalize_hosts_text;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::hub::ProviderStdInstance;
+use desktop_model::pages::Status;
+use desktop_model::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
+use desktop_model::session::Command;
+use desktop_model::session::{PendingReply, SessionClient};
+use desktop_model::shell::{PluginCategory, PluginSection};
+use desktop_model::tokens::{Palette, size, type_scale};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::oneshot;
 use zenpie_api::{PluginUiDescribe, StatusView};
 use zenpie_decl::{ActionSpec, ActionStyle, FieldKind, StatusTone};
 
@@ -69,8 +68,8 @@ pub fn tone_to_status(tone: StatusTone) -> Status {
 pub struct ProviderPluginTabState {
     pub loaded_plugin_id: Option<String>,
     pub loaded_module: Option<String>,
-    pub pending_load: Option<oneshot::Receiver<Result<PluginDrawerResponse, String>>>,
-    pub pending_save: Option<oneshot::Receiver<Result<PluginDrawerResponse, String>>>,
+    pub pending_load: Option<PendingReply<Result<PluginDrawerResponse, String>>>,
+    pub pending_save: Option<PendingReply<Result<PluginDrawerResponse, String>>>,
     pub settings_draft: Value,
     pub granted_hosts_text: String,
     pub new_host_input: String,
@@ -115,32 +114,32 @@ impl Default for ProviderPluginTabState {
 }
 
 fn poll_drawer_detail(
-    slot: &mut Option<oneshot::Receiver<Result<PluginDrawerResponse, String>>>,
-) -> Option<Result<Option<crate::plugins::PluginDetailSnapshot>, String>> {
-    let rx = slot.as_mut()?;
-    match rx.try_recv() {
-        Ok(Ok(PluginDrawerResponse::Detail(detail))) => {
+    slot: &mut Option<PendingReply<Result<PluginDrawerResponse, String>>>,
+) -> Option<Result<Option<desktop_model::plugins::PluginDetailSnapshot>, String>> {
+    let rx = slot.as_ref()?;
+    match rx.poll() {
+        Some(Ok(Ok(PluginDrawerResponse::Detail(detail)))) => {
             *slot = None;
             Some(Ok(Some(detail)))
         }
-        Ok(Ok(_)) => {
+        Some(Ok(Ok(_))) => {
             *slot = None;
             Some(Ok(None))
         }
-        Ok(Err(e)) => {
+        Some(Ok(Err(e))) => {
             *slot = None;
             Some(Err(e))
         }
-        Err(oneshot::error::TryRecvError::Closed) => {
+        Some(Err(())) => {
             *slot = None;
             Some(Ok(None))
         }
-        Err(oneshot::error::TryRecvError::Empty) => None,
+        None => None,
     }
 }
 
 impl ProviderPluginTabState {
-    fn apply_loaded_detail(&mut self, detail: crate::plugins::PluginDetailSnapshot) {
+    fn apply_loaded_detail(&mut self, detail: desktop_model::plugins::PluginDetailSnapshot) {
         self.settings_draft = if detail.settings.is_object() {
             detail.settings
         } else {
@@ -187,7 +186,7 @@ impl ProviderPluginTabState {
     pub fn ensure_detail_loaded(
         &mut self,
         _ui: &mut Ui<'_>,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &PluginTabSnapshot,
     ) {
         let target_module = Self::current_module(snap);
@@ -209,8 +208,7 @@ impl ProviderPluginTabState {
         }
         if plugin_changed || (module_changed && self.pending_save.is_none()) {
             self.loaded_module = Some(target_module.clone());
-            let (reply, rx) = oneshot::channel();
-            let _ = tx.send(Command::PluginAction {
+            let rx = tx.request(|reply| Command::PluginAction {
                 request: Box::new(PluginDrawerRequest::LoadDetail {
                     id: snap.plugin_id.clone(),
                     host: PluginHost::Gateway,
@@ -274,7 +272,7 @@ impl ProviderPluginTabState {
         }
     }
 
-    pub fn save_detail(&mut self, tx: &UnboundedSender<Command>, snap: &PluginTabSnapshot) {
+    pub fn save_detail(&mut self, tx: &SessionClient, snap: &PluginTabSnapshot) {
         let hosts = match parse_and_normalize_hosts_text(&self.granted_hosts_text) {
             Ok(hosts) => {
                 self.granted_hosts_text = hosts.join(", ");
@@ -286,10 +284,9 @@ impl ProviderPluginTabState {
             }
         };
         let module = Self::current_module(snap);
-        let (reply, rx) = oneshot::channel();
         self.error = None;
         self.notice = None;
-        let _ = tx.send(Command::PluginAction {
+        let rx = tx.request(|reply| Command::PluginAction {
             request: Box::new(PluginDrawerRequest::SaveDetail {
                 id: snap.plugin_id.clone(),
                 host: PluginHost::Gateway,
@@ -304,7 +301,7 @@ impl ProviderPluginTabState {
 
     pub fn invoke_action(
         &mut self,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &PluginTabSnapshot,
         action: &ActionSpec,
     ) {
@@ -334,7 +331,7 @@ impl ProviderPluginTabState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &PluginTabSnapshot,
     ) -> Option<PluginTabAction> {
         self.ensure_detail_loaded(ui, tx, snap);

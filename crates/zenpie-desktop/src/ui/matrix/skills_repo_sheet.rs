@@ -1,10 +1,6 @@
 use super::WorkbenchProps;
 use super::mcp_guided_sheet::render_agent_selection_section;
 use super::skills_directory::{SkillsDirectoryState, SkillsHubOp};
-use crate::hub::{Request, Response};
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::type_scale;
 use crate::ui::components::{
     ContainerDynExt, bounded_scroll_box, c, c_alpha, label, modal_footer_bar, modal_header_bar,
     modal_window_sized, mono_chip, mono_text, scroll_column, status_pill, tonal_section, weight,
@@ -13,16 +9,19 @@ use crate::ui::hub_drawer::HubStream;
 use crate::ui::key_sheet::{sheet_cancel_save, sheet_error_box};
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
-use std::sync::{Arc, mpsc};
-use tokio::sync::mpsc::unbounded_channel;
-use zenpie_agent::skills_discovery as skills;
+use desktop_model::hub::Request;
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::tokens::type_scale;
+use std::sync::Arc;
+use zenpie_api::RepositorySkillsDto;
 
-pub fn resolve_candidate_path(repo: &skills::RepositorySkills, id_or_path: &str) -> Option<String> {
-    repo.candidates()
+pub fn resolve_candidate_path(repo: &RepositorySkillsDto, id_or_path: &str) -> Option<String> {
+    repo.candidates
         .iter()
         .find(|c| c.as_str() == id_or_path)
         .or_else(|| {
-            repo.candidates().iter().find(|c| {
+            repo.candidates.iter().find(|c| {
                 c.rsplit('/')
                     .next()
                     .is_some_and(|tail| tail.eq_ignore_ascii_case(id_or_path))
@@ -31,47 +30,16 @@ pub fn resolve_candidate_path(repo: &skills::RepositorySkills, id_or_path: &str)
         .cloned()
 }
 
-fn hub_call_sync(
-    tx: &tokio::sync::mpsc::UnboundedSender<Command>,
-    request: Request,
-) -> (Option<Response>, Option<String>) {
-    let (r_tx, mut r_rx) = unbounded_channel();
-    if tx
-        .send(Command::Hub {
-            request: Box::new(request),
-            reply: r_tx,
-        })
-        .is_err()
-    {
-        return (None, None);
-    }
-    let (mut ok, mut err) = (None, None);
-    while let Some((done, res)) = r_rx.blocking_recv() {
-        match res {
-            Ok(resp) => ok = Some(resp),
-            Err(e) => err = Some(e),
-        }
-        if done {
-            break;
-        }
-    }
-    (ok, err)
-}
-
 impl SkillsDirectoryState {
     pub fn discover_into_modal(
         &mut self,
-        ui: &mut Ui<'_>,
+        _ui: &mut Ui<'_>,
         props: &WorkbenchProps,
         repository: String,
         skill: Option<String>,
     ) {
         let installed = Self::installed_skill_ids(props);
-        match HubStream::send(
-            &props.tx,
-            ui.waker(),
-            Request::SkillsDiscover { repository, skill },
-        ) {
+        match HubStream::send(&props.tx, Request::SkillsDiscover { repository, skill }) {
             Ok(stream) => self.active_stream = Some((SkillsHubOp::Discover { installed }, stream)),
             Err(err) => {
                 if let Some(m) = &mut self.modal {
@@ -84,9 +52,9 @@ impl SkillsDirectoryState {
 
     pub fn load_candidate_review(
         &mut self,
-        ui: &mut Ui<'_>,
+        _ui: &mut Ui<'_>,
         props: &WorkbenchProps,
-        repo: Arc<skills::RepositorySkills>,
+        repo: Arc<RepositorySkillsDto>,
         item_key: String,
     ) {
         let Some(subpath) = resolve_candidate_path(&repo, &item_key) else {
@@ -103,9 +71,8 @@ impl SkillsDirectoryState {
         }
         match HubStream::send(
             &props.tx,
-            ui.waker(),
             Request::SkillsReview {
-                repository: repo,
+                discovery_id: repo.session_id.clone(),
                 path: subpath,
             },
         ) {
@@ -119,7 +86,7 @@ impl SkillsDirectoryState {
         }
     }
 
-    pub fn confirm_checked_skills(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
+    pub fn confirm_checked_skills(&mut self, _ui: &mut Ui<'_>, props: &WorkbenchProps) {
         let Some(modal) = &mut self.modal else {
             return;
         };
@@ -128,61 +95,30 @@ impl SkillsDirectoryState {
             modal.error = Some("请至少勾选 1 个要添加的技能".into());
             return;
         }
+        let Some(repo) = modal.repo_discovered.clone() else {
+            modal.error = Some("尚未完成仓库扫描，请稍候重试".into());
+            return;
+        };
+        let paths: Vec<String> = keys
+            .iter()
+            .filter_map(|k| resolve_candidate_path(&repo, k))
+            .collect();
+        if paths.is_empty() {
+            modal.error = Some("未找到可安装的技能路径".into());
+            return;
+        }
         modal.installing = true;
         modal.error = None;
-
-        let (existing_reviews, repo_opt) = (modal.reviews.clone(), modal.repo_discovered.clone());
         let agents: Vec<String> = modal.selected_agents.iter().cloned().collect();
-        let (plugin, tx, waker) = (props.plugin_id.clone(), props.tx.clone(), ui.waker());
-        let (done_tx, done_rx) = mpsc::channel();
-        self.batch_install_rx = Some(done_rx);
-
-        std::thread::spawn(move || {
-            let (mut added_count, mut last_err) = (0usize, None);
-            for key in keys {
-                let review_arc = if let Some(rev) = existing_reviews.get(&key).cloned() {
-                    Some(rev)
-                } else if let Some(repo) = &repo_opt
-                    && let Some(subpath) = resolve_candidate_path(repo, &key)
-                {
-                    let (resp, err) = hub_call_sync(
-                        &tx,
-                        Request::SkillsReview {
-                            repository: repo.clone(),
-                            path: subpath,
-                        },
-                    );
-                    if err.is_some() {
-                        last_err = err;
-                    }
-                    match resp {
-                        Some(Response::SkillsReview(rev)) => Some(rev),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                let Some(rev) = review_arc else {
-                    continue;
-                };
-                let (resp, err) = hub_call_sync(
-                    &tx,
-                    Request::SkillsConfirm {
-                        plugin: plugin.clone(),
-                        review: rev,
-                        agents: agents.clone(),
-                    },
-                );
-                if err.is_some() {
-                    last_err = err;
-                }
-                if matches!(resp, Some(Response::Added(_))) {
-                    added_count += 1;
-                }
-            }
-            let _ = done_tx.send((added_count, last_err));
-            waker.wake();
-        });
+        let plugin = Some(props.plugin_id.clone());
+        let discovery_id = repo.session_id.clone();
+        self.batch_install_rx = Some(props.tx.request(|reply| Command::SkillsBatchInstall {
+            plugin,
+            discovery_id,
+            paths,
+            agents,
+            reply,
+        }));
     }
 
     pub fn render_repo_sheet(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
@@ -314,7 +250,7 @@ impl SkillsDirectoryState {
                     if let Some(prev_key) = modal.previewing_id.clone()
                         && let Some(review) = modal.reviews.get(&prev_key).cloned()
                     {
-                        let clean = review.findings().is_empty();
+                        let clean = review.findings.is_empty();
                         tonal_section(ui, p).p(12.0).gap(8.0).show(|ui| {
                             ui.row()
                                 .w_fill()
@@ -327,7 +263,7 @@ impl SkillsDirectoryState {
                                         ui,
                                         type_scale::BODY,
                                         p.text_primary,
-                                        format!("{} · 静态安全审阅", review.name()),
+                                        format!("{} · 静态安全审阅", review.name),
                                     )
                                     .font_weight(weight(600));
                                     status_pill(
@@ -337,11 +273,11 @@ impl SkillsDirectoryState {
                                         if clean {
                                             "安全检查通过".into()
                                         } else {
-                                            format!("{} 条风险提示", review.findings().len())
+                                            format!("{} 条风险提示", review.findings.len())
                                         },
                                     );
                                 });
-                            let commit = review.commit();
+                            let commit = review.commit.as_str();
                             ui.row().gap(6.0).show(|ui| {
                                 mono_chip(
                                     ui,
@@ -352,7 +288,7 @@ impl SkillsDirectoryState {
                                     ),
                                 );
                             });
-                            for f in review.findings().iter().take(6) {
+                            for f in review.findings.iter().take(6) {
                                 let ln = f.line.map(|l| format!(":{l}")).unwrap_or_default();
                                 label(
                                     ui,
@@ -363,9 +299,9 @@ impl SkillsDirectoryState {
                                 .w_fill();
                             }
                             ui.row().w_fill().flex_wrap().gap(6.0).show(|ui| {
-                                for path in review.paths() {
+                                for path in &review.paths {
                                     let btn = ui.button(path);
-                                    let clicked = if modal.active_file == path {
+                                    let clicked = if modal.active_file == *path {
                                         btn.primary().clicked()
                                     } else {
                                         btn.outline().clicked()
@@ -375,9 +311,12 @@ impl SkillsDirectoryState {
                                     }
                                 }
                             });
-                            if let Some(content) = review.file(&modal.active_file) {
+                            if let Some(content) = review.files.get(&modal.active_file) {
                                 let safe_slice: String =
-                                    skills::review_text(content).chars().take(6_000).collect();
+                                    desktop_model::matrix::skills_catalog::review_text(content)
+                                        .chars()
+                                        .take(6_000)
+                                        .collect();
                                 bounded_scroll_box(ui, 180.0)
                                     .p(10.0)
                                     .rounded(8.0)

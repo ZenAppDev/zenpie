@@ -3,8 +3,8 @@ use cpui::{Sizing, Ui};
 use zenpie_decl::DeclNode;
 
 use super::inspector::PluginInspectorState;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::{c, hairline_h, label, mask_account, mono_text, tonal_section, weight};
+use desktop_model::tokens::{Palette, type_scale};
 
 pub(super) const DECL_TABLE_ROW_LIMIT: usize = 40;
 

@@ -1,4 +1,3 @@
-use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, hairline_h, label, mono_chip, pointer_on_hover, state_layer_hover,
@@ -6,6 +5,7 @@ use crate::ui::components::{
 };
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::tokens::{size, type_scale};
 
 use super::{
     ZENPIE_HOMEPAGE_URL, ZENPIE_ISSUES_URL, ZENPIE_PLUGINS_REPO_URL, ZENPIE_RELEASES_URL,

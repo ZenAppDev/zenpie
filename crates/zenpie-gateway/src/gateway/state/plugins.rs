@@ -416,7 +416,7 @@ impl Shared {
 
     pub fn plugin_infos(&self) -> Vec<PluginInfo> {
         let active: BTreeSet<String> = self.config().active_plugins.iter().cloned().collect();
-        lock(&self.plugins)
+        let mut out: Vec<PluginInfo> = lock(&self.plugins)
             .iter()
             .map(|(id, rec)| {
                 let m = rec
@@ -462,9 +462,71 @@ impl Shared {
                     icon_svg: rec.icon_svg.clone(),
                     pinned: rec.pinned,
                     can_rollback: rec.can_rollback,
+                    host: zenpie_api::PluginHostKind::Gateway,
+                    ui_label: m
+                        .and_then(|m| m.ui.as_ref())
+                        .and_then(|ui| ui.label.clone()),
+                    agent_paths: Vec::new(),
                 }
             })
-            .collect()
+            .collect();
+        if let Some(local_host) = &self.local_host {
+            for p in local_host.plugins() {
+                if out.iter().any(|existing| existing.id == p.id) {
+                    continue;
+                }
+                let state = match p.state {
+                    zenpie_agent::LocalState::Active => PluginState::Active { instantiated: true },
+                    zenpie_agent::LocalState::Inactive => PluginState::Inactive,
+                    zenpie_agent::LocalState::PendingConfirmation { reasons } => {
+                        PluginState::PendingConfirmation { reasons }
+                    }
+                    zenpie_agent::LocalState::Rejected { reason } => {
+                        PluginState::Rejected { reason }
+                    }
+                    zenpie_agent::LocalState::Failed { reason } => PluginState::Failed { reason },
+                    _ => PluginState::Inactive,
+                };
+                out.push(PluginInfo {
+                    id: p.id,
+                    name: p.name,
+                    description: p.description,
+                    version: p.version,
+                    kind: p.kind,
+                    slots: p
+                        .slots
+                        .into_iter()
+                        .map(|slot| {
+                            let cardinality = if slot == "skills" {
+                                "exclusive"
+                            } else {
+                                "multi"
+                            }
+                            .to_string();
+                            SlotInfo { slot, cardinality }
+                        })
+                        .collect(),
+                    sha256: p.sha256,
+                    source: p.source,
+                    enabled: p.enabled,
+                    state,
+                    ui: p.ui_label.as_ref().map(|label| PluginUi {
+                        nav_slot: "none".into(),
+                        layout: None,
+                        label: Some(label.clone()),
+                    }),
+                    capabilities: p.capabilities,
+                    icon_svg: p.icon_svg,
+                    pinned: p.pinned,
+                    can_rollback: p.can_rollback,
+                    host: zenpie_api::PluginHostKind::Local,
+                    ui_label: p.ui_label,
+                    agent_paths: p.agent_paths,
+                });
+            }
+        }
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out
     }
 
     pub async fn confirm_plugin(
@@ -472,6 +534,15 @@ impl Shared {
         id: &str,
         expected_sha256: &str,
     ) -> Result<(), GatewayError> {
+        if self.is_local_plugin(id)
+            && let Some(host) = &self.local_host
+        {
+            host.confirm(id, expected_sha256)
+                .await
+                .map_err(|e| GatewayError::Invalid(e.to_string()))?;
+            self.on_plugin_mutated(id, false, "plugin.state_changed", json!([{"id": id}]));
+            return Ok(());
+        }
         let (dir, mut candidate) = {
             let plugins = lock(&self.plugins);
             let rec = plugins
@@ -505,6 +576,20 @@ impl Shared {
         id: &str,
         enabled: bool,
     ) -> Result<(), GatewayError> {
+        if self.is_local_plugin(id)
+            && let Some(host) = &self.local_host
+        {
+            host.set_enabled(id, enabled)
+                .await
+                .map_err(|e| GatewayError::Invalid(e.to_string()))?;
+            self.on_plugin_mutated(
+                id,
+                false,
+                "plugin.state_changed",
+                json!([{"id": id, "enabled": enabled}]),
+            );
+            return Ok(());
+        }
         if !lock(&self.plugins).contains_key(id) {
             return Err(GatewayError::NotFound(format!("插件 {id}")));
         }
@@ -549,6 +634,15 @@ impl Shared {
     }
 
     pub async fn reload_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
+        if self.is_local_plugin(id)
+            && let Some(host) = &self.local_host
+        {
+            host.reload_plugin(id)
+                .await
+                .map_err(|e| GatewayError::Invalid(e.to_string()))?;
+            self.on_plugin_mutated(id, true, "plugin.reloaded", json!({"id": id}));
+            return Ok(());
+        }
         let _refresh_guard = self.refresh_lock.lock().await;
         let _ = self.guard.release(id);
         let (dir, candidate) = {

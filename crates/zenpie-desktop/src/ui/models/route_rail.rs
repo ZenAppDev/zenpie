@@ -1,7 +1,7 @@
-use crate::tokens::{Palette, size};
 use crate::ui::components::{ContainerDynExt, c, pointer_on_hover, state_layer_hover};
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::tokens::{Palette, size};
 use std::time::Duration;
 
 pub const COPIED_BADGE_DURATION: Duration = Duration::from_millis(1500);

@@ -3,15 +3,15 @@ use std::sync::mpsc;
 
 use cpui::{FontKind, Ui};
 
-use crate::prefs::DesktopPrefs;
-use crate::tokens::{
-    AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset, clamp_text_scale, fonts,
-    step_text_scale,
-};
 use crate::ui::theme_sync::{
     apply_theme_to_ui, apply_window_backdrop, live_mono_font_kind, live_ui_font_kind,
 };
 use crate::ui::{ShellView, font_store};
+use desktop_model::prefs::DesktopPrefs;
+use desktop_model::tokens::{
+    AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset, clamp_text_scale, fonts,
+    step_text_scale,
+};
 
 pub(in crate::ui) enum PendingFontSelection {
     Ui(String),

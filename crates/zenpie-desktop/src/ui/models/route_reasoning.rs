@@ -1,7 +1,6 @@
 use super::route_catalog::matches_context_preset;
 use super::route_detail::short_strategy_label;
 use super::route_schema::RouterUiSchema;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::agents::{effort_display_label, inline_choice_pill};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
@@ -10,52 +9,15 @@ use crate::ui::components::{
 use crate::ui::key_sheet::format_context_tokens;
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_api::{EFFORT_ORDER, RouterCandidateDto, RouterConfigDto};
+use desktop_model::tokens::{Palette, size, type_scale};
+use zenpie_api::EFFORT_ORDER;
+
+pub use desktop_model::viewmodels::route_catalog::{
+    ROUTE_CONTEXT_PRESETS, has_both_off_and_none, is_empty_router_config, is_peer_candidate,
+    rewrite_route_references, set_candidate_protocols,
+};
 
 pub const PROPERTY_LABEL_W: f32 = 84.0;
-
-pub const ROUTE_CONTEXT_PRESETS: &[(Option<u64>, &str)] = &[
-    (None, "自动"),
-    (Some(128_000), "128K"),
-    (Some(200_000), "200K"),
-    (Some(256_000), "256K"),
-    (Some(512_000), "512K"),
-    (Some(1_000_000), "1M"),
-];
-
-pub fn is_peer_candidate(cand: &RouterCandidateDto) -> bool {
-    cand.target.as_deref() == Some("peer")
-        || cand
-            .peer_id
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
-}
-
-pub fn set_candidate_protocols(cand: &mut RouterCandidateDto, protos: Vec<String>) {
-    cand.protocol = (protos.len() == 1).then(|| protos[0].clone());
-    cand.protocols = if protos.len() > 1 { protos } else { Vec::new() };
-}
-
-pub fn is_empty_router_config(cfg: &RouterConfigDto) -> bool {
-    cfg.routes.is_empty()
-        && cfg.aliases.is_empty()
-        && cfg.default_route.is_none()
-        && cfg.disabled_direct_models.is_empty()
-        && !cfg.auto_group_models
-}
-
-pub fn rewrite_route_references(cfg: &mut RouterConfigDto, from: &str, to: &str) {
-    if cfg.default_route.as_deref() == Some(from) {
-        cfg.default_route = Some(to.to_string());
-    }
-    if from != to {
-        for target in cfg.aliases.values_mut() {
-            if target == from {
-                *target = to.to_string();
-            }
-        }
-    }
-}
 
 pub fn track_focus_blur(focused_now: bool, was_focused: &mut bool) -> bool {
     let blurred = *was_focused && !focused_now;
@@ -125,11 +87,6 @@ pub fn default_route_btn(ui: &mut Ui<'_>, is_def: bool) -> bool {
         ui.button(lbl).ghost()
     };
     btn.clicked()
-}
-
-pub fn has_both_off_and_none(efforts: &[String]) -> bool {
-    efforts.iter().any(|e| e.eq_ignore_ascii_case("off"))
-        && efforts.iter().any(|e| e.eq_ignore_ascii_case("none"))
 }
 
 pub enum ReasoningRowAction {

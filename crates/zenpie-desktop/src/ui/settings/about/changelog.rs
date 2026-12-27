@@ -1,10 +1,10 @@
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, c_alpha, hairline_h, label, mono_chip, pointer_on_hover, surface_card,
 };
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::tokens::{Palette, size, type_scale};
 
 use super::super::about_notes::{
     NotesSection, NotesSectionKind, current_version_changelog, parse_release_notes,
@@ -124,8 +124,7 @@ impl ShellView {
                     .live
                     .as_ref()
                     .and_then(|l| l.ota.as_ref())
-                    .map(|o| &o.status)
-                    .or(self.ota_disk_status.as_ref())?;
+                    .map(|o| &o.status)?;
                 let n = st
                     .installed_release_notes
                     .as_ref()

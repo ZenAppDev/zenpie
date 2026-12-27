@@ -4,14 +4,17 @@ use std::time::Duration;
 use cpui::{Color, Ui};
 use cpui_icons::IconName;
 
-use crate::prefs::DesktopPrefs;
-use crate::tokens::clamp_text_scale;
-use crate::tray::{
-    MainWindowState, QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, TrayAnchor, TrayEvent,
-    TrayStore, TrayUpdatePhase, compute_quick_menu_placement, format_endpoint_url,
-    logical_rect_to_physical, tray_gateway_menu_label, tray_update_phase_label,
+use crate::tray_popup::{
+    QUICK_MENU_MAX_HEIGHT, QUICK_MENU_MIN_HEIGHT, TrayAnchor, compute_quick_menu_placement,
+    logical_rect_to_physical,
 };
 use crate::ui::components::{c, c_alpha, pointer_on_hover, state_layer_hover, weight};
+use desktop_model::prefs::DesktopPrefs;
+use desktop_model::tokens::clamp_text_scale;
+use desktop_model::tray::{
+    MainWindowState, TrayEvent, TrayStore, TrayUpdatePhase, format_endpoint_url,
+    tray_gateway_menu_label, tray_update_phase_label,
+};
 
 use super::{
     PopoverDismissCallback, PopoverEventCallback, PopupWindowController, popup_border_color,

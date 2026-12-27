@@ -14,14 +14,9 @@ path = "src/lib.rs"
 cpui.workspace = true
 cpui-icons.workspace = true
 desktop-model.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
-tracing.workspace = true
-zenpie-agent.workspace = true
 zenpie-api.workspace = true
 zenpie-decl.workspace = true
-zenpie-x.workspace = true
 
 [lints]
 workspace = true

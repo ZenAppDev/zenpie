@@ -1,16 +1,16 @@
 use super::skill_meta::cached_skill_meta;
 use super::{MatrixPageTab, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
-use crate::matrix::{
+use crate::ui::components::ContainerDynExt;
+use crate::ui::components::{empty_state_card, scroll_column};
+use cpui::Ui;
+use cpui_icons::IconName;
+use desktop_model::matrix::{
     Capability, MatrixFilter, MatrixRow, PEER_PREFIX, TOOL_PREFIX, assignment_is_unassigned,
     find_peer_service, friendly_tool_plugin_label, merge_tool_assignments,
     parse_peer_service_assignment_id, peer_display_name, reflected_tool_plugin_id,
     reflected_tool_summary, strip_removed_peer_suffix, tool_plugin_id, unified_tool_assignment_id,
 };
-use crate::pages::Status;
-use crate::ui::components::ContainerDynExt;
-use crate::ui::components::{empty_state_card, scroll_column};
-use cpui::Ui;
-use cpui_icons::IconName;
+use desktop_model::pages::Status;
 use std::collections::BTreeSet;
 use zenpie_api::{McpServerInfo, PeerHealth, ReflectedToolInfo};
 use zenpie_decl::{Assignment, LoadMode};
@@ -335,7 +335,7 @@ pub fn compute_display_rows(
                     let srv = props.mcp_servers.iter().find(|s| s.id == id);
                     let (source_chip, source_is_accent) = mcp_server_chip(srv);
                     let test_res = props.mcp_test_results.get(id);
-                    let now_secs = zenpie_x::now_unix_secs();
+                    let now_secs = desktop_model::util::now_unix_secs();
                     let oauth_issue = srv
                         .and_then(|s| s.oauth.as_ref())
                         .and_then(|o| mcp_oauth_row_status(o, now_secs));

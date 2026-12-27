@@ -1,11 +1,6 @@
 use super::detail::DetailTabCtx;
 use super::model_picker::ModelPickerEntry;
 use super::{AgentUiAction, canonical_agent_id, with_agents_ui};
-use crate::agent_sync::AgentOwnershipMode;
-use crate::matrix::{
-    Capability, MatrixRow, is_agent_enabled_on_assignment, set_agent_on_assignment,
-};
-use crate::tokens::type_scale;
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, hairline_h, label, mono_chip, mono_text, subtle_pill, surface_card, weight,
@@ -13,6 +8,11 @@ use crate::ui::components::{
 use crate::ui::state::{LiveMatrix, row_key};
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::agent_sync::AgentOwnershipMode;
+use desktop_model::matrix::{
+    Capability, MatrixRow, is_agent_enabled_on_assignment, set_agent_on_assignment,
+};
+use desktop_model::tokens::type_scale;
 use std::collections::BTreeSet;
 
 fn active_gateway_base_url(live: &LiveMatrix) -> String {
@@ -260,7 +260,7 @@ pub fn render_skills_tab(
 fn enable_cap_sync(
     actions: &mut Vec<AgentUiAction>,
     pid: &str,
-    policy: &crate::agent_sync::AgentSyncPolicy,
+    policy: &desktop_model::agent_sync::AgentSyncPolicy,
     cap: Capability,
 ) {
     let mut next = policy.clone();
@@ -293,7 +293,7 @@ fn build_cap_batch(
         .collect()
 }
 
-fn mono_path_row(ui: &mut Ui<'_>, p: &crate::tokens::Palette, title: &str, value: &str) {
+fn mono_path_row(ui: &mut Ui<'_>, p: &desktop_model::tokens::Palette, title: &str, value: &str) {
     ui.row()
         .w_fill()
         .flex_wrap()

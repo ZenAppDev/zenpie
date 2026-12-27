@@ -3,9 +3,9 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use cpui::Waker;
+use desktop_model::shell::PageId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_desktop::shell::PageId;
 
 fn wake_slot(slot: &RwLock<Option<Waker>>) {
     if let Ok(guard) = slot.read()
@@ -26,8 +26,8 @@ pub(super) mod process_memory {
     }
 
     pub(in crate::desktop) fn register_hooks() {
-        zenpie_desktop::tray_memory::register_memory_hooks(
-            zenpie_desktop::tray_memory::MemoryHooks {
+        desktop_model::tray_memory::register_memory_hooks(
+            desktop_model::tray_memory::MemoryHooks {
                 collect_allocator,
                 trim_working_set: || {},
             },
@@ -175,13 +175,13 @@ pub(super) fn handle_gui_ipc(req: &[u8], tx: &UnboundedSender<GuiCommand>) -> Ve
     }
     let parsed = parse_gui_ipc_request(req);
     let reply = match parsed.cmd.as_str() {
-        "status" => return status_reply(zenpie_desktop::updater::is_gui_ui_busy()),
+        "status" => return status_reply(desktop_model::updater::is_gui_ui_busy()),
         "quiesce_for_update" => (
             tx.send(GuiCommand::QuiesceForUpdate),
             br#"{"ok":"quiescing"}"#.as_slice(),
         ),
         "ota_changed" => {
-            zenpie_desktop::updater::notify_local_ota_changed();
+            desktop_model::updater::notify_local_ota_changed();
             (
                 tx.send(GuiCommand::OtaChanged),
                 br#"{"ok":"notified"}"#.as_slice(),
@@ -431,11 +431,11 @@ pub(super) fn align_running_tray_version(runtime: &Path) {
     if !cfg!(any(target_os = "windows", target_os = "macos")) {
         return;
     }
-    let expected = zenpie_desktop::daemonctl::normalize_version(env!("CARGO_PKG_VERSION"));
+    let expected = desktop_model::daemonctl::normalize_version(env!("CARGO_PKG_VERSION"));
     let Some(st) = query_tray_status_blocking(runtime, Duration::from_millis(400)) else {
         return;
     };
-    if zenpie_desktop::daemonctl::normalize_version(&st.version) == expected {
+    if desktop_model::daemonctl::normalize_version(&st.version) == expected {
         return;
     }
     tracing::info!(

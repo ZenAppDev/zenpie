@@ -7,13 +7,12 @@ use super::route_reasoning::{
     render_reasoning_property_row, render_strategy_property_row, rewrite_route_references,
 };
 use super::route_schema::build_validate_route_call;
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{hairline_h, label, subtle_pill};
 use crate::ui::key_sheet::{format_context_tokens, sheet_error_box};
 use cpui::Ui;
-use tokio::sync::mpsc::UnboundedSender;
+use desktop_model::session::SessionClient;
+use desktop_model::tokens::{Palette, type_scale};
 use zenpie_api::RouterRouteDto;
 
 pub fn unique_copied_route_name(existing_routes: &[RouterRouteDto], preferred: &str) -> String {
@@ -124,11 +123,7 @@ impl RouteEditorState {
         self.composer_error = None;
     }
 
-    pub fn save_composed_route(
-        &mut self,
-        tx: &UnboundedSender<Command>,
-        snap: &RouteEditorSnapshot,
-    ) {
+    pub fn save_composed_route(&mut self, tx: &SessionClient, snap: &RouteEditorSnapshot) {
         let name = self.composer_name_input.trim().to_string();
         if name.is_empty() {
             self.composer_error = Some("请填写路线名称".into());
@@ -257,7 +252,7 @@ impl RouteEditorState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &RouteEditorSnapshot,
     ) {
         let is_validating = self.is_validating_route();

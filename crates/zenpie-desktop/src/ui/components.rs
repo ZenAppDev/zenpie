@@ -1,9 +1,9 @@
-use crate::pages::Status;
-use crate::tokens::{Palette, size, type_scale};
 use cpui::{
     Color, Container, CursorIcon, Element, FontWeight, Key, Place, Response, Scrollbar, Text, Ui,
 };
 use cpui_icons::IconName;
+use desktop_model::pages::Status;
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::fmt::Display;
 
 #[inline]
@@ -1075,8 +1075,8 @@ pub(in crate::ui) fn icon_action_btn(
 #[cfg(test)]
 mod tests {
     use super::{ContainerDynExt, c, surface_card};
-    use crate::tokens::{Palette, ThemePreset};
     use cpui::{App, Context, Offscreen, Theme, Ui};
+    use desktop_model::tokens::{Palette, ThemePreset};
 
     struct ClippedListCardApp;
 

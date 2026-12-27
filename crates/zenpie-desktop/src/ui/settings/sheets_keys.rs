@@ -1,13 +1,13 @@
 use super::{settings_form_field, split_csv};
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, label, modal_footer_bar, modal_header_bar, modal_window_sized, mono_text, scroll_column,
 };
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
-use tokio::sync::mpsc::UnboundedSender;
+use desktop_model::session::Command;
+use desktop_model::session::SessionClient;
+use desktop_model::tokens::{Palette, type_scale};
 use zenpie_api::{NetworkZone, NewKeyRequest, ZoneProfile};
 
 #[derive(Debug, Default)]
@@ -145,7 +145,7 @@ impl KeysZonesSheetsState {
 }
 
 pub struct KeysZonesRenderCtx<'a> {
-    pub tx: Option<&'a UnboundedSender<Command>>,
+    pub tx: Option<&'a SessionClient>,
     pub zone_profiles: &'a [ZoneProfile],
     pub agents: &'a [String],
     pub reduce_motion: bool,

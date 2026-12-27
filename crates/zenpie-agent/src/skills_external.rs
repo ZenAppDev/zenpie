@@ -5,10 +5,14 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use zenpie_decl::{Assignment, LoadMode, Targets};
+use zenpie_decl::Assignment;
 use zenpie_host::{Manifest, Slot};
+
+pub use zenpie_api::{
+    AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptExternalSkillResult, AdoptMode,
+    ExternalSkill, ExternalSkillOrigin, ExternalSkillStatus,
+};
 
 use crate::HostError;
 use crate::skills_discovery::frontmatter::parse_frontmatter_lenient;
@@ -20,87 +24,6 @@ const PREVIEW_MAX_BYTES: usize = 8 * 1024;
 const SKILL_MD_HEADER_MAX_BYTES: usize = 48 * 1024;
 const MAX_EMPTY_DIR_DEPTH: usize = 16;
 const MAX_RETURNED_WARNINGS: usize = 64;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExternalSkillOrigin {
-    pub source_label: String,
-    pub agent_id: Option<String>,
-    pub path: PathBuf,
-    pub is_symlink: bool,
-    pub link_target: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ExternalSkillStatus {
-    Unmanaged,
-    BrokenLink { reason: String },
-    InvalidSkill { reason: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExternalSkill {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub primary_path: PathBuf,
-    pub origins: Vec<ExternalSkillOrigin>,
-    pub status: ExternalSkillStatus,
-    pub file_count: usize,
-    pub total_bytes: u64,
-    pub already_in_library: bool,
-    pub skill_md_preview: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AdoptMode {
-    #[default]
-    MoveIntoManaged,
-    CopyOnly,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AdoptConflictPolicy {
-    #[default]
-    Reject,
-    Rename,
-    OverwriteLocal,
-}
-
-fn default_adopt_load_mode() -> LoadMode {
-    LoadMode::Dynamic
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdoptExternalSkillRequest {
-    pub source_path: PathBuf,
-    #[serde(default)]
-    pub skill_id: Option<String>,
-    #[serde(default)]
-    pub desired_id: Option<String>,
-    #[serde(default)]
-    pub origins_to_migrate: Vec<PathBuf>,
-    #[serde(default)]
-    pub mode: AdoptMode,
-    #[serde(default)]
-    pub conflict_policy: AdoptConflictPolicy,
-    #[serde(default)]
-    pub targets: Targets,
-    #[serde(default = "default_adopt_load_mode")]
-    pub load_mode: LoadMode,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdoptExternalSkillResult {
-    pub id: String,
-    pub managed_rel_path: String,
-    pub files_copied: usize,
-    pub snapshot_id: Option<String>,
-    pub migrated_origins: Vec<PathBuf>,
-    pub warnings: Vec<String>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentSkillRoot {

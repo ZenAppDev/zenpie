@@ -133,10 +133,6 @@ use super::components::{
     c, empty_state_card, hairline_h, modal_window_sized, padded_page, page_header_bar,
     scroll_column,
 };
-use crate::pages::Status;
-use crate::plugins::InstalledPluginRow;
-use crate::session::Command;
-use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::ui::models::catalog::{
     ProviderGroupContext, build_provider_groups, custom_instances_plugin_id,
     effective_provider_capabilities, is_model_provider_plugin, live_installed_plugins,
@@ -147,6 +143,10 @@ use crate::ui::models::rail::{GridAction, ProviderGridParams, render_provider_ca
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::pages::Status;
+use desktop_model::plugins::InstalledPluginRow;
+use desktop_model::session::Command;
+use desktop_model::shell::{PageId, PluginCategory, PluginSection};
 use std::collections::BTreeSet;
 use zenpie_api::PeerInfo;
 

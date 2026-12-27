@@ -5,12 +5,12 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use cpui::{App, AppControl, Ui, Waker, Window};
+use desktop_model::prefs::{DesktopPrefs, WindowPrefs};
+use desktop_model::shell::PageId;
+use desktop_model::tokens::{ThemeMode, size};
+use desktop_model::win_install::{self, SelfInstallOutcome};
 use tokio::sync::mpsc::UnboundedReceiver;
-use zenpie_desktop::prefs::{DesktopPrefs, WindowPrefs};
-use zenpie_desktop::shell::PageId;
-use zenpie_desktop::tokens::{ThemeMode, size};
 use zenpie_desktop::ui::ShellView;
-use zenpie_desktop::win_install::{self, SelfInstallOutcome};
 
 use super::launcher::build_main_window_options;
 use super::process_link;
@@ -245,7 +245,7 @@ impl App for DesktopApp {
         if let Some(shell) = self.shell.as_mut() {
             shell.poll_updates();
             if shell.take_quit_request() {
-                let ota_applying = zenpie_desktop::updater::is_ota_apply_in_progress();
+                let ota_applying = desktop_model::updater::is_ota_apply_in_progress();
                 if ota_applying
                     && let Some(dirs) = self.dirs.as_ref()
                     && !signal_tray_quiesce(&dirs.runtime)
@@ -354,13 +354,14 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
         let _ = dirs.ensure();
         let _ =
             zenpie_x::ota::PendingHealth::confirm_healthy(&dirs.data, env!("CARGO_PKG_VERSION"));
-        if !zenpie_desktop::updater::DesktopUpdater::auto_disabled()
+        if !desktop_model::updater::DesktopUpdater::auto_disabled()
             && let Ok(exe) = std::env::current_exe()
         {
-            match zenpie_desktop::updater::DesktopUpdater::startup_reconcile(
-                &dirs.data,
-                env!("CARGO_PKG_VERSION"),
+            match desktop_model::updater::DesktopUpdater::startup_reconcile(
+                dirs,
                 &exe,
+                env!("CARGO_PKG_VERSION"),
+                "--gui",
             ) {
                 zenpie_x::ota::PendingUpdate::Armed(_) => return ExitCode::SUCCESS,
                 zenpie_x::ota::PendingUpdate::Applied(ver) => {

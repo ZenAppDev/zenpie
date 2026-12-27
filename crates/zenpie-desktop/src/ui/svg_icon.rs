@@ -6,12 +6,12 @@ use cpui::{
     Color, ColorStop, FillRule, GradientShape, LineCap, LineJoin, Path, Rect, StrokeStyle, Ui,
 };
 use cpui_icons::IconName;
+pub use desktop_model::util::hex_nibble;
+use desktop_model::util::validate_icon_svg;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock, RwLock};
-pub use zenpie_x::crypto::hex_nibble;
-use zenpie_x::icon::validate_icon_svg;
 
 pub const SVG_CACHE_CAPACITY: usize = 256;
 
@@ -431,7 +431,7 @@ pub fn render_plugin_icon(
 
 pub fn plugin_icon_badge(
     ui: &mut Ui<'_>,
-    p: &crate::tokens::Palette,
+    p: &desktop_model::tokens::Palette,
     svg: Option<&str>,
     fallback: IconName,
     icon_size: f32,

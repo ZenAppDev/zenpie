@@ -3,7 +3,6 @@ use super::paint::SignalPalette;
 use super::scene::{FlowSceneArgs, NodeIconVisual, paint_scene};
 use super::snapshot::{FlowSnapshot, build_snapshot, format_duration_ms_hud};
 use super::{CANVAS_STAGE_HEIGHT_PX, FlowLayout, HoverTarget, METER_TICK_COUNT, Vec2};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     ContainerDynExt, c, c_alpha, hairline_h, label, pointer_on_hover, state_layer_hover,
     surface_card, weight,
@@ -12,12 +11,13 @@ use crate::ui::state::LiveMatrix;
 use crate::ui::svg_icon::{parse_svg_icon, render_plugin_icon};
 use cpui::{Align, Color, Sizing, Ui};
 use cpui_icons::IconName;
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 use zenpie_api::RequestPhase;
 
 pub fn current_unix_ms() -> u64 {
-    zenpie_x::now_unix_ms()
+    desktop_model::util::now_unix_ms()
 }
 
 pub type CachedFlowLayout = ((u32, u32), FlowLayout);

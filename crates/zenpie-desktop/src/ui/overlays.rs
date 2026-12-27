@@ -4,7 +4,7 @@ mod workspace_popover;
 use cpui::{Edges, ToastPosition, Ui};
 
 use super::{ShellView, TOAST_AUTO_DISMISS};
-use crate::tokens::size;
+use desktop_model::tokens::size;
 
 impl ShellView {
     pub(in crate::ui) fn flush_toasts(&mut self, ui: &mut Ui<'_>) {

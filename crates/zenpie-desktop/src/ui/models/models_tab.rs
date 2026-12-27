@@ -3,8 +3,6 @@ use super::capabilities::{
     model_has_vision, model_has_web_search,
 };
 use super::catalog::ProviderBrandGroup;
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     ContainerDynExt, c, hairline_h, info_pill, label, mono_text, pointer_on_hover, scroll_column,
     segmented_control, state_layer_hover, subtle_pill, tonal_section, weight,
@@ -16,8 +14,10 @@ use crate::ui::motion::mount_gated_shimmer;
 use crate::ui::state::LiveMatrix;
 use cpui::{Align, Ui};
 use cpui_icons::IconName;
+use desktop_model::session::Command;
+use desktop_model::session::SessionClient;
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::collections::{BTreeMap, BTreeSet};
-use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{ProviderModelFetchStatus, ProviderModelItem, UpdateProviderCustomModelsRequest};
 
 const MAX_VISIBLE_MODEL_ROWS: usize = 120;
@@ -107,7 +107,9 @@ fn build_variant_groups(models: &[ProviderModelItem]) -> Vec<ModelVariantGroup> 
     }
     bases.sort_by_key(|m| {
         (
-            crate::model_names::item_title(m).trim().to_lowercase(),
+            desktop_model::model_names::item_title(m)
+                .trim()
+                .to_lowercase(),
             m.id.clone(),
         )
     });
@@ -181,7 +183,7 @@ impl ProviderModelsTabState {
         }
     }
 
-    pub fn persist_selection(&self, tx: &UnboundedSender<Command>, snap: &ModelsTabSnapshot) {
+    pub fn persist_selection(&self, tx: &SessionClient, snap: &ModelsTabSnapshot) {
         let all_ids: Vec<String> = snap.models.iter().map(|m| m.id.clone()).collect();
         let req = compute_model_selection_request(
             &snap.plugin_id,
@@ -205,7 +207,7 @@ impl ProviderModelsTabState {
         };
         cap_ok
             && (q.is_empty()
-                || crate::model_names::matches_search(m, q)
+                || desktop_model::model_names::matches_search(m, q)
                 || [
                     m.owned_by.as_deref(),
                     m.provider_slug.as_deref(),
@@ -268,7 +270,7 @@ impl ProviderModelsTabState {
             .filter(|proto| {
                 !snap
                     .provider_protocols
-                    .contains(&crate::agent_sync::normalize_protocol(proto))
+                    .contains(&desktop_model::agent_sync::normalize_protocol(proto))
             })
             .map(|proto| format_protocol_name(proto))
             .take(2)
@@ -409,7 +411,7 @@ impl ProviderModelsTabState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &ModelsTabSnapshot,
     ) -> Option<ModelsTabAction> {
         self.sync_snapshot(snap);
@@ -579,7 +581,7 @@ impl ProviderModelsTabState {
                             }
                             first_row = false;
                             rendered_rows += 1;
-                            let base_title = crate::model_names::item_title(&group.base).into_owned();
+                            let base_title = desktop_model::model_names::item_title(&group.base).into_owned();
                             let base_sub = (base_title != group.base.id).then_some(group.base.id.as_str());
                             let (toggled, expand_clicked, remove_custom) = self.render_model_row(
                                 ui,
@@ -615,7 +617,7 @@ impl ProviderModelsTabState {
                                 let provider = variant_provider_label(v)
                                     .or(v.provider_slug.as_deref())
                                     .map(str::to_string)
-                                    .unwrap_or_else(|| crate::model_names::item_title(v).into_owned());
+                                    .unwrap_or_else(|| desktop_model::model_names::item_title(v).into_owned());
                                 let sub = (provider != v.id).then_some(v.id.as_str());
                                 let (v_toggled, _, v_remove) = self.render_model_row(
                                     ui,
@@ -693,7 +695,7 @@ pub fn build_models_tab_snapshot(
             v.cap
                 .protocols
                 .iter()
-                .map(|p| crate::agent_sync::normalize_protocol(p))
+                .map(|p| desktop_model::agent_sync::normalize_protocol(p))
                 .collect()
         })
         .unwrap_or_default();

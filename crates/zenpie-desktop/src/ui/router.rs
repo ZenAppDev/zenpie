@@ -6,9 +6,9 @@ use super::ShellView;
 use super::components::{
     banner_card, label, padded_page, page_header_bar, scroll_column, surface_card,
 };
-use crate::pages::Status;
-use crate::shell::{PageId, SettingsSection, title_for};
-use crate::tokens::{size, type_scale};
+use desktop_model::pages::Status;
+use desktop_model::shell::{PageId, SettingsSection, title_for};
+use desktop_model::tokens::{size, type_scale};
 
 impl ShellView {
     fn resolve_capability_plugin_id(&self, slot: &str) -> String {

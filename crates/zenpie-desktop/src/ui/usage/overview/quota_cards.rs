@@ -1,9 +1,4 @@
 use super::{QuotaDisplayAction, QuotaSetupAction, UsageOverviewActions, compute_usage_grid_cols};
-use crate::pages::Status;
-use crate::plugins::resolve_plugin_icon_svg;
-use crate::prefs::quota_provider_key;
-use crate::shell::PageId;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     ContainerDynExt, empty_state_card, hairline_h, label, mask_account, mono_chip, progress_bar,
     section_heading, state_layer_hover, status_pill, subtle_pill, surface_card, weight,
@@ -17,6 +12,11 @@ use crate::ui::usage::{
 };
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::pages::Status;
+use desktop_model::plugins::resolve_plugin_icon_svg;
+use desktop_model::prefs::quota_provider_key;
+use desktop_model::shell::PageId;
+use desktop_model::tokens::{Palette, size, type_scale};
 use zenpie_api::{
     ProviderQuotaEntry, ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
 };

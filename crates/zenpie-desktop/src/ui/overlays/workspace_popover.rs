@@ -2,17 +2,17 @@ use crate::ui::components::ContainerDynExt;
 use cpui::{Align, CursorIcon, Response, Side, Ui};
 use cpui_icons::IconName;
 
-use crate::federation::zone_label;
-use crate::pages::Status;
-use crate::session::{Command, InstanceConnectionState, WorkspaceTarget};
-use crate::shell::{PageId, SettingsSection};
-use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     bounded_scroll_box, c, c_alpha, dot, hairline_h, info_pill, label, mono_text, pointer_on_hover,
     state_layer_hover, status_pill, weight,
 };
 use crate::ui::state::compact_host_port;
+use desktop_model::federation::zone_label;
+use desktop_model::pages::Status;
+use desktop_model::session::{Command, InstanceConnectionState, WorkspaceTarget};
+use desktop_model::shell::{PageId, SettingsSection};
+use desktop_model::tokens::{size, type_scale};
 
 pub(super) fn format_instance_version(raw: &str) -> Option<String> {
     let trimmed = raw.trim();

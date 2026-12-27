@@ -1,15 +1,6 @@
 use super::app_grid::tools_for_plugin;
 use super::skill_meta::{SkillOriginKind, SkillOriginMeta, cached_skill_meta, friendly_tool_label};
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
-use crate::matrix::{
-    Capability, MatrixRow, PEER_PREFIX, find_peer_service, friendly_tool_plugin_label,
-    is_agent_enabled_on_assignment, merge_tool_assignments, parse_peer_service_assignment_id,
-    peer_display_name, strip_removed_peer_suffix, toggle_agent_on_assignment, tool_plugin_id,
-    unified_tool_assignment_id,
-};
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::{size, type_scale};
 use crate::ui::components::{
     ContainerDynExt, bounded_scroll_box, c, hairline_h, info_pill, label, modal_window_sized,
     mono_chip, mono_text, pointer_on_hover, scroll_column, segmented_control, state_layer_hover,
@@ -19,9 +10,17 @@ use crate::ui::hub_drawer::open_external_url;
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::matrix::skills_catalog::review_text;
+use desktop_model::matrix::{
+    Capability, MatrixRow, PEER_PREFIX, find_peer_service, friendly_tool_plugin_label,
+    is_agent_enabled_on_assignment, merge_tool_assignments, parse_peer_service_assignment_id,
+    peer_display_name, strip_removed_peer_suffix, toggle_agent_on_assignment, tool_plugin_id,
+    unified_tool_assignment_id,
+};
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::tokens::{size, type_scale};
 use std::borrow::Cow;
-use tokio::sync::oneshot;
-use zenpie_agent::skills_discovery as skills;
 use zenpie_api::PeerHealth;
 use zenpie_decl::{LoadMode, Targets};
 
@@ -416,27 +415,29 @@ impl MatrixWorkbenchState {
                 self.skill_md_content = None;
                 self.skill_md_review_key = None;
                 self.skill_md_review_cached.clear();
-                let (reply_tx, reply_rx) = oneshot::channel();
-                if props.tx.send(Command::ReadSkillMarkdown { skill_id: skill_id.to_string(), rel_path_hint: Some(meta.display_path.clone()), reply: reply_tx }).is_ok() {
-                    self.skill_md_pending = Some(reply_rx);
-                }
+                let rx = props.tx.request(|reply| Command::ReadSkillMarkdown {
+                    skill_id: skill_id.to_string(),
+                    rel_path_hint: Some(meta.display_path.clone()),
+                    reply,
+                });
+                self.skill_md_pending = Some(rx);
             }
             if let Some(rx) = self.skill_md_pending.as_mut() {
-                match rx.try_recv() {
-                    Ok(content) => {
+                match rx.poll() {
+                    Some(Ok(content)) => {
                         self.skill_md_pending = None;
                         self.skill_md_content = content;
                         self.skill_md_review_key = None;
                     }
-                    Err(oneshot::error::TryRecvError::Closed) => self.skill_md_pending = None,
-                    Err(oneshot::error::TryRecvError::Empty) => {}
+                    Some(Err(())) => self.skill_md_pending = None,
+                    None => {}
                 }
             }
             if let Some(md) = self.skill_md_content.as_deref() {
                 let start = md.floor_char_boundary(self.skill_md_page * SKILL_MD_PAGE_BYTES);
                 let end = md.floor_char_boundary(((self.skill_md_page + 1) * SKILL_MD_PAGE_BYTES).min(md.len()));
                 if !self.skill_md_review_key.as_ref().is_some_and(|(id, pg)| id == skill_id && *pg == self.skill_md_page) {
-                    self.skill_md_review_cached = skills::review_text(&md[start..end]);
+                    self.skill_md_review_cached = review_text(&md[start..end]);
                     self.skill_md_review_key = Some((skill_id.to_string(), self.skill_md_page));
                 }
                 hairline_h(ui, p);
@@ -622,7 +623,7 @@ pub fn render_inspector_targets_card(
 
 pub fn render_agent_toggle_chip(
     ui: &mut Ui<'_>,
-    p: &crate::tokens::Palette,
+    p: &desktop_model::tokens::Palette,
     agent_id: &str,
     active: bool,
 ) -> bool {

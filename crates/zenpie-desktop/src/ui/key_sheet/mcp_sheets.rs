@@ -3,13 +3,13 @@ use super::PendingHubCall;
 use super::mcp_oauth_fields::{
     OAuthClientSecretDraft, SecretRowDraft, seed_oauth_edit_form, seed_oauth_edit_initial,
 };
-use crate::hub::{Request, Response};
-use crate::session::Command;
 use crate::ui::plugins::decl_action_form::{DeclActionFormState, find_action};
 use cpui::Ui;
+use desktop_model::hub::{Request, Response};
+use desktop_model::session::Command;
+use desktop_model::session::SessionClient;
 use serde_json::{Map, json};
 use std::fmt;
-use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{McpServerInfo, PoolKeyStatus};
 use zenpie_decl::PluginUiDescribe;
 
@@ -57,7 +57,7 @@ impl SheetMeta {
 
     pub fn dispatch(
         &mut self,
-        tx: Option<&UnboundedSender<Command>>,
+        tx: Option<&SessionClient>,
         req: Request,
         offline_msg: &'static str,
     ) -> Option<(String, bool)> {
@@ -241,14 +241,14 @@ use super::mcp_oauth_fields::{
 use super::{
     field_label, labeled_input, sheet_cancel_save, sheet_error_box, sheet_info_bar, sheet_ok_box,
 };
-use crate::hub::PreparedMcpSecret;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ModalSize, c, hairline_h, label, modal_footer_bar, modal_header_bar, modal_window,
     scroll_column, weight,
 };
 use crate::ui::motion::modal_progress;
+use desktop_model::hub::PreparedMcpSecret;
+use desktop_model::tokens::{Palette, size, type_scale};
 
 impl ShellView {
     pub fn open_secret_add_sheet(&mut self, plugin: String, pool: String, title: String) {
@@ -373,7 +373,7 @@ fn drive_sheet<S>(
 fn render_single_key_sheet(
     ui: &mut Ui<'_>,
     p: &Palette,
-    tx: Option<&UnboundedSender<Command>>,
+    tx: Option<&SessionClient>,
     st: &mut SingleKeySheetState,
     progress: f32,
     allow_escape: bool,
@@ -540,7 +540,7 @@ struct McpEditDrawerCtx<'a> {
 fn render_mcp_edit_sheet(
     ui: &mut Ui<'_>,
     p: &Palette,
-    tx: Option<&UnboundedSender<Command>>,
+    tx: Option<&SessionClient>,
     ctx: McpEditDrawerCtx<'_>,
     st: &mut McpServerEditSheetState,
 ) -> (bool, Option<(String, bool)>) {

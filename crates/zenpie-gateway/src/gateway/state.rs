@@ -242,7 +242,7 @@ pub struct Shared {
     pub(crate) usage_plugin_cache: RwLock<UsagePluginCache>,
     pub(crate) protocol: super::protocol::ProtocolManager,
     pub(crate) quota_cache: super::admin::ProviderQuotaCache,
-    pub(crate) ledger: Mutex<TrustLedger>,
+    pub(crate) ledger: Arc<Mutex<TrustLedger>>,
     pub(crate) plugins: Mutex<BTreeMap<String, PluginRecord>>,
     pub(crate) guard: Arc<CrashGuard>,
     pub(crate) host_policy: HostPolicy,
@@ -273,6 +273,13 @@ pub struct Shared {
     pub(crate) staged: Mutex<BTreeMap<String, zenpie_host::discovery::Staged>>,
     pub(crate) dev_network: bool,
     pub(crate) allow_stdio_mcp: bool,
+    pub(crate) local_host_enabled: bool,
+    pub(crate) local_host: Option<Arc<zenpie_agent::LocalHost>>,
+    pub(crate) agent_autosync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) oauth_loopback: Arc<super::oauth_loopback::OAuthLoopbackManager>,
+    pub(crate) ota: Arc<super::ota::GatewayOtaManager>,
+    pub(crate) catalog_icons_cache: Mutex<BTreeMap<String, String>>,
+    pub(crate) skills_sessions: Arc<super::skills_hub::SkillsSessionStore>,
 }
 
 impl std::fmt::Debug for Shared {
@@ -339,6 +346,8 @@ pub(crate) struct SharedInit {
     pub(crate) host_policy: HostPolicy,
     pub(crate) http_policy: HttpPolicy,
     pub(crate) allow_stdio_mcp: bool,
+    pub(crate) local_host_enabled: bool,
+    pub(crate) ota_relaunch_args: Vec<String>,
     pub(crate) guard: Arc<CrashGuard>,
     pub(crate) safe_mode: bool,
 }
@@ -353,6 +362,8 @@ impl Shared {
             host_policy,
             http_policy,
             allow_stdio_mcp,
+            local_host_enabled,
+            ota_relaunch_args,
             guard,
             safe_mode,
         } = init;
@@ -416,11 +427,33 @@ impl Shared {
             .with_crash_guard(Arc::clone(&guard))
             .with_metadata_cache(dirs.cache.join("plugin-metadata.json"))
             .with_allocator_collect_hook(collect_allocator_memory);
-        let ledger = TrustLedger::load_file_migrating_legacy(
-            &dirs.trust_ledger_path(),
-            &dirs.legacy_agent_trust_ledger_path(),
-        )
-        .map_err(GatewayError::Config)?;
+        let ledger = Arc::new(Mutex::new(
+            TrustLedger::load_file_migrating_legacy(
+                &dirs.trust_ledger_path(),
+                &dirs.legacy_agent_trust_ledger_path(),
+            )
+            .map_err(GatewayError::Config)?,
+        ));
+        let local_host = if local_host_enabled {
+            match zenpie_agent::LocalHost::open_for_current_user_with_ledger(
+                dirs.clone(),
+                Arc::clone(&ledger),
+            ) {
+                Ok(h) => Some(Arc::new(h)),
+                Err(e) => {
+                    tracing::warn!("初始化本机 Agent/Skills 宿主失败：{e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let ota = Arc::new(super::ota::GatewayOtaManager::new(
+            dirs.clone(),
+            ota_relaunch_args,
+        ));
+        let oauth_loopback = Arc::new(super::oauth_loopback::OAuthLoopbackManager::new());
+        let skills_sessions = Arc::new(super::skills_hub::SkillsSessionStore::new());
         let _ = zenpie_host::discovery::Staged::cleanup_stale_staging_dirs(
             &dirs.plugins(),
             Duration::from_secs(3600),
@@ -462,7 +495,7 @@ impl Shared {
             usage_plugin_cache: RwLock::new(None),
             protocol: super::protocol::ProtocolManager::default(),
             quota_cache: super::admin::ProviderQuotaCache::default(),
-            ledger: Mutex::new(ledger),
+            ledger,
             plugins: Mutex::new(BTreeMap::new()),
             guard,
             host_policy,
@@ -478,6 +511,13 @@ impl Shared {
             plugin_private_transport,
             dev_network: http_policy.allow_plain_http,
             allow_stdio_mcp,
+            local_host_enabled,
+            local_host,
+            agent_autosync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            oauth_loopback,
+            ota,
+            catalog_icons_cache: Mutex::new(BTreeMap::new()),
+            skills_sessions,
             http_policy,
             effort_clamp: Mutex::new(BTreeMap::new()),
             sync_coord: Arc::new(IndexSyncCoordinator::default()),
@@ -752,6 +792,10 @@ impl Shared {
             .swap_network_config(core_net.clone(), plugin_http);
         self.plugin_private_transport.update_config(core_net);
         self.peers.clear_http_clients();
+        if let Some(h) = &self.local_host {
+            h.reload_http_client();
+        }
+        self.ota.refresh_http_client();
         self.revision.fetch_add(1, Ordering::SeqCst);
         self.emit(
             "network.updated",
@@ -924,6 +968,22 @@ impl Shared {
     pub(crate) fn flush_on_shutdown(&self) {
         self.flush_keypool_health();
         self.logs.flush();
+    }
+
+    pub(crate) fn require_local_host(
+        &self,
+    ) -> Result<Arc<zenpie_agent::LocalHost>, super::admin::AdminError> {
+        self.local_host.clone().ok_or_else(|| {
+            super::admin::AdminError::new(
+                axum::http::StatusCode::BAD_REQUEST,
+                "local_only",
+                "当前服务运行在无头服务器模式，不支持本机操作",
+            )
+        })
+    }
+
+    pub(crate) fn is_local_plugin(&self, id: &str) -> bool {
+        self.local_host.as_ref().is_some_and(|h| h.has_plugin(id))
     }
 
     pub(crate) fn mutate_ledger(

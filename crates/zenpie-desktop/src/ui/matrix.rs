@@ -18,17 +18,17 @@ pub mod skills_repo_sheet;
 pub mod third_party;
 
 use super::components::{c, label, padded_page};
-use crate::matrix::catalog::{McpCuratedCatalogMeta, SkillsCuratedCatalogMeta};
-use crate::matrix::{Capability, MatrixFilter, MatrixRow};
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::matrix::catalog::{McpCuratedCatalogMeta, SkillsCuratedCatalogMeta};
+use desktop_model::matrix::{Capability, MatrixFilter, MatrixRow};
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::session::{PendingReply, SessionClient};
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     McpServerInfo, McpServerTestResult, PeerInfo, PoolKeyStatus, PoolStatus, ReflectedToolInfo,
 };
@@ -68,7 +68,7 @@ pub struct WorkbenchProps {
     pub plugin_ui: Option<PluginUiDescribe>,
     pub plugin_ui_loading: bool,
     pub plugin_ui_error: Option<String>,
-    pub tx: UnboundedSender<Command>,
+    pub tx: SessionClient,
     pub rows: Vec<MatrixRow>,
     pub agent_columns: Vec<AgentColumnSpec>,
     pub mcp_servers: Vec<McpServerInfo>,
@@ -76,7 +76,7 @@ pub struct WorkbenchProps {
     pub mcp_test_results: BTreeMap<String, McpServerTestResult>,
     pub keypools: Vec<PoolStatus>,
     pub peers: Vec<PeerInfo>,
-    pub external_skills: Vec<zenpie_agent::ExternalSkill>,
+    pub external_skills: Vec<zenpie_api::ExternalSkill>,
     pub external_skills_loading: bool,
     pub current_entry_id: Option<String>,
     pub live_status: Status,
@@ -153,7 +153,7 @@ pub struct MatrixWorkbenchState {
     pub skill_md_page: usize,
     pub skill_md_loaded_key: Option<(String, String)>,
     pub skill_md_content: Option<String>,
-    pub skill_md_pending: Option<tokio::sync::oneshot::Receiver<Option<String>>>,
+    pub skill_md_pending: Option<PendingReply<Option<String>>>,
     pub skill_md_review_key: Option<(String, usize)>,
     pub skill_md_review_cached: String,
     pub paste_sheet: Option<paste_import::PasteImportState>,
@@ -370,10 +370,10 @@ impl MatrixWorkbenchState {
         self.oauth_sheet = Some(mcp_oauth_sheet::McpOAuthSheetState::open(server));
     }
 
-    pub fn dispatch_mcp_oauth_logout(&mut self, tx: &UnboundedSender<Command>, server_id: String) {
+    pub fn dispatch_mcp_oauth_logout(&mut self, tx: &SessionClient, server_id: String) {
         self.oauth_logout_call = Some(crate::ui::key_sheet::PendingHubCall::start(
             tx,
-            crate::hub::Request::McpOAuthLogout { server_id },
+            desktop_model::hub::Request::McpOAuthLogout { server_id },
         ));
     }
 
@@ -559,7 +559,7 @@ impl MatrixWorkbenchState {
             if let Some(mut call) = self.oauth_logout_call.take() {
                 if let Some(res) = call.poll(ui) {
                     match res {
-                        Ok(crate::hub::Response::McpOAuthLoggedOut(out)) => {
+                        Ok(desktop_model::hub::Response::McpOAuthLoggedOut(out)) => {
                             self.auto_tested_mcp_servers.remove(&out.id);
                             effects.push(MatrixSideEffect::ShowToast {
                                 message: format!("已退出 MCPs「{}」的 OAuth 授权", out.id),

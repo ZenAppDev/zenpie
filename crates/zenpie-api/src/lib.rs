@@ -1,9 +1,14 @@
 #![forbid(unsafe_code)]
 
+mod agents;
 mod discovery;
 mod federation;
+mod local_ops;
+mod matrix;
 pub mod mcp_registry;
+pub mod model_names;
 mod models;
+mod ota;
 mod pipeline;
 mod providers;
 mod telemetry;
@@ -16,9 +21,13 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use agents::*;
 pub use discovery::*;
 pub use federation::*;
+pub use local_ops::*;
+pub use matrix::*;
 pub use models::*;
+pub use ota::*;
 pub use pipeline::*;
 pub use providers::*;
 pub use telemetry::*;
@@ -136,9 +145,47 @@ pub mod paths {
     pub const SYNC_RESOLVE: &str = "/api/v1/sync/resolve";
     pub const AGENT_RULES: &str = "/api/v1/agent-rules";
     pub const AGENT_POLICIES: &str = "/api/v1/agent-policies";
+    pub const AGENTS: &str = "/api/v1/agents";
+    pub const AGENTS_REDETECT: &str = "/api/v1/agents/redetect";
+    pub const AGENTS_LABELS: &str = "/api/v1/agents/labels";
+    pub const MATRIX: &str = "/api/v1/matrix";
+    pub const MATRIX_ROWS: &str = "/api/v1/matrix/rows";
+    pub const MATRIX_ROWS_BATCH: &str = "/api/v1/matrix/rows/batch";
     pub const SKILLS: &str = "/api/v1/skills";
     pub const SKILLS_ASSIGNMENTS: &str = "/api/v1/skills/assignments";
     pub const SKILLS_INSTALL: &str = "/api/v1/skills/install";
+    pub const SKILLS_EXTERNAL: &str = "/api/v1/skills/external";
+    pub const SKILLS_EXTERNAL_ADOPT: &str = "/api/v1/skills/external/adopt";
+    pub const SKILLS_EXTERNAL_CLEANUP: &str = "/api/v1/skills/external/cleanup";
+    pub const SKILLS_SEARCH: &str = "/api/v1/skills/search";
+    pub const SKILLS_DISCOVER: &str = "/api/v1/skills/discover";
+    pub const SKILLS_REVIEW: &str = "/api/v1/skills/review";
+    pub const SKILLS_CONFIRM: &str = "/api/v1/skills/confirm";
+    pub const SKILLS_BATCH_INSTALL: &str = "/api/v1/skills/batch-install";
+    pub const PLUGINS_CATALOG_ICONS: &str = "/api/v1/plugins/catalog/icons";
+    pub const PLUGINS_UPDATE_SAFE: &str = "/api/v1/plugins/update-safe";
+    pub const PLUGINS_INSTALL_RECOMMENDED: &str = "/api/v1/plugins/install-recommended";
+    pub const MODELS_DETAILED: &str = "/api/v1/models/detailed";
+    pub const LOCAL_IMPORT_PROBE: &str = "/api/v1/local-import/probe";
+    pub const OAUTH_LOOPBACK_START: &str = "/api/v1/oauth/loopback/start";
+    pub const HUB_MCP_PREPARE_ADD: &str = "/api/v1/hub/mcp/prepare-add";
+    pub const HUB_MCP_PREPARE_UPDATE: &str = "/api/v1/hub/mcp/prepare-update";
+    pub const HUB_PROVIDER_STD_SAVE: &str = "/api/v1/hub/provider-std/save";
+    pub const HUB_PROVIDER_STD_DELETE: &str = "/api/v1/hub/provider-std/delete";
+    pub const HUB_ROUTER_SAVE: &str = "/api/v1/hub/router/save";
+    pub const OTA_STATUS: &str = "/api/v1/ota/status";
+    pub const OTA_PREFS: &str = "/api/v1/ota/prefs";
+    pub const OTA_CHECK: &str = "/api/v1/ota/check";
+    pub const OTA_DOWNLOAD: &str = "/api/v1/ota/download";
+    pub const OTA_APPLY: &str = "/api/v1/ota/apply";
+    pub const WORKSPACE_NODES: &str = "/api/v1/workspace/nodes";
+    pub const WORKSPACE_NODES_PROBE: &str = "/api/v1/workspace/nodes/probe";
+    pub const PREFS: &str = "/api/v1/prefs";
+    pub const SYSTEM_INFO: &str = "/api/v1/system/info";
+    pub const SYSTEM_AUTOSTART: &str = "/api/v1/system/autostart";
+    pub const SYSTEM_CLI_INSTALL: &str = "/api/v1/system/cli/install";
+    pub const SYSTEM_CLI_UNINSTALL: &str = "/api/v1/system/cli/uninstall";
+    pub const SYSTEM_LOGS_OPEN: &str = "/api/v1/system/logs/open";
     pub const ROUTER_STATUS: &str = "/api/v1/router/status";
 
     macro_rules! path_fn {
@@ -147,6 +194,17 @@ pub mod paths {
         };
     }
 
+    path_fn!(agent_policy(plugin_id: &str) => "/api/v1/agents/{plugin_id}/policy");
+    path_fn!(agent_probe_pending(plugin_id: &str) => "/api/v1/agents/{plugin_id}/probe-pending");
+    path_fn!(agent_rollback(plugin_id: &str) => "/api/v1/agents/{plugin_id}/rollback");
+    path_fn!(agent_launch_cmd(plugin_id: &str) => "/api/v1/agents/{plugin_id}/launch-cmd");
+    path_fn!(agent_context_cap(agent_id: &str) => "/api/v1/agents/{agent_id}/context-cap");
+    path_fn!(matrix_entry(capability: &str, entry_id: &str) => "/api/v1/matrix/{capability}/{entry_id}");
+    path_fn!(plugin_curated_meta(id: &str, kind: &str) => "/api/v1/plugins/{id}/curated-meta/{kind}");
+    path_fn!(provider_finish_local_import(plugin: &str, provider: &str) => "/api/v1/providers/{plugin}/{provider}/finish-local-import");
+    path_fn!(oauth_loopback(session_id: &str) => "/api/v1/oauth/loopback/{session_id}");
+    path_fn!(workspace_node(id: &str) => "/api/v1/workspace/nodes/{id}");
+    path_fn!(workspace_node_probe(id: &str) => "/api/v1/workspace/nodes/{id}/probe");
     path_fn!(skill(id: &str) => "/api/v1/skills/{id}");
     path_fn!(skill_markdown(id: &str) => "/api/v1/skills/{id}/markdown");
     path_fn!(observer_flush(id: &str) => "/api/v1/observers/{id}/flush");
@@ -368,6 +426,33 @@ pub struct Status {
     pub active_requests: u64,
     #[serde(default)]
     pub idle_secs: u64,
+    #[serde(default)]
+    pub headless: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginHostKind {
+    #[default]
+    Gateway,
+    Local,
+}
+
+impl PluginHostKind {
+    pub fn for_slots(slots: &[String]) -> Self {
+        if slots.iter().any(|s| s == "skills" || s == "agent") {
+            Self::Local
+        } else {
+            Self::Gateway
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Gateway => "后台服务",
+            Self::Local => "本机",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -426,6 +511,12 @@ pub struct PluginInfo {
     pub pinned: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub can_rollback: bool,
+    #[serde(default)]
+    pub host: PluginHostKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

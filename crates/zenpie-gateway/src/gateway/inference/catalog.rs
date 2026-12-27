@@ -1020,3 +1020,114 @@ pub(super) fn attach_pipeline_exhausted(mut resp: PipelineResponse) -> PipelineR
     );
     resp
 }
+
+pub(crate) async fn detailed_models_for_admin(
+    s: &Shared,
+    agent: Option<&str>,
+) -> Vec<zenpie_api::InferenceModelItem> {
+    let caller = Caller {
+        key_id: String::new(),
+        agent: agent.map(str::to_string),
+        models: Vec::new(),
+        allowed_zones: Vec::new(),
+        allowed_envs: Vec::new(),
+        profile: None,
+    };
+    let cfg = s.config();
+    let local_zone = NetworkZone::parse_lossy(&cfg.zone);
+    let mut openai_targets = s.protocol.translatable_targets(s, "openai_chat").await;
+    for t in s.protocol.translatable_targets(s, "openai_responses").await {
+        if !openai_targets.contains(&t) {
+            openai_targets.push(t);
+        }
+    }
+    let openai_native = &["openai_chat", "openai_responses"];
+    let cap_limit = |lim: Option<&ProviderModelLimit>| -> Option<ProviderModelLimit> {
+        let lim = lim?;
+        let capped_ctx = cfg.model_policy.cap_context(agent, lim.context);
+        let out_ceil = min_opt(capped_ctx, cfg.model_policy.effective_context_cap(agent));
+        let capped_out = lim.output.map(|o| out_ceil.map_or(o, |c| o.min(c)));
+        if capped_ctx.is_none() && capped_out.is_none() {
+            None
+        } else {
+            Some(ProviderModelLimit {
+                context: capped_ctx,
+                output: capped_out,
+            })
+        }
+    };
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for m in local_models(s, &caller, agent).await {
+        let (_, translated) = proto_reach(
+            &m.protocols,
+            m.allow_protocol_translation,
+            openai_native,
+            &openai_targets,
+            false,
+        );
+        let owned_by = if m.providers.len() == 1 {
+            non_empty_or(&m.providers[0].label, &m.providers[0].provider).to_string()
+        } else {
+            "zenpie".to_string()
+        };
+        if seen.insert(m.id.clone()) {
+            out.push(zenpie_api::InferenceModelItem {
+                id: m.id,
+                owned_by,
+                zone: Some(local_zone.as_str().to_string()),
+                env: cfg.env.clone(),
+                translated,
+                protocols: m.protocols,
+                providers: m.providers,
+                reasoning_efforts: m.reasoning_efforts,
+                default_reasoning_effort: m.default_reasoning_effort,
+                limit: cap_limit(m.limit.as_ref()),
+            });
+        }
+    }
+    for peer in s.list_peers() {
+        if !peer.enabled
+            || matches!(peer.health, PeerHealth::Unreachable | PeerHealth::Probing)
+            || peer.models.is_empty()
+        {
+            continue;
+        }
+        let prefix = format!("{}/", peer.id);
+        let owner = format!("peer:{}", peer.id);
+        for m in peer.models {
+            let raw = m.id.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let qualified = if raw.starts_with(&prefix) {
+                raw.to_string()
+            } else {
+                format!("{}/{raw}", peer.id)
+            };
+            if cfg.router.is_direct_model_disabled(&qualified) || !seen.insert(qualified.clone()) {
+                continue;
+            }
+            let protos = normalize_protocol_list(m.protocols.iter().map(String::as_str));
+            let (_, translated) = proto_reach(&protos, true, openai_native, &openai_targets, true);
+            let efforts = normalize_effort_list(&m.reasoning_efforts);
+            let default_effort = m.default_reasoning_effort.filter(|d| {
+                !d.trim().is_empty()
+                    && (efforts.is_empty() || efforts.iter().any(|e| e.eq_ignore_ascii_case(d)))
+            });
+            out.push(zenpie_api::InferenceModelItem {
+                id: qualified,
+                owned_by: owner.clone(),
+                zone: Some(peer.zone.as_str().to_string()),
+                env: peer.env.clone(),
+                translated,
+                protocols: protos,
+                providers: Vec::new(),
+                reasoning_efforts: efforts,
+                default_reasoning_effort: default_effort,
+                limit: cap_limit(m.limit.as_ref()),
+            });
+        }
+    }
+    out
+}

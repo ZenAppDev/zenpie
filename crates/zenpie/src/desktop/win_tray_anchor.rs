@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongW, SetWindowPos,
     ShowWindow,
 };
-use zenpie_desktop::tray::{
+use zenpie_desktop::tray_popup::{
     PopupFocusSample, PopupPlatformHooks, TrayAnchor, infer_anchor_edge, is_popup_ex_style,
     is_popup_window_class, physical_rect_to_logical, popup_client_screen_rect,
     reconcile_tray_icon_rect, strip_popup_frame_style, strip_popup_noactivate_ex_style,
@@ -353,8 +353,8 @@ pub(super) fn probe_anchor(raw_physical_rect: Option<(f64, f64, f64, f64)>) -> O
 }
 
 pub(super) fn register_probe() {
-    zenpie_desktop::tray::register_anchor_probe(probe_anchor);
-    zenpie_desktop::tray::register_popup_platform_hooks(PopupPlatformHooks {
+    zenpie_desktop::tray_popup::register_anchor_probe(probe_anchor);
+    zenpie_desktop::tray_popup::register_popup_platform_hooks(PopupPlatformHooks {
         configure_and_place: configure_and_place_popup,
         hide_hwnd: hide_popup_hwnd,
         sample_focus: sample_popup_focus,

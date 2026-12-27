@@ -2,10 +2,6 @@ pub mod analytics;
 pub mod quota_cards;
 
 use super::{UsageTelemetrySummary, format_duration_ms, format_token_count, format_usd};
-use crate::pages::Status;
-use crate::session::Command;
-use crate::shell::{PageId, PluginCategory, PluginSection};
-use crate::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, empty_state_card, hairline_h, label, padded_page,
@@ -21,6 +17,10 @@ use analytics::{
 };
 use cpui::{Rect, Sizing, Ui};
 use cpui_icons::IconName;
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::shell::{PageId, PluginCategory, PluginSection};
+use desktop_model::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 use quota_cards::{QuotaSectionCtx, render_provider_quota_section};
 
 pub const KPI_METRIC_SCALE: (f32, u16, f32) = (18.0, 600, 24.0);
@@ -373,7 +373,7 @@ impl ShellView {
         let mut trend_metric = ui.local("usage-trend-metric", TrendMetric::default);
         let mut breakdown_dim = ui.local("usage-breakdown-dim", BreakdownDimension::default);
         let mut auto_quota_requested = ui.local("usage-quotas-auto-requested", || false);
-        let now_secs = zenpie_x::now_unix_secs();
+        let now_secs = desktop_model::util::now_unix_secs();
         let usage_unavailable = live.usage.is_plugin_unavailable();
         let mut usage_tab = ui.local("usage-active-tab", || usize::from(usage_unavailable));
         let active_summary = live.usage.summary.as_ref().filter(|s| s.available);

@@ -34,15 +34,13 @@ use std::sync::{Arc, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use cpui::{App, AppControl, Bitmap, Key, Shortcut, Ui};
-use tokio::sync::mpsc::UnboundedReceiver;
-use zenpie_agent::ExternalSkill;
-
-use crate::session::{SessionWakeSlot, Update};
-use crate::shell::{CapabilityPlugin, NavGroupId, NavModel, NavNode, PageId};
-use crate::tokens::{
+use desktop_model::session::{SessionWakeSlot, UiBusyFlag, Update};
+use desktop_model::shell::{CapabilityPlugin, NavGroupId, NavModel, NavNode, PageId};
+use desktop_model::tokens::{
     AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset, WindowBackdrop,
     sidebar_collapsed, size,
 };
+use zenpie_api::ExternalSkill;
 
 use components::c;
 use state::{FontDownloadOutcome, LiveMatrix};
@@ -111,17 +109,15 @@ pub struct ShellView {
     page: PageId,
     drawer: bool,
     live: Option<LiveMatrix>,
-    updates_rx: Option<UnboundedReceiver<Update>>,
+    updates_rx: Option<mpsc::Receiver<Update>>,
     wake_slot: SessionWakeSlot,
-    ui_busy: crate::session::UiBusyFlag,
+    ui_busy: UiBusyFlag,
     waker_attached: bool,
     pending_quit: bool,
     external_skills: Vec<ExternalSkill>,
     external_skills_loading: bool,
     ota_hint: Option<String>,
     ota_restarting: bool,
-    ota_disk_status: Option<zenpie_x::ota::OtaStatus>,
-    ota_disk_status_at: Option<Instant>,
     ota_banner_dismissed_key: Option<String>,
     update_dialog_open: bool,
     pending_toasts: Vec<(String, bool)>,
@@ -223,8 +219,6 @@ impl ShellView {
             external_skills_loading: false,
             ota_hint: None,
             ota_restarting: false,
-            ota_disk_status: None,
-            ota_disk_status_at: None,
             ota_banner_dismissed_key: None,
             update_dialog_open: false,
             pending_toasts: Vec::new(),
@@ -388,7 +382,6 @@ impl ShellView {
             self.load_cached_fonts_once(ui.waker());
         }
         self.poll_font_probe();
-        self.refresh_ota_disk_status_if_needed(ui);
         self.sync_window_theme(ui);
         self.record_window_bounds(ui);
         self.handle_global_shortcuts(ui);

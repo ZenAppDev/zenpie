@@ -1,8 +1,8 @@
 pub use super::components::state_layer_hover;
 use super::components::{label, surface_card};
-use crate::tokens::{Palette, grid_columns, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use cpui::{Color, Motion, Ui};
+use desktop_model::tokens::{Palette, grid_columns, size, type_scale};
 use std::hash::Hash;
 
 #[inline]

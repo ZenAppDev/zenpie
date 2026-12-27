@@ -2,9 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc::UnboundedSender;
-use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
-    AgentPoliciesDto, AgentRulesDto, AgentSyncPolicyDto, LogFileInfo, ModelPolicyDto, PluginState,
+    AgentPoliciesDto, AgentRowDto, AgentRulesDto, LogFileInfo, ModelPolicyDto, PluginState,
     PluginUiDescribe, StatusView,
 };
 use zenpie_decl::PageLayout;
@@ -13,12 +12,11 @@ use zenpie_x::ota::UpdateState;
 pub use super::runtime_views::{
     push_monitor_views, push_runtime_views, spawn_external_skills_scan,
 };
-use super::{LiveAgentRow, OtaSnapshot, Update};
+use super::{LiveAgentRow, Update};
 use crate::client::AdminClient;
 use crate::federation::{DesktopNodeRecord, DesktopNodeStore};
 use crate::matrix::{Capability, Matrix, MatrixRow};
 use crate::shell::CapabilityPlugin;
-use crate::updater::DesktopUpdater;
 
 pub fn active_mcp_plugin_id(plugins: &[zenpie_api::PluginInfo]) -> Option<String> {
     plugins
@@ -65,37 +63,33 @@ pub fn derive_remote_agent_ids(
     ids.into_iter().collect()
 }
 
-pub async fn snapshot(
-    admin: &AdminClient,
-    local_host: Option<&LocalHost>,
-    matrix: &Matrix,
-) -> Result<Update, String> {
+pub fn live_agent_row_from_dto(dto: AgentRowDto) -> LiveAgentRow {
+    LiveAgentRow {
+        plugin_id: dto.plugin_id,
+        name: dto.name,
+        version: dto.version,
+        active: dto.active,
+        detected: dto.detected,
+        binary_path: dto.binary_path,
+        last_snapshot: dto.last_snapshot,
+        rules_support: dto.rules_support,
+        private_state: dto.private_state,
+        policy: dto.policy,
+        launch_status: dto.launch_status,
+        capabilities: dto.capabilities,
+    }
+}
+
+pub async fn snapshot(admin: &AdminClient, matrix: &Matrix) -> Result<Update, String> {
     let gw_plugins = admin.plugins().await.map_err(|e| e.to_string())?;
     let active_mcp_id = active_mcp_plugin_id(&gw_plugins);
-    let active_skills_id = if let Some(host) = local_host {
-        let id = host.active_skills_plugin();
-        if let Some(pid) = id.as_deref() {
-            crate::skill_meta::refresh_skill_meta_cache(host.data_dir(), pid);
-        }
-        id
-    } else {
-        let active = gw_plugins
-            .iter()
-            .find(|p| {
-                matches!(p.state, PluginState::Active { .. })
-                    && p.slots.iter().any(|s| s.slot == "skills")
-            })
-            .map(|p| p.id.clone());
-        let enabled = active.is_some() || admin.status().await.is_ok_and(|st| st.skills_enabled);
-        if enabled {
-            if let Ok(ref resp) = admin.remote_skills().await {
-                crate::skill_meta::refresh_remote_skill_meta_cache(resp);
-            }
-            Some(active.unwrap_or_else(|| "skills".to_string()))
-        } else {
-            None
-        }
-    };
+    let active_skills_id = gw_plugins
+        .iter()
+        .find(|p| {
+            matches!(p.state, PluginState::Active { .. })
+                && p.slots.iter().any(|s| s.slot == "skills")
+        })
+        .map(|p| p.id.clone());
     let mut caps = Vec::new();
     for plugin in gw_plugins
         .iter()
@@ -122,7 +116,9 @@ pub async fn snapshot(
             layout: PageLayout::MasterDetail,
         });
     }
-    if let Some(id) = active_skills_id.clone() {
+    if let Some(id) = active_skills_id.clone()
+        && !caps.iter().any(|c| c.slot == "skills")
+    {
         caps.push(CapabilityPlugin {
             label: "技能库".into(),
             plugin_id: id,
@@ -130,9 +126,6 @@ pub async fn snapshot(
             layout: PageLayout::MasterDetail,
         });
     }
-    let mut agents = local_host
-        .map(LocalHost::detected_agent_ids)
-        .unwrap_or_default();
     let (mut rows, reflected_tools) = matrix
         .rows_and_reflected_tools()
         .await
@@ -140,7 +133,13 @@ pub async fn snapshot(
     if active_skills_id.is_none() {
         rows.retain(|r| r.capability != Capability::Skills);
     }
-    if local_host.is_none() && agents.is_empty() {
+    let agent_rows = admin.agents().await.unwrap_or_default();
+    let mut agents: Vec<String> = agent_rows
+        .iter()
+        .filter(|r| r.detected)
+        .map(|r| r.plugin_id.clone())
+        .collect();
+    if agents.is_empty() {
         let (agent_policies, model_policy) =
             tokio::join!(admin.agent_policies(), admin.model_policy());
         agents = derive_remote_agent_ids(
@@ -254,89 +253,22 @@ pub fn build_plugin_action_call(action_id: &str, payload: serde_json::Value) -> 
     }
 }
 
-pub fn resolve_local_ui_fallback_plugin(host: &LocalHost, plugin_id: &str) -> Option<String> {
-    if host.has_plugin(plugin_id) {
-        Some(plugin_id.to_string())
-    } else if plugin_id == "skills" {
-        host.active_skills_plugin()
-    } else {
-        None
-    }
-}
-
-pub async fn read_skill_markdown(
-    admin: &AdminClient,
-    local_host: Option<&LocalHost>,
-    skill_id: &str,
-    rel_path_hint: Option<&str>,
-) -> Option<String> {
-    match local_host {
-        Some(h) => h
-            .read_skill_markdown(skill_id, rel_path_hint)
-            .ok()
-            .flatten(),
-        None => admin.remote_skill_markdown(skill_id).await.ok().flatten(),
-    }
-}
-
-async fn ui_call_with_fallback(
-    admin: &AdminClient,
-    local_host: Option<&LocalHost>,
-    plugin_id: &str,
-    method: &str,
-    args: serde_json::Value,
-    allow_skills_fallback: bool,
-) -> Result<serde_json::Value, String> {
-    if let Some(host) = local_host.filter(|h| h.has_plugin(plugin_id)) {
-        return match host.ui_call(plugin_id, method, args.clone()).await {
-            Ok(v) => Ok(v),
-            Err(local_err) => admin
-                .plugin_ui_call(plugin_id, method, &args)
-                .await
-                .map_err(|_| local_err.to_string()),
-        };
-    }
-    match admin.plugin_ui_call(plugin_id, method, &args).await {
-        Ok(v) => Ok(v),
-        Err(gw_err) => {
-            if (allow_skills_fallback || plugin_id != "skills")
-                && let Some(host) = local_host
-                && let Some(fallback_pid) = resolve_local_ui_fallback_plugin(host, plugin_id)
-            {
-                host.ui_call(&fallback_pid, method, args)
-                    .await
-                    .map_err(|_| gw_err.to_string())
-            } else {
-                Err(gw_err.to_string())
-            }
-        }
-    }
+pub async fn read_skill_markdown(admin: &AdminClient, skill_id: &str) -> Option<String> {
+    admin.remote_skill_markdown(skill_id).await.ok().flatten()
 }
 
 pub async fn fetch_plugin_ui(
     admin: &AdminClient,
-    local_host: Option<&LocalHost>,
     plugin_id: &str,
 ) -> (Option<PluginUiDescribe>, Option<StatusView>, Option<String>) {
+    let desc_args = serde_json::json!({ "module": "default" });
+    let render_args = serde_json::json!({ "module": "default", "query": {} });
     let (describe_res, render_res) = tokio::join!(
-        ui_call_with_fallback(
-            admin,
-            local_host,
-            plugin_id,
-            "describe",
-            serde_json::json!({ "module": "default" }),
-            true,
-        ),
-        ui_call_with_fallback(
-            admin,
-            local_host,
-            plugin_id,
-            "render-view",
-            serde_json::json!({ "module": "default", "query": {} }),
-            false,
-        ),
+        admin.plugin_ui_call(plugin_id, "describe", &desc_args),
+        admin.plugin_ui_call(plugin_id, "render-view", &render_args),
     );
     let (describe, desc_err) = match describe_res
+        .map_err(|e| e.to_string())
         .and_then(|v| zenpie_x::json::from_value::<PluginUiDescribe>(v).map_err(|e| e.to_string()))
     {
         Ok(d) => (Some(d), None),
@@ -345,7 +277,7 @@ pub async fn fetch_plugin_ui(
     let fallback_status = describe.as_ref().and_then(|d| d.status.as_ref());
     let (status_view, render_err) = match render_res {
         Ok(raw) => (parse_status_view_owned(raw, fallback_status), None),
-        Err(e) => (fallback_status.cloned(), Some(e)),
+        Err(e) => (fallback_status.cloned(), Some(e.to_string())),
     };
     let error = (describe.is_none() && status_view.is_none())
         .then(|| desc_err.or(render_err))
@@ -353,127 +285,20 @@ pub async fn fetch_plugin_ui(
     (describe, status_view, error)
 }
 
-async fn join_boxed<'a, T>(
-    mut futures: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>>,
-) -> Vec<T> {
-    let mut results: Vec<Option<T>> = (0..futures.len()).map(|_| None).collect();
-    std::future::poll_fn(|cx| {
-        let mut all_ready = true;
-        for (idx, fut) in futures.iter_mut().enumerate() {
-            if results[idx].is_none() {
-                match fut.as_mut().poll(cx) {
-                    std::task::Poll::Ready(val) => results[idx] = Some(val),
-                    std::task::Poll::Pending => all_ready = false,
-                }
-            }
-        }
-        if all_ready {
-            std::task::Poll::Ready(std::mem::take(&mut results).into_iter().flatten().collect())
-        } else {
-            std::task::Poll::Pending
-        }
-    })
-    .await
-}
-
-pub async fn live_agent_rows(
-    host: &LocalHost,
-    config_dir: &Path,
-    data_dir: &Path,
-) -> Vec<LiveAgentRow> {
-    crate::agent_labels::refresh_from_local_host_async(host).await;
-    let states = host.agent_sync_states();
-    let detections = host.detect_agents();
-    let policies = crate::agent_sync::load_agent_sync_policies(config_dir);
-    let global_rules = crate::agent_sync::read_global_rules(config_dir)
-        .ok()
-        .flatten();
-    let plugins_dir = data_dir.join("plugins");
-    let agent_plugins: Vec<_> = host
-        .plugins()
-        .into_iter()
-        .filter(|p| p.slots.iter().any(|s| s == "agent"))
-        .collect();
-    let detect_futures: Vec<_> = agent_plugins
-        .iter()
-        .filter(|p| p.state == LocalState::Active)
-        .map(|p| {
-            let pid = p.id.clone();
-            Box::pin(async move {
-                let mcps = host
-                    .call_agent(&pid, "detect", serde_json::json!({}))
-                    .await
-                    .ok()
-                    .and_then(|v| crate::agent_sync::parse_detect_private_mcp_servers(&v));
-                (pid, mcps)
-            })
-                as std::pin::Pin<
-                    Box<
-                        dyn std::future::Future<Output = (String, Option<Vec<String>>)> + Send + '_,
-                    >,
-                >
-        })
-        .collect();
-    let detect_mcps: BTreeMap<String, Vec<String>> = join_boxed(detect_futures)
+pub async fn fetch_agent_rows(admin: &AdminClient) -> Vec<LiveAgentRow> {
+    let labels = admin.agent_labels().await.unwrap_or_default();
+    if !labels.is_empty() {
+        crate::agent_labels::sync_from_api_entries(&labels);
+    }
+    let rows: Vec<LiveAgentRow> = admin
+        .agents()
         .await
+        .unwrap_or_default()
         .into_iter()
-        .filter_map(|(pid, mcps)| mcps.map(|list| (pid, list)))
-        .collect();
-
-    let rows: Vec<LiveAgentRow> = agent_plugins
-        .into_iter()
-        .map(|p| {
-            let (detected, binary_path) = detections.get(&p.id).cloned().unwrap_or((false, None));
-            let sync_state = states.get(&p.id);
-            let last_snapshot = sync_state.map(|s| s.last_snapshot_id.clone());
-            let capabilities = crate::agent_labels::capabilities_for(&p.id);
-            let rules_support = crate::agent_sync::resolve_rules_support(
-                &plugins_dir,
-                &p.id,
-                &capabilities.rules_paths,
-            );
-            let policy = policies.get(&p.id).cloned().unwrap_or_default();
-            let private_state = crate::agent_sync::inspect_agent_private_state_with_context(
-                &plugins_dir,
-                &p.id,
-                crate::agent_sync::AgentPrivateInspectContext {
-                    detect_private_mcp: detect_mcps.get(&p.id).map(Vec::as_slice),
-                    global_rules: global_rules.as_deref(),
-                    managed_files_sha256: sync_state.map(|s| &s.managed_files_sha256),
-                    full_takeover_rules_synced: policy.mode
-                        == crate::agent_sync::AgentOwnershipMode::FullTakeover
-                        && policy.sync_rules
-                        && last_snapshot.is_some(),
-                    rules_paths: (!capabilities.rules_paths.is_empty())
-                        .then_some(capabilities.rules_paths.as_slice()),
-                },
-            );
-            let launch_status =
-                crate::agent_sync::inspect_agent_launch_ui_status(host, data_dir, &p.id);
-            LiveAgentRow {
-                plugin_id: p.id,
-                name: p.name,
-                version: p.version,
-                active: p.state == LocalState::Active,
-                detected,
-                binary_path,
-                last_snapshot,
-                rules_support,
-                private_state,
-                policy,
-                launch_status,
-                capabilities,
-            }
-        })
+        .map(live_agent_row_from_dto)
         .collect();
     crate::agent_labels::sync_from_live_agent_rows(&rows);
     rows
-}
-
-pub fn push_global_rules(config_dir: &Path, tx: &UnboundedSender<Update>) {
-    if let Ok(snap) = crate::agent_sync::load_global_rules_snapshot(config_dir) {
-        let _ = tx.send(Update::GlobalRules(snap));
-    }
 }
 
 pub fn rules_snapshot_from_dto(dto: AgentRulesDto) -> crate::agent_sync::GlobalRulesSnapshot {
@@ -486,141 +311,10 @@ pub fn rules_snapshot_from_dto(dto: AgentRulesDto) -> crate::agent_sync::GlobalR
     }
 }
 
-pub fn policy_from_dto(dto: &AgentSyncPolicyDto) -> crate::agent_sync::AgentSyncPolicy {
-    let mode = match dto.mode.trim().to_ascii_lowercase().as_str() {
-        "private" => crate::agent_sync::AgentOwnershipMode::Private,
-        "merge" => crate::agent_sync::AgentOwnershipMode::Merge,
-        "full_takeover" => crate::agent_sync::AgentOwnershipMode::FullTakeover,
-        _ => crate::agent_sync::AgentOwnershipMode::default(),
-    };
-    crate::agent_sync::AgentSyncPolicy {
-        mode,
-        sync_models: dto.sync_models,
-        sync_mcp: dto.sync_mcp,
-        sync_skills: dto.sync_skills,
-        sync_rules: dto.sync_rules,
-        default_model: dto.default_model.clone(),
-        reasoning_effort: dto.reasoning_effort.clone(),
-        hidden_models: dto.hidden_models.clone(),
-        picked_models: dto.picked_models.clone(),
-        tier_rows_hidden: dto.tier_rows_hidden,
-        yolo_mode: dto.yolo_mode,
-        commit_attribution: dto.commit_attribution.clone(),
-        tier_models: dto.tier_models.clone(),
-    }
-}
-
-pub fn policy_to_dto(policy: &crate::agent_sync::AgentSyncPolicy) -> AgentSyncPolicyDto {
-    AgentSyncPolicyDto {
-        mode: policy.mode.as_plan_str().to_string(),
-        sync_models: policy.sync_models,
-        sync_mcp: policy.sync_mcp,
-        sync_skills: policy.sync_skills,
-        sync_rules: policy.sync_rules,
-        default_model: policy.default_model.clone(),
-        reasoning_effort: policy.reasoning_effort.clone(),
-        hidden_models: policy.hidden_models.clone(),
-        picked_models: policy.picked_models.clone(),
-        tier_rows_hidden: policy.tier_rows_hidden,
-        yolo_mode: policy.yolo_mode,
-        commit_attribution: policy.commit_attribution.clone(),
-        tier_models: policy.tier_models.clone(),
-    }
-}
-
-pub async fn push_remote_global_rules(admin: &AdminClient, tx: &UnboundedSender<Update>) {
+pub async fn push_global_rules(admin: &AdminClient, tx: &UnboundedSender<Update>) {
     if let Ok(dto) = admin.agent_rules().await {
         let _ = tx.send(Update::GlobalRules(rules_snapshot_from_dto(dto)));
     }
-}
-
-fn remote_agent_row(
-    plugins_dir: &Path,
-    plugin_id: String,
-    name: String,
-    version: String,
-    active: bool,
-    policy: crate::agent_sync::AgentSyncPolicy,
-) -> LiveAgentRow {
-    let capabilities = crate::agent_labels::capabilities_for(&plugin_id);
-    LiveAgentRow {
-        rules_support: crate::agent_sync::resolve_rules_support(
-            plugins_dir,
-            &plugin_id,
-            &capabilities.rules_paths,
-        ),
-        private_state: crate::agent_sync::AgentPrivateState::default(),
-        plugin_id,
-        name,
-        version,
-        active,
-        detected: active,
-        binary_path: None,
-        last_snapshot: None,
-        policy,
-        launch_status: None,
-        capabilities,
-    }
-}
-
-pub async fn remote_agent_rows(
-    admin: &AdminClient,
-    host: &LocalHost,
-    data_dir: &Path,
-) -> Vec<LiveAgentRow> {
-    crate::agent_labels::refresh_from_local_host_async(host).await;
-    let policies_dto: AgentPoliciesDto = admin.agent_policies().await.unwrap_or_default();
-    let plugins_dir = data_dir.join("plugins");
-    let mut rows = Vec::new();
-    let mut seen = BTreeSet::new();
-    for p in host
-        .plugins()
-        .into_iter()
-        .filter(|p| p.slots.iter().any(|s| s == "agent"))
-    {
-        seen.insert(p.id.clone());
-        let policy = policies_dto
-            .policies
-            .get(&p.id)
-            .map(policy_from_dto)
-            .unwrap_or_default();
-        rows.push(remote_agent_row(
-            &plugins_dir,
-            p.id,
-            p.name,
-            p.version,
-            p.state == LocalState::Active,
-            policy,
-        ));
-    }
-    for (plugin_id, dto) in &policies_dto.policies {
-        if seen.insert(plugin_id.clone()) {
-            rows.push(remote_agent_row(
-                &plugins_dir,
-                plugin_id.clone(),
-                plugin_id.clone(),
-                String::new(),
-                true,
-                policy_from_dto(dto),
-            ));
-        }
-    }
-    crate::agent_labels::sync_from_live_agent_rows(&rows);
-    rows
-}
-
-pub fn ota_snapshot(updater: &DesktopUpdater) -> OtaSnapshot {
-    OtaSnapshot {
-        prefs: updater.prefs().clone(),
-        state: updater.state().clone(),
-        status: updater.status().clone(),
-        topbar_hint: updater.topbar_hint(),
-        auto_disabled: DesktopUpdater::auto_disabled(),
-    }
-}
-
-pub fn session_autostart_config(exe: &Path) -> zenpie_x::autostart::AutostartConfig {
-    crate::win_install::autostart_desktop_config(exe)
 }
 
 pub fn manual_ota_check_feedback(state: &UpdateState, auto_downloading: bool) -> Option<Update> {

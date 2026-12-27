@@ -4,10 +4,10 @@ use cpui_icons::IconName;
 
 use super::AgentUiAction;
 use super::detail::DetailTabCtx;
-use crate::agent_sync::AgentOwnershipMode;
-use crate::pages::Status;
-use crate::tokens::type_scale;
 use crate::ui::components::{c, c_alpha, label, mono_chip, status_pill, surface_card, weight};
+use desktop_model::agent_sync::AgentOwnershipMode;
+use desktop_model::pages::Status;
+use desktop_model::tokens::type_scale;
 
 pub fn render_launch_card(
     ui: &mut Ui<'_>,

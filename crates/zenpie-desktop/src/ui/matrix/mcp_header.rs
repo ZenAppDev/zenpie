@@ -1,8 +1,5 @@
 use super::app_grid::DisplayGridRow;
 use super::{MatrixPageTab, MatrixWorkbenchState, WorkbenchProps};
-use crate::matrix::paste::looks_like_paste_shortcut;
-use crate::matrix::{Capability, MatrixFilter};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     filter_chip, label, pointer_on_hover, segmented_control, state_layer_hover,
@@ -10,6 +7,9 @@ use crate::ui::components::{
 use crate::ui::hub_drawer::format_synced_ago;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::matrix::paste::looks_like_paste_shortcut;
+use desktop_model::matrix::{Capability, MatrixFilter};
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::time::{Duration, Instant};
 
 pub struct MatrixHeaderActions {

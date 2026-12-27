@@ -3,11 +3,6 @@ use super::app_grid::{
 };
 use super::skill_meta::load_mode_short_label;
 use super::{AgentColumnSpec, MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
-use crate::matrix::{
-    Capability, MatrixFilter, MatrixRow, apply_column_bulk_toggle, is_agent_enabled_on_assignment,
-    toggle_agent_on_assignment,
-};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, c_alpha, hairline_h, info_pill, label, pointer_on_hover, scroll_column, state_layer_hover,
@@ -16,6 +11,11 @@ use crate::ui::components::{
 use crate::ui::motion::overlay_shadow;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::matrix::{
+    Capability, MatrixFilter, MatrixRow, apply_column_bulk_toggle, is_agent_enabled_on_assignment,
+    toggle_agent_on_assignment,
+};
+use desktop_model::tokens::{Palette, size, type_scale};
 use zenpie_decl::{LoadMode, Targets};
 
 impl MatrixWorkbenchState {
@@ -427,7 +427,7 @@ impl MatrixWorkbenchState {
                                         subtle_pill(ui, p, &dr.source_chip);
                                     }
                                     if !(capability == Capability::Skills
-                                        && dr.health_status == crate::pages::Status::Ok)
+                                        && dr.health_status == desktop_model::pages::Status::Ok)
                                     {
                                         status_pill(ui, p, dr.health_status, &dr.health_label);
                                     }

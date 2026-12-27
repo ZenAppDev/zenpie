@@ -7,13 +7,13 @@ use cpui_icons::IconName;
 
 use super::plugin_icon_tile;
 use super::search::with_plugins_ui_mut;
-use crate::plugins::{PluginHost, RemoveConfirmModel, resolve_installed_description};
-use crate::session::Command;
-use crate::shell::PluginCategory;
-use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::motion::entrance;
 use crate::ui::state::{ApprovalLoadingContext, ApprovalModalState};
+use desktop_model::plugins::{PluginHost, RemoveConfirmModel, resolve_installed_description};
+use desktop_model::session::Command;
+use desktop_model::shell::PluginCategory;
+use desktop_model::tokens::type_scale;
 
 pub(super) struct InstallPreviewSpec {
     pub(super) id: String,

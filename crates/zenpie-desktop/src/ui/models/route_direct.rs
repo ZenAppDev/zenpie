@@ -5,7 +5,6 @@ use super::route_reasoning::{
     alias_chip, default_route_btn, property_row, render_context_property_row,
     render_reasoning_property_row, render_strategy_property_row, route_copy_btn,
 };
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, empty_state_card, hairline_h, info_pill, label, mono_text, pointer_on_hover,
@@ -14,6 +13,7 @@ use crate::ui::components::{
 use crate::ui::key_sheet::format_context_tokens;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::time::Instant;
 
 #[derive(Default)]

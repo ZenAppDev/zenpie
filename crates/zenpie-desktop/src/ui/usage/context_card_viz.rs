@@ -1,8 +1,8 @@
 use super::context_card::ContextPartDto;
-use crate::pages::Status;
-use crate::tokens::Palette;
 use crate::ui::components::{c, c_alpha};
 use cpui::{Color, Font, FontWeight, Painter, Rect};
+use desktop_model::pages::Status;
+use desktop_model::tokens::Palette;
 
 pub const TREEMAP_EASE_EXP: f32 = 0.35;
 pub const WAFFLE_COLS: usize = 20;

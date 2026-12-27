@@ -2,9 +2,8 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use cpui::Waker;
-use zenpie_desktop::tray::{
-    PopoverAnchorEdge, RectF, TrayAnchor, TrayStatusSummary, resolve_anchor, tray_tooltip,
-};
+use desktop_model::tray::{TrayStatusSummary, tray_tooltip};
+use zenpie_desktop::tray_popup::{PopoverAnchorEdge, RectF, TrayAnchor, resolve_anchor};
 use zenpie_desktop::ui::tray_icon_template;
 
 #[cfg(windows)]
@@ -47,7 +46,7 @@ pub(super) fn should_show_main_on_reopen() -> bool {
         .lock()
         .ok()
         .and_then(|last_click| last_click.as_ref().map(Instant::elapsed));
-    zenpie_desktop::tray::should_show_main_on_reopen(last_click_elapsed)
+    desktop_model::tray::should_show_main_on_reopen(last_click_elapsed)
 }
 
 #[cfg(windows)]

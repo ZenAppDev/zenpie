@@ -1,17 +1,11 @@
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::oneshot;
-use zenpie_agent::LocalHost;
 
 use super::Update;
 use super::plugin_sync::{push_plugins_local, spawn_catalog_sync};
-use super::views::{
-    build_plugin_action_call, fetch_plugin_ui, push_runtime_views,
-    resolve_local_ui_fallback_plugin, snapshot,
-};
+use super::views::{build_plugin_action_call, fetch_plugin_ui, push_runtime_views, snapshot};
 use super::worker::WorkspaceRuntime;
 use crate::client::AdminClient;
 use crate::hub::{CustomProviderPresetsMeta, parse_custom_provider_presets};
@@ -34,134 +28,59 @@ fn parse_action_meta<T: serde::de::DeserializeOwned + Default>(mut value: serde_
     zenpie_x::json::from_value(root).unwrap_or_default()
 }
 
-pub async fn invoke_plugin_action_any(
-    admin: &AdminClient,
-    local_host: Option<&LocalHost>,
-    plugin_id: &str,
-    action_id: &str,
-    payload: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    let call = build_plugin_action_call(action_id, payload);
-    if let Some(host) = local_host.filter(|h| h.has_plugin(plugin_id)) {
-        return match host
-            .ui_call(
-                plugin_id,
-                "invoke-action",
-                serde_json::json!({ "module": "default", "call": call }),
-            )
-            .await
-        {
-            Ok(v) => Ok(v),
-            Err(local_err) => admin
-                .plugin_ui_invoke_action(plugin_id, "default", &call)
-                .await
-                .map_err(|_| local_err.to_string()),
-        };
-    }
-    match admin
-        .plugin_ui_invoke_action(plugin_id, "default", &call)
+pub async fn fetch_mcp_curated_meta(admin: &AdminClient, plugin_id: &str) -> McpCuratedCatalogMeta {
+    admin
+        .plugin_curated_meta(plugin_id, "mcp_curated", None)
         .await
-    {
-        Ok(v) => Ok(v),
-        Err(gw_err) => {
-            if let Some(host) = local_host
-                && let Some(fallback_pid) = resolve_local_ui_fallback_plugin(host, plugin_id)
-            {
-                host.ui_call(
-                    &fallback_pid,
-                    "invoke-action",
-                    serde_json::json!({ "module": "default", "call": call }),
-                )
-                .await
-                .map_err(|_| gw_err.to_string())
-            } else {
-                Err(gw_err.to_string())
-            }
-        }
-    }
-}
-
-pub async fn fetch_mcp_curated_meta(
-    admin: &AdminClient,
-    local_host: Option<&LocalHost>,
-    plugin_id: &str,
-) -> McpCuratedCatalogMeta {
-    invoke_plugin_action_any(
-        admin,
-        local_host,
-        plugin_id,
-        "mcp-curated-meta",
-        serde_json::json!({}),
-    )
-    .await
-    .map(parse_action_meta)
-    .unwrap_or_default()
+        .map(parse_action_meta)
+        .unwrap_or_default()
 }
 
 pub async fn fetch_skills_curated_meta(
     admin: &AdminClient,
-    local_host: Option<&LocalHost>,
     plugin_id: &str,
 ) -> SkillsCuratedCatalogMeta {
-    invoke_plugin_action_any(
-        admin,
-        local_host,
-        plugin_id,
-        "skills-curated-meta",
-        serde_json::json!({}),
-    )
-    .await
-    .map(parse_action_meta)
-    .unwrap_or_default()
+    admin
+        .plugin_curated_meta(plugin_id, "skills_curated", None)
+        .await
+        .map(parse_action_meta)
+        .unwrap_or_default()
 }
 
 pub async fn fetch_protocol_meta(
     admin: &AdminClient,
-    local_host: Option<&LocalHost>,
     plugin_id: &str,
     base_url: &str,
 ) -> (Option<ProtocolCatalogMeta>, Option<ProtocolSnippetsMeta>) {
-    let payload = serde_json::json!({ "base_url": base_url });
-    let (cat_res, snip_res) = tokio::join!(
-        invoke_plugin_action_any(
-            admin,
-            local_host,
-            plugin_id,
-            "protocol-catalog",
-            payload.clone()
-        ),
-        invoke_plugin_action_any(admin, local_host, plugin_id, "protocol-snippets", payload),
-    );
-    (
-        cat_res.ok().and_then(|v| parse_protocol_catalog_meta(&v)),
-        snip_res.ok().and_then(|v| parse_protocol_snippets_meta(&v)),
-    )
+    let Ok(val) = admin
+        .plugin_curated_meta(plugin_id, "protocol", Some(base_url))
+        .await
+    else {
+        return (None, None);
+    };
+    let cat = val
+        .get("catalog")
+        .filter(|v| !v.is_null())
+        .and_then(parse_protocol_catalog_meta);
+    let snip = val
+        .get("snippets")
+        .filter(|v| !v.is_null())
+        .and_then(parse_protocol_snippets_meta);
+    (cat, snip)
 }
 
 pub async fn fetch_custom_provider_presets(
     admin: &AdminClient,
-    local_host: Option<&LocalHost>,
     plugin_id: &str,
 ) -> Option<CustomProviderPresetsMeta> {
-    let (base_res, catalog_res) = tokio::join!(
-        invoke_plugin_action_any(
-            admin,
-            local_host,
-            plugin_id,
-            "list_presets",
-            serde_json::json!({}),
-        ),
-        invoke_plugin_action_any(
-            admin,
-            local_host,
-            "tools-model-catalog",
-            "model-catalog-providers",
-            serde_json::json!({}),
-        ),
-    );
-    let mut meta = parse_custom_provider_presets(&base_res.ok()?);
-    if let Ok(cat_val) = catalog_res {
-        let root = cat_val.get("data").unwrap_or(&cat_val);
+    let val = admin
+        .plugin_curated_meta(plugin_id, "custom_provider_presets", None)
+        .await
+        .ok()?;
+    let base = val.get("base").filter(|v| !v.is_null())?;
+    let mut meta = parse_custom_provider_presets(base);
+    if let Some(cat_val) = val.get("catalog").filter(|v| !v.is_null()) {
+        let root = cat_val.get("data").unwrap_or(cat_val);
         let extra_raw = root
             .get("providers")
             .or_else(|| root.get("templates"))
@@ -202,14 +121,9 @@ pub async fn fetch_custom_provider_presets(
 
 macro_rules! spawn_meta {
     ($fn_name:ident, $fetch:ident, $variant:ident) => {
-        pub fn $fn_name(
-            admin: AdminClient,
-            local_host: Option<Arc<LocalHost>>,
-            tx: UnboundedSender<Update>,
-            plugin_id: String,
-        ) {
+        pub fn $fn_name(admin: AdminClient, tx: UnboundedSender<Update>, plugin_id: String) {
             tokio::spawn(async move {
-                let meta = $fetch(&admin, local_host.as_deref(), &plugin_id).await;
+                let meta = $fetch(&admin, &plugin_id).await;
                 let _ = tx.send(Update::$variant {
                     plugin_id: Some(plugin_id),
                     meta,
@@ -237,14 +151,12 @@ spawn_meta!(
 
 pub fn spawn_load_protocol_meta(
     admin: AdminClient,
-    local_host: Option<Arc<LocalHost>>,
     tx: UnboundedSender<Update>,
     plugin_id: String,
     base_url: String,
 ) {
     tokio::spawn(async move {
-        let (catalog, snippets) =
-            fetch_protocol_meta(&admin, local_host.as_deref(), &plugin_id, &base_url).await;
+        let (catalog, snippets) = fetch_protocol_meta(&admin, &plugin_id, &base_url).await;
         let _ = tx.send(Update::ProtocolMeta {
             plugin_id: Some(plugin_id),
             catalog,
@@ -253,21 +165,14 @@ pub fn spawn_load_protocol_meta(
     });
 }
 
-pub fn spawn_load_plugin_ui(
-    admin: AdminClient,
-    local_host: Option<Arc<LocalHost>>,
-    tx: UnboundedSender<Update>,
-    plugin_id: String,
-) {
+pub fn spawn_load_plugin_ui(admin: AdminClient, tx: UnboundedSender<Update>, plugin_id: String) {
     let _ = tx.send(Update::PluginUiLoading {
         plugin_id: plugin_id.clone(),
         loading: true,
     });
     tokio::spawn(async move {
-        let ((describe, status_view, error), pools_res) = tokio::join!(
-            fetch_plugin_ui(&admin, local_host.as_deref(), &plugin_id),
-            admin.keypools()
-        );
+        let ((describe, status_view, error), pools_res) =
+            tokio::join!(fetch_plugin_ui(&admin, &plugin_id), admin.keypools());
         if let Ok(pools) = pools_res {
             let _ = tx.send(Update::KeyPools(pools));
         }
@@ -286,8 +191,6 @@ pub fn spawn_load_plugin_ui(
 
 pub fn spawn_invoke_plugin_action(
     admin: AdminClient,
-    local_host: Option<Arc<LocalHost>>,
-    data_dir: PathBuf,
     tx: UnboundedSender<Update>,
     plugin_id: String,
     action_id: String,
@@ -298,14 +201,10 @@ pub fn spawn_invoke_plugin_action(
         action_id: Some(action_id.clone()),
     });
     tokio::spawn(async move {
-        match invoke_plugin_action_any(
-            &admin,
-            local_host.as_deref(),
-            &plugin_id,
-            &action_id,
-            payload,
-        )
-        .await
+        let call = build_plugin_action_call(&action_id, payload);
+        match admin
+            .plugin_ui_invoke_action(&plugin_id, "default", &call)
+            .await
         {
             Ok(res) => {
                 let msg = res
@@ -316,8 +215,7 @@ pub fn spawn_invoke_plugin_action(
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("已执行插件 {plugin_id} 操作 {action_id}"));
                 let is_err = res.get("ok").and_then(serde_json::Value::as_bool) == Some(false);
-                let (describe, status_view, error) =
-                    fetch_plugin_ui(&admin, local_host.as_deref(), &plugin_id).await;
+                let (describe, status_view, error) = fetch_plugin_ui(&admin, &plugin_id).await;
                 let _ = tx.send(Update::PluginUiLoaded {
                     plugin_id: plugin_id.clone(),
                     describe,
@@ -333,7 +231,7 @@ pub fn spawn_invoke_plugin_action(
                     plugin_id,
                     action_id: None,
                 });
-                push_runtime_views(&admin, local_host.as_deref(), &data_dir, &tx).await;
+                push_runtime_views(&admin, &tx).await;
                 let _ = tx.send(if is_err {
                     Update::Error(msg)
                 } else {
@@ -360,7 +258,7 @@ pub fn spawn_invoke_plugin_action(
 pub async fn handle_plugin_drawer_action(
     rt: &mut WorkspaceRuntime,
     request: PluginDrawerRequest,
-    reply: oneshot::Sender<Result<PluginDrawerResponse, String>>,
+    reply: Sender<Result<PluginDrawerResponse, String>>,
     tx: &UnboundedSender<Update>,
 ) {
     match request {
@@ -463,12 +361,11 @@ pub async fn handle_plugin_drawer_action(
                     let _ = reply.send(Ok(PluginDrawerResponse::Detail(detail)));
                     rt.wake_ui();
                     let _ = tx.send(Update::Notice(format!("已保存 {id} 权限与设置")));
-                    if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+                    if let Ok(s) = snapshot(&rt.admin, &rt.matrix).await {
                         let _ = tx.send(s);
                     }
-                    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
-                    let (describe, status_view, error) =
-                        fetch_plugin_ui(&rt.admin, rt.active_local_host(), &id).await;
+                    push_runtime_views(&rt.admin, tx).await;
+                    let (describe, status_view, error) = fetch_plugin_ui(&rt.admin, &id).await;
                     let _ = tx.send(Update::PluginUiLoaded {
                         plugin_id: id,
                         describe,

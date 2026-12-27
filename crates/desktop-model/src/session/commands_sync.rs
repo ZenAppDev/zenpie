@@ -1,113 +1,65 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
-    AgentSyncPolicyDto, ModelPolicyDto, NetworkTestRequest, SyncGatewaySnapshot, WebSearchMode,
+    AdoptExternalSkillRequest, AgentSyncPolicyDto, ExternalSkillCleanupRequest,
+    InstallRecommendedRequest, LocalImportProbeRequest, ModelPolicyDto, NetworkTestRequest,
+    OAuthLoopbackStatus, SkillsBatchInstallRequest, SyncGatewaySnapshot, WebSearchMode,
 };
 
-use super::agent_autosync::{
-    AutoResyncScope, auto_resync_local_agents, spawn_auto_resync_local_agents,
-};
 use super::commands::{CommandFlow, send_err, send_notice};
 use super::remote::probe_all_managed_servers;
-use super::sync_auto_install::auto_install_pending_sync_plugins;
 use super::views::{
-    live_agent_rows, load_managed_nodes, load_workspace_log_files, open_directory_in_explorer,
-    ota_snapshot, push_global_rules, push_remote_global_rules, push_runtime_views,
-    remote_agent_rows, snapshot, spawn_external_skills_scan,
+    fetch_agent_rows, load_managed_nodes, load_workspace_log_files, push_global_rules,
+    push_runtime_views, snapshot, spawn_external_skills_scan,
 };
 use super::worker::WorkspaceRuntime;
 use super::{Command, Update};
-use crate::prefs::DesktopPrefs;
-use crate::updater::UpdatePreferences;
-
-pub(super) fn reload_local_prefs(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
-    if !rt.active_workspace.is_local() {
-        return;
-    }
-    let (prefs, _) = DesktopPrefs::load(&rt.config_dir);
-    let _ = tx.send(Update::DesktopPrefs(prefs));
-    let disk_update = UpdatePreferences::load(&rt.config_dir);
-    let prev_auto = rt.auto_update_plugins.load(Ordering::Acquire);
-    let mut ota_changed = false;
-    if let Some(updater) = &mut rt.updater
-        && updater.prefs() != &disk_update
-    {
-        updater.adopt_prefs(disk_update.clone());
-        let _ = tx.send(Update::Ota(ota_snapshot(updater)));
-        ota_changed = true;
-    }
-    rt.auto_update_plugins
-        .store(disk_update.auto_update_plugins, Ordering::Release);
-    if ota_changed || prev_auto != disk_update.auto_update_plugins {
-        rt.idle_ota_guard.reset();
-        rt.idle_ota_earliest_at = None;
-    }
-}
+use crate::oauth_loopback::OAuthLoopbackEvent;
 
 async fn refresh_after_remote_sync(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
     rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
     rt.refresh_local_peers().await;
     rt.remote_health = probe_all_managed_servers(&rt.managed_nodes, Some(&rt.local_admin)).await;
     rt.emit_workspace_state(tx);
-    if rt.active_workspace.is_local() {
-        push_global_rules(&rt.config_dir, tx);
-        let _ = tx.send(Update::Agents(
-            live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await,
-        ));
-    } else {
-        push_remote_global_rules(&rt.admin, tx).await;
-        let _ = tx.send(Update::Agents(
-            remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await,
-        ));
-    }
-    if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+    push_global_rules(&rt.admin, tx).await;
+    let _ = tx.send(Update::Agents(fetch_agent_rows(&rt.admin).await));
+    if let Ok(s) = snapshot(&rt.admin, &rt.matrix).await {
         let _ = tx.send(s);
-    }
-    reload_local_prefs(rt, tx);
-    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-        spawn_auto_resync_local_agents(ctx, AutoResyncScope::all(), None);
     }
 }
 
 async fn install_and_notify_pending(
-    rt: &mut WorkspaceRuntime,
+    rt: &WorkspaceRuntime,
     tx: &UnboundedSender<Update>,
     pending: &[String],
 ) {
-    let remaining = auto_install_pending_sync_plugins(rt, pending, tx).await;
-    if !remaining.is_empty() {
-        send_notice(
-            tx,
-            format!("以下同步插件未能自动安装：{}", remaining.join("、")),
-        );
+    if pending.is_empty() {
+        return;
+    }
+    if let Err(e) = rt
+        .admin
+        .install_recommended_plugins(&InstallRecommendedRequest {
+            ids: pending.to_vec(),
+        })
+        .await
+    {
+        send_notice(tx, format!("自动安装同步插件失败：{e}"));
     }
 }
 
-async fn run_local_skill_fs_op<T>(
+async fn run_external_cleanup(
     rt: &WorkspaceRuntime,
     tx: &UnboundedSender<Update>,
-    remote_err: &str,
     err_prefix: &str,
-    op: impl FnOnce(std::sync::Arc<zenpie_agent::LocalHost>) -> Result<T, String> + Send + 'static,
-    on_ok: impl FnOnce(T) -> String,
-) where
-    T: Send + 'static,
-{
-    if !rt.active_workspace.is_local() {
-        send_err(tx, remote_err);
-        return;
-    }
-    let host = std::sync::Arc::clone(&rt.host);
-    let res = tokio::task::spawn_blocking(move || op(host))
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r);
-    match res {
+    req: ExternalSkillCleanupRequest,
+    on_ok: impl FnOnce(serde_json::Value) -> String,
+) {
+    match rt.admin.cleanup_external_skill(&req).await {
         Ok(val) => {
-            spawn_external_skills_scan(&rt.host, tx);
+            spawn_external_skills_scan(&rt.admin, tx);
             send_notice(tx, on_ok(val));
         }
         Err(e) => send_err(tx, format!("{err_prefix}：{e}")),
@@ -115,10 +67,9 @@ async fn run_local_skill_fs_op<T>(
 }
 
 async fn refresh_cli_info(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
-    let dirs = rt.dirs.clone();
-    if let Ok(info) = tokio::task::spawn_blocking(move || crate::cli_install::inspect(&dirs)).await
-    {
-        let _ = tx.send(Update::CliInstallInfo(info));
+    if let Ok(info) = rt.admin.system_info().await {
+        let _ = tx.send(Update::CliInstallInfo(info.cli_install));
+        let _ = tx.send(Update::Autostart(info.autostart));
     }
 }
 
@@ -163,7 +114,7 @@ pub async fn dispatch_sync_and_io_command(
                     refresh_after_remote_sync(rt, tx).await;
                     install_and_notify_pending(rt, tx, &res.pending_install_plugins).await;
                 }
-                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                push_runtime_views(&rt.admin, tx).await;
             }
             Err(e) => send_err(tx, e),
         },
@@ -192,7 +143,7 @@ pub async fn dispatch_sync_and_io_command(
                         .unwrap_or_default();
                     install_and_notify_pending(rt, tx, &pending).await;
                 }
-                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                push_runtime_views(&rt.admin, tx).await;
             }
             Err(e) => send_err(tx, e),
         },
@@ -244,24 +195,14 @@ pub async fn dispatch_sync_and_io_command(
             let out = match parsed {
                 Ok(snap) => match rt.admin.sync_import(&snap).await {
                     Ok(res) => {
-                        let mut msg = format!(
+                        let msg = format!(
                             "已导入 {} 个配置项（同步加密密钥 {} 条）",
                             res.applied_files.len(),
                             res.imported_secrets
                         );
-                        let remaining =
-                            auto_install_pending_sync_plugins(rt, &res.pending_install_plugins, tx)
-                                .await;
-                        if !remaining.is_empty() {
-                            msg.push_str(&format!(
-                                "；{} 个插件未能自动安装：{}",
-                                remaining.len(),
-                                remaining.join("、")
-                            ));
-                        }
+                        install_and_notify_pending(rt, tx, &res.pending_install_plugins).await;
                         refresh_after_remote_sync(rt, tx).await;
-                        push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx)
-                            .await;
+                        push_runtime_views(&rt.admin, tx).await;
                         send_notice(tx, msg.clone());
                         Ok(msg)
                     }
@@ -274,10 +215,7 @@ pub async fn dispatch_sync_and_io_command(
         }
         Command::SaveRouterConfig(cfg) => match rt.admin.put_router_config(&cfg).await {
             Ok(_) => {
-                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
-                if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                    spawn_auto_resync_local_agents(ctx, AutoResyncScope::models(), None);
-                }
+                push_runtime_views(&rt.admin, tx).await;
                 send_notice(tx, "模型路线与默认模型已保存");
             }
             Err(e) => send_err(tx, format!("保存模型路线配置失败：{e}")),
@@ -286,10 +224,7 @@ pub async fn dispatch_sync_and_io_command(
             match rt.admin.put_provider_models_selection(&req).await {
                 Ok(resp) => {
                     let _ = tx.send(Update::ProviderModels(resp));
-                    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
-                    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                        spawn_auto_resync_local_agents(ctx, AutoResyncScope::models(), None);
-                    }
+                    push_runtime_views(&rt.admin, tx).await;
                     send_notice(tx, "已更新模型开关");
                 }
                 Err(e) => send_err(tx, format!("更新模型开关失败：{e}")),
@@ -299,10 +234,7 @@ pub async fn dispatch_sync_and_io_command(
             match rt.admin.put_provider_custom_models(&req).await {
                 Ok(resp) => {
                     let _ = tx.send(Update::ProviderModels(resp));
-                    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
-                    if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                        spawn_auto_resync_local_agents(ctx, AutoResyncScope::models(), None);
-                    }
+                    push_runtime_views(&rt.admin, tx).await;
                     send_notice(tx, "已更新自定义模型列表");
                 }
                 Err(e) => send_err(tx, format!("更新自定义模型列表失败：{e}")),
@@ -327,7 +259,7 @@ pub async fn dispatch_sync_and_io_command(
                         _ => "自动",
                     };
                     let _ = tx.send(Update::WebSearchPolicy(saved));
-                    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                    push_runtime_views(&rt.admin, tx).await;
                     send_notice(tx, format!("已将联网搜索模式设为「{label}」"));
                 }
                 Err(e) => send_err(tx, format!("更新联网搜索模式失败：{e}")),
@@ -341,16 +273,6 @@ pub async fn dispatch_sync_and_io_command(
         },
         Command::SaveNetworkConfig(cfg) => match rt.admin.put_network_config(&cfg).await {
             Ok(saved) => {
-                if rt.active_workspace.is_local() {
-                    if let Some(u) = &mut rt.updater
-                        && let Err(err) = u.refresh_http_client()
-                    {
-                        tracing::warn!("刷新桌面端更新器 HTTP 代理客户端失败：{err}");
-                    }
-                    if let Err(err) = rt.host.refresh_http_client() {
-                        tracing::warn!("刷新本机插件环境 HTTP 代理客户端失败：{err}");
-                    }
-                }
                 let _ = tx.send(Update::NetworkConfig(saved));
                 send_notice(tx, "已保存网络与代理配置并立即生效");
             }
@@ -364,7 +286,7 @@ pub async fn dispatch_sync_and_io_command(
                     .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("auto"))
                     .unwrap_or("自动匹配");
                 send_notice(tx, format!("已更新上游协议：{label}"));
-                push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+                push_runtime_views(&rt.admin, tx).await;
             }
             Err(e) => send_err(tx, format!("更新上游协议失败：{e}")),
         },
@@ -451,63 +373,160 @@ pub async fn dispatch_sync_and_io_command(
                 let _ = tx.send(Update::ExternalSkills(Vec::new()));
                 let _ = tx.send(Update::ExternalSkillsLoading(false));
             } else {
-                spawn_external_skills_scan(&rt.host, tx);
+                spawn_external_skills_scan(&rt.admin, tx);
             }
         }
         Command::AdoptExternalSkill(req) => dispatch_adopt_external_skill(rt, req, tx).await,
         Command::RemoveBrokenExternalLink(path) => {
-            let target = path.clone();
-            run_local_skill_fs_op(
+            let display = path.display().to_string();
+            run_external_cleanup(
                 rt,
                 tx,
-                "清理失效链接仅适用于本机工作区",
                 "清理失效链接失败",
-                move |host| {
-                    host.remove_broken_external_link(&target)
-                        .map_err(|e| e.to_string())
-                },
-                |()| format!("已清理失效技能链接：{}", path.display()),
+                ExternalSkillCleanupRequest::RemoveBrokenLink { path },
+                |_| format!("已清理失效技能链接：{display}"),
             )
             .await;
         }
         Command::RemoveInvalidLocalSkill(path) => {
-            let target = path.clone();
-            run_local_skill_fs_op(
+            let display = path.display().to_string();
+            run_external_cleanup(
                 rt,
                 tx,
-                "删除无效目录仅适用于本机工作区",
                 "删除无效目录失败",
-                move |host| {
-                    host.remove_invalid_local_skill(&target)
-                        .map_err(|e| e.to_string())
-                },
-                |()| format!("已删除无效技能目录：{}", path.display()),
+                ExternalSkillCleanupRequest::RemoveInvalidLocal { path },
+                |_| format!("已删除无效技能目录：{display}"),
             )
             .await;
         }
         Command::DeleteExternalSkill { name, paths } => {
-            let target_paths = paths.clone();
-            run_local_skill_fs_op(
+            let label = name.clone();
+            run_external_cleanup(
                 rt,
                 tx,
-                "删除未纳管技能仅适用于本机工作区",
                 &format!("删除未纳管技能「{name}」失败"),
-                move |host| {
-                    host.remove_external_skill(&target_paths)
-                        .map_err(|e| e.to_string())
-                },
-                |count| {
+                ExternalSkillCleanupRequest::DeleteExternal { name, paths },
+                |val| {
+                    let count = val
+                        .get("removed")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(1);
                     if count > 1 {
-                        format!("已删除未纳管技能「{name}」（清理 {count} 处路径）")
+                        format!("已删除未纳管技能「{label}」（清理 {count} 处路径）")
                     } else {
-                        format!("已删除未纳管技能「{name}」")
+                        format!("已删除未纳管技能「{label}」")
                     }
                 },
             )
             .await;
         }
-        Command::OpenLogsDir => match open_directory_in_explorer(&rt.dirs.logs) {
-            Ok(()) => send_notice(
+        Command::SkillsBatchInstall {
+            discovery_id,
+            plugin,
+            paths,
+            agents,
+            reply,
+        } => {
+            let admin = rt.admin.clone();
+            let matrix = rt.matrix.clone();
+            let wake_slot = rt.wake_slot.clone();
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let req = SkillsBatchInstallRequest {
+                    discovery_id,
+                    plugin,
+                    paths,
+                    agents,
+                };
+                let res = admin
+                    .skills_batch_install(&req)
+                    .await
+                    .map_err(|e| e.to_string());
+                if let Ok(ref ok) = res
+                    && !ok.installed.is_empty()
+                    && let Ok(up) = snapshot(&admin, &matrix).await
+                {
+                    let _ = tx.send(up);
+                }
+                let _ = reply.send(res);
+                super::notify_wake_slot(&wake_slot);
+            });
+        }
+        Command::ProbeLocalImport {
+            authorize_response,
+            reply,
+        } => {
+            let admin = rt.admin.clone();
+            let wake_slot = rt.wake_slot.clone();
+            tokio::spawn(async move {
+                let res = admin
+                    .local_import_probe(&LocalImportProbeRequest { authorize_response })
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = reply.send(res);
+                super::notify_wake_slot(&wake_slot);
+            });
+        }
+        Command::StartOAuthLoopback { request, reply } => {
+            let admin = rt.admin.clone();
+            let wake_slot = rt.wake_slot.clone();
+            tokio::spawn(async move {
+                let started = match admin.oauth_loopback_start(&request).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let _ = reply.send(OAuthLoopbackEvent::Error(e.to_string()));
+                        super::notify_wake_slot(&wake_slot);
+                        return;
+                    }
+                };
+                let sid = started.session_id.clone();
+                if reply.send(OAuthLoopbackEvent::Started(started)).is_err() {
+                    let _ = admin.oauth_loopback_cancel(&sid).await;
+                    return;
+                }
+                super::notify_wake_slot(&wake_slot);
+                loop {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    match admin.oauth_loopback_poll(&sid).await {
+                        Ok(poll) => match poll.status {
+                            OAuthLoopbackStatus::Pending => continue,
+                            OAuthLoopbackStatus::Received => {
+                                let _ = reply.send(OAuthLoopbackEvent::Received {
+                                    target: poll.target.unwrap_or_default(),
+                                });
+                                super::notify_wake_slot(&wake_slot);
+                                break;
+                            }
+                            OAuthLoopbackStatus::Timeout => {
+                                let _ = reply.send(OAuthLoopbackEvent::Timeout);
+                                super::notify_wake_slot(&wake_slot);
+                                break;
+                            }
+                            OAuthLoopbackStatus::Error => {
+                                let _ = reply.send(OAuthLoopbackEvent::Error(
+                                    poll.error.unwrap_or_else(|| "授权回调失败".into()),
+                                ));
+                                super::notify_wake_slot(&wake_slot);
+                                break;
+                            }
+                        },
+                        Err(e) => {
+                            let _ = reply.send(OAuthLoopbackEvent::Error(e.to_string()));
+                            super::notify_wake_slot(&wake_slot);
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+        Command::CancelOAuthLoopback { session_id } => {
+            let admin = rt.admin.clone();
+            tokio::spawn(async move {
+                let _ = admin.oauth_loopback_cancel(&session_id).await;
+            });
+        }
+        Command::OpenLogsDir => match rt.admin.open_logs_dir().await {
+            Ok(_) => send_notice(
                 tx,
                 format!("已打开本机日志目录：{}", rt.dirs.logs.display()),
             ),
@@ -517,12 +536,7 @@ pub async fn dispatch_sync_and_io_command(
         Command::RefreshCliInstall => refresh_cli_info(rt, tx).await,
         Command::InstallCli => {
             let _ = tx.send(Update::CliInstallBusy(true));
-            let s_dirs = rt.dirs.clone();
-            match tokio::task::spawn_blocking(move || crate::cli_install::install(&s_dirs))
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r)
-            {
+            match rt.admin.install_cli().await {
                 Ok(info) => {
                     let target = info
                         .install_path
@@ -546,12 +560,7 @@ pub async fn dispatch_sync_and_io_command(
         }
         Command::UninstallCli => {
             let _ = tx.send(Update::CliInstallBusy(true));
-            let s_dirs = rt.dirs.clone();
-            match tokio::task::spawn_blocking(move || crate::cli_install::uninstall(&s_dirs))
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r)
-            {
+            match rt.admin.uninstall_cli().await {
                 Ok(info) => {
                     let _ = tx.send(Update::CliInstallInfo(info));
                     send_notice(
@@ -612,23 +621,8 @@ async fn dispatch_save_model_policy(
         }
     };
     let mut agents_updated = false;
-    if rt.active_workspace.is_local() {
-        let installed: Vec<String> = rt
-            .host
-            .plugins()
-            .into_iter()
-            .filter(|p| p.slots.iter().any(|s| s == "agent"))
-            .map(|p| p.id)
-            .collect();
-        agents_updated = !sync_local_agent_efforts_from_model_policy(
-            &rt.config_dir,
-            &installed,
-            prev_policy.as_ref(),
-            &saved,
-        )
-        .is_empty();
-    } else if let Ok(mut remote_policies) = rt.admin.agent_policies().await
-        && sync_remote_agent_efforts_from_model_policy(
+    if let Ok(mut remote_policies) = rt.admin.agent_policies().await
+        && sync_agent_efforts_from_model_policy(
             &mut remote_policies.policies,
             prev_policy.as_ref(),
             &saved,
@@ -639,98 +633,38 @@ async fn dispatch_save_model_policy(
     }
     let _ = tx.send(Update::ModelPolicy(saved));
     if agents_updated {
-        let rows = if rt.active_workspace.is_local() {
-            live_agent_rows(&rt.host, &rt.config_dir, &rt.data_dir).await
-        } else {
-            remote_agent_rows(&rt.admin, &rt.host, &rt.data_dir).await
-        };
-        let _ = tx.send(Update::Agents(rows));
+        let _ = tx.send(Update::Agents(fetch_agent_rows(&rt.admin).await));
     }
-    let report = if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-        auto_resync_local_agents(&ctx, AutoResyncScope::models(), None, None).await
-    } else {
-        Default::default()
-    };
-    if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+    if let Ok(s) = snapshot(&rt.admin, &rt.matrix).await {
         let _ = tx.send(s);
     }
-    push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
-    let notice = if !report.synced_names.is_empty() {
-        let target_desc = if report.synced_names.len() == 1 {
-            format!("{} 配置", report.synced_names[0])
-        } else {
-            format!(
-                "{} 等 {} 个 AI 工具",
-                report.synced_names[0],
-                report.synced_names.len()
-            )
-        };
-        let fail_suffix = if report.failed_count > 0 {
-            format!("，另有 {} 个 AI 工具同步失败", report.failed_count)
-        } else {
-            String::new()
-        };
-        format!(
-            "已保存模型与上下文策略，并自动同步 {target_desc}{fail_suffix}（已打开的会话请执行 /reload、重选 /model 或重启生效）"
-        )
-    } else if report.failed_count > 0 {
-        format!(
-            "已保存模型与上下文策略，但自动同步 {} 个 AI 工具失败，请到「AI 工具」页手动同步",
-            report.failed_count
-        )
-    } else {
-        "已保存模型与上下文策略（已打开的 AI 工具会话请执行 /reload、重选 /model 或重启生效）"
-            .into()
-    };
-    send_notice(tx, notice);
+    push_runtime_views(&rt.admin, tx).await;
+    send_notice(
+        tx,
+        "已保存模型与上下文策略（已打开的 AI 工具会话请执行 /reload、重选 /model 或重启生效）",
+    );
 }
 
 async fn dispatch_adopt_external_skill(
     rt: &WorkspaceRuntime,
-    req: zenpie_agent::AdoptExternalSkillRequest,
+    req: AdoptExternalSkillRequest,
     tx: &UnboundedSender<Update>,
 ) {
-    if !rt.active_workspace.is_local() {
-        send_err(tx, "外部全局技能属于本机电脑配置，请先切回「本机」工作区");
-        return;
-    }
-    let targets_for_sync = req.targets.clone();
     let mode = req.mode;
-    let host = std::sync::Arc::clone(&rt.host);
-    match tokio::task::spawn_blocking(move || host.adopt_external_skill(req))
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r.map_err(|e| e.to_string()))
-    {
+    match rt.admin.adopt_external_skill(&req).await {
         Ok(res) => {
-            let synced_agents = if let Some(ctx) = rt.make_auto_resync_ctx(tx) {
-                auto_resync_local_agents(
-                    &ctx,
-                    AutoResyncScope::skills(),
-                    None,
-                    Some(&targets_for_sync),
-                )
-                .await
-                .synced_names
-                .len()
-            } else {
-                0
-            };
-            if let Ok(s) = snapshot(&rt.admin, rt.active_local_host(), &rt.matrix).await {
+            if let Ok(s) = snapshot(&rt.admin, &rt.matrix).await {
                 let _ = tx.send(s);
             }
-            spawn_external_skills_scan(&rt.host, tx);
+            spawn_external_skills_scan(&rt.admin, tx);
             let action_label = match mode {
-                zenpie_agent::AdoptMode::MoveIntoManaged => "已挪入 ZenPie 共管",
-                zenpie_agent::AdoptMode::CopyOnly => "已复制到 ZenPie 技能库",
+                zenpie_api::AdoptMode::MoveIntoManaged => "已挪入 ZenPie 共管",
+                zenpie_api::AdoptMode::CopyOnly => "已复制到 ZenPie 技能库",
             };
             let mut parts = vec![format!(
                 "技能「{}」{action_label}（{} 个文件）",
                 res.id, res.files_copied
             )];
-            if synced_agents > 0 {
-                parts.push(format!("已自动同步 {synced_agents} 个 AI 工具"));
-            }
             if let Some(snap) = &res.snapshot_id {
                 parts.push(format!("原目录已备份快照 {snap}"));
             }
@@ -823,45 +757,7 @@ fn resolve_effort_change(
     (prev.is_none() || prev_eff != next_eff).then_some(next_eff)
 }
 
-pub fn sync_local_agent_efforts_from_model_policy(
-    config_dir: &Path,
-    installed_agent_plugins: &[String],
-    prev: Option<&ModelPolicyDto>,
-    saved: &ModelPolicyDto,
-) -> Vec<String> {
-    let existing = crate::agent_sync::load_agent_sync_policies(config_dir);
-    let mut candidates: BTreeSet<String> = existing.keys().cloned().collect();
-    for pid in installed_agent_plugins {
-        let trimmed = pid.trim();
-        if !trimmed.is_empty() {
-            candidates.insert(trimmed.to_string());
-        }
-    }
-    let mut updated = Vec::new();
-    for plugin_id in candidates {
-        let Some(next_eff) = resolve_effort_change(&plugin_id, prev, saved) else {
-            continue;
-        };
-        let next_pol = match existing.get(&plugin_id) {
-            Some(pol) if clean_policy_effort(pol.reasoning_effort.as_deref()) != next_eff => {
-                let mut p = pol.clone();
-                p.reasoning_effort = next_eff;
-                p
-            }
-            None if next_eff.is_some() => crate::agent_sync::AgentSyncPolicy {
-                reasoning_effort: next_eff,
-                ..Default::default()
-            },
-            _ => continue,
-        };
-        if crate::agent_sync::save_agent_sync_policy(config_dir, &plugin_id, next_pol).is_ok() {
-            updated.push(plugin_id);
-        }
-    }
-    updated
-}
-
-fn sync_remote_agent_efforts_from_model_policy(
+fn sync_agent_efforts_from_model_policy(
     policies: &mut BTreeMap<String, AgentSyncPolicyDto>,
     prev: Option<&ModelPolicyDto>,
     saved: &ModelPolicyDto,

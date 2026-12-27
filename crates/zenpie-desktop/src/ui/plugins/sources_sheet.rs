@@ -1,19 +1,17 @@
 use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::oneshot;
+use desktop_model::session::{Command, PendingReply, SessionClient};
 use zenpie_api::SourceInfo;
 
 use super::search::with_plugins_ui_mut;
-use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse};
-use crate::session::Command;
-use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, hairline_h, label, modal_header_bar, modal_window_sized, scroll_column, weight,
 };
 use crate::ui::motion::modal_progress;
+use desktop_model::plugins::{PluginDrawerRequest, PluginDrawerResponse};
+use desktop_model::tokens::type_scale;
 
 fn format_source_display_title(src: &SourceInfo) -> String {
     let name = src.name.trim();
@@ -27,7 +25,7 @@ fn format_source_display_title(src: &SourceInfo) -> String {
 }
 
 struct InflightSourcesAction {
-    reply_rx: oneshot::Receiver<Result<PluginDrawerResponse, String>>,
+    reply_rx: PendingReply<Result<PluginDrawerResponse, String>>,
     success_notice: Option<String>,
     clear_add_inputs: bool,
 }
@@ -47,7 +45,7 @@ pub(super) struct SourcesDrawerState {
 }
 
 impl SourcesDrawerState {
-    pub(super) fn open_and_load(&mut self, tx: &UnboundedSender<Command>) {
+    pub(super) fn open_and_load(&mut self, tx: &SessionClient) {
         self.open = true;
         self.error = None;
         self.notice = None;
@@ -56,7 +54,7 @@ impl SourcesDrawerState {
 
     fn start_action(
         &mut self,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         request: PluginDrawerRequest,
         success_notice: Option<String>,
         clear_add_inputs: bool,
@@ -64,19 +62,16 @@ impl SourcesDrawerState {
         self.busy = true;
         self.error = None;
         self.notice = None;
-        let (reply_tx, reply_rx) = oneshot::channel();
-        if tx
-            .send(Command::PluginAction {
-                request: Box::new(request),
-                reply: reply_tx,
-            })
-            .is_err()
-        {
+        if tx.is_closed() {
             self.busy = false;
             self.error = Some("本地服务连接已关闭".into());
             self.inflight = None;
             return;
         }
+        let reply_rx = tx.request(|reply| Command::PluginAction {
+            request: Box::new(request),
+            reply,
+        });
         self.inflight = Some(InflightSourcesAction {
             reply_rx,
             success_notice,
@@ -85,11 +80,11 @@ impl SourcesDrawerState {
     }
 
     fn poll_inflight(&mut self, _ui: &mut Ui<'_>) -> bool {
-        let Some(mut inflight) = self.inflight.take() else {
+        let Some(inflight) = self.inflight.take() else {
             return false;
         };
-        match inflight.reply_rx.try_recv() {
-            Ok(res) => {
+        match inflight.reply_rx.poll() {
+            Some(Ok(res)) => {
                 self.busy = false;
                 match res {
                     Ok(PluginDrawerResponse::Sources(list)) => {
@@ -113,11 +108,11 @@ impl SourcesDrawerState {
                     }
                 }
             }
-            Err(oneshot::error::TryRecvError::Empty) => {
+            None => {
                 self.inflight = Some(inflight);
                 false
             }
-            Err(oneshot::error::TryRecvError::Closed) => {
+            Some(Err(())) => {
                 self.busy = false;
                 self.error = Some("操作响应中断".into());
                 false
@@ -127,7 +122,7 @@ impl SourcesDrawerState {
 }
 
 impl ShellView {
-    pub(super) fn open_plugin_sources_drawer(&self, tx: &UnboundedSender<Command>) {
+    pub(super) fn open_plugin_sources_drawer(&self, tx: &SessionClient) {
         with_plugins_ui_mut(self, |st| {
             st.sources.open_and_load(tx);
         });
@@ -139,11 +134,7 @@ impl ShellView {
         });
     }
 
-    pub(super) fn render_plugin_sources_drawer(
-        &self,
-        ui: &mut Ui<'_>,
-        tx: &UnboundedSender<Command>,
-    ) {
+    pub(super) fn render_plugin_sources_drawer(&self, ui: &mut Ui<'_>, tx: &SessionClient) {
         let mut drawer = with_plugins_ui_mut(self, |st| std::mem::take(&mut st.sources));
         if drawer.open && drawer.poll_inflight(ui) {
             with_plugins_ui_mut(self, |st| st.sources = drawer);

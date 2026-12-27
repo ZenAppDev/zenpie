@@ -3,13 +3,16 @@ use super::context_card_viz::{
     paint_treemap_canvas, paint_waffle_canvas, part_meta,
 };
 use super::format_token_count;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     ContainerDynExt, c, c_alpha, hairline_h, label, mono_chip, mono_text, pointer_on_hover,
     progress_bar, segmented_control, state_layer_hover, status_pill, surface_card, weight,
 };
 use cpui::{CursorIcon, Rect, Sizing, Ui};
 use cpui_icons::IconName;
+pub use desktop_model::state::usage_state::{
+    ContextCardState, ContextPreviewState, ContextVizMode,
+};
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::cmp::Reverse;
 pub use zenpie_api::{
     ContextBreakdownDto, ContextItemDto, ContextPartDto, ContextPreviewSectionDto,
@@ -17,44 +20,6 @@ pub use zenpie_api::{
 
 pub const TREEMAP_HEIGHT_PX: f32 = 196.0;
 pub const WAFFLE_HEIGHT_PX: f32 = 256.0;
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub enum ContextPreviewState {
-    #[default]
-    Idle,
-    Loading,
-    Unavailable(String),
-    Loaded(Vec<ContextPreviewSectionDto>),
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ContextVizMode {
-    #[default]
-    Treemap,
-    Waffle,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ContextCardState {
-    pub request_id: String,
-    pub viz_mode: ContextVizMode,
-    pub selected_kind: Option<String>,
-    pub hovered_kind: Option<String>,
-    pub expanded_item: Option<(String, String)>,
-    pub preview: ContextPreviewState,
-}
-
-impl ContextCardState {
-    pub fn reset_for_request(&mut self, request_id: &str) {
-        if self.request_id != request_id {
-            self.request_id = request_id.to_string();
-            self.selected_kind = None;
-            self.hovered_kind = None;
-            self.expanded_item = None;
-            self.preview = ContextPreviewState::Idle;
-        }
-    }
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextCardOutcome {

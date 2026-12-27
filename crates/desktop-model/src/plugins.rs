@@ -1,19 +1,15 @@
-pub mod icons;
 mod ops;
 mod preview;
 
 pub use preview::*;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::Arc;
 
 use crate::client::AdminClient;
 use serde_json::Value;
-use zenpie_agent::{LocalHost, LocalState};
 use zenpie_api::{
-    PluginState, PluginSyncRequest, PluginUpdateStatus, RegistryEntryInfo, SourceInfo,
-    SourceSyncInfo,
+    PluginHostKind, PluginState, PluginSyncRequest, PluginUpdateStatus, RegistryEntryInfo,
+    SourceInfo, SourceSyncInfo,
 };
 
 pub const EXCLUSIVE_SLOTS: [&str; 4] = ["router", "protocol", "mcp", "skills"];
@@ -359,30 +355,18 @@ pub struct PluginCenterSnapshot {
 #[derive(Debug, Clone)]
 pub struct PluginCenter {
     pub admin: AdminClient,
-    pub agent: Option<Arc<LocalHost>>,
-    pub data_dir: PathBuf,
-    pub cache_dir: PathBuf,
 }
 
 impl PluginCenter {
-    pub fn new(
-        admin: AdminClient,
-        agent: Option<Arc<LocalHost>>,
-        data_dir: PathBuf,
-        cache_dir: PathBuf,
-    ) -> Self {
-        Self {
-            admin,
-            agent,
-            data_dir,
-            cache_dir,
-        }
+    pub fn new(admin: AdminClient) -> Self {
+        Self { admin }
     }
 
-    fn local_agent(&self) -> Result<&Arc<LocalHost>, PluginCenterError> {
-        self.agent
-            .as_ref()
-            .ok_or(PluginCenterError::LocalUnavailable)
+    fn host_from_api(h: PluginHostKind) -> PluginHost {
+        match h {
+            PluginHostKind::Local => PluginHost::Local,
+            PluginHostKind::Gateway => PluginHost::Gateway,
+        }
     }
 
     pub async fn local_snapshot(&self) -> Result<LocalPluginsSnapshot, PluginCenterError> {
@@ -394,22 +378,13 @@ impl PluginCenter {
         for st in gw_updates_res.map_err(|e| PluginCenterError::Gateway(e.to_string()))? {
             updates.insert(st.id().to_string(), st);
         }
-        if let Some(agent) = &self.agent {
-            let raw = agent
-                .check_updates_from_cache_json(&self.cache_dir)
-                .map_err(|e| PluginCenterError::Local(e.to_string()))?;
-            let local_updates: Vec<PluginUpdateStatus> = zenpie_x::json::from_value(raw)
-                .map_err(|e| PluginCenterError::Decode(e.to_string()))?;
-            for st in local_updates {
-                updates.insert(st.id().to_string(), st);
-            }
-        }
 
         let mut installed = Vec::new();
         let mut descriptions = BTreeMap::new();
         let mut icons = BTreeMap::new();
         for p in gw_plugins {
             let slots: Vec<String> = p.slots.iter().map(|s| s.slot.clone()).collect();
+            let host = Self::host_from_api(p.host);
             let active = matches!(p.state, PluginState::Active { .. });
             let state_label = match &p.state {
                 PluginState::Active { .. } => "已激活".into(),
@@ -443,7 +418,7 @@ impl PluginCenter {
                 version: p.version,
                 kind: p.kind,
                 slots,
-                host: PluginHost::Gateway,
+                host,
                 source: p.source,
                 enabled: p.enabled,
                 active,
@@ -455,54 +430,6 @@ impl PluginCenter {
                 pending_reasons,
                 capabilities: p.capabilities,
             });
-        }
-
-        if let Some(agent) = &self.agent {
-            for p in agent.plugins() {
-                let active = p.state == LocalState::Active;
-                let state_label = match &p.state {
-                    LocalState::Active => "已激活".into(),
-                    LocalState::Inactive => "未启用".into(),
-                    LocalState::PendingConfirmation { .. } => "待确认".into(),
-                    LocalState::Rejected { .. } => "已拒绝".into(),
-                    LocalState::Failed { .. } => "加载失败".into(),
-                    _ => "未知".into(),
-                };
-                let pending_reasons = match &p.state {
-                    LocalState::PendingConfirmation { reasons } => reasons.clone(),
-                    _ => Vec::new(),
-                };
-                let update = updates.get(&p.id).cloned();
-                let pinned = p.pinned || matches!(update, Some(PluginUpdateStatus::Pinned { .. }));
-                let trimmed_desc = p.description.trim();
-                if !trimmed_desc.is_empty() {
-                    descriptions.insert(p.id.clone(), trimmed_desc.to_string());
-                }
-                if let Some(svg) = p
-                    .icon_svg
-                    .filter(|s| zenpie_x::icon::validate_icon_svg(s).is_ok())
-                {
-                    icons.insert(p.id.clone(), svg);
-                }
-                installed.push(InstalledPluginRow {
-                    id: p.id,
-                    name: p.name,
-                    version: p.version,
-                    kind: p.kind,
-                    slots: p.slots,
-                    host: PluginHost::Local,
-                    source: p.source,
-                    enabled: p.enabled,
-                    active,
-                    state_label,
-                    sha256: p.sha256,
-                    update,
-                    can_rollback: p.can_rollback,
-                    pinned,
-                    pending_reasons,
-                    capabilities: p.capabilities,
-                });
-            }
         }
         installed.sort_by(|a, b| a.id.cmp(&b.id));
 
@@ -539,20 +466,11 @@ impl PluginCenter {
             })
             .count();
 
-        let diagnostics: BTreeMap<String, PluginUpdateDiagnostic> = if let Some(agent) = &self.agent
-        {
-            let ids: Vec<String> = installed.iter().map(|p| p.id.clone()).collect();
-            let raw = agent.plugin_update_diagnostics_json(&self.cache_dir, &ids);
-            zenpie_x::json::from_value(raw).unwrap_or_default()
-        } else {
-            BTreeMap::new()
-        };
-
         Ok(LocalPluginsSnapshot {
             installed,
             exclusive_slots,
             update_count,
-            diagnostics,
+            diagnostics: BTreeMap::new(),
             descriptions,
             icons,
         })
@@ -562,11 +480,11 @@ impl PluginCenter {
         &self,
         mark_seen: bool,
     ) -> Result<RemoteCatalogSnapshot, PluginCenterError> {
-        let resp = self
-            .admin
-            .plugin_catalog(None, mark_seen)
-            .await
-            .map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
+        let (resp_res, icons_res) = tokio::join!(
+            self.admin.plugin_catalog(None, mark_seen),
+            self.admin.catalog_icons(),
+        );
+        let resp = resp_res.map_err(|e| PluginCenterError::Gateway(e.to_string()))?;
         let catalog: Vec<CatalogPluginRow> = resp
             .plugins
             .into_iter()
@@ -585,7 +503,7 @@ impl PluginCenter {
             })
             .collect();
         let new_count = catalog.iter().filter(|c| c.new_in_registry).count();
-        let icons = icons::load_cached_catalog_icons(&self.cache_dir, &catalog);
+        let icons = icons_res.map(|r| r.icons).unwrap_or_default();
         Ok(RemoteCatalogSnapshot {
             catalog,
             new_count,
@@ -598,16 +516,9 @@ impl PluginCenter {
 
     pub async fn sync_catalog_icons(
         &self,
-        remote: &RemoteCatalogSnapshot,
+        _remote: &RemoteCatalogSnapshot,
     ) -> Option<BTreeMap<String, String>> {
-        let sources = self.admin.sources().await.ok()?.sources;
-        icons::sync_missing_catalog_icons(
-            &self.cache_dir,
-            &self.data_dir,
-            &remote.catalog,
-            &sources,
-        )
-        .await
+        self.admin.catalog_icons().await.ok().map(|r| r.icons)
     }
 
     pub async fn sync_catalog(

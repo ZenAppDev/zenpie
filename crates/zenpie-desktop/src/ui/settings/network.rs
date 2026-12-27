@@ -1,12 +1,12 @@
 use super::DEFAULT_PROXY_TEST_URL;
 use super::network_routing::NetworkRoutingTab;
-use crate::agent_labels::{
+use crate::ui::state::LiveMatrix;
+use desktop_model::agent_labels::{
     canonical_agent_key, resolve_agent_label, resolve_agent_label_with_fallback,
 };
-pub use crate::agent_labels::{
+pub use desktop_model::agent_labels::{
     is_raw_ascii_slug, split_trailing_paren, strip_brand_affixes, strip_prefix_ci, strip_suffix_ci,
 };
-use crate::ui::state::LiveMatrix;
 use std::collections::BTreeMap;
 use zenpie_api::{
     NetworkConfigDto, NetworkScopeRoutesDto, NetworkTestResultDto, ProxyProfileDto, ProxyTargetDto,
@@ -307,59 +307,7 @@ pub fn build_agent_route_rows(
     out
 }
 
-pub fn clean_brand_text(plugin_id: &str, raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case(plugin_id)
-        || strip_prefix_ci(trimmed, "provider-").is_some()
-        || strip_prefix_ci(trimmed, "provider_").is_some()
-        || trimmed.contains('/')
-    {
-        return None;
-    }
-    let s = strip_brand_affixes(trimmed);
-    (!s.is_empty() && !s.eq_ignore_ascii_case(plugin_id) && !is_raw_ascii_slug(s))
-        .then(|| s.to_string())
-}
-
-pub fn humanize_provider_slug(raw: &str) -> String {
-    let mut stem = raw.trim().split('/').next().unwrap_or("").trim();
-    for prefix in ["provider-", "provider_", "agent-", "agent_"] {
-        if let Some(rest) = strip_prefix_ci(stem, prefix) {
-            stem = rest.trim();
-            break;
-        }
-    }
-    let words: Vec<String> = stem
-        .split(['-', '_'])
-        .filter(|w| !w.is_empty())
-        .map(|w| match w.to_ascii_lowercase().as_str() {
-            "openai" => "OpenAI".into(),
-            "minimax" => "MiniMax".into(),
-            "opendesign" => "OpenDesign".into(),
-            "openrouter" => "OpenRouter".into(),
-            "deepseek" => "DeepSeek".into(),
-            "mimo" => "MiMo".into(),
-            "aihubmix" => "AIHubMix".into(),
-            "302ai" => "302.AI".into(),
-            "siliconflow" => "SiliconFlow".into(),
-            "moonshot" => "Moonshot".into(),
-            "github" => "GitHub".into(),
-            "ai" => "AI".into(),
-            _ => {
-                let mut chars = w.chars();
-                chars.next().map_or_else(String::new, |f| {
-                    format!("{}{}", f.to_uppercase(), chars.as_str())
-                })
-            }
-        })
-        .collect();
-    if words.is_empty() {
-        "未命名项目".into()
-    } else {
-        words.join(" ")
-    }
-}
+pub use desktop_model::viewmodels::models_catalog::{clean_brand_text, humanize_provider_slug};
 
 use crate::ui::components::ContainerDynExt;
 
@@ -368,13 +316,13 @@ use cpui_icons::IconName;
 
 use super::network_routing::{render_proxy_target_pills, render_scope_and_entity_routing_card};
 use super::{friendly_proxy_source, truncating_mono_chip};
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c_alpha, hairline_h, label, mono_chip, mono_text, padded_page, page_header_bar, scroll_column,
     section_heading, surface_card, weight,
 };
+use desktop_model::session::Command;
+use desktop_model::tokens::{Palette, size, type_scale};
 
 const NETWORK_LOCAL_STATE_KEY: &str = "settings-network-page-state";
 

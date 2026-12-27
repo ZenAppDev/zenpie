@@ -15,16 +15,16 @@ mod sources_sheet;
 
 use super::components::filter_chip;
 use super::svg_icon::render_plugin_icon;
-use crate::pages::Status;
-use crate::plugins::{
-    EXCLUSIVE_SLOTS, InstalledPluginRow, LocalPluginsSnapshot, RemoteCatalogSnapshot,
-    resolve_installed_description,
-};
-use crate::shell::{PluginCategory, PluginSection};
-use crate::tokens::Palette;
 use crate::ui::components::ContainerDynExt;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::pages::Status;
+use desktop_model::plugins::{
+    EXCLUSIVE_SLOTS, InstalledPluginRow, LocalPluginsSnapshot, RemoteCatalogSnapshot,
+    resolve_installed_description,
+};
+use desktop_model::shell::{PluginCategory, PluginSection};
+use desktop_model::tokens::Palette;
 
 pub fn plugin_scroll_id(section: PluginSection, category: PluginCategory) -> String {
     format!("live-plugins-scroll-{}-{}", section.key(), category.key())
@@ -160,10 +160,10 @@ use super::components::{
     state_layer_hover, tonal_section,
 };
 use super::state::format_synced_ago;
-use crate::plugins::PluginHost;
-use crate::session::Command;
-use crate::tokens::{size, type_scale};
 pub(in crate::ui) use decl_actions::merged_actions;
+use desktop_model::plugins::PluginHost;
+use desktop_model::session::Command;
+use desktop_model::tokens::{size, type_scale};
 use search::with_plugins_ui_mut;
 
 impl ShellView {

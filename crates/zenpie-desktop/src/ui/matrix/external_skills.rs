@@ -1,8 +1,4 @@
 use super::{MatrixWorkbenchState, WorkbenchProps};
-use crate::matrix::Capability;
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::agents::model_list::render_checkbox;
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
@@ -12,9 +8,13 @@ use crate::ui::components::{
 use crate::ui::motion::modal_progress;
 use cpui::{Container, Ui};
 use cpui_icons::IconName;
+use desktop_model::matrix::Capability;
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use zenpie_agent::{
+use zenpie_api::{
     AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptMode, ExternalSkill, ExternalSkillStatus,
 };
 use zenpie_decl::{LoadMode, Targets};

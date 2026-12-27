@@ -1,0 +1,439 @@
+mod snapshot;
+mod worker;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use zenpie_api::RequestTrace;
+
+use crate::plugins::BatchUpdateOutcome;
+use crate::shell::PageId;
+
+pub use self::worker::{TraySyncHandle, spawn_tray_sync_worker_with_callbacks};
+
+const TRAY_CLICK_REOPEN_SUPPRESSION: Duration = Duration::from_millis(500);
+
+pub const TRAY_QUOTA_CACHE_TTL: Duration = Duration::from_secs(zenpie_api::PROVIDER_QUOTA_TTL_SECS);
+
+pub fn should_refresh_tray_quotas(last_fetched_elapsed: Option<Duration>, force: bool) -> bool {
+    force || last_fetched_elapsed.is_none_or(|elapsed| elapsed >= TRAY_QUOTA_CACHE_TTL)
+}
+
+pub fn should_show_main_on_reopen(last_tray_click_elapsed: Option<Duration>) -> bool {
+    last_tray_click_elapsed.is_none_or(|elapsed| elapsed >= TRAY_CLICK_REOPEN_SUPPRESSION)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitScope {
+    UiOnly,
+    All,
+    OwnedOnly,
+}
+
+impl QuitScope {
+    pub const fn should_stop_daemon(self, owned_daemon: bool) -> bool {
+        match self {
+            Self::UiOnly => false,
+            Self::All => true,
+            Self::OwnedOnly => owned_daemon,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MainWindowState {
+    #[default]
+    Checking,
+    Open,
+    Closed,
+}
+
+impl MainWindowState {
+    pub const fn action_label(self) -> &'static str {
+        match self {
+            Self::Checking => "检测主窗口",
+            Self::Open => "关闭主窗口",
+            Self::Closed => "打开主窗口",
+        }
+    }
+
+    pub const fn action_event(self) -> Option<TrayEvent> {
+        match self {
+            Self::Checking => None,
+            Self::Open => Some(TrayEvent::CloseMainWindow),
+            Self::Closed => Some(TrayEvent::OpenMainWindow(None)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TrayEvent {
+    OpenMainWindow(Option<PageId>),
+    CloseMainWindow,
+    OpenAgentInMainWindow(String),
+    OpenTraceInMainWindow(String),
+    SetAgentContextCap { agent_id: String, cap: Option<u64> },
+    ToggleGateway,
+    UpdateNow,
+    QuitForUpdate,
+    EnsureQuotasCached,
+    RefreshQuotas,
+    RefreshNow,
+    QuitAll,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayStatusSummary {
+    pub gateway_running: bool,
+    pub gateway_addr: String,
+    pub active_agents: usize,
+    pub today_requests: u64,
+    pub today_tokens: u64,
+    pub avg_latency_ms: Option<u64>,
+    pub mcp_enabled: bool,
+    pub skills_enabled: bool,
+    pub update_version: Option<String>,
+}
+
+impl Default for TrayStatusSummary {
+    fn default() -> Self {
+        Self {
+            gateway_running: false,
+            gateway_addr: format!("127.0.0.1:{}", zenpie_api::DEFAULT_INFERENCE_PORT),
+            active_agents: 0,
+            today_requests: 0,
+            today_tokens: 0,
+            avg_latency_ms: None,
+            mcp_enabled: false,
+            skills_enabled: false,
+            update_version: None,
+        }
+    }
+}
+
+pub const TRAY_CONTEXT_PRESETS: &[(&str, u64)] = crate::context_presets::TRAY_CONTEXT_PRESETS;
+
+pub use crate::context_presets::matches_context_cap_preset;
+
+pub fn format_tray_context_cap(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        if tokens.is_multiple_of(1_048_576) {
+            format!("{}M", tokens / 1_048_576)
+        } else if tokens.is_multiple_of(1_000_000) {
+            format!("{}M", tokens / 1_000_000)
+        } else {
+            format!("{:.1}M", tokens as f64 / 1_000_000.0)
+        }
+    } else if tokens >= 1_024 && tokens.is_multiple_of(1_024) && !tokens.is_multiple_of(1_000) {
+        format!("{}K", tokens / 1_024)
+    } else if tokens >= 1_000 {
+        format!("{}K", (tokens + 500) / 1_000)
+    } else {
+        tokens.to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayAgentItem {
+    pub id: String,
+    pub agent_id: String,
+    pub name: String,
+    pub active_model: String,
+    pub icon_svg: Option<String>,
+    pub synced: bool,
+    pub mode_label: String,
+    pub context_cap: Option<u64>,
+    pub global_context_cap: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrayQuotaItem {
+    pub plugin_id: String,
+    pub provider_id: String,
+    pub label: String,
+    pub used_pct: Option<f32>,
+    pub remaining_text: String,
+    pub reset_hint: Option<String>,
+    pub healthy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayMcpItem {
+    pub id: String,
+    pub label: String,
+    pub url: String,
+}
+
+impl TrayMcpItem {
+    pub fn display_tag(&self) -> &str {
+        if self.id.starts_with(crate::matrix::TOOL_PREFIX) {
+            "扩展工具"
+        } else if self.id.starts_with(crate::matrix::PEER_PREFIX) {
+            "远程服务"
+        } else {
+            &self.id
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayInFlightItem {
+    pub request_id: String,
+    pub target: String,
+    pub agent_label: String,
+    pub phase: zenpie_api::RequestPhase,
+    pub phase_label: String,
+    pub active_tool: Option<String>,
+    pub output_tokens_est: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayRequestItem {
+    pub request_id: String,
+    pub time_label: String,
+    pub target: String,
+    pub agent_label: String,
+    pub latency_label: String,
+    pub status: u16,
+    pub is_error: bool,
+    pub tokens_label: Option<String>,
+    pub tool_call_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum TrayUpdatePhase {
+    #[default]
+    Idle,
+    Checking,
+    Downloading {
+        version: String,
+    },
+    Applying {
+        version: String,
+    },
+    Ready {
+        version: String,
+    },
+    Failed(String),
+}
+
+impl TrayUpdatePhase {
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking | Self::Downloading { .. } | Self::Applying { .. }
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraySnapshot {
+    pub summary: TrayStatusSummary,
+    pub uptime_secs: u64,
+    pub version: String,
+    pub gateway_busy: bool,
+    pub checking_updates: bool,
+    pub update_phase: TrayUpdatePhase,
+    pub status_notice: Option<String>,
+    pub agents: Vec<TrayAgentItem>,
+    pub quotas: Vec<TrayQuotaItem>,
+    pub quotas_loading: bool,
+    pub mcp_servers: Vec<TrayMcpItem>,
+    pub in_flight: Vec<TrayInFlightItem>,
+    pub recent_requests: Vec<TrayRequestItem>,
+    pub usage_available: bool,
+    pub skills_count: usize,
+    pub last_synced_secs: Option<u64>,
+}
+
+impl Default for TraySnapshot {
+    fn default() -> Self {
+        Self {
+            summary: TrayStatusSummary::default(),
+            uptime_secs: 0,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            gateway_busy: false,
+            checking_updates: false,
+            update_phase: TrayUpdatePhase::Idle,
+            status_notice: None,
+            agents: Vec::new(),
+            quotas: Vec::new(),
+            quotas_loading: false,
+            mcp_servers: Vec::new(),
+            in_flight: Vec::new(),
+            recent_requests: Vec::new(),
+            usage_available: true,
+            skills_count: 0,
+            last_synced_secs: None,
+        }
+    }
+}
+
+pub fn strip_leading_v(ver: &str) -> &str {
+    ver.trim().trim_start_matches('v')
+}
+
+pub fn format_endpoint_url(addr: &str) -> String {
+    crate::federation::normalize_http_url(addr)
+}
+
+pub fn tray_gateway_menu_label(summary: &TrayStatusSummary, gateway_busy: bool) -> String {
+    if gateway_busy {
+        if summary.gateway_running {
+            "正在暂停服务…".into()
+        } else {
+            "正在启动服务…".into()
+        }
+    } else if summary.gateway_running {
+        "服务运行中".into()
+    } else {
+        "服务已暂停（点击启动）".into()
+    }
+}
+
+pub fn tray_update_phase_label(summary: &TrayStatusSummary, phase: &TrayUpdatePhase) -> String {
+    match phase {
+        TrayUpdatePhase::Checking => "正在检查更新…".into(),
+        TrayUpdatePhase::Downloading { version } => {
+            format!("正在下载 v{}…", strip_leading_v(version))
+        }
+        TrayUpdatePhase::Applying { version } => {
+            format!("正在重启更新 v{}…", strip_leading_v(version))
+        }
+        TrayUpdatePhase::Ready { version } => {
+            format!("立即重启更新 v{}", strip_leading_v(version))
+        }
+        TrayUpdatePhase::Failed(_) => match summary.update_version.as_deref() {
+            Some(ver) => format!("重试更新 v{}", strip_leading_v(ver)),
+            None => "更新失败（点击重试）".into(),
+        },
+        TrayUpdatePhase::Idle => match summary.update_version.as_deref() {
+            Some(ver) => format!("立即更新 v{}", strip_leading_v(ver)),
+            None => "检查并更新".into(),
+        },
+    }
+}
+
+pub fn format_tray_plugin_update_notice(outcome: &BatchUpdateOutcome) -> String {
+    let applied = outcome.applied.iter().filter(|r| r.applied).count();
+    let review = outcome.needs_individual_review.len();
+    let failed = outcome.failed.len();
+    match (applied, review, failed) {
+        (0, 0, 0) => "应用与插件均已是最新版本".into(),
+        (a, 0, 0) => format!("应用已是最新；已自动更新 {a} 个常规插件"),
+        (0, r, 0) => format!("应用已是最新；{r} 个插件更新需在主窗口确认权限"),
+        (a, r, 0) => format!("应用已是最新；已更新 {a} 个插件，另有 {r} 个需在主窗口确认权限"),
+        (0, 0, f) => format!("应用已是最新；{f} 个插件更新检查失败"),
+        (a, r, f) => format!("应用已是最新；已更新 {a} 个插件，{r} 个需确认，{f} 个失败"),
+    }
+}
+
+pub fn tray_tooltip(summary: &TrayStatusSummary) -> String {
+    let head = if summary.gateway_running {
+        "ZenPie · 运行中".to_string()
+    } else {
+        "ZenPie · 已暂停".into()
+    };
+    let mut parts = Vec::new();
+    if summary.today_requests > 0 {
+        parts.push(format!("今日 {} 次请求", summary.today_requests));
+    }
+    if summary.today_tokens > 0 {
+        parts.push(format!(
+            "{} Token",
+            format_compact_tokens(summary.today_tokens)
+        ));
+    }
+    if summary.active_agents > 0 {
+        parts.push(format!("{} 个 AI 工具", summary.active_agents));
+    }
+    if let Some(ver) = summary.update_version.as_deref() {
+        parts.push(format!("有新版本 v{}", strip_leading_v(ver)));
+    }
+    if parts.is_empty() {
+        head
+    } else {
+        format!("{head}\n{}", parts.join(" · "))
+    }
+}
+
+pub fn format_compact_tokens(tokens: u64) -> String {
+    crate::format::format_token_count(tokens)
+}
+
+pub fn aggregate_today_usage(traces: &[RequestTrace], now_unix_ms: u64) -> (u64, u64, Option<u64>) {
+    let day_start_ms =
+        zenpie_x::local_time::local_day_start_unix_secs(now_unix_ms / 1_000).saturating_mul(1_000);
+    let mut requests = 0u64;
+    let mut tokens = 0u64;
+    let mut inference_count = 0u64;
+    let mut latency_sum = 0u64;
+
+    for t in traces {
+        if !t.via.is_empty() {
+            continue;
+        }
+        if t.started_at_ms < day_start_ms {
+            continue;
+        }
+        requests = requests.saturating_add(1);
+        tokens = tokens
+            .saturating_add(t.input_tokens.unwrap_or(0))
+            .saturating_add(t.output_tokens.unwrap_or(0));
+        if t.kind != "mcp" {
+            inference_count = inference_count.saturating_add(1);
+            latency_sum = latency_sum.saturating_add(t.total_ms);
+        }
+    }
+
+    let avg_latency = latency_sum.checked_div(inference_count);
+    (requests, tokens, avg_latency)
+}
+
+#[derive(Clone)]
+pub struct TrayStore {
+    inner: Arc<RwLock<TraySnapshot>>,
+    revision: Arc<AtomicU64>,
+}
+
+impl std::fmt::Debug for TrayStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrayStore")
+            .field("revision", &self.revision())
+            .finish()
+    }
+}
+
+impl TrayStore {
+    pub fn new(initial: TraySnapshot) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(initial)),
+            revision: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    pub fn read<R>(&self, inspect: impl FnOnce(&TraySnapshot) -> R) -> R {
+        match self.inner.read() {
+            Ok(guard) => inspect(&guard),
+            Err(poisoned) => inspect(&poisoned.into_inner()),
+        }
+    }
+
+    pub fn snapshot(&self) -> TraySnapshot {
+        self.read(Clone::clone)
+    }
+
+    pub fn update(&self, mutate: impl FnOnce(&mut TraySnapshot)) -> u64 {
+        if let Ok(mut guard) = self.inner.write() {
+            mutate(&mut guard);
+        }
+        self.revision
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1)
+    }
+}

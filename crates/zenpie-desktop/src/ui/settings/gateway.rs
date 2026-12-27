@@ -19,8 +19,6 @@ use super::gateway_quickstart::GatewayQuickStartState;
 use super::keys_zones::PendingDeleteKey;
 use super::sheets_keys::{KeysZonesRenderCtx, KeysZonesSheetsState, render_keys_zones_sheets};
 use super::{network_zone_text, normalize_http_url};
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ModalSize, c, hairline_h, label, mask_account, modal_header_bar, modal_window, mono_text,
@@ -32,6 +30,8 @@ use crate::ui::protocol::{
     ProtocolAction, ProtocolMatrixModel, format_capability_summary, installed_protocol_plugins,
     render_protocol_engine_drawer_body, resolve_engine_state,
 };
+use desktop_model::session::Command;
+use desktop_model::tokens::{Palette, size, type_scale};
 
 const GATEWAY_LOCAL_STATE_KEY: &str = "settings-gateway-page-state";
 
@@ -102,14 +102,13 @@ fn format_uptime_compact(secs: u64) -> Option<String> {
 impl ShellView {
     pub(super) fn gateway_content_metrics(&self, ui: &Ui<'_>) -> (f32, f32) {
         let window_w = ui.window_size().0;
-        let scale = self
-            .live
-            .as_ref()
-            .map_or(1.0, |l| crate::tokens::clamp_text_scale(l.prefs.text_scale));
+        let scale = self.live.as_ref().map_or(1.0, |l| {
+            desktop_model::tokens::clamp_text_scale(l.prefs.text_scale)
+        });
         if window_w <= 0.0 {
             return (1120.0, scale);
         }
-        let sb = if self.sidebar_collapsed || crate::tokens::sidebar_collapsed(window_w) {
+        let sb = if self.sidebar_collapsed || desktop_model::tokens::sidebar_collapsed(window_w) {
             size::SIDEBAR_COLLAPSED_W
         } else {
             size::SIDEBAR_W

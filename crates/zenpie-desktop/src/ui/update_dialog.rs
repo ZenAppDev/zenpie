@@ -1,17 +1,10 @@
-use std::time::{Duration, Instant};
-
 use cpui::{Rect, Sizing, Ui};
 use cpui_icons::IconName;
-use zenpie_api::PluginUpdateStatus;
-use zenpie_x::ota::{
+use desktop_model::util::{
     ExternalPackageManager, OtaPhase, OtaStatus, ReleaseOffer, UpdateChannel, UpdateState,
 };
+use zenpie_api::PluginUpdateStatus;
 
-use crate::pages::Status;
-use crate::plugins::{InstalledPluginRow, PluginHost};
-use crate::session::{Command, OtaSnapshot};
-use crate::shell::{PageId, PluginSection, SettingsSection};
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, banner_card, c, dot, hairline_h, info_pill, label, modal_footer_bar,
@@ -21,8 +14,11 @@ use crate::ui::components::{
 use crate::ui::motion::modal_progress;
 use crate::ui::settings::about_notes::parse_release_notes;
 use crate::ui::state::{OTA_CHECKING_MESSAGE, OTA_DOWNLOADING_MESSAGE, format_bytes};
-
-const DISK_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(400);
+use desktop_model::pages::Status;
+use desktop_model::plugins::{InstalledPluginRow, PluginHost};
+use desktop_model::session::{Command, OtaSnapshot};
+use desktop_model::shell::{PageId, PluginSection, SettingsSection};
+use desktop_model::tokens::{Palette, size, type_scale};
 
 pub(super) struct TopbarUpdatePill {
     pub(super) label: String,
@@ -324,41 +320,6 @@ fn render_compact_notes_preview(ui: &mut Ui<'_>, p: &Palette, raw: Option<&str>)
 }
 
 impl ShellView {
-    pub(super) fn refresh_ota_disk_status_now(&mut self) {
-        if self.updates_rx.is_none() {
-            return;
-        }
-        if let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None) {
-            self.ota_disk_status = Some(OtaStatus::load(&dirs.data));
-        }
-        self.ota_disk_status_at = Some(Instant::now());
-    }
-
-    pub(super) fn refresh_ota_disk_status_if_needed(&mut self, ui: &mut Ui<'_>) {
-        if self.updates_rx.is_none() {
-            return;
-        }
-        let is_dl = self
-            .live
-            .as_ref()
-            .and_then(|l| l.ota.as_ref())
-            .is_some_and(|o| matches!(o.state, UpdateState::Downloading { .. }));
-        let should_seed = self.ota_disk_status.is_none()
-            && (self.update_dialog_open || self.page == PageId::Settings(SettingsSection::About));
-        if !is_dl && !should_seed {
-            return;
-        }
-        if self
-            .ota_disk_status_at
-            .is_none_or(|at| at.elapsed() >= DISK_STATUS_POLL_INTERVAL)
-        {
-            self.refresh_ota_disk_status_now();
-        }
-        if is_dl {
-            ui.request_repaint_after(DISK_STATUS_POLL_INTERVAL);
-        }
-    }
-
     pub(super) fn ota_workspace_banner(&mut self, ui: &mut Ui<'_>) {
         if self.is_remote_workspace() {
             return;
@@ -366,7 +327,8 @@ impl ShellView {
         let Some(ota) = self.live.as_ref().and_then(|l| l.ota.as_ref()) else {
             return;
         };
-        let ota_restarting = self.ota_restarting || crate::updater::is_ota_apply_in_progress();
+        let ota_restarting =
+            self.ota_restarting || desktop_model::updater::is_ota_apply_in_progress();
         let (dismiss_key, status, icon, message, primary_label, is_ready) = match &ota.state {
             UpdateState::Ready(prep) if !ota_restarting => (
                 format!("ready:{}", prep.version),
@@ -450,11 +412,9 @@ impl ShellView {
             .as_ref()
             .map(|o| o.prefs.channel)
             .unwrap_or(UpdateChannel::Stable);
-        let ota_restarting = self.ota_restarting || crate::updater::is_ota_apply_in_progress();
-        let ota_status = ota_snap
-            .as_ref()
-            .map(|o| &o.status)
-            .or(self.ota_disk_status.as_ref());
+        let ota_restarting =
+            self.ota_restarting || desktop_model::updater::is_ota_apply_in_progress();
+        let ota_status = ota_snap.as_ref().map(|o| &o.status);
         let ext_manager = ota_external_manager(ota_status);
         let prev_version = ota_previous_version(ota_status).map(str::to_string);
         let batch_updating = self.live.as_ref().is_some_and(|l| l.batch_updating_plugins);

@@ -1,6 +1,4 @@
 use super::plugin_tab::{PluginTabAction, PluginTabSnapshot, ProviderPluginTabState};
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, hairline_h, label, mono_text, pointer_on_hover, section_heading, state_layer_hover,
@@ -9,8 +7,9 @@ use crate::ui::components::{
 use crate::ui::key_sheet::format_protocols_line;
 use cpui::{Container, Ui};
 use cpui_icons::IconName;
+use desktop_model::session::SessionClient;
+use desktop_model::tokens::{Palette, size, type_scale};
 use serde_json::{Value, json};
-use tokio::sync::mpsc::UnboundedSender;
 use zenpie_decl::{FieldKind, FieldSpec};
 
 pub const FORM_LABEL_COL_W: f32 = 176.0;
@@ -171,7 +170,7 @@ pub fn format_field_draft_value(draft: &Value, field: &FieldSpec) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         (FieldKind::JsonObject, Some(v)) => {
-            zenpie_x::json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
+            serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
         }
         (_, Some(Value::String(s))) => s.clone(),
         (_, Some(v)) => v.to_string(),
@@ -211,7 +210,7 @@ pub fn apply_text_to_draft(draft: &mut Value, key: &str, kind: &FieldKind, raw: 
             obj.insert(key.to_string(), Value::Array(items));
         }
         FieldKind::JsonObject => {
-            if let Ok(parsed) = zenpie_x::json::from_str::<Value>(trimmed) {
+            if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
                 obj.insert(key.to_string(), parsed);
             }
         }
@@ -430,7 +429,7 @@ impl ProviderPluginTabState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &PluginTabSnapshot,
     ) {
         let mut save_clicked = false;

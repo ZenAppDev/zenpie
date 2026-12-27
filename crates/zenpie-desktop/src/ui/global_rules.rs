@@ -8,9 +8,9 @@ use super::components::{
     surface_card,
 };
 use super::state::format_bytes;
-use crate::pages::Status;
-use crate::session::{Command, WorkspaceTarget};
-use crate::tokens::{size, type_scale};
+use desktop_model::pages::Status;
+use desktop_model::session::{Command, WorkspaceTarget};
+use desktop_model::tokens::{size, type_scale};
 
 const GLOBAL_RULES_STATE_KEY: &str = "global-rules-page-state";
 
@@ -109,7 +109,7 @@ impl ShellView {
         let rules_exists = live.global_rules.exists;
         let path_display = compact_rules_path(
             &live.global_rules.path,
-            zenpie_x::dirs::home_dir().as_deref(),
+            desktop_model::util::home_dir().as_deref(),
         );
         let sync_enabled = live
             .sync

@@ -1,12 +1,4 @@
 use super::{MatrixWorkbenchState, WorkbenchProps};
-use crate::hub::{Request, Response, find_installed_mcp_server};
-use crate::matrix::Capability;
-use crate::matrix::catalog::{
-    McpAuthBadge, attribution_display_and_url, filter_mcp_listings, mcp_source_badge,
-    resolve_mcp_auth_badge, resolve_mcp_category,
-};
-use crate::pages::Status;
-use crate::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, empty_state_card, info_pill, label, pointer_on_hover, scroll_column, status_pill,
@@ -16,6 +8,14 @@ use crate::ui::hub_drawer::{HubStream, open_external_url};
 use crate::ui::motion::{card_hover_shadow, mount_gated_skeleton_cards};
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::hub::{Request, Response, find_installed_mcp_server};
+use desktop_model::matrix::Capability;
+use desktop_model::matrix::catalog::{
+    McpAuthBadge, attribution_display_and_url, filter_mcp_listings, mcp_source_badge,
+    resolve_mcp_auth_badge, resolve_mcp_category,
+};
+use desktop_model::pages::Status;
+use desktop_model::tokens::{Palette, grid_columns, sidebar_collapsed, size, type_scale};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 use zenpie_api::mcp_registry as mcp;
@@ -97,7 +97,7 @@ pub struct McpDirectoryState {
 impl McpDirectoryState {
     pub fn start_search(
         &mut self,
-        ui: &mut Ui<'_>,
+        _ui: &mut Ui<'_>,
         props: &WorkbenchProps,
         force: bool,
         cursor: Option<String>,
@@ -119,7 +119,7 @@ impl McpDirectoryState {
         });
         self.loading = true;
         self.error = None;
-        match HubStream::send(&props.tx, ui.waker(), req) {
+        match HubStream::send(&props.tx, req) {
             Ok(stream) => {
                 self.active_stream = Some((McpHubOp::Search { append }, stream));
             }
@@ -132,7 +132,7 @@ impl McpDirectoryState {
 
     pub fn start_listing_add(
         &mut self,
-        ui: &mut Ui<'_>,
+        _ui: &mut Ui<'_>,
         props: &WorkbenchProps,
         hit: &mcp::Listing,
         prefer_quick_one_click: bool,
@@ -151,7 +151,7 @@ impl McpDirectoryState {
         self.quick_add_target = prefer_quick_one_click.then(|| preview_req.clone());
         self.error = None;
         self.notice = None;
-        match HubStream::send(&props.tx, ui.waker(), Request::McpPreview(preview_req)) {
+        match HubStream::send(&props.tx, Request::McpPreview(preview_req)) {
             Ok(stream) => {
                 self.active_stream = Some((McpHubOp::Preview, stream));
             }

@@ -1,11 +1,11 @@
 use super::engine::FlowDirection;
 use super::{CubicBezier, Vec2};
-use crate::tokens::Palette;
 use crate::ui::components::c;
 use cpui::{
     Color, ColorStop, FillRule, Font, FontWeight, GradientShape, LineCap, LineJoin, Painter, Path,
     Rect, StrokeStyle,
 };
+use desktop_model::tokens::Palette;
 use std::borrow::Cow;
 use std::f32::consts::TAU;
 

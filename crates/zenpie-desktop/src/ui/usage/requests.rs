@@ -3,11 +3,6 @@ use super::{
     effective_gen_ms, format_billing_mode_label, format_duration_ms, format_purpose_label,
     format_request_usd, format_timestamp_hms, format_token_count, normalized_trace_input_tokens,
 };
-use crate::federation::TraceRow;
-use crate::pages::Status;
-use crate::session::Command;
-use crate::shell::{PluginCategory, PluginSection};
-use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, c_alpha, dot, empty_state_card, filter_chip, hairline_h, label,
@@ -19,6 +14,11 @@ use crate::ui::state::usage_state::strip_mcp_tool_prefix;
 use crate::ui::usage::context_card::ContextPreviewState;
 use cpui::{Align, Container, Ui};
 use cpui_icons::IconName;
+use desktop_model::federation::TraceRow;
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::shell::{PluginCategory, PluginSection};
+use desktop_model::tokens::{Palette, type_scale};
 
 const REQUESTS_PAGE_SIZE: usize = 50;
 
@@ -170,7 +170,7 @@ pub fn format_trace_agent(raw: &str) -> String {
     if t.is_empty() || t == "—" {
         return String::new();
     }
-    let r = crate::agent_labels::resolve_agent_label(t);
+    let r = desktop_model::agent_labels::resolve_agent_label(t);
     if r.is_empty() { t.to_string() } else { r }
 }
 
@@ -338,7 +338,7 @@ pub fn format_protocol_name(raw: &str) -> String {
         "mcp" => return "MCP".into(),
         _ => {}
     }
-    match crate::agent_sync::normalize_protocol(t).as_str() {
+    match desktop_model::agent_sync::normalize_protocol(t).as_str() {
         "openai_chat" => "OpenAI Chat",
         "openai_responses" => "OpenAI Responses",
         "anthropic" => "Anthropic Messages",

@@ -1,8 +1,4 @@
 use super::catalog::canonical_provider_protocol_key;
-use crate::hub::{CustomProviderPresetsMeta, ProviderStdInstance, Request};
-use crate::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, label, modal_footer_bar, modal_header_bar, modal_window_sized, pointer_on_hover,
@@ -11,9 +7,13 @@ use crate::ui::components::{
 use crate::ui::key_sheet::{PendingHubCall, sheet_error_box};
 use cpui::{Color, Ui};
 use cpui_icons::IconName;
+use desktop_model::hub::{CustomProviderPresetsMeta, ProviderStdInstance, Request};
+use desktop_model::plugins::{PluginDrawerRequest, PluginDrawerResponse, PluginHost};
+use desktop_model::session::Command;
+use desktop_model::session::PendingReply;
+use desktop_model::session::SessionClient;
+use desktop_model::tokens::{Palette, size, type_scale};
 use serde_json::{Value, json};
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::oneshot;
 use zenpie_api::AddPoolKeyRequest;
 
 pub const FALLBACK_PROTOCOL_IDS: [&str; 4] = ["openai", "openai_responses", "anthropic", "gemini"];
@@ -216,8 +216,8 @@ pub struct ProviderStdOverlayState {
     pub secret_text: String,
     pub template_search: String,
     pub pending_save: Option<PendingHubCall>,
-    pub pending_proto_load: Option<oneshot::Receiver<Result<PluginDrawerResponse, String>>>,
-    pub pending_proto_save: Option<oneshot::Receiver<Result<PluginDrawerResponse, String>>>,
+    pub pending_proto_load: Option<PendingReply<Result<PluginDrawerResponse, String>>>,
+    pub pending_proto_save: Option<PendingReply<Result<PluginDrawerResponse, String>>>,
     pub pending_proto_patch: Option<PendingProtocolsPatch>,
     pub pending_key_save: Option<PendingHubCall>,
     pub pending_after_save: Option<PendingAfterSave>,
@@ -285,12 +285,7 @@ impl ProviderStdOverlayState {
         self.pending_after_save = None;
     }
 
-    pub fn start_delete(
-        &mut self,
-        tx: &UnboundedSender<Command>,
-        plugin_id: String,
-        instance_id: String,
-    ) {
+    pub fn start_delete(&mut self, tx: &SessionClient, plugin_id: String, instance_id: String) {
         self.pending_delete = Some(PendingHubCall::start(
             tx,
             Request::DeleteProviderStdInstance {
@@ -308,7 +303,7 @@ impl ProviderStdOverlayState {
     pub fn finish_after_instance_saved(
         &mut self,
         ui: &mut Ui<'_>,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         outcome: &mut Option<CustomStdOutcome>,
     ) -> bool {
         if let Some(after) = self.pending_after_save.take() {
@@ -338,7 +333,7 @@ impl ProviderStdOverlayState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         presets: Option<&CustomProviderPresetsMeta>,
     ) -> Option<CustomStdOutcome> {
         let mut outcome = None;
@@ -365,18 +360,15 @@ impl ProviderStdOverlayState {
             match res {
                 Ok(_) => {
                     if let Some(patch) = self.pending_proto_patch.as_ref() {
-                        let (reply, rx) = oneshot::channel();
-                        if tx
-                            .send(Command::PluginAction {
+                        if !tx.is_closed() {
+                            let rx = tx.request(|reply| Command::PluginAction {
                                 request: Box::new(PluginDrawerRequest::LoadDetail {
                                     id: patch.plugin_id.clone(),
                                     host: PluginHost::Gateway,
                                     module: "default".into(),
                                 }),
                                 reply,
-                            })
-                            .is_ok()
-                        {
+                            });
                             self.pending_proto_load = Some(rx);
                         } else {
                             self.pending_proto_patch = None;
@@ -396,9 +388,9 @@ impl ProviderStdOverlayState {
             }
         }
 
-        if let Some(rx) = self.pending_proto_load.as_mut() {
-            match rx.try_recv() {
-                Ok(Ok(PluginDrawerResponse::Detail(mut detail))) => {
+        if let Some(rx) = self.pending_proto_load.as_ref() {
+            match rx.poll() {
+                Some(Ok(Ok(PluginDrawerResponse::Detail(mut detail)))) => {
                     self.pending_proto_load = None;
                     if let Some(patch) = self.pending_proto_patch.take() {
                         if !detail.settings.is_object() {
@@ -413,9 +405,8 @@ impl ProviderStdOverlayState {
                         {
                             entry.insert("protocols".into(), json!(patch.protocols));
                         }
-                        let (reply, save_rx) = oneshot::channel();
-                        if tx
-                            .send(Command::PluginAction {
+                        if !tx.is_closed() {
+                            let save_rx = tx.request(|reply| Command::PluginAction {
                                 request: Box::new(PluginDrawerRequest::SaveDetail {
                                     id: patch.plugin_id,
                                     host: PluginHost::Gateway,
@@ -424,44 +415,42 @@ impl ProviderStdOverlayState {
                                     settings: detail.settings,
                                 }),
                                 reply,
-                            })
-                            .is_ok()
-                        {
+                            });
                             self.pending_proto_save = Some(save_rx);
                         } else if self.finish_after_instance_saved(ui, tx, &mut outcome) {
                             return outcome;
                         }
                     }
                 }
-                Ok(Err(e)) => {
+                Some(Ok(Err(e))) => {
                     self.pending_proto_load = None;
                     self.pending_proto_patch = None;
                     self.error = Some(format!("读取协议设置失败：{e}"));
                 }
-                Ok(_) | Err(oneshot::error::TryRecvError::Closed) => {
+                Some(Ok(_)) | Some(Err(())) => {
                     self.pending_proto_load = None;
                     self.pending_proto_patch = None;
                     if self.finish_after_instance_saved(ui, tx, &mut outcome) {
                         return outcome;
                     }
                 }
-                Err(oneshot::error::TryRecvError::Empty) => {}
+                None => {}
             }
         }
 
-        if let Some(rx) = self.pending_proto_save.as_mut() {
-            match rx.try_recv() {
-                Ok(Err(e)) => {
+        if let Some(rx) = self.pending_proto_save.as_ref() {
+            match rx.poll() {
+                Some(Ok(Err(e))) => {
                     self.pending_proto_save = None;
                     self.error = Some(format!("保存协议设置失败：{e}"));
                 }
-                Ok(_) | Err(oneshot::error::TryRecvError::Closed) => {
+                Some(Ok(_)) | Some(Err(())) => {
                     self.pending_proto_save = None;
                     if self.finish_after_instance_saved(ui, tx, &mut outcome) {
                         return outcome;
                     }
                 }
-                Err(oneshot::error::TryRecvError::Empty) => {}
+                None => {}
             }
         }
 
@@ -540,16 +529,17 @@ impl ProviderStdOverlayState {
                     let cur_id = self.id_text.trim().to_ascii_lowercase();
                     let show_search = templates.len() > 12;
                     let q = self.template_search.trim().to_ascii_lowercase();
-                    let filtered: Vec<(usize, &crate::hub::CustomProviderPreset)> = templates
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, preset)| {
-                            q.is_empty()
-                                || preset.label.to_ascii_lowercase().contains(&q)
-                                || preset.id.to_ascii_lowercase().contains(&q)
-                                || preset.base_url.to_ascii_lowercase().contains(&q)
-                        })
-                        .collect();
+                    let filtered: Vec<(usize, &desktop_model::hub::CustomProviderPreset)> =
+                        templates
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, preset)| {
+                                q.is_empty()
+                                    || preset.label.to_ascii_lowercase().contains(&q)
+                                    || preset.id.to_ascii_lowercase().contains(&q)
+                                    || preset.base_url.to_ascii_lowercase().contains(&q)
+                            })
+                            .collect();
                     let shown_limit = if q.is_empty() { 24 } else { 40 };
                     let hidden_more = filtered.len().saturating_sub(shown_limit);
                     ui.column().w_fill().gap(8.0).show(|ui| {

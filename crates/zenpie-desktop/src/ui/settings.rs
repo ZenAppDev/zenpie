@@ -14,11 +14,11 @@ pub mod sheets_keys;
 pub mod sync;
 
 pub use super::hub_drawer::open_external_url;
-pub use crate::federation::{normalize_http_url, zone_label as network_zone_text};
-use crate::tokens::Palette;
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, mono_text};
 use cpui::Ui;
+pub use desktop_model::federation::{normalize_http_url, zone_label as network_zone_text};
+use desktop_model::tokens::Palette;
 
 pub const DEFAULT_PROXY_TEST_URL: &str = "https://api.github.com";
 pub const ZENPIE_HOMEPAGE_URL: &str = "https://zenappdev.com/";
@@ -184,13 +184,13 @@ pub fn split_csv(raw: &str) -> Vec<String> {
 
 pub use gateway::GatewayTab;
 
-use crate::shell::SettingsSection;
-use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c_alpha, label, padded_page, page_header_bar, scroll_column, tonal_section,
 };
 use cpui_icons::IconName;
+use desktop_model::shell::SettingsSection;
+use desktop_model::tokens::{size, type_scale};
 
 impl ShellView {
     pub(super) fn live_settings_section(&mut self, ui: &mut Ui<'_>, section: SettingsSection) {

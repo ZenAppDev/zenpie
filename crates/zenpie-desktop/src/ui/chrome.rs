@@ -4,15 +4,15 @@ use super::components::{
     pointer_on_hover, scroll_column, state_layer_hover, weight,
 };
 use super::motion::motion_for;
-use crate::federation::zone_label;
-use crate::pages::Status;
-use crate::session::{Command, InstanceConnectionState};
-use crate::shell::{
-    CapabilityPlugin, NavGroup, NavGroupId, NavItem, NavNode, NavSection, PageId, SettingsSection,
-};
-use crate::tokens::{Palette, size, type_scale};
 use cpui::{Align, Container, CursorIcon, Rect, Response, Side, Ui};
 use cpui_icons::IconName;
+use desktop_model::federation::zone_label;
+use desktop_model::pages::Status;
+use desktop_model::session::{Command, InstanceConnectionState};
+use desktop_model::shell::{
+    CapabilityPlugin, NavGroup, NavGroupId, NavItem, NavNode, NavSection, PageId, SettingsSection,
+};
+use desktop_model::tokens::{Palette, size, type_scale};
 
 fn row_m<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
     ui.row().items_center().gap(gap)
@@ -298,14 +298,13 @@ impl ShellView {
             .map_or(InstanceConnectionState::Running, |l| l.active_connection());
         let remote_label = self.active_remote_label();
         let is_remote = remote_label.is_some();
-        let ota_restarting = self.ota_restarting || crate::updater::is_ota_apply_in_progress();
+        let ota_restarting =
+            self.ota_restarting || desktop_model::updater::is_ota_apply_in_progress();
         let live_ota = self.live.as_ref().and_then(|l| l.ota.as_ref());
         let update_pill = super::update_dialog::topbar_update_pill(
             live_ota,
             self.ota_hint.as_deref(),
-            live_ota
-                .map(|o| &o.status)
-                .or(self.ota_disk_status.as_ref()),
+            live_ota.map(|o| &o.status),
             ota_restarting,
             self.live.as_ref().map_or(0, |l| l.plugin_update_count()),
             is_remote,

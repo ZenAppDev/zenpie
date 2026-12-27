@@ -722,7 +722,7 @@ pub async fn handle_update_remote_server(
             rt.refresh_local_peers().await;
             rt.emit_workspace_state(tx);
             if rt.active_workspace.is_local() {
-                push_runtime_views(&rt.admin, Some(&rt.host), &rt.data_dir, tx).await;
+                push_runtime_views(&rt.admin, tx).await;
             }
             let msg = match outcome.forwarding_warning {
                 Some(warn) => format!(
@@ -768,7 +768,7 @@ pub async fn handle_probe_peer(
                 rt.refresh_local_peers().await;
                 rt.emit_workspace_state(tx);
             }
-            push_runtime_views(&rt.admin, rt.active_local_host(), &rt.data_dir, tx).await;
+            push_runtime_views(&rt.admin, tx).await;
         }
         Err(e) => {
             let _ = tx.send(Update::Error(e.to_string()));

@@ -9,20 +9,20 @@ use super::{
     friendly_plugin_status, installed_matches_search, is_plugin_quarantined_or_rejected,
     plugin_icon_tile,
 };
-use crate::pages::Status;
-use crate::plugins::{
-    EXCLUSIVE_SLOTS, InstalledPluginRow, LocalPluginsSnapshot, PluginHost, PluginUpdateDiagnostic,
-    RemoteCatalogSnapshot, resolve_installed_description,
-};
-use crate::session::Command;
-use crate::shell::{PageId, PluginCategory, PluginSection, SettingsSection};
-use crate::tokens::{size, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{
     c, c_alpha, empty_state_card, hairline_h, info_pill, label, mono_chip, pointer_on_hover,
     section_heading, state_layer_hover, status_pill, subtle_pill, surface_card, weight,
 };
 use crate::ui::motion::mount_gated_skeleton_cards;
+use desktop_model::pages::Status;
+use desktop_model::plugins::{
+    EXCLUSIVE_SLOTS, InstalledPluginRow, LocalPluginsSnapshot, PluginHost, PluginUpdateDiagnostic,
+    RemoteCatalogSnapshot, resolve_installed_description,
+};
+use desktop_model::session::Command;
+use desktop_model::shell::{PageId, PluginCategory, PluginSection, SettingsSection};
+use desktop_model::tokens::{size, type_scale};
 
 pub(super) fn should_report_source_unavailable(
     remote_catalog: Option<&RemoteCatalogSnapshot>,

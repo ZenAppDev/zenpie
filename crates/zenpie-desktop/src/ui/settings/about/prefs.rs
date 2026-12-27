@@ -1,10 +1,10 @@
-use crate::session::Command;
-use crate::tokens::{Palette, type_scale};
 use crate::ui::ShellView;
 use crate::ui::components::{ContainerDynExt, hairline_h, label, surface_card, weight};
 use cpui::Ui;
 use cpui_icons::IconName;
-use zenpie_x::ota::UpdateChannel;
+use desktop_model::session::Command;
+use desktop_model::tokens::{Palette, type_scale};
+use desktop_model::util::UpdateChannel;
 
 use super::about_card_header;
 

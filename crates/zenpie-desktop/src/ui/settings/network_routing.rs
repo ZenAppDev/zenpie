@@ -2,9 +2,6 @@ use super::network::{
     build_agent_route_rows, clean_brand_text, humanize_provider_slug, is_raw_ascii_slug,
     split_trailing_paren, strip_prefix_ci,
 };
-use crate::hub::provider_std_instances;
-use crate::pages::Status;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::{
     ContainerDynExt, c, c_alpha, hairline_h, label, pointer_on_hover, section_heading,
     segmented_control, state_layer_hover, status_pill, subtle_pill, tonal_section, weight,
@@ -13,6 +10,9 @@ use crate::ui::models::catalog::{custom_instances_plugin_id, live_installed_plug
 use crate::ui::state::LiveMatrix;
 use cpui::Ui;
 use cpui_icons::IconName;
+use desktop_model::hub::provider_std_instances;
+use desktop_model::pages::Status;
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::collections::{BTreeMap, BTreeSet};
 use zenpie_api::{NetworkScopeRoutesDto, ProxyProfileDto, ProxyTargetDto};
 

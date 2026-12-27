@@ -1,8 +1,4 @@
 use super::keys_tab::{InlineKeyForm, KeysTabSnapshot, ProviderKeysTabState};
-use crate::hub::Request;
-use crate::pages::Status;
-use crate::session::Command;
-use crate::tokens::{Palette, size, type_scale};
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
     c, dot, hairline_h, label, mask_account, modal_footer_bar, modal_header_bar,
@@ -12,7 +8,11 @@ use crate::ui::components::{
 use crate::ui::key_sheet::{PendingHubCall, open_external_url, sheet_error_box};
 use cpui::{Align, Ui};
 use cpui_icons::IconName;
-use tokio::sync::mpsc::UnboundedSender;
+use desktop_model::hub::Request;
+use desktop_model::pages::Status;
+use desktop_model::session::Command;
+use desktop_model::session::SessionClient;
+use desktop_model::tokens::{Palette, size, type_scale};
 use zenpie_api::{PoolKeyStatus, PoolStatus, UpdatePoolKeyRequest};
 
 pub struct PoolCardSpec<'a> {
@@ -97,7 +97,7 @@ impl ProviderKeysTabState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &KeysTabSnapshot,
     ) {
         let Some(active_form) = self.active_form.clone() else {
@@ -359,7 +359,7 @@ impl ProviderKeysTabState {
     pub fn render_pool_card(
         &mut self,
         ui: &mut Ui<'_>,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &KeysTabSnapshot,
         spec: PoolCardSpec<'_>,
     ) {
@@ -612,7 +612,7 @@ impl ProviderKeysTabState {
         &mut self,
         ui: &mut Ui<'_>,
         p: &Palette,
-        tx: &UnboundedSender<Command>,
+        tx: &SessionClient,
         snap: &KeysTabSnapshot,
         pool_name: &str,
         keys: &[PoolKeyStatus],

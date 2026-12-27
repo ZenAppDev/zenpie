@@ -6,12 +6,12 @@ use super::inspector_render::InspectorHostAction;
 use super::installed::should_report_source_unavailable;
 use super::modals::InstallPreviewSpec;
 use super::search::with_plugins_ui_mut;
-use crate::plugins::{InstalledPluginRow, resolve_installed_description};
-use crate::shell::{PageId, SettingsSection};
-use crate::tokens::type_scale;
 use crate::ui::ShellView;
 use crate::ui::components::{hairline_h, label, modal_window_sized};
 use crate::ui::motion::modal_progress;
+use desktop_model::plugins::{InstalledPluginRow, resolve_installed_description};
+use desktop_model::shell::{PageId, SettingsSection};
+use desktop_model::tokens::type_scale;
 
 impl ShellView {
     pub(super) fn render_plugin_inspector_slide_over(
