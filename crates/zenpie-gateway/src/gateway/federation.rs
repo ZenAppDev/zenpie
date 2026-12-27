@@ -479,6 +479,7 @@ impl Shared {
             Ok(())
         })?;
         self.peers.set_runtime(&id, rt.clone());
+        self.quota_cache.invalidate_remote(&id);
         let info = to_peer_info(&record, &rt);
         self.emit(
             "peer.state_changed",
@@ -635,6 +636,7 @@ impl Shared {
             Ok(rec.clone())
         })?;
         self.peers.invalidate_client(id);
+        self.quota_cache.invalidate_remote(id);
         let rt = probed_rt.unwrap_or_else(PeerRuntime::disabled);
         self.peers.set_runtime(id, rt.clone());
         self.emit(
@@ -657,6 +659,7 @@ impl Shared {
             Ok(())
         })?;
         self.peers.remove(id);
+        self.quota_cache.invalidate_remote(id);
         self.emit("peer.state_changed", json!({"id": id, "removed": true}));
         self.emit("peer.catalog_changed", json!({"id": id, "removed": true}));
         Ok(())

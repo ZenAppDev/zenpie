@@ -4,6 +4,8 @@ mod keys;
 pub(crate) mod provider_oauth;
 mod providers;
 mod quota_cache;
+#[cfg(test)]
+mod quota_tests;
 mod ws;
 
 use std::sync::Arc;
@@ -44,10 +46,13 @@ use self::keys::{
 pub(crate) use self::provider_oauth::{
     ProviderOAuthCoordinator, background_keepalive_loop as background_oauth_keepalive_loop,
 };
+pub(crate) use self::providers::{
+    fetch_providers_quota, fetch_single_provider_quota, parse_provider_descriptors,
+    redact_quota_message,
+};
 use self::providers::{
     list_providers, providers_quota, put_provider_protocol, refresh_provider_quota,
 };
-pub(crate) use self::providers::{parse_provider_descriptors, redact_quota_message};
 pub(crate) use self::quota_cache::{ProviderQuotaCache, background_quota_refresh_loop};
 use super::{GatewayError, Shared, discovery};
 
@@ -96,7 +101,24 @@ impl From<GatewayError> for AdminError {
 pub(crate) type AdminResult<T> = Result<Json<T>, AdminError>;
 
 pub(crate) fn router(shared: Arc<Shared>) -> Router {
-    let api_rpc = Router::new()
+    let api_rpc = rpc_router(Arc::clone(&shared));
+    let ws_route = Router::new()
+        .route(paths::WS, get(ws::upgrade))
+        .with_state(ws::WsState {
+            shared: Arc::clone(&shared),
+            rpc_router: api_rpc,
+        })
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(&shared),
+            require_admin,
+        ));
+    Router::new()
+        .route(paths::HEALTHZ, get(|| async { Json(json!({"ok": true})) }))
+        .merge(ws_route)
+}
+
+pub(super) fn rpc_router(shared: Arc<Shared>) -> Router {
+    Router::new()
         .route(paths::STATUS, get(status))
         .route(
             paths::WORKSPACE_BOOTSTRAP,
@@ -204,20 +226,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
             Arc::clone(&shared),
             super::state::activity::track_admin_activity,
         ))
-        .with_state(Arc::clone(&shared));
-    let ws_route = Router::new()
-        .route(paths::WS, get(ws::upgrade))
-        .with_state(ws::WsState {
-            shared: Arc::clone(&shared),
-            rpc_router: api_rpc,
-        })
-        .route_layer(middleware::from_fn_with_state(
-            Arc::clone(&shared),
-            require_admin,
-        ));
-    Router::new()
-        .route(paths::HEALTHZ, get(|| async { Json(json!({"ok": true})) }))
-        .merge(ws_route)
+        .with_state(shared)
 }
 
 pub(super) fn admin_key_hash_valid(shared: &Shared, key_hash: &str) -> bool {
