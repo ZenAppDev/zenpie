@@ -8,5 +8,9 @@ homepage.workspace = true
 repository.workspace = true
 publish = true
 
+[dependencies]
+deser.workspace = true
+deser-json.workspace = true
+
 [lints]
 workspace = true

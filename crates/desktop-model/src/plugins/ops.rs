@@ -1,5 +1,5 @@
-use serde_json::{Value, json};
-use zenpie_api::{RebindSourceResult, SourceInfo, paths};
+use zenpie_api::SourceInfo;
+use zenpie_x::json::Value;
 
 use super::{PluginCenter, PluginCenterError, PluginDetailSnapshot, PluginHost};
 
@@ -8,18 +8,6 @@ fn gw_err<E: std::fmt::Display>(e: E) -> PluginCenterError {
 }
 
 impl PluginCenter {
-    pub async fn rebind_plugin_source(
-        &self,
-        id: &str,
-        _host: PluginHost,
-    ) -> Result<String, PluginCenterError> {
-        self.admin
-            .post::<_, RebindSourceResult>(&paths::plugin_rebind_source(id), &json!({}))
-            .await
-            .map(|r| r.source_id)
-            .map_err(gw_err)
-    }
-
     pub async fn set_enabled(
         &self,
         id: &str,

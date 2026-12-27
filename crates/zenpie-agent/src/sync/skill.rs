@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 use zenpie_decl::{SyncOp, SyncPlan};
 use zenpie_host::Capabilities;
 use zenpie_x::crypto::{Sha256Hasher, hex_lower, random_bytes, sha256_hex};

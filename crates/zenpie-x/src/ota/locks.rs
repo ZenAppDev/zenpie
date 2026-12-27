@@ -3,7 +3,7 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 use super::{OtaError, io_path};
 
@@ -65,7 +65,7 @@ impl OtaLock {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[deser(rename_all = "kebab-case")]
 pub enum ExternalPackageManager {
     Homebrew,
     Scoop,

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use serde_json::{Map, Value};
+use zenpie_x::json::{Map, Value};
 use zenpie_x::sync::{PathContext, SyncError, canonical_json_bytes, sanitize_value_paths};
 use zenpie_x::{atomic_write, atomic_write_restricted};
 
@@ -18,6 +18,7 @@ const UPDATE_PREFS_FIELDS: &[&str] = &[
     "auto_download",
     "auto_apply_when_idle",
     "auto_update_plugins",
+    "auto_update_skills",
     "channel",
 ];
 
@@ -167,10 +168,11 @@ pub(super) fn is_default_desktop_prefs(v: &Value) -> bool {
 pub(super) fn is_default_update_prefs(v: &Value) -> bool {
     v.as_object().is_some_and(|obj| {
         obj.iter().all(|(k, val)| match k.as_str() {
-            "auto_check" | "auto_apply_when_idle" | "auto_update_plugins" => {
-                val.as_bool() == Some(true)
-            }
-            "auto_download" => val.as_bool() == Some(false),
+            "auto_check"
+            | "auto_download"
+            | "auto_apply_when_idle"
+            | "auto_update_plugins"
+            | "auto_update_skills" => val.as_bool() == Some(true),
             "channel" => val.as_str() == Some("stable"),
             _ => false,
         })

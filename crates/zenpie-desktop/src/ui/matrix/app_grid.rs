@@ -62,7 +62,7 @@ pub fn mcp_server_chip(server: Option<&McpServerInfo>) -> (&'static str, bool) {
     let is_curated = server
         .and_then(|s| s.source.as_ref())
         .and_then(|src| src.get("registry").or_else(|| src.get("source")))
-        .and_then(serde_json::Value::as_str)
+        .and_then(zenpie_api::json::Value::as_str)
         .is_some_and(|v| v.eq_ignore_ascii_case("curated"));
     if is_curated {
         ("官方精选", true)

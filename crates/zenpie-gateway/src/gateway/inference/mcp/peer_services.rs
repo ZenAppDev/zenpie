@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Value, json};
 use zenpie_api::{
     FederationCatalog, FederationMcpTool, NetworkZone, PeerHealth, federation_tool_service_id,
     resolved_federation_mcp_services,
 };
 use zenpie_decl::{Assignment, assignments_of};
+use zenpie_x::json::{Value, json};
 
 use super::super::auth::Caller;
 use crate::gateway::Shared;

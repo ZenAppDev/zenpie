@@ -1,11 +1,11 @@
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use serde_json::Value;
 pub use zenpie_api::{
     OAuthLoopbackPollResponse, OAuthLoopbackStartRequest, OAuthLoopbackStartResponse,
     OAuthLoopbackStatus,
 };
+use zenpie_x::json::Value;
 
 pub const CALLBACK_TIMEOUT: Duration = Duration::from_secs(600);
 

@@ -1,8 +1,8 @@
-use serde_json::{Map, Value};
 use zenpie_api::{
     AddMcpServerRequest, McpAuthHeaderInput, McpEnvInput, McpOAuthAppInput,
     McpOAuthAuthorizeRequest, McpOAuthFinishRequest, UpdateMcpServerRequest,
 };
+use zenpie_x::json::{Map, Value};
 
 use super::{PreparedMcpSecret, Response, ensure_hosts_granted};
 use crate::client::AdminClient;

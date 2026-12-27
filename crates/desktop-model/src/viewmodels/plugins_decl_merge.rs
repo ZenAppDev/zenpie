@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Map, Value};
 use zenpie_decl::{
     ActionSpec, ConfigSchema, FieldKind, FieldSpec, PluginUiDescribe, SelectOption, StatusTone,
     VisibleWhen,
 };
 use zenpie_x::is_valid_allow_host;
+use zenpie_x::json::{Map, Value};
 
 use crate::agent_labels::strip_prefix_ci;
 use crate::pages::Status;

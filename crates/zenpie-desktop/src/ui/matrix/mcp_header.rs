@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 pub struct MatrixHeaderActions {
     pub open_paste: Option<Option<String>>,
     pub open_external_skills: bool,
+    pub trigger_skills_update: bool,
+    pub toggle_auto_update_skills: Option<bool>,
     pub switch_mcp_source: Option<String>,
     pub trigger_refresh: bool,
     pub trigger_search_now: bool,
@@ -132,6 +134,8 @@ impl MatrixWorkbenchState {
         let mut actions = MatrixHeaderActions {
             open_paste: None,
             open_external_skills: false,
+            trigger_skills_update: false,
+            toggle_auto_update_skills: None,
             switch_mcp_source: None,
             trigger_refresh: false,
             trigger_search_now: false,
@@ -205,6 +209,20 @@ impl MatrixWorkbenchState {
                                 open_sources = true;
                             }
                         } else if props.workspace_is_local {
+                            let upd_lbl = if props.skills_updating {
+                                "更新中…"
+                            } else {
+                                "检查技能更新"
+                            };
+                            if ui
+                                .button(upd_lbl)
+                                .icon(IconName::Refresh)
+                                .outline()
+                                .loading(props.skills_updating)
+                                .clicked()
+                            {
+                                actions.trigger_skills_update = true;
+                            }
                             let ext_cnt = props.external_skills.len();
                             let ext_lbl = if ext_cnt > 0 {
                                 format!("本机技能 ({ext_cnt})")
@@ -287,6 +305,20 @@ impl MatrixWorkbenchState {
                                     self.active_query_mut(cap),
                                     placeholder,
                                 );
+                                if cap == Capability::Skills && props.workspace_is_local {
+                                    let mut auto_upd = props.auto_update_skills;
+                                    ui.row().items_center().gap(6.0).show(|ui| {
+                                        label(
+                                            ui,
+                                            type_scale::SUB,
+                                            p.text_secondary,
+                                            "自动更新技能",
+                                        );
+                                        if ui.switch(&mut auto_upd, "").changed() {
+                                            actions.toggle_auto_update_skills = Some(auto_upd);
+                                        }
+                                    });
+                                }
                             }
                             (Capability::Mcp, MatrixPageTab::Directory) => {
                                 let paste_detected = props.plugin_ui.is_some()

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+use zenpie_x::json::{Value, json};
 
 use super::{Shared, admin};
 
@@ -209,8 +209,13 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
                 )
                 .await
                 .map_err(|e| e.to_string()),
-            "plugins.update-unchanged" => {
-                s.update_unchanged_perms().await.map_err(|e| e.to_string())
+            "plugins.update-unchanged" => super::discovery::safe_update::run_safe_batch_update(&s)
+                .await
+                .map(|r| zenpie_x::json::to_value(r).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
+            "ota.reload-prefs" => {
+                let snap = s.ota.reload_prefs_and_emit(&s);
+                Ok(zenpie_x::json::to_value(snap).unwrap_or(Value::Null))
             }
             "plugins.rollback" => s
                 .rollback_plugin(str_arg(&req, "id")?)

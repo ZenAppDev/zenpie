@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use zenpie_x::json::Value;
 
 use crate::Capabilities;
 use crate::bus::PluginError;
@@ -732,7 +732,7 @@ impl LocalProbe for FsLocalProbe {
                 if let Some(candidate) = guard.entries.get(&target)
                     && candidate.is_file()
                 {
-                    return Ok(Some(serde_json::json!({
+                    return Ok(Some(zenpie_x::json::json!({
                         "name": binary,
                         "path": candidate.display().to_string(),
                     })));
@@ -741,7 +741,7 @@ impl LocalProbe for FsLocalProbe {
         }
         for candidate in self.standard_binary_candidates(binary, &exts) {
             if candidate.is_file() {
-                return Ok(Some(serde_json::json!({
+                return Ok(Some(zenpie_x::json::json!({
                     "name": binary,
                     "path": candidate.display().to_string(),
                 })));

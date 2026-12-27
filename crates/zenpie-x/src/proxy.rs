@@ -7,14 +7,13 @@ use std::io;
 use std::path::Path;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use deser::{Deserialize, Serialize};
 
 use crate::dirs::Dirs;
 use detect::{detect_os_system_proxy, read_env_proxy_settings, url_bypassed_by_no_proxy};
 
 pub use client::{
-    test_proxy_connectivity_with_fallback, test_proxy_target_connectivity,
-    try_apply_proxy_to_reqwest,
+    test_proxy_connectivity_with_fallback, test_proxy_target_connectivity, try_apply_proxy_to_http,
 };
 
 pub const DEFAULT_NO_PROXY: &str = "localhost,127.0.0.1,::1,.local";
@@ -36,7 +35,7 @@ impl std::error::Error for ProxyError {}
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum ProxyMode {
     #[default]
     System,
@@ -47,10 +46,10 @@ pub enum ProxyMode {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ProxyProfile {
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub name: String,
     pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub no_proxy: Option<String>,
 }
 
@@ -66,7 +65,8 @@ impl ProxyProfile {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[deser(as = deser::adapters::DisplayFromStr)]
 pub enum ProxyTarget {
     #[default]
     Inherit,
@@ -141,29 +141,15 @@ impl FromStr for ProxyTarget {
     }
 }
 
-impl Serialize for ProxyTarget {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_wire_string())
-    }
-}
-
-impl<'de> Deserialize<'de> for ProxyTarget {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer)?
-            .parse()
-            .map_err(serde::de::Error::custom)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct NetworkScopeRoutes {
-    #[serde(default, skip_serializing_if = "ProxyTarget::is_inherit")]
+    #[deser(default, skip_serializing_if = ProxyTarget::is_inherit)]
     pub ota_update: ProxyTarget,
-    #[serde(default, skip_serializing_if = "ProxyTarget::is_inherit")]
+    #[deser(default, skip_serializing_if = ProxyTarget::is_inherit)]
     pub git_sync: ProxyTarget,
-    #[serde(default, skip_serializing_if = "ProxyTarget::is_inherit")]
+    #[deser(default, skip_serializing_if = ProxyTarget::is_inherit)]
     pub plugin_registry: ProxyTarget,
-    #[serde(default, skip_serializing_if = "ProxyTarget::is_inherit")]
+    #[deser(default, skip_serializing_if = ProxyTarget::is_inherit)]
     pub mcp_and_tools: ProxyTarget,
 }
 
@@ -219,19 +205,19 @@ fn default_no_proxy() -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkConfig {
-    #[serde(default = "default_system_target")]
+    #[deser(default = default_system_target())]
     pub default_target: ProxyTarget,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub proxies: Vec<ProxyProfile>,
-    #[serde(default = "default_no_proxy")]
+    #[deser(default = default_no_proxy())]
     pub no_proxy: String,
-    #[serde(default, skip_serializing_if = "NetworkScopeRoutes::is_default")]
+    #[deser(default, skip_serializing_if = NetworkScopeRoutes::is_default)]
     pub scopes: NetworkScopeRoutes,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
     pub provider_routes: BTreeMap<String, ProxyTarget>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
     pub agent_routes: BTreeMap<String, ProxyTarget>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
     pub plugin_routes: BTreeMap<String, ProxyTarget>,
 }
 
@@ -397,13 +383,13 @@ impl NetworkConfig {
 pub struct ResolvedProxy {
     pub mode: ProxyMode,
     pub source: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub http: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub https: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub all: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub no_proxy: Option<String>,
 }
 
@@ -450,7 +436,7 @@ impl ResolvedProxy {
         if !self.has_proxy() {
             return None;
         }
-        let parsed = reqwest::Url::parse(target_url.trim()).ok()?;
+        let parsed = crate::url::Url::parse(target_url.trim()).ok()?;
         if url_bypassed_by_no_proxy(self.no_proxy.as_deref(), &parsed) {
             return None;
         }
@@ -474,13 +460,13 @@ pub struct ProxyTestResult {
     pub latency_ms: u64,
     pub mode: ProxyMode,
     pub source: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub effective_proxy: Option<String>,
 }
 
 fn read_network_config_opt(path: &Path) -> io::Result<Option<NetworkConfig>> {
     match std::fs::read_to_string(path) {
-        Ok(text) => toml_edit::de::from_str::<NetworkConfig>(&text)
+        Ok(text) => crate::toml_codec::from_str::<NetworkConfig>(&text)
             .map(|p| Some(p.normalized()))
             .map_err(|e| {
                 io::Error::new(
@@ -518,7 +504,7 @@ pub fn save_network_config(dirs: &Dirs, cfg: &NetworkConfig) -> io::Result<()> {
     normalized
         .validate()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
-    let text = toml_edit::ser::to_string_pretty(&normalized).map_err(|e| {
+    let text = crate::toml_codec::to_string_pretty(&normalized).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("序列化 network.toml 失败：{e}"),
@@ -550,16 +536,24 @@ pub(crate) enum ProxyKind {
     All,
 }
 
-pub(crate) fn validate_proxy_url(url: &str, kind: ProxyKind) -> Result<reqwest::Proxy, ProxyError> {
-    let res = match kind {
-        ProxyKind::Http => reqwest::Proxy::http(url),
-        ProxyKind::Https => reqwest::Proxy::https(url),
-        ProxyKind::All => reqwest::Proxy::all(url),
-    };
-    res.map_err(|e| ProxyError {
+pub(crate) fn validate_proxy_url(url: &str, _kind: ProxyKind) -> Result<(), ProxyError> {
+    let parsed = crate::url::Url::parse(url.trim()).map_err(|e| ProxyError {
         url: redact_proxy_url(url),
         reason: e.to_string(),
-    })
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h") {
+        return Err(ProxyError {
+            url: redact_proxy_url(url),
+            reason: format!("unsupported proxy scheme `{}`", parsed.scheme()),
+        });
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(ProxyError {
+            url: redact_proxy_url(url),
+            reason: "proxy url missing host".into(),
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn clean_opt(raw: Option<&str>) -> Option<String> {

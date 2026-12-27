@@ -30,7 +30,6 @@ pub(super) enum SyncCommand {
     },
     ToggleGateway,
     UpdateNow,
-    OtaChanged,
     SetAgentContextCap {
         agent_id: String,
         cap: Option<u64>,
@@ -72,10 +71,6 @@ impl TraySyncHandle {
 
     pub fn update_now(&self) {
         let _ = self.tx.send(SyncCommand::UpdateNow);
-    }
-
-    pub fn notify_ota_changed(&self) {
-        let _ = self.tx.send(SyncCommand::OtaChanged);
     }
 
     pub fn set_agent_context_cap(&self, agent_id: String, cap: Option<u64>) {
@@ -328,7 +323,7 @@ impl SyncWorker {
                             let version = event
                                 .data
                                 .get("version")
-                                .and_then(serde_json::Value::as_str)
+                                .and_then(zenpie_x::json::Value::as_str)
                                 .unwrap_or_default()
                                 .to_string();
                             self.store.update(|s| {
@@ -404,37 +399,9 @@ impl SyncWorker {
         }
     }
 
-    fn handle_ota_sse(&self, data: serde_json::Value) {
-        if let Ok(dto) = zenpie_x::json::from_value::<OtaSnapshotDto>(data.clone()) {
+    fn handle_ota_sse(&self, data: zenpie_x::json::Value) {
+        if let Ok(dto) = zenpie_x::json::from_value::<OtaSnapshotDto>(data) {
             self.store.update(|s| apply_ota_dto(s, &dto));
-            (self.on_changed)();
-            return;
-        }
-        if let Some(arr) = data
-            .get("download_progress")
-            .and_then(serde_json::Value::as_array)
-            && arr.len() == 2
-        {
-            let done = arr[0].as_u64().unwrap_or(0);
-            let total = arr[1].as_u64();
-            let ver = data
-                .get("version")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let notice = match total.filter(|&t| t > 0) {
-                Some(t) => {
-                    let pct = done.saturating_mul(100) / t;
-                    format!("正在下载并校验 v{} ({pct}%)…", strip_leading_v(&ver))
-                }
-                None => format!("正在下载并校验 v{}…", strip_leading_v(&ver)),
-            };
-            self.store.update(|s| {
-                s.checking_updates = true;
-                s.summary.update_version = Some(ver.clone());
-                s.update_phase = TrayUpdatePhase::Downloading { version: ver };
-                s.status_notice = Some(notice);
-            });
             (self.on_changed)();
         }
     }
@@ -484,18 +451,6 @@ impl SyncWorker {
                 self.handle_update_now().await;
                 false
             }
-            SyncCommand::OtaChanged => {
-                if self.admin.is_none() && !self.user_paused {
-                    self.admin = probe_local_admin(&self.dirs).await;
-                }
-                if let Some((client, _)) = self.admin.as_ref()
-                    && let Ok(dto) = client.ota_status().await
-                {
-                    self.store.update(|s| apply_ota_dto(s, &dto));
-                    (self.on_changed)();
-                }
-                false
-            }
             SyncCommand::GracefulShutdown { scope, reply } => {
                 self.handle_graceful_shutdown(scope, reply).await;
                 true
@@ -530,7 +485,7 @@ impl SyncWorker {
                     .unwrap_or_else(|| "跟随全局".to_string());
                 let notice = resp
                     .get("notice")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(zenpie_x::json::Value::as_str)
                     .map(str::to_string)
                     .unwrap_or_else(|| {
                         format!("已切换上下文上限为 {cap_label}（已打开会话需重载/重启生效）")
@@ -585,21 +540,6 @@ impl SyncWorker {
         (self.on_changed)();
     }
 
-    async fn run_safe_plugin_updates(&self, client: &AdminClient) -> String {
-        let center = PluginCenter::new(client.clone());
-        if let Err(err) = center.sync_catalog(None, true, false).await {
-            tracing::warn!("tray plugin catalog sync failed: {err}");
-            return "应用已是最新（插件来源刷新失败，请检查网络或代理）".into();
-        }
-        match center.batch_update_unchanged_local().await {
-            Ok(outcome) => format_tray_plugin_update_notice(&outcome),
-            Err(err) => {
-                tracing::warn!("tray safe plugin update failed: {err}");
-                "应用已是最新（常规插件更新检查失败）".into()
-            }
-        }
-    }
-
     async fn handle_update_now(&mut self) {
         if self.store.read(|s| s.update_phase.is_busy()) {
             return;
@@ -617,183 +557,195 @@ impl SyncWorker {
             return;
         };
 
-        let mut snap = match client.ota_status().await {
-            Ok(s) => s,
-            Err(err) => {
-                self.store.update(|s| {
+        self.store.update(|s| {
+            s.checking_updates = true;
+            s.update_phase = TrayUpdatePhase::Checking;
+            s.status_notice = Some("正在检查更新…".into());
+        });
+        (self.on_changed)();
+
+        let store = self.store.clone();
+        let on_changed = Arc::clone(&self.on_changed);
+        let on_quit_for_update = self.on_quit_for_update.clone();
+        tokio::spawn(async move {
+            let mut snap = match client.ota_status().await {
+                Ok(s) => s,
+                Err(err) => {
+                    store.update(|s| {
+                        s.checking_updates = false;
+                        s.update_phase = TrayUpdatePhase::Failed(err.to_string());
+                        s.status_notice = Some(format!("读取更新状态失败：{err}"));
+                    });
+                    (on_changed)();
+                    return;
+                }
+            };
+            if snap.auto_disabled {
+                store.update(|s| {
                     s.checking_updates = false;
-                    s.update_phase = TrayUpdatePhase::Failed(err.to_string());
-                    s.status_notice = Some(format!("读取更新状态失败：{err}"));
+                    s.update_phase = TrayUpdatePhase::Failed("当前构建未启用自动更新".into());
+                    s.status_notice = Some("当前构建未启用自动更新".into());
                 });
-                (self.on_changed)();
+                (on_changed)();
                 return;
             }
-        };
-        if snap.auto_disabled {
-            self.store.update(|s| {
-                s.checking_updates = false;
-                s.update_phase = TrayUpdatePhase::Failed("当前构建未启用自动更新".into());
-                s.status_notice = Some("当前构建未启用自动更新".into());
-            });
-            (self.on_changed)();
-            return;
-        }
-        if let Some(mgr) = snap.external_manager.as_deref() {
-            let msg = format!("当前安装由 {mgr} 管理，请通过对应包管理器更新");
-            self.store.update(|s| {
-                s.checking_updates = false;
-                s.update_phase = TrayUpdatePhase::Failed(msg.clone());
-                s.status_notice = Some(msg);
-            });
-            (self.on_changed)();
-            return;
-        }
+            if let Some(mgr) = snap.external_manager.as_deref() {
+                let msg = format!("当前安装由 {mgr} 管理，请通过对应包管理器更新");
+                store.update(|s| {
+                    s.checking_updates = false;
+                    s.update_phase = TrayUpdatePhase::Failed(msg.clone());
+                    s.status_notice = Some(msg);
+                });
+                (on_changed)();
+                return;
+            }
 
-        let mut kind = snap
-            .state
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("idle")
-            .to_string();
+            let mut kind = snap
+                .state
+                .get("kind")
+                .and_then(zenpie_x::json::Value::as_str)
+                .unwrap_or("idle")
+                .to_string();
 
-        if !matches!(kind.as_str(), "ready" | "available") {
-            self.store.update(|s| {
-                s.checking_updates = true;
-                s.update_phase = TrayUpdatePhase::Checking;
-                s.status_notice = Some("正在检查更新…".into());
-            });
-            (self.on_changed)();
-            match client.ota_check().await {
-                Ok(resp) => {
-                    snap = resp.snapshot;
-                    self.store.update(|s| apply_ota_dto(s, &snap));
-                    kind = snap
-                        .state
-                        .get("kind")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("idle")
-                        .to_string();
-                    if !matches!(kind.as_str(), "ready" | "available") {
-                        let notice = self.run_safe_plugin_updates(&client).await;
-                        self.store.update(|s| {
+            if !matches!(kind.as_str(), "ready" | "available") {
+                match client.ota_check().await {
+                    Ok(resp) => {
+                        snap = resp.snapshot;
+                        store.update(|s| apply_ota_dto(s, &snap));
+                        kind = snap
+                            .state
+                            .get("kind")
+                            .and_then(zenpie_x::json::Value::as_str)
+                            .unwrap_or("idle")
+                            .to_string();
+                        if !matches!(kind.as_str(), "ready" | "available") {
+                            let center = PluginCenter::new(client.clone());
+                            let notice = match center.batch_update_unchanged_local().await {
+                                Ok(outcome) => format_tray_plugin_update_notice(&outcome),
+                                Err(err) => {
+                                    tracing::warn!("tray safe plugin update failed: {err}");
+                                    "应用已是最新（常规插件更新检查失败）".into()
+                                }
+                            };
+                            store.update(|s| {
+                                s.checking_updates = false;
+                                s.update_phase = TrayUpdatePhase::Idle;
+                                s.summary.update_version = None;
+                                s.status_notice = Some(notice);
+                            });
+                            (on_changed)();
+                            return;
+                        }
+                    }
+                    Err(err) => {
+                        store.update(|s| {
                             s.checking_updates = false;
-                            s.update_phase = TrayUpdatePhase::Idle;
-                            s.summary.update_version = None;
-                            s.status_notice = Some(notice);
+                            s.update_phase = TrayUpdatePhase::Failed(err.to_string());
+                            s.status_notice = Some(format!("检查更新失败：{err}"));
                         });
-                        (self.on_changed)();
+                        (on_changed)();
                         return;
                     }
                 }
-                Err(err) => {
-                    self.store.update(|s| {
-                        s.checking_updates = false;
-                        s.update_phase = TrayUpdatePhase::Failed(err.to_string());
-                        s.status_notice = Some(format!("检查更新失败：{err}"));
-                    });
-                    (self.on_changed)();
-                    return;
-                }
             }
-        }
 
-        if kind == "available" {
-            let offer = snap
-                .state
-                .get("offer")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
-            let ver = offer
-                .get("version")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            self.store.update(|s| {
-                s.checking_updates = true;
-                s.summary.update_version = Some(ver.clone());
-                s.update_phase = TrayUpdatePhase::Downloading {
-                    version: ver.clone(),
-                };
-                s.status_notice = Some(format!("正在下载并校验 v{}…", strip_leading_v(&ver)));
-            });
-            (self.on_changed)();
-            match client.ota_download(&OtaDownloadRequest { offer }).await {
-                Ok(next) => {
-                    snap = next;
-                    self.store.update(|s| apply_ota_dto(s, &snap));
-                    kind = snap
-                        .state
-                        .get("kind")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("idle")
-                        .to_string();
-                }
-                Err(err) => {
-                    self.store.update(|s| {
-                        s.checking_updates = false;
-                        s.update_phase = TrayUpdatePhase::Failed(err.to_string());
-                        s.status_notice =
-                            Some(format!("下载 v{} 失败：{err}", strip_leading_v(&ver)));
-                    });
-                    (self.on_changed)();
-                    return;
-                }
-            }
-        }
-
-        if kind == "ready" {
-            let ver = snap
-                .state
-                .get("version")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            self.store.update(|s| {
-                s.checking_updates = true;
-                s.summary.update_version = Some(ver.clone());
-                s.update_phase = TrayUpdatePhase::Applying {
-                    version: ver.clone(),
-                };
-                s.status_notice = Some(format!("正在重启并更新 v{}…", strip_leading_v(&ver)));
-            });
-            (self.on_changed)();
-            match client
-                .ota_apply(&OtaApplyRequest {
-                    relaunch_mode: None,
-                })
-                .await
-            {
-                Ok(_) => {
-                    self.stream = None;
-                    self.admin = None;
-                    self.store.update(|s| {
-                        s.checking_updates = false;
-                        s.update_phase = TrayUpdatePhase::Applying {
-                            version: ver.clone(),
-                        };
-                        s.status_notice =
-                            Some(format!("正在重启以应用 v{}…", strip_leading_v(&ver)));
-                    });
-                    (self.on_changed)();
-                    if let Some(cb) = self.on_quit_for_update.as_deref() {
-                        cb();
+            if kind == "available" {
+                let offer = snap
+                    .state
+                    .get("offer")
+                    .cloned()
+                    .unwrap_or(zenpie_x::json::Value::Null);
+                let ver = offer
+                    .get("version")
+                    .and_then(zenpie_x::json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                store.update(|s| {
+                    s.checking_updates = true;
+                    s.summary.update_version = Some(ver.clone());
+                    s.update_phase = TrayUpdatePhase::Downloading {
+                        version: ver.clone(),
+                        percent: None,
+                    };
+                    s.status_notice = Some(format!("正在下载并校验 v{}…", strip_leading_v(&ver)));
+                });
+                (on_changed)();
+                match client.ota_download(&OtaDownloadRequest { offer }).await {
+                    Ok(next) => {
+                        snap = next;
+                        store.update(|s| apply_ota_dto(s, &snap));
+                        kind = snap
+                            .state
+                            .get("kind")
+                            .and_then(zenpie_x::json::Value::as_str)
+                            .unwrap_or("idle")
+                            .to_string();
+                    }
+                    Err(err) => {
+                        store.update(|s| {
+                            s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Failed(err.to_string());
+                            s.status_notice =
+                                Some(format!("下载 v{} 失败：{err}", strip_leading_v(&ver)));
+                        });
+                        (on_changed)();
+                        return;
                     }
                 }
-                Err(err) => {
-                    self.store.update(|s| {
-                        s.checking_updates = false;
-                        s.update_phase = TrayUpdatePhase::Ready {
-                            version: ver.clone(),
-                        };
-                        s.status_notice = Some(format!(
-                            "v{} 已下载完成，自动重启失败：{err}",
-                            strip_leading_v(&ver)
-                        ));
-                    });
-                    (self.on_changed)();
+            }
+
+            if kind == "ready" {
+                let ver = snap
+                    .state
+                    .get("version")
+                    .and_then(zenpie_x::json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                store.update(|s| {
+                    s.checking_updates = true;
+                    s.summary.update_version = Some(ver.clone());
+                    s.update_phase = TrayUpdatePhase::Applying {
+                        version: ver.clone(),
+                    };
+                    s.status_notice = Some(format!("正在重启并更新 v{}…", strip_leading_v(&ver)));
+                });
+                (on_changed)();
+                match client
+                    .ota_apply(&OtaApplyRequest {
+                        relaunch_mode: Some("tray".into()),
+                    })
+                    .await
+                {
+                    Ok(_) => {
+                        store.update(|s| {
+                            s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Applying {
+                                version: ver.clone(),
+                            };
+                            s.status_notice =
+                                Some(format!("正在重启以应用 v{}…", strip_leading_v(&ver)));
+                        });
+                        (on_changed)();
+                        if let Some(cb) = on_quit_for_update.as_deref() {
+                            cb();
+                        }
+                    }
+                    Err(err) => {
+                        store.update(|s| {
+                            s.checking_updates = false;
+                            s.update_phase = TrayUpdatePhase::Ready {
+                                version: ver.clone(),
+                            };
+                            s.status_notice = Some(format!(
+                                "v{} 已下载完成，自动重启失败：{err}",
+                                strip_leading_v(&ver)
+                            ));
+                        });
+                        (on_changed)();
+                    }
                 }
             }
-        }
+        });
     }
 
     async fn handle_toggle_gateway(&mut self) {

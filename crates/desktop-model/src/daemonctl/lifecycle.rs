@@ -3,8 +3,8 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
-use serde_json::{Value, json};
 use zenpie_x::ipc::Endpoint;
+use zenpie_x::json::{Value, json};
 
 pub use zenpie_x::daemon::{
     any_loopback_port_in_use, collect_loopback_addrs, extract_status_addrs,

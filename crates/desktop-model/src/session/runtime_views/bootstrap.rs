@@ -32,19 +32,21 @@ pub(crate) async fn apply_bootstrap_dto(
     if !dto.catalog_icons.is_empty() {
         let _ = tx.send(Update::CatalogIcons(dto.catalog_icons));
     }
-    if let Some(ota) = dto.ota {
-        let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(ota)));
-    }
-    if let Some(prefs_val) = dto.prefs
-        && let Ok(prefs) = zenpie_x::json::from_value(prefs_val)
-    {
-        let _ = tx.send(Update::DesktopPrefs(prefs));
-    }
-    if let Some(autostart) = dto.autostart {
-        let _ = tx.send(Update::Autostart(autostart));
-    }
-    if let Some(cli) = dto.cli_install {
-        let _ = tx.send(Update::CliInstallInfo(cli));
+    if admin.is_local() {
+        if let Some(ota) = dto.ota {
+            let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(ota)));
+        }
+        if let Some(prefs_val) = dto.prefs
+            && let Ok(prefs) = zenpie_x::json::from_value(prefs_val)
+        {
+            let _ = tx.send(Update::DesktopPrefs(prefs));
+        }
+        if let Some(autostart) = dto.autostart {
+            let _ = tx.send(Update::Autostart(autostart));
+        }
+        if let Some(cli) = dto.cli_install {
+            let _ = tx.send(Update::CliInstallInfo(cli));
+        }
     }
     let _ = tx.send(Update::InFlightSnapshot(dto.inflight));
     let inference_url = crate::federation::normalize_http_url(&dto.status.inference_addr);
@@ -73,7 +75,7 @@ pub(crate) async fn apply_bootstrap_dto(
                     matches!(p.state, PluginState::Active { .. })
                         && p.capabilities
                             .get("supports_custom_instances")
-                            .and_then(serde_json::Value::as_bool)
+                            .and_then(zenpie_x::json::Value::as_bool)
                             == Some(true)
                 })
                 .map(|p| p.id.clone())
@@ -103,7 +105,7 @@ pub(crate) async fn apply_bootstrap_dto(
     {
         dto.router_settings
     } else {
-        zenpie_x::json::to_value_direct(&dto.router_config).unwrap_or(serde_json::Value::Null)
+        zenpie_x::json::to_value_direct(&dto.router_config).unwrap_or(zenpie_x::json::Value::Null)
     };
     let _ = tx.send(Update::RouterSettings(router_settings));
     if !dto.provider_std_settings.is_null() {
@@ -218,6 +220,7 @@ pub(crate) async fn apply_bootstrap_dto(
 }
 
 pub(crate) fn apply_monitor_dto(
+    is_local: bool,
     dto: WorkspaceMonitorDto,
     tx: &UnboundedSender<Update>,
 ) -> BTreeSet<String> {
@@ -227,7 +230,7 @@ pub(crate) fn apply_monitor_dto(
         .filter(|f| !f.phase.is_terminal() && !f.request_id.trim().is_empty())
         .map(|f| f.request_id.clone())
         .collect();
-    if let Some(ota) = dto.ota {
+    if is_local && let Some(ota) = dto.ota {
         let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(ota)));
     }
     if !dto.agents.is_empty() {

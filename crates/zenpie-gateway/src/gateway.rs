@@ -231,7 +231,7 @@ impl Drop for StartupCleanup {
 }
 
 fn ipc_err_payload(msg: &str) -> Vec<u8> {
-    zenpie_x::json::to_vec(&serde_json::json!({ "err": msg })).unwrap_or_default()
+    zenpie_x::json::to_vec(&zenpie_x::json::json!({ "err": msg })).unwrap_or_default()
 }
 
 pub(crate) async fn shutdown_signal(shared: Arc<Shared>) {
@@ -294,8 +294,9 @@ async fn start_inner(
                                 }
                             };
                             let Some(shared) = snapshot else {
-                                if let Ok(v) = zenpie_x::json::from_slice::<serde_json::Value>(&req)
-                                    && v.get("cmd").and_then(serde_json::Value::as_str)
+                                if let Ok(v) =
+                                    zenpie_x::json::from_slice::<zenpie_x::json::Value>(&req)
+                                    && v.get("cmd").and_then(zenpie_x::json::Value::as_str)
                                         == Some("stop")
                                 {
                                     cancelled.store(true, Ordering::SeqCst);
@@ -548,6 +549,10 @@ async fn start_inner(
             shared.shutdown.subscribe(),
         ),
     ));
+    tasks.push(tokio::spawn(skills_hub::background_skills_sync_loop(
+        Arc::clone(&shared),
+        shared.shutdown.subscribe(),
+    )));
     tasks.push(tokio::spawn(agents::autosync::background_autosync_loop(
         Arc::clone(&shared),
         shared.shutdown.subscribe(),
@@ -635,9 +640,20 @@ fn json_bytes_into_response(
     }
 }
 
+fn json_err_is_data(err: &zenpie_x::json::JsonError) -> bool {
+    matches!(
+        err.kind(),
+        deser::ErrorKind::InvalidType
+            | deser::ErrorKind::InvalidValue
+            | deser::ErrorKind::MissingField
+            | deser::ErrorKind::UnknownField
+            | deser::ErrorKind::UnknownVariant
+    )
+}
+
 impl<T, S> axum::extract::FromRequest<S> for Json<T>
 where
-    T: serde::de::DeserializeOwned,
+    T: for<'de> deser::Deserialize<'de>,
     S: Send + Sync,
 {
     type Rejection = axum::response::Response;
@@ -658,7 +674,7 @@ where
             .await
             .map_err(IntoResponse::into_response)?;
         let value = zenpie_x::json::from_slice(&bytes).map_err(|err| {
-            let status = if err.is_data() {
+            let status = if json_err_is_data(&err) {
                 StatusCode::UNPROCESSABLE_ENTITY
             } else {
                 StatusCode::BAD_REQUEST
@@ -671,7 +687,7 @@ where
 
 impl<T, S> axum::extract::OptionalFromRequest<S> for Json<T>
 where
-    T: serde::de::DeserializeOwned,
+    T: for<'de> deser::Deserialize<'de>,
     S: Send + Sync,
 {
     type Rejection = axum::response::Response;
@@ -693,7 +709,53 @@ where
     }
 }
 
-impl<T: serde::Serialize> axum::response::IntoResponse for Json<T> {
+pub(crate) struct Query<T>(pub(crate) T);
+
+impl<T, S> axum::extract::FromRequestParts<S> for Query<T>
+where
+    T: for<'de> deser::Deserialize<'de>,
+    S: Send + Sync,
+{
+    type Rejection = axum::response::Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+
+        let raw = parts.uri.query().unwrap_or("");
+        let mut out: Option<T> = None;
+        let result = (|| -> Result<(), deser::Error> {
+            let mut driver = deser::de::DeserializeDriver::new(&mut out);
+            driver.set_default_context(deser::Context::with(deser::de::DuplicateKeys::Last));
+            let mut shape = deser::ContainerShape::new();
+            shape.set_multimap(true);
+            driver.emit(deser::Event::MapStart(shape))?;
+            if !raw.is_empty() {
+                for (k, v) in form_urlencoded::parse(raw.as_bytes()) {
+                    driver.emit(deser::Event::Atom(deser::Atom::Str(deser::Text::owned(
+                        k.into_owned(),
+                    ))))?;
+                    driver.emit(deser::Event::Atom(deser::Atom::Lexical(
+                        deser::Text::owned(v.into_owned()),
+                    )))?;
+                }
+            }
+            driver.emit(deser::Event::MapEnd)
+        })();
+        match (result, out) {
+            (Ok(()), Some(value)) => Ok(Self(value)),
+            (Err(err), _) => Err((StatusCode::BAD_REQUEST, err.to_string()).into_response()),
+            (Ok(()), None) => {
+                Err((StatusCode::BAD_REQUEST, "invalid query string").into_response())
+            }
+        }
+    }
+}
+
+impl<T: deser::Serialize> axum::response::IntoResponse for Json<T> {
     fn into_response(self) -> axum::response::Response {
         json_bytes_into_response(zenpie_x::json::to_vec(&self.0))
     }

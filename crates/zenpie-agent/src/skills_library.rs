@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use deser::{Deserialize, Serialize};
 use zenpie_decl::{Assignment, LoadMode, Targets};
 use zenpie_host::bus::PluginError;
 use zenpie_host::wasm::{MemorySettings, SettingsProvider};
 use zenpie_x::crypto::sha256_hex;
+use zenpie_x::json::{Value, json};
 
 use crate::HostError;
 use crate::skills_discovery::{MAX_BYTES, Metadata, Review, directory_digest, portable_part};
@@ -21,12 +21,70 @@ const LOCK: &str = "skills-lock.json";
 const MODULE: &str = "default";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[deser(as = deser::adapters::FromInto<InstalledWire>)]
 struct Installed {
     plugin: String,
     initial_assignment: Assignment,
     path: String,
-    #[serde(flatten)]
     source: Metadata,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct InstalledWire {
+    plugin: String,
+    initial_assignment: Assignment,
+    path: String,
+    name: String,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    source_id: Option<String>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    source_label: Option<String>,
+    summary: String,
+    repository: String,
+    subpath: String,
+    commit_sha: String,
+    content_sha256: String,
+    file_hashes: BTreeMap<String, String>,
+}
+
+impl From<Installed> for InstalledWire {
+    fn from(v: Installed) -> Self {
+        Self {
+            plugin: v.plugin,
+            initial_assignment: v.initial_assignment,
+            path: v.path,
+            name: v.source.name,
+            source_id: v.source.source_id,
+            source_label: v.source.source_label,
+            summary: v.source.summary,
+            repository: v.source.repository,
+            subpath: v.source.subpath,
+            commit_sha: v.source.commit_sha,
+            content_sha256: v.source.content_sha256,
+            file_hashes: v.source.file_hashes,
+        }
+    }
+}
+
+impl From<InstalledWire> for Installed {
+    fn from(w: InstalledWire) -> Self {
+        Self {
+            plugin: w.plugin,
+            initial_assignment: w.initial_assignment,
+            path: w.path,
+            source: Metadata {
+                name: w.name,
+                source_id: w.source_id,
+                source_label: w.source_label,
+                summary: w.summary,
+                repository: w.repository,
+                subpath: w.subpath,
+                commit_sha: w.commit_sha,
+                content_sha256: w.content_sha256,
+                file_hashes: w.file_hashes,
+            },
+        }
+    }
 }
 
 impl Installed {
@@ -139,7 +197,7 @@ fn parse_library(bytes: &[u8]) -> Result<Library, HostError> {
 fn write_local_skill_files(
     skills_root: &Path,
     rel_path: &str,
-    files: &serde_json::Map<String, Value>,
+    files: &zenpie_x::json::Map<String, Value>,
 ) -> Result<(), HostError> {
     let norm = normalize_skill_rel_path(rel_path)?;
     fs::create_dir_all(skills_root).map_err(err)?;
@@ -175,6 +233,56 @@ fn write_local_skill_files(
     Ok(())
 }
 
+pub(crate) struct LockedSkillInfo {
+    pub(crate) id: String,
+    pub(crate) rel_path: String,
+    pub(crate) source: Metadata,
+}
+
+fn write_and_swap_skill_files(
+    root: &Path,
+    dest: &Path,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), HostError> {
+    let staged = zenpie_x::tmp::TempDir::create_in(root, ".skill-").map_err(err)?;
+    for (name, content) in files {
+        let path = staged.path().join(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(err)?;
+        }
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(err)?;
+        file.write_all(content)
+            .and_then(|()| file.sync_all())
+            .map_err(err)?;
+    }
+    let old_backup = if fs::symlink_metadata(dest).is_ok() {
+        let holder = zenpie_x::tmp::TempDir::create_in(root, ".skill-old-").map_err(err)?;
+        let prev = holder.path().join("prev");
+        fs::rename(dest, &prev).map_err(err)?;
+        Some((holder, prev))
+    } else {
+        None
+    };
+    if let Err(rename_err) = fs::rename(staged.path(), dest) {
+        if let Some((_holder, prev)) = old_backup {
+            let _ = fs::rename(&prev, dest);
+        }
+        return Err(err(rename_err));
+    }
+    let _ = staged.keep();
+    if let Some((holder, _prev)) = old_backup {
+        let backup_root = holder.keep();
+        let _ = zenpie_x::remove_dir_all_resilient(&backup_root);
+    }
+    #[cfg(unix)]
+    let _ = File::open(root).and_then(|dir| dir.sync_all());
+    Ok(())
+}
+
 impl LocalSettings {
     pub(super) fn new(data: PathBuf) -> Self {
         Self {
@@ -192,7 +300,7 @@ impl LocalSettings {
             .unwrap_or_else(PoisonError::into_inner) = id;
     }
 
-    fn skills_root(&self) -> PathBuf {
+    pub(crate) fn skills_root(&self) -> PathBuf {
         self.data.join("skills")
     }
 
@@ -326,7 +434,7 @@ impl LocalSettings {
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("github");
-            let mut source_obj = serde_json::Map::new();
+            let mut source_obj = zenpie_x::json::Map::new();
             source_obj.insert("kind".into(), json!(source_kind));
             if let Some(lbl) = source
                 .source_label
@@ -418,16 +526,27 @@ impl LocalSettings {
             if let Some(map) = skill.as_object_mut() {
                 map.remove("files");
             }
-            let source = match skill
+            let mut source_map = zenpie_x::json::Map::new();
+            source_map.insert("kind".into(), json!("local"));
+            if let Some(adopted_from) = skill
                 .get("source")
                 .and_then(|s| s.get("adopted_from"))
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                Some(adopted_from) => json!({"kind": "local", "adopted_from": adopted_from}),
-                None => json!({"kind": "local"}),
-            };
+                source_map.insert("adopted_from".into(), json!(adopted_from));
+            }
+            if let Some(git_repo) = skill
+                .get("source")
+                .and_then(|s| s.get("git_repository"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                source_map.insert("git_repository".into(), json!(git_repo));
+            }
+            let source = Value::Object(source_map);
             kept.push(json!({
                 "id": id,
                 "name": name,
@@ -676,6 +795,116 @@ impl LocalSettings {
             }
         }
         Ok(ids)
+    }
+
+    pub(crate) fn locked_skills_for_plugin(
+        &self,
+        plugin: &str,
+    ) -> Result<Vec<LockedSkillInfo>, HostError> {
+        let library = self.library_cached()?;
+        let mut out = Vec::new();
+        for (id, entry) in &library.skills {
+            if entry.plugin == plugin
+                && let Ok(rel_path) = entry.rel_path()
+            {
+                out.push(LockedSkillInfo {
+                    id: id.clone(),
+                    rel_path,
+                    source: entry.source.clone(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn update_locked_skill(
+        &self,
+        plugin: &str,
+        id: &str,
+        review: &Review,
+    ) -> Result<bool, HostError> {
+        let review_bytes: usize = review
+            .files
+            .values()
+            .fold(0usize, |acc, b| acc.saturating_add(b.len()));
+        if review_bytes > MAX_BYTES - 32 * 1024 {
+            return Err(err("单个技能内容超过 16 MiB 上限"));
+        }
+        let root = self.skills_root();
+        fs::create_dir_all(&root).map_err(err)?;
+        let _install_lock = open_install_lock(&root)?;
+        let mut library = self.library_uncached()?;
+        let Some(entry) = library.skills.get_mut(id) else {
+            return Err(err(format!("未找到已锁定技能 {id}")));
+        };
+        if entry.plugin != plugin {
+            return Err(err("Skills 总控插件不匹配"));
+        }
+        let content_changed = entry.source.content_sha256 != review.metadata.content_sha256;
+        let commit_changed = entry.source.commit_sha != review.metadata.commit_sha;
+        if !content_changed && !commit_changed {
+            return Ok(false);
+        }
+        let rel_path = entry.rel_path()?;
+        let dest = rel_path.split('/').fold(root.clone(), |acc, p| acc.join(p));
+        if content_changed || read_verified(&dest, &review.metadata).is_err() {
+            write_and_swap_skill_files(&root, &dest, &review.files)?;
+        }
+        let mut next_meta = review.metadata.clone();
+        next_meta.name = id.to_string();
+        entry.source = next_meta;
+        self.save_library(&library)?;
+        Ok(content_changed)
+    }
+
+    pub(crate) fn promote_local_to_locked(
+        &self,
+        plugin: &str,
+        id: &str,
+        local_rel_path: &str,
+        review: &Review,
+        assignment: Assignment,
+    ) -> Result<(), HostError> {
+        if !portable_part(id) {
+            return Err(err(format!("技能标识 `{id}` 不合法")));
+        }
+        let review_bytes: usize = review
+            .files
+            .values()
+            .fold(0usize, |acc, b| acc.saturating_add(b.len()));
+        if review_bytes > MAX_BYTES - 32 * 1024 {
+            return Err(err("单个技能内容超过 16 MiB 上限"));
+        }
+        let root = self.skills_root();
+        fs::create_dir_all(&root).map_err(err)?;
+        let _install_lock = open_install_lock(&root)?;
+        let mut library = self.library_uncached()?;
+        if library.skills.keys().any(|k| k.eq_ignore_ascii_case(id)) {
+            return Err(err(format!("技能 {id} 已存在远程锁定记录")));
+        }
+        let dest = root.join(id);
+        let mut next_meta = review.metadata.clone();
+        next_meta.name = id.to_string();
+        if read_verified(&dest, &next_meta).is_err() {
+            write_and_swap_skill_files(&root, &dest, &review.files)?;
+        }
+        library.skills.insert(
+            id.to_string(),
+            Installed {
+                plugin: plugin.to_string(),
+                initial_assignment: assignment,
+                path: id.to_string(),
+                source: next_meta,
+            },
+        );
+        self.save_library(&library)?;
+        if let Ok(norm_local) = normalize_skill_rel_path(local_rel_path)
+            && norm_local != id
+            && norm_local != LOCAL_SKILLS_SUBDIR
+        {
+            let _ = remove_managed_skill_dir(&root, &norm_local);
+        }
+        Ok(())
     }
 }
 

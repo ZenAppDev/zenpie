@@ -16,10 +16,10 @@ use desktop_model::hub::{Request, Response};
 use desktop_model::local_import::ProbedLocalImport;
 use desktop_model::session::{Command, PendingReply, SessionClient};
 use desktop_model::tokens::{Palette, type_scale};
-use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use zenpie_api::ProviderFinishRequest;
+use zenpie_api::json::{Value, json};
 
 pub const MAX_POLL_ATTEMPTS: u32 = 60;
 
@@ -80,7 +80,6 @@ type PendingLocalProbe = (
 #[derive(Default)]
 pub struct ProviderLoginOverlayState {
     pub is_open: bool,
-    pub opened_in_ui: bool,
     pub target: Option<LoginTargetSpec>,
     pub pending_auto_start: bool,
     pub selected_method: usize,
@@ -151,7 +150,6 @@ impl ProviderLoginOverlayState {
 
     pub fn close(&mut self, _ui: &mut Ui<'_>) {
         self.is_open = false;
-        self.opened_in_ui = false;
         self.clear_async();
     }
 
@@ -493,7 +491,6 @@ impl ProviderLoginOverlayState {
         if let Some(done_msg) = self.poll_async(ui, tx) {
             return Some(done_msg);
         }
-        self.opened_in_ui = true;
 
         let title = self
             .target

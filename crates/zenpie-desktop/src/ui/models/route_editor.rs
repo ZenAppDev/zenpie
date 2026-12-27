@@ -24,9 +24,9 @@ use desktop_model::hub::{Request, Response};
 use desktop_model::session::Command;
 use desktop_model::session::SessionClient;
 use desktop_model::tokens::{Palette, type_scale};
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
+use zenpie_api::json::Value;
 use zenpie_api::{ProviderCapabilityInfo, RouterCandidateDto, RouterConfigDto, RouterRouteDto};
 
 #[derive(Clone, PartialEq)]

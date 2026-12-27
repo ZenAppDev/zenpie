@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use serde::Deserialize;
+use deser::Deserialize;
 use zenpie_api::mcp_registry as mcp;
 
 pub use super::skills_catalog::{
@@ -54,15 +54,15 @@ fn is_safe_http_url(raw: &str) -> bool {
 pub struct McpSourceMeta {
     pub id: String,
     pub label: String,
-    #[serde(default)]
+    #[deser(default)]
     pub badge_label: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub preview_hint: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub optional_key_pool: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub optional_key_label: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub attribution: Option<String>,
 }
 
@@ -75,27 +75,27 @@ pub struct McpCategoryMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct McpCategoryRule {
     pub category: String,
-    #[serde(default)]
+    #[deser(default)]
     pub keywords: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct McpCategoryRules {
-    #[serde(default)]
+    #[deser(default)]
     pub default_category: String,
-    #[serde(default)]
+    #[deser(default)]
     pub rules: Vec<McpCategoryRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct McpAuthBadgeRules {
-    #[serde(default = "default_keyless_label")]
+    #[deser(default = default_keyless_label())]
     pub keyless_label: String,
-    #[serde(default = "default_required_label")]
+    #[deser(default = default_required_label())]
     pub required_label: String,
-    #[serde(default)]
+    #[deser(default)]
     pub keyless_hints: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub required_hints: Vec<String>,
 }
 
@@ -120,60 +120,60 @@ impl Default for McpAuthBadgeRules {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct McpCuratedHeaderMeta {
     pub name: String,
-    #[serde(default)]
+    #[deser(default)]
     pub description: String,
-    #[serde(default)]
+    #[deser(default)]
     pub required: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub bearer: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub console_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct McpCuratedEntryMeta {
     pub name: String,
-    #[serde(default)]
+    #[deser(default)]
     pub title: String,
-    #[serde(default)]
+    #[deser(default)]
     pub category: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub description: String,
-    #[serde(default)]
+    #[deser(default)]
     pub url: String,
-    #[serde(default)]
+    #[deser(default)]
     pub host: String,
-    #[serde(default)]
+    #[deser(default)]
     pub keywords: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub required_key: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub optional_key_available: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub oauth_supported: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub auth_mode: String,
-    #[serde(default)]
+    #[deser(default)]
     pub auth_badge: String,
-    #[serde(default)]
+    #[deser(default)]
     pub console_url: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub headers: Vec<McpCuratedHeaderMeta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct McpCuratedCatalogMeta {
-    #[serde(default)]
+    #[deser(default)]
     pub schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     pub sources: Vec<McpSourceMeta>,
-    #[serde(default)]
+    #[deser(default)]
     pub categories: Vec<McpCategoryMeta>,
-    #[serde(default)]
+    #[deser(default)]
     pub category_rules: McpCategoryRules,
-    #[serde(default)]
+    #[deser(default)]
     pub auth_badge_rules: McpAuthBadgeRules,
-    #[serde(default)]
+    #[deser(default)]
     pub entries: Vec<McpCuratedEntryMeta>,
 }
 
@@ -263,9 +263,6 @@ impl McpAuthBadge {
             Self::Keyless { .. } => non_empty_or(&rules.keyless_label, "免密钥"),
             Self::RequiredKey => non_empty_or(&rules.required_label, "需密钥"),
         }
-    }
-    pub const fn requires_secret(self) -> bool {
-        matches!(self, Self::RequiredKey)
     }
 }
 

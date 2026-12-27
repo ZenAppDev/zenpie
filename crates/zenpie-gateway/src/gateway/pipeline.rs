@@ -11,7 +11,6 @@ use axum::body::{Body as AxumBody, Bytes};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
 use futures_util::StreamExt;
-use serde_json::{Value, json};
 use zenpie_api::{
     MiddlewareErrorPolicy, MiddlewareRuntimeStatus, ObserverRuntimeStatus, PipelineConfig,
     PipelineStatus, PipelineSurface, federation_headers,
@@ -21,6 +20,7 @@ use zenpie_host::Slot;
 use zenpie_host::wasm::{
     Body, CallOutput, HostKeyPools, KeyPoolRegistry, WasmPlugin, live_body_handles,
 };
+use zenpie_x::json::{Value, json};
 use zenpie_x::now_unix_ms;
 
 use self::observer::{ObserverMetrics, ObserverTarget, ObserverWorker};
@@ -66,7 +66,7 @@ pub(crate) fn json_byte_len(v: &Value) -> usize {
         }
     }
     let mut w = CountingWriter(0);
-    if serde_json::to_writer(&mut w, v).is_ok() {
+    if zenpie_x::json::to_writer(&mut w, v).is_ok() {
         w.0
     } else {
         usize::MAX

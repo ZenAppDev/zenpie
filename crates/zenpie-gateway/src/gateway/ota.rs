@@ -6,18 +6,18 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use serde_json::json;
 use tokio::sync::watch;
 use zenpie_api::{
     OtaApplyRequest, OtaChannelDto, OtaCheckResponse, OtaDownloadRequest, OtaPreferencesDto,
     OtaSnapshotDto, paths,
 };
 use zenpie_x::dirs::Dirs;
+use zenpie_x::json::json;
 use zenpie_x::ota::{
-    AssetFamily, DEFAULT_IDLE_AUTO_UPDATE_SECS, HttpClient, IdleAutoUpdateCheck, OtaConfig,
-    OtaDriver, OtaError, OtaLock, OtaPhase, OtaStatus, ReleaseOffer, UpdateChannel,
-    UpdatePreferences, http_client_with_network_config, is_update_disabled,
-    should_auto_apply_when_idle,
+    AssetFamily, DEFAULT_IDLE_AUTO_UPDATE_SECS, DownloadPrep, HttpClient, IdleAutoUpdateCheck,
+    OtaConfig, OtaDriver, OtaError, OtaLock, OtaPhase, OtaStatus, ReleaseOffer, UpdateChannel,
+    UpdatePreferences, check_latest_cached, download_and_stage_with_progress,
+    http_client_with_network_config, is_update_disabled, should_auto_apply_when_idle,
 };
 use zenpie_x::proxy::{NetworkConfig, load_network_config};
 
@@ -93,13 +93,17 @@ impl GatewayOtaManager {
         }
     }
 
-    pub(crate) fn snapshot(&self) -> OtaSnapshotDto {
-        let disk_prefs = self.sync_prefs_from_disk();
-        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+    fn snapshot_locked(
+        &self,
+        guard: &OtaInner,
+        fallback_prefs: Option<UpdatePreferences>,
+    ) -> OtaSnapshotDto {
         let prefs = guard
             .driver
             .as_ref()
-            .map_or(disk_prefs, |d| d.prefs().clone());
+            .map(|d| d.prefs().clone())
+            .or(fallback_prefs)
+            .unwrap_or_else(|| UpdatePreferences::load_from_dirs(&self.dirs));
         let status = guard
             .driver
             .as_ref()
@@ -109,6 +113,30 @@ impl GatewayOtaManager {
             .as_ref()
             .and_then(|d| d.external_manager().map(|m| m.display_name().to_string()));
         snapshot_from_parts(prefs, status, self.auto_disabled, external_manager)
+    }
+
+    pub(crate) fn snapshot(&self) -> OtaSnapshotDto {
+        let disk_prefs = self.sync_prefs_from_disk();
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.snapshot_locked(&guard, Some(disk_prefs))
+    }
+
+    pub(crate) fn reload_prefs_and_emit(&self, shared: &Shared) -> OtaSnapshotDto {
+        let snap = self.snapshot();
+        shared.emit(
+            "ota.updated",
+            zenpie_x::json::to_value(&snap).unwrap_or_default(),
+        );
+        if snap.prefs.auto_check || snap.prefs.auto_download || snap.prefs.auto_apply {
+            self.notify_wake();
+        }
+        if snap.prefs.auto_update_plugins {
+            shared.plugin_sync_wake.notify_one();
+        }
+        if snap.prefs.auto_update_skills {
+            shared.skills_sync_wake.notify_one();
+        }
+        snap
     }
 
     pub(crate) fn set_prefs(&self, prefs: OtaPreferencesDto) -> Result<OtaSnapshotDto, AdminError> {
@@ -125,13 +153,14 @@ impl GatewayOtaManager {
         existing.auto_download = prefs.auto_download;
         existing.auto_apply_when_idle = prefs.auto_apply;
         existing.auto_update_plugins = prefs.auto_update_plugins;
+        existing.auto_update_skills = prefs.auto_update_skills;
         if let Some(driver) = guard.driver.as_mut() {
             driver.set_prefs(existing).map_err(ota_err)?;
         } else {
             existing.save_to_dirs(&self.dirs).map_err(ota_err)?;
         }
-        drop(guard);
-        Ok(self.snapshot())
+        let snap = self.snapshot_locked(&guard, None);
+        Ok(snap)
     }
 
     pub(crate) async fn check(
@@ -141,24 +170,34 @@ impl GatewayOtaManager {
     ) -> Result<OtaCheckResponse, AdminError> {
         let _op = self.op_lock.lock().await;
         let _ = self.sync_prefs_from_disk();
-        let (mut driver_snapshot, client) = {
-            let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(driver) = guard.driver.clone() else {
-                return Err(ota_err(OtaError::Io("无法定位当前程序路径".into())));
-            };
+        let (config, cache_path, client, checking_snap) = {
+            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let client = guard
                 .client
                 .clone()
                 .or_else(|| build_http_client(&self.dirs).ok())
                 .ok_or_else(|| ota_err(OtaError::Http("无法创建 OTA HTTP 客户端".into())))?;
-            (driver, client)
+            let Some(driver) = guard.driver.as_mut() else {
+                return Err(ota_err(OtaError::Io("无法定位当前程序路径".into())));
+            };
+            let (config, cache_path) = driver.begin_check().map_err(ota_err)?;
+            let snap = self.snapshot_locked(&guard, None);
+            (config, cache_path, client, snap)
         };
-        let res = driver_snapshot.check_cached(&client, manual).await;
-        if let Err(ref e) = res
-            && !manual
-        {
-            driver_snapshot.record_auto_failure(e);
-        }
+        shared.emit(
+            "ota.updated",
+            zenpie_x::json::to_value(&checking_snap).unwrap_or_default(),
+        );
+        let raw_res = check_latest_cached(&client, &config, &cache_path, manual).await;
+        let (res, snapshot) = {
+            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(driver) = guard.driver.as_mut() else {
+                return Err(ota_err(OtaError::Io("无法定位当前程序路径".into())));
+            };
+            let recorded = driver.record_check_outcome(raw_res, manual);
+            let snap = self.snapshot_locked(&guard, None);
+            (recorded, snap)
+        };
         let notice = match &res {
             Ok(Some(offer)) => Some(format!(
                 "发现新版本 v{}",
@@ -167,11 +206,6 @@ impl GatewayOtaManager {
             Ok(None) => Some("当前已是最新版本".into()),
             Err(e) => Some(e.to_string()),
         };
-        {
-            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.driver = Some(driver_snapshot);
-        }
-        let snapshot = self.snapshot();
         shared.emit(
             "ota.updated",
             zenpie_x::json::to_value(&snapshot).unwrap_or_default(),
@@ -187,7 +221,7 @@ impl GatewayOtaManager {
     pub(crate) async fn download(
         &self,
         shared: &Arc<Shared>,
-        offer_val: serde_json::Value,
+        offer_val: zenpie_x::json::Value,
     ) -> Result<OtaSnapshotDto, AdminError> {
         self.download_inner(shared, offer_val, true).await
     }
@@ -195,10 +229,11 @@ impl GatewayOtaManager {
     async fn download_inner(
         &self,
         shared: &Arc<Shared>,
-        offer_val: serde_json::Value,
+        offer_val: zenpie_x::json::Value,
         manual: bool,
     ) -> Result<OtaSnapshotDto, AdminError> {
         let _op = self.op_lock.lock().await;
+        let _ = self.sync_prefs_from_disk();
         let offer: ReleaseOffer = zenpie_x::json::from_value(offer_val).map_err(|e| {
             AdminError::new(
                 StatusCode::BAD_REQUEST,
@@ -206,48 +241,75 @@ impl GatewayOtaManager {
                 format!("更新信息无效：{e}"),
             )
         })?;
-        let (mut driver_snapshot, client) = {
-            let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(driver) = guard.driver.clone() else {
-                return Err(ota_err(OtaError::Io("无法定位当前程序路径".into())));
-            };
+        let (prep, client, initial_snap) = {
+            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let client = guard
                 .client
                 .clone()
                 .or_else(|| build_http_client(&self.dirs).ok())
                 .ok_or_else(|| ota_err(OtaError::Http("无法创建 OTA HTTP 客户端".into())))?;
-            (driver, client)
+            let Some(driver) = guard.driver.as_mut() else {
+                return Err(ota_err(OtaError::Io("无法定位当前程序路径".into())));
+            };
+            let prep = driver.begin_download(&offer, manual).map_err(ota_err)?;
+            let snap = self.snapshot_locked(&guard, None);
+            (prep, client, snap)
+        };
+        shared.emit(
+            "ota.updated",
+            zenpie_x::json::to_value(&initial_snap).unwrap_or_default(),
+        );
+        let (config, data_dir, target_dir) = match prep {
+            DownloadPrep::AlreadyReady(_) => return Ok(initial_snap),
+            DownloadPrep::Proceed {
+                config,
+                data_dir,
+                target_dir,
+            } => (config, data_dir, target_dir),
         };
         let shared_cb = Arc::clone(shared);
         let version = offer.version.clone();
         let last_emit = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let last_emit_cb = Arc::clone(&last_emit);
-        let res = driver_snapshot
-            .download_and_stage_with_progress(&client, &offer, manual, move |downloaded, total| {
+        let raw_res = download_and_stage_with_progress(
+            &client,
+            &config,
+            &offer,
+            &data_dir,
+            &target_dir,
+            move |downloaded, total| {
                 let now_ms = zenpie_x::now_unix_ms();
                 let prev = last_emit_cb.load(std::sync::atomic::Ordering::Relaxed);
-                if now_ms.saturating_sub(prev) >= 250 || total == Some(downloaded) {
+                if prev == 0 || now_ms.saturating_sub(prev) >= 150 || total == Some(downloaded) {
                     last_emit_cb.store(now_ms, std::sync::atomic::Ordering::Relaxed);
+                    let snap = {
+                        let mut guard = shared_cb
+                            .ota
+                            .inner
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if let Some(driver) = guard.driver.as_mut() {
+                            driver.record_download_progress(&version, downloaded, total);
+                        }
+                        shared_cb.ota.snapshot_locked(&guard, None)
+                    };
                     shared_cb.emit(
                         "ota.updated",
-                        json!({
-                            "download_progress": [downloaded, total],
-                            "version": version,
-                        }),
+                        zenpie_x::json::to_value(&snap).unwrap_or_default(),
                     );
                 }
-            })
-            .await;
-        if let Err(ref e) = res
-            && !manual
-        {
-            driver_snapshot.record_auto_failure(e);
-        }
-        {
+            },
+        )
+        .await;
+        let (res, snapshot) = {
             let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.driver = Some(driver_snapshot);
-        }
-        let snapshot = self.snapshot();
+            let Some(driver) = guard.driver.as_mut() else {
+                return Err(ota_err(OtaError::Io("无法定位当前程序路径".into())));
+            };
+            let finished = driver.finish_download(raw_res, manual);
+            let snap = self.snapshot_locked(&guard, None);
+            (finished, snap)
+        };
         shared.emit(
             "ota.updated",
             zenpie_x::json::to_value(&snapshot).unwrap_or_default(),
@@ -260,7 +322,7 @@ impl GatewayOtaManager {
         &self,
         shared: &Arc<Shared>,
         relaunch_mode: Option<&str>,
-    ) -> Result<serde_json::Value, AdminError> {
+    ) -> Result<zenpie_x::json::Value, AdminError> {
         self.apply_inner(shared, relaunch_mode, true).await
     }
 
@@ -277,7 +339,7 @@ impl GatewayOtaManager {
         shared: &Arc<Shared>,
         relaunch_mode: Option<&str>,
         manual: bool,
-    ) -> Result<serde_json::Value, AdminError> {
+    ) -> Result<zenpie_x::json::Value, AdminError> {
         let _op = self.op_lock.lock().await;
         let Some(exe) = self.current_exe.clone() else {
             return Err(ota_err(OtaError::Io("无法定位当前程序路径".into())));
@@ -444,6 +506,7 @@ fn snapshot_from_parts(
             auto_download: prefs.auto_download,
             auto_apply: prefs.auto_apply_when_idle,
             auto_update_plugins: prefs.auto_update_plugins,
+            auto_update_skills: prefs.auto_update_skills,
         },
         state: state_json,
         status: zenpie_x::json::to_value(&status).unwrap_or_default(),
@@ -476,12 +539,12 @@ fn gui_peer_is_busy(runtime_dir: &std::path::Path) -> bool {
     else {
         return false;
     };
-    let Ok(val) = zenpie_x::json::from_slice::<serde_json::Value>(&bytes) else {
+    let Ok(val) = zenpie_x::json::from_slice::<zenpie_x::json::Value>(&bytes) else {
         return false;
     };
     val.get("ok")
         .and_then(|o| o.get("ui_busy"))
-        .and_then(serde_json::Value::as_bool)
+        .and_then(zenpie_x::json::Value::as_bool)
         .unwrap_or(false)
 }
 
@@ -491,30 +554,28 @@ async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
 
 async fn run_auto_check_and_download(shared: &Arc<Shared>) {
     let prefs = shared.ota.sync_prefs_from_disk();
-    if !prefs.auto_check {
-        return;
+    if prefs.auto_check {
+        let skip_check = {
+            let guard = shared
+                .ota
+                .inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.driver.as_ref().is_some_and(|d| {
+                matches!(
+                    d.status().phase,
+                    OtaPhase::Checking
+                        | OtaPhase::Downloading { .. }
+                        | OtaPhase::Applying { .. }
+                        | OtaPhase::ManagedExternally { .. }
+                )
+            })
+        };
+        if !skip_check {
+            let _ = shared.ota.check(shared, false).await;
+        }
     }
-    let skip_check = {
-        let guard = shared
-            .ota
-            .inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        guard.driver.as_ref().is_some_and(|d| {
-            matches!(
-                d.status().phase,
-                OtaPhase::Checking
-                    | OtaPhase::Downloading { .. }
-                    | OtaPhase::Ready { .. }
-                    | OtaPhase::Applying { .. }
-                    | OtaPhase::ManagedExternally { .. }
-            )
-        })
-    };
-    if skip_check {
-        return;
-    }
-    let _ = shared.ota.check(shared, false).await;
+    let prefs = shared.ota.sync_prefs_from_disk();
     let offer = {
         let guard = shared
             .ota
@@ -578,7 +639,7 @@ pub(crate) async fn background_ota_loop(shared: Arc<Shared>, mut shutdown: watch
                         .is_some_and(|v| guard.driver.as_ref().is_some_and(|d| d.can_auto_attempt(v)));
                     (ready, can_attempt)
                 };
-                if ready.is_none() || !can_attempt || !prefs.auto_check || !prefs.auto_apply_when_idle {
+                if ready.is_none() || !can_attempt || !prefs.auto_apply_when_idle {
                     continue;
                 }
                 let ui_busy = if shared.local_host_enabled {
@@ -591,7 +652,6 @@ pub(crate) async fn background_ota_loop(shared: Arc<Shared>, mut shutdown: watch
                 };
                 let ok = should_auto_apply_when_idle(IdleAutoUpdateCheck {
                     auto_disabled: shared.ota.auto_disabled,
-                    auto_check: prefs.auto_check,
                     auto_apply_when_idle: prefs.auto_apply_when_idle,
                     apply_in_progress: false,
                     gateway_active_requests: shared.active_requests(),
@@ -629,11 +689,14 @@ async fn prefs_route(
         "ota.updated",
         zenpie_x::json::to_value(&snap).unwrap_or_default(),
     );
-    if snap.prefs.auto_check {
+    if snap.prefs.auto_check || snap.prefs.auto_download || snap.prefs.auto_apply {
         s.ota.notify_wake();
     }
     if snap.prefs.auto_update_plugins {
         s.plugin_sync_wake.notify_one();
+    }
+    if snap.prefs.auto_update_skills {
+        s.skills_sync_wake.notify_one();
     }
     Ok(Json(snap))
 }
@@ -652,6 +715,6 @@ async fn download_route(
 async fn apply_route(
     State(s): State<Arc<Shared>>,
     Json(req): Json<OtaApplyRequest>,
-) -> AdminResult<serde_json::Value> {
+) -> AdminResult<zenpie_x::json::Value> {
     Ok(Json(s.ota.apply(&s, req.relaunch_mode.as_deref()).await?))
 }

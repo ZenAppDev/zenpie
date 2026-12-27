@@ -9,11 +9,11 @@ use std::time::Duration;
 use arc_swap::ArcSwapOption;
 use axum::body::Bytes;
 use axum::http::HeaderMap;
-use serde_json::{Value, json};
 use zenpie_api::{ProtocolCapabilities, ProtocolEndpointSpec, ProtocolPair, ProtocolStatus};
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, ExclusiveLease, PluginError};
 use zenpie_host::wasm::{Body, CallOutput, unwrap_result};
+use zenpie_x::json::{Value, json};
 
 pub(crate) use self::table::{
     CompiledProtocolTable, EndpointLookup, ErrorStyle, InboundProtocol, PathModelTarget,

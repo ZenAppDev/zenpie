@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use serde_json::Value;
+use zenpie_x::json::Value;
 
 use crate::bus::{ErrorCode, PluginError};
 
@@ -108,15 +108,15 @@ type PoolMap = BTreeMap<String, BTreeMap<String, Arc<PoolEntry>>>;
 
 pub type KeyPoolReportHook = Arc<dyn Fn(&str, &str, &str, KeyOutcome) + Send + Sync + 'static>;
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, deser::Serialize, deser::Deserialize)]
 pub struct PersistedKeyHealth {
     pub plugin_id: String,
     pub pool_id: String,
     pub key_id: u64,
     pub status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub cooldown_until_unix_ms: Option<u64>,
-    #[serde(default)]
+    #[deser(default)]
     pub consecutive_failures: u32,
 }
 
@@ -553,7 +553,7 @@ fn collect_redactable_tokens(raw: &str, out: &mut Vec<String>) {
     }
 }
 
-fn push_secret_fields(map: &serde_json::Map<String, Value>, out: &mut Vec<String>) {
+fn push_secret_fields(map: &zenpie_x::json::Map<String, Value>, out: &mut Vec<String>) {
     for key in SECRET_JSON_KEYS {
         if let Some(s) = map.get(key).and_then(Value::as_str).map(str::trim)
             && s.len() >= 4

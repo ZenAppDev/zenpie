@@ -3,8 +3,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use cpui::Waker;
+use deser::{Deserialize, Serialize};
 use desktop_model::shell::PageId;
-use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 fn wake_slot(slot: &RwLock<Option<Waker>>) {
@@ -74,18 +74,18 @@ impl Drop for InstanceGuard {
 pub(super) struct PeerIpcStatus {
     pub version: String,
     pub pid: u32,
-    #[serde(default)]
+    #[deser(default)]
     pub ui_busy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct GuiIpcRequest {
     pub cmd: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub page: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub agent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub trace: Option<String>,
 }
 
@@ -137,7 +137,6 @@ pub(super) enum GuiCommand {
     },
     Quit,
     QuiesceForUpdate,
-    OtaChanged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +144,6 @@ pub(super) enum GuiCommand {
 pub(super) enum TrayCommand {
     Quit,
     QuiesceForUpdate,
-    OtaChanged,
 }
 
 pub(super) fn is_ipc_ping(req: &[u8]) -> bool {
@@ -159,7 +157,7 @@ pub(super) fn parse_gui_ipc_request(req: &[u8]) -> GuiIpcRequest {
 }
 
 fn status_reply(ui_busy: bool) -> Vec<u8> {
-    zenpie_x::json::to_vec(&serde_json::json!({
+    zenpie_x::json::to_vec(&zenpie_x::json::json!({
         "ok": {
             "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
@@ -180,13 +178,6 @@ pub(super) fn handle_gui_ipc(req: &[u8], tx: &UnboundedSender<GuiCommand>) -> Ve
             tx.send(GuiCommand::QuiesceForUpdate),
             br#"{"ok":"quiescing"}"#.as_slice(),
         ),
-        "ota_changed" => {
-            desktop_model::updater::notify_local_ota_changed();
-            (
-                tx.send(GuiCommand::OtaChanged),
-                br#"{"ok":"notified"}"#.as_slice(),
-            )
-        }
         "quit" => (
             tx.send(GuiCommand::Quit),
             br#"{"ok":"quitting"}"#.as_slice(),
@@ -222,7 +213,7 @@ pub(super) fn handle_tray_ipc(req: &[u8], tx: &UnboundedSender<TrayCommand>) -> 
     if is_ipc_ping(req) {
         return IPC_PONG.to_vec();
     }
-    let cmd = zenpie_x::json::from_slice::<serde_json::Value>(req)
+    let cmd = zenpie_x::json::from_slice::<zenpie_x::json::Value>(req)
         .ok()
         .and_then(|v| v.get("cmd").and_then(|c| c.as_str()).map(str::to_owned));
     match cmd.as_deref() {
@@ -230,10 +221,6 @@ pub(super) fn handle_tray_ipc(req: &[u8], tx: &UnboundedSender<TrayCommand>) -> 
         Some("quiesce_for_update") => {
             let _ = tx.send(TrayCommand::QuiesceForUpdate);
             br#"{"ok":"quiescing"}"#.to_vec()
-        }
-        Some("ota_changed") => {
-            let _ = tx.send(TrayCommand::OtaChanged);
-            br#"{"ok":"notified"}"#.to_vec()
         }
         Some("quit") => {
             let _ = tx.send(TrayCommand::Quit);
@@ -401,7 +388,7 @@ pub(super) fn query_tray_status_blocking(
             timeout,
         ))
         .ok()?;
-    let mut val: serde_json::Value = zenpie_x::json::from_slice(&raw).ok()?;
+    let mut val: zenpie_x::json::Value = zenpie_x::json::from_slice(&raw).ok()?;
     let ok = zenpie_x::ipc::take_envelope_response(&mut val)?.ok()?;
     zenpie_x::json::from_value::<PeerIpcStatus>(ok).ok()
 }

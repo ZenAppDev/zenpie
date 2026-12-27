@@ -3,15 +3,16 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use crate::gateway::Json;
+use crate::gateway::Query;
 use axum::Router;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode};
 use axum::routing::{get, post};
-use reqwest::Url;
-use serde_json::json;
 use zenpie_api::{McpAuthHeaderInput, mcp_registry as api, paths};
 use zenpie_host::bus::ErrorCode;
 use zenpie_host::{Capabilities, wasm::HttpPolicy};
+use zenpie_x::json::json;
+use zenpie_x::url::Url;
 
 use super::Shared;
 use super::admin::AdminError;
@@ -392,11 +393,11 @@ async fn preview(
         })?;
     let oauth_first = val
         .get("auth_mode")
-        .and_then(serde_json::Value::as_str)
+        .and_then(zenpie_x::json::Value::as_str)
         .is_some_and(|m| m.eq_ignore_ascii_case("oauth"))
         || val
             .get("oauth_supported")
-            .and_then(serde_json::Value::as_bool)
+            .and_then(zenpie_x::json::Value::as_bool)
             .unwrap_or(false);
     let raw: api::Preview =
         zenpie_x::json::from_value(val).map_err(|e| registry_error(e.to_string()))?;

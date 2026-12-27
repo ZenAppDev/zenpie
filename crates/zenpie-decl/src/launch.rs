@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
-pub const AGENT_LAUNCHERS_FILE: &str = "agent-launchers.json";
+use deser::{Deserialize, Serialize};
 
 pub const ALLOWED_LAUNCH_PLACEHOLDERS: &[&str] = &["url", "v1", "key", "config"];
 
@@ -71,22 +69,22 @@ impl std::error::Error for LaunchSpecError {}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentLaunchSpec {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
     pub env: BTreeMap<String, String>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub args: Vec<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub config_path: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub model_field: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub model_flag: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub plain_args: Vec<String>,
 }
 
@@ -135,10 +133,10 @@ impl AgentLaunchSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentLaunchersFile {
-    #[serde(default = "schema_v1")]
+    #[deser(default = schema_v1())]
     pub schema_version: u32,
 
-    #[serde(default)]
+    #[deser(default)]
     pub launchers: BTreeMap<String, AgentLauncherEntry>,
 }
 
@@ -167,40 +165,40 @@ impl AgentLaunchersFile {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentLauncherEntry {
-    #[serde(default)]
+    #[deser(default)]
     pub plugin_id: String,
 
-    #[serde(default)]
+    #[deser(default)]
     pub agent_id: String,
 
-    #[serde(default)]
+    #[deser(default)]
     pub binary: String,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub probe_paths: Vec<String>,
 
-    #[serde(default)]
+    #[deser(default)]
     pub agent_key_id: String,
 
-    #[serde(default)]
+    #[deser(default)]
     pub gateway_url: String,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub config_path: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub model_field: Option<String>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub model_flag: Option<String>,
 
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
     pub env: BTreeMap<String, String>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub args: Vec<String>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub plain_args: Vec<String>,
 }
 

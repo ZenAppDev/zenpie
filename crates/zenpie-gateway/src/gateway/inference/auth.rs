@@ -6,9 +6,9 @@ use crate::gateway::Json;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
 use zenpie_api::{NetworkZone, federation_headers};
 use zenpie_core::crypto::{generate_secret, hash_secret, verify_secret_hash};
+use zenpie_x::json::{Value, json};
 
 fn next_request_id() -> String {
     static PREFIX: OnceLock<String> = OnceLock::new();

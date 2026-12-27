@@ -8,8 +8,8 @@ use cpui::Ui;
 use desktop_model::hub::{Request, Response};
 use desktop_model::session::Command;
 use desktop_model::session::SessionClient;
-use serde_json::{Map, json};
 use std::fmt;
+use zenpie_api::json::{Map, json};
 use zenpie_api::{McpServerInfo, PoolKeyStatus};
 use zenpie_decl::PluginUiDescribe;
 
@@ -231,7 +231,7 @@ impl KeySheetHost {
 
 use crate::ui::components::ContainerDynExt;
 
-use serde_json::Value;
+use zenpie_api::json::Value;
 use zenpie_api::{AddPoolKeyRequest, UpdatePoolKeyRequest};
 use zenpie_decl::FieldSpec;
 

@@ -25,7 +25,7 @@ pub trait SlotHandler: Send + Sync {
         ctx: &'a CallContext,
         method: &'a str,
         payload: &'a [u8],
-    ) -> BoxFuture<'a, Result<serde_json::Value, BusError>> {
+    ) -> BoxFuture<'a, Result<zenpie_x::json::Value, BusError>> {
         Box::pin(async move {
             let bytes = self.invoke(ctx, method, payload).await?;
             zenpie_x::json::from_slice(&bytes)

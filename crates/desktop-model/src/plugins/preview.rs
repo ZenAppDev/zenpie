@@ -1,7 +1,7 @@
-use serde_json::Value;
-use zenpie_api::{ApplyUpdateResult, PluginUpdateDiff, PluginUpdateStatus, paths};
+use zenpie_api::{ApplyUpdateResult, PluginUpdateDiff};
+use zenpie_x::json::Value;
 
-use super::{InstalledPluginRow, PluginCenter, PluginCenterError, PluginHost};
+use super::{PluginCenter, PluginCenterError, PluginHost};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionDiffLine {
@@ -189,10 +189,6 @@ pub struct BatchUpdateOutcome {
     pub failed: Vec<(String, String)>,
 }
 
-pub fn is_safe_batch_update_candidate(row: &InstalledPluginRow) -> bool {
-    !row.pinned && matches!(row.update, Some(PluginUpdateStatus::UpdateAvailable { .. }))
-}
-
 pub fn dialog_allows_safe_auto_update(d: &ApprovalDialogModel) -> bool {
     d.from_version.is_some() && !d.high_risk_amber && d.no_new_permissions && !d.kind_escalated
 }
@@ -251,13 +247,6 @@ impl PluginCenter {
             .await
     }
 
-    pub async fn discard_staged(&self, id: &str, _host: PluginHost) {
-        let _ = self
-            .admin
-            .delete::<Value>(&paths::plugin_update_staged(id))
-            .await;
-    }
-
     pub async fn confirm_and_apply_with_enable(
         &self,
         dialog: &ApprovalDialogModel,
@@ -275,13 +264,6 @@ impl PluginCenter {
 
     pub async fn batch_update_unchanged_local(
         &self,
-    ) -> Result<BatchUpdateOutcome, PluginCenterError> {
-        self.batch_update_unchanged_local_with_mode(false).await
-    }
-
-    pub async fn batch_update_unchanged_local_with_mode(
-        &self,
-        _manual: bool,
     ) -> Result<BatchUpdateOutcome, PluginCenterError> {
         let res = self
             .admin

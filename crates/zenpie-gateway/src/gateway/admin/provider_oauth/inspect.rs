@@ -1,4 +1,4 @@
-use serde_json::Value;
+use zenpie_x::json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OAuthSecretInfo {
@@ -8,7 +8,10 @@ pub(crate) struct OAuthSecretInfo {
     pub(crate) last_refresh: Option<u64>,
 }
 
-fn non_empty_str<'a>(map: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+fn non_empty_str<'a>(
+    map: &'a zenpie_x::json::Map<String, Value>,
+    keys: &[&str],
+) -> Option<&'a str> {
     for key in keys {
         if let Some(val) = map
             .get(*key)
@@ -52,7 +55,7 @@ fn parse_timestamp_value(val: &Value) -> Option<u64> {
     None
 }
 
-fn pick_timestamp(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<u64> {
+fn pick_timestamp(map: &zenpie_x::json::Map<String, Value>, keys: &[&str]) -> Option<u64> {
     for key in keys {
         if let Some(ts) = map.get(*key).and_then(parse_timestamp_value) {
             return Some(ts);

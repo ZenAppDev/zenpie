@@ -9,7 +9,7 @@ use cpui::{Container, Ui};
 use cpui_icons::IconName;
 use desktop_model::session::SessionClient;
 use desktop_model::tokens::{Palette, size, type_scale};
-use serde_json::{Value, json};
+use zenpie_api::json::{Value, json};
 use zenpie_decl::{FieldKind, FieldSpec};
 
 pub const FORM_LABEL_COL_W: f32 = 176.0;
@@ -170,7 +170,7 @@ pub fn format_field_draft_value(draft: &Value, field: &FieldSpec) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         (FieldKind::JsonObject, Some(v)) => {
-            serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
+            zenpie_api::json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
         }
         (_, Some(Value::String(s))) => s.clone(),
         (_, Some(v)) => v.to_string(),
@@ -210,7 +210,7 @@ pub fn apply_text_to_draft(draft: &mut Value, key: &str, kind: &FieldKind, raw: 
             obj.insert(key.to_string(), Value::Array(items));
         }
         FieldKind::JsonObject => {
-            if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+            if let Ok(parsed) = zenpie_api::json::from_str::<Value>(trimmed) {
                 obj.insert(key.to_string(), parsed);
             }
         }
@@ -221,7 +221,7 @@ pub fn apply_text_to_draft(draft: &mut Value, key: &str, kind: &FieldKind, raw: 
 }
 
 pub fn field_is_visible(draft: &Value, field: &FieldSpec) -> bool {
-    let empty = serde_json::Map::new();
+    let empty = zenpie_api::json::Map::new();
     let map = draft.as_object().unwrap_or(&empty);
     crate::ui::plugins::decl_merge::is_field_visible(field, map)
 }

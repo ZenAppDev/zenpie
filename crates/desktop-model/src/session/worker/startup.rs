@@ -203,18 +203,11 @@ pub async fn wait_startup_retry_backoff_with_opener(
 
 pub fn drain_pending_shutdown_commands(
     config_dir: &Path,
-    closing_for_tray: &mut bool,
     commands: &mut UnboundedReceiver<Command>,
 ) {
     while let Ok(cmd) = commands.try_recv() {
-        match cmd {
-            Command::SaveDesktopPrefs(prefs) => {
-                let _ = prefs.save(config_dir);
-            }
-            Command::CloseForTray => {
-                *closing_for_tray = true;
-            }
-            _ => {}
+        if let Command::SaveDesktopPrefs(prefs) = cmd {
+            let _ = prefs.save(config_dir);
         }
     }
 }

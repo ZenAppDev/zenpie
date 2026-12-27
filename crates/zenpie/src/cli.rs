@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use serde::Serialize;
+use deser::Serialize;
 
 pub(crate) use serve_ota::drain_daemon_for_manifest;
 
@@ -346,8 +346,8 @@ pub(super) fn cli_runtime() -> &'static tokio::runtime::Runtime {
 
 pub(super) fn try_ipc(
     home: Option<&PathBuf>,
-    request: serde_json::Value,
-) -> Result<serde_json::Value, IpcError> {
+    request: zenpie_x::json::Value,
+) -> Result<zenpie_x::json::Value, IpcError> {
     let d = dirs(home).map_err(IpcError::Remote)?;
     let endpoint = zenpie_x::ipc::Endpoint::for_runtime(&d.runtime);
     let raw = cli_runtime()
@@ -361,7 +361,7 @@ pub(super) fn try_ipc(
                 endpoint.display()
             ))
         })?;
-    let mut v: serde_json::Value =
+    let mut v: zenpie_x::json::Value =
         zenpie_x::json::from_slice(&raw).map_err(|e| IpcError::Remote(e.to_string()))?;
     match zenpie_x::ipc::take_envelope_response(&mut v) {
         Some(Ok(ok)) => Ok(ok),
@@ -372,14 +372,14 @@ pub(super) fn try_ipc(
 
 pub(super) fn ipc(
     home: Option<&PathBuf>,
-    request: serde_json::Value,
-) -> Result<serde_json::Value, String> {
+    request: zenpie_x::json::Value,
+) -> Result<zenpie_x::json::Value, String> {
     try_ipc(home, request).map_err(|e| e.to_string())
 }
 
-pub(super) fn ipc_print(home: Option<&PathBuf>, request: serde_json::Value) -> ExitCode {
+pub(super) fn ipc_print(home: Option<&PathBuf>, request: zenpie_x::json::Value) -> ExitCode {
     match ipc(home, request) {
-        Ok(serde_json::Value::String(s)) => {
+        Ok(zenpie_x::json::Value::String(s)) => {
             println!("{s}");
             ExitCode::SUCCESS
         }
@@ -429,22 +429,22 @@ pub(crate) fn run_command(home: Option<&PathBuf>, command: Command) -> ExitCode 
                 env,
             )
         }
-        Command::Stop => ipc_print(home, serde_json::json!({"cmd": "stop"})),
-        Command::Status => ipc_print(home, serde_json::json!({"cmd": "status"})),
+        Command::Stop => ipc_print(home, zenpie_x::json::json!({"cmd": "stop"})),
+        Command::Status => ipc_print(home, zenpie_x::json::json!({"cmd": "status"})),
         Command::Mcp { profile, api_key } => plugins_mcp::mcp_stdio(home, profile, api_key),
         Command::Key { command } => keys::run_key_command(home, command),
         Command::AdminHeader { command } => ipc_print(
             home,
             match command {
-                AdminHeaderCommand::List => serde_json::json!({"cmd": "admin-key.list"}),
+                AdminHeaderCommand::List => zenpie_x::json::json!({"cmd": "admin-key.list"}),
                 AdminHeaderCommand::Add { label } => {
-                    serde_json::json!({"cmd": "admin-key.add", "label": label})
+                    zenpie_x::json::json!({"cmd": "admin-key.add", "label": label})
                 }
                 AdminHeaderCommand::Remove { id } => {
-                    serde_json::json!({"cmd": "admin-key.remove", "id": id})
+                    zenpie_x::json::json!({"cmd": "admin-key.remove", "id": id})
                 }
                 AdminHeaderCommand::Rotate { id } => {
-                    serde_json::json!({"cmd": "admin-key.rotate", "id": id})
+                    zenpie_x::json::json!({"cmd": "admin-key.rotate", "id": id})
                 }
             },
         ),
@@ -468,10 +468,10 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
         } => plugins_mcp::plugins_list(plugins_dir, ledger, active, headless, json),
         PluginsCommand::List {
             plugins_dir: None, ..
-        } => ipc_print(home, serde_json::json!({"cmd": "plugins.list"})),
+        } => ipc_print(home, zenpie_x::json::json!({"cmd": "plugins.list"})),
         PluginsCommand::Confirm { id, sha256 } => ipc_print(
             home,
-            serde_json::json!({"cmd": "plugins.confirm", "id": id, "sha256": sha256}),
+            zenpie_x::json::json!({"cmd": "plugins.confirm", "id": id, "sha256": sha256}),
         ),
         PluginsCommand::Enable { id } => ipc_id(home, "plugins.enable", id),
         PluginsCommand::Disable { id } => ipc_id(home, "plugins.disable", id),
@@ -479,30 +479,30 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
         PluginsCommand::Sources { command } => ipc_print(
             home,
             match command {
-                SourcesCommand::List => serde_json::json!({"cmd": "sources.list"}),
+                SourcesCommand::List => zenpie_x::json::json!({"cmd": "sources.list"}),
                 SourcesCommand::Add {
                     id,
                     repository,
                     index_url,
-                } => serde_json::json!({
+                } => zenpie_x::json::json!({
                     "cmd": "sources.add",
                     "id": id,
                     "repository": repository,
                     "index_url": index_url,
                 }),
                 SourcesCommand::Remove { id } => {
-                    serde_json::json!({"cmd": "sources.remove", "id": id})
+                    zenpie_x::json::json!({"cmd": "sources.remove", "id": id})
                 }
             },
         ),
         PluginsCommand::Discover { source, new } => match ipc(
             home,
-            serde_json::json!({"cmd": "plugins.discover", "source": source, "mark_seen": new}),
+            zenpie_x::json::json!({"cmd": "plugins.discover", "source": source, "mark_seen": new}),
         ) {
             Ok(mut v) if new => {
                 if let Some(list) = v.get_mut("plugins").and_then(|p| p.as_array_mut()) {
                     list.retain(|p| {
-                        p.get("new_in_registry") == Some(&serde_json::Value::Bool(true))
+                        p.get("new_in_registry") == Some(&zenpie_x::json::Value::Bool(true))
                     });
                 }
                 print_json(&v)
@@ -510,9 +510,10 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
             Ok(v) => print_json(&v),
             Err(e) => fail(e),
         },
-        PluginsCommand::CheckUpdates => {
-            ipc_print(home, serde_json::json!({"cmd": "plugins.check-updates"}))
-        }
+        PluginsCommand::CheckUpdates => ipc_print(
+            home,
+            zenpie_x::json::json!({"cmd": "plugins.check-updates"}),
+        ),
         PluginsCommand::Install { id, source } => {
             plugins_mcp::install_or_update(home, &id, source.as_deref())
         }
@@ -520,7 +521,10 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
         PluginsCommand::Update {
             yes_unchanged_perms: true,
             ..
-        } => ipc_print(home, serde_json::json!({"cmd": "plugins.update-unchanged"})),
+        } => ipc_print(
+            home,
+            zenpie_x::json::json!({"cmd": "plugins.update-unchanged"}),
+        ),
         PluginsCommand::Update { id: None, .. } => {
             fail("请提供插件 id，或传入 --yes-unchanged-perms 一键更新常规插件")
         }
@@ -536,14 +540,14 @@ fn run_plugins_command(home: Option<&PathBuf>, command: PluginsCommand) -> ExitC
 }
 
 fn ipc_id(home: Option<&PathBuf>, cmd: &str, id: String) -> ExitCode {
-    ipc_print(home, serde_json::json!({"cmd": cmd, "id": id}))
+    ipc_print(home, zenpie_x::json::json!({"cmd": cmd, "id": id}))
 }
 
 fn run_peers_command(home: Option<&PathBuf>, command: PeersCommand) -> ExitCode {
     ipc_print(
         home,
         match command {
-            PeersCommand::List => serde_json::json!({"cmd": "peers.list"}),
+            PeersCommand::List => zenpie_x::json::json!({"cmd": "peers.list"}),
             PeersCommand::Add {
                 id,
                 inference_url,
@@ -554,7 +558,7 @@ fn run_peers_command(home: Option<&PathBuf>, command: PeersCommand) -> ExitCode 
                 admin_url,
                 proxy,
                 allow_insecure_http,
-            } => serde_json::json!({
+            } => zenpie_x::json::json!({
                 "cmd": "peers.add",
                 "peer": {
                     "id": id,
@@ -569,8 +573,8 @@ fn run_peers_command(home: Option<&PathBuf>, command: PeersCommand) -> ExitCode 
                     "enabled": true,
                 }
             }),
-            PeersCommand::Remove { id } => serde_json::json!({"cmd": "peers.remove", "id": id}),
-            PeersCommand::Probe { id } => serde_json::json!({"cmd": "peers.probe", "id": id}),
+            PeersCommand::Remove { id } => zenpie_x::json::json!({"cmd": "peers.remove", "id": id}),
+            PeersCommand::Probe { id } => zenpie_x::json::json!({"cmd": "peers.probe", "id": id}),
         },
     )
 }
@@ -613,19 +617,19 @@ fn run_sync_command(home: Option<&PathBuf>, command: SyncCommand) -> ExitCode {
             };
             ipc_print(
                 home,
-                serde_json::json!({"cmd": "sync.config", "config": cfg}),
+                zenpie_x::json::json!({"cmd": "sync.config", "config": cfg}),
             )
         }
-        SyncCommand::Test => ipc_print(home, serde_json::json!({"cmd": "sync.test"})),
-        SyncCommand::Status => ipc_print(home, serde_json::json!({"cmd": "sync.status"})),
-        SyncCommand::Fetch => ipc_print(home, serde_json::json!({"cmd": "sync.fetch"})),
+        SyncCommand::Test => ipc_print(home, zenpie_x::json::json!({"cmd": "sync.test"})),
+        SyncCommand::Status => ipc_print(home, zenpie_x::json::json!({"cmd": "sync.status"})),
+        SyncCommand::Fetch => ipc_print(home, zenpie_x::json::json!({"cmd": "sync.fetch"})),
         SyncCommand::Pull { apply } => ipc_print(
             home,
-            serde_json::json!({"cmd": "sync.pull", "apply": apply}),
+            zenpie_x::json::json!({"cmd": "sync.pull", "apply": apply}),
         ),
         SyncCommand::Push { message } => ipc_print(
             home,
-            serde_json::json!({"cmd": "sync.push", "message": message}),
+            zenpie_x::json::json!({"cmd": "sync.push", "message": message}),
         ),
         SyncCommand::Resolve {
             path,
@@ -641,7 +645,7 @@ fn run_sync_command(home: Option<&PathBuf>, command: SyncCommand) -> ExitCode {
             };
             ipc_print(
                 home,
-                serde_json::json!({"cmd": "sync.resolve", "path": path, "choice": choice}),
+                zenpie_x::json::json!({"cmd": "sync.resolve", "path": path, "choice": choice}),
             )
         }
     }

@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
 use zenpie_decl::{AgentLaunchSpec, SyncPlan};
 use zenpie_host::bus::CallContext;
 use zenpie_host::discovery::{self, InstallState};
@@ -10,6 +9,7 @@ use zenpie_host::{
     Candidate, GateOutcome, HostPolicy, Manifest, PluginKind, ScanIndex, Slot, digest_dir,
     digest_dir_cached, gate, read_plugin_icon_svg, scan_root,
 };
+use zenpie_x::json::{Value, json};
 
 use crate::sync::shell_wrapper::{
     apply_launcher_op, load_launchers_file, rollback_launcher_record,
@@ -150,10 +150,6 @@ impl LocalHost {
             }
         }
         out
-    }
-
-    pub fn detect_agents(&self) -> BTreeMap<String, (bool, Option<String>)> {
-        lock(&self.agent_detections).clone()
     }
 
     pub fn detect_agent_binary(&self, id: &str) -> (bool, Option<String>) {
@@ -439,14 +435,11 @@ impl LocalHost {
     pub(super) async fn finish_mutation(
         &self,
         clear_id: Option<&str>,
-        bump_rev: bool,
+        _bump_rev: bool,
     ) -> Result<(), HostError> {
         self.refresh().await?;
         if let Some(id) = clear_id {
             InstallState::clear_auto_update_suppression(&self.data_dir, id);
-        }
-        if bump_rev {
-            self.bump_local_plugins_rev();
         }
         Ok(())
     }
@@ -830,45 +823,6 @@ impl LocalHost {
         Ok(snap_id)
     }
 
-    pub fn record_applied_fields(
-        &self,
-        plugin_id: &str,
-        fields: &BTreeMap<String, Option<String>>,
-    ) -> Result<(), HostError> {
-        if fields.is_empty() {
-            return Ok(());
-        }
-        self.persist_sync_state(|state| {
-            let Some(rec) = state.agents.get_mut(plugin_id) else {
-                return false;
-            };
-            for (key, value) in fields {
-                match value {
-                    Some(v) => {
-                        rec.applied_fields.insert(key.clone(), v.clone());
-                    }
-                    None => {
-                        rec.applied_fields.remove(key);
-                    }
-                }
-            }
-            true
-        })
-    }
-
-    pub fn clear_applied_fields(&self, plugin_id: &str) -> Result<(), HostError> {
-        self.persist_sync_state(|state| {
-            let Some(rec) = state.agents.get_mut(plugin_id) else {
-                return false;
-            };
-            if rec.applied_fields.is_empty() {
-                return false;
-            }
-            rec.applied_fields.clear();
-            true
-        })
-    }
-
     pub fn rollback(&self, snapshot: &str) -> Result<(), HostError> {
         let launcher_rb = lock(&self.sync_state)
             .agents
@@ -894,10 +848,6 @@ impl LocalHost {
 
     pub fn agent_sync_states(&self) -> BTreeMap<String, AgentSyncRecord> {
         lock(&self.sync_state).agents.clone()
-    }
-
-    pub fn agent_synced_ids(&self) -> BTreeSet<String> {
-        lock(&self.sync_state).agents.keys().cloned().collect()
     }
 }
 
@@ -980,7 +930,7 @@ fn parse_list_agents_launch_meta(
         })
         .or_else(|| items.first().copied())?;
     let obj = matched.as_object()?;
-    let opt_str = |map: &serde_json::Map<String, Value>, key: &str| {
+    let opt_str = |map: &zenpie_x::json::Map<String, Value>, key: &str| {
         map.get(key)
             .and_then(Value::as_str)
             .map(str::trim)

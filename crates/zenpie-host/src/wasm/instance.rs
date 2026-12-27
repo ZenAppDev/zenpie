@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use serde_json::{Value, json};
 use tokio::time::Instant;
 use wasmi::{
     Engine, Func, Linker, Memory, Module, ResumableCall, ResumableCallHostTrap, Store,
@@ -12,6 +11,7 @@ use wasmi::{
 use zenpie_abi::core::{
     EXPORT_ALLOC, EXPORT_FREE, EXPORT_MEMORY, MAX_MESSAGE_BYTES, STATUS_NONE, unpack_ptr_len,
 };
+use zenpie_x::json::{Value, json};
 
 use super::body::{ActiveWriters, BodyTable};
 use super::imports::{AbiViolation, HostState, Op, PluginEnv, Suspend, encode_headers, lock};

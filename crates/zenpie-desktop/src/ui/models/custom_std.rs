@@ -13,8 +13,8 @@ use desktop_model::session::Command;
 use desktop_model::session::PendingReply;
 use desktop_model::session::SessionClient;
 use desktop_model::tokens::{Palette, size, type_scale};
-use serde_json::{Value, json};
 use zenpie_api::AddPoolKeyRequest;
+use zenpie_api::json::{Value, json};
 
 pub const FALLBACK_PROTOCOL_IDS: [&str; 4] = ["openai", "openai_responses", "anthropic", "gemini"];
 pub const FALLBACK_PROTOCOL_LABELS: [&str; 4] = [
@@ -205,7 +205,6 @@ pub struct PendingProtocolsPatch {
 #[derive(Debug, Default)]
 pub struct ProviderStdOverlayState {
     pub is_open: bool,
-    pub opened_in_ui: bool,
     pub target_plugin_id: String,
     pub is_new: bool,
     pub protocol: String,
@@ -276,7 +275,6 @@ impl ProviderStdOverlayState {
     }
 
     fn clear_pending(&mut self) {
-        self.opened_in_ui = false;
         self.pending_save = None;
         self.pending_proto_load = None;
         self.pending_proto_save = None;
@@ -468,8 +466,6 @@ impl ProviderStdOverlayState {
                 }
             }
         }
-
-        self.opened_in_ui = true;
 
         let derived_id =
             derive_std_instance_id(&self.id_text, &self.label_text, &self.base_url_text);

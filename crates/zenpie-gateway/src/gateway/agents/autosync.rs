@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 use zenpie_agent::{LocalHost, LocalState};
+use zenpie_x::json::json;
 
 use super::sync::{
     AgentOwnershipMode, SharedAgentSyncContext, capture_takeover_baseline_if_needed,

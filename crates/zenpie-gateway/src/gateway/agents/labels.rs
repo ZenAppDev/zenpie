@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{LazyLock, RwLock};
 
-use serde_json::{Map, Value, json};
 use zenpie_agent::{LocalHost, LocalState};
 use zenpie_decl::AgentLaunchSpec;
+use zenpie_x::json::{Map, Value, json};
 
 use zenpie_api::{
     AgentAuthDelivery, AgentCapabilities, AgentLabelEntry as ApiAgentLabelEntry, AgentModelSupport,

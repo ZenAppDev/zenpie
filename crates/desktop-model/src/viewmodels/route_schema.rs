@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use serde_json::{Value, json};
 use zenpie_api::{RouterCandidateDto, RouterConfigDto, RouterRouteDto};
 use zenpie_decl::{ActionSpec, FieldKind, FieldSpec, PluginUiDescribe, SelectOption};
+use zenpie_x::json::{Value, json};
 
 use super::plugins_decl_merge::{
     field_display_label, field_placeholder, find_action, find_input, select_options,

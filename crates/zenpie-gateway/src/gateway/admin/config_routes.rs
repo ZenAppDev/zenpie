@@ -2,11 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::gateway::Json;
-use axum::extract::{Path, Query, State};
+use crate::gateway::{Json, Query};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use deser::{Deserialize, Serialize};
 use zenpie_api::{
     ClearCacheResult, ClearLogsResult, InFlightRequest, LogEntry, LogFileInfo, LogTailResponse,
     ModelPolicyDto, NetworkConfigDto, NetworkTestRequest, NetworkTestResultDto, NetworkZone,
@@ -18,6 +17,7 @@ use zenpie_core::config::{GatewayConfig, ZoneProfileRecord};
 use zenpie_core::router::RouterConfig;
 use zenpie_host::Slot;
 use zenpie_host::bus::CallContext;
+use zenpie_x::json::{Value, json};
 use zenpie_x::proxy::{NetworkConfig, ProxyMode, ProxyTarget};
 
 use super::{AdminError, AdminResult};
@@ -32,7 +32,9 @@ fn trim_non_empty(s: &str) -> Option<String> {
     (!t.is_empty()).then(|| t.to_string())
 }
 
-fn convert_json<S: Serialize, D: DeserializeOwned>(src: &S) -> Result<D, serde_json::Error> {
+fn convert_json<S: Serialize, D: for<'de> Deserialize<'de>>(
+    src: &S,
+) -> Result<D, zenpie_x::json::JsonError> {
     let bytes = zenpie_x::json::to_vec(src)?;
     zenpie_x::json::from_slice(&bytes)
 }
@@ -68,7 +70,7 @@ pub(super) async fn list_log_files(State(s): State<Arc<Shared>>) -> Json<Vec<Log
 #[derive(Debug, Deserialize)]
 pub(super) struct LogTailQuery {
     file: String,
-    #[serde(default)]
+    #[deser(default)]
     lines: Option<usize>,
 }
 
@@ -286,9 +288,9 @@ pub(super) async fn clear_cache(State(s): State<Arc<Shared>>) -> AdminResult<Cle
 
 #[derive(Deserialize)]
 pub(super) struct RequestsQuery {
-    #[serde(default)]
+    #[deser(default)]
     request_id: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     limit: Option<usize>,
 }
 
@@ -306,17 +308,17 @@ pub(super) async fn requests_inflight(State(s): State<Arc<Shared>>) -> Json<Vec<
 
 #[derive(Deserialize)]
 pub(super) struct UsagePreviewQuery {
-    #[serde(default)]
+    #[deser(default)]
     kind: Option<String>,
-    #[serde(default, alias = "item")]
+    #[deser(default, alias = "item")]
     item_name: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     tag: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub(super) struct UsageBudgetQuery {
-    #[serde(default)]
+    #[deser(default)]
     tz_offset_mins: Option<i32>,
 }
 

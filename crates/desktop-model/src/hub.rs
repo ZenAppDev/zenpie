@@ -3,7 +3,6 @@ mod provider_router;
 
 use std::fmt;
 
-use serde_json::{Map, Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     AddMcpServerRequest, AddPoolKeyRequest, HubMcpPrepareAddRequest, HubMcpPrepareUpdateRequest,
@@ -14,6 +13,7 @@ use zenpie_api::{
     RepositorySkillsDto, SearchPage, SkillReviewDto, SkillsConfirmRequest, SkillsDiscoverRequest,
     SkillsReviewRequest, SkillsSearchRequest, UpdatePoolKeyRequest, mcp_registry as mcp,
 };
+use zenpie_x::json::{Map, Value};
 
 use crate::client::AdminClient;
 
@@ -49,17 +49,6 @@ impl fmt::Debug for PreparedMcpSecret {
 }
 
 impl PreparedMcpSecret {
-    pub fn metadata_json(&self) -> Value {
-        let has_value = self.secret.as_deref().is_some_and(|s| !s.is_empty());
-        json!({
-            "kind": self.kind,
-            "name": self.name,
-            "bearer": self.bearer,
-            "has_value": has_value,
-            "keep_existing": self.existing_pool.is_some() && self.has_existing_secret && !has_value,
-        })
-    }
-
     pub fn to_dto(&self) -> PreparedMcpSecretDto {
         PreparedMcpSecretDto {
             kind: self.kind.clone(),
@@ -376,14 +365,15 @@ fn external_idp_host(input: &str) -> Option<String> {
                         } else {
                             raw.to_string()
                         };
-                        let uri: tokio_tungstenite::tungstenite::http::Uri =
-                            endpoint.trim().parse().ok()?;
-                        let authority = uri.authority()?.as_str();
-                        if uri.scheme_str() != Some("https") || authority.contains('@') {
+                        let parsed = zenpie_x::url::Url::parse(endpoint.trim()).ok()?;
+                        if parsed.scheme() != "https"
+                            || !parsed.username().is_empty()
+                            || parsed.password().is_some()
+                        {
                             return None;
                         }
-                        return uri
-                            .host()
+                        return parsed
+                            .host_str()
                             .filter(|host| !host.is_empty())
                             .map(str::to_ascii_lowercase);
                     }

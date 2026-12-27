@@ -2,10 +2,10 @@ use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
-use serde_json::{Value, json};
 use zenpie_api::{RouteDecisionTrace, TraceHop};
 use zenpie_host::Slot;
 use zenpie_host::bus::{CallContext, ErrorCode, PluginError};
+use zenpie_x::json::{Value, json};
 
 use super::dispatch_provider_prep::{effective_provider_plugin, is_provider_plugin_active};
 use super::{CONTROL_BUDGET, InboundProtocol};
@@ -26,32 +26,25 @@ fn default_true() -> bool {
     true
 }
 
-fn deserialize_null_string<'de, D>(deserializer: D) -> Result<String, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(<Option<String> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or_default())
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, deser::Deserialize)]
 pub(super) struct RouteCandidate {
-    #[serde(default)]
+    #[deser(default)]
     pub(super) id: Option<String>,
-    #[serde(default = "default_target")]
+    #[deser(default = default_target())]
     pub(super) target: String,
-    #[serde(default, deserialize_with = "deserialize_null_string")]
+    #[deser(default, as = deser::adapters::DefaultOnNull)]
     pub(super) plugin: String,
-    #[serde(default, deserialize_with = "deserialize_null_string")]
+    #[deser(default, as = deser::adapters::DefaultOnNull)]
     pub(super) provider: String,
-    #[serde(default)]
+    #[deser(default)]
     pub(super) peer_id: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub(super) model: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub(super) pool: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub(super) protocol: Option<String>,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub(super) allow_protocol_translation: bool,
 }
 

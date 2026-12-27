@@ -1,4 +1,3 @@
-use serde_json::{Value, json};
 use zenpie_api::{
     AddPeerRequest, AgentPoliciesDto, AgentRulesDto, ApplyUpdateResult, ClearCacheResult,
     ClearLogsResult, ObserverFlushResult, PeerInfo, PipelineConfig, PipelineStatus,
@@ -9,6 +8,7 @@ use zenpie_api::{
     SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolutionChoice, SyncResolveRequest,
     SyncStatus, SyncTestRequest, SyncTestResult, UpdatePeerRequest, ZoneProfile, paths,
 };
+use zenpie_x::json::{Value, json};
 
 use super::{AdminClient, ClientError, push_opt_param, query_path};
 

@@ -418,7 +418,7 @@ impl MatrixWorkbenchState {
                 }
             });
             if let Some(first) = tools.first().copied() {
-                let any_hint = |k: &str| tools.iter().any(|i| i.annotations.as_ref().and_then(|a| a.get(k)).and_then(serde_json::Value::as_bool) == Some(true));
+                let any_hint = |k: &str| tools.iter().any(|i| i.annotations.as_ref().and_then(|a| a.get(k)).and_then(zenpie_api::json::Value::as_bool) == Some(true));
                 ui.row().w_fill().flex_wrap().items_center().gap(6.0).show(|ui| {
                     if !first.plugin_name.trim().is_empty() { subtle_pill(ui, p, first.plugin_name.trim()); }
                     if let Some(cat) = first.category.as_deref().map(str::trim).filter(|s| !s.is_empty()) { info_pill(ui, p, friendly_category_label(cat)); }

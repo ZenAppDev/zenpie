@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 use crate::default_true;
 
@@ -12,7 +12,7 @@ pub const DEFAULT_OBSERVER_EVENTS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum MiddlewareErrorPolicy {
     #[default]
@@ -30,7 +30,7 @@ impl MiddlewareErrorPolicy {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PipelineSurface {
     #[default]
@@ -77,13 +77,13 @@ fn default_observer_timeout_ms() -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MiddlewareBinding {
     pub plugin_id: String,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub enabled: bool,
-    #[serde(default = "default_surfaces")]
+    #[deser(default = default_surfaces())]
     pub surfaces: Vec<PipelineSurface>,
-    #[serde(default)]
+    #[deser(default)]
     pub on_error: MiddlewareErrorPolicy,
-    #[serde(default = "default_middleware_timeout_ms")]
+    #[deser(default = default_middleware_timeout_ms())]
     pub timeout_ms: u64,
 }
 
@@ -102,15 +102,15 @@ impl Default for MiddlewareBinding {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObserverBinding {
     pub plugin_id: String,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub enabled: bool,
-    #[serde(default = "default_observer_events")]
+    #[deser(default = default_observer_events())]
     pub events: Vec<String>,
-    #[serde(default = "default_observer_queue_capacity")]
+    #[deser(default = default_observer_queue_capacity())]
     pub queue_capacity: usize,
-    #[serde(default = "default_observer_flush_interval_secs")]
+    #[deser(default = default_observer_flush_interval_secs())]
     pub flush_interval_secs: u64,
-    #[serde(default = "default_observer_timeout_ms")]
+    #[deser(default = default_observer_timeout_ms())]
     pub timeout_ms: u64,
 }
 
@@ -128,7 +128,7 @@ impl Default for ObserverBinding {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct PipelineConfig {
     pub middlewares: Vec<MiddlewareBinding>,
     pub observers: Vec<ObserverBinding>,
@@ -137,28 +137,28 @@ pub struct PipelineConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MiddlewareRuntimeStatus {
     pub plugin_id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub active: bool,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub enabled: bool,
-    #[serde(default = "default_surfaces")]
+    #[deser(default = default_surfaces())]
     pub surfaces: Vec<PipelineSurface>,
-    #[serde(default)]
+    #[deser(default)]
     pub on_error: MiddlewareErrorPolicy,
-    #[serde(default = "default_middleware_timeout_ms")]
+    #[deser(default = default_middleware_timeout_ms())]
     pub timeout_ms: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub requests_processed: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub short_circuited: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub error_count: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ObserverCircuitState {
     #[default]
@@ -170,38 +170,38 @@ pub enum ObserverCircuitState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ObserverRuntimeStatus {
     pub plugin_id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub active: bool,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub enabled: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub events: Vec<String>,
-    #[serde(default = "default_observer_queue_capacity")]
+    #[deser(default = default_observer_queue_capacity())]
     pub queue_capacity: usize,
-    #[serde(default = "default_observer_flush_interval_secs")]
+    #[deser(default = default_observer_flush_interval_secs())]
     pub flush_interval_secs: u64,
-    #[serde(default = "default_observer_timeout_ms")]
+    #[deser(default = default_observer_timeout_ms())]
     pub timeout_ms: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub queued: usize,
-    #[serde(default)]
+    #[deser(default)]
     pub delivered_events: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub dropped_events: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub error_count: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub circuit_state: ObserverCircuitState,
-    #[serde(default)]
+    #[deser(default)]
     pub circuit_open_drops: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub last_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub last_flushed_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct PipelineStatus {
     pub middlewares: Vec<MiddlewareRuntimeStatus>,
     pub observers: Vec<ObserverRuntimeStatus>,
@@ -211,13 +211,13 @@ pub struct PipelineStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ObserverFlushResult {
     pub plugin_id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub flushed: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub delivered_events: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub dropped_events: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub error: Option<String>,
 }
 
@@ -226,7 +226,7 @@ pub mod protocol_headers {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum ProtocolLossyMode {
     #[default]
     BestEffort,
@@ -258,12 +258,12 @@ fn default_protocol_max_instances() -> usize {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct ProtocolConfig {
     pub lossy_mode: ProtocolLossyMode,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub expose_warning_header: bool,
-    #[serde(default = "default_protocol_max_instances")]
+    #[deser(default = default_protocol_max_instances())]
     pub max_instances: usize,
 }
 
@@ -281,65 +281,65 @@ impl Default for ProtocolConfig {
 pub struct ProtocolPair {
     pub from: String,
     pub to: String,
-    #[serde(default)]
+    #[deser(default)]
     pub streaming: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ProtocolEndpointSpec {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub label: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub aliases: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub method: String,
-    #[serde(default)]
+    #[deser(default)]
     pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub stream_path: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub path_prefixes: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub stream_action_suffix: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub error_style: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub is_passthrough: Option<bool>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub supported_api_aliases: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub auth_headers: Vec<String>,
-    #[serde(default, skip_serializing_if = "crate::is_false")]
+    #[deser(default, skip_serializing_if = crate::is_false)]
     pub allow_query_api_key: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub supports_native_web_search_with_function_tools: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct ProtocolCapabilities {
     pub schema_version: u32,
     pub protocols: Vec<String>,
     pub pairs: Vec<ProtocolPair>,
     pub endpoints: Vec<ProtocolEndpointSpec>,
     pub supports_strict: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[deser(skip_serializing_if = Vec::is_empty)]
     pub quota_exhausted_markers: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[deser(skip_serializing_if = Vec::is_empty)]
     pub web_search_markers: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[deser(skip_serializing_if = Vec::is_empty)]
     pub reasoning_markers: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct ProtocolStatus {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub active_plugin: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub generation: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub capabilities: Option<ProtocolCapabilities>,
     pub config: ProtocolConfig,
     pub active_streams: usize,

@@ -1,4 +1,4 @@
-use serde_json::{Map, Value};
+use zenpie_x::json::{Map, Value};
 
 pub(super) fn build_nested_value(keys: &[String], leaf: Option<&Value>) -> Value {
     let Some(leaf_val) = leaf else {

@@ -3,10 +3,10 @@ use std::time::Instant;
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
-use serde_json::{Value, json};
 use zenpie_api::{BillingMode, NetworkZone, PeerHealth, TraceHop, federation_headers};
 use zenpie_host::bus::PluginError;
 use zenpie_host::wasm::Body;
+use zenpie_x::json::{Value, json};
 
 use super::auth::pipeline_error_for;
 use super::catalog::is_pure_passthrough_slice;

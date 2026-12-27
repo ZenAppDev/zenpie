@@ -3,7 +3,6 @@ pub mod data;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use serde_json::json;
 use zenpie_api::{
     BillingMode, ContextBreakdownDto, ContextItemDto, ContextPartDto, KeySummary, McpServerInfo,
     ModelPolicyDto, NetworkZone, PeerInfo, ReflectedToolInfo, RouterStatus,
@@ -11,6 +10,7 @@ use zenpie_api::{
     UsageStatusDto, UsageTraceSummaryDto, WebSearchMode, WebSearchPolicyDto, ZoneProfile,
 };
 use zenpie_decl::{Assignment, LoadMode, PageLayout, Targets};
+use zenpie_x::json::json;
 use zenpie_x::ota::{OtaStatus, ReleaseOffer, UpdateState};
 
 use super::LiveMatrix;

@@ -32,10 +32,6 @@ impl SessionClient {
             .map_err(|_| "本地服务连接已断开".to_string())
     }
 
-    pub fn inner_tx(&self) -> &UnboundedSender<Command> {
-        &self.tx
-    }
-
     pub fn is_closed(&self) -> bool {
         self.tx.is_closed()
     }

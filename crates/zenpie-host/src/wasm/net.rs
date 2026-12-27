@@ -41,11 +41,11 @@ impl ProxyPoolKey {
     }
 }
 
-type ProxyClientPool = Vec<(ProxyPoolKey, Arc<reqwest::Client>)>;
+type ProxyClientPool = Vec<(ProxyPoolKey, Arc<zenpie_x::http::Client>)>;
 
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
-    client: Arc<ArcSwap<reqwest::Client>>,
+    client: Arc<ArcSwap<zenpie_x::http::Client>>,
     base_config: Arc<ArcSwap<zenpie_core::net::NetConfig>>,
     filter_dangerous_dns: bool,
     pool: Arc<RwLock<ProxyClientPool>>,
@@ -53,12 +53,12 @@ pub struct ReqwestTransport {
 }
 
 impl ReqwestTransport {
-    pub fn new(client: reqwest::Client) -> Self {
+    pub fn new(client: zenpie_x::http::Client) -> Self {
         Self::with_client_and_config(client, zenpie_core::net::NetConfig::default(), false)
     }
 
     pub fn with_client_and_config(
-        client: reqwest::Client,
+        client: zenpie_x::http::Client,
         config: zenpie_core::net::NetConfig,
         filter_dangerous_dns: bool,
     ) -> Self {
@@ -83,7 +83,7 @@ impl ReqwestTransport {
         ))
     }
 
-    pub fn swap_client(&self, client: reqwest::Client) {
+    pub fn swap_client(&self, client: zenpie_x::http::Client) {
         self.client.store(Arc::new(client));
         self.pool
             .write()
@@ -94,7 +94,7 @@ impl ReqwestTransport {
     pub fn swap_network_config(
         &self,
         config: zenpie_core::net::NetConfig,
-        client: reqwest::Client,
+        client: zenpie_x::http::Client,
     ) {
         self.base_config.store(Arc::new(config));
         self.client.store(Arc::new(client));
@@ -104,14 +104,14 @@ impl ReqwestTransport {
             .clear();
     }
 
-    pub fn client(&self) -> Arc<reqwest::Client> {
+    pub fn client(&self) -> Arc<zenpie_x::http::Client> {
         self.client.load_full()
     }
 
     pub fn client_for_proxy(
         &self,
         resolved: &zenpie_x::proxy::ResolvedProxy,
-    ) -> Result<Arc<reqwest::Client>, PluginError> {
+    ) -> Result<Arc<zenpie_x::http::Client>, PluginError> {
         if let Some((_, hit)) = self
             .pool
             .read()
@@ -145,7 +145,7 @@ impl ReqwestTransport {
     }
 }
 
-fn map_err(e: &reqwest::Error) -> PluginError {
+fn map_err(e: &zenpie_x::http::HttpError) -> PluginError {
     let code = if e.is_timeout() {
         ErrorCode::Timeout
     } else if e.is_connect() {
@@ -170,9 +170,10 @@ impl HttpTransport for ReqwestTransport {
         };
         let timeout = req.timeout.unwrap_or(self.default_timeout);
         Box::pin(async move {
-            let method = reqwest::Method::from_bytes(req.method.as_bytes()).map_err(|_| {
-                PluginError::invalid_input(format!("HTTP 方法 `{}` 不合法", req.method))
-            })?;
+            let method =
+                zenpie_x::http::HttpMethod::from_bytes(req.method.as_bytes()).map_err(|_| {
+                    PluginError::invalid_input(format!("HTTP 方法 `{}` 不合法", req.method))
+                })?;
             let mut builder = client.request(method, &req.url).timeout(timeout);
             for (name, value) in &req.headers {
                 builder = builder.header(name.as_str(), value.as_slice());

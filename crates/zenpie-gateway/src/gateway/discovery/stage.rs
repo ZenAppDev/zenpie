@@ -2,18 +2,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::gateway::Json;
+use crate::gateway::Query;
 use axum::Router;
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::extract::{Path as UrlPath, State};
 use axum::routing::{get, post};
-use serde::Deserialize;
-use serde_json::{Value, json};
-use zenpie_api::{
-    CacheMode, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse, RebindSourceResult,
-};
+use deser::Deserialize;
+use zenpie_api::{CacheMode, PluginCatalogResponse, PluginSyncRequest, PluginSyncResponse};
 use zenpie_host::TrustRecord;
-use zenpie_host::discovery::{
-    self, InstallState, Source, Sources, Staged, UpdateDiff, UpdateStatus,
-};
+use zenpie_host::discovery::{self, InstallState, Source, Sources, Staged, UpdateDiff};
+use zenpie_x::json::{Value, json};
 
 use super::{cleanup_staging_dirs, de, fresh_ttl_secs, read_manifest, remove_dir_all_resilient};
 use crate::gateway::admin::AdminError;
@@ -365,37 +362,6 @@ impl Shared {
         Staged::discard(&self.dirs.plugins(), &self.dirs.state, id, dir.as_deref());
     }
 
-    pub fn rebind_plugin_source(&self, id: &str) -> Result<String, GatewayError> {
-        let sources = self.sources()?;
-        let st = discovery::rebind_installed_to_registry(
-            &self.dirs.plugins(),
-            &self.dirs.data,
-            id,
-            &sources,
-        )
-        .map_err(de)?;
-        let label = st.source_label();
-        let source_id = st
-            .source_id
-            .unwrap_or_else(|| discovery::OFFICIAL_SOURCE_ID.to_string());
-        if let Some(rec) = lock(&self.plugins).get_mut(id) {
-            if let Some(cand) = rec.candidate.as_mut() {
-                cand.source = label.clone();
-            }
-            if rec.rejected_source.is_some() {
-                rec.rejected_source = Some(label);
-            }
-        }
-        InstallState::clear_auto_update_suppression(&self.dirs.data, id);
-        self.on_plugin_mutated(
-            id,
-            false,
-            "plugin.state_changed",
-            json!([{"id": id, "source": source_id}]),
-        );
-        Ok(source_id)
-    }
-
     pub async fn remove_plugin(self: &Arc<Self>, id: &str) -> Result<(), GatewayError> {
         discovery::check_plugin_id(id).map_err(de)?;
         let plugins_dir = self.dirs.plugins();
@@ -706,26 +672,6 @@ impl Shared {
             s.sync_catalog_icons_now().await;
         });
     }
-
-    pub async fn update_unchanged_perms(self: &Arc<Self>) -> Result<Value, GatewayError> {
-        let mut applied = Vec::new();
-        let mut needs_review = Vec::new();
-        for u in self.check_updates().await? {
-            let UpdateStatus::UpdateAvailable { id, .. } = u else {
-                continue;
-            };
-            let diff = self.preview_with_force(&id, None, false).await?;
-            if diff.requires_individual_confirmation {
-                self.discard_staged(&id);
-                needs_review.push(
-                    json!({"id": id, "added": diff.added, "kind_escalated": diff.kind_escalated}),
-                );
-            } else {
-                applied.push(self.apply_staged(&id, &diff.new_combined_sha256).await?);
-            }
-        }
-        Ok(json!({"applied": applied, "needs_review": needs_review}))
-    }
 }
 
 type R<T> = Result<Json<T>, AdminError>;
@@ -746,17 +692,9 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
         .route(zenpie_api::paths::INSTALL, post(install_preview))
         .route("/api/v1/plugins/{id}/update/preview", post(update_preview))
         .route("/api/v1/plugins/{id}/update/apply", post(update_apply))
-        .route(
-            "/api/v1/plugins/{id}/update/staged",
-            axum::routing::delete(discard_staged_route),
-        )
         .route("/api/v1/plugins/{id}/rollback", post(rollback_route))
         .route("/api/v1/plugins/{id}/pin", post(pin_route))
         .route("/api/v1/plugins/{id}/unpin", post(unpin_route))
-        .route(
-            "/api/v1/plugins/{id}/rebind-source",
-            post(rebind_source_route),
-        )
         .route(
             "/api/v1/plugins/{id}/activate-exclusive",
             post(activate_exclusive_route),
@@ -784,7 +722,7 @@ async fn list_sources(State(s): State<Arc<Shared>>) -> R<Sources> {
 struct AddSourceReq {
     id: String,
     repository: String,
-    #[serde(default)]
+    #[deser(default)]
     index_url: Option<String>,
 }
 
@@ -803,9 +741,9 @@ async fn remove_source(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String
 
 #[derive(Deserialize, Default)]
 struct CatalogQuery {
-    #[serde(default)]
+    #[deser(default)]
     source: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     mark_seen: bool,
 }
 
@@ -843,13 +781,13 @@ async fn sync_route(
 
 #[derive(Deserialize)]
 struct InstallReq {
-    #[serde(default)]
+    #[deser(default)]
     id: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     source: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     repository: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     release_api_url: Option<String>,
 }
 
@@ -883,7 +821,7 @@ async fn update_preview(
 #[derive(Deserialize)]
 struct ApplyReq {
     expected_combined_sha256: String,
-    #[serde(default)]
+    #[deser(default)]
     enable: Option<bool>,
 }
 
@@ -896,28 +834,6 @@ async fn update_apply(
         s.apply_staged_unified(&id, &r.expected_combined_sha256, r.enable)
             .await?,
     ))
-}
-
-async fn discard_staged_route(
-    State(s): State<Arc<Shared>>,
-    UrlPath(id): UrlPath<String>,
-) -> R<Value> {
-    s.discard_staged_unified(&id);
-    Ok(Json(json!({"ok": true})))
-}
-
-async fn rebind_source_route(
-    State(s): State<Arc<Shared>>,
-    UrlPath(id): UrlPath<String>,
-) -> R<RebindSourceResult> {
-    let source_id = if s.is_local_plugin(&id)
-        && let Some(host) = &s.local_host
-    {
-        host.rebind_plugin_to_registry_source(&id).map_err(de)?
-    } else {
-        s.rebind_plugin_source(&id)?
-    };
-    Ok(Json(RebindSourceResult { source_id }))
 }
 
 async fn rollback_route(State(s): State<Arc<Shared>>, UrlPath(id): UrlPath<String>) -> R<Value> {

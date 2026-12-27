@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
 use zenpie_agent::SKILL_MANIFEST;
 pub use zenpie_api::AgentPrivateState;
+use zenpie_x::json::Value;
 
 pub use zenpie_x::{default_os_config_dir, strip_jsonc as strip_jsonc_comments};
 

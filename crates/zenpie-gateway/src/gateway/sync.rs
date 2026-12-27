@@ -9,12 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde_json::json;
 use zenpie_api::{
     SyncConfigDto, SyncConfigUpdateResponse, SyncConflictItem,
     SyncConflictPolicy as ApiSyncConflictPolicy, SyncGatewaySnapshot, SyncPullResult,
     SyncPushResult, SyncResolutionChoice, SyncStatus, SyncTestRequest, SyncTestResult,
 };
+use zenpie_x::json::json;
 use zenpie_x::sync::plan::parse_repo_slug;
 use zenpie_x::sync::{
     ConflictEntry, ConflictResolution, PathContext, SecretsEnvelope, SyncConfig,
@@ -36,7 +36,7 @@ const TOMBSTONE_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
 const MAX_MANIFEST_TOMBSTONES: usize = 256;
 const SECRETS_FILE: &str = "secrets/secrets.enc.json";
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, deser::Serialize, deser::Deserialize)]
 struct ResolutionPin {
     local_hash: Option<String>,
     remote_hash: Option<String>,

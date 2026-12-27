@@ -597,19 +597,6 @@ pub async fn dispatch_command(
             }
             Err(e) => send_err(tx, e),
         },
-        Command::SwitchPluginToRegistrySource { id, host: h } => {
-            tracing::debug!(plugin = %id, host = ?h, "rebinding plugin to subscribed registry source");
-            match rt.plugins.rebind_plugin_source(&id, h).await {
-                Ok(source_id) => {
-                    send_notice(
-                        tx,
-                        format!("已将 {id} 切换回 {source_id} 插件来源，可立即检测更新"),
-                    );
-                    push_plugins_local(&rt.plugins, false, tx).await;
-                }
-                Err(e) => send_err(tx, format!("切换 {id} 插件来源失败：{e}")),
-            }
-        }
         Command::ReloadPlugin { id, host: h } => match rt.plugins.reload_plugin(&id, h).await {
             Ok(()) => finish_plugin_op(rt, tx, &id, format!("已重新加载插件 {id}"), true).await,
             Err(e) => send_err(tx, e),

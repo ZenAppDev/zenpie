@@ -3,12 +3,12 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use serde_json::{Value, json};
 use zenpie_api::{MiddlewareErrorPolicy, PipelineSurface};
 use zenpie_core::config::MiddlewareConfigRecord;
 use zenpie_host::Slot;
 use zenpie_host::bus::CallContext;
 use zenpie_host::wasm::{Body, unwrap_result};
+use zenpie_x::json::{Value, json};
 
 use super::{
     MAX_META_BYTES, MAX_REWRITTEN_REQUEST_BYTES, MiddlewareContext, OnRequestOutcome,
@@ -18,9 +18,9 @@ use super::{
     parse_wire_headers,
 };
 
-#[derive(serde::Deserialize)]
+#[derive(deser::Deserialize)]
 struct ModelOnlyEnvelope<'a> {
-    #[serde(default, borrow)]
+    #[deser(default, as = Option<deser::adapters::Borrowed>)]
     model: Option<std::borrow::Cow<'a, str>>,
 }
 

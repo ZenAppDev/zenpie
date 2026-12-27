@@ -1,20 +1,20 @@
-use serde_json::{Value, json};
 use zenpie_api::{
     AdoptExternalSkillRequest, AdoptExternalSkillResult, AgentContextCapRequest, AgentLabelEntry,
     AgentLaunchCmdResponse, AgentProbePendingRequest, AgentProbePendingResponse,
     AgentRollbackRequest, AgentRollbackResponse, AgentRowDto, AgentSyncPolicy,
     CatalogIconsResponse, CliInstallInfoDto, ExternalSkill, ExternalSkillCleanupRequest,
     HubMcpPrepareAddRequest, HubMcpPrepareUpdateRequest, HubProviderStdDeleteRequest,
-    HubProviderStdSaveRequest, HubRouterSaveRequest, InferenceModelItem, InstallRecommendedRequest,
+    HubProviderStdSaveRequest, HubRouterSaveRequest, InstallRecommendedRequest,
     LocalImportProbeRequest, MatrixCapability, MatrixRowDto, MatrixSnapshotDto, McpServerInfo,
     OAuthLoopbackPollResponse, OAuthLoopbackStartRequest, OAuthLoopbackStartResponse,
     OtaApplyRequest, OtaCheckResponse, OtaDownloadRequest, OtaPreferencesDto, OtaSnapshotDto,
     ProbedLocalImport, ProviderFinishLocalImportRequest, RepositorySkillsDto,
     SafeBatchUpdateResult, SaveAgentPolicyResponse, SaveMatrixBatchRequest, SearchPage,
     SetAutostartRequest, SkillReviewDto, SkillsBatchInstallRequest, SkillsBatchInstallResponse,
-    SkillsConfirmRequest, SkillsDiscoverRequest, SkillsReviewRequest, SkillsSearchRequest,
-    SystemInfoDto, paths,
+    SkillsConfirmRequest, SkillsDiscoverRequest, SkillsReviewRequest, SkillsSafeUpdateResponse,
+    SkillsSearchRequest, SystemInfoDto, paths,
 };
+use zenpie_x::json::{Value, json};
 
 use super::{AdminClient, ClientError, encode_query};
 
@@ -46,10 +46,6 @@ impl AdminClient {
             None => base,
         };
         self.get(&path).await
-    }
-
-    pub async fn models_detailed(&self) -> Result<Vec<InferenceModelItem>, ClientError> {
-        self.get(paths::MODELS_DETAILED).await
     }
 
     pub async fn agents(&self) -> Result<Vec<AgentRowDto>, ClientError> {
@@ -258,6 +254,15 @@ impl AdminClient {
         self.post(paths::HUB_ROUTER_SAVE, req).await
     }
 
+    pub async fn update_skills_safe(&self) -> Result<SkillsSafeUpdateResponse, ClientError> {
+        self.post_with_timeout(
+            paths::SKILLS_UPDATE_SAFE,
+            &json!({}),
+            std::time::Duration::from_secs(180),
+        )
+        .await
+    }
+
     pub async fn ota_status(&self) -> Result<OtaSnapshotDto, ClientError> {
         self.get(paths::OTA_STATUS).await
     }
@@ -277,15 +282,16 @@ impl AdminClient {
         &self,
         req: &OtaDownloadRequest,
     ) -> Result<OtaSnapshotDto, ClientError> {
-        self.post(paths::OTA_DOWNLOAD, req).await
+        self.post_with_timeout(
+            paths::OTA_DOWNLOAD,
+            req,
+            std::time::Duration::from_secs(600),
+        )
+        .await
     }
 
     pub async fn ota_apply(&self, req: &OtaApplyRequest) -> Result<Value, ClientError> {
         self.post(paths::OTA_APPLY, req).await
-    }
-
-    pub async fn get_prefs(&self) -> Result<Value, ClientError> {
-        self.get(paths::PREFS).await
     }
 
     pub async fn put_prefs(&self, prefs: &Value) -> Result<Value, ClientError> {

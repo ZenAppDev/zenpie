@@ -17,10 +17,10 @@ use desktop_model::matrix::paste::{
 use desktop_model::pages::Status;
 use desktop_model::session::Command;
 use desktop_model::tokens::{Palette, type_scale};
-use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
+use zenpie_api::json::{Map, Value, json};
 use zenpie_api::{RepositorySkillsDto, SkillReviewDto};
 use zenpie_decl::{ActionSpec, PluginUiDescribe};
 

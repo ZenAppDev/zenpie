@@ -2,7 +2,7 @@ pub mod uri;
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 use zenpie_api::{NetworkZone, RequestTrace, TraceHop};
 
 use crate::client::NodeTrace;
@@ -51,12 +51,12 @@ pub struct DesktopNodeRecord {
     pub id: String,
     pub name: String,
     pub zone: NetworkZone,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub env: Option<String>,
     pub inference_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub admin_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub admin_key: Option<String>,
 }
 
@@ -81,7 +81,7 @@ impl DesktopNodeStore {
         Ok(zenpie_x::json::from_slice(&std::fs::read(&self.path)?)?)
     }
     pub fn save(&self, records: &[DesktopNodeRecord]) -> Result<(), FederationError> {
-        zenpie_x::atomic_write_restricted(&self.path, &zenpie_x::json::to_vec_pretty(records)?)?;
+        zenpie_x::atomic_write_restricted(&self.path, &zenpie_x::json::to_vec_pretty(&records)?)?;
         Ok(())
     }
     pub fn upsert(

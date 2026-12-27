@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 use crate::{Capabilities, Cardinality, Manifest, PluginKind, Slot};
 
@@ -26,7 +26,7 @@ pub struct TrustRecord {
     pub source: String,
     pub sha256: String,
     pub kind: PluginKind,
-    #[serde(default)]
+    #[deser(default)]
     pub capabilities: Capabilities,
 }
 
@@ -45,7 +45,7 @@ impl TrustRecord {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustLedger {
-    #[serde(default)]
+    #[deser(default)]
     plugins: BTreeMap<String, TrustRecord>,
 }
 
@@ -99,11 +99,11 @@ impl TrustLedger {
     }
 
     pub fn from_toml(text: &str) -> Result<Self, String> {
-        toml_edit::de::from_str(text).map_err(|e| e.to_string())
+        zenpie_x::toml_codec::from_str(text)
     }
 
     pub fn to_toml(&self) -> Result<String, String> {
-        toml_edit::ser::to_string_pretty(self).map_err(|e| e.to_string())
+        zenpie_x::toml_codec::to_string_pretty(self)
     }
 
     pub fn load_file(path: &std::path::Path) -> Result<Self, String> {
@@ -203,7 +203,7 @@ pub enum PendingReason {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct CapabilityDelta {
     pub http_allow_hosts: Vec<String>,
     pub allow_private_network: bool,
@@ -366,7 +366,6 @@ pub struct GateEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GateReport {
     pub entries: Vec<GateEntry>,
-    pub missing_active: Vec<String>,
 }
 
 impl GateReport {
@@ -419,17 +418,7 @@ pub fn gate(
         })
         .collect();
 
-    let installed: BTreeSet<&str> = candidates.iter().map(Candidate::id).collect();
-    let missing_active = active
-        .iter()
-        .filter(|id| !installed.contains(id.as_str()))
-        .cloned()
-        .collect();
-
-    GateReport {
-        entries,
-        missing_active,
-    }
+    GateReport { entries }
 }
 
 fn decide(

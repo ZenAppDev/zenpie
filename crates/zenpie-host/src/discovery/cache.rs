@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 use zenpie_x::SingleFlight;
 
@@ -20,7 +20,7 @@ use super::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FetchOutcome {
     Fetched,
@@ -32,19 +32,19 @@ pub enum FetchOutcome {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct IndexCache {
     etag: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     index: Option<RegistryIndex>,
-    #[serde(default)]
+    #[deser(default)]
     revision: u64,
     fetched_at: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     rate_limit_until: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct DetailCache {
     etag: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     detail: Option<PluginDetailIndex>,
     fetched_at: u64,
 }
@@ -62,7 +62,7 @@ fn detail_cache_path(cache_dir: &Path, source: &str, plugin_id: &str) -> PathBuf
 }
 
 async fn read_bounded_bytes(
-    mut resp: reqwest::Response,
+    mut resp: zenpie_x::http::Response,
     max_bytes: u64,
     url: &str,
 ) -> Result<Vec<u8>, DiscoveryError> {
@@ -132,7 +132,7 @@ pub fn read_cached_index(
 }
 
 pub async fn fetch_plugin_detail(
-    client: &reqwest::Client,
+    client: &zenpie_x::http::Client,
     source: &Source,
     entry: &RegistryEntry,
     cache_dir: &Path,
@@ -220,7 +220,7 @@ pub struct IndexSyncCoordinator {
 impl IndexSyncCoordinator {
     pub async fn sync_source(
         &self,
-        client: &reqwest::Client,
+        client: &zenpie_x::http::Client,
         source: &Source,
         cache_dir: &Path,
         now: u64,
@@ -248,7 +248,7 @@ impl IndexSyncCoordinator {
     }
 }
 
-fn header_u64(resp: &reqwest::Response, name: &str) -> Option<u64> {
+fn header_u64(resp: &zenpie_x::http::Response, name: &str) -> Option<u64> {
     resp.headers()
         .get(name)
         .and_then(|v| v.to_str().ok())
@@ -256,7 +256,7 @@ fn header_u64(resp: &reqwest::Response, name: &str) -> Option<u64> {
 }
 
 async fn fetch_index_inner(
-    client: &reqwest::Client,
+    client: &zenpie_x::http::Client,
     source: &Source,
     cache_dir: &Path,
     now: u64,
@@ -355,9 +355,9 @@ async fn fetch_index_inner(
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoverySeen {
-    #[serde(default = "seen_schema")]
+    #[deser(default = seen_schema())]
     pub schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     pub sources: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -416,11 +416,11 @@ pub fn mark_seen_state(
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateSummaryCache {
-    #[serde(default = "seen_schema")]
+    #[deser(default = seen_schema())]
     pub schema_version: u32,
     pub fingerprint: String,
     pub computed_at: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub updates: Vec<UpdateStatus>,
 }
 
@@ -542,7 +542,7 @@ impl UpdateSummaryCache {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PackageLruIndex {
-    #[serde(default)]
+    #[deser(default)]
     entries: BTreeMap<String, (u64, u64)>,
 }
 
@@ -643,7 +643,7 @@ pub fn package_cache_put(
 }
 
 pub async fn download_cached(
-    client: &reqwest::Client,
+    client: &zenpie_x::http::Client,
     url: &str,
     expected_sha256: &str,
     cache_dir: &Path,

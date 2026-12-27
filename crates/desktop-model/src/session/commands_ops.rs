@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -436,7 +437,7 @@ pub async fn dispatch_ops_command(
         },
         Command::SetUpdatePrefs(prefs) => {
             let dto = crate::updater::ota_prefs_to_dto(&prefs);
-            match rt.admin.ota_set_prefs(&dto).await {
+            match rt.local_admin.ota_set_prefs(&dto).await {
                 Ok(snap_dto) => {
                     let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(snap_dto)));
                     send_notice(tx, "更新偏好已保存");
@@ -444,8 +445,8 @@ pub async fn dispatch_ops_command(
                 Err(e) => send_err(tx, e),
             }
         }
-        Command::OtaCheck => dispatch_ota_check(rt, tx).await,
-        Command::OtaDownload(offer) => dispatch_ota_download(rt, offer, tx).await,
+        Command::OtaCheck => dispatch_ota_check(rt, tx),
+        Command::OtaDownload(offer) => dispatch_ota_download(rt, offer, tx),
         Command::OtaRestartAndApply => return dispatch_ota_restart(rt, tx).await,
         Command::LoadUsageSummary(query) => {
             set_active_usage_summary_query(query.clone());
@@ -669,42 +670,155 @@ async fn dispatch_copy_launch_cmd(
     }
 }
 
-async fn dispatch_ota_check(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
-    match rt.admin.ota_check().await {
-        Ok(resp) => {
-            let snap = crate::updater::ota_snapshot_from_dto(resp.snapshot);
-            let feedback = resp
-                .notice
-                .map(Update::Notice)
-                .or_else(|| manual_ota_check_feedback(&snap.state, false));
-            let _ = tx.send(Update::Ota(snap));
-            if let Some(msg) = feedback {
-                let _ = tx.send(msg);
-            }
-        }
-        Err(e) => send_err(tx, format!("检查更新失败：{e}")),
+struct OtaActionGuard(Arc<AtomicBool>);
+
+impl Drop for OtaActionGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
-async fn dispatch_ota_download(
-    rt: &mut WorkspaceRuntime,
+fn spawn_local_ota_event_tap(
+    admin: crate::client::AdminClient,
+    tx: UnboundedSender<Update>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let Ok(mut stream) = admin.events().await else {
+            return;
+        };
+        while let Some(Ok(ev)) = stream.next().await {
+            if ev.event == "ota.updated"
+                && let Ok(dto) = zenpie_x::json::from_value::<zenpie_api::OtaSnapshotDto>(ev.data)
+            {
+                let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(dto)));
+            }
+        }
+    })
+}
+
+async fn apply_ready_ota_gui(admin: &crate::client::AdminClient, tx: &UnboundedSender<Update>) {
+    send_notice(tx, "更新包已校验完成，正在重启并安装…");
+    let req = OtaApplyRequest {
+        relaunch_mode: Some("gui".into()),
+    };
+    match admin.ota_apply(&req).await {
+        Ok(_) => {
+            crate::updater::set_ota_apply_in_progress(true);
+            let _ = tx.send(Update::QuitApp);
+        }
+        Err(e) => send_err(tx, format!("重启更新失败：{e}")),
+    }
+}
+
+fn dispatch_ota_check(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
+    if rt.ota_action_in_flight.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let guard = OtaActionGuard(Arc::clone(&rt.ota_action_in_flight));
+    let admin = rt.local_admin.clone();
+    let tx = tx.clone();
+    let need_tap = !rt.active_workspace.is_local();
+    tokio::spawn(async move {
+        let _guard = guard;
+        let tap = need_tap.then(|| spawn_local_ota_event_tap(admin.clone(), tx.clone()));
+        let resp = match admin.ota_check().await {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(h) = tap {
+                    h.abort();
+                }
+                send_err(&tx, format!("检查更新失败：{e}"));
+                return;
+            }
+        };
+        let mut snap = crate::updater::ota_snapshot_from_dto(resp.snapshot);
+        let _ = tx.send(Update::Ota(snap.clone()));
+        if let zenpie_x::ota::UpdateState::Available(offer) = snap.state.clone() {
+            send_notice(
+                &tx,
+                format!(
+                    "发现新版本 v{}，正在自动下载并安装…",
+                    offer.version.trim_start_matches('v')
+                ),
+            );
+            let Ok(offer_val) = zenpie_x::json::to_value(offer) else {
+                if let Some(h) = tap {
+                    h.abort();
+                }
+                send_err(&tx, "序列化更新版本信息失败");
+                return;
+            };
+            match admin
+                .ota_download(&OtaDownloadRequest { offer: offer_val })
+                .await
+            {
+                Ok(dl_dto) => {
+                    snap = crate::updater::ota_snapshot_from_dto(dl_dto);
+                    let _ = tx.send(Update::Ota(snap.clone()));
+                }
+                Err(e) => {
+                    if let Some(h) = tap {
+                        h.abort();
+                    }
+                    send_err(&tx, format!("下载更新失败：{e}"));
+                    return;
+                }
+            }
+        }
+        if let Some(h) = tap {
+            h.abort();
+        }
+        if matches!(snap.state, zenpie_x::ota::UpdateState::Ready(_)) {
+            apply_ready_ota_gui(&admin, &tx).await;
+            return;
+        }
+        let feedback = resp
+            .notice
+            .map(Update::Notice)
+            .or_else(|| manual_ota_check_feedback(&snap.state, false));
+        if let Some(msg) = feedback {
+            let _ = tx.send(msg);
+        }
+    });
+}
+
+fn dispatch_ota_download(
+    rt: &WorkspaceRuntime,
     offer: zenpie_x::ota::ReleaseOffer,
     tx: &UnboundedSender<Update>,
 ) {
-    let Ok(offer_val) = zenpie_x::json::to_value(offer) else {
-        send_err(tx, "序列化更新版本信息失败");
+    if rt.ota_action_in_flight.swap(true, Ordering::AcqRel) {
         return;
-    };
-    match rt
-        .admin
-        .ota_download(&OtaDownloadRequest { offer: offer_val })
-        .await
-    {
-        Ok(snap_dto) => {
-            let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(snap_dto)));
-        }
-        Err(e) => send_err(tx, format!("下载更新失败：{e}")),
     }
+    let guard = OtaActionGuard(Arc::clone(&rt.ota_action_in_flight));
+    let admin = rt.local_admin.clone();
+    let tx = tx.clone();
+    let need_tap = !rt.active_workspace.is_local();
+    tokio::spawn(async move {
+        let _guard = guard;
+        let Ok(offer_val) = zenpie_x::json::to_value(offer) else {
+            send_err(&tx, "序列化更新版本信息失败");
+            return;
+        };
+        let tap = need_tap.then(|| spawn_local_ota_event_tap(admin.clone(), tx.clone()));
+        let res = admin
+            .ota_download(&OtaDownloadRequest { offer: offer_val })
+            .await;
+        if let Some(h) = tap {
+            h.abort();
+        }
+        match res {
+            Ok(snap_dto) => {
+                let snap = crate::updater::ota_snapshot_from_dto(snap_dto);
+                let ready = matches!(snap.state, zenpie_x::ota::UpdateState::Ready(_));
+                let _ = tx.send(Update::Ota(snap));
+                if ready {
+                    apply_ready_ota_gui(&admin, &tx).await;
+                }
+            }
+            Err(e) => send_err(&tx, format!("下载更新失败：{e}")),
+        }
+    });
 }
 
 async fn dispatch_ota_restart(
@@ -714,10 +828,9 @@ async fn dispatch_ota_restart(
     let req = OtaApplyRequest {
         relaunch_mode: Some("gui".into()),
     };
-    match rt.admin.ota_apply(&req).await {
+    match rt.local_admin.ota_apply(&req).await {
         Ok(_) => {
             crate::updater::set_ota_apply_in_progress(true);
-            rt.restarting_for_update = true;
             let _ = tx.send(Update::QuitApp);
             CommandFlow::Break
         }

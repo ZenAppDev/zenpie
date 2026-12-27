@@ -5,9 +5,9 @@ pub mod tool_groups;
 
 use std::collections::BTreeSet;
 
-use serde_json::{Value, json};
 use zenpie_api::{MatrixCapability, MatrixRowDto, PeerHealth, PeerInfo, ReflectedToolInfo};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
+use zenpie_x::json::{Value, json};
 
 use self::catalog::non_empty_or;
 use self::tool_groups::plugin_tools_for;

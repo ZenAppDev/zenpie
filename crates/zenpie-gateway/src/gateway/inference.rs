@@ -39,8 +39,8 @@ pub(super) fn rewrite_model_only_body(
 }
 use crate::gateway::Json;
 use axum::Router;
-use serde_json::{Value, json};
 use zenpie_api::paths;
+use zenpie_x::json::{Value, json};
 
 pub(crate) use self::auth::Caller;
 use self::auth::{attach_request_id, authenticate_for, check_federation_headers_for, error_for};

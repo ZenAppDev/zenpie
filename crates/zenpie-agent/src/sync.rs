@@ -365,7 +365,7 @@ impl SyncExecutor {
                     format,
                     edits,
                 } => {
-                    let mut batch: Vec<(&[String], Option<&serde_json::Value>)> = edits
+                    let mut batch: Vec<(&[String], Option<&zenpie_x::json::Value>)> = edits
                         .iter()
                         .map(|e| (e.keys.as_slice(), e.value.as_ref()))
                         .collect();

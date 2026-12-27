@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use serde_json::{Value, json};
 use zenpie_host::bus::{ErrorCode, PluginError};
 use zenpie_host::wasm::{KeyOutcome, KeyPoolRegistry};
+use zenpie_x::json::{Value, json};
 
 use super::{
     OAUTH_ACTION_BUDGET, OAuthCommit, OAuthPatchGuard, commit_oauth_credential_and_meta,

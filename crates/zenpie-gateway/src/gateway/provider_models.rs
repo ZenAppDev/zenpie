@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::gateway::Json;
+use crate::gateway::Query;
 use axum::Router;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use deser::Deserialize;
 use zenpie_api::{
     ProviderModelFetchStatus, ProviderModelItem, ProviderModelsResponse,
     RefreshProviderModelsRequest, UpdateProviderCustomModelsRequest,
@@ -23,6 +23,7 @@ use zenpie_core::config::{ModelSelectionMode, ProviderModelSelection};
 use zenpie_host::Slot;
 use zenpie_host::bus::CallContext;
 use zenpie_host::wasm::unwrap_result;
+use zenpie_x::json::{Value, json};
 use zenpie_x::now_unix_secs;
 
 pub(crate) use self::catalog_plugin::query_catalog_pricing;
@@ -577,7 +578,7 @@ async fn get_provider_models(State(s): State<Arc<Shared>>) -> Json<ProviderModel
 
 #[derive(Debug, Default, Deserialize)]
 struct RefreshProviderModelsQuery {
-    #[serde(default)]
+    #[deser(default)]
     force: Option<bool>,
 }
 

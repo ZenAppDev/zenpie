@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
 use zenpie_api::{
     InferenceModelItem, PoolStatus, ProviderModelFetchStatus, ProviderModelItem,
     ProviderModelsEntry, ProviderModelsResponse,
 };
+use zenpie_x::json::Value;
 
 pub use zenpie_x::protocol::{is_pure_passthrough_protocols, normalize_protocol};
 

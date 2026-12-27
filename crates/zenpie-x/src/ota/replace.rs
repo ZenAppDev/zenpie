@@ -554,7 +554,6 @@ fn cleanup_backups(backed_up: &[(PathBuf, PathBuf, bool)]) {
 
 #[derive(Debug)]
 pub struct ArmedReplacer {
-    pub artifact: PathBuf,
     _keep_stdin: Option<ChildStdin>,
     _child: Option<Child>,
 }
@@ -639,7 +638,6 @@ pub fn spawn_apply_helper(
     }
 
     Ok(ArmedReplacer {
-        artifact: helper_path,
         _keep_stdin: child.stdin.take(),
         _child: Some(child),
     })

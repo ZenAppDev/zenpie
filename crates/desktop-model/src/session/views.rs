@@ -216,12 +216,15 @@ pub fn open_directory_in_explorer(dir: &Path) -> Result<(), String> {
 }
 
 fn parse_status_view_owned(
-    mut raw: serde_json::Value,
+    mut raw: zenpie_x::json::Value,
     fallback: Option<&StatusView>,
 ) -> Option<StatusView> {
     if let Some(nested) = raw
         .as_object_mut()
-        .filter(|m| m.get("status").is_some_and(serde_json::Value::is_object))
+        .filter(|m| {
+            m.get("status")
+                .is_some_and(zenpie_x::json::Value::is_object)
+        })
         .and_then(|m| m.remove("status"))
         && let Ok(view) = zenpie_x::json::from_value::<StatusView>(nested)
         && (view.summary.is_some() || !view.items.is_empty() || !view.notices.is_empty())
@@ -239,17 +242,20 @@ fn parse_status_view_owned(
     fallback.cloned()
 }
 
-pub fn build_plugin_action_call(action_id: &str, payload: serde_json::Value) -> serde_json::Value {
+pub fn build_plugin_action_call(
+    action_id: &str,
+    payload: zenpie_x::json::Value,
+) -> zenpie_x::json::Value {
     match payload {
-        serde_json::Value::Object(mut map) => {
+        zenpie_x::json::Value::Object(mut map) => {
             map.insert(
                 "action".into(),
-                serde_json::Value::String(action_id.to_string()),
+                zenpie_x::json::Value::String(action_id.to_string()),
             );
-            serde_json::Value::Object(map)
+            zenpie_x::json::Value::Object(map)
         }
-        serde_json::Value::Null => serde_json::json!({ "action": action_id }),
-        other => serde_json::json!({ "action": action_id, "payload": other }),
+        zenpie_x::json::Value::Null => zenpie_x::json::json!({ "action": action_id }),
+        other => zenpie_x::json::json!({ "action": action_id, "payload": other }),
     }
 }
 
@@ -261,8 +267,8 @@ pub async fn fetch_plugin_ui(
     admin: &AdminClient,
     plugin_id: &str,
 ) -> (Option<PluginUiDescribe>, Option<StatusView>, Option<String>) {
-    let desc_args = serde_json::json!({ "module": "default" });
-    let render_args = serde_json::json!({ "module": "default", "query": {} });
+    let desc_args = zenpie_x::json::json!({ "module": "default" });
+    let render_args = zenpie_x::json::json!({ "module": "default", "query": {} });
     let (describe_res, render_res) = tokio::join!(
         admin.plugin_ui_call(plugin_id, "describe", &desc_args),
         admin.plugin_ui_call(plugin_id, "render-view", &render_args),

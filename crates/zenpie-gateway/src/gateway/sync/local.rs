@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use serde_json::{Map, Value, json};
+use zenpie_x::json::{Map, Value, json};
 use zenpie_x::sync::paths::is_safe_sync_segment;
 use zenpie_x::sync::{
     PathContext, SyncConfig, SyncError, SyncManifest, SyncState, canonical_json_bytes,

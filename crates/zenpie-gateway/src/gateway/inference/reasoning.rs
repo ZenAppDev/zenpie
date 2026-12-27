@@ -1,7 +1,7 @@
 use axum::body::Bytes;
 use axum::http::HeaderMap;
-use serde_json::{Value, json};
 use zenpie_host::bus::CallContext;
+use zenpie_x::json::{Value, json};
 
 use super::contains_subslice;
 use super::route_resolve::collect_forward_headers;

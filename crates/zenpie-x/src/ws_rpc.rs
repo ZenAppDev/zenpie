@@ -2,28 +2,34 @@ use std::io::{Read, Write};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use bytes::{Buf, BytesMut};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use futures_util::{SinkExt, StreamExt};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::client::ClientRequestBuilder;
-use tokio_tungstenite::tungstenite::http::Uri;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::tungstenite::{Error as WsError, Message};
-use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, client_async_tls_with_config};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use zenpie_api::{
     ADMIN_HEADER, ApiError, WS_ENVELOPE_GZIP, WS_ENVELOPE_RAW, WS_MAX_FRAME_BYTES, WsClientFrame,
     WsServerFrame, decode_ws_server_frame, encode_ws_client_frame, paths,
 };
 
+use crate::http::MaybeTlsStream;
+use crate::url::Url;
+
 const MIN_COMPRESS_BYTES: usize = 1024;
-const MAX_CONNECT_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HANDSHAKE_HEADER_BYTES: usize = 16 * 1024;
 
 static WS_TLS_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
 
-pub type AdminWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WsMessage {
+    Text(String),
+    Binary(Vec<u8>),
+    Ping(Vec<u8>),
+    Pong(Vec<u8>),
+    Close,
+}
+
+pub type AdminWsStream = WsStream<MaybeTlsStream>;
 
 #[derive(Debug)]
 pub enum WsDialError {
@@ -47,6 +53,249 @@ impl std::fmt::Display for WsDialError {
 }
 
 impl std::error::Error for WsDialError {}
+
+pub struct WsReader<R> {
+    io: R,
+    buf: BytesMut,
+    max_frame_bytes: usize,
+    expect_masked: bool,
+}
+
+pub struct WsWriter<W> {
+    io: W,
+    mask_outgoing: bool,
+}
+
+pub struct WsStream<S> {
+    reader: WsReader<ReadHalf<S>>,
+    writer: WsWriter<WriteHalf<S>>,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> WsStream<S> {
+    pub fn client(io: S, initial_buf: BytesMut, max_frame_bytes: usize) -> Self {
+        let (r, w) = tokio::io::split(io);
+        Self {
+            reader: WsReader {
+                io: r,
+                buf: initial_buf,
+                max_frame_bytes,
+                expect_masked: false,
+            },
+            writer: WsWriter {
+                io: w,
+                mask_outgoing: true,
+            },
+        }
+    }
+
+    pub fn server(io: S, max_frame_bytes: usize) -> Self {
+        let (r, w) = tokio::io::split(io);
+        Self {
+            reader: WsReader {
+                io: r,
+                buf: BytesMut::new(),
+                max_frame_bytes,
+                expect_masked: true,
+            },
+            writer: WsWriter {
+                io: w,
+                mask_outgoing: false,
+            },
+        }
+    }
+
+    pub fn split(self) -> (WsWriter<WriteHalf<S>>, WsReader<ReadHalf<S>>) {
+        (self.writer, self.reader)
+    }
+
+    pub async fn send(&mut self, msg: WsMessage) -> Result<(), String> {
+        self.writer.send(msg).await
+    }
+
+    pub async fn recv(&mut self) -> Result<Option<WsMessage>, String> {
+        self.reader.recv().await
+    }
+
+    pub async fn close(&mut self) -> Result<(), String> {
+        self.writer.close().await
+    }
+}
+
+impl<W: AsyncWrite + Unpin> WsWriter<W> {
+    pub async fn send(&mut self, msg: WsMessage) -> Result<(), String> {
+        let (opcode, payload): (u8, &[u8]) = match &msg {
+            WsMessage::Text(s) => (0x1, s.as_bytes()),
+            WsMessage::Binary(b) => (0x2, b.as_slice()),
+            WsMessage::Close => (0x8, &[]),
+            WsMessage::Ping(b) => (0x9, b.as_slice()),
+            WsMessage::Pong(b) => (0xA, b.as_slice()),
+        };
+        let len = payload.len();
+        let mut frame = Vec::with_capacity(len + 14);
+        frame.push(0x80 | opcode);
+        let mask_bit = if self.mask_outgoing { 0x80 } else { 0x00 };
+        if len < 126 {
+            frame.push(mask_bit | (len as u8));
+        } else if len <= u16::MAX as usize {
+            frame.push(mask_bit | 126);
+            frame.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            frame.push(mask_bit | 127);
+            frame.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+        if self.mask_outgoing {
+            let mut mask = [0u8; 4];
+            crate::crypto::random_bytes(&mut mask).map_err(|e| e.to_string())?;
+            frame.extend_from_slice(&mask);
+            for (i, &b) in payload.iter().enumerate() {
+                frame.push(b ^ mask[i & 3]);
+            }
+        } else {
+            frame.extend_from_slice(payload);
+        }
+        self.io.write_all(&frame).await.map_err(|e| e.to_string())?;
+        self.io.flush().await.map_err(|e| e.to_string())
+    }
+
+    pub async fn close(&mut self) -> Result<(), String> {
+        let _ = self.send(WsMessage::Close).await;
+        let _ = self.io.shutdown().await;
+        Ok(())
+    }
+}
+
+impl<R: AsyncRead + Unpin> WsReader<R> {
+    async fn read_exact_buf(&mut self, need: usize) -> Result<bool, String> {
+        while self.buf.len() < need {
+            let n = self
+                .io
+                .read_buf(&mut self.buf)
+                .await
+                .map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    async fn read_one_frame(&mut self) -> Result<Option<(bool, u8, Vec<u8>)>, String> {
+        if !self.read_exact_buf(2).await? {
+            if self.buf.is_empty() {
+                return Ok(None);
+            }
+            return Err("unexpected EOF in ws frame header".into());
+        }
+        let b0 = self.buf[0];
+        let b1 = self.buf[1];
+        self.buf.advance(2);
+        let fin = (b0 & 0x80) != 0;
+        let rsv = b0 & 0x70;
+        if rsv != 0 {
+            return Err("unsupported ws reserved bits".into());
+        }
+        let opcode = b0 & 0x0f;
+        let masked = (b1 & 0x80) != 0;
+        if self.expect_masked && !masked {
+            return Err("unmasked client ws frame".into());
+        }
+        let len_code = b1 & 0x7f;
+        let payload_len: usize = match len_code {
+            0..=125 => usize::from(len_code),
+            126 => {
+                if !self.read_exact_buf(2).await? {
+                    return Err("unexpected EOF reading ws length".into());
+                }
+                let raw = [self.buf[0], self.buf[1]];
+                self.buf.advance(2);
+                usize::from(u16::from_be_bytes(raw))
+            }
+            127 => {
+                if !self.read_exact_buf(8).await? {
+                    return Err("unexpected EOF reading ws length".into());
+                }
+                let mut raw = [0u8; 8];
+                raw.copy_from_slice(&self.buf[..8]);
+                self.buf.advance(8);
+                let len64 = u64::from_be_bytes(raw);
+                usize::try_from(len64).map_err(|_| "ws frame length overflow".to_string())?
+            }
+            _ => unreachable!(),
+        };
+        if payload_len > self.max_frame_bytes {
+            return Err("ws frame exceeds max size".into());
+        }
+        let mask = if masked {
+            if !self.read_exact_buf(4).await? {
+                return Err("unexpected EOF reading ws mask".into());
+            }
+            let m = [self.buf[0], self.buf[1], self.buf[2], self.buf[3]];
+            self.buf.advance(4);
+            Some(m)
+        } else {
+            None
+        };
+        if !self.read_exact_buf(payload_len).await? {
+            return Err("unexpected EOF reading ws payload".into());
+        }
+        let mut payload = self.buf.split_to(payload_len).to_vec();
+        if let Some(mask) = mask {
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i & 3];
+            }
+        }
+        Ok(Some((fin, opcode, payload)))
+    }
+
+    pub async fn recv(&mut self) -> Result<Option<WsMessage>, String> {
+        let mut frag_opcode: Option<u8> = None;
+        let mut frag_buf: Vec<u8> = Vec::new();
+        loop {
+            let Some((fin, opcode, payload)) = self.read_one_frame().await? else {
+                return Ok(None);
+            };
+            match opcode {
+                0x8 => return Ok(Some(WsMessage::Close)),
+                0x9 => return Ok(Some(WsMessage::Ping(payload))),
+                0xA => return Ok(Some(WsMessage::Pong(payload))),
+                0x1 | 0x2 => {
+                    if frag_opcode.is_some() {
+                        return Err("unexpected new ws data frame during fragmentation".into());
+                    }
+                    if fin {
+                        return decode_data_message(opcode, payload).map(Some);
+                    }
+                    frag_opcode = Some(opcode);
+                    frag_buf = payload;
+                }
+                0x0 => {
+                    let Some(orig_op) = frag_opcode else {
+                        return Err("unexpected ws continuation frame".into());
+                    };
+                    if frag_buf.len().saturating_add(payload.len()) > self.max_frame_bytes {
+                        return Err("fragmented ws message exceeds max size".into());
+                    }
+                    frag_buf.extend_from_slice(&payload);
+                    if fin {
+                        let full = std::mem::take(&mut frag_buf);
+                        return decode_data_message(orig_op, full).map(Some);
+                    }
+                }
+                _ => return Err(format!("unsupported ws opcode: {opcode}")),
+            }
+        }
+    }
+}
+
+fn decode_data_message(opcode: u8, payload: Vec<u8>) -> Result<WsMessage, String> {
+    if opcode == 0x1 {
+        String::from_utf8(payload)
+            .map(WsMessage::Text)
+            .map_err(|_| "invalid UTF-8 in ws text frame".into())
+    } else {
+        Ok(WsMessage::Binary(payload))
+    }
+}
 
 pub fn pack_wire(raw: Vec<u8>) -> Vec<u8> {
     if raw.len() >= MIN_COMPRESS_BYTES {
@@ -117,119 +366,8 @@ pub fn admin_ws_url(base: &str) -> Result<String, WsDialError> {
     Ok(format!("{ws_base}{}", paths::WS))
 }
 
-async fn connect_via_http_proxy(
-    proxy_url: &str,
-    target_host: &str,
-    target_port: u16,
-) -> Result<TcpStream, WsDialError> {
-    let parsed = reqwest::Url::parse(proxy_url)
-        .map_err(|e| WsDialError::Transport(format!("代理地址不合法：{e}")))?;
-    let proxy_host = parsed
-        .host_str()
-        .ok_or_else(|| WsDialError::Transport("代理地址缺少主机名".into()))?
-        .trim_start_matches('[')
-        .trim_end_matches(']');
-    let proxy_port = parsed.port_or_known_default().unwrap_or(80);
-    let mut stream = TcpStream::connect((proxy_host, proxy_port))
-        .await
-        .map_err(|e| WsDialError::Transport(e.to_string()))?;
-    let _ = stream.set_nodelay(true);
-    let mut req = format!(
-        "CONNECT {target_host}:{target_port} HTTP/1.1\r\nHost: {target_host}:{target_port}\r\n"
-    );
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        let creds = format!(
-            "{}:{}",
-            parsed.username(),
-            parsed.password().unwrap_or_default()
-        );
-        let encoded = crate::base64::encode_standard(creds.as_bytes());
-        req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
-    }
-    req.push_str("\r\n");
-    stream
-        .write_all(req.as_bytes())
-        .await
-        .map_err(|e| WsDialError::Transport(e.to_string()))?;
-    let mut header_buf = Vec::with_capacity(256);
-    let mut byte = [0u8; 1];
-    loop {
-        let n = stream
-            .read(&mut byte)
-            .await
-            .map_err(|e| WsDialError::Transport(e.to_string()))?;
-        if n == 0 {
-            return Err(WsDialError::Transport("代理连接提前关闭".into()));
-        }
-        header_buf.push(byte[0]);
-        if header_buf.ends_with(b"\r\n\r\n") {
-            break;
-        }
-        if header_buf.len() >= MAX_CONNECT_HEADER_BYTES {
-            return Err(WsDialError::Transport("代理响应头过大".into()));
-        }
-    }
-    let header_text = String::from_utf8_lossy(&header_buf);
-    let status_ok = header_text
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .is_some_and(|code| code == "200");
-    if !status_ok {
-        let first = header_text.lines().next().unwrap_or("代理拒绝连接").trim();
-        return Err(WsDialError::Transport(format!("代理隧道建立失败：{first}")));
-    }
-    Ok(stream)
-}
-
-async fn connect_tcp(uri: &Uri, use_proxy: bool) -> Result<TcpStream, WsDialError> {
-    let is_tls = match uri.scheme_str() {
-        Some("wss") => true,
-        Some("ws") => false,
-        _ => return Err(WsDialError::Transport("不支持的 WebSocket 协议".into())),
-    };
-    let host = uri
-        .host()
-        .ok_or_else(|| WsDialError::Transport("服务地址缺少主机名".into()))?;
-    let port = uri.port_u16().unwrap_or(if is_tls { 443 } else { 80 });
-    if use_proxy {
-        let target_http = format!("{}://{host}:{port}/", if is_tls { "https" } else { "http" });
-        let resolved = crate::proxy::resolve_proxy(&crate::proxy::NetworkConfig::default(), None);
-        if let Some(proxy_url) = resolved.raw_proxy_for_url(&target_http)
-            && proxy_url.starts_with("http://")
-        {
-            return connect_via_http_proxy(proxy_url, host, port).await;
-        }
-    }
-    let bare_host = host.trim_start_matches('[').trim_end_matches(']');
-    let stream = TcpStream::connect((bare_host, port))
-        .await
-        .map_err(|e| WsDialError::Transport(e.to_string()))?;
-    let _ = stream.set_nodelay(true);
-    Ok(stream)
-}
-
-fn map_ws_err(err: WsError) -> WsDialError {
-    match err {
-        WsError::Http(resp) => {
-            let status = resp.status().as_u16();
-            if status == 401 {
-                let api_err = resp
-                    .body()
-                    .as_deref()
-                    .and_then(|b| crate::json::from_slice::<ApiError>(b).ok());
-                return WsDialError::Auth {
-                    status,
-                    code: api_err
-                        .as_ref()
-                        .map_or_else(|| "unauthorized".into(), |e| e.code.clone()),
-                    message: api_err.map_or_else(|| "缺少管理密钥或密钥无效".into(), |e| e.message),
-                };
-            }
-            WsDialError::HandshakeStatus(status)
-        }
-        other => WsDialError::Transport(other.to_string()),
-    }
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
 }
 
 pub async fn dial_admin_ws(
@@ -238,21 +376,136 @@ pub async fn dial_admin_ws(
     use_proxy: bool,
     timeout: Duration,
 ) -> Result<AdminWsStream, WsDialError> {
-    let url = admin_ws_url(base)?;
-    let uri: Uri = url
-        .parse()
-        .map_err(|e| WsDialError::Transport(format!("无效的服务地址：{e}")))?;
-    let req = ClientRequestBuilder::new(uri.clone()).with_header(ADMIN_HEADER, admin_key);
-    let ws_cfg = WebSocketConfig::default()
-        .max_message_size(Some(WS_MAX_FRAME_BYTES))
-        .max_frame_size(Some(WS_MAX_FRAME_BYTES));
-    let connector = Connector::Rustls(ws_tls_config()?);
+    let url_str = admin_ws_url(base)?;
+    let parsed =
+        Url::parse(&url_str).map_err(|e| WsDialError::Transport(format!("无效的服务地址：{e}")))?;
+    let is_tls = match parsed.scheme() {
+        "wss" => true,
+        "ws" => false,
+        _ => return Err(WsDialError::Transport("不支持的 WebSocket 协议".into())),
+    };
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| WsDialError::Transport("服务地址缺少主机名".into()))?
+        .to_string();
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if is_tls { 443 } else { 80 });
+    let tls = ws_tls_config()?;
+    let resolved_proxy = use_proxy
+        .then(|| crate::proxy::resolve_proxy(&crate::proxy::NetworkConfig::default(), None));
+    let mut path_and_query = parsed.path().to_string();
+    if let Some(q) = parsed.query() {
+        path_and_query.push('?');
+        path_and_query.push_str(q);
+    }
+    let host_header =
+        if parsed.port().is_some() && parsed.port() != Some(if is_tls { 443 } else { 80 }) {
+            format!("{host}:{port}")
+        } else {
+            host.clone()
+        };
+    let key_owned = admin_key.to_string();
+
     tokio::time::timeout(timeout, async move {
-        let tcp = connect_tcp(&uri, use_proxy).await?;
-        let (stream, _) = client_async_tls_with_config(req, tcp, Some(ws_cfg), Some(connector))
+        let mut stream = crate::http::connect_tunnel_stream(
+            &host,
+            port,
+            is_tls,
+            resolved_proxy.as_ref(),
+            &tls,
+            timeout,
+        )
+        .await
+        .map_err(|e| WsDialError::Transport(e.to_string()))?;
+
+        let mut nonce = [0u8; 16];
+        crate::crypto::random_bytes(&mut nonce)
+            .map_err(|e| WsDialError::Transport(e.to_string()))?;
+        let ws_key = crate::base64::encode_standard(&nonce);
+        let expected_accept = crate::crypto::websocket_accept_key(&ws_key);
+
+        let req = format!(
+            "GET {path_and_query} HTTP/1.1\r\n\
+             Host: {host_header}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: {ws_key}\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             {ADMIN_HEADER}: {key_owned}\r\n\
+             \r\n"
+        );
+        stream
+            .write_all(req.as_bytes())
             .await
-            .map_err(map_ws_err)?;
-        Ok(stream)
+            .map_err(|e| WsDialError::Transport(e.to_string()))?;
+        stream
+            .flush()
+            .await
+            .map_err(|e| WsDialError::Transport(e.to_string()))?;
+
+        let mut buf = BytesMut::with_capacity(1024);
+        let header_end = loop {
+            if let Some(end) = find_header_end(&buf) {
+                break end;
+            }
+            if buf.len() >= MAX_HANDSHAKE_HEADER_BYTES {
+                return Err(WsDialError::Transport("WebSocket 握手响应头过大".into()));
+            }
+            let n = stream
+                .read_buf(&mut buf)
+                .await
+                .map_err(|e| WsDialError::Transport(e.to_string()))?;
+            if n == 0 {
+                return Err(WsDialError::Transport("WebSocket 握手连接提前关闭".into()));
+            }
+        };
+        let header_bytes = buf.split_to(header_end);
+        let header_text = String::from_utf8_lossy(&header_bytes);
+        let mut lines = header_text.split("\r\n");
+        let status_line = lines.next().unwrap_or("");
+        let status: u16 = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| WsDialError::Transport("WebSocket 握手响应无效".into()))?;
+        let mut accept_header: Option<String> = None;
+        let mut content_length: usize = 0;
+        for line in lines {
+            if let Some((name, val)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("sec-websocket-accept") {
+                    accept_header = Some(val.trim().to_string());
+                } else if name.eq_ignore_ascii_case("content-length") {
+                    content_length = val.trim().parse().unwrap_or(0);
+                }
+            }
+        }
+        if status == 401 {
+            let target_len = content_length.min(MAX_HANDSHAKE_HEADER_BYTES);
+            while buf.len() < target_len {
+                let n = stream.read_buf(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+            }
+            let api_err = crate::json::from_slice::<ApiError>(&buf).ok();
+            return Err(WsDialError::Auth {
+                status,
+                code: api_err
+                    .as_ref()
+                    .map_or_else(|| "unauthorized".into(), |e| e.code.clone()),
+                message: api_err.map_or_else(|| "缺少管理密钥或密钥无效".into(), |e| e.message),
+            });
+        }
+        if status != 101 {
+            return Err(WsDialError::HandshakeStatus(status));
+        }
+        if accept_header.as_deref() != Some(expected_accept.as_str()) {
+            return Err(WsDialError::Transport(
+                "WebSocket Sec-WebSocket-Accept 校验失败".into(),
+            ));
+        }
+        Ok(WsStream::client(stream, buf, WS_MAX_FRAME_BYTES))
     })
     .await
     .map_err(|_| WsDialError::Transport("连接管理 WebSocket 超时".into()))?
@@ -275,12 +528,12 @@ pub async fn oneshot_rpc(
             path: path.to_string(),
             body,
         });
-        ws.send(Message::Binary(pack_wire(req_raw).into()))
+        ws.send(WsMessage::Binary(pack_wire(req_raw)))
             .await
-            .map_err(|e| WsDialError::Transport(e.to_string()))?;
-        while let Some(frame) = ws.next().await {
+            .map_err(WsDialError::Transport)?;
+        while let Some(frame) = ws.recv().await.map_err(WsDialError::Transport)? {
             match frame {
-                Ok(Message::Binary(bytes)) => {
+                WsMessage::Binary(bytes) => {
                     let raw = unpack_wire(&bytes).map_err(WsDialError::Transport)?;
                     match decode_ws_server_frame(&raw).map_err(WsDialError::Transport)? {
                         WsServerFrame::Response {
@@ -288,23 +541,22 @@ pub async fn oneshot_rpc(
                             status,
                             body,
                         } => {
-                            let _ = ws.close(None).await;
+                            let _ = ws.close().await;
                             return Ok((status, body));
                         }
                         WsServerFrame::Response { .. } | WsServerFrame::Event { .. } => continue,
                     }
                 }
-                Ok(Message::Ping(payload)) => {
-                    let _ = ws.send(Message::Pong(payload)).await;
+                WsMessage::Ping(payload) => {
+                    let _ = ws.send(WsMessage::Pong(payload)).await;
                 }
-                Ok(Message::Pong(_) | Message::Frame(_)) => continue,
-                Ok(Message::Close(_)) => {
+                WsMessage::Pong(_) => continue,
+                WsMessage::Close => {
                     return Err(WsDialError::Transport("WebSocket 连接已断开".into()));
                 }
-                Ok(Message::Text(_)) => {
+                WsMessage::Text(_) => {
                     return Err(WsDialError::Transport("WebSocket 收到非预期文本帧".into()));
                 }
-                Err(e) => return Err(WsDialError::Transport(e.to_string())),
             }
         }
         Err(WsDialError::Transport("WebSocket 连接已断开".into()))

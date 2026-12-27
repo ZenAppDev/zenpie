@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use serde_json::{Value, json};
 use zenpie_api::PluginState;
+use zenpie_x::json::{Value, json};
 
 use crate::gateway::Shared;
 

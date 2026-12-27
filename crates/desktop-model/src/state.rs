@@ -67,13 +67,13 @@ pub struct LiveMatrix {
     pub models_tab: usize,
     pub mcp_servers: Vec<McpServerInfo>,
     pub reflected_tools: Vec<ReflectedToolInfo>,
-    pub mcp_settings: serde_json::Value,
+    pub mcp_settings: zenpie_x::json::Value,
     pub mcp_test_results: BTreeMap<String, McpServerTestResult>,
     pub pending_delete_mcp: Option<String>,
-    pub router_settings: serde_json::Value,
+    pub router_settings: zenpie_x::json::Value,
     pub router_config: RouterConfigDto,
     pub router_status: Option<RouterStatus>,
-    pub provider_std_settings: serde_json::Value,
+    pub provider_std_settings: zenpie_x::json::Value,
     pub peers: Vec<PeerInfo>,
     pub api_keys: Vec<KeySummary>,
     pub admin_keys: Vec<KeySummary>,
@@ -106,6 +106,7 @@ pub struct LiveMatrix {
     pub remote_catalog: Option<RemoteCatalogSnapshot>,
     pub catalog_syncing: bool,
     pub batch_updating_plugins: bool,
+    pub skills_updating: bool,
     pub updating_plugins: BTreeSet<String>,
     pub storage: Option<StorageStats>,
     pub sync: Option<SyncStatus>,
@@ -123,8 +124,7 @@ pub struct LiveMatrix {
     pub plugin_status_views: BTreeMap<String, StatusView>,
     pub plugin_ui_loading: BTreeSet<String>,
     pub plugin_ui_errors: BTreeMap<String, String>,
-    pub plugin_action_results: BTreeMap<(String, String), serde_json::Value>,
-    pub plugin_action_latest: BTreeMap<String, (String, serde_json::Value)>,
+    pub plugin_action_latest: BTreeMap<String, (String, zenpie_x::json::Value)>,
     pub plugin_action_running: BTreeMap<String, String>,
     pub mcp_curated_meta: McpCuratedCatalogMeta,
     pub mcp_curated_meta_plugin: Option<String>,
@@ -233,13 +233,13 @@ impl LiveMatrix {
             models_tab: 0,
             mcp_servers: vec![],
             reflected_tools: vec![],
-            mcp_settings: serde_json::Value::Null,
+            mcp_settings: zenpie_x::json::Value::Null,
             mcp_test_results: BTreeMap::new(),
             pending_delete_mcp: None,
-            router_settings: serde_json::Value::Null,
+            router_settings: zenpie_x::json::Value::Null,
             router_config: Default::default(),
             router_status: None,
-            provider_std_settings: serde_json::Value::Null,
+            provider_std_settings: zenpie_x::json::Value::Null,
             peers: vec![],
             api_keys: vec![],
             admin_keys: vec![],
@@ -272,6 +272,7 @@ impl LiveMatrix {
             remote_catalog: None,
             catalog_syncing: false,
             batch_updating_plugins: false,
+            skills_updating: false,
             updating_plugins: BTreeSet::new(),
             storage: None,
             sync: None,
@@ -289,7 +290,6 @@ impl LiveMatrix {
             plugin_status_views: BTreeMap::new(),
             plugin_ui_loading: BTreeSet::new(),
             plugin_ui_errors: BTreeMap::new(),
-            plugin_action_results: BTreeMap::new(),
             plugin_action_latest: BTreeMap::new(),
             plugin_action_running: BTreeMap::new(),
             mcp_curated_meta: Default::default(),
@@ -599,9 +599,7 @@ impl LiveMatrix {
             } => {
                 self.plugin_action_running.remove(&plugin_id);
                 self.plugin_action_latest
-                    .insert(plugin_id.clone(), (action_id.clone(), result.clone()));
-                self.plugin_action_results
-                    .insert((plugin_id, action_id), result);
+                    .insert(plugin_id, (action_id, result));
             }
             Update::McpCuratedMeta { plugin_id, meta } => {
                 self.mcp_curated_meta_plugin = plugin_id;
@@ -772,6 +770,7 @@ impl LiveMatrix {
             }
             Update::CatalogSyncing(syncing) => self.catalog_syncing = syncing,
             Update::SafePluginUpdatesRunning(running) => self.batch_updating_plugins = running,
+            Update::SkillsUpdating(running) => self.skills_updating = running,
             Update::PluginUpdating {
                 plugin_id,
                 updating,

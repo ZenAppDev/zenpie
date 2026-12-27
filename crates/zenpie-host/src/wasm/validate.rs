@@ -116,12 +116,12 @@ impl LoadError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, deser::Deserialize)]
 pub struct AbiSection {
     pub abi: String,
     pub wit: String,
     pub worlds: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub sdk: String,
 }
 

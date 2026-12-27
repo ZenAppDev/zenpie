@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
-use serde::Serialize;
+use deser::Serialize;
 use zenpie_decl::Assignment;
 
 use crate::HostError;
@@ -18,8 +18,8 @@ use crate::sync::SKILL_MANIFEST;
 use super::{
     AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptExternalSkillResult, AdoptMode,
     AgentSkillRoot, ExternalSkillRoot, MAX_RETURNED_WARNINGS, canonical_or_self, err,
-    external_skill_roots, io_err, is_link_entry, is_link_path, normalize_skill_slug,
-    read_bounded_file,
+    external_skill_roots, io_err, is_link_entry, is_link_path, is_registered_name,
+    normalize_skill_slug, read_bounded_file,
 };
 
 pub(crate) struct CollectedExternalSkill {
@@ -314,6 +314,7 @@ fn backup_and_remove_origins(
     skill_id: &str,
     dest_dir: &Path,
     roots: &[ExternalSkillRoot],
+    registered_ids: &BTreeSet<String>,
     candidates: &[PathBuf],
 ) -> Result<(Option<String>, Vec<PathBuf>), HostError> {
     let dest_canon = fs::canonicalize(dest_dir).ok();
@@ -331,7 +332,11 @@ fn backup_and_remove_origins(
             continue;
         };
         let (is_symlink, link_target) = is_link_entry(raw_path, &lmeta);
-        if !is_symlink && raw_path.join(SKILL_MANIFEST).exists() {
+        let registered_origin = raw_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| is_registered_name(registered_ids, n));
+        if !is_symlink && registered_origin && raw_path.join(SKILL_MANIFEST).exists() {
             continue;
         }
         if !is_symlink
@@ -640,7 +645,14 @@ pub(crate) fn adopt_external_skill_with(
             } else {
                 req.origins_to_migrate.clone()
             };
-            backup_and_remove_origins(data_dir, &final_id, &dest_dir, &roots, &candidates)?
+            backup_and_remove_origins(
+                data_dir,
+                &final_id,
+                &dest_dir,
+                &roots,
+                registered_ids,
+                &candidates,
+            )?
         }
     };
 

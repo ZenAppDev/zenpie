@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Number, Value};
+use deser::{Deserialize, Serialize};
 use zenpie_agent::{ChangeGroup, ChangeKind, FileChange, Preview, SKILL_MANIFEST};
+use zenpie_x::json::{Map, Number, Value};
 
 use super::inspect::strip_jsonc_comments;
 use super::is_rule_file_path;
@@ -15,7 +15,7 @@ const BASELINE_SCHEMA_VERSION: u32 = 1;
 pub struct BaselineFileEntry {
     pub path: String,
     pub real: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub original: Option<String>,
 }
 
@@ -31,13 +31,13 @@ pub struct BaselineMcpEntry {
 pub struct TakeoverBaseline {
     pub schema_version: u32,
     pub plugin_id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub captured_at: u64,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(default, skip_serializing_if = BTreeMap::is_empty)]
     pub files: BTreeMap<String, BaselineFileEntry>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub removed_mcp_entries: Vec<BaselineMcpEntry>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub removed_model_entries: Vec<BaselineMcpEntry>,
 }
 
@@ -863,7 +863,7 @@ pub fn merge_disabled_dimensions_from_baseline(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use zenpie_x::json::json;
 
     fn make_temp_dir(label: &str) -> PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};

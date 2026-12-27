@@ -2,10 +2,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderName, HeaderValue, StatusCode};
-use serde_json::{Value, json};
 use zenpie_api::{TraceHop, federation_headers};
 use zenpie_host::bus::CallContext;
 use zenpie_host::wasm::{Body, CallError, CallOutput, KeyOutcome, WasmPlugin, unwrap_result};
+use zenpie_x::json::{Value, json};
 
 use super::dispatch::{
     BillingUsageSlot, CandidateStep, DispatchState, ProviderDoneArgs, ProviderFailArgs,

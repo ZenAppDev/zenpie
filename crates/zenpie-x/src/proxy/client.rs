@@ -6,39 +6,24 @@ use super::{
     clean_opt, normalize_no_proxy, resolve_proxy, validate_proxy_url,
 };
 
-pub fn try_apply_proxy_to_reqwest(
-    builder: reqwest::ClientBuilder,
+pub fn try_apply_proxy_to_http(
+    builder: crate::http::ClientBuilder,
     resolved: &ResolvedProxy,
-) -> Result<(reqwest::ClientBuilder, bool), ProxyError> {
-    let mut builder = builder.no_proxy();
+) -> Result<(crate::http::ClientBuilder, bool), ProxyError> {
+    let builder = builder.no_proxy();
     if !resolved.has_proxy() {
         return Ok((builder, false));
     }
-    let make_no_proxy = || {
-        resolved
-            .no_proxy
-            .as_deref()
-            .and_then(reqwest::NoProxy::from_string)
-    };
-    let mut applied = false;
     if let Some(url) = &resolved.http {
-        let p = validate_proxy_url(url, ProxyKind::Http)?;
-        builder = builder.proxy(p.no_proxy(make_no_proxy()));
-        applied = true;
+        validate_proxy_url(url, ProxyKind::Http)?;
     }
     if let Some(url) = &resolved.https {
-        let p = validate_proxy_url(url, ProxyKind::Https)?;
-        builder = builder.proxy(p.no_proxy(make_no_proxy()));
-        applied = true;
+        validate_proxy_url(url, ProxyKind::Https)?;
     }
     if let Some(url) = &resolved.all {
-        let p = validate_proxy_url(url, ProxyKind::All)?;
-        if resolved.http.is_none() || resolved.https.is_none() {
-            builder = builder.proxy(p.no_proxy(make_no_proxy()));
-            applied = true;
-        }
+        validate_proxy_url(url, ProxyKind::All)?;
     }
-    Ok((builder, applied))
+    Ok((builder.resolved_proxy(resolved.clone()), true))
 }
 
 pub async fn test_proxy_connectivity_with_fallback(
@@ -90,7 +75,7 @@ async fn probe_resolved_proxy(
         return Err("测试地址必须以 http:// 或 https:// 开头".into());
     }
     let parsed_url =
-        reqwest::Url::parse(trimmed).map_err(|e| format!("测试地址格式不合法：{e}"))?;
+        crate::url::Url::parse(trimmed).map_err(|e| format!("测试地址格式不合法：{e}"))?;
     if !parsed_url.host_str().is_some_and(|h| !h.is_empty()) {
         return Err("测试地址缺少有效主机名".into());
     }
@@ -133,12 +118,12 @@ async fn probe_resolved_proxy(
 
     let tls = crate::tls::client_config_with_options(true, true, &[], false)
         .map_err(|e| format!("TLS 初始化失败：{e}"))?;
-    let builder = reqwest::Client::builder()
+    let builder = crate::http::Client::builder()
         .use_preconfigured_tls(tls)
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(12))
         .user_agent(format!("zenpie-net-test/{}", env!("CARGO_PKG_VERSION")));
-    let (builder, _) = try_apply_proxy_to_reqwest(builder, resolved).map_err(|e| e.to_string())?;
+    let (builder, _) = try_apply_proxy_to_http(builder, resolved).map_err(|e| e.to_string())?;
     let client = builder
         .build()
         .map_err(|e| format!("构造测试客户端失败：{e}"))?;

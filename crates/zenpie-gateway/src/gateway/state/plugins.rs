@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use serde_json::{Value, json};
 use zenpie_api::{PluginInfo, PluginState, PluginUi, SlotInfo};
 use zenpie_host::discovery::{InstallState, has_rollback_snapshot};
 use zenpie_host::{
     Candidate, GateOutcome, NavSlot, PluginKind, ScanIndex, Slot, digest_dir, digest_dir_cached,
     gate, read_plugin_icon_svg, scan_root,
 };
+use zenpie_x::json::{Value, json};
 
 use super::{PluginRecord, Shared, host_version, lock};
 use crate::gateway::{GatewayError, pipeline};

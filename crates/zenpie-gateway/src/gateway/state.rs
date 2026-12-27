@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
-use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, watch};
 use zenpie_api::{Event, PluginState};
 use zenpie_core::config::GatewayConfig;
@@ -29,6 +28,7 @@ use zenpie_host::wasm::{
 };
 use zenpie_host::{Candidate, HostPolicy, Manifest, Slot, TrustLedger, Version};
 use zenpie_x::dirs::Dirs;
+use zenpie_x::json::{Value, json};
 
 use super::GatewayError;
 use super::logs::PersistentLogSink;
@@ -107,13 +107,13 @@ impl zenpie_host::wasm::HostGrants for ConfigGrants {
     }
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, deser::Serialize, deser::Deserialize)]
 struct KeypoolHealthFile {
-    #[serde(default)]
+    #[deser(default)]
     schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     updated_at_ms: u64,
-    #[serde(default)]
+    #[deser(default)]
     entries: Vec<PersistedKeyHealth>,
 }
 
@@ -231,6 +231,7 @@ pub struct Shared {
     pub(crate) sync_wake: Notify,
     pub(crate) models_wake: Notify,
     pub(crate) plugin_sync_wake: Notify,
+    pub(crate) skills_sync_wake: Notify,
     monitor_last_emit_ms: AtomicU64,
     monitor_pending: AtomicBool,
     pub(crate) loader: Loader,
@@ -254,7 +255,7 @@ pub struct Shared {
     pub(crate) inference_addr: Mutex<String>,
     pub(crate) admin_addr: Mutex<String>,
     pub(crate) refresh_lock: tokio::sync::Mutex<()>,
-    pub(crate) http: ArcSwap<reqwest::Client>,
+    pub(crate) http: ArcSwap<zenpie_x::http::Client>,
     pub(crate) plugin_transport: Arc<ReqwestTransport>,
     pub(crate) plugin_private_transport: Arc<LazyPrivateTransport>,
     pub(crate) http_policy: HttpPolicy,
@@ -278,6 +279,7 @@ pub struct Shared {
     pub(crate) local_host: Option<Arc<zenpie_agent::LocalHost>>,
     pub(crate) agent_autosync_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) plugin_update_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) skills_update_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) oauth_loopback: Arc<super::oauth_loopback::OAuthLoopbackManager>,
     pub(crate) ota: Arc<super::ota::GatewayOtaManager>,
     pub(crate) catalog_icons_cache: Mutex<BTreeMap<String, String>>,
@@ -322,7 +324,7 @@ fn build_net_config(
 fn build_outbound_clients(
     net: &zenpie_core::net::NetConfig,
     allow_private_ip: bool,
-) -> Result<(reqwest::Client, reqwest::Client), GatewayError> {
+) -> Result<(zenpie_x::http::Client, zenpie_x::http::Client), GatewayError> {
     let discovery_resolved = net.network.as_ref().and_then(|nc| {
         let target = nc.select_target(zenpie_x::proxy::ProxyScope::PluginRegistry);
         (!target.is_inherit()).then(|| nc.resolve_target(&target))
@@ -486,6 +488,7 @@ impl Shared {
             sync_wake: Notify::new(),
             models_wake: Notify::new(),
             plugin_sync_wake: Notify::new(),
+            skills_sync_wake: Notify::new(),
             monitor_last_emit_ms: AtomicU64::new(0),
             monitor_pending: AtomicBool::new(false),
             loader,
@@ -518,6 +521,7 @@ impl Shared {
             local_host,
             agent_autosync_lock: Arc::new(tokio::sync::Mutex::new(())),
             plugin_update_lock: Arc::new(tokio::sync::Mutex::new(())),
+            skills_update_lock: Arc::new(tokio::sync::Mutex::new(())),
             oauth_loopback,
             ota,
             catalog_icons_cache: Mutex::new(BTreeMap::new()),
@@ -720,7 +724,7 @@ impl Shared {
         self.config.load_full()
     }
 
-    pub(crate) fn http_client(&self) -> Arc<reqwest::Client> {
+    pub(crate) fn http_client(&self) -> Arc<zenpie_x::http::Client> {
         self.http.load_full()
     }
 

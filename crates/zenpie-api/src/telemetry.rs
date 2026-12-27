@@ -2,81 +2,81 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use deser::{Deserialize, Serialize};
 
 use crate::{is_false, one};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceToolCall {
     pub name: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[deser(default, skip_serializing_if = String::is_empty)]
     pub kind: String,
-    #[serde(default = "one")]
+    #[deser(default = one())]
     pub count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TraceHop {
     pub target: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub plugin: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub peer_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub status: Option<u16>,
-    #[serde(default)]
+    #[deser(default)]
     pub latency_ms: u64,
     pub outcome: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub upstream_protocol: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[deser(default, skip_serializing_if = is_false)]
     pub translated: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub translation_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct RouteDecisionTrace {
     pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub affinity: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub affinity_break_reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub chosen_candidate: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub confidence: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub effective_timeout_ms: Option<u64>,
     pub latency_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub fallback_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct RouterStatus {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub plugin_id: Option<String>,
     pub groups: Vec<RouterGroupStatus>,
     pub affinity: AffinityStats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct RouterGroupStatus {
     pub name: String,
     pub sample_count: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub p50_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub p90_ms: Option<u64>,
     pub effective_timeout_ms: u64,
     pub breaker_state: String,
@@ -84,7 +84,7 @@ pub struct RouterGroupStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct AffinityStats {
     pub entries: usize,
     pub capacity: usize,
@@ -100,81 +100,81 @@ pub struct RequestTrace {
     pub instance_id: String,
     pub started_at_ms: u64,
     pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub agent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub key_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub protocol: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub via: Vec<String>,
     pub status: u16,
     pub total_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub ttft_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub input_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub output_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub cache_read_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub cache_write_tokens: Option<u64>,
-    #[serde(default)]
+    #[deser(default)]
     pub cross_zone_fallback: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub actual_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub served_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub reasoning_effort: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub reasoning_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[deser(default, skip_serializing_if = is_false)]
     pub reasoning_observed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub stop_reason: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub error_summary: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub hops: Vec<TraceHop>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub decision: Option<RouteDecisionTrace>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub web_search_requests: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub web_search_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub tools_offered: Option<u32>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub tool_calls: Vec<TraceToolCall>,
-    #[serde(default, skip_serializing_if = "crate::is_zero_f64")]
+    #[deser(default, skip_serializing_if = crate::is_zero_f64)]
     pub billed_cost_usd: f64,
-    #[serde(default, skip_serializing_if = "crate::is_zero_f64")]
+    #[deser(default, skip_serializing_if = crate::is_zero_f64)]
     pub list_cost_usd: f64,
-    #[serde(default, skip_serializing_if = "crate::is_zero_f64")]
+    #[deser(default, skip_serializing_if = crate::is_zero_f64)]
     pub cache_saved_usd: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub has_pricing: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub purpose: Option<crate::UsagePurpose>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub purpose_tag: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub billing_mode: Option<crate::BillingMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub route_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub key_label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub cache_write_1h_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub first_text_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub generation_ms: Option<u64>,
 }
 
@@ -185,14 +185,15 @@ fn default_proxy_target_system() -> ProxyTargetDto {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ProxyProfileDto {
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub name: String,
     pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub no_proxy: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[deser(as = deser::adapters::DisplayFromStr)]
 pub enum ProxyTargetDto {
     #[default]
     Inherit,
@@ -253,29 +254,16 @@ impl FromStr for ProxyTargetDto {
     }
 }
 
-impl Serialize for ProxyTargetDto {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.to_wire_string())
-    }
-}
-
-impl<'de> Deserialize<'de> for ProxyTargetDto {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        raw.parse().map_err(serde::de::Error::custom)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct NetworkScopeRoutesDto {
-    #[serde(skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    #[deser(skip_serializing_if = ProxyTargetDto::is_inherit)]
     pub ota_update: ProxyTargetDto,
-    #[serde(skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    #[deser(skip_serializing_if = ProxyTargetDto::is_inherit)]
     pub git_sync: ProxyTargetDto,
-    #[serde(skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    #[deser(skip_serializing_if = ProxyTargetDto::is_inherit)]
     pub plugin_registry: ProxyTargetDto,
-    #[serde(skip_serializing_if = "ProxyTargetDto::is_inherit")]
+    #[deser(skip_serializing_if = ProxyTargetDto::is_inherit)]
     pub mcp_and_tools: ProxyTargetDto,
 }
 
@@ -290,24 +278,24 @@ impl NetworkScopeRoutesDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct NetworkConfigDto {
-    #[serde(default = "default_proxy_target_system")]
+    #[deser(default = default_proxy_target_system())]
     pub default_target: ProxyTargetDto,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[deser(skip_serializing_if = Vec::is_empty)]
     pub proxies: Vec<ProxyProfileDto>,
     pub no_proxy: String,
-    #[serde(skip_serializing_if = "NetworkScopeRoutesDto::is_default")]
+    #[deser(skip_serializing_if = NetworkScopeRoutesDto::is_default)]
     pub scopes: NetworkScopeRoutesDto,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(skip_serializing_if = BTreeMap::is_empty)]
     pub provider_routes: BTreeMap<String, ProxyTargetDto>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(skip_serializing_if = BTreeMap::is_empty)]
     pub agent_routes: BTreeMap<String, ProxyTargetDto>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[deser(skip_serializing_if = BTreeMap::is_empty)]
     pub plugin_routes: BTreeMap<String, ProxyTargetDto>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub effective_source: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub effective_proxy: Option<String>,
 }
 
@@ -328,15 +316,15 @@ impl Default for NetworkConfigDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct NetworkTestRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub config: Option<NetworkConfigDto>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub test_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub target: Option<ProxyTargetDto>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[deser(skip_serializing_if = Option::is_none)]
     pub proxy_url: Option<String>,
 }
 
@@ -347,7 +335,7 @@ pub struct NetworkTestResultDto {
     pub latency_ms: u64,
     pub mode: String,
     pub source: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub effective_proxy: Option<String>,
 }
 
@@ -367,7 +355,7 @@ pub struct LogTailResponse {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct ClearLogsResult {
     pub freed_bytes: u64,
     pub removed_files: usize,
@@ -376,11 +364,11 @@ pub struct ClearLogsResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LogEntry {
-    #[serde(default)]
+    #[deser(default)]
     pub ts: u64,
     pub plugin: String,
     pub level: String,
-    #[serde(default)]
+    #[deser(default)]
     pub target: String,
     pub message: String,
 }

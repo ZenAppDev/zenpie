@@ -1,9 +1,9 @@
 use axum::body::Bytes;
 use axum::http::StatusCode;
-use serde_json::{Value, json};
 use zenpie_api::{BillingMode, NetworkZone, ProviderModelItem, TraceHop};
 use zenpie_host::Slot;
 use zenpie_host::wasm::{Body, CallOutput};
+use zenpie_x::json::{Value, json};
 
 use super::auth::pipeline_error_for;
 use super::dispatch::{CandidateStep, DispatchState, build_base_req_ctx};
@@ -214,7 +214,7 @@ pub(super) fn build_model_capabilities_json(
     m: &zenpie_api::ProviderModelItem,
     route_efforts: &[String],
 ) -> Value {
-    let mut obj = serde_json::Map::new();
+    let mut obj = zenpie_x::json::Map::new();
     if let Some(lim) = &m.limit
         && let Ok(v) = zenpie_x::json::to_value(lim)
     {

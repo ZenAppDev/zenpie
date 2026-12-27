@@ -4,10 +4,10 @@ use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use serde_json::Value;
 use tokio::process::Command;
 use zenpie_x::dirs::Dirs;
 use zenpie_x::ipc::Endpoint;
+use zenpie_x::json::Value;
 
 use super::DaemonError;
 use super::lifecycle::{

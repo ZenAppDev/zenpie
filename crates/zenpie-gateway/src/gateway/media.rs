@@ -3,17 +3,18 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::gateway::Query;
 use axum::Router;
 use axum::body::{Body as AxumBody, Bytes};
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use deser::Deserialize;
 use futures_util::stream;
-use serde::Deserialize;
-use serde_json::{Map, Value, json};
 use zenpie_host::Slot;
 use zenpie_host::wasm::{Body, unwrap_result};
+use zenpie_x::json::{Map, Value, json};
 
 use super::Shared;
 use super::inference::REQUEST_BUDGET;
@@ -766,7 +767,7 @@ async fn get_media(
     (status, resp_headers, stream_file_range(file, len)).into_response()
 }
 
-fn validate_redirect_url(url: &reqwest::Url) -> bool {
+fn validate_redirect_url(url: &zenpie_x::url::Url) -> bool {
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return false;
     }
@@ -792,7 +793,7 @@ async fn follow_video_redirects(
     first_location: &str,
     range_hdr: Option<&str>,
 ) -> Option<Response> {
-    let mut current = reqwest::Url::parse(first_location.trim()).ok()?;
+    let mut current = zenpie_x::url::Url::parse(first_location.trim()).ok()?;
     let cfg = s.config();
     let nc = Some((**s.network.load()).clone());
     let resolved_proxy = nc.as_ref().and_then(|n| {
@@ -809,7 +810,7 @@ async fn follow_video_redirects(
         ..zenpie_core::net::NetConfig::default()
     };
     let client = if is_default_proxy {
-        static DEFAULT_REDIRECT_CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+        static DEFAULT_REDIRECT_CLIENT: OnceLock<Option<zenpie_x::http::Client>> = OnceLock::new();
         DEFAULT_REDIRECT_CLIENT
             .get_or_init(|| zenpie_core::net::plugin_http_client(&net_cfg, true).ok())
             .clone()?

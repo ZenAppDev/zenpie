@@ -3,13 +3,11 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::State;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::http::header::CONTENT_TYPE;
-use axum::http::{HeaderMap, HeaderValue, Method, Request, Uri};
-use axum::response::Response;
-use futures_util::{SinkExt, StreamExt};
-use serde_json::Value;
+use axum::extract::{Request as AxumRequest, State};
+use axum::http::header::{CONNECTION, CONTENT_TYPE, UPGRADE};
+use axum::http::{HeaderValue, Method, Request, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use hyper_util::rt::TokioIo;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Semaphore, mpsc};
 use tower::ServiceExt;
@@ -18,7 +16,8 @@ use zenpie_api::{
     decode_ws_client_frame, encode_ws_server_frame,
 };
 use zenpie_core::crypto::hash_secret;
-use zenpie_x::ws_rpc::{pack_wire, unpack_wire};
+use zenpie_x::json::Value;
+use zenpie_x::ws_rpc::{WsMessage, WsStream, pack_wire, unpack_wire};
 
 use super::{EventClientGuard, admin_key_hash_valid};
 use crate::gateway::Shared;
@@ -32,45 +31,66 @@ pub(super) struct WsState {
     pub(super) rpc_router: Router,
 }
 
-pub(super) async fn upgrade(
-    ws: WebSocketUpgrade,
-    State(state): State<WsState>,
-    headers: HeaderMap,
-) -> Response {
-    let key_hash = headers
+pub(super) async fn upgrade(State(state): State<WsState>, mut req: AxumRequest) -> Response {
+    let key_hash = req
+        .headers()
         .get(ADMIN_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(hash_secret)
         .unwrap_or_default();
-    ws.max_message_size(WS_MAX_FRAME_BYTES)
-        .max_frame_size(WS_MAX_FRAME_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, state, key_hash))
+    let Some(ws_key) = req
+        .headers()
+        .get("sec-websocket-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return (StatusCode::BAD_REQUEST, "missing Sec-WebSocket-Key").into_response();
+    };
+    let accept = zenpie_x::crypto::websocket_accept_key(&ws_key);
+    let on_upgrade = hyper::upgrade::on(&mut req);
+    tokio::spawn(async move {
+        if let Ok(upgraded) = on_upgrade.await {
+            let stream = WsStream::server(TokioIo::new(upgraded), WS_MAX_FRAME_BYTES);
+            handle_socket(stream, state, key_hash).await;
+        }
+    });
+    Response::builder()
+        .status(StatusCode::SWITCHING_PROTOCOLS)
+        .header(UPGRADE, "websocket")
+        .header(CONNECTION, "Upgrade")
+        .header("sec-websocket-accept", accept)
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-fn api_error_response(id: u64, status: u16, code: &str, message: impl Into<String>) -> Message {
+fn api_error_response(id: u64, status: u16, code: &str, message: impl Into<String>) -> WsMessage {
     let body = zenpie_x::json::to_vec(&ApiError {
         code: code.to_string(),
         message: message.into(),
     })
     .unwrap_or_default();
     let frame = WsServerFrame::Response { id, status, body };
-    Message::Binary(pack_wire(encode_ws_server_frame(&frame)).into())
+    WsMessage::Binary(pack_wire(encode_ws_server_frame(&frame)))
 }
 
-fn encode_event_message(ev: &Event) -> Option<Message> {
+fn encode_event_message(ev: &Event) -> Option<WsMessage> {
     let json = zenpie_x::json::to_vec(ev).ok()?;
     let frame = WsServerFrame::Event { json };
-    Some(Message::Binary(
-        pack_wire(encode_ws_server_frame(&frame)).into(),
-    ))
+    Some(WsMessage::Binary(pack_wire(encode_ws_server_frame(&frame))))
 }
 
-async fn handle_socket(socket: WebSocket, state: WsState, key_hash: String) {
+async fn handle_socket(
+    socket: WsStream<TokioIo<hyper::upgrade::Upgraded>>,
+    state: WsState,
+    key_hash: String,
+) {
     let _guard = EventClientGuard::acquire(&state.shared);
     let mut ev_rx = state.shared.events.subscribe();
     let mut shutdown = state.shared.shutdown.subscribe();
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let (out_tx, mut out_rx) = mpsc::channel::<Message>(OUT_CHANNEL_CAP);
+    let (out_tx, mut out_rx) = mpsc::channel::<WsMessage>(OUT_CHANNEL_CAP);
 
     let writer = tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
@@ -106,11 +126,11 @@ async fn handle_socket(socket: WebSocket, state: WsState, key_hash: String) {
                     rpc_sem.acquire_many(permits),
                 )
                 .await;
-                let _ = out_tx.try_send(Message::Close(None));
+                let _ = out_tx.try_send(WsMessage::Close);
                 break;
             }
             _ = ping_interval.tick() => {
-                if matches!(out_tx.try_send(Message::Ping(Vec::new().into())), Err(TrySendError::Closed(_))) {
+                if matches!(out_tx.try_send(WsMessage::Ping(Vec::new())), Err(TrySendError::Closed(_))) {
                     break;
                 }
             }
@@ -135,11 +155,10 @@ async fn handle_socket(socket: WebSocket, state: WsState, key_hash: String) {
                     }
                 }
             }
-            incoming = ws_rx.next() => match incoming {
-                Some(Ok(Message::Binary(data))) => {
+            incoming = ws_rx.recv() => match incoming {
+                Ok(Some(WsMessage::Binary(data))) => {
                     let raw = if data.len() > 16 * 1024 {
-                        let owned = data.to_vec();
-                        let Ok(Ok(unpacked)) = tokio::task::spawn_blocking(move || unpack_wire(&owned)).await else {
+                        let Ok(Ok(unpacked)) = tokio::task::spawn_blocking(move || unpack_wire(&data)).await else {
                             break;
                         };
                         unpacked
@@ -215,7 +234,7 @@ async fn handle_socket(socket: WebSocket, state: WsState, key_hash: String) {
                                             } else {
                                                 pack_wire(encoded)
                                             };
-                                            Message::Binary(packed.into())
+                                            WsMessage::Binary(packed)
                                         }
                                         Err(e) => api_error_response(id, 502, "body_too_large", e.to_string()),
                                     }
@@ -226,8 +245,11 @@ async fn handle_socket(socket: WebSocket, state: WsState, key_hash: String) {
                         let _ = tx.send(msg).await;
                     });
                 }
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                Some(Ok(Message::Close(_))) | Some(Ok(Message::Text(_))) | Some(Err(_)) | None => break,
+                Ok(Some(WsMessage::Ping(payload))) => {
+                    let _ = out_tx.try_send(WsMessage::Pong(payload));
+                }
+                Ok(Some(WsMessage::Pong(_))) => continue,
+                Ok(Some(WsMessage::Close)) | Ok(Some(WsMessage::Text(_))) | Ok(None) | Err(_) => break,
             }
         }
     }

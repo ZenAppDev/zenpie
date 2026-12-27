@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 use zenpie_x::crypto::sha256_hex;
 
 use super::SyncError;
@@ -10,11 +10,11 @@ use super::SyncError;
 pub struct KeychainChange {
     pub service: String,
     pub account: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub env_key: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub value: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub trusted_apps: Vec<String>,
 }
 

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 use zenpie_decl::PageLayout;
 
 const SETTINGS_META: &[(SettingsSection, &str, &str)] = &[
@@ -37,7 +37,7 @@ const SLOT_META: &[(&str, PluginCategory, &str)] = &[
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum SettingsSection {
     #[default]
     General,
@@ -77,7 +77,7 @@ impl SettingsSection {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum PluginSection {
     #[default]
     Installed,
@@ -106,7 +106,7 @@ impl PluginSection {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum PluginCategory {
     #[default]
     All,

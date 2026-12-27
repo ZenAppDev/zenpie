@@ -5,7 +5,7 @@
 
 use std::alloc::{Layout, alloc, dealloc};
 
-use serde_json::{Value, json};
+use zenpie_abi::json::{self, Value, json};
 
 use crate::PluginError;
 use crate::abi::{STATUS_NONE, pack_ptr_len, unpack_ptr_len};
@@ -36,13 +36,11 @@ pub unsafe fn take_args(ptr: *mut u8, len: usize) -> Value {
         return Value::Null;
     }
     let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
-    serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("ABI 违规：参数不是合法 JSON：{e}"))
+    json::from_slice(&bytes).unwrap_or_else(|e| panic!("ABI 违规：参数不是合法 JSON：{e}"))
 }
 
 pub fn ret(value: &Value) -> i64 {
-    let bytes = serde_json::to_vec(value)
-        .unwrap_or_default()
-        .into_boxed_slice();
+    let bytes = json::to_vec(value).unwrap_or_default().into_boxed_slice();
     let len = bytes.len();
     let ptr = Box::into_raw(bytes) as *mut u8;
     pack_ptr_len(ptr as u32, len as u32)
@@ -134,9 +132,9 @@ fn take(n: i64) -> Vec<u8> {
 }
 
 fn call_json(f: unsafe extern "C" fn(*const u8, usize) -> i64, args: &Value) -> Option<Value> {
-    let bytes = serde_json::to_vec(args).unwrap_or_default();
+    let bytes = json::to_vec(args).unwrap_or_default();
     let n = unsafe { f(bytes.as_ptr(), bytes.len()) };
-    (n > 0).then(|| serde_json::from_slice(&take(n)).unwrap_or(Value::Null))
+    (n > 0).then(|| json::from_slice(&take(n)).unwrap_or(Value::Null))
 }
 
 fn call_result(
@@ -151,7 +149,7 @@ fn status(r: i64) -> Result<Option<usize>, PluginError> {
         STATUS_NONE => Ok(None),
         n if n >= 0 => Ok(Some(n as usize)),
         n => Err(PluginError::from_json(
-            &serde_json::from_slice(&take(-n)).unwrap_or(Value::Null),
+            &json::from_slice(&take(-n)).unwrap_or(Value::Null),
         )),
     }
 }
@@ -223,7 +221,7 @@ pub mod host {
     }
 
     pub fn body_finish(writer: u32, err: Option<&PluginError>) {
-        let bytes = err.map(|e| serde_json::to_vec(&e.to_json()).unwrap_or_default());
+        let bytes = err.map(|e| json::to_vec(&e.to_json()).unwrap_or_default());
         let (p, n) = bytes
             .as_ref()
             .map_or((std::ptr::null(), 0), |b| (b.as_ptr(), b.len()));
@@ -320,7 +318,7 @@ pub mod host {
     }
 
     pub fn early_return(value: &Value) {
-        let bytes = serde_json::to_vec(value).unwrap_or_default();
+        let bytes = json::to_vec(value).unwrap_or_default();
         unsafe { abi_return(bytes.as_ptr(), bytes.len()) }
     }
 }

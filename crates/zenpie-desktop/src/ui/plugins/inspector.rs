@@ -5,16 +5,15 @@ use crate::ui::settings::GatewayTab;
 use cpui::Ui;
 use desktop_model::plugins::{
     InstalledPluginRow, PluginDrawerRequest, PluginDrawerResponse, PluginHost,
-    PluginUpdateDiagnostic,
 };
 use desktop_model::session::{Command, PendingReply, SessionClient};
 use desktop_model::shell::PageId;
 use desktop_model::tokens::Palette;
-use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 use zenpie_api::PoolStatus;
+use zenpie_api::json::{Map, Value};
 use zenpie_decl::{ActionSpec, ConfigSchema, FieldKind, PluginUiDescribe, StatusView};
 
 const DETAIL_ACTION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -128,7 +127,6 @@ pub struct InspectorSyncInput {
     pub ui_loading: bool,
     pub ui_error: Option<String>,
     pub keypools: Vec<PoolStatus>,
-    pub diagnostic: Option<PluginUpdateDiagnostic>,
     pub running_action_id: Option<String>,
     pub latest_action_result: Option<(String, Value)>,
     pub can_report_source_unavailable: bool,
@@ -172,7 +170,6 @@ pub struct PluginInspectorState {
     pub module_input: String,
     pub hosts_input: String,
     pub settings_input: String,
-    pub diagnostic: Option<PluginUpdateDiagnostic>,
     pub loaded_module: Option<String>,
     pub needs_detail_load: bool,
     pub detail_loaded: bool,
@@ -246,7 +243,6 @@ impl PluginInspectorState {
             module_input: "default".into(),
             hosts_input: String::new(),
             settings_input: String::new(),
-            diagnostic: None,
             loaded_module: None,
             needs_detail_load: true,
             detail_loaded: false,
@@ -302,7 +298,6 @@ impl PluginInspectorState {
         self.ui_loading = input.ui_loading;
         self.ui_error = input.ui_error;
         self.keypools = input.keypools;
-        self.diagnostic = input.diagnostic;
         self.running_action_id = input.running_action_id;
         self.latest_action_result = input.latest_action_result;
         self.can_report_source_unavailable = input.can_report_source_unavailable;
@@ -464,7 +459,7 @@ impl PluginInspectorState {
                             .collect::<Vec<_>>()
                             .join("\n"),
                         (FieldKind::JsonObject, Some(v)) if v.is_object() => {
-                            serde_json::to_string_pretty(v).unwrap_or_else(|_| "{}".into())
+                            zenpie_api::json::to_string_pretty(v).unwrap_or_else(|_| "{}".into())
                         }
                         (_, Some(Value::String(s))) => s.clone(),
                         _ => String::new(),
@@ -566,8 +561,8 @@ impl PluginInspectorState {
                 self.loaded_module = Some(returned_mod.clone());
                 self.raw_settings = detail.settings.clone();
                 self.hosts_input = detail.granted_hosts.join("\n");
-                self.settings_input =
-                    serde_json::to_string_pretty(&detail.settings).unwrap_or_else(|_| "{}".into());
+                self.settings_input = zenpie_api::json::to_string_pretty(&detail.settings)
+                    .unwrap_or_else(|_| "{}".into());
                 self.schema_populated_for_loaded = false;
                 self.schema_signature = None;
                 if let Some(schema) = self
@@ -680,7 +675,7 @@ impl PluginInspectorState {
                     );
                 }
                 Some(FieldKind::JsonObject) => {
-                    if let Ok(parsed) = serde_json::from_str::<Value>(v.trim())
+                    if let Ok(parsed) = zenpie_api::json::from_str::<Value>(v.trim())
                         && parsed.is_object()
                     {
                         preview.insert(k.clone(), parsed);
@@ -767,7 +762,7 @@ impl PluginInspectorState {
             self.fail_toast(reason);
             return;
         }
-        let parsed: Value = match serde_json::from_str(self.settings_input.trim()) {
+        let parsed: Value = match zenpie_api::json::from_str(self.settings_input.trim()) {
             Ok(v) => v,
             Err(e) => {
                 self.fail_toast(format!("原始设置格式有误：{e}"));
@@ -853,6 +848,11 @@ impl PluginInspectorState {
             return;
         }
         let label = action_display_label(&action).to_string();
-        self.trigger_action_with_autosave(action.id, label, serde_json::json!({}), clock_offset);
+        self.trigger_action_with_autosave(
+            action.id,
+            label,
+            zenpie_api::json::json!({}),
+            clock_offset,
+        );
     }
 }

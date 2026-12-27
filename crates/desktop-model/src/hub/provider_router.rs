@@ -1,41 +1,41 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use deser::{Deserialize, Serialize};
+use zenpie_x::json::{Map, Value, json};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CustomProviderProtocolOption {
-    #[serde(default)]
+    #[deser(default)]
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CustomProviderPreset {
-    #[serde(default)]
+    #[deser(default)]
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub label: String,
-    #[serde(default)]
+    #[deser(default)]
     pub kind: String,
-    #[serde(default)]
+    #[deser(default)]
     pub protocols: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub base_url: String,
-    #[serde(default)]
+    #[deser(default)]
     pub builtin: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CustomProviderPresetsMeta {
-    #[serde(default)]
+    #[deser(default)]
     pub builtins: Vec<CustomProviderPreset>,
-    #[serde(default)]
+    #[deser(default)]
     pub templates: Vec<CustomProviderPreset>,
-    #[serde(default)]
+    #[deser(default)]
     pub presets: Vec<CustomProviderPreset>,
-    #[serde(default)]
+    #[deser(default)]
     pub protocols: Vec<CustomProviderProtocolOption>,
 }
 

@@ -6,8 +6,7 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::post;
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use deser::{Deserialize, Serialize};
 use zenpie_api::{
     AddMcpServerRequest, HubMcpPrepareAddRequest, HubMcpPrepareUpdateRequest,
     HubProviderStdDeleteRequest, HubProviderStdSaveRequest, HubRouterSaveRequest,
@@ -17,6 +16,7 @@ use zenpie_api::{
 use zenpie_core::router::RouterConfig;
 use zenpie_host::Slot;
 use zenpie_host::wasm::unwrap_result;
+use zenpie_x::json::{Map, Value, json};
 
 use super::Shared;
 use super::admin::{AdminError, AdminResult};
@@ -285,23 +285,23 @@ async fn invoke_ui_action(
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct CustomProviderPreset {
-    #[serde(default)]
+    #[deser(default)]
     id: String,
-    #[serde(default)]
+    #[deser(default)]
     label: String,
-    #[serde(default)]
+    #[deser(default)]
     kind: String,
-    #[serde(default)]
+    #[deser(default)]
     base_url: String,
-    #[serde(default)]
+    #[deser(default)]
     builtin: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct CustomProviderPresetsMeta {
-    #[serde(default)]
+    #[deser(default)]
     builtins: Vec<CustomProviderPreset>,
-    #[serde(default)]
+    #[deser(default)]
     presets: Vec<CustomProviderPreset>,
 }
 

@@ -1,5 +1,5 @@
-use serde_json::Value as Json;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value};
+use zenpie_x::json::Value as Json;
 
 #[derive(Debug)]
 pub enum TomlEditError {

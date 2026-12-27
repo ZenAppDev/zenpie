@@ -15,8 +15,6 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::post;
-use reqwest::Url;
-use serde_json::{Value, json};
 use zenpie_api::{
     McpOAuthAuthorizeRequest, McpOAuthAuthorizeResponse, McpOAuthFinishRequest,
     McpOAuthFinishResponse, McpOAuthLogoutResponse, McpServerInfo,
@@ -24,6 +22,8 @@ use zenpie_api::{
 use zenpie_core::config::GatewayConfig;
 use zenpie_host::Capabilities;
 use zenpie_host::wasm::HttpPolicy;
+use zenpie_x::json::{Value, json};
+use zenpie_x::url::Url;
 
 use super::config::{commit_prepared_delete, normalized_record_to_info, upsert_pool_secret};
 use super::{

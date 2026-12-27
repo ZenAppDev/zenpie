@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
-use serde::Deserialize;
-use serde_json::Value;
+use crate::gateway::Query;
+use axum::extract::State;
+use deser::Deserialize;
 use zenpie_api::{PluginState, UsageSummaryQuery, WorkspaceBootstrapDto, WorkspaceMonitorDto};
 use zenpie_host::Slot;
+use zenpie_x::json::Value;
 
 use super::config_routes::{
     get_model_policy, get_network, get_pipeline, get_protocol, get_router, get_web_search_policy,
@@ -20,9 +21,9 @@ use crate::gateway::{
 
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct WorkspaceQuery {
-    #[serde(default)]
+    #[deser(default)]
     range: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     tz_offset_mins: Option<i32>,
 }
 

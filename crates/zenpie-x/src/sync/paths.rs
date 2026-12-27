@@ -1,4 +1,4 @@
-use serde_json::Value;
+use crate::json::Value;
 
 use super::SyncError;
 pub use crate::crypto::sha256_hex;
@@ -203,7 +203,7 @@ fn transform_value_paths(
             resolve_path(s, ctx)?
         })),
         Value::Object(map) if !in_path_leaf => {
-            let mut out = serde_json::Map::with_capacity(map.len());
+            let mut out = crate::json::Map::with_capacity(map.len());
             for (k, v) in map {
                 out.insert(
                     k.clone(),

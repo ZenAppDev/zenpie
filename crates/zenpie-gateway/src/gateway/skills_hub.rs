@@ -1,18 +1,21 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use serde_json::{Value, json};
+use tokio::sync::watch;
 use zenpie_agent::skills_discovery::{RepositorySkills, Review};
 use zenpie_api::{
     AdoptExternalSkillRequest, AdoptExternalSkillResult, ExternalSkill,
     ExternalSkillCleanupRequest, RepositorySkillsDto, SearchPage, SkillFindingDto, SkillReviewDto,
     SkillsBatchInstallRequest, SkillsBatchInstallResponse, SkillsConfirmRequest,
-    SkillsDiscoverRequest, SkillsReviewRequest, SkillsSearchRequest, paths,
+    SkillsDiscoverRequest, SkillsReviewRequest, SkillsSafeUpdateResponse, SkillsSearchRequest,
+    paths,
 };
+use zenpie_x::json::{Value, json};
 
 use super::Shared;
 use super::admin::{AdminError, AdminResult};
@@ -121,6 +124,7 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
         .route(paths::SKILLS_REVIEW, post(review_skill))
         .route(paths::SKILLS_CONFIRM, post(confirm_skill))
         .route(paths::SKILLS_BATCH_INSTALL, post(batch_install_skills))
+        .route(paths::SKILLS_UPDATE_SAFE, post(update_safe_skills))
 }
 
 async fn scan_external(State(s): State<Arc<Shared>>) -> AdminResult<Vec<ExternalSkill>> {
@@ -294,4 +298,75 @@ async fn batch_install_skills(
         );
     }
     Ok(Json(SkillsBatchInstallResponse { installed, failed }))
+}
+
+const INITIAL_SKILLS_SYNC_DELAY: Duration = Duration::from_secs(25);
+const PERIODIC_SKILLS_SYNC_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
+async fn run_skills_safe_update(
+    s: &Arc<Shared>,
+    background: bool,
+) -> Result<SkillsSafeUpdateResponse, AdminError> {
+    let _guard = if background {
+        match s.skills_update_lock.try_lock() {
+            Ok(g) => g,
+            Err(_) => return Ok(SkillsSafeUpdateResponse::default()),
+        }
+    } else {
+        s.skills_update_lock.lock().await
+    };
+    let host = s.require_local_host()?;
+    let res = host.update_skills_safe().await.map_err(host_err)?;
+    if !res.bound.is_empty() || !res.updated.is_empty() {
+        s.emit(
+            "skills.changed",
+            json!({
+                "bound": res.bound.len(),
+                "updated": res.updated.len(),
+            }),
+        );
+    }
+    Ok(res)
+}
+
+async fn update_safe_skills(State(s): State<Arc<Shared>>) -> AdminResult<SkillsSafeUpdateResponse> {
+    Ok(Json(run_skills_safe_update(&s, false).await?))
+}
+
+async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
+    let _ = rx.wait_for(|stop| *stop).await;
+}
+
+async fn run_background_skills_sync_pass(shared: &Arc<Shared>) {
+    if !shared.local_host_enabled
+        || shared.safe_mode
+        || !shared.ota.sync_prefs_from_disk().auto_update_skills
+    {
+        return;
+    }
+    if let Err(e) = run_skills_safe_update(shared, true).await {
+        tracing::debug!(error = ?e, "background skills auto-update failed");
+    }
+}
+
+pub(crate) async fn background_skills_sync_loop(
+    shared: Arc<Shared>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + INITIAL_SKILLS_SYNC_DELAY,
+        PERIODIC_SKILLS_SYNC_INTERVAL,
+    );
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = wait_shutdown(&mut shutdown) => break,
+            _ = tick.tick() => {
+                run_background_skills_sync_pass(&shared).await;
+            }
+            () = shared.skills_sync_wake.notified() => {
+                run_background_skills_sync_pass(&shared).await;
+            }
+        }
+    }
 }

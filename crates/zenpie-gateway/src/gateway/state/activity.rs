@@ -31,10 +31,6 @@ impl Shared {
     pub fn is_idle_for(&self, grace: Duration) -> bool {
         self.active_requests() == 0 && self.activity.idle_duration() >= grace
     }
-
-    pub fn subscribe_shutdown(&self) -> tokio::sync::watch::Receiver<bool> {
-        self.shutdown.subscribe()
-    }
 }
 
 #[derive(Debug)]

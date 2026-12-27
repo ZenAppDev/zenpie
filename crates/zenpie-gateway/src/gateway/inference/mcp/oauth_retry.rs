@@ -4,11 +4,11 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use futures_util::stream::{self, StreamExt};
-use serde_json::{Value, json};
 use zenpie_api::NetworkZone;
 use zenpie_decl::{Assignment, LoadMode, assignments_of};
 use zenpie_host::Slot;
 use zenpie_host::bus::PluginError;
+use zenpie_x::json::{Value, json};
 
 use super::CatalogEntry;
 use super::peer_services::{PeerToolIndex, peer_ctx};
@@ -252,7 +252,7 @@ fn parse_discover_response(bytes: &[u8]) -> (Vec<Value>, Vec<(String, Option<Str
     match zenpie_x::json::from_slice::<Value>(bytes).unwrap_or(Value::Null) {
         Value::Array(items) => (items, Vec::new()),
         Value::Object(mut obj) => {
-            let take_arr = |m: &mut serde_json::Map<String, Value>, k: &str| match m.remove(k) {
+            let take_arr = |m: &mut zenpie_x::json::Map<String, Value>, k: &str| match m.remove(k) {
                 Some(Value::Array(a)) => a,
                 _ => Vec::new(),
             };

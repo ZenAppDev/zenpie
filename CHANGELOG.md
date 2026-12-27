@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Added
+
+- 新增技能安全自动更新与 Git 同名关联：`POST /api/v1/skills/update-safe`、`UpdatePreferences.auto_update_skills` 开关、网关后台 30 分钟定时同步循环，以及桌面端「技能库」与「关于 → 更新偏好」的「检查技能更新」与「自动更新技能」控件；按仓库聚合检查已锁定 Git 技能的新提交，对本机/已纳管技能支持按 `.git/config`、已锁定仓库及技能目录精确同名匹配并关联，仅在静态审计无新增风险提示时原子更新并保留原有分配配置。
+
+### Changed
+
+- 全仓移除 `serde`、`serde_json`、`reqwest` 与 `tokio-tungstenite`：统一迁移至 `deser` + `deser-json`（由 `zenpie-abi::json` 提供零 `unsafe` 的 `Value`/`Map`/`json!` 编解码），HTTP/1.1+HTTP/2、代理与 RFC 6455 WebSocket 通信切换为基于 `hyper` + `hyper-util` + `tokio-rustls` 的原生客户端、原生 `Url` 与 `WsStream` 实现，并关闭 `axum` 的 `query`/`ws` 与 `toml_edit` 的 `serde` 特性。
+- 客户端与托盘点击「检查更新」后自动串行执行检查、下载、校验与重启安装；默认开启 `auto_download` 并解耦 `auto_check`、`auto_download`、`auto_apply_when_idle`；CLI `zenpie update auto` 修改偏好后通过本机 IPC 实时同步运行中网关；CLI `plugins update --yes-unchanged-perms` 与托盘统一复用 `run_safe_batch_update`；清理全仓无调用路由、DTO、废弃 `ota_changed` IPC 链路与只写字段。
+
+### Fixed
+
+- 修复客户端与托盘下载更新时缺少进度条及并发偏好覆盖问题：`GatewayOtaManager` 在检查与下载期间原地更新实时状态并节流广播完整 `OtaSnapshotDto`；会话层与托盘的检查/下载命令改为非阻塞 `tokio::spawn` 以持续消费 WebSocket 进度帧并提高下载超时上限；接入 GUI `ui_busy` 状态与 OOBE 忙态检测，并隔离远程工作区的 OTA 事件、重启指令与本机自动更新开关。
+- 修复外部技能扫描因目录残留孤立 `.zenpie-managed.json` 而跳过 `~/.agents/skills` 等路径中未登记技能的问题，仅在技能已登记于技能库时视作受管投影，并支持正常纳管、迁移与删除及从 `.git/config` 记录 GitHub 仓库来源。
+- 修复 `auto_update_plugins` 关闭后后台循环仍轮询插件索引，以及手动批量更新插件误受后台退避抑制的问题。
+
 ## [0.2.8] - 2026-12-27
 
 ### Changed

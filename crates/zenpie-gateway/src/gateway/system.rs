@@ -6,9 +6,9 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use serde_json::{Value, json};
 use zenpie_api::{CliInstallInfoDto, SetAutostartRequest, SystemInfoDto, paths};
 use zenpie_x::autostart::AutostartConfig;
+use zenpie_x::json::{Value, json};
 
 use super::Shared;
 use super::admin::{AdminError, AdminResult};

@@ -8,13 +8,13 @@ use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use serde_json::{Value, json};
 use zenpie_agent::LocalState;
 use zenpie_api::{
     AgentContextCapRequest, AgentLabelEntry, AgentLaunchCmdResponse, AgentProbePendingRequest,
     AgentProbePendingResponse, AgentRollbackRequest, AgentRollbackResponse, AgentRowDto,
     AgentSyncPolicy, SaveAgentPolicyResponse, paths,
 };
+use zenpie_x::json::{Value, json};
 
 use self::sync::{
     AgentOwnershipMode, ManualLaunchCommandInput, build_manual_launch_command,

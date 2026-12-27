@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
+use crate::gateway::Query;
 use axum::Router;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use serde::Deserialize;
+use deser::Deserialize;
 use zenpie_api::{
     SyncConfigDto, SyncConfigUpdateResponse, SyncGatewaySnapshot, SyncImportResult,
     SyncPullRequest, SyncPullResult, SyncPushRequest, SyncPushResult, SyncResolveRequest,
@@ -89,7 +90,7 @@ async fn api_test(
 
 #[derive(Deserialize, Default)]
 struct ExportQuery {
-    #[serde(default)]
+    #[deser(default)]
     include_secrets: bool,
 }
 

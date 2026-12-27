@@ -28,16 +28,11 @@ pub fn should_show_main_on_reopen(last_tray_click_elapsed: Option<Duration>) -> 
 pub enum QuitScope {
     UiOnly,
     All,
-    OwnedOnly,
 }
 
 impl QuitScope {
-    pub const fn should_stop_daemon(self, owned_daemon: bool) -> bool {
-        match self {
-            Self::UiOnly => false,
-            Self::All => true,
-            Self::OwnedOnly => owned_daemon,
-        }
+    pub const fn should_stop_daemon(self, _owned_daemon: bool) -> bool {
+        matches!(self, Self::All)
     }
 }
 
@@ -208,6 +203,7 @@ pub enum TrayUpdatePhase {
     Checking,
     Downloading {
         version: String,
+        percent: Option<u8>,
     },
     Applying {
         version: String,
@@ -295,9 +291,10 @@ pub fn tray_gateway_menu_label(summary: &TrayStatusSummary, gateway_busy: bool) 
 pub fn tray_update_phase_label(summary: &TrayStatusSummary, phase: &TrayUpdatePhase) -> String {
     match phase {
         TrayUpdatePhase::Checking => "正在检查更新…".into(),
-        TrayUpdatePhase::Downloading { version } => {
-            format!("正在下载 v{}…", strip_leading_v(version))
-        }
+        TrayUpdatePhase::Downloading { version, percent } => match percent {
+            Some(pct) => format!("正在下载 v{} ({pct}%)…", strip_leading_v(version)),
+            None => format!("正在下载 v{}…", strip_leading_v(version)),
+        },
         TrayUpdatePhase::Applying { version } => {
             format!("正在重启更新 v{}…", strip_leading_v(version))
         }

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 use crate::atomic_write_restricted;
 use crate::crypto::{
@@ -199,7 +199,7 @@ pub struct SecretsEnvelope {
     pub schema_version: u32,
     pub algorithm: String,
     pub kdf: String,
-    #[serde(default)]
+    #[deser(default)]
     pub entries: BTreeMap<String, String>,
 }
 

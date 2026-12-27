@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use serde::Deserialize;
+use deser::Deserialize;
 use zenpie_api::{
     AgentModelSupport, AgentRowDto, InFlightRequest, McpServerInfo, ModelPolicyDto, OtaSnapshotDto,
     PeerInfo, ProviderQuotaResponse, ProviderQuotaStatus, ReflectedToolInfo, RequestPhase,
@@ -46,12 +46,12 @@ pub(super) async fn probe_local_admin(dirs: &Dirs) -> Option<(AdminClient, Strin
     .await
     .ok()?
     .ok()?;
-    let val: serde_json::Value = zenpie_x::json::from_slice(&raw).ok()?;
+    let val: zenpie_x::json::Value = zenpie_x::json::from_slice(&raw).ok()?;
     let ok = val.get("ok")?;
     let admin_addr = ok.get("admin_addr")?.as_str()?;
     let inference_addr = ok
         .get("inference_addr")
-        .and_then(serde_json::Value::as_str)
+        .and_then(zenpie_x::json::Value::as_str)
         .unwrap_or("127.0.0.1:3625")
         .to_string();
     let key_path = dirs.data.join(ADMIN_KEY_FILE);
@@ -274,7 +274,11 @@ fn build_agent_items(
 
 pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
     snap.checking_updates = false;
-    match dto.state.get("kind").and_then(serde_json::Value::as_str) {
+    match dto
+        .state
+        .get("kind")
+        .and_then(zenpie_x::json::Value::as_str)
+    {
         Some("checking") => {
             snap.checking_updates = true;
             snap.update_phase = TrayUpdatePhase::Checking;
@@ -284,7 +288,7 @@ pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
                 .state
                 .get("offer")
                 .and_then(|o| o.get("version"))
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .map(str::to_string);
             snap.summary.update_version = ver;
             if !snap.update_phase.is_busy() {
@@ -295,30 +299,32 @@ pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
             let version = dto
                 .state
                 .get("version")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .unwrap_or_default()
                 .to_string();
+            let percent = dto.download_progress.and_then(|(done, total)| {
+                total
+                    .filter(|&t| t > 0)
+                    .map(|t| ((done.saturating_mul(100)) / t).min(100) as u8)
+            });
             snap.checking_updates = true;
             snap.summary.update_version = Some(version.clone());
             snap.update_phase = TrayUpdatePhase::Downloading {
                 version: version.clone(),
+                percent,
             };
-            if let Some((done, total)) = dto.download_progress {
-                let notice = match total.filter(|&t| t > 0) {
-                    Some(t) => {
-                        let pct = done.saturating_mul(100) / t;
-                        format!("正在下载并校验 v{} ({pct}%)…", strip_leading_v(&version))
-                    }
-                    None => format!("正在下载并校验 v{}…", strip_leading_v(&version)),
-                };
-                snap.status_notice = Some(notice);
+            if let Some(pct) = percent {
+                snap.status_notice = Some(format!(
+                    "正在下载并校验 v{} ({pct}%)…",
+                    strip_leading_v(&version)
+                ));
             }
         }
         Some("ready") => {
             let version = dto
                 .state
                 .get("version")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .unwrap_or_default()
                 .to_string();
             snap.summary.update_version = Some(version.clone());
@@ -328,7 +334,7 @@ pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
             let version = dto
                 .state
                 .get("version")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .unwrap_or_default()
                 .to_string();
             snap.checking_updates = true;
@@ -339,7 +345,7 @@ pub(super) fn apply_ota_dto(snap: &mut TraySnapshot, dto: &OtaSnapshotDto) {
             let msg = dto
                 .state
                 .get("message")
-                .and_then(serde_json::Value::as_str)
+                .and_then(zenpie_x::json::Value::as_str)
                 .unwrap_or("更新失败")
                 .to_string();
             snap.update_phase = TrayUpdatePhase::Failed(msg);
@@ -405,7 +411,7 @@ pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaIt
 
 fn build_mcp_items(
     mcp_hub_id: &str,
-    mcp_settings: &serde_json::Value,
+    mcp_settings: &zenpie_x::json::Value,
     servers: &[McpServerInfo],
     peers: &[PeerInfo],
     reflected_tools: &[ReflectedToolInfo],
@@ -609,8 +615,8 @@ fn build_recent_requests(traces: &[RequestTrace], limit: usize) -> Vec<TrayReque
 
 fn resolve_usage_totals(
     traces: &[RequestTrace],
-    usage_summary: &serde_json::Value,
-    usage_status: &serde_json::Value,
+    usage_summary: &zenpie_x::json::Value,
+    usage_status: &zenpie_x::json::Value,
 ) -> (u64, u64, Option<u64>, Option<bool>) {
     let summary = zenpie_x::json::from_value::<UsageSummaryDto>(usage_summary.clone()).ok();
     let (reqs, tokens, avg_lat) = match summary {

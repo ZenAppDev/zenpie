@@ -316,7 +316,8 @@ impl ShellView {
     }
 
     pub(crate) fn is_ui_busy(&self) -> bool {
-        if self.palette_open
+        if self.oobe_visible()
+            || self.palette_open
             || self.remote_sheet_open
             || self.remote_sheet.is_some()
             || self.update_dialog_open
@@ -331,6 +332,7 @@ impl ShellView {
                 || l.approval.is_some()
                 || l.pending_remove.is_some()
                 || l.batch_updating_plugins
+                || l.skills_updating
                 || !l.updating_plugins.is_empty()
                 || l.catalog_syncing
                 || l.remote_connect_busy

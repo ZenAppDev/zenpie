@@ -4,8 +4,7 @@ use std::time::{Duration, Instant};
 use crate::gateway::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use deser::Deserialize;
 use zenpie_api::{
     AddPoolKeyRequest, KeySummary, NetworkZone, NewKeyRequest, NewKeyResponse, PoolKeyStatus,
     PoolStatus, UpdatePoolKeyRequest, mask_secret,
@@ -14,6 +13,7 @@ use zenpie_core::config::{AdminKeyRecord, ApiKeyRecord, GatewayConfig, NewPoolKe
 use zenpie_core::crypto::{generate_secret, hash_secret};
 use zenpie_core::{Health, Strategy};
 use zenpie_host::wasm::unwrap_result;
+use zenpie_x::json::{Value, json};
 
 use super::{AdminError, AdminResult};
 use crate::gateway::{GatewayError, Shared, provider_models};
@@ -443,7 +443,7 @@ fn apply_host_pkce(value: &mut Value) -> Result<(), AdminError> {
         return Ok(());
     };
     let (state, verifier, challenge) = generate_pkce_s256()?;
-    let mut url = reqwest::Url::parse(
+    let mut url = zenpie_x::url::Url::parse(
         host_pkce
             .get("authorization_url")
             .and_then(Value::as_str)
@@ -481,7 +481,7 @@ fn apply_host_pkce(value: &mut Value) -> Result<(), AdminError> {
 
 #[derive(Deserialize)]
 pub(super) struct AuthorizeReq {
-    #[serde(default)]
+    #[deser(default)]
     method: String,
 }
 
@@ -513,9 +513,9 @@ pub(super) async fn authorize(
 #[derive(Deserialize)]
 pub(super) struct FinishReq {
     auth_id: String,
-    #[serde(default)]
+    #[deser(default)]
     input: String,
-    #[serde(default)]
+    #[deser(default)]
     label: String,
 }
 

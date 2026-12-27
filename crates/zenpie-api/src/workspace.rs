@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use deser::{Deserialize, Serialize};
+use zenpie_abi::json::Value;
 
 use crate::{
     AgentLabelEntry, AgentPoliciesDto, AgentRowDto, AgentRulesDto, CliInstallInfoDto,
@@ -13,7 +13,7 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct WorkspaceBootstrapDto {
     pub status: Status,
     pub plugins: Vec<PluginInfo>,
@@ -61,7 +61,7 @@ pub struct WorkspaceBootstrapDto {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct WorkspaceMonitorDto {
     pub status: Status,
     pub keypools: Vec<PoolStatus>,

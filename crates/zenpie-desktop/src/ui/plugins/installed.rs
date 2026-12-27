@@ -3,7 +3,6 @@ use cpui::Ui;
 use cpui_icons::IconName;
 use zenpie_api::PluginUpdateStatus;
 
-use super::modals::InstallPreviewSpec;
 use super::search::with_plugins_ui_mut;
 use super::{
     friendly_plugin_status, installed_matches_search, is_plugin_quarantined_or_rejected,
@@ -17,8 +16,8 @@ use crate::ui::components::{
 use crate::ui::motion::mount_gated_skeleton_cards;
 use desktop_model::pages::Status;
 use desktop_model::plugins::{
-    EXCLUSIVE_SLOTS, InstalledPluginRow, LocalPluginsSnapshot, PluginHost, PluginUpdateDiagnostic,
-    RemoteCatalogSnapshot, resolve_installed_description,
+    EXCLUSIVE_SLOTS, InstalledPluginRow, LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
+    resolve_installed_description,
 };
 use desktop_model::session::Command;
 use desktop_model::shell::{PageId, PluginCategory, PluginSection, SettingsSection};
@@ -35,7 +34,6 @@ type UpdateHint = (Option<(Status, String)>, Option<(Status, String)>);
 
 fn resolve_update_presentation(
     row: &InstalledPluginRow,
-    diag: Option<&PluginUpdateDiagnostic>,
     remote: Option<&RemoteCatalogSnapshot>,
     syncing: bool,
 ) -> UpdateHint {
@@ -50,28 +48,9 @@ fn resolve_update_presentation(
             format!("v{latest} 需升级客户端"),
             format!("新版 v{latest} 不兼容：{reason}"),
         ),
-        Some(PluginUpdateStatus::LocalOnly { .. })
-            if diag
-                .and_then(|d| d.switchable_source_id.as_deref())
-                .is_some() =>
-        {
-            warn(
-                "本地来源".into(),
-                "当前以单仓库或本地方式安装，可一键切换到官方插件来源接收更新".into(),
-            )
-        }
         Some(PluginUpdateStatus::LocalOnly { .. }) => (Some((Status::Idle, "仅本地".into())), None),
         Some(PluginUpdateStatus::SourceUnavailable { reason, .. }) => {
-            if let Some(rep_id) = diag.and_then(|d| d.replacement_id.as_deref()) {
-                let name = diag
-                    .and_then(|d| d.replacement_name.as_deref())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(rep_id);
-                warn(
-                    format!("已更名为 {rep_id}"),
-                    format!("该插件已由「{name}」替代，可一键安装新插件"),
-                )
-            } else if should_report_source_unavailable(remote, syncing) {
+            if should_report_source_unavailable(remote, syncing) {
                 warn("来源不可用".into(), reason.clone())
             } else {
                 (None, None)
@@ -93,16 +72,6 @@ enum InstalledRowAction {
     },
     PreviewUpdate {
         id: String,
-        host: PluginHost,
-    },
-    SwitchRegistrySource {
-        id: String,
-        host: PluginHost,
-    },
-    InstallReplacement {
-        id: String,
-        display_name: String,
-        source: Option<String>,
         host: PluginHost,
     },
     UpgradeApp,
@@ -319,14 +288,13 @@ impl ShellView {
             .find(|s| EXCLUSIVE_SLOTS.contains(&s.as_str()))
             .cloned();
         let core = excl_slot.is_some() || PluginCategory::Core.matches_plugin(&row.id, &row.slots);
-        let diag = local.diagnostic(&row.id);
         let avail = match &row.update {
             Some(PluginUpdateStatus::UpdateAvailable { latest, .. }) if !row.pinned => {
                 Some(latest.as_str())
             }
             _ => None,
         };
-        let (badge, hint) = resolve_update_presentation(row, diag, remote, syncing);
+        let (badge, hint) = resolve_update_presentation(row, remote, syncing);
         let (st, status_text) = friendly_plugin_status(row);
         let name = if row.name.trim().is_empty() {
             &row.id
@@ -460,40 +428,6 @@ impl ShellView {
                                     host,
                                 });
                             }
-                        } else if matches!(&row.update, Some(PluginUpdateStatus::LocalOnly { .. }))
-                            && diag
-                                .and_then(|d| d.switchable_source_id.as_deref())
-                                .is_some()
-                        {
-                            if ui.button("切换官方源").outline().clicked() {
-                                action = Some(InstalledRowAction::SwitchRegistrySource {
-                                    id: row.id.clone(),
-                                    host,
-                                });
-                            }
-                        } else if matches!(
-                            &row.update,
-                            Some(PluginUpdateStatus::SourceUnavailable { .. })
-                        ) && let Some(d) = diag
-                            && let Some(rid) = &d.replacement_id
-                        {
-                            let rname = d
-                                .replacement_name
-                                .as_deref()
-                                .filter(|s| !s.trim().is_empty())
-                                .unwrap_or(rid);
-                            if ui.button(format!("安装 {rname}")).primary().clicked() {
-                                action = Some(InstalledRowAction::InstallReplacement {
-                                    id: rid.clone(),
-                                    display_name: rname.into(),
-                                    source: d.replacement_source_id.clone(),
-                                    host: if d.replacement_is_local {
-                                        PluginHost::Local
-                                    } else {
-                                        PluginHost::Gateway
-                                    },
-                                });
-                            }
                         } else if matches!(
                             &row.update,
                             Some(PluginUpdateStatus::UpdateIncompatible { .. })
@@ -549,32 +483,6 @@ impl ShellView {
                 }
             }
             InstalledRowAction::PreviewUpdate { id, host } => self.start_plugin_update(id, host),
-            InstalledRowAction::SwitchRegistrySource { id, host } => {
-                if let Some(live) = &mut self.live {
-                    let _ = live.tx.send(Command::SwitchPluginToRegistrySource {
-                        id: id.clone(),
-                        host,
-                    });
-                    live.message = Some(format!("正在将 {id} 切换至已订阅插件来源…"));
-                }
-            }
-            InstalledRowAction::InstallReplacement {
-                id,
-                display_name,
-                source,
-                host,
-            } => {
-                let loading_message = Some(format!("正在加载替代插件 {id}…"));
-                self.start_install_preview(InstallPreviewSpec {
-                    id,
-                    display_name,
-                    description: None,
-                    target_version: None,
-                    source,
-                    host,
-                    loading_message,
-                });
-            }
             InstalledRowAction::UpgradeApp => self.goto(PageId::Settings(SettingsSection::About)),
             InstalledRowAction::Inspect { id } => self.open_plugin_inspector(id),
             InstalledRowAction::ToggleEnabled {

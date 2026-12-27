@@ -5,7 +5,6 @@ use std::time::Instant;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use serde_json::{Value, json};
 use zenpie_api::{
     BillingMode, InFlightRequest, NetworkZone, PipelineSurface, RequestPhase, TraceHop,
     federation_headers,
@@ -13,6 +12,7 @@ use zenpie_api::{
 use zenpie_host::Slot;
 use zenpie_host::bus::{BoxFuture, CallContext, PluginError};
 use zenpie_host::wasm::Body;
+use zenpie_x::json::{Value, json};
 
 use super::auth::{
     Caller, FederationContext, authenticate_for, check_federation_headers_for, pipeline_error_for,
@@ -78,9 +78,9 @@ pub(super) async fn proxy(
     .await
 }
 
-#[derive(serde::Deserialize)]
+#[derive(deser::Deserialize)]
 struct InboundEnvelope<'a> {
-    #[serde(default, borrow)]
+    #[deser(default, as = Option<deser::adapters::Borrowed>)]
     model: Option<std::borrow::Cow<'a, str>>,
 }
 

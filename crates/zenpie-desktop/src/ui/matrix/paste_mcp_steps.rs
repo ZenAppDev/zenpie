@@ -6,7 +6,7 @@ use cpui::Ui;
 use desktop_model::hub::{PreparedMcpSecret, Request, find_installed_mcp_server};
 use desktop_model::matrix::Capability;
 use desktop_model::tokens::type_scale;
-use serde_json::Value;
+use zenpie_api::json::Value;
 use zenpie_api::{AddMcpServerRequest, McpAuthHeaderInput, McpEnvInput};
 use zenpie_decl::ActionSpec;
 

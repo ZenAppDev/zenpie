@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 
 use cpui::Ui;
 use cpui_icons::IconName;
-use serde_json::Value;
+use zenpie_api::json::Value;
 use zenpie_api::{MiddlewareErrorPolicy, ObserverCircuitState, PipelineStatus, PipelineSurface};
 use zenpie_decl::FieldKind;
 

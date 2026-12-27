@@ -1,23 +1,23 @@
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use deser::{Deserialize, Serialize};
+use zenpie_abi::json::Value;
 
 use crate::default_true;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SourceInfo {
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub name: String,
     pub repository: String,
     pub index_url: String,
-    #[serde(default = "default_true")]
+    #[deser(default = default_true())]
     pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SourcesList {
     pub schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     pub sources: Vec<SourceInfo>,
 }
 
@@ -31,34 +31,34 @@ pub struct RegistrySlot {
 pub struct RegistryEntryInfo {
     pub id: String,
     pub name: String,
-    #[serde(default)]
+    #[deser(default)]
     pub description: String,
-    #[serde(default)]
+    #[deser(default)]
     pub license: Option<String>,
     pub path: String,
     pub version: String,
     pub tag: String,
     pub abi_version: String,
-    #[serde(default)]
+    #[deser(default)]
     pub decl_version: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub min_host_version: Option<String>,
     pub kind: String,
-    #[serde(default)]
+    #[deser(default)]
     pub targets: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub slots: Vec<RegistrySlot>,
-    #[serde(default)]
+    #[deser(default)]
     pub icon: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub detail: String,
-    #[serde(default)]
+    #[deser(default)]
     pub published_at: String,
-    #[serde(default)]
+    #[deser(default)]
     pub summary: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub changelog_url: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub deprecated: Option<Value>,
 }
 
@@ -68,12 +68,12 @@ pub struct DiscoveredPlugin {
     pub entry: RegistryEntryInfo,
     pub installed: bool,
     pub new_in_registry: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub incompatible: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum CacheMode {
     CacheOnly,
@@ -85,22 +85,22 @@ pub enum CacheMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SourceSyncInfo {
     pub source: String,
-    #[serde(default)]
+    #[deser(default)]
     pub outcome: String,
-    #[serde(default)]
+    #[deser(default)]
     pub fetched_at: Option<u64>,
-    #[serde(default)]
+    #[deser(default)]
     pub revision: Option<u64>,
-    #[serde(default)]
+    #[deser(default)]
     pub stale: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub rate_limit_until: Option<u64>,
-    #[serde(default)]
+    #[deser(default)]
     pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct PluginCatalogResponse {
     pub plugins: Vec<DiscoveredPlugin>,
     pub new: usize,
@@ -110,7 +110,7 @@ pub struct PluginCatalogResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct PluginSyncRequest {
     pub source: Option<String>,
     pub force: bool,
@@ -118,7 +118,7 @@ pub struct PluginSyncRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct PluginSyncResponse {
     pub synced: usize,
     pub skipped_fresh: usize,
@@ -128,7 +128,7 @@ pub struct PluginSyncResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct StorageStats {
     pub home_dir: String,
     pub source_bytes: u64,
@@ -138,13 +138,13 @@ pub struct StorageStats {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct ClearCacheResult {
     pub freed_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[deser(tag = "status", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum PluginUpdateStatus {
     UpToDate {
@@ -155,9 +155,9 @@ pub enum PluginUpdateStatus {
         id: String,
         installed: String,
         latest: String,
-        #[serde(default)]
+        #[deser(default)]
         summary: Option<String>,
-        #[serde(default)]
+        #[deser(default)]
         changelog_url: Option<String>,
     },
     UpdateIncompatible {
@@ -198,7 +198,7 @@ impl PluginUpdateStatus {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct CapabilityDiff {
     pub http_allow_hosts: Vec<String>,
     pub allow_private_network: bool,
@@ -216,45 +216,40 @@ pub struct CapabilityDiff {
 pub struct PluginUpdateDiff {
     pub id: String,
     pub repository: String,
-    #[serde(default)]
+    #[deser(default)]
     pub from_version: Option<String>,
     pub to_version: String,
-    #[serde(default)]
+    #[deser(default)]
     pub old_combined_sha256: Option<String>,
     pub new_combined_sha256: String,
     pub package_sha256: String,
-    #[serde(default)]
+    #[deser(default)]
     pub added: CapabilityDiff,
-    #[serde(default)]
+    #[deser(default)]
     pub capabilities: Value,
     pub kind: String,
-    #[serde(default)]
+    #[deser(default)]
     pub kind_escalated: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub requires_individual_confirmation: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ApplyUpdateResult {
     pub applied: bool,
-    #[serde(default)]
+    #[deser(default)]
     pub id: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub version: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub rolled_back: Option<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RollbackResult {
     pub version: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct RebindSourceResult {
-    pub source_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -271,7 +266,7 @@ pub struct BatchUpdateFailedItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct SafeBatchUpdateResult {
     pub applied: Vec<ApplyUpdateResult>,
     pub needs_individual_review: Vec<BatchUpdateReviewItem>,
@@ -279,7 +274,7 @@ pub struct SafeBatchUpdateResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[deser(default)]
 pub struct CatalogIconsResponse {
     pub icons: std::collections::BTreeMap<String, String>,
 }
@@ -287,14 +282,4 @@ pub struct CatalogIconsResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct InstallRecommendedRequest {
     pub ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
-pub struct PluginUpdateDiagnostic {
-    pub switchable_source_id: Option<String>,
-    pub replacement_id: Option<String>,
-    pub replacement_name: Option<String>,
-    pub replacement_source_id: Option<String>,
-    pub replacement_is_local: bool,
 }

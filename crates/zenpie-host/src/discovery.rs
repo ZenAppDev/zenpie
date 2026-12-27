@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 use crate::PluginKind;
 use crate::package::PackageError;
@@ -19,7 +19,6 @@ pub use cache::{
 pub use catalog::{
     Discovered, InstallState, UpdateStatus, check_update_with_enabled_sources, compatibility,
     current_target, discover, find_installed_plugin_dir, find_installed_plugins,
-    find_replacement_entry, matching_registry_source_for_local, rebind_installed_to_registry,
     release_compatibility, resolve_installed_source_id,
 };
 pub use staging::{
@@ -119,11 +118,11 @@ pub(super) fn io(e: impl std::fmt::Display) -> DiscoveryError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub id: String,
-    #[serde(default)]
+    #[deser(default)]
     pub name: String,
     pub repository: String,
     pub index_url: String,
-    #[serde(default = "yes")]
+    #[deser(default = yes())]
     pub enabled: bool,
 }
 
@@ -134,7 +133,7 @@ fn yes() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sources {
     pub schema_version: u32,
-    #[serde(default)]
+    #[deser(default)]
     pub sources: Vec<Source>,
 }
 
@@ -156,8 +155,7 @@ impl Default for Sources {
 impl Sources {
     pub fn load(path: &Path) -> Result<Self, DiscoveryError> {
         let mut parsed = match std::fs::read_to_string(path) {
-            Ok(t) => toml_edit::de::from_str::<Self>(&t)
-                .map_err(|e| DiscoveryError::Index(e.to_string()))?,
+            Ok(t) => zenpie_x::toml_codec::from_str::<Self>(&t).map_err(DiscoveryError::Index)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(io(e)),
         };
@@ -175,7 +173,7 @@ impl Sources {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), DiscoveryError> {
-        let text = toml_edit::ser::to_string_pretty(self).map_err(io)?;
+        let text = zenpie_x::toml_codec::to_string_pretty(self).map_err(io)?;
         zenpie_x::atomic_write(path, text.as_bytes()).map_err(io)
     }
 
@@ -241,35 +239,35 @@ fn valid_sha256_hex(s: &str) -> bool {
 pub struct RegistryEntry {
     pub id: String,
     pub name: String,
-    #[serde(default)]
+    #[deser(default)]
     pub description: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub license: Option<String>,
     pub path: String,
     pub version: String,
     pub tag: String,
     pub abi_version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub decl_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub min_host_version: Option<String>,
     pub kind: PluginKind,
-    #[serde(default)]
+    #[deser(default)]
     pub targets: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub slots: Vec<SlotDecl>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub icon: Option<String>,
     pub detail: String,
-    #[serde(default)]
+    #[deser(default)]
     pub published_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub summary: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub changelog_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deprecated: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub deprecated: Option<zenpie_x::json::Value>,
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub replaces: Vec<String>,
 }
 
@@ -278,27 +276,27 @@ pub struct PluginReleaseVersion {
     pub version: String,
     pub tag: String,
     pub abi_version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub decl_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub min_host_version: Option<String>,
     pub kind: PluginKind,
-    #[serde(default)]
+    #[deser(default)]
     pub targets: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub slots: Vec<SlotDecl>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub license: Option<String>,
     pub download_url: String,
     pub sha256: String,
-    #[serde(default)]
+    #[deser(default)]
     pub published_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub summary: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub changelog_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deprecated: Option<serde_json::Value>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub deprecated: Option<zenpie_x::json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,7 +304,7 @@ pub struct PluginDetailIndex {
     pub schema_version: u32,
     pub id: String,
     pub repository: String,
-    #[serde(default)]
+    #[deser(default)]
     pub versions: Vec<PluginReleaseVersion>,
 }
 
@@ -374,11 +372,11 @@ impl PluginDetailIndex {
 pub struct RegistryIndex {
     pub schema_version: u32,
     pub repository: String,
-    #[serde(default)]
+    #[deser(default)]
     pub revision: u64,
-    #[serde(default)]
+    #[deser(default)]
     pub updated_at: String,
-    #[serde(default)]
+    #[deser(default)]
     pub plugins: Vec<RegistryEntry>,
 }
 

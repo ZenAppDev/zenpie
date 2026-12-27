@@ -14,8 +14,7 @@ use zenpie_decl::StatusTone;
 
 use crate::federation::TraceRow;
 use crate::plugins::{
-    CatalogPluginRow, ExclusiveSlotRow, InstalledPluginRow, LocalPluginsSnapshot, PluginHost,
-    RemoteCatalogSnapshot,
+    CatalogPluginRow, InstalledPluginRow, LocalPluginsSnapshot, PluginHost, RemoteCatalogSnapshot,
 };
 
 const NOW: u64 = 1_765_440_000;
@@ -437,7 +436,7 @@ pub fn preview_plugins() -> (LocalPluginsSnapshot, RemoteCatalogSnapshot) {
         can_rollback: id == "middleware-redact",
         pinned: false,
         pending_reasons: vec![],
-        capabilities: serde_json::Value::Null,
+        capabilities: zenpie_x::json::Value::Null,
     };
     let ago = zenpie_x::now_unix_secs().saturating_sub(300);
     (
@@ -449,22 +448,7 @@ pub fn preview_plugins() -> (LocalPluginsSnapshot, RemoteCatalogSnapshot) {
                 mk("middleware-redact", "敏感信息自动脱敏", "middleware", gw),
                 mk("provider-anthropic", "Anthropic", "provider", gw),
             ],
-            exclusive_slots: vec![
-                ExclusiveSlotRow {
-                    slot: s("router"),
-                    host: gw,
-                    active_id: Some(s("router-core")),
-                    candidates: sv(&["router-core"]),
-                },
-                ExclusiveSlotRow {
-                    slot: s("mcp"),
-                    host: gw,
-                    active_id: Some(s("mcp-hub")),
-                    candidates: sv(&["mcp-hub"]),
-                },
-            ],
             update_count: 1,
-            diagnostics: BTreeMap::new(),
             icons: BTreeMap::new(),
             descriptions: BTreeMap::from([(
                 s("middleware-redact"),

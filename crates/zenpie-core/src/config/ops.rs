@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use serde_json::Value;
+use zenpie_x::json::Value;
 
 use crate::crypto::MasterKey;
 

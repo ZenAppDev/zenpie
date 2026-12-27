@@ -9,7 +9,6 @@ repository.workspace = true
 publish = true
 
 [dependencies]
-serde_json.workspace = true
 zenpie-abi.workspace = true
 
 [lints]

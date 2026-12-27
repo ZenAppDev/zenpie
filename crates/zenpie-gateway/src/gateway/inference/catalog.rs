@@ -4,7 +4,6 @@ use std::sync::Arc;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde_json::{Map, Value, json};
 use zenpie_api::{
     FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationMcpService, FederationMcpTool,
     FederationModel, McpServerToolInfo, ModelProviderOrigin, NetworkZone, PeerHealth,
@@ -13,6 +12,7 @@ use zenpie_api::{
 use zenpie_core::config::{GatewayConfig, ModelPolicyConfig};
 use zenpie_core::router::RouteGroupConfig;
 use zenpie_host::bus::{ErrorCode, PluginError};
+use zenpie_x::json::{Map, Value, json};
 
 use super::InboundProtocol;
 use super::auth::{
@@ -587,7 +587,7 @@ fn for_each_visible_peer_model(
 }
 
 fn sanitize_federation_endpoint(raw: &str) -> Option<String> {
-    let mut parsed = reqwest::Url::parse(raw.trim()).ok()?;
+    let mut parsed = zenpie_x::url::Url::parse(raw.trim()).ok()?;
     let _ = parsed.set_username("");
     let _ = parsed.set_password(None);
     parsed.set_query(None);

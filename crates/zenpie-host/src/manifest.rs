@@ -1,9 +1,9 @@
-use serde::{Deserialize, Serialize};
+use deser::{Deserialize, Serialize};
 
 use crate::{Cardinality, ManifestError, Slot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[deser(rename_all = "kebab-case")]
 pub enum PluginKind {
     Declarative,
     Wasm,
@@ -33,14 +33,14 @@ impl PluginKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum Activation {
     Eager,
     Lazy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[deser(rename_all = "snake_case")]
 pub enum NavSlot {
     Capability,
     None,
@@ -49,11 +49,11 @@ pub enum NavSlot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ui {
     pub nav_slot: NavSlot,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub layout: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub label: Option<String>,
-    #[serde(default = "default_icon")]
+    #[deser(default = default_icon())]
     pub icon: String,
 }
 
@@ -69,7 +69,7 @@ pub struct ModuleDecl {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct Capabilities {
     pub http_allow_hosts: Vec<String>,
     pub allow_private_network: bool,
@@ -80,7 +80,7 @@ pub struct Capabilities {
     pub agent_paths: Vec<String>,
     pub local_import_paths: Vec<String>,
     pub probe_binaries: Vec<String>,
-    #[serde(default)]
+    #[deser(default)]
     pub shell_wrapper: bool,
 }
 
@@ -100,7 +100,7 @@ impl Capabilities {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[deser(default)]
 pub struct Limits {
     pub max_memory_mb: Option<u32>,
     pub call_timeout_ms: Option<u32>,
@@ -114,25 +114,25 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub abi_version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub decl_version: Option<String>,
     pub kind: PluginKind,
     pub activation: Activation,
     pub repository: String,
     pub description: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub license: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub min_host_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
     pub replaces: Vec<String>,
-    #[serde(default = "Vec::new")]
+    #[deser(default = Vec::new())]
     pub modules: Vec<ModuleDecl>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[deser(default, skip_serializing_if = Option::is_none)]
     pub ui: Option<Ui>,
-    #[serde(default)]
+    #[deser(default)]
     pub capabilities: Capabilities,
-    #[serde(default)]
+    #[deser(default)]
     pub limits: Limits,
 }
 
@@ -155,7 +155,7 @@ pub use zenpie_x::is_valid_allow_host as valid_allow_host;
 
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self, ManifestError> {
-        toml_edit::de::from_str(text).map_err(|e| ManifestError::Toml(e.to_string()))
+        zenpie_x::toml_codec::from_str(text).map_err(ManifestError::Toml)
     }
 
     pub fn validate(&self, host: &HostPolicy) -> Result<(), ManifestError> {
