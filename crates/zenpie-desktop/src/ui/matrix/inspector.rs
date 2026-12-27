@@ -2,9 +2,9 @@ use super::app_grid::tools_for_plugin;
 use super::skill_meta::{SkillOriginKind, SkillOriginMeta, cached_skill_meta, friendly_tool_label};
 use super::{MatrixSideEffect, MatrixWorkbenchState, WorkbenchProps};
 use crate::ui::components::{
-    ContainerDynExt, bounded_scroll_box, c, hairline_h, info_pill, label, modal_window_sized,
-    mono_chip, mono_text, pointer_on_hover, scroll_column, segmented_control, state_layer_hover,
-    status_pill, subtle_pill, tonal_section, weight,
+    ContainerDynExt, bounded_scroll_box, c, filter_chip, hairline_h, info_pill, label,
+    modal_window_sized, mono_chip, mono_text, scroll_column, segmented_control, status_pill,
+    subtle_pill, tonal_section, weight,
 };
 use crate::ui::hub_drawer::open_external_url;
 use crate::ui::motion::modal_progress;
@@ -19,7 +19,7 @@ use desktop_model::matrix::{
 };
 use desktop_model::pages::Status;
 use desktop_model::session::Command;
-use desktop_model::tokens::{size, type_scale};
+use desktop_model::tokens::type_scale;
 use std::borrow::Cow;
 use zenpie_api::PeerHealth;
 use zenpie_decl::{LoadMode, Targets};
@@ -80,12 +80,14 @@ impl MatrixWorkbenchState {
         if !is_open || progress <= 0.0 {
             return;
         }
-        let allow_escape = !props.key_sheet_open
-            && self.paste_sheet.is_none()
-            && !self.mcp_sources_open
-            && !self.external_skills_drawer_open
-            && self.mcp_directory.guided.is_none()
-            && self.skills_directory.modal.is_none();
+        let sub_open = props.key_sheet_open
+            || self.oauth_sheet.is_some()
+            || self.paste_sheet.is_some()
+            || self.mcp_sources_open
+            || self.external_skills_drawer_open
+            || self.mcp_directory.guided.is_some()
+            || self.skills_directory.modal.is_some();
+        let allow_escape = !sub_open;
         let mut close_now = false;
         let modal = modal_window_sized(
             ui,
@@ -98,7 +100,7 @@ impl MatrixWorkbenchState {
                 close_now = self.render_inspector_contents(ui, props, effects);
             },
         );
-        if close_now || modal.should_close() {
+        if close_now || (!sub_open && self.oauth_sheet.is_none() && modal.should_close()) {
             self.close_inspector();
         }
     }
@@ -242,21 +244,21 @@ impl MatrixWorkbenchState {
             ui.row()
                 .w_fill()
                 .px(20.0)
-                .pt(18.0)
-                .pb(12.0)
+                .py(15.0)
                 .when(has_sub, |r| r.items_start())
                 .when(!has_sub, |r| r.items_center())
                 .justify_between()
                 .gap(12.0)
                 .show(|ui| {
-                    ui.column().w_fill().min_w(0.0).gap(5.0).show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
                         ui.row()
                             .w_fill()
                             .flex_wrap()
                             .items_center()
                             .gap(8.0)
                             .show(|ui| {
-                                label(ui, type_scale::GROUP, p.text_primary, &display_title);
+                                label(ui, type_scale::GROUP, p.text_primary, &display_title)
+                                    .font_weight(weight(600));
                                 status_pill(ui, p, header_st, header_lbl);
                             });
                         if is_tool_plugin {
@@ -391,10 +393,15 @@ impl MatrixWorkbenchState {
                     }
                     if !commit_sha.is_empty() {
                         let short: String = commit_sha.chars().take(12).collect();
-                        ui.row().w_fill().items_center().justify_between().show(|ui| {
-                            label(ui, type_scale::SUB, p.text_secondary, "锁定提交 SHA");
-                            mono_chip(ui, p, &short);
-                        });
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(8.0)
+                            .show(|ui| {
+                                label(ui, type_scale::SUB, p.text_secondary, "锁定提交 SHA");
+                                mono_chip(ui, p, &short);
+                            });
                     }
                 }
                 SkillOriginKind::Local => {
@@ -627,35 +634,7 @@ pub fn render_agent_toggle_chip(
     agent_id: &str,
     active: bool,
 ) -> bool {
-    let hover = state_layer_hover(p, active);
-    let fg = if active {
-        p.on_primary_container
-    } else {
-        p.text_primary
-    };
-    let (_, resp) = ui
-        .row()
-        .min_h(32.0)
-        .px(12.0)
-        .py(4.0)
-        .rounded(size::COMPACT_TRACK_RADIUS)
-        .bg(c(if active {
-            p.primary_container
-        } else {
-            p.surface_container_high
-        }))
-        .hover(|s| s.bg(hover))
-        .items_center()
-        .gap(5.0)
-        .show_with_response(|ui| {
-            if active {
-                ui.icon(IconName::Check).size(11.0).text_color(c(fg));
-            }
-            label(ui, type_scale::SUB, fg, friendly_tool_label(agent_id))
-                .font_weight(weight(if active { 600 } else { 500 }));
-        });
-    pointer_on_hover(ui, &resp);
-    resp.clicked()
+    filter_chip(ui, p, friendly_tool_label(agent_id), active).clicked()
 }
 
 pub fn render_inspector_load_mode_card(
@@ -703,6 +682,6 @@ pub fn render_inspector_load_mode_card(
                     });
                 }
             });
-        label(ui, type_scale::SUB, p.text_secondary, hint);
+        label(ui, type_scale::SUB, p.text_secondary, hint).w_fill();
     });
 }

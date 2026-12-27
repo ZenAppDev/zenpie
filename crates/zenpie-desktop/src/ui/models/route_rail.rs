@@ -38,7 +38,7 @@ pub fn route_copy_icon_button(
             } else {
                 IconName::Copy
             })
-            .size(12.5)
+            .size(13.0)
             .text_color(c(icon_color));
         });
     ui.tooltip(&resp, &tip);

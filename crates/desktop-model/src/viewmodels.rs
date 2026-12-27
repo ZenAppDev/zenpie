@@ -2,7 +2,6 @@ pub mod about_notes;
 pub mod agents_model_picker;
 pub mod agents_sync_diff;
 pub mod flow_canvas;
-pub mod font_store;
 pub mod models_capabilities;
 pub mod models_catalog;
 pub mod plugins_decl_merge;

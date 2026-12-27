@@ -25,6 +25,7 @@ use super::Shared;
 use super::admin::{AdminError, AdminResult};
 use crate::gateway::Json;
 
+const STARTUP_CHECK_DELAY: Duration = Duration::from_secs(15);
 const PERIODIC_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const IDLE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -32,6 +33,7 @@ pub(crate) struct GatewayOtaManager {
     inner: Mutex<OtaInner>,
     op_lock: tokio::sync::Mutex<()>,
     relaunch_args: Mutex<Vec<String>>,
+    wake: Arc<tokio::sync::Notify>,
     dirs: Dirs,
     current_exe: Option<PathBuf>,
     auto_disabled: bool,
@@ -47,21 +49,39 @@ impl GatewayOtaManager {
         let current_exe = std::env::current_exe().ok();
         let auto_disabled = cfg!(debug_assertions) || is_update_disabled();
         let driver = current_exe.as_ref().map(|exe| {
-            OtaDriver::new(
+            let mut driver = OtaDriver::new(
                 OtaConfig::official(AssetFamily::Zenpie, env!("CARGO_PKG_VERSION")),
                 dirs.clone(),
                 exe.clone(),
-            )
+            );
+            driver.reload_from_disk();
+            driver
         });
         let client = build_http_client(&dirs).ok();
         Self {
             inner: Mutex::new(OtaInner { driver, client }),
             op_lock: tokio::sync::Mutex::new(()),
             relaunch_args: Mutex::new(relaunch_args),
+            wake: Arc::new(tokio::sync::Notify::new()),
             dirs,
             current_exe,
             auto_disabled,
         }
+    }
+
+    pub(crate) fn notify_wake(&self) {
+        self.wake.notify_one();
+    }
+
+    pub(crate) fn sync_prefs_from_disk(&self) -> UpdatePreferences {
+        let disk = UpdatePreferences::load_from_dirs(&self.dirs);
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(driver) = guard.driver.as_mut()
+            && *driver.prefs() != disk
+        {
+            driver.adopt_prefs(disk.clone());
+        }
+        disk
     }
 
     pub(crate) fn refresh_http_client(&self) {
@@ -74,11 +94,12 @@ impl GatewayOtaManager {
     }
 
     pub(crate) fn snapshot(&self) -> OtaSnapshotDto {
+        let disk_prefs = self.sync_prefs_from_disk();
         let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let prefs = guard.driver.as_ref().map_or_else(
-            || UpdatePreferences::load_from_dirs(&self.dirs),
-            |d| d.prefs().clone(),
-        );
+        let prefs = guard
+            .driver
+            .as_ref()
+            .map_or(disk_prefs, |d| d.prefs().clone());
         let status = guard
             .driver
             .as_ref()
@@ -119,6 +140,7 @@ impl GatewayOtaManager {
         manual: bool,
     ) -> Result<OtaCheckResponse, AdminError> {
         let _op = self.op_lock.lock().await;
+        let _ = self.sync_prefs_from_disk();
         let (mut driver_snapshot, client) = {
             let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(driver) = guard.driver.clone() else {
@@ -239,16 +261,38 @@ impl GatewayOtaManager {
         shared: &Arc<Shared>,
         relaunch_mode: Option<&str>,
     ) -> Result<serde_json::Value, AdminError> {
+        self.apply_inner(shared, relaunch_mode, true).await
+    }
+
+    fn emit_updated(&self, shared: &Shared) {
+        let snapshot = self.snapshot();
+        shared.emit(
+            "ota.updated",
+            zenpie_x::json::to_value(&snapshot).unwrap_or_default(),
+        );
+    }
+
+    async fn apply_inner(
+        &self,
+        shared: &Arc<Shared>,
+        relaunch_mode: Option<&str>,
+        manual: bool,
+    ) -> Result<serde_json::Value, AdminError> {
         let _op = self.op_lock.lock().await;
         let Some(exe) = self.current_exe.clone() else {
             return Err(ota_err(OtaError::Io("无法定位当前程序路径".into())));
         };
         let (manifest_path, mut manifest) = {
-            let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(driver) = guard.driver.as_ref() else {
+            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(driver) = guard.driver.as_mut() else {
                 return Err(ota_err(OtaError::Io("OTA 控制器未初始化".into())));
             };
             let Some(prepared) = driver.verify_staged() else {
+                if !manual {
+                    driver.reload_from_disk();
+                    drop(guard);
+                    self.emit_updated(shared);
+                }
                 return Err(AdminError::new(
                     StatusCode::BAD_REQUEST,
                     "not_ready",
@@ -291,7 +335,7 @@ impl GatewayOtaManager {
             ));
         };
         let wait_pids = vec![std::process::id()];
-        let armed = zenpie_x::ota::replace::spawn_apply_helper(
+        let armed = match zenpie_x::ota::replace::spawn_apply_helper(
             &self.dirs.data,
             Some(&self.dirs.runtime),
             &manifest_path,
@@ -299,8 +343,21 @@ impl GatewayOtaManager {
             &wait_pids,
             true,
             true,
-        )
-        .map_err(ota_err)?;
+        ) {
+            Ok(armed) => armed,
+            Err(e) => {
+                if !manual {
+                    {
+                        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Some(driver) = guard.driver.as_mut() {
+                            driver.record_auto_failure(&e);
+                        }
+                    }
+                    self.emit_updated(shared);
+                }
+                return Err(ota_err(e));
+            }
+        };
         armed.keep_until_exit();
         lock.keep_until_exit();
         shared.emit("ota.applying", json!({"version": manifest.version}));
@@ -432,48 +489,83 @@ async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|stop| *stop).await;
 }
 
+async fn run_auto_check_and_download(shared: &Arc<Shared>) {
+    let prefs = shared.ota.sync_prefs_from_disk();
+    if !prefs.auto_check {
+        return;
+    }
+    let skip_check = {
+        let guard = shared
+            .ota
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.driver.as_ref().is_some_and(|d| {
+            matches!(
+                d.status().phase,
+                OtaPhase::Checking
+                    | OtaPhase::Downloading { .. }
+                    | OtaPhase::Ready { .. }
+                    | OtaPhase::Applying { .. }
+                    | OtaPhase::ManagedExternally { .. }
+            )
+        })
+    };
+    if skip_check {
+        return;
+    }
+    let _ = shared.ota.check(shared, false).await;
+    let offer = {
+        let guard = shared
+            .ota
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.driver.as_ref().and_then(|d| {
+            if matches!(d.status().phase, OtaPhase::Available) {
+                d.status()
+                    .offer
+                    .as_ref()
+                    .filter(|o| d.can_auto_attempt(&o.version))
+                    .cloned()
+            } else {
+                None
+            }
+        })
+    };
+    if prefs.should_auto_download()
+        && let Some(offer) = offer
+        && let Ok(val) = zenpie_x::json::to_value(offer)
+    {
+        let _ = shared.ota.download_inner(shared, val, false).await;
+    }
+}
+
 pub(crate) async fn background_ota_loop(shared: Arc<Shared>, mut shutdown: watch::Receiver<bool>) {
     if shared.ota.auto_disabled {
         wait_shutdown(&mut shutdown).await;
         return;
     }
-    let mut check_tick = tokio::time::interval(PERIODIC_CHECK_INTERVAL);
+    let mut check_tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + STARTUP_CHECK_DELAY,
+        PERIODIC_CHECK_INTERVAL,
+    );
     check_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    check_tick.tick().await;
     let mut idle_tick = tokio::time::interval(IDLE_POLL_INTERVAL);
     idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             _ = wait_shutdown(&mut shutdown) => break,
             _ = check_tick.tick() => {
-                let prefs = UpdatePreferences::load_from_dirs(&shared.dirs);
-                if prefs.auto_check {
-                    let _ = shared.ota.check(&shared, false).await;
-                    let offer = {
-                        let guard = shared.ota.inner.lock().unwrap_or_else(PoisonError::into_inner);
-                        guard.driver.as_ref().and_then(|d| {
-                            if matches!(d.status().phase, OtaPhase::Available) {
-                                d.status().offer.clone()
-                            } else {
-                                None
-                            }
-                        })
-                    };
-                    if prefs.should_auto_download()
-                        && let Some(offer) = offer
-                        && let Ok(val) = zenpie_x::json::to_value(offer)
-                    {
-                        let _ = shared.ota.download_inner(&shared, val, false).await;
-                    }
-                }
+                run_auto_check_and_download(&shared).await;
+            }
+            () = shared.ota.wake.notified() => {
+                run_auto_check_and_download(&shared).await;
             }
             _ = idle_tick.tick() => {
-                let (prefs, ready, can_attempt) = {
+                let prefs = shared.ota.sync_prefs_from_disk();
+                let (ready, can_attempt) = {
                     let guard = shared.ota.inner.lock().unwrap_or_else(PoisonError::into_inner);
-                    let prefs = guard
-                        .driver
-                        .as_ref()
-                        .map_or_else(|| UpdatePreferences::load_from_dirs(&shared.dirs), |d| d.prefs().clone());
                     let ready = guard
                         .driver
                         .as_ref()
@@ -484,9 +576,9 @@ pub(crate) async fn background_ota_loop(shared: Arc<Shared>, mut shutdown: watch
                     let can_attempt = ready
                         .as_deref()
                         .is_some_and(|v| guard.driver.as_ref().is_some_and(|d| d.can_auto_attempt(v)));
-                    (prefs, ready, can_attempt)
+                    (ready, can_attempt)
                 };
-                if ready.is_none() || !can_attempt {
+                if ready.is_none() || !can_attempt || !prefs.auto_check || !prefs.auto_apply_when_idle {
                     continue;
                 }
                 let ui_busy = if shared.local_host_enabled {
@@ -507,8 +599,7 @@ pub(crate) async fn background_ota_loop(shared: Arc<Shared>, mut shutdown: watch
                     grace_secs: DEFAULT_IDLE_AUTO_UPDATE_SECS,
                     ui_busy,
                 });
-                if ok {
-                    let _ = shared.ota.apply(&shared, None).await;
+                if ok && shared.ota.apply_inner(&shared, None, false).await.is_ok() {
                     break;
                 }
             }
@@ -538,6 +629,12 @@ async fn prefs_route(
         "ota.updated",
         zenpie_x::json::to_value(&snap).unwrap_or_default(),
     );
+    if snap.prefs.auto_check {
+        s.ota.notify_wake();
+    }
+    if snap.prefs.auto_update_plugins {
+        s.plugin_sync_wake.notify_one();
+    }
     Ok(Json(snap))
 }
 

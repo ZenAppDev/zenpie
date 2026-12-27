@@ -149,7 +149,6 @@ pub(super) fn is_default_desktop_prefs(v: &Value) -> bool {
         ),
         "appearance_mode" => val.as_str() == Some("light"),
         "accent" => true,
-        "ui_font" | "mono_font" => val.is_null(),
         "text_scale" => val.as_f64().is_some_and(|n| (n - 1.0).abs() < 1e-6),
         "close_to_tray" => val.as_bool() == Some(true),
         "reduce_motion" | "hide_accounts" | "sidebar_collapsed" => val.as_bool() == Some(false),

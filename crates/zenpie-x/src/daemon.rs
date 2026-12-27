@@ -110,7 +110,7 @@ pub async fn any_loopback_port_in_use(addrs: &[SocketAddr]) -> bool {
     false
 }
 
-pub async fn try_http_admin_shutdown(
+pub async fn try_ws_admin_shutdown(
     runtime_dir: &Path,
     admin_addr: Option<&str>,
     default_port: u16,
@@ -125,29 +125,26 @@ pub async fn try_http_admin_shutdown(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(default_addr.as_str());
-    let base = if addr.starts_with("http://") || addr.starts_with("https://") {
+    let base = if addr.starts_with("http://")
+        || addr.starts_with("https://")
+        || addr.starts_with("ws://")
+        || addr.starts_with("wss://")
+    {
         addr.trim_end_matches('/').to_string()
     } else {
         format!("http://{}", addr.trim_end_matches('/'))
     };
-    let url = format!("{base}{shutdown_path}");
-    let Ok(tls) = crate::tls::client_config_with_options(true, true, &[], false) else {
-        return false;
-    };
-    let Ok(client) = reqwest::Client::builder()
-        .use_preconfigured_tls(tls)
-        .no_proxy()
-        .timeout(timeout)
-        .build()
-    else {
-        return false;
-    };
-    client
-        .post(url)
-        .bearer_auth(secret)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body("{}")
-        .send()
-        .await
-        .is_ok_and(|r| r.status().is_success())
+    matches!(
+        crate::ws_rpc::oneshot_rpc(
+            &base,
+            &secret,
+            false,
+            "POST",
+            shutdown_path,
+            b"{}".to_vec(),
+            timeout,
+        )
+        .await,
+        Ok((200..=299, _))
+    )
 }

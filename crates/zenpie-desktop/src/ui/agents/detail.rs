@@ -179,8 +179,6 @@ pub fn render_agent_detail_card(
         (Status::Idle, "已停用")
     } else if !row.detected {
         (Status::Idle, "本机未安装")
-    } else if mode == AgentOwnershipMode::FullTakeover && row.private_state.has_any_private() {
-        (Status::Warn, "覆盖本地")
     } else if mode == AgentOwnershipMode::Private {
         (Status::Idle, "未接管")
     } else {

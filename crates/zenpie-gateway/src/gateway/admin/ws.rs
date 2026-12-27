@@ -1,4 +1,3 @@
-use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,24 +8,21 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Uri};
 use axum::response::Response;
-use flate2::Compression;
-use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Semaphore, mpsc};
 use tower::ServiceExt;
 use zenpie_api::{
-    ADMIN_HEADER, ApiError, Event, WS_ENVELOPE_GZIP, WS_ENVELOPE_RAW, WS_MAX_FRAME_BYTES,
-    WsClientFrame, WsServerFrame, decode_ws_client_frame, encode_ws_server_frame,
+    ADMIN_HEADER, ApiError, Event, WS_MAX_FRAME_BYTES, WsClientFrame, WsServerFrame,
+    decode_ws_client_frame, encode_ws_server_frame,
 };
 use zenpie_core::crypto::hash_secret;
+use zenpie_x::ws_rpc::{pack_wire, unpack_wire};
 
-use super::{SseClientGuard, admin_key_hash_valid};
+use super::{EventClientGuard, admin_key_hash_valid};
 use crate::gateway::Shared;
 
-const MIN_COMPRESS_BYTES: usize = 1024;
 const MAX_CONCURRENT_RPCS: usize = 64;
 const OUT_CHANNEL_CAP: usize = 256;
 
@@ -51,47 +47,6 @@ pub(super) async fn upgrade(
         .on_upgrade(move |socket| handle_socket(socket, state, key_hash))
 }
 
-fn pack_wire(raw: Vec<u8>) -> Vec<u8> {
-    if raw.len() >= MIN_COMPRESS_BYTES {
-        let mut encoder = GzEncoder::new(Vec::with_capacity(raw.len() / 2), Compression::fast());
-        if encoder.write_all(&raw).is_ok()
-            && let Ok(compressed) = encoder.finish()
-            && compressed.len() + 1 < raw.len()
-        {
-            let mut out = Vec::with_capacity(1 + compressed.len());
-            out.push(WS_ENVELOPE_GZIP);
-            out.extend_from_slice(&compressed);
-            return out;
-        }
-    }
-    let mut out = Vec::with_capacity(1 + raw.len());
-    out.push(WS_ENVELOPE_RAW);
-    out.extend_from_slice(&raw);
-    out
-}
-
-fn unpack_wire(data: &[u8]) -> Result<Vec<u8>, String> {
-    let (&flag, payload) = data
-        .split_first()
-        .ok_or_else(|| "empty ws frame".to_string())?;
-    match flag {
-        WS_ENVELOPE_RAW => Ok(payload.to_vec()),
-        WS_ENVELOPE_GZIP => {
-            let limit = u64::try_from(WS_MAX_FRAME_BYTES).unwrap_or(u64::MAX);
-            let mut decoder = GzDecoder::new(payload).take(limit.saturating_add(1));
-            let mut decoded = Vec::with_capacity(payload.len().saturating_mul(2).min(64 * 1024));
-            decoder
-                .read_to_end(&mut decoded)
-                .map_err(|e| format!("gzip decode failed: {e}"))?;
-            if decoded.len() > WS_MAX_FRAME_BYTES {
-                return Err("decompressed frame exceeds limit".to_string());
-            }
-            Ok(decoded)
-        }
-        _ => Err(format!("unknown ws envelope flag: {flag}")),
-    }
-}
-
 fn api_error_response(id: u64, status: u16, code: &str, message: impl Into<String>) -> Message {
     let body = zenpie_x::json::to_vec(&ApiError {
         code: code.to_string(),
@@ -111,7 +66,7 @@ fn encode_event_message(ev: &Event) -> Option<Message> {
 }
 
 async fn handle_socket(socket: WebSocket, state: WsState, key_hash: String) {
-    let _guard = SseClientGuard::acquire(&state.shared);
+    let _guard = EventClientGuard::acquire(&state.shared);
     let mut ev_rx = state.shared.events.subscribe();
     let mut shutdown = state.shared.shutdown.subscribe();
     let (mut ws_tx, mut ws_rx) = socket.split();
@@ -145,6 +100,12 @@ async fn handle_socket(socket: WebSocket, state: WsState, key_hash: String) {
     loop {
         tokio::select! {
             _ = async { let _ = shutdown.wait_for(|v| *v).await; } => {
+                let permits = u32::try_from(MAX_CONCURRENT_RPCS).unwrap_or(64);
+                let _ = tokio::time::timeout(
+                    Duration::from_millis(500),
+                    rpc_sem.acquire_many(permits),
+                )
+                .await;
                 let _ = out_tx.try_send(Message::Close(None));
                 break;
             }

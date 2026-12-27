@@ -258,11 +258,12 @@ impl LocalHost {
             .and_then(|b| zenpie_x::json::from_slice(&b).ok())
             .unwrap_or_default();
         let settings = Arc::new(LocalSettings::new(data_dir.clone()));
-        let saved: BTreeMap<String, BTreeMap<String, Value>> =
+        let mut saved: BTreeMap<String, BTreeMap<String, Value>> =
             std::fs::read(data_dir.join(SETTINGS_FILE))
                 .ok()
                 .and_then(|b| zenpie_x::json::from_slice(&b).ok())
                 .unwrap_or_default();
+        saved.retain(|plugin, _| !plugin.trim().is_empty());
         for (plugin, modules) in &saved {
             for (module, value) in modules {
                 settings.memory.set(plugin, module, value.clone());
@@ -430,6 +431,7 @@ impl LocalHost {
         let (next, bytes) = {
             let saved = lock(&self.saved_settings);
             let mut next = saved.clone();
+            next.retain(|pid, _| !pid.trim().is_empty());
             next.entry(plugin_id.to_string())
                 .or_default()
                 .insert(module_id.to_string(), value.clone());
@@ -620,14 +622,14 @@ impl LocalHost {
             .probe
             .resolve_for_write(&caps, "$HOME/.zenpie-home-probe")
             .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .and_then(|p| p.parent().map(zenpie_x::strip_verbatim_prefix))
             .or_else(zenpie_x::dirs::home_dir)
             .ok_or_else(|| HostError::Io("未找到用户目录".into()))?;
         let config_dir = self
             .probe
             .resolve_for_write(&caps, "$CONFIG_DIR/.zenpie-config-probe")
             .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf));
+            .and_then(|p| p.parent().map(zenpie_x::strip_verbatim_prefix));
         Ok((home, config_dir))
     }
 
@@ -658,6 +660,9 @@ impl LocalHost {
         saved
             .iter()
             .filter_map(|(pid, mods)| {
+                if pid.trim().is_empty() {
+                    return None;
+                }
                 let def = mods.get("default")?;
                 (def.get("skills").is_some_and(Value::is_array)
                     || def.get("assignments").is_some_and(Value::is_array))

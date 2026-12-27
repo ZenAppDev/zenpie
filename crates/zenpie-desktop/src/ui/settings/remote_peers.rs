@@ -3,8 +3,9 @@ pub mod drawer;
 use super::network_zone_text;
 use crate::ui::ShellView;
 use crate::ui::components::{
-    ContainerDynExt, c, dot, hairline_h, label, mask_account, mono_text, padded_page,
-    page_header_bar, scroll_column, segmented_control, status_color, surface_card, weight,
+    ContainerDynExt, c, dot, empty_state_body, hairline_h, label, mask_account, mono_text,
+    padded_page, page_header_bar, scroll_column, segmented_control, status_color, surface_card,
+    weight,
 };
 use crate::ui::settings::remote_peers::drawer::{PeerDrawerRenderCtx, render_peer_sheet};
 use cpui::{Container, Ui};
@@ -545,20 +546,27 @@ impl ShellView {
 
             if ctx.workspace_servers.is_empty() && ctx.peers.is_empty() {
                 hairline_h(ui, &p);
-                ui.column().w_fill().px(24.0).py(28.0).items_center().gap(10.0).show(|ui| {
-                    let fg = p.accent_text;
-                    render_icon_box(ui, &p, IconName::Server, (44.0, 20.0, 12.0), fg, false);
-                    label(ui, type_scale::GROUP, p.text_primary, "尚未添加远程服务器");
-                    let desc = "粘贴配对串或填写服务器地址，即可连接云服务器、NAS 或局域网中的 ZenPie 实例";
-                    label(ui, type_scale::SUB, p.text_secondary, desc).w_fill();
-                    row_m(ui, 10.0).pt(6.0).show(|ui| {
-                        if ui.button("添加远程服务器").icon(IconName::Plus).primary().clicked() {
-                            actions.open = Some(PeerDrawerOpenTarget::Create);
-                        }
-                        if ui.button("查看部署指南").outline().clicked() {
-                            actions.next_tab = Some(1);
-                        }
-                    });
+                ui.column().w_fill().px(24.0).py(28.0).show(|ui| {
+                    empty_state_body(
+                        ui,
+                        &p,
+                        IconName::Server,
+                        "尚未添加远程服务器",
+                        "粘贴配对串或填写服务器地址，即可连接云服务器、NAS 或局域网中的 ZenPie 实例",
+                        |ui| {
+                            if ui
+                                .button("添加远程服务器")
+                                .icon(IconName::Plus)
+                                .primary()
+                                .clicked()
+                            {
+                                actions.open = Some(PeerDrawerOpenTarget::Create);
+                            }
+                            if ui.button("查看部署指南").outline().clicked() {
+                                actions.next_tab = Some(1);
+                            }
+                        },
+                    );
                 });
             }
         });

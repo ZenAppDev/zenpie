@@ -230,6 +230,7 @@ pub struct Shared {
     pub(crate) peer_wake: Notify,
     pub(crate) sync_wake: Notify,
     pub(crate) models_wake: Notify,
+    pub(crate) plugin_sync_wake: Notify,
     monitor_last_emit_ms: AtomicU64,
     monitor_pending: AtomicBool,
     pub(crate) loader: Loader,
@@ -276,6 +277,7 @@ pub struct Shared {
     pub(crate) local_host_enabled: bool,
     pub(crate) local_host: Option<Arc<zenpie_agent::LocalHost>>,
     pub(crate) agent_autosync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) plugin_update_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) oauth_loopback: Arc<super::oauth_loopback::OAuthLoopbackManager>,
     pub(crate) ota: Arc<super::ota::GatewayOtaManager>,
     pub(crate) catalog_icons_cache: Mutex<BTreeMap<String, String>>,
@@ -483,6 +485,7 @@ impl Shared {
             peer_wake: Notify::new(),
             sync_wake: Notify::new(),
             models_wake: Notify::new(),
+            plugin_sync_wake: Notify::new(),
             monitor_last_emit_ms: AtomicU64::new(0),
             monitor_pending: AtomicBool::new(false),
             loader,
@@ -514,6 +517,7 @@ impl Shared {
             local_host_enabled,
             local_host,
             agent_autosync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            plugin_update_lock: Arc::new(tokio::sync::Mutex::new(())),
             oauth_loopback,
             ota,
             catalog_icons_cache: Mutex::new(BTreeMap::new()),
@@ -611,7 +615,7 @@ impl Shared {
         zenpie_x::now_unix_ms()
     }
 
-    fn has_event_subscribers(&self) -> bool {
+    pub(crate) fn has_event_subscribers(&self) -> bool {
         self.sse_clients.load(Ordering::Acquire) > 0 || self.events.receiver_count() > 0
     }
 

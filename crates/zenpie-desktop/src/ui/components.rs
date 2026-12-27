@@ -1,5 +1,6 @@
 use cpui::{
-    Color, Container, CursorIcon, Element, FontWeight, Key, Place, Response, Scrollbar, Text, Ui,
+    Align, Color, Container, CursorIcon, Element, FontWeight, Key, Place, Response, Scrollbar,
+    Text, Ui,
 };
 use cpui_icons::IconName;
 use desktop_model::pages::Status;
@@ -61,7 +62,7 @@ fn once_slot<'a>(f: impl FnOnce(&mut Ui<'a>)) -> impl FnMut(&mut Ui<'a>) {
 }
 
 #[inline(always)]
-fn once_ui(f: impl FnOnce(&mut Ui<'_>)) -> impl FnMut(&mut Ui<'_>) {
+pub(in crate::ui) fn once_ui(f: impl FnOnce(&mut Ui<'_>)) -> impl FnMut(&mut Ui<'_>) {
     let mut f = Some(f);
     move |ui| {
         if let Some(cb) = f.take() {
@@ -212,6 +213,16 @@ pub fn mask_account(value: &str, hidden: bool) -> String {
     let head: String = chars.iter().take(2).collect();
     let tail: String = chars[chars.len() - 2..].iter().collect();
     format!("{head}••••{tail}")
+}
+
+#[inline(never)]
+fn leading_slot_dyn(ui: &mut Ui<'_>, side: f32, body: &mut dyn FnMut(&mut Ui<'_>)) {
+    ui.row().size(side, side).center().show(|ui| body(ui));
+}
+
+#[inline(always)]
+pub fn leading_slot(ui: &mut Ui<'_>, side: f32, body: impl FnOnce(&mut Ui<'_>)) {
+    leading_slot_dyn(ui, side, &mut once_ui(body));
 }
 
 pub fn dot(ui: &mut Ui<'_>, p: &Palette, s: Status) {
@@ -677,12 +688,13 @@ fn modal_header_bar_dyn(
         .show(|ui| {
             ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                 label_dyn(ui, type_scale::GROUP, p.text_primary, title)
+                    .w_fill()
                     .font_weight(weight(600))
                     .truncate();
                 if let Some(sub) = subtitle
                     && !sub.is_empty()
                 {
-                    label(ui, type_scale::CAPTION, p.text_secondary, sub);
+                    label(ui, type_scale::CAPTION, p.text_secondary, sub).w_fill();
                 }
             });
             close_resp = Some(
@@ -762,7 +774,7 @@ pub fn section_heading(
 }
 
 #[inline(never)]
-fn empty_state_card_dyn(
+fn empty_state_body_dyn(
     ui: &mut Ui<'_>,
     p: &Palette,
     icon: IconName,
@@ -770,8 +782,8 @@ fn empty_state_card_dyn(
     description: &dyn Display,
     action: &mut dyn FnMut(&mut Ui<'_>),
 ) {
-    tonal_section(ui, p)
-        .p(32.0)
+    ui.column()
+        .w_fill()
         .items_center()
         .justify_center()
         .gap(10.0)
@@ -784,10 +796,39 @@ fn empty_state_card_dyn(
                 .show(|ui| {
                     ui.icon(icon).size(18.0).text_color(c(p.text_secondary));
                 });
-            label_dyn(ui, type_scale::GROUP, p.text_primary, title);
-            label_dyn(ui, type_scale::SUB, p.text_secondary, description);
-            ui.row().pt(4.0).show(|ui| action(ui));
+            ui.column()
+                .w_fill()
+                .max_w(480.0)
+                .items_center()
+                .gap(6.0)
+                .show(|ui| {
+                    label_dyn(ui, type_scale::GROUP, p.text_primary, title)
+                        .w_fill()
+                        .text_align(Align::Center);
+                    label_dyn(ui, type_scale::SUB, p.text_secondary, description)
+                        .w_fill()
+                        .text_align(Align::Center);
+                });
+            ui.row()
+                .pt(4.0)
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap(8.0)
+                .show(|ui| action(ui));
         });
+}
+
+#[inline(always)]
+pub fn empty_state_body(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    icon: IconName,
+    title: impl Display,
+    description: impl Display,
+    action: impl FnOnce(&mut Ui<'_>),
+) {
+    empty_state_body_dyn(ui, p, icon, &title, &description, &mut once_ui(action));
 }
 
 #[inline(always)]
@@ -799,7 +840,9 @@ pub fn empty_state_card(
     description: impl Display,
     action: impl FnOnce(&mut Ui<'_>),
 ) {
-    empty_state_card_dyn(ui, p, icon, &title, &description, &mut once_ui(action));
+    tonal_section(ui, p).p(32.0).show(|ui| {
+        empty_state_body_dyn(ui, p, icon, &title, &description, &mut once_ui(action));
+    });
 }
 
 #[inline(never)]
@@ -877,12 +920,13 @@ pub fn pointer_on_hover(ui: &mut Ui<'_>, resp: &Response) {
     }
 }
 
-pub(in crate::ui) fn soft_badge_colors(
+#[inline(never)]
+fn soft_badge_colors_dyn(
     ui: &mut Ui<'_>,
     p: &Palette,
     bg_hex: u32,
     fg_hex: u32,
-    text: impl Display,
+    text: &dyn Display,
 ) {
     let alpha = if p.is_dark() { 0.18 } else { 0.10 };
     ui.row()
@@ -892,19 +936,37 @@ pub(in crate::ui) fn soft_badge_colors(
         .bg(c_alpha(bg_hex, alpha))
         .items_center()
         .show(|ui| {
-            label(ui, type_scale::CAPTION, fg_hex, text).font_weight(weight(500));
+            label_dyn(ui, type_scale::CAPTION, fg_hex, text).font_weight(weight(500));
         });
 }
 
-pub(in crate::ui) fn soft_badge(ui: &mut Ui<'_>, p: &Palette, color: u32, text: impl Display) {
-    soft_badge_colors(ui, p, color, color, text);
+#[inline(always)]
+pub(in crate::ui) fn soft_badge_colors(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    bg_hex: u32,
+    fg_hex: u32,
+    text: impl Display,
+) {
+    soft_badge_colors_dyn(ui, p, bg_hex, fg_hex, &text);
 }
 
-pub(in crate::ui) fn color_dot_label(ui: &mut Ui<'_>, p: &Palette, color: u32, text: impl Display) {
+#[inline(always)]
+pub(in crate::ui) fn soft_badge(ui: &mut Ui<'_>, p: &Palette, color: u32, text: impl Display) {
+    soft_badge_colors_dyn(ui, p, color, color, &text);
+}
+
+#[inline(never)]
+fn color_dot_label_dyn(ui: &mut Ui<'_>, p: &Palette, color: u32, text: &dyn Display) {
     ui.row().items_center().gap(5.0).show(|ui| {
         ui.row().size(7.0, 7.0).rounded_full().bg(c(color));
-        label(ui, type_scale::CAPTION, p.text_secondary, text);
+        label_dyn(ui, type_scale::CAPTION, p.text_secondary, text);
     });
+}
+
+#[inline(always)]
+pub(in crate::ui) fn color_dot_label(ui: &mut Ui<'_>, p: &Palette, color: u32, text: impl Display) {
+    color_dot_label_dyn(ui, p, color, &text);
 }
 
 pub(in crate::ui) fn progress_bar(

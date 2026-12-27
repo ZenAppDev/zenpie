@@ -22,7 +22,7 @@ use crate::oauth_loopback::OAuthLoopbackEvent;
 async fn refresh_after_remote_sync(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
     rt.managed_nodes = load_managed_nodes(rt.data_dir.clone()).await;
     rt.refresh_local_peers().await;
-    rt.remote_health = probe_all_managed_servers(&rt.managed_nodes, Some(&rt.local_admin)).await;
+    rt.remote_health = probe_all_managed_servers(&rt.managed_nodes).await;
     rt.emit_workspace_state(tx);
     push_global_rules(&rt.admin, tx).await;
     let _ = tx.send(Update::Agents(fetch_agent_rows(&rt.admin).await));

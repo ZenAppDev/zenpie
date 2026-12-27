@@ -214,27 +214,43 @@ fn normalize_skill_slug(raw: &str) -> Result<String, HostError> {
     Ok(cleaned)
 }
 
-fn is_reparse_point(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
+fn is_link_entry(path: &Path, lmeta: &fs::Metadata) -> (bool, Option<String>) {
+    if lmeta.file_type().is_symlink() {
+        let link_target = fs::read_link(path).ok().map(|p| p.display().to_string());
+        return (true, link_target);
     }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        (meta.file_attributes() & 0x0400) != 0
+        if (lmeta.file_attributes() & 0x0400) != 0
+            && let Ok(target) = fs::read_link(path)
+        {
+            return (true, Some(target.display().to_string()));
+        }
     }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    (false, None)
 }
 
-fn is_link_entry(path: &Path, lmeta: &fs::Metadata) -> (bool, Option<String>) {
-    if !is_reparse_point(lmeta) {
-        return (false, None);
+fn is_link_path(path: &Path, lmeta: &fs::Metadata) -> bool {
+    is_link_entry(path, lmeta).0
+}
+
+fn find_skill_md_path(dir: &Path) -> Option<PathBuf> {
+    let direct = dir.join("SKILL.md");
+    if fs::symlink_metadata(&direct).is_ok() {
+        return Some(direct);
     }
-    let link_target = fs::read_link(path).ok().map(|p| p.display().to_string());
-    (true, link_target)
+    let rd = fs::read_dir(dir).ok()?;
+    for entry in rd.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("SKILL.md")
+        {
+            return Some(entry.path());
+        }
+    }
+    None
 }
 
 struct DirWalk {
@@ -276,7 +292,7 @@ impl DirWalk {
             let name_str = name.to_string_lossy();
             let entry_count = want_count && name_str != ".git" && name_str != SKILL_MANIFEST;
 
-            if is_reparse_point(&lmeta) {
+            if is_link_path(&path, &lmeta) {
                 self.is_empty = false;
                 if entry_count && let Ok(meta) = fs::metadata(&path) {
                     if meta.is_dir() {
@@ -312,7 +328,7 @@ fn inspect_skill_dir_bounded(dir: &Path) -> (bool, usize, u64) {
     let Ok(meta) = fs::symlink_metadata(dir) else {
         return (false, 0, 0);
     };
-    if is_reparse_point(&meta) || !meta.is_dir() {
+    if is_link_path(dir, &meta) || !meta.is_dir() {
         return (false, 0, 0);
     }
     let mut visited = BTreeSet::new();
@@ -568,11 +584,11 @@ pub fn scan_external_skills_with_roots(
 
             let canonical = canonical_or_self(&entry_path);
             if let Some(existing) = merged.get_mut(&canonical) {
+                if !is_symlink && existing.origins.iter().all(|o| o.is_symlink) {
+                    existing.primary_path = entry_path;
+                }
                 if !existing.origins.iter().any(|o| o.path == origin.path) {
                     existing.origins.push(origin);
-                }
-                if !is_symlink && existing.origins.first().is_some_and(|o| o.is_symlink) {
-                    existing.primary_path = entry_path;
                 }
                 continue;
             }
@@ -585,16 +601,18 @@ pub fn scan_external_skills_with_roots(
                 }
                 continue;
             }
+            let skill_md_path = find_skill_md_path(&entry_path);
             if !root.is_local_pool
                 && !is_symlink
                 && raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME)
-                && !entry_path.join("SKILL.md").exists()
+                && skill_md_path.is_none()
             {
                 continue;
             }
 
+            let skill_md_target = skill_md_path.unwrap_or_else(|| entry_path.join("SKILL.md"));
             let (name, description, status, skill_md_preview) =
-                inspect_skill_md(&entry_path.join("SKILL.md"), &id);
+                inspect_skill_md(&skill_md_target, &id);
             merged.insert(
                 canonical,
                 ExternalSkill {
@@ -666,7 +684,8 @@ pub fn remove_broken_external_link_under_roots(
 }
 
 fn is_valid_skill_dir(dir: &Path) -> bool {
-    read_skill_md_header(&dir.join("SKILL.md"))
+    let skill_md = find_skill_md_path(dir).unwrap_or_else(|| dir.join("SKILL.md"));
+    read_skill_md_header(&skill_md)
         .is_ok_and(|text| !text.trim().is_empty() && parse_frontmatter_lenient(&text).is_ok())
 }
 

@@ -15,7 +15,7 @@ use super::{DaemonError, io};
 
 const GRACEFUL_STOP_BUDGET: Duration = Duration::from_secs(4);
 const IPC_STOP_CONFIRM_WAIT: Duration = Duration::from_millis(350);
-const HTTP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+const WS_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const WINDOWS_IMAGE_UNMAP_BUDGET: Duration = Duration::from_secs(3);
 const ATTACHED_EXIT_SETTLE: Duration = Duration::from_millis(200);
 const IPC_CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -105,13 +105,13 @@ pub fn block_on_current_thread<T, F: Future<Output = Result<T, DaemonError>>>(
         .block_on(fut)
 }
 
-pub async fn try_http_admin_shutdown(runtime_dir: &Path, admin_addr: Option<&str>) -> bool {
-    zenpie_x::daemon::try_http_admin_shutdown(
+pub async fn try_ws_admin_shutdown(runtime_dir: &Path, admin_addr: Option<&str>) -> bool {
+    zenpie_x::daemon::try_ws_admin_shutdown(
         runtime_dir,
         admin_addr,
         zenpie_api::DEFAULT_ADMIN_PORT,
         zenpie_api::paths::SHUTDOWN,
-        HTTP_SHUTDOWN_TIMEOUT,
+        WS_SHUTDOWN_TIMEOUT,
     )
     .await
 }
@@ -287,7 +287,7 @@ pub async fn drain_stale_daemon_for_upgrade(
     if (ipc_err.is_some() || matches!(probe_ipc_state(endpoint).await, IpcProbe::Ready(_)))
         && let Some(run_dir) = data_dir.parent().map(|r| r.join("run"))
     {
-        let _ = try_http_admin_shutdown(&run_dir, admin_addr.as_deref()).await;
+        let _ = try_ws_admin_shutdown(&run_dir, admin_addr.as_deref()).await;
     }
     wait_graceful_or_force_terminate(endpoint, &prev_addrs, prev_pid, Some(bin), deadline, false)
         .await?;
@@ -381,7 +381,7 @@ pub async fn stop_daemon_on_endpoint(
     let ipc_ok = ipc(endpoint, json!({"cmd": "stop"})).await.is_ok();
     if !confirm || !ipc_ok || !confirm_ipc_stop(endpoint, IPC_STOP_CONFIRM_WAIT.min(deadline)).await
     {
-        let _ = try_http_admin_shutdown(runtime_dir, admin_addr.as_deref()).await;
+        let _ = try_ws_admin_shutdown(runtime_dir, admin_addr.as_deref()).await;
     }
     wait_graceful_or_force_terminate(
         endpoint,

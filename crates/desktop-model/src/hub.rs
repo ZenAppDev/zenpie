@@ -376,14 +376,16 @@ fn external_idp_host(input: &str) -> Option<String> {
                         } else {
                             raw.to_string()
                         };
-                        let url = reqwest::Url::parse(&endpoint).ok()?;
-                        if url.scheme() != "https"
-                            || !url.username().is_empty()
-                            || url.password().is_some()
-                        {
+                        let uri: tokio_tungstenite::tungstenite::http::Uri =
+                            endpoint.trim().parse().ok()?;
+                        let authority = uri.authority()?.as_str();
+                        if uri.scheme_str() != Some("https") || authority.contains('@') {
                             return None;
                         }
-                        return url.host_str().map(|host| host.to_ascii_lowercase());
+                        return uri
+                            .host()
+                            .filter(|host| !host.is_empty())
+                            .map(str::to_ascii_lowercase);
                     }
                 }
                 map.values().find_map(|v| visit(v, depth + 1))

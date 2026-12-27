@@ -192,6 +192,9 @@ pub(super) async fn refresh_after_plugin_mutation(
     if let Ok(s) = snapshot(&rt.admin, &rt.matrix).await {
         let _ = tx.send(s);
     }
+    if rt.active_workspace.is_local() {
+        spawn_external_skills_scan(&rt.admin, tx);
+    }
     push_runtime_views(&rt.admin, tx).await;
     local
 }
@@ -283,7 +286,7 @@ pub async fn dispatch_command(
                             local_admin.peers().await.unwrap_or(prev_peers)
                         }
                     },
-                    probe_all_managed_servers(&managed, Some(&local_admin)),
+                    probe_all_managed_servers(&managed),
                 );
                 let _ = bg_tx.send(super::worker::BgWorkerMsg::ServersRefreshed {
                     managed,
@@ -301,9 +304,8 @@ pub async fn dispatch_command(
         } => {
             let _ = tx.send(Update::RemoteProbeTesting(true));
             let p_tx = tx.clone();
-            let http_template = rt.local_admin.clone();
             tokio::spawn(async move {
-                let res = probe_remote_server(&admin_url, &admin_key, Some(&http_template)).await;
+                let res = probe_remote_server(&admin_url, &admin_key).await;
                 let _ = p_tx.send(Update::RemoteProbeResult(res));
                 let _ = p_tx.send(Update::RemoteProbeTesting(false));
             });
@@ -392,18 +394,15 @@ pub async fn dispatch_command(
             }
         }
         Command::Hub { request, reply } => dispatch_hub_command(rt, *request, reply, tx).await,
-        Command::SaveMatrix(row) => {
-            match rt.matrix.set(row.capability, row.assignment.clone()).await {
-                Ok(_) => {
-                    let _ = tx.send(Update::Saved(row));
-                }
-                Err(e) => send_err(tx, e),
+        Command::SaveMatrix(row) => match rt.matrix.set(&row).await {
+            Ok(_) => {
+                let _ = tx.send(Update::Saved(row));
             }
-        }
+            Err(e) => send_err(tx, e),
+        },
         Command::SaveMatrixBatch(rows) => {
-            if let Some(first) = rows.first() {
-                let assignments: Vec<_> = rows.iter().map(|r| r.assignment.clone()).collect();
-                match rt.matrix.set_batch(first.capability, &assignments).await {
+            if !rows.is_empty() {
+                match rt.matrix.set_batch(&rows).await {
                     Ok(_) => {
                         let _ = tx.send(Update::SavedBatch(rows));
                     }

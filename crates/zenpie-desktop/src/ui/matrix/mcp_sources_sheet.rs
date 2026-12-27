@@ -73,10 +73,11 @@ impl MatrixWorkbenchState {
         let mut switch_source: Option<String> = None;
         let mut trigger_refresh = false;
 
-        let allow_escape = is_open
-            && !props.key_sheet_open
-            && self.paste_sheet.is_none()
-            && self.mcp_directory.guided.is_none();
+        let sub_open = props.key_sheet_open
+            || self.oauth_sheet.is_some()
+            || self.paste_sheet.is_some()
+            || self.mcp_directory.guided.is_some();
+        let allow_escape = is_open && !sub_open;
 
         let modal = modal_window_sized(ui, &p, 520.0, 620.0, progress, allow_escape, |ui| {
             if modal_header_bar(
@@ -96,12 +97,11 @@ impl MatrixWorkbenchState {
                     .p(12.0)
                     .rounded(10.0)
                     .bg(c(p.surface_container))
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(12.0)
                     .show(|ui| {
-                        ui.column().w_fill().min_w(180.0).gap(2.0).show(|ui| {
+                        ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
                             label(
                                 ui,
                                 type_scale::SUB,
@@ -170,12 +170,11 @@ impl MatrixWorkbenchState {
                                 .show(|ui| {
                                     ui.row()
                                         .w_fill()
-                                        .flex_wrap()
                                         .items_center()
                                         .justify_between()
                                         .gap(10.0)
                                         .show(|ui| {
-                                            ui.column().w_fill().min_w(180.0).gap(3.0).show(|ui| {
+                                            ui.column().w_fill().min_w(0.0).gap(3.0).show(|ui| {
                                                 ui.row().items_center().flex_wrap().gap(8.0).show(
                                                     |ui| {
                                                         label(
@@ -244,7 +243,6 @@ impl MatrixWorkbenchState {
                                         hairline_h(ui, &p);
                                         ui.row()
                                             .w_fill()
-                                            .flex_wrap()
                                             .items_center()
                                             .justify_between()
                                             .gap(8.0)
@@ -291,7 +289,7 @@ impl MatrixWorkbenchState {
             });
         });
 
-        if is_open && modal.should_close() {
+        if is_open && !sub_open && modal.should_close() {
             close_requested = true;
         }
         if close_requested {

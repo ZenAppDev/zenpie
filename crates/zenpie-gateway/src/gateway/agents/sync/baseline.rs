@@ -190,10 +190,12 @@ macro_rules! cspec {
 const JSONC_CONTAINERS: &[ContainerSpec] = &[
     cspec!(Mcp, ["mcp", "servers"], ["zenpie"], None),
     cspec!(Mcp, ["mcpServers"], ["zenpie"], None),
+    cspec!(Mcp, ["mcp_servers"], ["zenpie"], None),
     cspec!(Mcp, ["context_servers"], ["zenpie"], None),
     cspec!(Mcp, ["mcp"], ["zenpie", "servers", "$schema"], None),
     cspec!(Model, ["providers"], ["zenpie"], None),
     cspec!(Model, ["provider"], ["zenpie"], None),
+    cspec!(Model, ["connections"], ["zenpie"], None),
     cspec!(
         Model,
         ["language_models", "openai_compatible"],

@@ -703,11 +703,16 @@ impl Shared {
                 self.quota_cache.notify_activity();
                 self.provider_oauth.notify_wake();
             }
-            "provider.models_updated"
-            | "peer.catalog_changed"
-            | "peer.state_changed"
-            | "network.updated" => {
+            "provider.models_updated" | "peer.catalog_changed" | "peer.state_changed" => {
                 self.bump_mcp_cache_epoch();
+            }
+            "network.updated" => {
+                self.bump_mcp_cache_epoch();
+                self.plugin_sync_wake.notify_one();
+                self.ota.notify_wake();
+            }
+            "plugin.sources_changed" => {
+                self.plugin_sync_wake.notify_one();
             }
             "storage.changed" => {
                 self.models_wake.notify_one();
@@ -729,6 +734,8 @@ impl Shared {
                     self.models_wake.notify_one();
                     self.quota_cache.notify_activity();
                     self.provider_oauth.notify_wake();
+                    self.plugin_sync_wake.notify_one();
+                    self.ota.notify_wake();
                 }
                 _ => {}
             },

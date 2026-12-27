@@ -20,7 +20,6 @@ pub use desktop_model::state::{
 use desktop_model::tokens::size;
 
 use super::ShellView;
-pub(in crate::ui) use appearance::FontDownloadOutcome;
 
 impl ShellView {
     pub fn attach_waker(&mut self, waker: cpui::Waker) {
@@ -81,10 +80,6 @@ impl ShellView {
         }
         for update in drained {
             self.apply_session_update(update);
-            changed = true;
-        }
-
-        if self.poll_font_download() {
             changed = true;
         }
 
@@ -262,8 +257,6 @@ impl ShellView {
     pub(in crate::ui) fn persist_prefs(&mut self) {
         let theme_preset = self.theme_preset;
         let appearance_mode = self.appearance_mode;
-        let ui_font = self.ui_font.clone();
-        let mono_font = self.mono_font.clone();
         let text_scale = self.text_scale;
         let reduce_motion = self.reduce_motion;
         let hide_accounts = self.hide_accounts;
@@ -272,8 +265,6 @@ impl ShellView {
         if let Some(live) = &mut self.live {
             live.prefs.theme_preset = theme_preset;
             live.prefs.appearance_mode = appearance_mode;
-            live.prefs.ui_font = ui_font;
-            live.prefs.mono_font = mono_font;
             live.prefs.text_scale = text_scale;
             live.prefs.reduce_motion = reduce_motion;
             live.prefs.hide_accounts = hide_accounts;

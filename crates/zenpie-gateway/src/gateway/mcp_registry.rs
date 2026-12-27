@@ -61,7 +61,6 @@ type ResultJson<T> = Result<Json<T>, AdminError>;
 
 pub(super) fn routes() -> Router<Arc<Shared>> {
     Router::new()
-        .route(paths::MCP_REGISTRY_SOURCES, get(sources))
         .route(
             paths::MCP_REGISTRY_SEARCH,
             get(search_query).post(search_json),
@@ -119,39 +118,6 @@ fn valid_record(name: &str, version: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".-_+/@:".contains(&b))
         && server_path_part(version, 128)
-}
-
-async fn sources(State(s): State<Arc<Shared>>) -> ResultJson<Vec<api::SourceDescriptor>> {
-    let Some(plugin_id) = active_mcp_plugin_id(&s) else {
-        return Ok(Json(Vec::new()));
-    };
-    let val = match invoke_mcp_ui_action(
-        &s,
-        &plugin_id,
-        json!({"action": "registry-sources"}),
-        Duration::from_secs(10),
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(e) if e.code == ErrorCode::Unsupported => return Ok(Json(Vec::new())),
-        Err(e) => return Err(registry_error(e.message)),
-    };
-    let raw_list = if val.is_array() {
-        val
-    } else if let Some(arr) = val.get("sources").filter(|v| v.is_array()) {
-        arr.clone()
-    } else {
-        return Err(registry_error("MCP 插件返回的黄页来源格式无效"));
-    };
-    let mut list: Vec<api::SourceDescriptor> =
-        zenpie_x::json::from_value(raw_list).map_err(|e| registry_error(e.to_string()))?;
-    for item in &mut list {
-        item.id = clean_text(&item.id, 32);
-        item.label = clean_text(&item.label, 80);
-        item.attribution = item.attribution.as_deref().map(|a| clean_text(a, 160));
-    }
-    Ok(Json(list))
 }
 
 async fn search_query(

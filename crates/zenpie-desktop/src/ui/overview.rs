@@ -1,8 +1,8 @@
 use super::ShellView;
 use super::components::{
-    ContainerDynExt, c, c_alpha, dot, hairline_h, label, mask_account, meta_dot_strip, metric_text,
-    mono_text, padded_page, page_header_bar, pointer_on_hover, scroll_column, soft_badge,
-    state_layer_hover, status_color, surface_card, weight,
+    ContainerDynExt, c, c_alpha, dot, hairline_h, label, leading_slot, mask_account,
+    meta_dot_strip, metric_text, mono_text, padded_page, page_header_bar, pointer_on_hover,
+    scroll_column, soft_badge, state_layer_hover, status_color, surface_card, weight,
 };
 use super::usage::{
     ReasoningBadgeTone, format_duration_ms, format_row_reasoning_badge, format_token_count,
@@ -10,7 +10,7 @@ use super::usage::{
 };
 use crate::ui::usage::mismatch::trace_model_mismatch;
 use crate::ui::usage::requests::trace_status_kind;
-use cpui::Ui;
+use cpui::{Align, Ui};
 use cpui_icons::IconName;
 use desktop_model::federation::{TraceRow, zone_label};
 use desktop_model::pages::Status;
@@ -304,9 +304,15 @@ impl ShellView {
 
                         if visible_traces.is_empty() {
                             hairline_h(ui, &p);
-                            ui.column().w_fill().px(20.0).py(28.0).items_center().gap(6.0).show(|ui| {
-                                label(ui, type_scale::BODY, p.text_primary, "还没有请求记录");
-                                label(ui, type_scale::SUB, p.text_secondary, "通过任意 AI 工具发起对话后，最近的模型请求和耗时都会显示在这里。");
+                            ui.column().w_fill().px(20.0).py(28.0).items_center().show(|ui| {
+                                ui.column().w_fill().max_w(460.0).items_center().gap(6.0).show(|ui| {
+                                    label(ui, type_scale::BODY, p.text_primary, "还没有请求记录")
+                                        .w_fill()
+                                        .text_align(Align::Center);
+                                    label(ui, type_scale::SUB, p.text_secondary, "通过任意 AI 工具发起对话后，最近的模型请求和耗时都会显示在这里。")
+                                        .w_fill()
+                                        .text_align(Align::Center);
+                                });
                             });
                         } else {
                             ui.column().w_fill().p(10.0).gap(6.0).show(|ui| {
@@ -350,9 +356,9 @@ impl ShellView {
                                 hairline_h(ui, &p);
                                 ui.key(("ov-peer", &peer.id), |ui| {
                                     ui.row().w_fill().h(52.0).px(20.0).items_center().justify_between().gap(16.0).show(|ui| {
-                                        ui.row().w_fill().items_center().gap(12.0).show(|ui| {
-                                            dot(ui, &p, peer_status);
-                                            ui.column().w_fill().gap(1.0).show(|ui| {
+                                        ui.row().w_fill().min_w(0.0).items_center().gap(10.0).show(|ui| {
+                                            leading_slot(ui, 12.0, |ui| dot(ui, &p, peer_status));
+                                            ui.column().w_fill().min_w(0.0).gap(1.0).show(|ui| {
                                                 label(ui, type_scale::BODY, p.text_primary, &peer_name).font_weight(weight(500)).w_fill().truncate();
                                                 label(ui, type_scale::SUB, p.text_secondary, &meta).tabular_nums(true).w_fill().truncate();
                                             });
@@ -540,7 +546,7 @@ fn render_overview_trace_tile(
                     .gap(12.0)
                     .show(|ui| {
                         ui.row().min_w(0.0).items_center().gap(8.0).show(|ui| {
-                            dot(ui, p, row_status);
+                            leading_slot(ui, 12.0, |ui| dot(ui, p, row_status));
                             label(ui, type_scale::BODY, primary_fg, model_display)
                                 .font_weight(weight(560))
                                 .truncate();

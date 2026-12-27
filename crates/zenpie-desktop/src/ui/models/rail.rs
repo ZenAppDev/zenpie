@@ -56,8 +56,11 @@ fn clickable_card(
 ) -> bool {
     let hover_bg = state_layer_hover(p, false);
     let (_, resp) = surface_card(ui, p)
+        .h_fill()
+        .min_w(0.0)
         .p(pad)
         .gap(gap)
+        .justify_between()
         .hover(|h| h.bg(hover_bg))
         .show_with_response(|ui| body(ui));
     pointer_on_hover(ui, &resp);

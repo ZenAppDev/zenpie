@@ -199,11 +199,15 @@ pub(crate) fn parse_provider_descriptors(raw: &Value) -> Vec<ProviderDescriptor>
                     });
                 }
             }
+            let mut auth = clean_str_vec(d.auth);
+            if auth.is_empty() && !auth_methods.is_empty() {
+                auth = auth_methods.iter().map(|am| am.id.clone()).collect();
+            }
             Some(ProviderDescriptor {
                 id,
                 name,
                 pool,
-                auth: clean_str_vec(d.auth),
+                auth,
                 quota_supported: d.quota_supported,
                 quota_pool: non_empty_trimmed(d.quota_pool),
                 protocols: clean_str_vec(d.protocols),

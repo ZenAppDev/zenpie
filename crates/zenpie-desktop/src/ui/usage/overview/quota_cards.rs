@@ -433,6 +433,7 @@ pub fn render_quota_card(
     ui.key(("quota-card", &entry.plugin_id, &entry.provider_id), |ui| {
         surface_card(ui, p)
             .w_fill()
+            .h_fill()
             .min_w(0.0)
             .p(16.0)
             .gap(12.0)
@@ -748,6 +749,7 @@ pub fn render_unconfigured_quota_card(
         |ui| {
             surface_card(ui, p)
                 .w_fill()
+                .h_fill()
                 .min_w(0.0)
                 .p(16.0)
                 .gap(12.0)

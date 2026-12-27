@@ -18,8 +18,7 @@ use switch::{FullRefreshParams, SwitchJobParams, spawn_full_refresh, spawn_switc
 
 use super::commands::{CommandFlow, dispatch_command};
 use super::plugin_sync::{
-    ModelsFreshStamp, PluginSyncContext, push_plugins_local, spawn_catalog_sync,
-    spawn_ensure_provider_models_fresh,
+    ModelsFreshStamp, PluginSyncContext, push_plugins_local, spawn_ensure_provider_models_fresh,
 };
 use super::quota_cache::{QuotaFetchStamp, spawn_quota_refresh};
 use super::remote::{
@@ -32,16 +31,12 @@ use super::views::{
     spawn_external_skills_scan,
 };
 use super::{Command, InstanceConnectionState, SessionWakeSlot, Update, WorkspaceTarget};
-use crate::client::{
-    AdminClient, ClientError, EventStream, build_http_client, build_ws_http_client,
-};
+use crate::client::{AdminClient, ClientError, EventStream};
 use crate::daemonctl::{DaemonCtl, DaemonOptions};
 use crate::federation::{DesktopNodeRecord, FederationError};
 use crate::matrix::Matrix;
 use crate::plugins::PluginCenter;
 use crate::prefs::DesktopPrefs;
-
-pub const PERIODIC_PLUGIN_SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SseAction {
@@ -119,8 +114,6 @@ pub struct WorkspaceRuntime {
     pub daemon_path: PathBuf,
     pub ctl: Option<DaemonCtl>,
     pub local_admin: AdminClient,
-    pub remote_http: reqwest::Client,
-    pub remote_ws_http: reqwest::Client,
     pub local_inference_url: String,
     pub local_daemon_stopped: bool,
     pub local_connection: InstanceConnectionState,
@@ -137,7 +130,6 @@ pub struct WorkspaceRuntime {
     pub last_user_cmd_at: Instant,
     pub restarting_for_update: bool,
     pub closing_for_tray: bool,
-    pub auto_update_plugins: Arc<AtomicBool>,
     pub plugin_batch_update_in_flight: Arc<AtomicBool>,
     pub quota_in_flight: Arc<AtomicU64>,
     pub last_quota_fetch: QuotaFetchStamp,
@@ -291,12 +283,7 @@ impl WorkspaceRuntime {
                         .map_err(|e| format!("服务器地址格式不正确：{e}"))?;
                 let inf_url =
                     resolve_reachable_inference_url(&normalized_admin, &record.inference_url);
-                let client = self.local_admin.with_http_clients(
-                    &self.remote_http,
-                    &self.remote_ws_http,
-                    normalized_admin,
-                    admin_key,
-                );
+                let client = AdminClient::for_remote(normalized_admin, admin_key);
                 (client, inf_url, Some(record.name))
             }
         };
@@ -435,9 +422,6 @@ pub async fn run(
     let local_peers = local_admin.peers().await.unwrap_or_default();
 
     let (bg_tx, mut bg_rx) = unbounded_channel();
-    let remote_http = build_http_client(None, true).unwrap_or_else(|_| local_admin.http.clone());
-    let remote_ws_http =
-        build_ws_http_client(true).unwrap_or_else(|_| local_admin.ws_http().clone());
 
     let mut rt = WorkspaceRuntime {
         dirs: dirs.clone(),
@@ -446,8 +430,6 @@ pub async fn run(
         daemon_path,
         ctl: Some(ctl),
         local_admin: local_admin.clone(),
-        remote_http,
-        remote_ws_http,
         local_inference_url: local_inference_url.clone(),
         local_daemon_stopped: false,
         local_connection: initial_local_connection,
@@ -464,7 +446,6 @@ pub async fn run(
         last_user_cmd_at: Instant::now(),
         restarting_for_update: false,
         closing_for_tray: false,
-        auto_update_plugins: Arc::new(AtomicBool::new(true)),
         plugin_batch_update_in_flight: Arc::new(AtomicBool::new(false)),
         quota_in_flight: Arc::new(AtomicU64::new(0)),
         last_quota_fetch: Arc::new(Mutex::new(None)),
@@ -519,12 +500,8 @@ pub async fn run(
     let mut startup_deferred_at = Some(Instant::now() + Duration::from_millis(1500));
     let (probe_tx, mut probe_rx) = unbounded_channel();
     if !rt.managed_nodes.is_empty() {
-        spawn_initial_managed_probes(&rt.managed_nodes, &rt.local_admin, &probe_tx);
+        spawn_initial_managed_probes(&rt.managed_nodes, &probe_tx);
     }
-
-    let mut plugin_sync_interval = tokio::time::interval(PERIODIC_PLUGIN_SYNC_INTERVAL);
-    plugin_sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    plugin_sync_interval.tick().await;
 
     let mut active_inflight_ids: BTreeSet<String> = BTreeSet::new();
 
@@ -662,7 +639,6 @@ pub async fn run(
             _ = sleep_until_opt(startup_deferred_at), if startup_deferred_at.is_some() => {
                 startup_deferred_at = None;
                 if !local_intentionally_stopped {
-                    spawn_catalog_sync(rt.make_sync_ctx(tx), false, false);
                     let cur_gen = rt.current_gen();
                     spawn_ensure_provider_models_fresh(
                         rt.admin.clone(),
@@ -677,9 +653,6 @@ pub async fn run(
             Some((id, entry)) = probe_rx.recv() => {
                 rt.remote_health.entry(id).or_insert(entry);
                 rt.emit_workspace_state(tx);
-            }
-            _ = plugin_sync_interval.tick(), if !local_intentionally_stopped => {
-                spawn_catalog_sync(rt.make_sync_ctx(tx), false, false);
             }
             req = commands.recv() => {
                 let Some(cmd) = req else { break };

@@ -18,7 +18,7 @@ use crate::sync::SKILL_MANIFEST;
 use super::{
     AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptExternalSkillResult, AdoptMode,
     AgentSkillRoot, ExternalSkillRoot, MAX_RETURNED_WARNINGS, canonical_or_self, err,
-    external_skill_roots, io_err, is_link_entry, is_reparse_point, normalize_skill_slug,
+    external_skill_roots, io_err, is_link_entry, is_link_path, normalize_skill_slug,
     read_bounded_file,
 };
 
@@ -75,7 +75,7 @@ fn collect_external_skill_dir(
         let path = entry.path();
         let lmeta = fs::symlink_metadata(&path)
             .map_err(|e| err(format!("读取 {} 元数据失败: {e}", path.display())))?;
-        if is_reparse_point(&lmeta) {
+        if is_link_path(&path, &lmeta) {
             return Err(err(format!(
                 "外部技能包含符号链接或联接点 `{norm_rel}`，拒绝纳管"
             )));
@@ -126,7 +126,7 @@ pub(crate) fn collect_external_skill_files(
             source_dir.display()
         ))
     })?;
-    let root_is_dir = if is_reparse_point(&root_lmeta) {
+    let root_is_dir = if is_link_path(source_dir, &root_lmeta) {
         fs::metadata(source_dir)
             .map_err(|e| {
                 err(format!(
@@ -160,6 +160,16 @@ pub(crate) fn collect_external_skill_files(
         total_bytes: &mut total_bytes,
     };
     collect_external_skill_dir(source_dir, "", &mut visited, &mut state)?;
+
+    if !files.contains_key("SKILL.md")
+        && let Some(alt_key) = files
+            .keys()
+            .find(|k| !k.contains('/') && k.eq_ignore_ascii_case("SKILL.md"))
+            .cloned()
+        && let Some(bytes) = files.remove(&alt_key)
+    {
+        files.insert("SKILL.md".to_string(), bytes);
+    }
 
     let skill_md_bytes = files
         .get("SKILL.md")
@@ -247,7 +257,7 @@ fn copy_dir_recursive_walk(
         let Ok(lmeta) = fs::symlink_metadata(&from) else {
             continue;
         };
-        if is_reparse_point(&lmeta) {
+        if is_link_path(&from, &lmeta) {
             continue;
         }
         if lmeta.is_dir() {

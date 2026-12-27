@@ -27,6 +27,7 @@ pub fn resolve_candidate_path(repo: &RepositorySkillsDto, id_or_path: &str) -> O
                     .is_some_and(|tail| tail.eq_ignore_ascii_case(id_or_path))
             })
         })
+        .or_else(|| (repo.candidates.len() == 1).then(|| &repo.candidates[0]))
         .cloned()
 }
 
@@ -95,30 +96,61 @@ impl SkillsDirectoryState {
             modal.error = Some("请至少勾选 1 个要添加的技能".into());
             return;
         }
-        let Some(repo) = modal.repo_discovered.clone() else {
+        let agents: Vec<String> = modal.selected_agents.iter().cloned().collect();
+        let plugin = Some(props.plugin_id.clone());
+        if let Some(repo) = modal.repo_discovered.clone() {
+            let paths: Vec<String> = keys
+                .iter()
+                .filter_map(|k| resolve_candidate_path(&repo, k))
+                .collect();
+            if paths.is_empty() {
+                modal.error = Some("未找到可安装的技能路径".into());
+                return;
+            }
+            modal.installing = true;
+            modal.error = None;
+            let discovery_id = repo.session_id.clone();
+            self.batch_install_rx = Some(props.tx.request(|reply| Command::SkillsBatchInstall {
+                plugin,
+                discovery_id,
+                paths,
+                agents,
+                reply,
+            }));
+            return;
+        }
+        let single_review = keys
+            .iter()
+            .find_map(|k| modal.reviews.get(k))
+            .or_else(|| {
+                modal
+                    .previewing_id
+                    .as_ref()
+                    .and_then(|k| modal.reviews.get(k))
+            })
+            .cloned();
+        let Some(review) = single_review else {
             modal.error = Some("尚未完成仓库扫描，请稍候重试".into());
             return;
         };
-        let paths: Vec<String> = keys
-            .iter()
-            .filter_map(|k| resolve_candidate_path(&repo, k))
-            .collect();
-        if paths.is_empty() {
-            modal.error = Some("未找到可安装的技能路径".into());
-            return;
-        }
         modal.installing = true;
         modal.error = None;
-        let agents: Vec<String> = modal.selected_agents.iter().cloned().collect();
-        let plugin = Some(props.plugin_id.clone());
-        let discovery_id = repo.session_id.clone();
-        self.batch_install_rx = Some(props.tx.request(|reply| Command::SkillsBatchInstall {
-            plugin,
-            discovery_id,
-            paths,
-            agents,
-            reply,
-        }));
+        match HubStream::send(
+            &props.tx,
+            Request::SkillsConfirm {
+                plugin,
+                review_id: review.session_id.clone(),
+                agents,
+            },
+        ) {
+            Ok(stream) => self.active_stream = Some((SkillsHubOp::Confirm, stream)),
+            Err(err) => {
+                if let Some(m) = &mut self.modal {
+                    m.installing = false;
+                    m.error = Some(err);
+                }
+            }
+        }
     }
 
     pub fn render_repo_sheet(&mut self, ui: &mut Ui<'_>, props: &WorkbenchProps) {
@@ -195,12 +227,11 @@ impl SkillsDirectoryState {
                                 } else {
                                     c(p.surface_container)
                                 })
-                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(8.0)
                                 .show(|ui| {
-                                    ui.row().w_fill().min_w(180.0).items_center().gap(8.0).show(
+                                    ui.row().w_fill().min_w(0.0).items_center().gap(8.0).show(
                                         |ui| {
                                             if ui
                                                 .checkbox(&mut is_checked, "")
@@ -278,7 +309,7 @@ impl SkillsDirectoryState {
                                     );
                                 });
                             let commit = review.commit.as_str();
-                            ui.row().gap(6.0).show(|ui| {
+                            ui.row().items_center().gap(6.0).show(|ui| {
                                 mono_chip(
                                     ui,
                                     p,
@@ -330,12 +361,15 @@ impl SkillsDirectoryState {
                             }
                         });
                     } else if modal.busy {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "正在拉取固定提交并执行静态安全扫描…",
-                        );
+                        ui.row().w_fill().items_center().gap(8.0).show(|ui| {
+                            ui.spinner().size(13.0);
+                            label(
+                                ui,
+                                type_scale::SUB,
+                                p.text_secondary,
+                                "正在拉取固定提交并执行静态安全扫描…",
+                            );
+                        });
                     }
 
                     render_agent_selection_section(

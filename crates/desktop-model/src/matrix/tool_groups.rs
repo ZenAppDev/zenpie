@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use zenpie_api::{FederationMcpService, McpServerInfo, PeerInfo, ReflectedToolInfo};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 
@@ -93,83 +92,6 @@ pub(super) fn plugin_tools_for<'a>(
         .iter()
         .filter(|t| reflected_tool_plugin_id(t) == pid)
         .collect()
-}
-
-pub fn legacy_bare_names_for_plugin_tools(
-    plugin_id: &str,
-    reflected_tools: &[ReflectedToolInfo],
-) -> Vec<String> {
-    let target = plugin_id.trim();
-    if target.is_empty() {
-        return Vec::new();
-    }
-    let mut names = Vec::new();
-    for t in plugin_tools_for(reflected_tools, target) {
-        let n = t.name.trim();
-        if !n.is_empty() && !names.iter().any(|x| x == n) {
-            names.push(n.into());
-        }
-    }
-    names
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct NormalizedToolGroup {
-    pub id: String,
-    pub plugin_id: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub detached: bool,
-    pub assignment: Assignment,
-    #[serde(default)]
-    pub legacy_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
-pub struct NormalizedToolGroupsReply {
-    #[serde(default)]
-    pub groups: Vec<NormalizedToolGroup>,
-    #[serde(default)]
-    pub normalized_assignments: Vec<Assignment>,
-}
-
-pub fn build_tool_groups_normalize_call(
-    settings: &Value,
-    reflected_tools: &[ReflectedToolInfo],
-    upsert: Option<&Assignment>,
-    legacy_ids: &[String],
-) -> Value {
-    let tools_json: Vec<Value> = reflected_tools
-        .iter()
-        .map(|t| {
-            json!({
-                "plugin_id": t.plugin_id, "tool_id": t.tool_id, "plugin_name": t.plugin_name,
-                "plugin_description": t.plugin_description, "category_label": t.category_label,
-                "name": t.name, "title": t.title, "description": t.description,
-            })
-        })
-        .collect();
-    let mut call = json!({ "action": "mcp-tool-groups-normalize", "settings": settings, "reflected_tools": tools_json });
-    if let Some(up) = upsert
-        && let Ok(v) = zenpie_x::json::to_value(up)
-    {
-        call["upsert"] = v;
-    }
-    if !legacy_ids.is_empty() {
-        call["legacy_ids"] = json!(legacy_ids);
-    }
-    call
-}
-
-pub fn parse_tool_groups_normalize_response(val: &Value) -> Option<NormalizedToolGroupsReply> {
-    let reply: NormalizedToolGroupsReply = zenpie_x::json::from_value(val.clone()).ok()?;
-    if reply.groups.is_empty() && reply.normalized_assignments.is_empty() {
-        val.get("normalized_assignments")?;
-    }
-    Some(reply)
 }
 
 fn single_tool_name(t: &ReflectedToolInfo) -> String {

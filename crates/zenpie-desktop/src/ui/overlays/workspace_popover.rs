@@ -4,15 +4,79 @@ use cpui_icons::IconName;
 
 use crate::ui::ShellView;
 use crate::ui::components::{
-    bounded_scroll_box, c, c_alpha, dot, hairline_h, info_pill, label, mono_text, pointer_on_hover,
-    state_layer_hover, status_pill, weight,
+    bounded_scroll_box, c, c_alpha, dot, hairline_h, info_pill, label, leading_slot, mono_text,
+    pointer_on_hover, state_layer_hover, status_pill, weight,
 };
 use crate::ui::state::compact_host_port;
 use desktop_model::federation::zone_label;
 use desktop_model::pages::Status;
 use desktop_model::session::{Command, InstanceConnectionState, WorkspaceTarget};
 use desktop_model::shell::{PageId, SettingsSection};
-use desktop_model::tokens::{size, type_scale};
+use desktop_model::tokens::{Palette, size, type_scale};
+
+fn popover_action_row(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    icon: IconName,
+    text: &str,
+    accent: bool,
+    disabled: bool,
+) -> bool {
+    let hover_bg = state_layer_hover(p, false);
+    let fg = if disabled {
+        p.text_tertiary
+    } else if accent {
+        p.accent_text
+    } else {
+        p.text_secondary
+    };
+    let (_, resp) = ui
+        .row()
+        .w_fill()
+        .h(32.0)
+        .px(10.0)
+        .gap(8.0)
+        .rounded(size::TRACK_RADIUS)
+        .when(disabled, |r| r.opacity(0.58))
+        .when(!disabled, |r| r.hover(|s| s.bg(hover_bg)))
+        .items_center()
+        .justify_between()
+        .show_with_response(|ui| {
+            ui.row()
+                .w_fill()
+                .min_w(0.0)
+                .items_center()
+                .gap(8.0)
+                .show(|ui| {
+                    leading_slot(ui, 16.0, |ui| {
+                        ui.icon(icon).size(14.0).text_color(c(fg));
+                    });
+                    label(ui, type_scale::SUB, fg, text)
+                        .font_weight(weight(if accent { 600 } else { 500 }))
+                        .truncate();
+                });
+            if disabled {
+                ui.icon(IconName::Lock)
+                    .size(12.0)
+                    .text_color(c(p.text_secondary));
+            }
+        });
+    if disabled {
+        ui.tooltip(&resp, "仅限本地实例");
+        if resp.hovered() {
+            ui.set_cursor(CursorIcon::NotAllowed);
+        }
+        false
+    } else {
+        pointer_on_hover(ui, &resp);
+        if resp.clicked() {
+            ui.close_popover();
+            true
+        } else {
+            false
+        }
+    }
+}
 
 pub(super) fn format_instance_version(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -95,7 +159,7 @@ impl ShellView {
             .w(size::WORKSPACE_POPOVER_W)
             .children(|ui| {
                 ui.column().w_fill().gap(6.0).show(|ui| {
-                    ui.row().px(6.0).pt(2.0).show(|ui| {
+                    ui.row().px(10.0).pt(2.0).show(|ui| {
                         label(ui, type_scale::CAPTION, p.text_tertiary, "切换管理工作区");
                     });
 
@@ -111,60 +175,65 @@ impl ShellView {
                         .when(is_local_active, |r| r.bg(c(p.primary_container)))
                         .when(!is_local_active, |r| r.hover(|s| s.bg(hover_bg)))
                         .show_with_response(|ui| {
-                            ui.row().w_fill().items_center().gap(8.0).show(|ui| {
-                                dot(ui, &p, local_conn.status());
-                                ui.column().w_fill().gap(2.0).show(|ui| {
-                                    ui.row().items_center().gap(6.0).show(|ui| {
-                                        label(
+                            ui.row()
+                                .w_fill()
+                                .min_w(0.0)
+                                .items_center()
+                                .gap(8.0)
+                                .show(|ui| {
+                                    leading_slot(ui, 16.0, |ui| dot(ui, &p, local_conn.status()));
+                                    ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
+                                        ui.row().items_center().gap(6.0).show(|ui| {
+                                            label(
+                                                ui,
+                                                type_scale::BODY,
+                                                if is_local_active {
+                                                    p.on_primary_container
+                                                } else {
+                                                    p.text_primary
+                                                },
+                                                "本机",
+                                            )
+                                            .font_semibold();
+                                            if let Some(ver) = &local_version {
+                                                ui.row()
+                                                    .px(6.0)
+                                                    .py(1.0)
+                                                    .rounded(size::COMPACT_CONTROL_RADIUS)
+                                                    .bg(if is_local_active {
+                                                        c_alpha(
+                                                            p.on_primary_container,
+                                                            if p.is_dark() { 0.16 } else { 0.10 },
+                                                        )
+                                                    } else {
+                                                        c(p.surface_container_high)
+                                                    })
+                                                    .items_center()
+                                                    .show(|ui| {
+                                                        mono_text(
+                                                            ui,
+                                                            if is_local_active {
+                                                                p.on_primary_container
+                                                            } else {
+                                                                p.text_secondary
+                                                            },
+                                                            ver,
+                                                        );
+                                                    });
+                                            }
+                                        });
+                                        mono_text(
                                             ui,
-                                            type_scale::BODY,
                                             if is_local_active {
                                                 p.on_primary_container
                                             } else {
-                                                p.text_primary
+                                                p.text_secondary
                                             },
-                                            "本机",
+                                            format_args!("{local_addr} · {}", local_conn.label()),
                                         )
-                                        .font_semibold();
-                                        if let Some(ver) = &local_version {
-                                            ui.row()
-                                                .px(6.0)
-                                                .py(1.0)
-                                                .rounded(size::COMPACT_CONTROL_RADIUS)
-                                                .bg(if is_local_active {
-                                                    c_alpha(
-                                                        p.on_primary_container,
-                                                        if p.is_dark() { 0.16 } else { 0.10 },
-                                                    )
-                                                } else {
-                                                    c(p.surface_container_high)
-                                                })
-                                                .items_center()
-                                                .show(|ui| {
-                                                    mono_text(
-                                                        ui,
-                                                        if is_local_active {
-                                                            p.on_primary_container
-                                                        } else {
-                                                            p.text_secondary
-                                                        },
-                                                        ver,
-                                                    );
-                                                });
-                                        }
+                                        .truncate();
                                     });
-                                    mono_text(
-                                        ui,
-                                        if is_local_active {
-                                            p.on_primary_container
-                                        } else {
-                                            p.text_secondary
-                                        },
-                                        format_args!("{local_addr} · {}", local_conn.label()),
-                                    )
-                                    .truncate();
                                 });
-                            });
                             if is_local_active {
                                 ui.icon(IconName::Check)
                                     .size(13.0)
@@ -179,13 +248,13 @@ impl ShellView {
 
                     hairline_h(ui, &p);
 
-                    ui.row().px(6.0).pt(2.0).show(|ui| {
+                    ui.row().px(10.0).pt(2.0).show(|ui| {
                         label(ui, type_scale::CAPTION, p.text_tertiary, "远程服务器");
                     });
 
                     bounded_scroll_box(ui, 220.0).gap(3.0).show(|ui| {
                         if servers.is_empty() {
-                            ui.row().px(8.0).py(6.0).show(|ui| {
+                            ui.row().px(10.0).py(6.0).show(|ui| {
                                 label(
                                     ui,
                                     type_scale::CAPTION,
@@ -226,34 +295,42 @@ impl ShellView {
                                     .when(is_sel, |r| r.bg(c(p.primary_container)))
                                     .when(!is_sel, |r| r.hover(|s| s.bg(row_hover)))
                                     .show_with_response(|ui| {
-                                        ui.row().w_fill().items_center().gap(8.0).show(|ui| {
-                                            dot(ui, &p, st);
-                                            ui.column().w_fill().gap(1.0).show(|ui| {
-                                                label(
-                                                    ui,
-                                                    type_scale::BODY,
-                                                    if is_sel {
-                                                        p.on_primary_container
-                                                    } else {
-                                                        p.text_primary
+                                        ui.row().w_fill().min_w(0.0).items_center().gap(8.0).show(
+                                            |ui| {
+                                                leading_slot(ui, 16.0, |ui| dot(ui, &p, st));
+                                                ui.column().w_fill().min_w(0.0).gap(1.0).show(
+                                                    |ui| {
+                                                        label(
+                                                            ui,
+                                                            type_scale::BODY,
+                                                            if is_sel {
+                                                                p.on_primary_container
+                                                            } else {
+                                                                p.text_primary
+                                                            },
+                                                            &srv.name,
+                                                        )
+                                                        .font_weight(weight(if is_sel {
+                                                            600
+                                                        } else {
+                                                            500
+                                                        }))
+                                                        .truncate();
+                                                        label(
+                                                            ui,
+                                                            type_scale::CAPTION,
+                                                            if is_sel {
+                                                                p.on_primary_container
+                                                            } else {
+                                                                p.text_secondary
+                                                            },
+                                                            &meta,
+                                                        )
+                                                        .truncate();
                                                     },
-                                                    &srv.name,
-                                                )
-                                                .font_weight(weight(if is_sel { 600 } else { 500 }))
-                                                .truncate();
-                                                label(
-                                                    ui,
-                                                    type_scale::CAPTION,
-                                                    if is_sel {
-                                                        p.on_primary_container
-                                                    } else {
-                                                        p.text_secondary
-                                                    },
-                                                    &meta,
-                                                )
-                                                .truncate();
-                                            });
-                                        });
+                                                );
+                                            },
+                                        );
 
                                         ui.row().items_center().gap(4.0).show(|ui| {
                                             if srv.manageable {
@@ -284,97 +361,28 @@ impl ShellView {
                     hairline_h(ui, &p);
 
                     let local_only_disabled = !active_target.is_local();
-
-                    let (_, pair_resp) = ui
-                        .row()
-                        .w_fill()
-                        .h(32.0)
-                        .px(10.0)
-                        .gap(8.0)
-                        .rounded(size::TRACK_RADIUS)
-                        .when(local_only_disabled, |r| r.opacity(0.58))
-                        .when(!local_only_disabled, |r| r.hover(|s| s.bg(hover_bg)))
-                        .items_center()
-                        .justify_between()
-                        .show_with_response(|ui| {
-                            ui.row().items_center().gap(8.0).show(|ui| {
-                                let fg = if local_only_disabled {
-                                    p.text_tertiary
-                                } else {
-                                    p.accent_text
-                                };
-                                ui.icon(IconName::Plus).size(14.0).text_color(c(fg));
-                                label(ui, type_scale::SUB, fg, "连接远程服务器…").font_semibold();
-                            });
-                            if local_only_disabled {
-                                ui.icon(IconName::Lock)
-                                    .size(12.0)
-                                    .text_color(c(p.text_secondary));
-                            }
-                        });
-                    if local_only_disabled {
-                        ui.tooltip(&pair_resp, "仅限本地实例");
-                        if pair_resp.hovered() {
-                            ui.set_cursor(CursorIcon::NotAllowed);
-                        }
-                    } else {
-                        pointer_on_hover(ui, &pair_resp);
-                        if pair_resp.clicked() {
+                    ui.column().w_fill().gap(2.0).show(|ui| {
+                        if popover_action_row(
+                            ui,
+                            &p,
+                            IconName::Plus,
+                            "连接远程服务器…",
+                            true,
+                            local_only_disabled,
+                        ) {
                             action = Some(Action::OpenRemotePairing(None));
-                            ui.close_popover();
                         }
-                    }
-
-                    let manage_disabled = local_only_disabled;
-                    let (_, manage_resp) = ui
-                        .row()
-                        .w_fill()
-                        .h(30.0)
-                        .px(10.0)
-                        .gap(8.0)
-                        .rounded(size::TRACK_RADIUS)
-                        .when(manage_disabled, |r| r.opacity(0.58))
-                        .when(!manage_disabled, |r| r.hover(|s| s.bg(hover_bg)))
-                        .items_center()
-                        .justify_between()
-                        .show_with_response(|ui| {
-                            ui.row().items_center().gap(8.0).show(|ui| {
-                                ui.icon(IconName::Gear).size(13.5).text_color(c(
-                                    if manage_disabled {
-                                        p.text_tertiary
-                                    } else {
-                                        p.text_secondary
-                                    },
-                                ));
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    if manage_disabled {
-                                        p.text_tertiary
-                                    } else {
-                                        p.text_secondary
-                                    },
-                                    "管理服务器列表…",
-                                );
-                            });
-                            if manage_disabled {
-                                ui.icon(IconName::Lock)
-                                    .size(12.0)
-                                    .text_color(c(p.text_secondary));
-                            }
-                        });
-                    if manage_disabled {
-                        ui.tooltip(&manage_resp, "仅限本地实例");
-                        if manage_resp.hovered() {
-                            ui.set_cursor(CursorIcon::NotAllowed);
-                        }
-                    } else {
-                        pointer_on_hover(ui, &manage_resp);
-                        if manage_resp.clicked() {
+                        if popover_action_row(
+                            ui,
+                            &p,
+                            IconName::Gear,
+                            "管理服务器列表…",
+                            false,
+                            local_only_disabled,
+                        ) {
                             action = Some(Action::ManageServers);
-                            ui.close_popover();
                         }
-                    }
+                    });
                 });
             });
 

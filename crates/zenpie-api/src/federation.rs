@@ -3,7 +3,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use zenpie_decl::{Assignment, LoadMode, Targets};
+use zenpie_decl::{Assignment, LoadMode};
 
 use crate::{McpServerToolInfo, NetworkZone, ProviderModelLimit, default_true};
 
@@ -703,25 +703,4 @@ pub struct RemoteSkillMarkdownResponse {
     pub id: String,
     #[serde(default)]
     pub content: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
-pub struct UpdateRemoteSkillAssignmentsRequest {
-    pub assignments: Vec<Assignment>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct InstallRemoteSkillRequest {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
-    #[serde(default)]
-    pub files: BTreeMap<String, String>,
-    #[serde(default)]
-    pub targets: Targets,
-    #[serde(default)]
-    pub load_mode: LoadMode,
 }

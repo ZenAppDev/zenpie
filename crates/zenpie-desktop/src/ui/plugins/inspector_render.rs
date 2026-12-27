@@ -548,7 +548,19 @@ impl PluginInspectorState {
                                         if let Some(s) =
                                             schema.as_ref().filter(|s| !s.fields.is_empty())
                                         {
-                                            self.render_schema_form_section(ui, s);
+                                            if !self.detail_loaded && self.busy {
+                                                tonal_section(ui, &p).p(12.0).show(|ui| {
+                                                    label(
+                                                        ui,
+                                                        type_scale::SUB,
+                                                        p.text_secondary,
+                                                        "正在读取插件当前设置…",
+                                                    )
+                                                    .w_fill();
+                                                });
+                                            } else {
+                                                self.render_schema_form_section(ui, s);
+                                            }
                                         }
                                     }
                                     InspectorSection::Actions => {
@@ -773,27 +785,32 @@ impl PluginInspectorState {
             let _ = self.tx.send(Command::LoadPluginUi(self.row.id.clone()));
             self.load_module(self.target_module(), clock_offset);
         }
-        if let Some(outcome) = self
+        host_action
+    }
+
+    pub(super) fn render_secret_modal(&mut self, ui: &mut Ui<'_>, reduce_motion: bool) {
+        let p = self.palette;
+        let Some(outcome) = self
             .secret_modal
             .as_mut()
-            .map(|m| m.render(ui, &p, &self.tx, shell.reduce_motion()))
-        {
-            if outcome.closed {
-                self.secret_modal = None;
-            }
-            if let Some(msg) = outcome.notice {
-                self.notice = Some(msg);
-            }
-            if outcome.added_pool.is_some() || outcome.updated_pool.is_some() {
-                let _ = self.tx.send(Command::LoadPluginUi(self.row.id.clone()));
-            }
-            if let Some(pool) = outcome.added_pool {
-                let k = format!("{pool}_enabled");
-                if self.bool_fields.get(&k) == Some(&false) {
-                    self.bool_fields.insert(k, true);
-                }
+            .map(|m| m.render(ui, &p, &self.tx, reduce_motion))
+        else {
+            return;
+        };
+        if outcome.closed {
+            self.secret_modal = None;
+        }
+        if let Some(msg) = outcome.notice {
+            self.notice = Some(msg);
+        }
+        if outcome.added_pool.is_some() || outcome.updated_pool.is_some() {
+            let _ = self.tx.send(Command::LoadPluginUi(self.row.id.clone()));
+        }
+        if let Some(pool) = outcome.added_pool {
+            let k = format!("{pool}_enabled");
+            if self.bool_fields.get(&k) == Some(&false) {
+                self.bool_fields.insert(k, true);
             }
         }
-        host_action
     }
 }

@@ -39,7 +39,7 @@ desktop-model = { version = "0.2.8", path = "crates/desktop-model" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time", "io-util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "query", "ws"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "__rustls-tls"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "socks"] }
 
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
@@ -97,19 +97,10 @@ opt-level = 3
 
 [profile.release]
 opt-level = 3
-lto = "thin"
-codegen-units = 16
-panic = "abort"
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
 strip = "symbols"
-
-[profile.release.package.zenpie-desktop]
-opt-level = "s"
-
-[profile.release.package.desktop-model]
-opt-level = "s"
-
-[profile.release.package.zenpie]
-opt-level = "s"
 
 [profile.dist]
 inherits = "release"

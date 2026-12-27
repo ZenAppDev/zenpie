@@ -21,12 +21,8 @@ impl ShellView {
     ) {
         let p = *self.palette();
         let is_open = row.is_some();
-        let progress = modal_progress(
-            ui,
-            "plugin-inspector-slide-over",
-            is_open,
-            self.reduce_motion(),
-        );
+        let reduce_motion = self.reduce_motion();
+        let progress = modal_progress(ui, "plugin-inspector-slide-over", is_open, reduce_motion);
 
         if progress <= 0.0 {
             if !is_open {
@@ -131,10 +127,14 @@ impl ShellView {
         let mut close_requested = false;
         let mut host_action: Option<InspectorHostAction> = None;
 
+        let had_secret_modal = inspector_slot
+            .as_ref()
+            .is_some_and(|insp| insp.secret_modal.is_some());
         let allow_escape = is_open
             && !self.palette_open
             && !self.remote_sheet_open
-            && !self.models_ui.key_sheets.has_open_sheet();
+            && !self.models_ui.key_sheets.has_open_sheet()
+            && !had_secret_modal;
 
         let modal = modal_window_sized(ui, &p, 580.0, 660.0, progress, allow_escape, |ui| {
             if let Some(insp) = inspector_slot.as_mut() {
@@ -146,8 +146,16 @@ impl ShellView {
                 hairline_h(ui, &p);
             }
         });
-        if is_open && modal.should_close() {
+        let has_sub_overlay = had_secret_modal
+            || inspector_slot
+                .as_ref()
+                .is_some_and(|insp| insp.secret_modal.is_some())
+            || self.models_ui.key_sheets.has_open_sheet();
+        if is_open && !has_sub_overlay && modal.should_close() {
             close_requested = true;
+        }
+        if let Some(insp) = inspector_slot.as_mut() {
+            insp.render_secret_modal(ui, reduce_motion);
         }
 
         let mut pending_toast = None;

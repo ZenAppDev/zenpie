@@ -3,19 +3,17 @@ use zenpie_api::{
     AdoptExternalSkillRequest, AdoptExternalSkillResult, AgentContextCapRequest, AgentLabelEntry,
     AgentLaunchCmdResponse, AgentProbePendingRequest, AgentProbePendingResponse,
     AgentRollbackRequest, AgentRollbackResponse, AgentRowDto, AgentSyncPolicy,
-    CatalogIconsResponse, CliInstallInfoDto, ConnectWorkspaceNodeRequest, ExternalSkill,
-    ExternalSkillCleanupRequest, HubMcpPrepareAddRequest, HubMcpPrepareUpdateRequest,
-    HubProviderStdDeleteRequest, HubProviderStdSaveRequest, HubRouterSaveRequest,
-    InferenceModelItem, InstallRecommendedRequest, LocalImportProbeRequest, MatrixCapability,
-    MatrixRowDto, MatrixSnapshotDto, McpServerInfo, OAuthLoopbackPollResponse,
-    OAuthLoopbackStartRequest, OAuthLoopbackStartResponse, OtaApplyRequest, OtaCheckResponse,
-    OtaDownloadRequest, OtaPreferencesDto, OtaSnapshotDto, ProbedLocalImport,
-    ProviderFinishLocalImportRequest, RemoteProbeReportDto, RemoteProbeRequest,
-    RepositorySkillsDto, SafeBatchUpdateResult, SaveAgentPolicyResponse, SaveMatrixBatchRequest,
-    SearchPage, SetAutostartRequest, SkillReviewDto, SkillsBatchInstallRequest,
-    SkillsBatchInstallResponse, SkillsConfirmRequest, SkillsDiscoverRequest, SkillsReviewRequest,
-    SkillsSearchRequest, SystemInfoDto, UpdateWorkspaceNodeRequest, WorkspaceNodeDto,
-    WorkspaceNodeProbeResult, paths,
+    CatalogIconsResponse, CliInstallInfoDto, ExternalSkill, ExternalSkillCleanupRequest,
+    HubMcpPrepareAddRequest, HubMcpPrepareUpdateRequest, HubProviderStdDeleteRequest,
+    HubProviderStdSaveRequest, HubRouterSaveRequest, InferenceModelItem, InstallRecommendedRequest,
+    LocalImportProbeRequest, MatrixCapability, MatrixRowDto, MatrixSnapshotDto, McpServerInfo,
+    OAuthLoopbackPollResponse, OAuthLoopbackStartRequest, OAuthLoopbackStartResponse,
+    OtaApplyRequest, OtaCheckResponse, OtaDownloadRequest, OtaPreferencesDto, OtaSnapshotDto,
+    ProbedLocalImport, ProviderFinishLocalImportRequest, RepositorySkillsDto,
+    SafeBatchUpdateResult, SaveAgentPolicyResponse, SaveMatrixBatchRequest, SearchPage,
+    SetAutostartRequest, SkillReviewDto, SkillsBatchInstallRequest, SkillsBatchInstallResponse,
+    SkillsConfirmRequest, SkillsDiscoverRequest, SkillsReviewRequest, SkillsSearchRequest,
+    SystemInfoDto, paths,
 };
 
 use super::{AdminClient, ClientError, encode_query};
@@ -115,10 +113,6 @@ impl AdminClient {
 
     pub async fn matrix_snapshot(&self) -> Result<MatrixSnapshotDto, ClientError> {
         self.get(paths::MATRIX).await
-    }
-
-    pub async fn save_matrix_row(&self, row: &MatrixRowDto) -> Result<MatrixRowDto, ClientError> {
-        self.put(paths::MATRIX_ROWS, row).await
     }
 
     pub async fn save_matrix_batch(
@@ -296,48 +290,6 @@ impl AdminClient {
 
     pub async fn put_prefs(&self, prefs: &Value) -> Result<Value, ClientError> {
         self.put(paths::PREFS, prefs).await
-    }
-
-    pub async fn workspace_nodes(&self) -> Result<Vec<WorkspaceNodeDto>, ClientError> {
-        self.get(paths::WORKSPACE_NODES).await
-    }
-
-    pub async fn connect_workspace_node(
-        &self,
-        req: &ConnectWorkspaceNodeRequest,
-    ) -> Result<Vec<WorkspaceNodeDto>, ClientError> {
-        self.post(paths::WORKSPACE_NODES, req).await
-    }
-
-    pub async fn update_workspace_node(
-        &self,
-        id: &str,
-        req: &UpdateWorkspaceNodeRequest,
-    ) -> Result<Vec<WorkspaceNodeDto>, ClientError> {
-        self.put(&paths::workspace_node(&encode_query(id)), req)
-            .await
-    }
-
-    pub async fn remove_workspace_node(
-        &self,
-        id: &str,
-    ) -> Result<Vec<WorkspaceNodeDto>, ClientError> {
-        self.delete(&paths::workspace_node(&encode_query(id))).await
-    }
-
-    pub async fn probe_workspace_node(
-        &self,
-        id: &str,
-    ) -> Result<WorkspaceNodeProbeResult, ClientError> {
-        self.post(&paths::workspace_node_probe(&encode_query(id)), &json!({}))
-            .await
-    }
-
-    pub async fn probe_remote_node(
-        &self,
-        req: &RemoteProbeRequest,
-    ) -> Result<RemoteProbeReportDto, ClientError> {
-        self.post(paths::WORKSPACE_NODES_PROBE, req).await
     }
 
     pub async fn system_info(&self) -> Result<SystemInfoDto, ClientError> {

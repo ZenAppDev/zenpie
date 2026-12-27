@@ -17,7 +17,7 @@ use zenpie_x::ipc::Endpoint;
 use self::lifecycle::{
     IpcProbe, StartingWait, any_loopback_port_in_use, collect_loopback_addrs,
     drain_stale_daemon_for_upgrade, ipc, is_ipc_endpoint_still_bound, probe_ipc_state, sleep_ms,
-    stop_daemon_on_endpoint, stop_target, try_http_admin_shutdown, wait_for_endpoint_released,
+    stop_daemon_on_endpoint, stop_target, try_ws_admin_shutdown, wait_for_endpoint_released,
     wait_for_ports_or_daemon_before_spawn, wait_for_starting_daemon,
     wait_graceful_or_force_terminate,
 };
@@ -304,8 +304,8 @@ async fn reclaim_ports(
     if !any_loopback_port_in_use(addrs).await {
         return Some(false);
     }
-    let budget = if try_http_admin_shutdown(run_dir, Some(admin_addr)).await {
-        tracing::info!(admin_addr = %admin_addr, "reclaimed orphaned local zenpie daemon via authenticated HTTP shutdown");
+    let budget = if try_ws_admin_shutdown(run_dir, Some(admin_addr)).await {
+        tracing::info!(admin_addr = %admin_addr, "reclaimed orphaned local zenpie daemon via authenticated WS shutdown");
         PRE_SPAWN_PORT_WAIT_BUDGET
     } else {
         Duration::from_millis(700)

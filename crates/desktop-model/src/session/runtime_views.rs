@@ -129,7 +129,7 @@ pub async fn federated_traces(admin: &AdminClient, nodes: &[DesktopNodeRecord]) 
         let (Some(url), Some(key)) = (&n.admin_url, &n.admin_key) else {
             continue;
         };
-        let client = admin.with_shared_http(url.as_str(), key.as_str());
+        let client = AdminClient::for_remote(url.as_str(), key.as_str());
         remotes.register_managed(
             InstanceConfig {
                 id: n.id.clone(),

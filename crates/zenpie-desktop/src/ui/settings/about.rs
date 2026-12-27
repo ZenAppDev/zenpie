@@ -342,40 +342,44 @@ impl ShellView {
 
             hairline_h(ui, &p);
             let cols = if ui.window_size().0 < 1180.0 { 2 } else { 4 };
-            ui.grid_cols(cols).w_fill().gap(14.0).show(|ui| {
-                about_meta_item(ui, &p, "运行平台", platform_label.clone());
-                about_meta_item(
-                    ui,
-                    &p,
-                    "本地服务",
-                    daemon_ver
-                        .as_ref()
-                        .map_or_else(|| "未连接".into(), |v| format!("v{v}")),
-                );
-                about_meta_item(
-                    ui,
-                    &p,
-                    "更新通道",
-                    if pre_channel {
-                        "预发布通道"
-                    } else {
-                        "稳定版通道"
-                    }
-                    .into(),
-                );
-                about_meta_item(
-                    ui,
-                    &p,
-                    if prev_ver.is_some() {
-                        "上次升级自"
-                    } else {
-                        "开源许可"
-                    },
-                    prev_ver
-                        .as_ref()
-                        .map_or_else(|| "MIT License".into(), |v| format!("v{v}")),
-                );
-            });
+            ui.grid_cols(cols)
+                .w_fill()
+                .gap(14.0)
+                .items_stretch()
+                .show(|ui| {
+                    about_meta_item(ui, &p, "运行平台", platform_label.clone());
+                    about_meta_item(
+                        ui,
+                        &p,
+                        "本地服务",
+                        daemon_ver
+                            .as_ref()
+                            .map_or_else(|| "未连接".into(), |v| format!("v{v}")),
+                    );
+                    about_meta_item(
+                        ui,
+                        &p,
+                        "更新通道",
+                        if pre_channel {
+                            "预发布通道"
+                        } else {
+                            "稳定版通道"
+                        }
+                        .into(),
+                    );
+                    about_meta_item(
+                        ui,
+                        &p,
+                        if prev_ver.is_some() {
+                            "上次升级自"
+                        } else {
+                            "开源许可"
+                        },
+                        prev_ver
+                            .as_ref()
+                            .map_or_else(|| "MIT License".into(), |v| format!("v{v}")),
+                    );
+                });
         });
 
         if copy_version {

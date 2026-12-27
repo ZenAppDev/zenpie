@@ -662,6 +662,51 @@ impl Shared {
         Ok(())
     }
 
+    pub(crate) fn warm_cached_catalog_icons(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, String>, GatewayError> {
+        let cat = self.catalog_local(None, false)?;
+        let cached = super::icons::load_cached_catalog_icons(&self.dirs.cache, &cat.plugins);
+        *lock(&self.catalog_icons_cache) = cached.clone();
+        Ok(cached)
+    }
+
+    pub(crate) async fn sync_catalog_icons_now(&self) {
+        let Ok(cat) = self.catalog_local(None, false) else {
+            return;
+        };
+        let cache_empty = lock(&self.catalog_icons_cache).is_empty();
+        if cache_empty && !cat.plugins.is_empty() {
+            let cached = super::icons::load_cached_catalog_icons(&self.dirs.cache, &cat.plugins);
+            if !cached.is_empty() {
+                *lock(&self.catalog_icons_cache) = cached;
+            }
+        }
+        let Ok(sources) = self.sources() else { return };
+        let client = (*self.http_client()).clone();
+        if let Some(updated) = super::icons::sync_missing_catalog_icons(
+            &self.dirs.cache,
+            client,
+            &cat.plugins,
+            &sources.sources,
+        )
+        .await
+        {
+            *lock(&self.catalog_icons_cache) = updated.clone();
+            self.emit(
+                "plugin.catalog_icons_updated",
+                json!({"count": updated.len()}),
+            );
+        }
+    }
+
+    pub(crate) fn spawn_catalog_icons_sync(self: &Arc<Self>) {
+        let s = Arc::clone(self);
+        tokio::spawn(async move {
+            s.sync_catalog_icons_now().await;
+        });
+    }
+
     pub async fn update_unchanged_perms(self: &Arc<Self>) -> Result<Value, GatewayError> {
         let mut applied = Vec::new();
         let mut needs_review = Vec::new();
@@ -698,8 +743,6 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
         .route(zenpie_api::paths::PLUGIN_CATALOG, get(catalog_route))
         .route(zenpie_api::paths::PLUGIN_UPDATES, get(updates_route))
         .route(zenpie_api::paths::PLUGIN_SYNC, post(sync_route))
-        .route(zenpie_api::paths::DISCOVER, post(discover_route))
-        .route(zenpie_api::paths::CHECK_UPDATES, post(check_updates_route))
         .route(zenpie_api::paths::INSTALL, post(install_preview))
         .route("/api/v1/plugins/{id}/update/preview", post(update_preview))
         .route("/api/v1/plugins/{id}/update/apply", post(update_apply))
@@ -796,41 +839,6 @@ async fn sync_route(
 ) -> R<PluginSyncResponse> {
     let req = body.map(|b| b.0).unwrap_or_default();
     Ok(Json(s.sync_indexes(&req).await?))
-}
-
-#[derive(Deserialize, Default)]
-struct DiscoverReq {
-    #[serde(default)]
-    source: Option<String>,
-    #[serde(default)]
-    mark_seen: bool,
-    #[serde(default)]
-    cache_mode: Option<CacheMode>,
-}
-
-async fn discover_route(State(s): State<Arc<Shared>>, body: Option<Json<DiscoverReq>>) -> R<Value> {
-    let r = body.map(|b| b.0).unwrap_or_default();
-    let mode = r.cache_mode.unwrap_or(CacheMode::ForceRefresh);
-    Ok(Json(
-        s.discover_with_mode(r.source.as_deref(), r.mark_seen, mode)
-            .await?,
-    ))
-}
-
-#[derive(Deserialize, Default)]
-struct CheckUpdatesReq {
-    #[serde(default)]
-    cache_mode: Option<CacheMode>,
-}
-
-async fn check_updates_route(
-    State(s): State<Arc<Shared>>,
-    body: Option<Json<CheckUpdatesReq>>,
-) -> R<Vec<zenpie_api::PluginUpdateStatus>> {
-    let mode = body
-        .and_then(|b| b.0.cache_mode)
-        .unwrap_or(CacheMode::ForceRefresh);
-    Ok(Json(s.check_updates_unified(mode).await?))
 }
 
 #[derive(Deserialize)]
@@ -996,31 +1004,8 @@ async fn activate_exclusive_route(
 }
 
 async fn catalog_icons_route(State(s): State<Arc<Shared>>) -> R<zenpie_api::CatalogIconsResponse> {
-    let cat = s.catalog_local(None, false)?;
-    let cached = super::icons::load_cached_catalog_icons(&s.dirs.cache, &cat.plugins);
-    {
-        *lock(&s.catalog_icons_cache) = cached.clone();
-    }
-    let s_bg = Arc::clone(&s);
-    let plugins = cat.plugins;
-    tokio::spawn(async move {
-        let Ok(sources) = s_bg.sources() else { return };
-        let client = (*s_bg.http_client()).clone();
-        if let Some(updated) = super::icons::sync_missing_catalog_icons(
-            &s_bg.dirs.cache,
-            client,
-            &plugins,
-            &sources.sources,
-        )
-        .await
-        {
-            *lock(&s_bg.catalog_icons_cache) = updated.clone();
-            s_bg.emit(
-                "plugin.catalog_icons_updated",
-                json!({"count": updated.len()}),
-            );
-        }
-    });
+    let cached = s.warm_cached_catalog_icons()?;
+    s.spawn_catalog_icons_sync();
     Ok(Json(zenpie_api::CatalogIconsResponse { icons: cached }))
 }
 

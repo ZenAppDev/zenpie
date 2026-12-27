@@ -6,9 +6,7 @@ pub mod tool_groups;
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
-use zenpie_api::{
-    MatrixCapability, MatrixRowDto, PeerHealth, PeerInfo, ReflectedToolInfo, RemoteSkillsResponse,
-};
+use zenpie_api::{MatrixCapability, MatrixRowDto, PeerHealth, PeerInfo, ReflectedToolInfo};
 use zenpie_decl::{Assignment, LoadMode, Targets, assignments_of};
 
 use self::catalog::non_empty_or;
@@ -16,15 +14,12 @@ use self::tool_groups::plugin_tools_for;
 use crate::client::AdminClient;
 pub use tool_groups::{
     ActiveMcpCapability, DETACHED_PLUGIN_SUFFIX, PEER_PREFIX, REMOVED_PEER_SUFFIX, TOOL_PREFIX,
-    active_mcp_capabilities, build_tool_groups_normalize_call, find_peer_service,
-    friendly_tool_plugin_label, mcp_rows_with_servers, merge_tool_assignments,
-    parse_peer_service_assignment_id, parse_tool_groups_normalize_response, peer_display_name,
+    active_mcp_capabilities, find_peer_service, friendly_tool_plugin_label, mcp_rows_with_servers,
+    merge_tool_assignments, parse_peer_service_assignment_id, peer_display_name,
     peer_service_assignment_id, reflected_tool_plugin_id, reflected_tool_summary,
     strip_detached_plugin_suffix, strip_removed_peer_suffix, tool_plugin_id,
     unified_tool_assignment_id,
 };
-
-pub const MODULE: &str = "default";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Capability {
@@ -57,19 +52,13 @@ pub struct MatrixRow {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum MatrixError {
-    NoHub(&'static str),
-    UnknownEntry(String),
     Api(String),
-    Local(String),
 }
 
 impl std::fmt::Display for MatrixError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoHub(v) => write!(f, "尚未启用 {v} 核心组件"),
-            Self::UnknownEntry(v) => write!(f, "条目 {v} 不存在"),
             Self::Api(v) => write!(f, "服务请求失败：{v}"),
-            Self::Local(v) => write!(f, "本机插件运行异常：{v}"),
         }
     }
 }
@@ -135,52 +124,12 @@ pub(super) fn assignment_for_entry(
     }
 }
 
-fn server_id_set(settings: &Value) -> BTreeSet<String> {
-    settings
-        .get("servers")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.get("id").and_then(Value::as_str).map(str::to_string))
-        .collect()
-}
-
-fn upsert_into_list(list: &mut Vec<Assignment>, item: Assignment) {
-    match list.iter_mut().find(|a| a.id == item.id) {
-        Some(e) => *e = item,
-        None => list.push(item),
-    }
-}
-
 fn norm_agents(agents: &[String]) -> BTreeSet<String> {
     agents
         .iter()
         .map(|a| canonical_agent_id(a))
         .filter(|a| !a.is_empty())
         .collect()
-}
-
-fn retain_non_legacy(
-    list: &mut Vec<Assignment>,
-    server_ids: &BTreeSet<String>,
-    bare: &[String],
-    extra: &[String],
-    mut extra_pred: impl FnMut(&Assignment) -> bool,
-) {
-    list.retain(|a| {
-        extra_pred(a)
-            && (server_ids.contains(&a.id) || (!bare.contains(&a.id) && !extra.contains(&a.id)))
-    });
-}
-
-fn with_assignments(settings: &Value, list: Vec<Assignment>) -> Value {
-    let mut out = if settings.is_object() {
-        settings.clone()
-    } else {
-        json!({})
-    };
-    out["assignments"] = zenpie_x::json::to_value(list).unwrap_or(Value::Null);
-    out
 }
 
 pub fn canonical_agent_id(raw: &str) -> String {
@@ -289,10 +238,6 @@ pub fn apply_column_bulk_toggle(
             })
         })
         .collect()
-}
-
-pub fn rows_of(capability: Capability, plugin_id: &str, settings: &Value) -> Vec<MatrixRow> {
-    rows_with_peers_and_tools(capability, plugin_id, settings, &[], &[])
 }
 
 fn build_mcp_extra_rows(
@@ -478,101 +423,6 @@ pub fn rows_with_peers_and_tools(
     rows
 }
 
-pub fn remove_assignment(settings: &Value, entry_id: &str) -> Value {
-    remove_assignment_with_tools(settings, entry_id, &[], &[])
-}
-
-pub fn remove_assignment_with_tools(
-    settings: &Value,
-    entry_id: &str,
-    reflected_tools: &[ReflectedToolInfo],
-    extra_legacy_ids: &[String],
-) -> Value {
-    let target = entry_id.trim();
-    if target.is_empty() {
-        return if settings.is_object() {
-            settings.clone()
-        } else {
-            json!({})
-        };
-    }
-    let mut list = assignments_of(settings);
-    if let Some(t_pid) = tool_plugin_id(target) {
-        let bare = tool_groups::legacy_bare_names_for_plugin_tools(t_pid, reflected_tools);
-        retain_non_legacy(
-            &mut list,
-            &server_id_set(settings),
-            &bare,
-            extra_legacy_ids,
-            |a| a.id != target && tool_plugin_id(&a.id) != Some(t_pid),
-        );
-    } else {
-        list.retain(|a| a.id != target);
-    }
-    with_assignments(settings, list)
-}
-
-pub fn upsert(settings: &Value, assignment: &Assignment) -> Value {
-    upsert_with_tools(settings, assignment, &[], &[])
-}
-
-pub fn upsert_with_tools(
-    settings: &Value,
-    assignment: &Assignment,
-    reflected_tools: &[ReflectedToolInfo],
-    extra_legacy_ids: &[String],
-) -> Value {
-    let mut clean = assignment.clone();
-    if tool_plugin_id(&clean.id).is_some() {
-        clean.label = strip_detached_plugin_suffix(&clean.label).into();
-    } else if clean.id.starts_with(PEER_PREFIX) {
-        clean.label = strip_removed_peer_suffix(&clean.label).into();
-    }
-    let mut list = assignments_of(settings);
-    if let Some(t_pid) = tool_plugin_id(&clean.id)
-        && clean.id == unified_tool_assignment_id(t_pid)
-    {
-        let prefix = format!("{TOOL_PREFIX}{t_pid}::");
-        let bare = tool_groups::legacy_bare_names_for_plugin_tools(t_pid, reflected_tools);
-        retain_non_legacy(
-            &mut list,
-            &server_id_set(settings),
-            &bare,
-            extra_legacy_ids,
-            |a| !a.id.starts_with(&prefix),
-        );
-    }
-    upsert_into_list(&mut list, clean);
-    with_assignments(settings, list)
-}
-
-pub fn rows_from_remote_skills(plugin_id: &str, resp: &RemoteSkillsResponse) -> Vec<MatrixRow> {
-    resp.skills
-        .iter()
-        .map(|s| MatrixRow {
-            capability: Capability::Skills,
-            plugin_id: plugin_id.into(),
-            assignment: assignment_for_entry(
-                &resp.assignments,
-                &s.id,
-                non_empty_or(&s.name, &s.id),
-                default_assignment,
-            ),
-        })
-        .collect()
-}
-
-pub fn merge_remote_skill_assignments(
-    current: &[Assignment],
-    updates: &[Assignment],
-) -> Vec<Assignment> {
-    let mut next = current.to_vec();
-    for item in updates {
-        upsert_into_list(&mut next, item.clone());
-    }
-    next
-}
-
 fn api_err<E: std::fmt::Display>(e: E) -> MatrixError {
     MatrixError::Api(e.to_string())
 }
@@ -625,25 +475,20 @@ impl Matrix {
             .map_err(api_err)
     }
 
-    pub async fn set(&self, c: Capability, assignment: Assignment) -> Result<Value, MatrixError> {
-        self.set_batch(c, &[assignment]).await
+    pub async fn set(&self, row: &MatrixRow) -> Result<Value, MatrixError> {
+        self.set_batch(std::slice::from_ref(row)).await
     }
 
-    pub async fn set_batch(
-        &self,
-        c: Capability,
-        assignments: &[Assignment],
-    ) -> Result<Value, MatrixError> {
-        let cap = Self::to_api_cap(c);
-        let rows: Vec<MatrixRowDto> = assignments
+    pub async fn set_batch(&self, rows: &[MatrixRow]) -> Result<Value, MatrixError> {
+        let dtos: Vec<MatrixRowDto> = rows
             .iter()
-            .map(|a| MatrixRowDto {
-                capability: cap,
-                plugin_id: String::new(),
-                assignment: a.clone(),
+            .map(|r| MatrixRowDto {
+                capability: Self::to_api_cap(r.capability),
+                plugin_id: r.plugin_id.clone(),
+                assignment: r.assignment.clone(),
             })
             .collect();
-        let saved = self.admin.save_matrix_batch(rows).await.map_err(api_err)?;
+        let saved = self.admin.save_matrix_batch(dtos).await.map_err(api_err)?;
         Ok(json!({ "rows": saved }))
     }
 }
