@@ -1,0 +1,11 @@
+(version 1)
+(allow default)
+; the ZenPie in daily use
+(deny network-outbound (remote ip "localhost:3625") (remote ip "localhost:3626"))
+(deny network-bind (local ip "localhost:3625") (local ip "localhost:3626"))
+; the operator's files, launch items and keychain
+(deny file-write* (subpath (param "REAL_HOME")))
+(deny file-read* (subpath (string-append (param "REAL_HOME") "/.zenpie")) (subpath (string-append (param "REAL_HOME") "/.claude")) (subpath (string-append (param "REAL_HOME") "/.codex")) (subpath (string-append (param "REAL_HOME") "/Library/Keychains")))
+(deny process-exec (literal "/usr/bin/security") (literal "/bin/launchctl") (literal "/usr/bin/osascript"))
+(deny signal (target others))
+(allow signal (target same-sandbox))

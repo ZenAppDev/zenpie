@@ -333,8 +333,11 @@ async fn call_tool_inner(
                 resp.status().as_u16()
             ));
         }
-        let v: Value = zenpie_x::json::from_slice(&resp.bytes().await.unwrap_or_default())
-            .unwrap_or(Value::Null);
+        const MAX_PEER_MCP_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+        let body = zenpie_x::http::read_bounded_bytes(resp, MAX_PEER_MCP_RESPONSE_BYTES)
+            .await
+            .map_err(|e| format!("[peer_error] 读取对端响应失败：{e}"))?;
+        let v: Value = zenpie_x::json::from_slice(&body).unwrap_or(Value::Null);
         let out = if let Some(res) = v.get("result") {
             res.clone()
         } else if let Some(err) = v.get("error") {
@@ -720,6 +723,8 @@ pub(super) async fn mcp(
             ttft_ms: None,
             active_tool: Some(tool_name),
             output_tokens_est: None,
+            input_tokens: None,
+            cache_read_tokens: None,
         })
     });
 
@@ -810,13 +815,15 @@ pub(super) async fn mcp(
                         let t0 = Instant::now();
                         if let Some(ref g) = guard {
                             g.set_target(None, Some(&entry.name), s.now_ms());
-                            g.update_phase(
-                                RequestPhase::ToolCalling,
-                                Some(&entry.name),
-                                None,
-                                None,
-                                s.now_ms(),
-                            );
+                            g.update_phase(crate::gateway::trace::PhaseUpdate {
+                                phase: RequestPhase::ToolCalling,
+                                active_tool: Some(&entry.name),
+                                ttft_ms: None,
+                                output_tokens_est: None,
+                                input_tokens: None,
+                                cache_read_tokens: None,
+                                now_ms: s.now_ms(),
+                            });
                         }
                         let (result, telemetry) =
                             call_tool(&s, &caller, &base_url, &fed, agent, &entry, args).await;

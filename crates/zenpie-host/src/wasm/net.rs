@@ -178,15 +178,30 @@ impl HttpTransport for ReqwestTransport {
                 builder = builder.header(name.as_str(), value.as_slice());
             }
             if let Some(body) = req.body {
+                let max_bytes = zenpie_abi::core::MAX_MESSAGE_BYTES;
                 match body {
                     Body::Bytes(q) if q.is_empty() => {}
                     Body::Bytes(mut q) if q.len() == 1 => {
                         if let Some(single) = q.pop_front() {
+                            if single.len() > max_bytes {
+                                return Err(PluginError::new(
+                                    ErrorCode::QuotaExhausted,
+                                    format!("请求体超过上限 {max_bytes} 字节"),
+                                ));
+                            }
                             builder = builder.body(single);
                         }
                     }
                     Body::Bytes(q) => {
-                        let total: usize = q.iter().map(Bytes::len).sum();
+                        let total: usize = q
+                            .iter()
+                            .fold(0usize, |acc, chunk| acc.saturating_add(chunk.len()));
+                        if total > max_bytes {
+                            return Err(PluginError::new(
+                                ErrorCode::QuotaExhausted,
+                                format!("请求体超过上限 {max_bytes} 字节"),
+                            ));
+                        }
                         let mut merged = Vec::with_capacity(total);
                         for chunk in q {
                             merged.extend_from_slice(&chunk);
@@ -194,7 +209,7 @@ impl HttpTransport for ReqwestTransport {
                         builder = builder.body(merged);
                     }
                     other => {
-                        builder = builder.body(other.collect().await?);
+                        builder = builder.body(other.collect_limited(max_bytes).await?);
                     }
                 }
             }
@@ -232,5 +247,61 @@ impl HttpTransport for ReqwestTransport {
                 body,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn f3_reqwest_transport_rejects_oversized_streaming_request_body() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await;
+            }
+        });
+
+        let (tx, body) = Body::channel(4);
+        let producer = tokio::spawn(async move {
+            let chunk = Bytes::from(vec![b'a'; 1024 * 1024]);
+            for _ in 0..17 {
+                if tx.send(Ok(chunk.clone())).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let tls = zenpie_x::tls::client_config_with_options(false, false, &[], false).expect("tls");
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
+            .no_proxy()
+            .build()
+            .expect("client");
+        let transport = ReqwestTransport::new(client);
+        let res = transport
+            .send(OutboundRequest {
+                method: "POST".into(),
+                url: format!("http://{addr}/upload"),
+                headers: Vec::new(),
+                body: Some(body),
+                timeout: Some(Duration::from_secs(5)),
+                proxy_override: None,
+            })
+            .await;
+
+        producer.abort();
+        server.abort();
+        let err = res.expect_err("17 MiB streaming request body must be rejected before buffering");
+        assert_eq!(err.code, ErrorCode::QuotaExhausted);
     }
 }

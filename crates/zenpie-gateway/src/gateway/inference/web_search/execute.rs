@@ -583,8 +583,15 @@ async fn run_emulated_rounds(
     let mut _cur_hold = hold0;
     let mut searches_done = 0usize;
 
+    const MAX_EMULATED_ROUND_BODY_BYTES: usize = 16 * 1024 * 1024;
+
     for round in 0..=max_rounds + 1 {
-        let raw = cur_body.collect().await.unwrap_or_default();
+        let Ok(raw) = cur_body
+            .collect_limited(MAX_EMULATED_ROUND_BODY_BYTES)
+            .await
+        else {
+            break;
+        };
         if let Some(m) =
             extract_served_model_from_bytes(&raw, params.target_telemetry_spec.as_deref())
         {

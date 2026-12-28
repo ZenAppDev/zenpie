@@ -1,0 +1,30 @@
+[package]
+name = "zenpie-verify"
+description = "ZenPie Z1-Z4 high-risk/core verification harness and workspace architecture guards"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+zenpie-x.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+desktop-model.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+rustls-native-certs.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+zenpie-agent.workspace = true
+zenpie-api.workspace = true
+zenpie-core.workspace = true
+zenpie-decl.workspace = true
+zenpie-gateway.workspace = true
+zenpie-host.workspace = true
+
+[lints]
+workspace = true

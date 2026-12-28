@@ -26,5 +26,4 @@ pub mod tray;
 pub mod tray_memory;
 pub mod updater;
 pub mod util;
-pub mod viewmodels;
 pub mod win_install;

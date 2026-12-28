@@ -288,6 +288,103 @@ fn push_unique_model(seen: &mut BTreeSet<String>, out: &mut Vec<String>, raw: &s
     }
 }
 
+pub fn cap_images(caps: &Option<Value>) -> Option<bool> {
+    let o = caps.as_ref()?.as_object()?;
+    o.get("input")
+        .and_then(|i| i.get("image"))
+        .and_then(Value::as_bool)
+        .or_else(|| o.get("vision").and_then(Value::as_bool))
+        .or_else(|| {
+            o.get("modalities")
+                .and_then(|m| m.get("input"))
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter().any(|v| {
+                        v.as_str()
+                            .is_some_and(|s| s.trim().eq_ignore_ascii_case("image"))
+                    })
+                })
+        })
+}
+
+pub fn merge_gateway_models(
+    live_models: &[String],
+    router_settings: Option<&Value>,
+) -> Vec<String> {
+    let (mut seen, mut out) = (BTreeSet::new(), Vec::new());
+    let pt = collect_known_pure_passthrough_ids(router_settings, None);
+    let def_route = router_settings
+        .and_then(|s| non_empty_trimmed(s, "default_route"))
+        .filter(|s| !pt.contains(*s));
+    let (mut rnames, mut redundant, mut fallback) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
+    if let Some(obj) = router_settings.and_then(Value::as_object) {
+        for name in obj
+            .get("routes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| non_empty_trimmed(r, "name"))
+        {
+            rnames.insert(name);
+            if !pt.contains(name) {
+                fallback.push(name.to_string());
+            }
+        }
+        let mut aliases: Vec<(&str, Option<&str>)> = obj
+            .get("aliases")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| {
+                let key = k.trim();
+                (!key.is_empty()).then_some((key, v.as_str().map(str::trim)))
+            })
+            .collect();
+        aliases.sort_unstable_by_key(|(k, _)| *k);
+        for (alias, target) in aliases {
+            let blocked = pt.contains(alias) || target.is_some_and(|t| pt.contains(t));
+            let dup = target.is_some_and(|t| rnames.contains(t)) && def_route != Some(alias);
+            if blocked || dup {
+                redundant.insert(alias);
+            } else {
+                fallback.push(alias.to_string());
+            }
+        }
+        fallback.extend(
+            obj.get("models")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.as_str().map(str::trim))
+                .filter(|s| !s.is_empty() && !pt.contains(*s))
+                .map(str::to_string),
+        );
+    }
+    if let Some(def) = def_route
+        && ((live_models.is_empty() && (fallback.is_empty() || fallback.iter().any(|m| m == def)))
+            || live_models
+                .iter()
+                .any(|m| m.trim() == def && !pt.contains(m.trim())))
+    {
+        push_unique_model(&mut seen, &mut out, def);
+    }
+    if live_models.is_empty() {
+        for m in &fallback {
+            if !pt.contains(m.as_str()) {
+                push_unique_model(&mut seen, &mut out, m);
+            }
+        }
+    } else {
+        for m in live_models {
+            let t = m.trim();
+            if !redundant.contains(t) && !pt.contains(t) {
+                push_unique_model(&mut seen, &mut out, t);
+            }
+        }
+    }
+    out
+}
+
 pub fn available_agent_models_with_keypools(
     router_settings: &Value,
     pm: &ProviderModelsResponse,

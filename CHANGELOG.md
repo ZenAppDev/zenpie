@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [0.4.0-rc.1] - 2026-12-28
+
+### Added
+
+- 全新 **C2 三层混合桌面端**：无头后台网关（`zenpie serve`）+ macOS 原生 AppKit 菜单栏浮窗（`zenpie --tray`，待机 ~21 MiB，零 WebView，支持 3 层图标生态含纯 Rust `resvg` 插件 SVG 渲染与多窗口订阅额度）+ Tauri 2 + React + PanelUI 主管理窗口（`zenpie --gui`，关窗自动释放全部 WebKit 辅助进程）。
+- 全新 6 页面管理界面与 9 组右侧滑出抽屉：Agent 接管与配置 diff 预览、工具能力矩阵（规则 / 技能 / MCP / 套件，支持本地 MCP 手动测连与 OAuth 登录）、供应商与回退路由编排、实时请求流转与回退跳数瀑布图、24 小时固定时间槽用量统计与多窗口额度、4 分区系统设置。
+- 侧栏常驻实例切换器（支持按实例独立记忆工作页签与一键切回本机）及「设置 → 节点与同步」远程节点配对表单（支持 `zenpie://connect?...` 配对串解析、手动参数填写与连通性探测）。
+- 「设置 → 本机应用」接入应用自更新（OTA 检查、下载进度、一键重启应用）、隐私保护脱敏、深浅主题与收藏模型 `desktop.json` 持久化。
+- 建立完整工程与质量防线：`tests/verify`（Z1–Z4 边界测试、17 条 `arch_guard` 架构与 IPC 双向闭合守卫、`0.2.x/0.3.x` 离线数据升级兼容性测试）、`oxlint --deny-warnings` + `jsx-a11y` + TypeScript `strict: true`、`gallery.py` 浅/深色 36 组真机 DOM 巡检硬门禁与 8 场景隔离沙箱端到端验收。
+
+### Changed
+
+- 明确三层状态作用域边界：外观主题、减弱动态、隐私保护、关窗保活、自启、CLI、OTA 与多机同步归属本机全局，切换远程节点时绝不被远端覆盖；工作页签按节点独立记忆；抽屉、搜索与二次确认态切节点自动清空。
+- 统一全站视觉规范与无障碍对比度：新增 `--destructive-solid` / `--info-solid` 暗色高对比色值（WCAG AA ≥ 4.5:1），全站字号不低于 12px，重构多行有序点阵吐司动效消除换行跳动。
+- 移除 7,709 行无调用旧版 `crates/desktop-model/src/viewmodels/` 死代码，并补全 GitHub Actions PR 与发版流水线的前端检查与静态资源构建。
+
+### Security & Fixed
+
+- 完成全量 P0/P1 安全加固：公网 DNS/SSRF 阻断（`PublicOnlyDns`）、Wasm 持久存储配额与有界缓存、归档解压体积上限与 Windows 命名管道所有者 ACL、前端消除 `dangerouslySetInnerHTML` 并收紧 SVG 校验、子进程与 `.mcpb` 危险环境变量拦截、后台自动同步剥离钥匙串写入。
+- 修复外部技能扫描误报保留目录 `zenpie-skills`（移植上游 `#283`），修复关闭主窗未尊重 `closeToTray = false`、代理测试未使用当前表单值及多处交互与文案不一致问题。
+
 ## [0.2.8] - 2026-12-27
 
 ### Changed

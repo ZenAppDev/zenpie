@@ -7,8 +7,6 @@
 extern crate vc_ltl as _;
 
 mod cli;
-#[cfg(feature = "gui")]
-mod desktop;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -111,9 +109,53 @@ pub(crate) mod win_console {
     }
 }
 
-#[cfg(feature = "gui")]
-pub(crate) use cli::args::CliArgs as Cli;
 use cli::args::{ParseOutcome, parse_cli};
+
+#[cfg(feature = "gui")]
+#[expect(
+    unsafe_code,
+    reason = "在任何后台线程启动前把显式 --home 写入 ZENPIE_HOME，确保界面与它启动的本地服务使用同一数据目录"
+)]
+fn open_window(home: Option<&std::path::Path>) -> ExitCode {
+    if let Some(home) = home {
+        unsafe { std::env::set_var("ZENPIE_HOME", home) };
+    }
+    apply_standard_unix_path_env();
+    zenpie_desktop::run();
+    ExitCode::SUCCESS
+}
+
+#[cfg(not(feature = "gui"))]
+fn open_window(_: Option<&std::path::Path>) -> ExitCode {
+    attach_console_for_cli();
+    eprintln!(
+        "zenpie: 当前为服务器无界面版本（--no-default-features），未包含桌面 GUI；请运行 `zenpie serve` 启动服务，或在 Windows / macOS 下载桌面版。"
+    );
+    ExitCode::FAILURE
+}
+
+#[cfg(feature = "gui")]
+#[expect(
+    unsafe_code,
+    reason = "在任何后台线程启动前把显式 --home 写入 ZENPIE_HOME，确保托盘与它启动的本地服务使用同一数据目录"
+)]
+fn open_tray(home: Option<&std::path::Path>) -> ExitCode {
+    if let Some(home) = home {
+        unsafe { std::env::set_var("ZENPIE_HOME", home) };
+    }
+    apply_standard_unix_path_env();
+    zenpie_desktop::run_tray();
+    ExitCode::SUCCESS
+}
+
+#[cfg(not(feature = "gui"))]
+fn open_tray(_: Option<&std::path::Path>) -> ExitCode {
+    attach_console_for_cli();
+    eprintln!(
+        "zenpie: 当前为服务器无界面版本（--no-default-features），未包含桌面托盘；请运行 `zenpie serve` 启动服务，或在 Windows / macOS 下载桌面版。"
+    );
+    ExitCode::FAILURE
+}
 
 fn parse_gui_env_override(raw: Option<&str>) -> Option<bool> {
     let v = raw?.trim().to_ascii_lowercase();
@@ -266,33 +308,7 @@ fn main() -> ExitCode {
         let gui_env = parse_gui_env_override(std::env::var("ZENPIE_GUI").ok().as_deref());
         let implicit_gui = gui_env.unwrap_or_else(detect_implicit_gui);
         if implicit_gui {
-            #[cfg(feature = "gui")]
-            {
-                #[cfg(target_os = "macos")]
-                if desktop::launched_as_login_item() {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let helper = zenpie_x::ota::resolve_tray_helper_exe(&exe);
-                        if helper != exe
-                            && zenpie_x::process::spawn_detached_and_reap(&helper, |cmd| {
-                                cmd.arg("--tray");
-                                cmd.env_remove("ZENPIE_GUI");
-                            })
-                            .is_ok()
-                        {
-                            return ExitCode::SUCCESS;
-                        }
-                    }
-                    return desktop::run_tray(None);
-                }
-                return desktop::run_gui(None, desktop::GuiArgs::default());
-            }
-            #[cfg(not(feature = "gui"))]
-            {
-                eprintln!(
-                    "zenpie: 当前为服务器无界面版本（--no-default-features），未包含桌面 GUI；请运行 `zenpie serve` 启动服务，或在 Windows / macOS 下载桌面版。"
-                );
-                return ExitCode::FAILURE;
-            }
+            return open_window(None);
         }
     }
 
@@ -315,7 +331,6 @@ fn main() -> ExitCode {
         }
     };
 
-    #[cfg(not(feature = "gui"))]
     let _ = (
         &parsed.demo,
         &parsed.agent,
@@ -333,34 +348,7 @@ fn main() -> ExitCode {
             eprintln!("zenpie: `--tray` 不能与命令行子命令同时使用");
             return ExitCode::FAILURE;
         }
-        #[cfg(feature = "gui")]
-        {
-            #[cfg(target_os = "macos")]
-            if let Ok(exe) = std::env::current_exe() {
-                let helper = zenpie_x::ota::resolve_tray_helper_exe(&exe);
-                if helper != exe
-                    && zenpie_x::process::spawn_detached_and_reap(&helper, |cmd| {
-                        cmd.arg("--tray");
-                        if let Some(ref home) = parsed.home {
-                            cmd.arg("--home").arg(home);
-                        }
-                        cmd.env_remove("ZENPIE_GUI");
-                    })
-                    .is_ok()
-                {
-                    return ExitCode::SUCCESS;
-                }
-            }
-            return desktop::run_tray(parsed.home);
-        }
-        #[cfg(not(feature = "gui"))]
-        {
-            attach_console_for_cli();
-            eprintln!(
-                "zenpie: 当前为服务器无界面版本（--no-default-features），未包含桌面托盘；请运行 `zenpie serve` 启动服务，或在 Windows / macOS 下载桌面版。"
-            );
-            return ExitCode::FAILURE;
-        }
+        return open_tray(parsed.home.as_deref());
     }
 
     if parsed.gui {
@@ -369,26 +357,7 @@ fn main() -> ExitCode {
             eprintln!("zenpie: `--gui` 不能与命令行子命令同时使用");
             return ExitCode::FAILURE;
         }
-        #[cfg(feature = "gui")]
-        {
-            let gui_args = match desktop::GuiArgs::from_cli(&parsed) {
-                Ok(a) => a,
-                Err(e) => {
-                    attach_console_for_cli();
-                    eprintln!("zenpie: {e}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            return desktop::run_gui(parsed.home, gui_args);
-        }
-        #[cfg(not(feature = "gui"))]
-        {
-            attach_console_for_cli();
-            eprintln!(
-                "zenpie: 当前为服务器无界面版本（--no-default-features），未包含桌面 GUI；请运行 `zenpie serve` 启动服务，或在 Windows / macOS 下载桌面版。"
-            );
-            return ExitCode::FAILURE;
-        }
+        return open_window(parsed.home.as_deref());
     }
 
     match parsed.command {

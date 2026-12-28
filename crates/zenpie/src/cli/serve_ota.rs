@@ -129,7 +129,7 @@ pub(super) fn serve(
         let _ = std::io::Write::flush(&mut std::io::stdout());
         let shared = std::sync::Arc::clone(&running.shared);
         tokio::spawn(async move {
-            let _ = tokio::signal::ctrl_c().await;
+            wait_shutdown_signal().await;
             shared.request_shutdown();
         });
         running.wait().await;
@@ -138,6 +138,21 @@ pub(super) fn serve(
     });
     rt.shutdown_timeout(Duration::from_secs(2));
     code
+}
+
+async fn wait_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = sigterm.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 const fn current_asset_family() -> zenpie_x::ota::AssetFamily {

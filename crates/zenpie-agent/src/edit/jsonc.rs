@@ -333,7 +333,7 @@ fn insert_prop(src: &str, obj: &ObjSpan, key: &str, value: &Value) -> String {
         }
         out.push_str(&src[obj.close_brace..]);
     } else {
-        out.push_str(&src[..obj.open_brace + 1]);
+        out.push_str(src[..obj.close_brace].trim_end());
         if src[obj.open_brace..obj.close_brace].contains('\n') {
             out.push_str(eol);
             out.push_str(&item_indent);
@@ -459,7 +459,24 @@ pub fn edit_jsonc(
                 .iter()
                 .position(|p| p.key == *leaf_key)
                 .unwrap_or(0);
-            remove_prop(content, &current_obj, idx)
+            let rest = remove_prop(content, &current_obj, idx);
+            if !parents.is_empty() && current_obj.props.len() == 1 {
+                let mut sub = Parser::new(&rest);
+                sub.pos = current_obj.open_brace;
+                let left = sub.parse_object()?;
+                if rest[left.open_brace + 1..left.close_brace]
+                    .trim()
+                    .is_empty()
+                {
+                    let rest = edit_jsonc(&rest, parents, None)?;
+                    return Ok(if has_bom {
+                        format!("\u{feff}{rest}")
+                    } else {
+                        rest
+                    });
+                }
+            }
+            rest
         }
         (Some(prop), Some(value)) => {
             let base_indent = indent_of_pos(content, prop.start);

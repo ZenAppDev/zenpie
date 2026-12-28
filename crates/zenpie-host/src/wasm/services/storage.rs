@@ -14,6 +14,14 @@ pub const MAX_VOLATILE_KEYS_PER_PLUGIN: usize = 4_096;
 
 pub const MAX_VOLATILE_BYTES_PER_PLUGIN: usize = 16 << 20;
 
+pub const MAX_PERSISTENT_VALUE_BYTES: usize = 2 << 20;
+
+pub const MAX_PERSISTENT_KEYS_PER_PLUGIN: usize = 1_024;
+
+pub const MAX_PERSISTENT_BYTES_PER_PLUGIN: usize = 32 << 20;
+
+const MAX_PERSISTENT_CACHE_ENTRIES: usize = 512;
+
 pub trait PluginStorage: Send + Sync + 'static {
     fn read(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError>;
     fn write(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError>;
@@ -221,49 +229,136 @@ impl DirStorage {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let map_key = (plugin_id.to_string(), key.to_string());
+        if let Some(existing) = map.get(&map_key) {
+            return Arc::clone(existing);
+        }
+        if map.len() >= MAX_PERSISTENT_CACHE_ENTRIES {
+            let evict = map
+                .iter()
+                .find(|(_, slot)| {
+                    Arc::strong_count(slot) == 1
+                        && slot
+                            .try_lock()
+                            .is_ok_and(|e| !e.cas_framed && e.version == 0)
+                })
+                .map(|(k, _)| k.clone());
+            if let Some(old_key) = evict {
+                map.remove(&old_key);
+            } else {
+                for slot in map.values() {
+                    if Arc::strong_count(slot) == 1
+                        && let Ok(mut entry) = slot.try_lock()
+                        && entry.cached.is_some()
+                    {
+                        entry.cached = None;
+                        break;
+                    }
+                }
+            }
+        }
         Arc::clone(
             map.entry(map_key)
                 .or_insert_with(|| Arc::new(Mutex::new(PersistentEntry::default()))),
         )
     }
 
+    fn cleanup_idle_persistent_slot(&self, plugin_id: &str, key: &str, slot: &PersistentSlot) {
+        let mut map = self
+            .persistent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let map_key = (plugin_id.to_string(), key.to_string());
+        let removable = map.get(&map_key).is_some_and(|cur| {
+            Arc::ptr_eq(cur, slot)
+                && Arc::strong_count(cur) == 2
+                && cur
+                    .try_lock()
+                    .is_ok_and(|e| e.cached.is_none() && e.version == 0)
+        });
+        if removable {
+            map.remove(&map_key);
+        }
+    }
+
+    fn plugin_persistent_usage(
+        &self,
+        plugin_id: &str,
+        target_key: &str,
+    ) -> (usize, u64, bool, u64) {
+        let dir = self.plugins_dir.join(plugin_id).join("data");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return (0, 0, false, 0);
+        };
+        let mut count = 0usize;
+        let mut total_bytes = 0u64;
+        let mut existed = false;
+        let mut old_len = 0u64;
+        for item in entries.flatten() {
+            let Ok(meta) = item.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let len = meta.len();
+            count += 1;
+            total_bytes = total_bytes.saturating_add(len);
+            if item.file_name().to_str() == Some(target_key) {
+                existed = true;
+                old_len = len;
+            }
+        }
+        (count, total_bytes, existed, old_len)
+    }
+
     fn read_persistent(&self, plugin_id: &str, key: &str) -> Result<Option<Vec<u8>>, PluginError> {
         let slot = self.persistent_entry(plugin_id, key);
-        let mut entry = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(cached) = &entry.cached {
-            return Ok(cached.as_ref().map(|payload| {
-                if entry.cas_framed {
-                    frame_cas(entry.version, payload)
-                } else {
-                    payload.clone()
-                }
-            }));
-        }
-        let raw = match std::fs::read(self.path(plugin_id, key)) {
-            Ok(v) => v,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                entry.cached = Some(None);
-                return Ok(None);
+        let not_found = {
+            let mut entry = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(cached) = &entry.cached {
+                return Ok(cached.as_ref().map(|payload| {
+                    if entry.cas_framed {
+                        frame_cas(entry.version, payload)
+                    } else {
+                        payload.clone()
+                    }
+                }));
             }
-            Err(e) => return Err(io_err(&e)),
+            match std::fs::read(self.path(plugin_id, key)) {
+                Ok(raw) => {
+                    let payload = strip_legacy_cas_prefix(&raw);
+                    let payload_vec = if payload.len() == raw.len() {
+                        raw
+                    } else {
+                        payload.to_vec()
+                    };
+                    let out = if entry.cas_framed {
+                        frame_cas(entry.version, &payload_vec)
+                    } else {
+                        payload_vec.clone()
+                    };
+                    entry.cached = Some(Some(payload_vec));
+                    return Ok(Some(out));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(e) => return Err(io_err(&e)),
+            }
         };
-        let payload = strip_legacy_cas_prefix(&raw);
-        let payload_vec = if payload.len() == raw.len() {
-            raw
-        } else {
-            payload.to_vec()
-        };
-        let out = if entry.cas_framed {
-            frame_cas(entry.version, &payload_vec)
-        } else {
-            payload_vec.clone()
-        };
-        entry.cached = Some(Some(payload_vec));
-        Ok(Some(out))
+        if not_found {
+            // Do not retain unbounded miss tombstones in the in-memory cache map.
+            self.cleanup_idle_persistent_slot(plugin_id, key, &slot);
+        }
+        Ok(None)
     }
 
     fn write_persistent(&self, plugin_id: &str, key: &str, data: &[u8]) -> Result<(), PluginError> {
         let (expected_ver, cas_framed, payload) = parse_cas_input(data)?;
+        if payload.len() > MAX_PERSISTENT_VALUE_BYTES {
+            return Err(PluginError::new(
+                ErrorCode::QuotaExhausted,
+                format!("单个持久化值超过 {MAX_PERSISTENT_VALUE_BYTES} 字节上限"),
+            ));
+        }
         let slot = self.persistent_entry(plugin_id, key);
         let mut entry = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(expected) = expected_ver
@@ -272,6 +367,22 @@ impl DirStorage {
             return Err(PluginError::new(
                 ErrorCode::StateMismatch,
                 "持久化存储键并发版本冲突",
+            ));
+        }
+        let (count, total_bytes, existed, old_len) = self.plugin_persistent_usage(plugin_id, key);
+        if !existed && count >= MAX_PERSISTENT_KEYS_PER_PLUGIN {
+            return Err(PluginError::new(
+                ErrorCode::QuotaExhausted,
+                format!("单插件持久化键数超过 {MAX_PERSISTENT_KEYS_PER_PLUGIN} 上限"),
+            ));
+        }
+        let next_total = total_bytes
+            .saturating_sub(old_len)
+            .saturating_add(payload.len() as u64);
+        if next_total > MAX_PERSISTENT_BYTES_PER_PLUGIN as u64 {
+            return Err(PluginError::new(
+                ErrorCode::QuotaExhausted,
+                format!("单插件持久化总字节超过 {MAX_PERSISTENT_BYTES_PER_PLUGIN} 上限"),
             ));
         }
         zenpie_x::atomic_write(&self.path(plugin_id, key), payload).map_err(|e| io_err(&e))?;
@@ -283,11 +394,14 @@ impl DirStorage {
 
     fn delete_persistent(&self, plugin_id: &str, key: &str) -> Result<(), PluginError> {
         let slot = self.persistent_entry(plugin_id, key);
-        let mut entry = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        zenpie_x::remove_if_exists(&self.path(plugin_id, key)).map_err(|e| io_err(&e))?;
-        entry.version = 0;
-        entry.cas_framed = false;
-        entry.cached = Some(None);
+        {
+            let mut entry = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            zenpie_x::remove_if_exists(&self.path(plugin_id, key)).map_err(|e| io_err(&e))?;
+            entry.version = 0;
+            entry.cas_framed = false;
+            entry.cached = None;
+        }
+        self.cleanup_idle_persistent_slot(plugin_id, key, &slot);
         Ok(())
     }
 }
@@ -700,5 +814,74 @@ mod tests {
         let final_disk =
             std::fs::read(tmp.0.join(plugin).join("data").join(counter_key)).expect("final disk");
         assert_eq!(final_disk, expected.to_le_bytes());
+    }
+
+    #[test]
+    fn persistent_storage_enforces_quotas_and_avoids_miss_tombstone_growth() {
+        let tmp = TempDir::new("persistent-quotas");
+        let storage = DirStorage::new(&tmp.0);
+        let plugin = "p-quota";
+
+        // Oversized single value is rejected before touching disk.
+        let oversized = vec![b'x'; MAX_PERSISTENT_VALUE_BYTES + 1];
+        let err = storage
+            .write(plugin, "too-big", &oversized)
+            .expect_err("oversized persistent value must fail");
+        assert_eq!(err.code, ErrorCode::QuotaExhausted);
+        assert!(!tmp.0.join(plugin).join("data").join("too-big").exists());
+
+        // Total per-plugin persistent byte ceiling is enforced across keys.
+        let chunk = vec![b'a'; MAX_PERSISTENT_VALUE_BYTES];
+        let max_chunks = MAX_PERSISTENT_BYTES_PER_PLUGIN / MAX_PERSISTENT_VALUE_BYTES;
+        for i in 0..max_chunks {
+            storage
+                .write(plugin, &format!("chunk-{i}"), &chunk)
+                .expect("within total byte quota");
+        }
+        let err = storage
+            .write(plugin, "chunk-overflow", b"z")
+            .expect_err("exceeding total persistent bytes must fail");
+        assert_eq!(err.code, ErrorCode::QuotaExhausted);
+
+        // Overwriting an existing key within total bytes succeeds.
+        storage
+            .write(plugin, "chunk-0", b"small")
+            .expect("shrinking existing key frees quota");
+        storage
+            .write(plugin, "chunk-overflow", b"now-fits")
+            .expect("new key fits after shrinking");
+
+        // Repeated NotFound reads must not grow the in-memory persistent map.
+        for i in 0..300 {
+            assert_eq!(
+                storage
+                    .read("p-miss", &format!("missing-{i}"))
+                    .expect("miss read"),
+                None
+            );
+        }
+        let miss_entries = storage
+            .persistent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .filter(|(p, _)| p == "p-miss")
+            .count();
+        assert_eq!(
+            miss_entries, 0,
+            "miss reads must not retain cache tombstones"
+        );
+
+        // Deleting a key removes its slot from the in-memory map.
+        storage.write("p-del", "k1", b"v1").expect("write");
+        storage.delete("p-del", "k1").expect("delete");
+        let del_entries = storage
+            .persistent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .filter(|(p, _)| p == "p-del")
+            .count();
+        assert_eq!(del_entries, 0, "deleted keys must not linger in cache map");
     }
 }

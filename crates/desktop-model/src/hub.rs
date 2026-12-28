@@ -1,6 +1,7 @@
 mod mcp_oauth;
 mod provider_router;
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde_json::{Map, Value, json};
@@ -12,7 +13,8 @@ use zenpie_api::{
     McpOAuthFinishResponse, McpOAuthLogoutResponse, McpServerInfo, PreparedMcpSecretDto,
     ProviderAuthorizeRequest, ProviderFinishLocalImportRequest, ProviderFinishRequest,
     RepositorySkillsDto, SearchPage, SkillReviewDto, SkillsConfirmRequest, SkillsDiscoverRequest,
-    SkillsReviewRequest, SkillsSearchRequest, UpdatePoolKeyRequest, mcp_registry as mcp,
+    SkillsReviewRequest, SkillsSearchRequest, SkillsSummariesRequest, SkillsWarningsRequest,
+    UpdatePoolKeyRequest, mcp_registry as mcp,
 };
 
 use crate::client::AdminClient;
@@ -147,7 +149,8 @@ pub enum Request {
         plugin: String,
         provider: String,
         req: ProviderFinishRequest,
-        source: crate::local_import::ProbedLocalSource,
+        session_id: String,
+        source_id: String,
     },
     GrantProviderHostAndFinish {
         plugin: String,
@@ -188,6 +191,14 @@ pub enum Request {
         review_id: String,
         agents: Vec<String>,
     },
+    SkillsWarnings {
+        discovery_id: String,
+        skills: Vec<String>,
+    },
+    SkillsSummaries {
+        discovery_id: String,
+        paths: Vec<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -209,10 +220,51 @@ pub enum Response {
     SkillsPage(Option<SearchPage>),
     SkillsCandidates(RepositorySkillsDto),
     SkillsReview(SkillReviewDto),
+    SkillsWarnings(BTreeMap<String, Vec<String>>),
+    SkillsSummaries(BTreeMap<String, String>),
     Added(String),
 }
 
 pub type Reply = UnboundedSender<(bool, Result<Response, String>)>;
+
+impl Request {
+    /// Exhaustive 3-bucket locality scope classification for every `hub::Request`.
+    /// Adding a new variant without classifying it is a compile error.
+    pub fn scope(&self) -> crate::session::CommandScope {
+        use crate::session::CommandScope;
+        match self {
+            Self::ProviderFinishLocalImport { .. } => CommandScope::LocalHostOnly,
+            Self::McpSearch(_)
+            | Self::McpPreview(_)
+            | Self::McpConfirm(_)
+            | Self::McpAddManual(_)
+            | Self::McpImportBatch(_)
+            | Self::McpPrepareAndAdd { .. }
+            | Self::McpPrepareAndUpdate { .. }
+            | Self::McpDeleteServer { .. }
+            | Self::McpOAuthAuthorize { .. }
+            | Self::GrantMcpOAuthHostsAndAuthorize { .. }
+            | Self::McpOAuthFinish { .. }
+            | Self::GrantMcpOAuthHostsAndFinish { .. }
+            | Self::McpOAuthLogout { .. }
+            | Self::PluginUiAction { .. }
+            | Self::AddPoolKey { .. }
+            | Self::UpdatePoolKey { .. }
+            | Self::ProviderAuthorize { .. }
+            | Self::ProviderFinish { .. }
+            | Self::GrantProviderHostAndFinish { .. }
+            | Self::SaveProviderStdInstance { .. }
+            | Self::DeleteProviderStdInstance { .. }
+            | Self::ValidateAndSaveRouterSettings { .. }
+            | Self::SkillsSearch { .. }
+            | Self::SkillsDiscover { .. }
+            | Self::SkillsReview { .. }
+            | Self::SkillsConfirm { .. }
+            | Self::SkillsWarnings { .. }
+            | Self::SkillsSummaries { .. } => CommandScope::ContextScoped,
+        }
+    }
+}
 
 pub fn is_mutating(request: &Request) -> bool {
     !matches!(
@@ -226,6 +278,8 @@ pub fn is_mutating(request: &Request) -> bool {
             | Request::SkillsSearch { .. }
             | Request::SkillsDiscover { .. }
             | Request::SkillsReview { .. }
+            | Request::SkillsWarnings { .. }
+            | Request::SkillsSummaries { .. }
     )
 }
 
@@ -614,9 +668,14 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
             plugin,
             provider,
             req,
-            source,
+            session_id,
+            source_id,
         } => {
-            let body = ProviderFinishLocalImportRequest { req, source };
+            let body = ProviderFinishLocalImportRequest {
+                req,
+                session_id,
+                source_id,
+            };
             admin
                 .provider_finish_local_import(&plugin, &provider, &body)
                 .await
@@ -725,6 +784,28 @@ pub async fn run(request: Request, admin: &AdminClient, reply: Reply) -> Option<
                 let id = v.get("id").and_then(Value::as_str).unwrap_or("技能");
                 Response::Added(format!("{id} 已加入本机技能库"))
             })
+            .map_err(|e| e.to_string()),
+        Request::SkillsWarnings {
+            discovery_id,
+            skills,
+        } => admin
+            .skills_warnings(&SkillsWarningsRequest {
+                discovery_id,
+                skills,
+            })
+            .await
+            .map(Response::SkillsWarnings)
+            .map_err(|e| e.to_string()),
+        Request::SkillsSummaries {
+            discovery_id,
+            paths,
+        } => admin
+            .skills_summaries(&SkillsSummariesRequest {
+                discovery_id,
+                paths,
+            })
+            .await
+            .map(Response::SkillsSummaries)
             .map_err(|e| e.to_string()),
     };
     let added = match &result {

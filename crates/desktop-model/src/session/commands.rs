@@ -22,7 +22,7 @@ use super::views::{
     fetch_agent_rows, fetch_plugin_ui, push_runtime_views, snapshot, spawn_external_skills_scan,
 };
 use super::worker::WorkspaceRuntime;
-use super::{Command, InstanceConnectionState, Update, WorkspaceTarget};
+use super::{Command, CommandScope, InstanceConnectionState, Update, WorkspaceTarget};
 use crate::federation::DesktopNodeStore;
 use crate::plugins::{LocalPluginsSnapshot, dialog_allows_safe_auto_update};
 
@@ -231,11 +231,77 @@ async fn apply_dialog_result(
     finish_plugin_op(rt, tx, &dialog.plugin_id, msg, res.applied).await;
 }
 
+const LOCAL_HOST_ONLY_REMOTE_ERR: &str =
+    "当前正在操作远程服务器；该操作仅支持在本机工作区执行，请先切回「本机」工作区";
+
+fn reject_local_host_only_command(
+    cmd: Command,
+    rt: &WorkspaceRuntime,
+    tx: &UnboundedSender<Update>,
+) {
+    match cmd {
+        Command::PreviewAgentChanges { reply, .. } => {
+            let _ = reply.send(Err("只能查看这台电脑上的改动".into()));
+        }
+        Command::ProbeAgentPending {
+            plugin_id,
+            fingerprint,
+            ..
+        } => {
+            let _ = tx.send(Update::AgentPendingChanges {
+                plugin_id,
+                fingerprint,
+                has_changes: false,
+            });
+        }
+        Command::ScanExternalSkills => {
+            let _ = tx.send(Update::ExternalSkills(Vec::new()));
+            let _ = tx.send(Update::ExternalSkillsLoading(false));
+        }
+        Command::ImportSkillFiles { reply, .. } => {
+            let _ = reply.send(Err(LOCAL_HOST_ONLY_REMOTE_ERR.into()));
+            send_err(tx, LOCAL_HOST_ONLY_REMOTE_ERR);
+        }
+        Command::ProbeLocalImport { reply, .. } => {
+            let _ = reply.send(Err(LOCAL_HOST_ONLY_REMOTE_ERR.into()));
+            rt.wake_ui();
+        }
+        Command::Hub { reply, .. } => {
+            let _ = reply.send((true, Err(LOCAL_HOST_ONLY_REMOTE_ERR.into())));
+            rt.wake_ui();
+        }
+        Command::StartOAuthLoopback { reply, .. } => {
+            let _ = reply.send(crate::oauth_loopback::OAuthLoopbackEvent::Error(
+                LOCAL_HOST_ONLY_REMOTE_ERR.into(),
+            ));
+            rt.wake_ui();
+        }
+        Command::CancelOAuthLoopback { .. } => {}
+        Command::RestartDaemon => {
+            send_err(
+                tx,
+                "当前正在操作远程服务器；如需重启本地服务，请先切回「本机」工作区",
+            );
+        }
+        Command::ShutdownDaemon => {
+            send_err(
+                tx,
+                "当前正在操作远程服务器；如需停止本地服务，请先切回「本机」工作区",
+            );
+        }
+        _ => send_err(tx, LOCAL_HOST_ONLY_REMOTE_ERR),
+    }
+}
+
 pub async fn dispatch_command(
     rt: &mut WorkspaceRuntime,
     cmd: Command,
     tx: &UnboundedSender<Update>,
 ) -> CommandFlow {
+    if matches!(cmd.scope(), CommandScope::LocalHostOnly) && !rt.active_workspace.is_local() {
+        reject_local_host_only_command(cmd, rt, tx);
+        return CommandFlow::Continue;
+    }
     match cmd {
         Command::SelectWorkspaceScope(target) => {
             let needs_reconnect = target != rt.active_workspace
@@ -431,6 +497,26 @@ pub async fn dispatch_command(
             let _ = reply.send(content);
             rt.wake_ui();
         }
+        Command::PreviewAgentChanges {
+            plugin_id,
+            policy,
+            applied,
+            reply,
+        } => {
+            let admin = rt.admin.clone();
+            tokio::spawn(async move {
+                let req = zenpie_api::AgentPreviewChangesRequest { policy, applied };
+                let res = admin
+                    .preview_agent_changes(&plugin_id, &req)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = reply.send(res);
+            });
+        }
+        Command::Settle { reply } => {
+            tokio::task::yield_now().await;
+            let _ = reply.send(());
+        }
         Command::DeleteRemoteSkill { id } => dispatch_delete_skill(rt, id, tx).await,
         Command::RefreshProviderQuotas | Command::EnsureProviderQuotasFresh => {
             let force = matches!(cmd, Command::RefreshProviderQuotas);
@@ -489,10 +575,12 @@ pub async fn dispatch_command(
         Command::SaveDesktopPrefs(prefs) => {
             if let Err(e) = prefs.save(&rt.config_dir) {
                 send_err(tx, format!("保存桌面偏好失败：{e}"));
-            } else if let Ok(val) = zenpie_x::json::to_value(&prefs) {
-                let admin = rt.admin.clone();
+            } else if !rt.local_daemon_stopped
+                && let Ok(val) = zenpie_x::json::to_value(&prefs)
+            {
+                let local_admin = rt.local_admin.clone();
                 tokio::spawn(async move {
-                    let _ = admin.put_prefs(&val).await;
+                    let _ = local_admin.put_prefs(&val).await;
                 });
             }
         }
@@ -864,4 +952,415 @@ async fn dispatch_confirm_apply(
         format!("{} 已更新至 v{}", dialog.plugin_id, dialog.to_version)
     };
     send_notice(tx, msg);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::mpsc::unbounded_channel;
+    use tokio_tungstenite::tungstenite::Message;
+    use zenpie_api::{
+        WsClientFrame, WsServerFrame, decode_ws_client_frame, encode_ws_server_frame,
+    };
+    use zenpie_x::ws_rpc::{pack_wire, unpack_wire};
+
+    struct MockWsAdmin {
+        base_url: String,
+        hits: Arc<Mutex<Vec<(String, String)>>>,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for MockWsAdmin {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
+
+    impl MockWsAdmin {
+        async fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock ws listener");
+            let addr = listener.local_addr().expect("mock ws local addr");
+            let hits: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+            let hits_c = Arc::clone(&hits);
+            let handle = tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let hits_conn = Arc::clone(&hits_c);
+                    tokio::spawn(async move {
+                        let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
+                            return;
+                        };
+                        let (mut tx, mut rx) = ws.split();
+                        while let Some(Ok(Message::Binary(data))) = rx.next().await {
+                            let Ok(raw) = unpack_wire(&data) else {
+                                break;
+                            };
+                            let Ok(WsClientFrame::Request {
+                                id, method, path, ..
+                            }) = decode_ws_client_frame(&raw)
+                            else {
+                                break;
+                            };
+                            hits_conn
+                                .lock()
+                                .expect("lock mock hits")
+                                .push((method.clone(), path.clone()));
+                            let body = if path == zenpie_api::paths::SYSTEM_INFO {
+                                serde_json::to_vec(&zenpie_api::SystemInfoDto::default())
+                                    .expect("serialize system info")
+                            } else if path == zenpie_api::paths::SYSTEM_CLI_INSTALL
+                                || path == zenpie_api::paths::SYSTEM_CLI_UNINSTALL
+                            {
+                                serde_json::to_vec(&zenpie_api::CliInstallInfoDto::default())
+                                    .expect("serialize cli install info")
+                            } else if path == zenpie_api::paths::LOGS_CLEAR {
+                                serde_json::to_vec(&zenpie_api::ClearLogsResult {
+                                    freed_bytes: 0,
+                                    removed_files: 0,
+                                    truncated_files: 0,
+                                })
+                                .expect("serialize clear logs result")
+                            } else if path == zenpie_api::paths::OTA_CHECK {
+                                serde_json::to_vec(&zenpie_api::OtaCheckResponse {
+                                    snapshot: zenpie_api::OtaSnapshotDto::default(),
+                                    notice: None,
+                                })
+                                .expect("serialize ota check")
+                            } else if path == zenpie_api::paths::OTA_DOWNLOAD {
+                                serde_json::to_vec(&zenpie_api::OtaSnapshotDto::default())
+                                    .expect("serialize ota snapshot")
+                            } else if path == zenpie_api::paths::STORAGE_CLEAR_CACHE {
+                                serde_json::to_vec(&zenpie_api::ClearCacheResult { freed_bytes: 0 })
+                                    .expect("serialize clear cache")
+                            } else if path == zenpie_api::paths::LOGS_FILES {
+                                b"[]".to_vec()
+                            } else if path == zenpie_api::paths::STORAGE {
+                                serde_json::to_vec(&zenpie_api::StorageStats::default())
+                                    .expect("serialize storage stats")
+                            } else {
+                                b"{\"ok\":true}".to_vec()
+                            };
+                            let frame = WsServerFrame::Response {
+                                id,
+                                status: 200,
+                                body,
+                            };
+                            let packed = pack_wire(encode_ws_server_frame(&frame));
+                            let _ = tx.send(Message::Binary(packed.into())).await;
+                        }
+                    });
+                }
+            });
+            Self {
+                base_url: format!("http://{addr}"),
+                hits,
+                handle,
+            }
+        }
+
+        fn take_hits(&self) -> Vec<(String, String)> {
+            std::mem::take(&mut *self.hits.lock().expect("lock mock hits"))
+        }
+    }
+
+    struct TempRuntime {
+        root: PathBuf,
+        rt: WorkspaceRuntime,
+        local_srv: MockWsAdmin,
+        remote_srv: MockWsAdmin,
+    }
+
+    impl Drop for TempRuntime {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl TempRuntime {
+        async fn new_remote(tag: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("zenpie-dm-test-{tag}-{}", zenpie_x::unique_stamp()));
+            let dirs = zenpie_x::dirs::Dirs::under(&root);
+            dirs.ensure().expect("create test dirs");
+            let local_srv = MockWsAdmin::start().await;
+            let remote_srv = MockWsAdmin::start().await;
+            let local_admin = crate::client::AdminClient::new(&local_srv.base_url, "local-key")
+                .expect("build local admin client");
+            let remote_admin = crate::client::AdminClient::new(&remote_srv.base_url, "remote-key")
+                .expect("build remote admin client");
+            let (bg_tx, _bg_rx) = unbounded_channel();
+            let rt = WorkspaceRuntime {
+                config_dir: dirs.config.clone(),
+                data_dir: dirs.data.clone(),
+                dirs,
+                daemon_path: PathBuf::from("/nonexistent/zenpie"),
+                ctl: None,
+                local_admin: local_admin.clone(),
+                local_inference_url: "http://127.0.0.1:4625".into(),
+                local_daemon_stopped: false,
+                local_connection: InstanceConnectionState::Running,
+                local_version: Some("0.1.0".into()),
+                local_peers: Vec::new(),
+                active_workspace: WorkspaceTarget::Remote("prod-remote".into()),
+                admin: remote_admin.clone(),
+                inference_url: "http://10.0.0.5:3625".into(),
+                matrix: crate::matrix::Matrix::new(remote_admin.clone()),
+                plugins: crate::plugins::PluginCenter::new(remote_admin),
+                managed_nodes: Vec::new(),
+                remote_health: BTreeMap::new(),
+                wake_slot: Arc::new(std::sync::RwLock::new(None)),
+                last_user_cmd_at: tokio::time::Instant::now(),
+                restarting_for_update: false,
+                closing_for_tray: false,
+                plugin_batch_update_in_flight: Arc::new(AtomicBool::new(false)),
+                quota_in_flight: Arc::new(AtomicU64::new(0)),
+                last_quota_fetch: Arc::new(Mutex::new(None)),
+                models_fresh_in_flight: Arc::new(AtomicU64::new(0)),
+                last_models_fresh_check: Arc::new(Mutex::new(None)),
+                workspace_gen: Arc::new(AtomicU64::new(1)),
+                last_applied_revision: Arc::new(AtomicU64::new(0)),
+                bg_tx,
+                pending_switch_task: None,
+                pending_sse_connect: None,
+                pending_monitor_task: None,
+                pending_full_refresh_task: None,
+                sse_debounce_at: None,
+                pending_full_refresh: None,
+                last_monitor_at: None,
+                stream: None,
+                sse_reconnect_at: None,
+            };
+            Self {
+                root,
+                rt,
+                local_srv,
+                remote_srv,
+            }
+        }
+    }
+
+    #[test]
+    fn c1_remote_workspace_routes_app_local_to_local_and_blocks_local_host_only() {
+        std::thread::Builder::new()
+            .name("c1-test".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("build tokio runtime");
+                rt.block_on(Box::pin(
+                    c1_remote_workspace_routes_app_local_to_local_and_blocks_local_host_only_inner(
+                    ),
+                ));
+            })
+            .expect("spawn c1-test thread")
+            .join()
+            .expect("c1-test panicked");
+    }
+
+    async fn c1_remote_workspace_routes_app_local_to_local_and_blocks_local_host_only_inner() {
+        let mut env = TempRuntime::new_remote("c1-3bucket").await;
+        let (tx, _rx) = unbounded_channel();
+
+        // 1. AppLocal commands must route ONLY to local_admin / local disk, NEVER remote admin.
+        let prefs = crate::prefs::DesktopPrefs {
+            hide_accounts: true,
+            ..crate::prefs::DesktopPrefs::default()
+        };
+        dispatch_command(&mut env.rt, Command::SaveDesktopPrefs(prefs), &tx).await;
+        dispatch_command(&mut env.rt, Command::SetAutostart(true), &tx).await;
+        dispatch_command(&mut env.rt, Command::InstallCli, &tx).await;
+        dispatch_command(&mut env.rt, Command::UninstallCli, &tx).await;
+        dispatch_command(&mut env.rt, Command::RefreshCliInstall, &tx).await;
+        dispatch_command(&mut env.rt, Command::OpenLogsDir, &tx).await;
+        dispatch_command(&mut env.rt, Command::ClearLogs, &tx).await;
+        dispatch_command(&mut env.rt, Command::OtaCheck, &tx).await;
+        let flow = dispatch_command(&mut env.rt, Command::OtaRestartAndApply, &tx).await;
+        assert_eq!(flow, CommandFlow::Break);
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+        let remote_after_app_local = env.remote_srv.take_hits();
+        let local_after_app_local = env.local_srv.take_hits();
+        assert!(
+            remote_after_app_local.is_empty(),
+            "AppLocal commands must NEVER hit remote rt.admin, got: {remote_after_app_local:?}"
+        );
+        assert!(
+            local_after_app_local
+                .iter()
+                .any(|(_, p)| p == zenpie_api::paths::PREFS)
+                && local_after_app_local
+                    .iter()
+                    .any(|(_, p)| p == zenpie_api::paths::SYSTEM_AUTOSTART)
+                && local_after_app_local
+                    .iter()
+                    .any(|(_, p)| p == zenpie_api::paths::SYSTEM_CLI_INSTALL)
+                && local_after_app_local
+                    .iter()
+                    .any(|(_, p)| p == zenpie_api::paths::SYSTEM_LOGS_OPEN)
+                && local_after_app_local
+                    .iter()
+                    .any(|(_, p)| p == zenpie_api::paths::LOGS_CLEAR)
+                && local_after_app_local
+                    .iter()
+                    .any(|(_, p)| p == zenpie_api::paths::OTA_APPLY),
+            "AppLocal commands must hit rt.local_admin, got: {local_after_app_local:?}"
+        );
+
+        // 2. LocalHostOnly commands must fail closed: hit NEITHER remote NOR local_admin.
+        dispatch_command(
+            &mut env.rt,
+            Command::SaveAgentSyncPolicy {
+                plugin_id: "agent-claude".into(),
+                policy: crate::agent_sync::AgentSyncPolicy::default(),
+            },
+            &tx,
+        )
+        .await;
+        dispatch_command(
+            &mut env.rt,
+            Command::RollbackAgentSync {
+                plugin_id: "agent-claude".into(),
+                snapshot: "snap-1".into(),
+            },
+            &tx,
+        )
+        .await;
+        dispatch_command(
+            &mut env.rt,
+            Command::CopyAgentLaunchCmd {
+                plugin_id: "agent-claude".into(),
+            },
+            &tx,
+        )
+        .await;
+        dispatch_command(&mut env.rt, Command::RedetectAgents, &tx).await;
+        dispatch_command(
+            &mut env.rt,
+            Command::RemoveBrokenExternalLink(PathBuf::from("/tmp/broken")),
+            &tx,
+        )
+        .await;
+        let (oauth_tx, oauth_rx) = std::sync::mpsc::channel();
+        dispatch_command(
+            &mut env.rt,
+            Command::StartOAuthLoopback {
+                request: zenpie_api::OAuthLoopbackStartRequest::default(),
+                reply: oauth_tx,
+            },
+            &tx,
+        )
+        .await;
+        dispatch_command(
+            &mut env.rt,
+            Command::CancelOAuthLoopback {
+                session_id: "sess-1".into(),
+            },
+            &tx,
+        )
+        .await;
+        let (probe_tx, probe_rx) = std::sync::mpsc::channel();
+        dispatch_command(
+            &mut env.rt,
+            Command::ProbeLocalImport {
+                plugin_id: "provider-demo".into(),
+                authorize_response: serde_json::json!({"local_import": {"sources": []}}),
+                reply: probe_tx,
+            },
+            &tx,
+        )
+        .await;
+        let (hub_tx, hub_rx) = std::sync::mpsc::channel();
+        dispatch_command(
+            &mut env.rt,
+            Command::Hub {
+                request: Box::new(crate::hub::Request::ProviderFinishLocalImport {
+                    plugin: "provider-demo".into(),
+                    provider: "demo".into(),
+                    req: zenpie_api::ProviderFinishRequest {
+                        auth_id: "a".into(),
+                        input: String::new(),
+                        label: String::new(),
+                    },
+                    session_id: "li-1".into(),
+                    source_id: "src-1".into(),
+                }),
+                reply: hub_tx,
+            },
+            &tx,
+        )
+        .await;
+        let (import_tx, mut import_rx) = tokio::sync::oneshot::channel();
+        dispatch_command(
+            &mut env.rt,
+            Command::ImportSkillFiles {
+                request: zenpie_api::ImportSkillFilesRequest {
+                    desired_id: "s".into(),
+                    files: BTreeMap::new(),
+                    conflict_policy: zenpie_api::AdoptConflictPolicy::default(),
+                    targets: zenpie_api::Targets::default(),
+                    load_mode: zenpie_api::LoadMode::default(),
+                },
+                reply: import_tx,
+            },
+            &tx,
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+        assert!(
+            matches!(
+                oauth_rx.try_recv(),
+                Ok(crate::oauth_loopback::OAuthLoopbackEvent::Error(_))
+            ),
+            "StartOAuthLoopback in remote workspace must return Error immediately"
+        );
+        assert!(
+            matches!(probe_rx.try_recv(), Ok(Err(_))),
+            "ProbeLocalImport in remote workspace must fail closed"
+        );
+        assert!(
+            matches!(hub_rx.try_recv(), Ok((true, Err(_)))),
+            "ProviderFinishLocalImport in remote workspace must fail closed"
+        );
+        assert!(
+            matches!(import_rx.try_recv(), Ok(Err(_))),
+            "ImportSkillFiles in remote workspace must fail closed"
+        );
+        let remote_after_local_only = env.remote_srv.take_hits();
+        let local_after_local_only = env.local_srv.take_hits();
+        assert!(
+            remote_after_local_only.is_empty(),
+            "LocalHostOnly commands must NEVER hit remote rt.admin, got: {remote_after_local_only:?}"
+        );
+        assert!(
+            local_after_local_only.is_empty(),
+            "LocalHostOnly commands must fail closed and NOT silently execute on rt.local_admin, got: {local_after_local_only:?}"
+        );
+
+        // 3. ContextScoped command must route to remote rt.admin and NOT local_admin.
+        dispatch_command(&mut env.rt, Command::ClearCache, &tx).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let remote_after_ctx = env.remote_srv.take_hits();
+        let local_after_ctx = env.local_srv.take_hits();
+        assert!(
+            remote_after_ctx
+                .iter()
+                .any(|(_, p)| p == zenpie_api::paths::STORAGE_CLEAR_CACHE),
+            "ContextScoped command must hit active remote rt.admin, got: {remote_after_ctx:?}"
+        );
+        assert!(
+            local_after_ctx.is_empty(),
+            "ContextScoped command must NOT hit rt.local_admin when remote active, got: {local_after_ctx:?}"
+        );
+    }
 }

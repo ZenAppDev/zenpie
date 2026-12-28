@@ -115,6 +115,18 @@ impl FileChange {
         }
     }
 
+    pub fn reversed(self) -> Self {
+        Self {
+            before: self.after,
+            after: self.before,
+            before_sha256: self.after_sha256,
+            after_sha256: self.before_sha256,
+            before_bytes: self.after_bytes,
+            after_bytes: self.before_bytes,
+            ..self
+        }
+    }
+
     pub fn existed_before(&self) -> bool {
         self.before.is_some() || self.before_sha256.is_some()
     }

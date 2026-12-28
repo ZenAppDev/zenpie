@@ -1,15 +1,18 @@
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 use flate2::Compression;
-use flate2::read::GzDecoder;
+use flate2::read::{DeflateDecoder, GzDecoder};
 use flate2::write::GzEncoder;
 
 use crate::crypto::Sha256Hasher;
 pub use crate::crypto::hex_lower;
 
 pub const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+pub const DEFAULT_MAX_TAR_RECORDS: usize = 16_384;
+pub const DEFAULT_MAX_DECOMPRESSED_STREAM_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_ZIP_CENTRAL_DIR_BYTES: usize = 16 * 1024 * 1024;
 const TAR_BLOCK: usize = 512;
 
 #[derive(Debug)]
@@ -45,12 +48,14 @@ impl std::fmt::Display for ArchiveError {
 impl std::error::Error for ArchiveError {}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TarGzExtractOptions {
+pub struct ExtractOptions {
     pub max_files: Option<usize>,
     pub max_file_bytes: Option<u64>,
     pub max_total_bytes: Option<u64>,
     pub sync_files: bool,
 }
+
+pub type TarGzExtractOptions = ExtractOptions;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtractTarget {
@@ -194,7 +199,7 @@ fn copy_limited_with_sha256_dyn(
 
 pub fn extract_tar_gz_with<R, F>(
     mut reader: R,
-    options: &TarGzExtractOptions,
+    options: &ExtractOptions,
     mut select: F,
 ) -> Result<ExtractSummary, ArchiveError>
 where
@@ -202,6 +207,145 @@ where
     F: FnMut(&Path) -> Result<ExtractTarget, ArchiveError>,
 {
     extract_tar_gz_with_dyn(&mut reader, options, &mut select)
+}
+
+fn read_le<const N: usize>(buf: &[u8], off: usize) -> Result<[u8; N], ArchiveError> {
+    buf.get(off..off + N)
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| ArchiveError::Corrupt("zip 头部越界".into()))
+}
+
+fn read_zip_directory(file: &mut File, file_len: u64) -> Result<(usize, Vec<u8>), ArchiveError> {
+    let io_e = |e: std::io::Error| ArchiveError::Io(e.to_string());
+    if file_len < 22 {
+        return Err(ArchiveError::Corrupt("zip 文件过短".into()));
+    }
+    let tail_len = file_len.min(65557) as usize;
+    file.seek(SeekFrom::Start(file_len - tail_len as u64))
+        .map_err(io_e)?;
+    let mut tail = vec![0u8; tail_len];
+    file.read_exact(&mut tail).map_err(io_e)?;
+    let end = (0..=tail.len() - 22)
+        .rev()
+        .find(|&i| &tail[i..i + 4] == b"PK\x05\x06")
+        .ok_or_else(|| ArchiveError::Corrupt("缺少 zip EOCD 记录".into()))?;
+    let entries = u16::from_le_bytes(read_le(&tail, end + 10)?) as usize;
+    let size = u32::from_le_bytes(read_le(&tail, end + 12)?) as usize;
+    let offset = u32::from_le_bytes(read_le(&tail, end + 16)?) as u64;
+    if size > MAX_ZIP_CENTRAL_DIR_BYTES {
+        return Err(ArchiveError::SizeLimitExceeded {
+            path: "<zip-central-directory>".into(),
+            limit: MAX_ZIP_CENTRAL_DIR_BYTES as u64,
+        });
+    }
+    if offset.saturating_add(size as u64) > file_len {
+        return Err(ArchiveError::Corrupt("zip 中央目录越界".into()));
+    }
+    file.seek(SeekFrom::Start(offset)).map_err(io_e)?;
+    let mut directory = vec![0u8; size];
+    file.read_exact(&mut directory).map_err(io_e)?;
+    Ok((entries, directory))
+}
+
+/// Like `extract_tar_gz_with`, for a zip file. Refuses symbolic links.
+pub fn extract_zip_with<F>(
+    archive_path: &Path,
+    options: &ExtractOptions,
+    mut select: F,
+) -> Result<ExtractSummary, ArchiveError>
+where
+    F: FnMut(&Path) -> Result<ExtractTarget, ArchiveError>,
+{
+    let io_e = |e: std::io::Error| ArchiveError::Io(e.to_string());
+    let mut file = File::open(archive_path).map_err(|e| io_path(archive_path, e))?;
+    let file_len = file.metadata().map_err(io_e)?.len();
+    let (entries, directory) = read_zip_directory(&mut file, file_len)?;
+
+    let mut summary = ExtractSummary::default();
+    let mut pos = 0usize;
+    for _ in 0..entries {
+        if directory.get(pos..pos + 4) != Some(b"PK\x01\x02") {
+            return Err(ArchiveError::Corrupt("zip 中央目录条目签名无效".into()));
+        }
+        let method = u16::from_le_bytes(read_le(&directory, pos + 10)?);
+        let comp_size = u32::from_le_bytes(read_le(&directory, pos + 20)?) as u64;
+        let name_len = u16::from_le_bytes(read_le(&directory, pos + 28)?) as usize;
+        let extra_len = u16::from_le_bytes(read_le(&directory, pos + 30)?) as usize;
+        let comment_len = u16::from_le_bytes(read_le(&directory, pos + 32)?) as usize;
+        let ext_attr = u32::from_le_bytes(read_le(&directory, pos + 38)?);
+        let local_off = u32::from_le_bytes(read_le(&directory, pos + 42)?) as u64;
+        let name_bytes = directory
+            .get(pos + 46..pos + 46 + name_len)
+            .ok_or_else(|| ArchiveError::Corrupt("zip 文件名越界".into()))?;
+        let raw = std::str::from_utf8(name_bytes)
+            .map_err(|e| ArchiveError::Corrupt(format!("zip 条目文件名非法：{e}")))?;
+        pos += 46 + name_len + extra_len + comment_len;
+
+        if ((ext_attr >> 16) & 0o170000) == 0o120000 {
+            return Err(ArchiveError::UnsafeEntryType {
+                path: raw.into(),
+                kind: "符号链接",
+            });
+        }
+        if raw.ends_with('/') {
+            validate_dir_path(raw)?;
+            continue;
+        }
+        let rel_path = validate_relative_path(raw)?;
+        let ExtractTarget::Write(dest_path) = select(&rel_path)? else {
+            continue;
+        };
+        if let Some(limit) = options.max_files
+            && summary.files.len() >= limit
+        {
+            return Err(ArchiveError::TooManyFiles { limit });
+        }
+
+        let mut local = [0u8; 30];
+        file.seek(SeekFrom::Start(local_off)).map_err(io_e)?;
+        file.read_exact(&mut local)
+            .map_err(|e| ArchiveError::Corrupt(format!("zip 本地头损坏：{e}")))?;
+        if &local[..4] != b"PK\x03\x04" {
+            return Err(ArchiveError::Corrupt("zip 本地头签名无效".into()));
+        }
+        let data_off = local_off
+            + 30
+            + u16::from_le_bytes(read_le(&local, 26)?) as u64
+            + u16::from_le_bytes(read_le(&local, 28)?) as u64;
+        if data_off.saturating_add(comp_size) > file_len {
+            return Err(ArchiveError::Corrupt("zip 条目数据越界".into()));
+        }
+        file.seek(SeekFrom::Start(data_off)).map_err(io_e)?;
+        let packed = (&file).take(comp_size);
+        let mut reader: Box<dyn Read + '_> = match method {
+            0 => Box::new(packed),
+            8 => Box::new(DeflateDecoder::new(packed)),
+            other => {
+                return Err(ArchiveError::Corrupt(format!(
+                    "不支持的 zip 压缩方式：{other}"
+                )));
+            }
+        };
+        let left = options
+            .max_total_bytes
+            .map(|max| max.saturating_sub(summary.total_bytes));
+        let (sha256, bytes) = copy_limited_with_sha256(
+            &mut reader,
+            &dest_path,
+            raw,
+            options.max_file_bytes,
+            left,
+            options.sync_files,
+        )?;
+        summary.total_bytes = summary.total_bytes.saturating_add(bytes);
+        summary.files.push(ExtractedFile {
+            rel_path,
+            dest_path,
+            bytes,
+            sha256,
+        });
+    }
+    Ok(summary)
 }
 
 fn tar_pad(size: u64) -> u64 {
@@ -390,29 +534,93 @@ fn write_tar_padding(out: &mut impl Write, size: usize) -> Result<(), ArchiveErr
     Ok(())
 }
 
+fn max_tar_records(options: &ExtractOptions) -> usize {
+    options.max_files.map_or(DEFAULT_MAX_TAR_RECORDS, |f| {
+        f.saturating_mul(2).max(DEFAULT_MAX_TAR_RECORDS)
+    })
+}
+
+fn max_tar_stream_bytes(options: &ExtractOptions) -> u64 {
+    let overhead_entries = options.max_files.unwrap_or(DEFAULT_MAX_TAR_RECORDS) as u64;
+    let header_overhead = overhead_entries
+        .saturating_mul(4 * TAR_BLOCK as u64)
+        .min(64 * 1024 * 1024);
+    match (options.max_total_bytes, options.max_file_bytes) {
+        (Some(total), _) => total
+            .saturating_add(header_overhead)
+            .saturating_add(64 * 1024),
+        (None, Some(file)) => file
+            .saturating_mul(2)
+            .max(DEFAULT_MAX_DECOMPRESSED_STREAM_BYTES),
+        (None, None) => DEFAULT_MAX_DECOMPRESSED_STREAM_BYTES,
+    }
+}
+
+fn check_stream_limit<R>(
+    decoder: &std::io::Take<R>,
+    max_stream_bytes: u64,
+    path: &str,
+) -> Result<(), ArchiveError> {
+    if decoder.limit() == 0 {
+        return Err(ArchiveError::SizeLimitExceeded {
+            path: path.to_string(),
+            limit: max_stream_bytes,
+        });
+    }
+    Ok(())
+}
+
 #[inline(never)]
 fn extract_tar_gz_with_dyn(
     reader: &mut dyn Read,
-    options: &TarGzExtractOptions,
+    options: &ExtractOptions,
     select: &mut dyn FnMut(&Path) -> Result<ExtractTarget, ArchiveError>,
 ) -> Result<ExtractSummary, ArchiveError> {
-    let mut decoder = GzDecoder::new(reader);
+    let max_stream_bytes = max_tar_stream_bytes(options);
+    let max_records = max_tar_records(options);
+    let mut decoder = GzDecoder::new(reader).take(max_stream_bytes.saturating_add(1));
     let mut summary = ExtractSummary::default();
+    let mut records = 0usize;
     let mut gnu_long_name: Option<Vec<u8>> = None;
     let mut pax_path: Option<Vec<u8>> = None;
     let mut global_pax_path: Option<Vec<u8>> = None;
     let (mut pax_size, mut global_pax_size): (Option<u64>, Option<u64>) = (None, None);
 
-    while let Some(block) = read_tar_block(&mut decoder)? {
+    loop {
+        let block = match read_tar_block(&mut decoder) {
+            Ok(Some(b)) => {
+                check_stream_limit(&decoder, max_stream_bytes, "<archive>")?;
+                b
+            }
+            Ok(None) => {
+                check_stream_limit(&decoder, max_stream_bytes, "<archive>")?;
+                break;
+            }
+            Err(e) => {
+                check_stream_limit(&decoder, max_stream_bytes, "<archive>")?;
+                return Err(e);
+            }
+        };
         if block.iter().all(|&b| b == 0) {
             break;
+        }
+        records += 1;
+        if records > max_records {
+            return Err(ArchiveError::TooManyFiles { limit: max_records });
         }
         verify_tar_checksum(&block)?;
         let header_size = parse_tar_octal(&block[124..136])?;
         let typeflag = block[156];
         match typeflag {
             b'L' => {
-                let mut raw = read_tar_meta_bytes(&mut decoder, header_size)?;
+                let mut raw = match read_tar_meta_bytes(&mut decoder, header_size) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        check_stream_limit(&decoder, max_stream_bytes, "<long-name>")?;
+                        return Err(e);
+                    }
+                };
+                check_stream_limit(&decoder, max_stream_bytes, "<long-name>")?;
                 while raw.last() == Some(&0) {
                     raw.pop();
                 }
@@ -420,12 +628,26 @@ fn extract_tar_gz_with_dyn(
                 continue;
             }
             b'x' => {
-                let raw = read_tar_meta_bytes(&mut decoder, header_size)?;
+                let raw = match read_tar_meta_bytes(&mut decoder, header_size) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        check_stream_limit(&decoder, max_stream_bytes, "<pax-header>")?;
+                        return Err(e);
+                    }
+                };
+                check_stream_limit(&decoder, max_stream_bytes, "<pax-header>")?;
                 parse_pax_records(&raw, &mut pax_path, &mut pax_size);
                 continue;
             }
             b'g' => {
-                let raw = read_tar_meta_bytes(&mut decoder, header_size)?;
+                let raw = match read_tar_meta_bytes(&mut decoder, header_size) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        check_stream_limit(&decoder, max_stream_bytes, "<global-pax-header>")?;
+                        return Err(e);
+                    }
+                };
+                check_stream_limit(&decoder, max_stream_bytes, "<global-pax-header>")?;
                 parse_pax_records(&raw, &mut global_pax_path, &mut global_pax_size);
                 continue;
             }
@@ -439,6 +661,9 @@ fn extract_tar_gz_with_dyn(
             .unwrap_or_else(|| tar_header_path(&block));
         let entry_size = pax_size.take().or(global_pax_size).unwrap_or(header_size);
         let pad = tar_pad(entry_size);
+        let entry_span = entry_size
+            .checked_add(pad)
+            .ok_or_else(|| ArchiveError::Corrupt("tar 条目大小溢出".into()))?;
         let raw_display = String::from_utf8_lossy(&raw_bytes).into_owned();
         if matches!(typeflag, b'1' | b'2') {
             return Err(ArchiveError::UnsafeEntryType {
@@ -454,7 +679,11 @@ fn extract_tar_gz_with_dyn(
             .map_err(|_| unsafe_path(&raw_display, "tar 条目路径不是合法 UTF-8"))?;
         if typeflag == b'5' {
             validate_dir_path(raw)?;
-            skip_tar_bytes(&mut decoder, entry_size + pad)?;
+            if let Err(e) = skip_tar_bytes(&mut decoder, entry_span) {
+                check_stream_limit(&decoder, max_stream_bytes, raw)?;
+                return Err(e);
+            }
+            check_stream_limit(&decoder, max_stream_bytes, raw)?;
             continue;
         }
         if typeflag != b'0' && typeflag != 0 {
@@ -465,7 +694,11 @@ fn extract_tar_gz_with_dyn(
         }
         let rel_path = validate_relative_path(raw)?;
         let ExtractTarget::Write(dest_path) = select(&rel_path)? else {
-            skip_tar_bytes(&mut decoder, entry_size + pad)?;
+            if let Err(e) = skip_tar_bytes(&mut decoder, entry_span) {
+                check_stream_limit(&decoder, max_stream_bytes, raw)?;
+                return Err(e);
+            }
+            check_stream_limit(&decoder, max_stream_bytes, raw)?;
             continue;
         };
         if let Some(limit) = options.max_files
@@ -476,29 +709,47 @@ fn extract_tar_gz_with_dyn(
         let remaining_total = options
             .max_total_bytes
             .map(|limit| limit.saturating_sub(summary.total_bytes));
-        let (sha256, bytes) = copy_limited_with_sha256(
+        let copy_res = copy_limited_with_sha256(
             (&mut decoder).take(entry_size),
             &dest_path,
             raw,
             options.max_file_bytes,
             remaining_total,
             options.sync_files,
-        )
-        .map_err(|err| match err {
-            ArchiveError::SizeLimitExceeded { path, .. }
-                if options.max_total_bytes.is_some()
-                    && options
-                        .max_file_bytes
-                        .is_none_or(|fl| remaining_total.is_some_and(|rem| rem < fl)) =>
-            {
-                ArchiveError::SizeLimitExceeded {
-                    path,
-                    limit: options.max_total_bytes.unwrap_or(0),
-                }
+        );
+        let (sha256, bytes) = match copy_res {
+            Ok(pair) => pair,
+            Err(err) => {
+                check_stream_limit(&decoder, max_stream_bytes, raw)?;
+                return Err(match err {
+                    ArchiveError::SizeLimitExceeded { path, .. }
+                        if options.max_total_bytes.is_some()
+                            && options
+                                .max_file_bytes
+                                .is_none_or(|fl| remaining_total.is_some_and(|rem| rem < fl)) =>
+                    {
+                        ArchiveError::SizeLimitExceeded {
+                            path,
+                            limit: options.max_total_bytes.unwrap_or(0),
+                        }
+                    }
+                    other => other,
+                });
             }
-            other => other,
-        })?;
-        skip_tar_bytes(&mut decoder, pad)?;
+        };
+        check_stream_limit(&decoder, max_stream_bytes, raw)?;
+        if bytes != entry_size {
+            let _ = fs::remove_file(&dest_path);
+            return Err(ArchiveError::Corrupt(format!(
+                "tar 条目 `{raw}` 数据截断（声明 {entry_size} 字节，实际 {bytes} 字节）"
+            )));
+        }
+        if let Err(e) = skip_tar_bytes(&mut decoder, pad) {
+            let _ = fs::remove_file(&dest_path);
+            check_stream_limit(&decoder, max_stream_bytes, raw)?;
+            return Err(e);
+        }
+        check_stream_limit(&decoder, max_stream_bytes, raw)?;
         summary.total_bytes = summary.total_bytes.saturating_add(bytes);
         summary.files.push(ExtractedFile {
             rel_path,
@@ -530,4 +781,151 @@ where
     }
     write_io(&mut gz, &[0u8; TAR_BLOCK * 2])?;
     gz.finish().map_err(|e| ArchiveError::Io(e.to_string()))
+}
+
+pub fn extract_tar_gz_to_dir<R: Read>(
+    reader: R,
+    dest_dir: &Path,
+    options: &ExtractOptions,
+) -> Result<ExtractSummary, ArchiveError> {
+    fs::create_dir_all(dest_dir).map_err(|e| io_path(dest_dir, e))?;
+    extract_tar_gz_with(reader, options, |rel| {
+        Ok(ExtractTarget::Write(dest_dir.join(rel)))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gzip_bytes(raw: &[u8]) -> Vec<u8> {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(raw).expect("gz write");
+        gz.finish().expect("gz finish")
+    }
+
+    #[test]
+    fn f5_tar_gz_rejects_skip_entry_decompression_bomb() {
+        // 4 MiB of zeros in a skipped entry compresses to a few KiB, bypassing max_total_bytes
+        // unless GzDecoder itself is wrapped in a stream cap.
+        let big = vec![0u8; 4 * 1024 * 1024];
+        let gz = pack_tar_gz_deterministic([
+            ("skip.bin", big.as_slice(), 0o644),
+            ("ok.txt", b"hi", 0o644),
+        ])
+        .expect("pack");
+        let dir = std::env::temp_dir().join(format!("zenpie-f5-skip-{}", crate::unique_stamp()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let opts = ExtractOptions {
+            max_files: Some(4),
+            max_file_bytes: Some(1024),
+            max_total_bytes: Some(1024),
+            sync_files: false,
+        };
+        let res = extract_tar_gz_with(gz.as_slice(), &opts, |rel| {
+            if rel == Path::new("ok.txt") {
+                Ok(ExtractTarget::Write(dir.join(rel)))
+            } else {
+                Ok(ExtractTarget::Skip)
+            }
+        });
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(res, Err(ArchiveError::SizeLimitExceeded { .. })),
+            "4 MiB skipped entry must hit outer decompressed stream cap, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn f5_tar_gz_rejects_excessive_record_count() {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        for i in 0..16_500u32 {
+            let name = format!("d{i}/");
+            write_tar_header(&mut gz, name.as_bytes(), 0o755, 0, b'5').expect("dir hdr");
+        }
+        write_io(&mut gz, &[0u8; TAR_BLOCK * 2]).expect("eof");
+        let bytes = gz.finish().expect("finish");
+
+        let opts = ExtractOptions {
+            max_files: Some(10),
+            max_file_bytes: Some(32 * 1024 * 1024),
+            max_total_bytes: Some(32 * 1024 * 1024),
+            sync_files: false,
+        };
+        let res = extract_tar_gz_with(bytes.as_slice(), &opts, |_| Ok(ExtractTarget::Skip));
+        assert!(
+            matches!(res, Err(ArchiveError::TooManyFiles { .. })),
+            "16,500 directory records must be rejected by record-count cap, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn f5_tar_gz_pax_u64_max_size_returns_corrupt_not_overflow() {
+        let pax_body = b"29 size=18446744073709551615\n";
+        let mut tar = Vec::new();
+        write_tar_header(
+            &mut tar,
+            b"PaxHeaders/x",
+            0o644,
+            pax_body.len() as u64,
+            b'x',
+        )
+        .expect("pax hdr");
+        tar.extend_from_slice(pax_body);
+        write_tar_padding(&mut tar, pax_body.len()).expect("pax pad");
+        write_tar_header(&mut tar, b"dir/", 0o755, 0, b'5').expect("dir hdr");
+        tar.extend_from_slice(&[0u8; TAR_BLOCK * 2]);
+        let gz = gzip_bytes(&tar);
+
+        let res = extract_tar_gz_with(gz.as_slice(), &ExtractOptions::default(), |_| {
+            Ok(ExtractTarget::Skip)
+        });
+        assert!(
+            matches!(res, Err(ArchiveError::Corrupt(_))),
+            "PAX size=u64::MAX must return ArchiveError::Corrupt without overflow, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn f5_tar_gz_rejects_truncated_entry_aligned_to_512_bytes() {
+        let mut tar = Vec::new();
+        write_tar_header(&mut tar, b"trunc.bin", 0o644, 512, b'0').expect("hdr");
+        tar.extend_from_slice(&[b'x'; 100]); // truncated mid-entry, pad == 0!
+        let gz = gzip_bytes(&tar);
+
+        let dir = std::env::temp_dir().join(format!("zenpie-f5-trunc-{}", crate::unique_stamp()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let res = extract_tar_gz_to_dir(gz.as_slice(), &dir, &ExtractOptions::default());
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(res, Err(ArchiveError::Corrupt(_))),
+            "truncated 512-byte tar entry must return ArchiveError::Corrupt, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn f5_zip_rejects_oversized_central_directory() {
+        let path =
+            std::env::temp_dir().join(format!("zenpie-f5-bigcd-{}.zip", crate::unique_stamp()));
+        let cd_size: u32 = 17 * 1024 * 1024;
+        let mut f = File::create(&path).expect("create zip");
+        f.set_len(u64::from(cd_size) + 22).expect("sparse len");
+        f.seek(SeekFrom::Start(u64::from(cd_size))).expect("seek");
+        let mut eocd = [0u8; 22];
+        eocd[0..4].copy_from_slice(b"PK\x05\x06");
+        eocd[10..12].copy_from_slice(&1u16.to_le_bytes()); // entries = 1
+        eocd[12..16].copy_from_slice(&cd_size.to_le_bytes()); // cd size = 17 MiB
+        eocd[16..20].copy_from_slice(&0u32.to_le_bytes()); // cd offset = 0
+        f.write_all(&eocd).expect("write eocd");
+        drop(f);
+
+        let res = extract_zip_with(&path, &ExtractOptions::default(), |_| {
+            Ok(ExtractTarget::Skip)
+        });
+        let _ = fs::remove_file(&path);
+        assert!(
+            matches!(res, Err(ArchiveError::SizeLimitExceeded { .. })),
+            "17 MiB zip central directory must fail with SizeLimitExceeded before allocation, got {res:?}"
+        );
+    }
 }

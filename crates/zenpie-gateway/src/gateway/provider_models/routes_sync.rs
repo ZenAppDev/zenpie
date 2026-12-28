@@ -349,7 +349,11 @@ fn store_router_settings_view(
     mirror_router_settings(cfg, origin.or(router_plugin_id), settings);
 }
 
-fn mirror_router_settings(cfg: &mut GatewayConfig, plugin_id: Option<&str>, settings: &Value) {
+pub(crate) fn mirror_router_settings(
+    cfg: &mut GatewayConfig,
+    plugin_id: Option<&str>,
+    settings: &Value,
+) {
     let Some(pid) = plugin_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return;
     };

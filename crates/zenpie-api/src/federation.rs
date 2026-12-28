@@ -650,7 +650,7 @@ impl Default for AgentSyncPolicyDto {
             hidden_models: Vec::new(),
             picked_models: None,
             tier_rows_hidden: false,
-            yolo_mode: true,
+            yolo_mode: false,
             commit_attribution: None,
             tier_models: BTreeMap::new(),
         }

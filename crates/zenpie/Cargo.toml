@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [features]
 default = ["gui"]
-gui = ["dep:desktop-model", "dep:zenpie-desktop", "dep:cpui", "dep:cpui-desktop", "dep:windows"]
+gui = ["dep:zenpie-desktop"]
 
 [dependencies]
 mimalloc.workspace = true
@@ -24,30 +24,13 @@ tokio = { workspace = true, features = ["signal"] }
 tracing.workspace = true
 zenpie-api.workspace = true
 zenpie-core.workspace = true
+zenpie-desktop = { workspace = true, optional = true }
 zenpie-gateway.workspace = true
 zenpie-host.workspace = true
 zenpie-x.workspace = true
 
-desktop-model = { workspace = true, optional = true }
-zenpie-desktop = { workspace = true, optional = true }
-cpui = { workspace = true, optional = true }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-cpui-desktop = { workspace = true, optional = true }
-
 [target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
 vc-ltl.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", optional = true, features = [
-  "Win32_Foundation",
-  "Win32_Graphics_Dwm",
-  "Win32_Graphics_Gdi",
-  "Win32_System_Com",
-  "Win32_UI_HiDpi",
-  "Win32_UI_Shell",
-  "Win32_UI_WindowsAndMessaging",
-] }
 
 [lints]
 workspace = true

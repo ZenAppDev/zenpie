@@ -211,16 +211,15 @@ async fn wait_for_distinct_windows_image_unmapped(
 }
 
 pub async fn is_ipc_endpoint_still_bound(endpoint: &Endpoint) -> bool {
-    if !matches!(probe_ipc_state(endpoint).await, IpcProbe::NotRunning) {
-        return true;
-    }
+    let running = !matches!(probe_ipc_state(endpoint).await, IpcProbe::NotRunning);
     #[cfg(windows)]
     {
-        matches!(zenpie_x::ipc::IpcServer::bind(endpoint).await, Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
+        running
+            || matches!(zenpie_x::ipc::IpcServer::bind(endpoint).await, Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
     }
     #[cfg(not(windows))]
     {
-        false
+        running
     }
 }
 

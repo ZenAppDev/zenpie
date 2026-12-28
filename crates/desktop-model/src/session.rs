@@ -260,6 +260,17 @@ pub struct OtaSnapshot {
     pub auto_disabled: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandScope {
+    /// Desktop client / local OS operations: ALWAYS route to local disk or `rt.local_admin`,
+    /// never `rt.admin` (even when a remote workspace is active).
+    AppLocal,
+    /// Workstation-host operations: ALWAYS fail closed when `!rt.active_workspace.is_local()`.
+    LocalHostOnly,
+    /// Active gateway context operations: route to `rt.admin`.
+    ContextScoped,
+}
+
 #[derive(Debug)]
 pub enum Command {
     SelectWorkspaceScope(WorkspaceTarget),
@@ -293,6 +304,16 @@ pub enum Command {
         skill_id: String,
         rel_path_hint: Option<String>,
         reply: Sender<Option<String>>,
+    },
+    PreviewAgentChanges {
+        plugin_id: String,
+        policy: AgentSyncPolicy,
+        applied: bool,
+        reply:
+            tokio::sync::oneshot::Sender<Result<zenpie_api::AgentPreviewChangesResponse, String>>,
+    },
+    Settle {
+        reply: tokio::sync::oneshot::Sender<()>,
     },
     RefreshProviderQuotas,
     RefreshProviderQuota {
@@ -516,6 +537,10 @@ pub enum Command {
     },
     ScanExternalSkills,
     AdoptExternalSkill(AdoptExternalSkillRequest),
+    ImportSkillFiles {
+        request: zenpie_api::ImportSkillFilesRequest,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
     RemoveBrokenExternalLink(PathBuf),
     RemoveInvalidLocalSkill(PathBuf),
     DeleteExternalSkill {
@@ -530,6 +555,7 @@ pub enum Command {
         reply: Sender<Result<zenpie_api::SkillsBatchInstallResponse, String>>,
     },
     ProbeLocalImport {
+        plugin_id: String,
         authorize_response: serde_json::Value,
         reply: Sender<Result<Option<zenpie_api::ProbedLocalImport>, String>>,
     },
@@ -546,6 +572,139 @@ pub enum Command {
     #[cfg(target_os = "windows")]
     RecreateWindowsShortcuts,
     CloseForTray,
+}
+
+impl Command {
+    /// Exhaustive 3-bucket locality scope classification for every `Command`.
+    /// Adding a new command variant without declaring its scope is a compile error.
+    pub fn scope(&self) -> CommandScope {
+        match self {
+            // Bucket 1: AppLocal — always local disk / rt.local_admin, never rt.admin.
+            Self::SaveDesktopPrefs(_)
+            | Self::SetAutostart(_)
+            | Self::InstallCli
+            | Self::UninstallCli
+            | Self::RefreshCliInstall
+            | Self::OpenLogsDir
+            | Self::ClearLogs
+            | Self::OtaCheck
+            | Self::OtaDownload(_)
+            | Self::OtaRestartAndApply
+            | Self::CloseForTray => CommandScope::AppLocal,
+            #[cfg(target_os = "windows")]
+            Self::RecreateWindowsShortcuts => CommandScope::AppLocal,
+
+            // Bucket 2: LocalHostOnly — always fail closed when active workspace is remote.
+            Self::PreviewAgentChanges { .. }
+            | Self::SaveAgentSyncPolicy { .. }
+            | Self::ProbeAgentPending { .. }
+            | Self::RollbackAgentSync { .. }
+            | Self::CopyAgentLaunchCmd { .. }
+            | Self::RedetectAgents
+            | Self::ScanExternalSkills
+            | Self::AdoptExternalSkill(_)
+            | Self::ImportSkillFiles { .. }
+            | Self::RemoveBrokenExternalLink(_)
+            | Self::RemoveInvalidLocalSkill(_)
+            | Self::DeleteExternalSkill { .. }
+            | Self::ProbeLocalImport { .. }
+            | Self::StartOAuthLoopback { .. }
+            | Self::CancelOAuthLoopback { .. }
+            | Self::RestartDaemon
+            | Self::ShutdownDaemon => CommandScope::LocalHostOnly,
+
+            // Hub delegates to the exhaustive `hub::Request::scope`.
+            Self::Hub { request, .. } => request.scope(),
+
+            // Bucket 3: ContextScoped — operates on active workspace (`rt.admin`).
+            Self::SelectWorkspaceScope(_)
+            | Self::RefreshWorkspaceServers
+            | Self::ProbeManagedServer { .. }
+            | Self::ProbeRemoteServer { .. }
+            | Self::ConnectRemoteServer(_)
+            | Self::UpdateRemoteServer(_)
+            | Self::RemoveRemoteServer { .. }
+            | Self::SaveMatrix(_)
+            | Self::SaveMatrixBatch(_)
+            | Self::RemoveMatrixEntry { .. }
+            | Self::DeleteRemoteSkill { .. }
+            | Self::ReadSkillMarkdown { .. }
+            | Self::Settle { .. }
+            | Self::RefreshProviderQuotas
+            | Self::RefreshProviderQuota { .. }
+            | Self::EnsureProviderQuotasFresh
+            | Self::EnsureProviderModelsFresh
+            | Self::SyncPlugins { .. }
+            | Self::InstallRecommendedPlugins { .. }
+            | Self::ApplySafePluginUpdates
+            | Self::ClearCache
+            | Self::PreviewUpdate { .. }
+            | Self::PreviewInstall { .. }
+            | Self::ConfirmApply { .. }
+            | Self::Rollback { .. }
+            | Self::RemovePlugin { .. }
+            | Self::SetPluginEnabled { .. }
+            | Self::SwitchExclusive { .. }
+            | Self::SetPluginPinned { .. }
+            | Self::SwitchPluginToRegistrySource { .. }
+            | Self::ReloadPlugin { .. }
+            | Self::ConfirmPlugin { .. }
+            | Self::PluginAction { .. }
+            | Self::LoadUsageSummary(_)
+            | Self::LoadUsageTraces(_)
+            | Self::LoadUsageBudget { .. }
+            | Self::LoadTraceDetail { .. }
+            | Self::LoadTracePreview { .. }
+            | Self::ClearUsageHistory
+            | Self::ProbePeer { .. }
+            | Self::AddPeer(_)
+            | Self::RemovePeer { .. }
+            | Self::CreateApiKey(_)
+            | Self::RemoveApiKey { .. }
+            | Self::CreateAdminKey { .. }
+            | Self::RemoveAdminKey { .. }
+            | Self::AddZoneProfile(_)
+            | Self::UpdateZoneProfile(_)
+            | Self::RemoveZoneProfile { .. }
+            | Self::SetPoolStrategy { .. }
+            | Self::RemovePoolKey { .. }
+            | Self::RefreshProviderModels { .. }
+            | Self::TestMcpServer { .. }
+            | Self::DeleteMcpServer { .. }
+            | Self::SaveRouterSettings(_)
+            | Self::SavePipeline(_)
+            | Self::SaveProtocol(_)
+            | Self::FlushObserver { .. }
+            | Self::SaveGlobalRules { .. }
+            | Self::SetUpdatePrefs(_)
+            | Self::SyncFetch
+            | Self::SyncPull { .. }
+            | Self::SyncPush { .. }
+            | Self::SyncResolve { .. }
+            | Self::SyncUpdateConfig(_)
+            | Self::SyncTestConnection { .. }
+            | Self::SyncExportSnapshot { .. }
+            | Self::SyncImportSnapshot { .. }
+            | Self::SaveRouterConfig(_)
+            | Self::UpdateProviderModelsSelection(_)
+            | Self::UpdateProviderCustomModels(_)
+            | Self::SetProviderProtocol(_)
+            | Self::SaveModelPolicy(_)
+            | Self::SetWebSearchMode(_)
+            | Self::LoadNetworkConfig
+            | Self::SaveNetworkConfig(_)
+            | Self::TestNetworkProxy { .. }
+            | Self::LoadLogFiles
+            | Self::LoadLogTail { .. }
+            | Self::LoadPluginUi(_)
+            | Self::LoadMcpCuratedMeta(_)
+            | Self::LoadSkillsCuratedMeta(_)
+            | Self::LoadProtocolMeta { .. }
+            | Self::LoadCustomProviderPresets(_)
+            | Self::InvokePluginAction { .. }
+            | Self::SkillsBatchInstall { .. } => CommandScope::ContextScoped,
+        }
+    }
 }
 
 #[derive(Debug)]

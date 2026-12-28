@@ -37,8 +37,8 @@
 
 ### 接入第一款 AI 工具
 
-1. **安装工具适配器。** 打开「插件管理 → 插件市场」，按需选择正在使用的 AI 工具适配器，核对申请的权限后确认安装。
-2. **打开接管开关。** 打开「AI 工具 → 工具配置」，打开「接管」开关即立即写入并持续自动同步，关掉开关会恢复原文件；全局上下文上限、默认联网搜索方式与默认接入策略统一在「AI 工具 → 默认策略」设置。每次写入前都会备份原文件并保留原有的注释与格式，可在「变更记录」中随时还原。没打开开关的 AI 工具不会被改动，插件更新后也一样。
+1. **添加模型供应商。** 打开「供应商」页，从官方插件市场安装所需供应商（安装前核对权限清单），或直接添加自定义中转地址并填写 API 密钥。
+2. **启用接管开关。** 打开「Agent」页，为检测到的 AI 编程工具选择模型并启用接管。首次接管前会预览逐项配置差异，写入前自动备份原文件并保留注释与格式，停用接管后无损还原；未启用的 AI 工具不会被改动。
 
 ## 连接远程 Docker 服务器
 
@@ -52,7 +52,7 @@ docker run -d --name zenpie \
 ```
 
 - **配对码只打印一次。** 首次启动时，若未设置 `ZENPIE_MASTER_KEY`，`zenpie serve` 会自动生成 `/data/master.key`，签发一把**管理密钥**和一把 **AI 调用密钥**，并在 `docker logs zenpie` 里输出一次包含 `zenpie://connect?url=...&key=...` 的连接信息框。
-- **在桌面端直接管理服务器。** 在顶栏点 **`本机 ▾ → + 连接远程服务器…`**，或把配对码粘贴进 `Ctrl/Cmd + K` 命令面板。顶栏可在「本机」与任意「远程服务器」工作区之间切换，直接管理那台机器上的供应商、密钥、路由、插件、MCPs 与日志，本机发出的 AI 请求也可经由它转发。
+- **在桌面端直接管理服务器。** 在「设置」页的远程工作区区域粘贴 `zenpie://connect?...` 配对码，即可在本机与远程工作区之间切换，管理远端供应商、密钥、路由、插件、MCP 与日志，同时将本机 AI 请求转发至该服务器。
 - **随时用命令行管理和轮换密钥。** 在容器内或任意本地服务上执行：
 
 ```bash
@@ -67,7 +67,7 @@ zenpie key rotate <key-id>
 ### 共用模型供应商、轮换密钥，并用一套接口服务所有工具
 
 - **按品牌分组、多密钥池、浏览器登录与本机凭据导入。** 供应商按品牌归类，支持单独启停开关与指定优先上游协议。同一供应商可添加多把密钥按轮询或优先级调度，触发限流自动冷却；同时支持浏览器 OAuth 2.1 PKCE 登录（本机回环自动回调）与经用户路径确认的本机凭据只读导入。模型能力目录由 `tools-model-catalog` 插件按需补全，订阅额度与按量余额统一在「用量与额度」与系统托盘浮窗中查看。
-- **一套统一接口对接各款工具。** 宿主提供 OpenAI Chat（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）、Gemini（`/v1beta/models/...`）以及同格式透传基线接口（`/v1/embeddings`、`/v1/rerank`、`/v1/images/generations`、`/v1/videos`），协议与供应商插件还可动态注册更多端点。入站格式与上游一致时，宿主原样转发字节不做改写；智能选路、备用路线与跨格式互转交给 `router` 和 `protocol` 插件，未安装这两个插件时 `{provider}/{model}` 直连照常可用。在「服务与密钥 → 快速接入代码」一页即可查看统一端点、调用示例、4×4 协议兼容矩阵与兼容策略。
+- **一套统一接口对接各款工具。** 宿主提供 OpenAI Chat（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）、Gemini（`/v1beta/models/...`）以及同格式透传基线接口（`/v1/embeddings`、`/v1/rerank`、`/v1/images/generations`、`/v1/videos`），协议与供应商插件还可动态注册更多端点。入站格式与上游一致时，宿主原样转发字节不做改写；智能选路、回退路由（「供应商 → 回退路由」）与跨格式互转交给 `router` 和 `protocol` 插件，未安装这两个插件时 `{provider}/{model}` 直连照常可用。
 
 ### 按 AI 工具分配 MCPs、技能库与全局规则
 
@@ -75,9 +75,9 @@ zenpie key rotate <key-id>
 - **MCP OAuth 2.1 与按需展开。** 远程 MCP 支持 OAuth 2.1 自动发现（RFC 9728 / RFC 8414）、动态客户端注册（RFC 7591）、浏览器 PKCE 登录及加密令牌自动续期，令牌统一由宿主密钥池加密保管。每项能力可设为常驻或按需加载，工具数量较多时先向 AI 暴露名称与简介，用到再展开完整定义（`zenpie_find_tools` / `zenpie_call_tool` 与 `zenpie-skills`）。
 - **逛精选目录、粘贴导入与全局规则。** 同一页面即可浏览活跃插件提供的精选目录与多技能 Git 仓库，也支持直接粘贴 `mcpServers` JSON、MCP 地址或 `owner/repo` 链接。粘贴内容中的密钥会自动打码，远端技能按提交哈希锁定并在安装前审阅；全局 `AGENTS.md` 指令可在「全局规则」中编辑，并自动同步到已接管的 AI 工具。
 
-### 石墨工作台、实时观测、多代理分流与加密同步
+### 安静原生工作台、实时观测、多代理分流与加密同步
 
-- **安静的石墨界面、实时观测、多代理分流与空闲自动更新。** 默认提供石墨浅色与石墨深色两套配色，并内置多套通过 WCAG AA 对比度校验的主题，支持按需下载开源字体与低占用系统托盘驻留。总览页实时呈现请求的执行阶段（连接、思考、调用工具、回答），完成或客户端取消时顺滑退出且空闲零占用。装上可选的用量统计观察者插件后，可查看响应式额度与指标卡片、请求模型与实际返回模型不一致提醒，以及 `580px` 请求详情抽屉（含 8 分区面积图、全宽 20×10 华夫格与按需脱敏提示词预览）；在托盘浮窗里点任意请求可直达详情。在「设置 → 网络与代理」中可维护多个命名代理网关，按系统功能、模型供应商和 AI 工具分别配置分流策略。Windows、macOS 与原生 Linux 二进制均支持经四重校验的单二进制空闲自动更新：检测到新版本后后台预下载，在网关连续空闲 60 秒且无在途请求或未保存编辑时静默重启生效（可在「设置 → 关于」或 `zenpie update auto` 开关，Docker 镜像默认通过 `ZENPIE_NO_UPDATE=1` 禁用）。
+- **C2 混合架构工作台、实时观测与原生菜单栏。** 主窗口采用中性 OKLCH 浅色/深色工作台（Tauri 2 + React 19 + Tailwind CSS 4），以 12 列像素 Agent 角色与 4×4 Bayer 有序抖动呈现状态变化，空闲态保持 `0% CPU`。日常高频查看与切换由零 WebView 的 macOS 原生 AppKit 菜单栏面板承接（常驻约 `25 MiB`，展示实时路由、输入与缓存命中、多窗口供应商额度及一键切换「今日 / 近 7 天 / 近 30 天」）。主窗口提供 6 个管理页面（**Agent、供应商、工具、实时、用量、设置**）：「实时」页跟踪在途请求阶段、生成速度（TPS）、首字延迟（TTFT）、缓存占比、上下文填充与路由跳转明细；「用量」页提供 4 格 KPI、固定时间槽 `今日 / 近 7 天 / 近 30 天` 趋势图与多维度明细；「设置」页集中管理插件、多代理分流、加密 Git 同步与空闲自动更新（Docker 镜像默认通过 `ZENPIE_NO_UPDATE=1` 禁用）。
 - **用自己的私有 GitHub 仓库全量同步多台电脑。** 你的路由、别名、模型与上下文策略、联网搜索策略、供应商与模型可见性、密钥池拓扑、MCP 配置、中间件与观察者管线、协议配置、期望插件清单、配置方案、全局规则（`AGENTS.md`）、技能清单、本机自建技能、AI 工具同步策略、桌面外观偏好以及可选的远程服务器列表，都会统一同步到你自己的私有仓库。开启凭据同步后，供应商 API 密钥（以及可选的远程服务器密钥）会由独立的 256 位 `SyncKey` 在宿主机端到端加密（`AES-256-GCM` + `HKDF-SHA256`，`enc:sync:v1:`）并写入 `secrets/secrets.enc.json` 一并上传，另一台电脑拉取后再用本机 `MasterKey` 重新封装保存。仅本机主密钥、同步恢复口令、上传令牌、本机网关访问密钥、每款 AI 工具的自动接入密钥、权限信任账本、本机代理配置（`config/network.toml`）、插件二进制、缓存、日志、窗口坐标和原生 AI 工具配置文件留在本地不上传。传输与三方合并规划由 `tools-git-sync` Wasm 插件经 HTTPS 直连 `api.github.com` 完成，有冲突先预览再决定，无需安装系统 `git` 或注册第三方云账号。
 
 ## 总体架构
@@ -85,7 +85,7 @@ zenpie key rotate <key-id>
 | 运行模式 | 职责范围 |
 | --- | --- |
 | **`zenpie --tray`**（`zenpie-desktop`） | 独立常驻托盘进程：只运行原生托盘图标与按需弹出的浮窗/快捷菜单，确保本地 `zenpie serve` 网关运行并处理托盘侧更新；开机自启注册为 `--tray`；点击浮窗入口时拉起或聚焦独立 `zenpie --gui` 进程。macOS 下为 Accessory 模式（仅菜单栏，不占 Dock）。 |
-| **`zenpie --gui`**（`zenpie-desktop`） | 独立主界面进程（macOS Regular 模式，打开时显示 Dock 图标）：运行 `zenpie-agent` 加载本机 `skills` 与 `agent` 插件，管理 `$ZENPIE_SKILLS/**` 下按提交锁定的远端技能与用户自建本地技能，在不破坏原格式的前提下写入工具配置；依据 `zenpie-decl` 声明渲染插件的设置表单、快捷动作与状态视图；顶栏在「本机」与「远程服务器」工作区之间切换；连接本地 `zenpie serve`（未运行时自动拉起）。关闭主窗口即同步保存当前页与窗口位置/最大化状态并退出进程，不停止托盘和网关。 |
+| **`zenpie --gui`**（`zenpie-desktop`） | 独立 Tauri 2 主界面进程（macOS Regular 模式，打开时显示 Dock 图标）：由 Rust 侧 `AppActor` 与 `UiSnapshot` 托管业务状态、8 秒撤销定时与密钥脱敏，调用 `zenpie-agent` 管理本机技能与配置无损差异写入，承载 6 个管理页面（**Agent、供应商、工具、实时、用量、设置**）并连接本地 `zenpie serve`（未运行时自动拉起）。关闭主窗口先同步提交待执行删除再退出进程，彻底回收 WebKit XPC 辅助进程，不停止托盘和网关。 |
 | **`zenpie serve`**（`zenpie-gateway`） | 在 `:3625` 提供 AI 推理接口与 `/mcp`，在 `:3626` 提供带密钥鉴权的管理接口。宿主只保留底层基础能力：动态协议表、`{provider}/{model}` 直连、基于 `enc:v1:` 加密的供应商密钥池，以及同格式零改写透传。路由选路、协议转换、模型目录补全、用量记录与同步合并规划均交由插件承担。 |
 
 ## 插件生态
@@ -95,9 +95,9 @@ zenpie key rotate <key-id>
 
 ## 开发指引
 
-通过 `rustup` 安装 Rust `stable`。PR 检查会执行 `cargo fmt --all --check`、`cargo check --workspace` 与桌面 crate 的 macOS 交叉检查。
+通过 `rustup` 安装 Rust `stable`（`1.100.1+`）并安装 Node.js `22+`（用于构建 `apps/desktop-ui`）。本地快环检查运行 `./scripts/dev.sh check`（文案词表校验、`oxlint`、`tsc -b`、`vite build`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 与全 workspace `cargo nextest`）；PR CI 额外执行 `cargo fmt --all --check`、Linux/Windows 全量测试及 macOS 交叉检查。
 
-本地启动桌面端：`cargo run --locked -p zenpie -- --gui`；仅启动无头后台服务：`cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve`。
+首次启动桌面端前先构建前端产物（`cd apps/desktop-ui && npm ci && npm run build`），再运行 `cargo run --locked -p zenpie -- --gui`；仅启动无头后台服务（零 Node/WebView 依赖）运行 `cargo run --locked -p zenpie --no-default-features -- --home target/dev-gateway serve`。
 
 ## 许可证
 

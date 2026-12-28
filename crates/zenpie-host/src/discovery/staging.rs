@@ -169,6 +169,9 @@ fn validate_sidecar_url(
         && !url.contains(['?', '#', '\\', '%'])
         && url.ends_with(".sha256")
         && let (Ok(api), Ok(sidecar)) = (reqwest::Url::parse(api_url), reqwest::Url::parse(url))
+        && sidecar.username().is_empty()
+        && sidecar.password().is_none()
+        && sidecar.scheme() == api.scheme()
         && api.origin() == sidecar.origin()
         && !sidecar.path().split('/').any(|s| s == "." || s == "..")
     {
@@ -445,8 +448,8 @@ pub async fn resolve_standalone_release(
             resp.status().as_u16()
         )));
     }
-    let bytes = resp
-        .bytes()
+    const MAX_RELEASE_API_BYTES: usize = 4 * 1024 * 1024;
+    let bytes = zenpie_x::http::read_bounded_bytes(resp, MAX_RELEASE_API_BYTES)
         .await
         .map_err(|e| DiscoveryError::Http(e.to_string()))?;
     let rel: StandaloneRelease =

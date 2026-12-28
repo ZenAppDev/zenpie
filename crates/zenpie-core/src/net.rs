@@ -118,9 +118,29 @@ impl reqwest::dns::Resolve for OutboundDns {
     }
 }
 
+#[derive(Debug)]
+struct PublicOnlyDns;
+
+impl reqwest::dns::Resolve for PublicOnlyDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await?
+                .filter(|address| public_destination(address.ip()))
+                .collect();
+            if addrs.is_empty() {
+                return Err(std::io::Error::other("主机未解析到允许的公网地址").into());
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DnsPolicy {
     Filtered,
+    PublicOnly,
     Unrestricted,
 }
 
@@ -138,6 +158,12 @@ pub fn plugin_http_client(
     )
 }
 
+/// Builds an HTTP client whose DNS resolver rejects loopback, RFC1918 private,
+/// CGNAT, link-local, and ULA destinations (anti-SSRF for untrusted public URLs).
+pub fn public_http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
+    build_http_client(config, DnsPolicy::PublicOnly)
+}
+
 pub fn http_client(config: &NetConfig) -> Result<reqwest::Client, NetError> {
     build_http_client(config, DnsPolicy::Unrestricted)
 }
@@ -147,6 +173,49 @@ fn map_tls_err(err: zenpie_x::tls::TlsError) -> NetError {
         zenpie_x::tls::TlsError::RootCert(msg) => NetError::RootCert(msg),
         zenpie_x::tls::TlsError::Config(msg) => NetError::Tls(msg),
         other => NetError::Tls(other.to_string()),
+    }
+}
+
+pub fn validate_net_config(config: &NetConfig) -> Result<(), NetError> {
+    if !config.extra_roots_pem.is_empty() {
+        let extra_roots: Vec<&[u8]> = config.extra_roots_pem.iter().map(Vec::as_slice).collect();
+        let _ = zenpie_x::tls::validate_pem_roots(&extra_roots, true).map_err(map_tls_err)?;
+    }
+    let resolved = resolve_proxy_for_config(config);
+    let _ = zenpie_x::proxy::try_apply_proxy_to_reqwest(reqwest::Client::builder(), &resolved)
+        .map_err(|e| NetError::Proxy {
+            url: e.url,
+            reason: e.reason,
+        })?;
+    Ok(())
+}
+
+fn resolve_proxy_for_config(
+    config: &NetConfig,
+) -> std::borrow::Cow<'_, zenpie_x::proxy::ResolvedProxy> {
+    if config.no_proxy {
+        std::borrow::Cow::Owned(zenpie_x::proxy::ResolvedProxy::direct())
+    } else if let Some(explicit) = &config.resolved_proxy {
+        std::borrow::Cow::Borrowed(explicit)
+    } else if let Some(net_cfg) = &config.network {
+        std::borrow::Cow::Owned(zenpie_x::proxy::resolve_proxy(
+            net_cfg,
+            config.proxy.as_deref(),
+        ))
+    } else if let Some(url) = config
+        .proxy
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let explicit_cfg = zenpie_x::proxy::NetworkConfig {
+            no_proxy: String::new(),
+            ..zenpie_x::proxy::NetworkConfig::default()
+        };
+        std::borrow::Cow::Owned(zenpie_x::proxy::resolve_proxy(&explicit_cfg, Some(url)))
+    } else {
+        let net_cfg = zenpie_x::proxy::load_default_network_config();
+        std::borrow::Cow::Owned(zenpie_x::proxy::resolve_proxy(&net_cfg, None))
     }
 }
 
@@ -178,37 +247,42 @@ fn build_http_client(
             0 => reqwest::redirect::Policy::none(),
             n => reqwest::redirect::Policy::limited(n),
         });
-    let resolved: std::borrow::Cow<'_, zenpie_x::proxy::ResolvedProxy> = if config.no_proxy {
-        std::borrow::Cow::Owned(zenpie_x::proxy::ResolvedProxy::direct())
-    } else if let Some(explicit) = &config.resolved_proxy {
-        std::borrow::Cow::Borrowed(explicit)
-    } else if let Some(net_cfg) = &config.network {
-        std::borrow::Cow::Owned(zenpie_x::proxy::resolve_proxy(
-            net_cfg,
-            config.proxy.as_deref(),
-        ))
-    } else if let Some(url) = config
-        .proxy
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let explicit_cfg = zenpie_x::proxy::NetworkConfig {
-            no_proxy: String::new(),
-            ..zenpie_x::proxy::NetworkConfig::default()
-        };
-        std::borrow::Cow::Owned(zenpie_x::proxy::resolve_proxy(&explicit_cfg, Some(url)))
-    } else {
-        let net_cfg = zenpie_x::proxy::load_default_network_config();
-        std::borrow::Cow::Owned(zenpie_x::proxy::resolve_proxy(&net_cfg, None))
-    };
+    let resolved = resolve_proxy_for_config(config);
     let (mut builder, _) = zenpie_x::proxy::try_apply_proxy_to_reqwest(builder, &resolved)
         .map_err(|e| NetError::Proxy {
             url: e.url,
             reason: e.reason,
         })?;
-    if dns_policy != DnsPolicy::Unrestricted {
-        builder = builder.dns_resolver(Arc::new(OutboundDns));
+    match dns_policy {
+        DnsPolicy::Filtered => builder = builder.dns_resolver(Arc::new(OutboundDns)),
+        DnsPolicy::PublicOnly => builder = builder.dns_resolver(Arc::new(PublicOnlyDns)),
+        DnsPolicy::Unrestricted => {}
     }
     builder.build().map_err(|e| NetError::Build(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_destination_blocks_loopback_private_and_link_local() {
+        for blocked in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "::1",
+            "fd00::1",
+        ] {
+            let ip: IpAddr = blocked.parse().expect("valid ip");
+            assert!(!public_destination(ip), "{blocked} must not be public");
+        }
+        for allowed in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+            let ip: IpAddr = allowed.parse().expect("valid ip");
+            assert!(public_destination(ip), "{allowed} must be public");
+        }
+    }
 }

@@ -887,22 +887,22 @@ async fn wrap_telemetry_body_inner(
                     if !delivered_completion && tracker.has_sse_completion() {
                         delivered_completion = true;
                     }
-                    if let Some(phase) = tracker.current_phase {
-                        completion.guard.update_phase(
-                            phase,
-                            tracker.active_tool.as_deref(),
-                            tracker.ttft_ms,
-                            tracker.output_tokens_est(),
-                            s.now_ms(),
-                        );
-                    } else if newly_got_ttft {
-                        completion.guard.update_phase(
-                            RequestPhase::Answering,
-                            None,
-                            tracker.ttft_ms,
-                            tracker.output_tokens_est(),
-                            s.now_ms(),
-                        );
+                    let phase_and_tool = tracker
+                        .current_phase
+                        .map(|phase| (phase, tracker.active_tool.as_deref()))
+                        .or_else(|| newly_got_ttft.then_some((RequestPhase::Answering, None)));
+                    if let Some((phase, active_tool)) = phase_and_tool {
+                        completion
+                            .guard
+                            .update_phase(crate::gateway::trace::PhaseUpdate {
+                                phase,
+                                active_tool,
+                                ttft_ms: tracker.ttft_ms,
+                                output_tokens_est: tracker.output_tokens_est(),
+                                input_tokens: tracker.resolved_input_tokens(),
+                                cache_read_tokens: tracker.live_cache_read_tokens(),
+                                now_ms: s.now_ms(),
+                            });
                     }
                 }
                 Err(e) => {

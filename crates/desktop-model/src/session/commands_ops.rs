@@ -415,25 +415,31 @@ pub async fn dispatch_ops_command(
             }
             Err(e) => send_err(tx, format!("重新检测 AI 工具失败：{e}")),
         },
-        Command::SetAutostart(enabled) => match rt.admin.set_autostart(enabled).await {
-            Ok(_) => {
-                let _ = tx.send(Update::Autostart(enabled));
-                send_notice(
-                    tx,
-                    if enabled {
-                        "已开启登录自启（启动系统托盘）"
-                    } else {
-                        "已关闭登录自启"
-                    },
-                );
-            }
-            Err(e) => {
-                if let Ok(info) = rt.admin.system_info().await {
-                    let _ = tx.send(Update::Autostart(info.autostart));
+        Command::SetAutostart(enabled) => {
+            if rt.local_daemon_stopped {
+                send_err(tx, "本地服务已停止，请先启动本地服务后再修改登录自启");
+            } else {
+                match rt.local_admin.set_autostart(enabled).await {
+                    Ok(_) => {
+                        let _ = tx.send(Update::Autostart(enabled));
+                        send_notice(
+                            tx,
+                            if enabled {
+                                "已开启登录自启（启动系统托盘）"
+                            } else {
+                                "已关闭登录自启"
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        if let Ok(info) = rt.local_admin.system_info().await {
+                            let _ = tx.send(Update::Autostart(info.autostart));
+                        }
+                        send_err(tx, e);
+                    }
                 }
-                send_err(tx, e);
             }
-        },
+        }
         Command::SetUpdatePrefs(prefs) => {
             let dto = crate::updater::ota_prefs_to_dto(&prefs);
             match rt.admin.ota_set_prefs(&dto).await {
@@ -528,7 +534,8 @@ pub async fn dispatch_ops_command(
                     } else {
                         &[]
                     };
-                super::views::push_monitor_views(&rt.admin, nodes, tx).await;
+                let is_local = rt.active_workspace.is_local();
+                super::views::push_monitor_views(&rt.admin, is_local, nodes, tx).await;
             }
             Err(e) => send_err(tx, format!("清空用量历史失败：{e}")),
         },
@@ -538,13 +545,6 @@ pub async fn dispatch_ops_command(
 }
 
 async fn dispatch_restart_daemon(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
-    if !rt.active_workspace.is_local() {
-        send_err(
-            tx,
-            "当前正在操作远程服务器；如需重启本地服务，请先切回「本机」工作区",
-        );
-        return;
-    }
     rt.local_connection = InstanceConnectionState::Connecting;
     let _ = tx.send(Update::LocalServiceState {
         state: InstanceConnectionState::Connecting,
@@ -597,13 +597,6 @@ async fn dispatch_restart_daemon(rt: &mut WorkspaceRuntime, tx: &UnboundedSender
 }
 
 async fn dispatch_shutdown_daemon(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
-    if !rt.active_workspace.is_local() {
-        send_err(
-            tx,
-            "当前正在操作远程服务器；如需停止本地服务，请先切回「本机」工作区",
-        );
-        return;
-    }
     let res = if let Some(c) = rt.ctl.take() {
         c.stop().await.map_err(|e| e.to_string())
     } else {
@@ -670,7 +663,11 @@ async fn dispatch_copy_launch_cmd(
 }
 
 async fn dispatch_ota_check(rt: &mut WorkspaceRuntime, tx: &UnboundedSender<Update>) {
-    match rt.admin.ota_check().await {
+    if rt.local_daemon_stopped {
+        send_err(tx, "本地服务已停止，请先启动本地服务后再检查应用更新");
+        return;
+    }
+    match rt.local_admin.ota_check().await {
         Ok(resp) => {
             let snap = crate::updater::ota_snapshot_from_dto(resp.snapshot);
             let feedback = resp
@@ -691,12 +688,16 @@ async fn dispatch_ota_download(
     offer: zenpie_x::ota::ReleaseOffer,
     tx: &UnboundedSender<Update>,
 ) {
+    if rt.local_daemon_stopped {
+        send_err(tx, "本地服务已停止，请先启动本地服务后再下载应用更新");
+        return;
+    }
     let Ok(offer_val) = zenpie_x::json::to_value(offer) else {
         send_err(tx, "序列化更新版本信息失败");
         return;
     };
     match rt
-        .admin
+        .local_admin
         .ota_download(&OtaDownloadRequest { offer: offer_val })
         .await
     {
@@ -711,10 +712,14 @@ async fn dispatch_ota_restart(
     rt: &mut WorkspaceRuntime,
     tx: &UnboundedSender<Update>,
 ) -> CommandFlow {
+    if rt.local_daemon_stopped {
+        send_err(tx, "本地服务已停止，请先启动本地服务后再应用更新");
+        return CommandFlow::Continue;
+    }
     let req = OtaApplyRequest {
         relaunch_mode: Some("gui".into()),
     };
-    match rt.admin.ota_apply(&req).await {
+    match rt.local_admin.ota_apply(&req).await {
         Ok(_) => {
             crate::updater::set_ota_apply_in_progress(true);
             rt.restarting_for_update = true;

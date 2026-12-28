@@ -367,13 +367,6 @@ pub(super) fn normalized_record_to_info(
     }))
 }
 
-fn grant_host(cfg: &mut GatewayConfig, plugin_id: &str, host: &str) {
-    let hosts = cfg.granted_hosts.entry(plugin_id.to_string()).or_default();
-    if !hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
-        hosts.push(host.to_string());
-    }
-}
-
 pub(super) fn upsert_pool_secret(
     cfg: &mut GatewayConfig,
     master_key: &MasterKey,
@@ -546,7 +539,7 @@ pub(crate) fn commit_prepared_upsert(
     }
 
     if let Some(host) = validated_host.filter(|h| !h.is_empty()) {
-        grant_host(cfg, plugin_id, host);
+        crate::gateway::state::grant_host(cfg, plugin_id, host)?;
     }
 
     cfg.plugin_settings
@@ -586,4 +579,82 @@ pub(super) fn commit_prepared_delete(
         .or_default()
         .insert(MODULE.to_string(), next_settings);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_prepared_upsert_validates_and_normalizes_granted_hosts() {
+        let key = MasterKey::from_bytes([7u8; 32]);
+        let mut cfg = GatewayConfig::default();
+        let expected = cfg.settings("mcp-hub", MODULE);
+        let plan = json!({
+            "id": "srv-1",
+            "settings": {"servers": [{"id": "srv-1"}]},
+            "secret_ops": [],
+            "orphan_pools": []
+        });
+
+        let err = commit_prepared_upsert(
+            &mut cfg,
+            &PreparedUpsertCommit {
+                master_key: &key,
+                plugin_id: "mcp-hub",
+                expected_settings: &expected,
+                plan: &plan,
+                header_slots: &[],
+                env_slots: &[],
+                oauth_secret_slot: None,
+                validated_host: Some("*.evil.com"),
+            },
+        );
+        assert!(
+            err.is_err(),
+            "commit_prepared_upsert must reject invalid allow_host patterns"
+        );
+        assert!(cfg.granted_hosts.is_empty());
+
+        // Valid hosts are normalized to lowercase, sorted, and deduped.
+        commit_prepared_upsert(
+            &mut cfg,
+            &PreparedUpsertCommit {
+                master_key: &key,
+                plugin_id: "mcp-hub",
+                expected_settings: &expected,
+                plan: &plan,
+                header_slots: &[],
+                env_slots: &[],
+                oauth_secret_slot: None,
+                validated_host: Some("Zeta.Example.COM"),
+            },
+        )
+        .expect("commit zeta");
+        let expected2 = cfg.settings("mcp-hub", MODULE);
+        commit_prepared_upsert(
+            &mut cfg,
+            &PreparedUpsertCommit {
+                master_key: &key,
+                plugin_id: "mcp-hub",
+                expected_settings: &expected2,
+                plan: &plan,
+                header_slots: &[],
+                env_slots: &[],
+                oauth_secret_slot: None,
+                validated_host: Some("alpha.example.com"),
+            },
+        )
+        .expect("commit alpha");
+        assert_eq!(
+            cfg.granted_hosts.get("mcp-hub").map(Vec::as_slice),
+            Some(
+                [
+                    "alpha.example.com".to_string(),
+                    "zeta.example.com".to_string()
+                ]
+                .as_slice()
+            )
+        );
+    }
 }

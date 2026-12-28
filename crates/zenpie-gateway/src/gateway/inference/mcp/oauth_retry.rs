@@ -640,7 +640,10 @@ pub(super) async fn invoke_mcp_bus_with_oauth_retry(
     retry
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Passes catalog fanout scope and precomputed peer/plugin/media inputs without extra allocation"
+)]
 async fn discover_catalog_fanout(
     s: &Shared,
     agent: Option<&str>,

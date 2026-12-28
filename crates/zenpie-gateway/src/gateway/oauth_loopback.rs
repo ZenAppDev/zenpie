@@ -18,6 +18,7 @@ use zenpie_api::{
 
 use super::Shared;
 use super::admin::{AdminError, AdminResult};
+use super::state::PeerLocality;
 use crate::gateway::Json;
 
 const CALLBACK_SUCCESS_HTML: &str = "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>ZenPie 授权成功</title><style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#0f172a;color:#f8fafc}.card{padding:28px 36px;border-radius:14px;background:#1e293b;box-shadow:0 12px 32px rgba(0,0,0,.35);text-align:center}h1{margin:0 0 8px;font-size:20px}p{margin:0;color:#94a3b8;font-size:14px}</style></head><body><div class=\"card\"><h1>登录成功，请返回 ZenPie</h1><p>授权回调已自动提交，现在可以关闭此浏览器标签页。</p></div></body></html>";
@@ -289,26 +290,29 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
 
 async fn start_route(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Json(req): Json<OAuthLoopbackStartRequest>,
 ) -> AdminResult<OAuthLoopbackStartResponse> {
-    s.require_local_host()?;
+    s.require_local_host(peer)?;
     let resp = s.oauth_loopback.start(&s, req).await?;
     Ok(Json(resp))
 }
 
 async fn poll_route(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Path(id): Path<String>,
 ) -> AdminResult<OAuthLoopbackPollResponse> {
-    s.require_local_host()?;
+    s.require_local_host(peer)?;
     Ok(Json(s.oauth_loopback.poll(&id)?))
 }
 
 async fn cancel_route(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Path(id): Path<String>,
 ) -> AdminResult<serde_json::Value> {
-    s.require_local_host()?;
+    s.require_local_host(peer)?;
     s.oauth_loopback.cancel(&id);
     Ok(Json(json!({"ok": true})))
 }

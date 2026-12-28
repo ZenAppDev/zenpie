@@ -571,7 +571,11 @@ pub(crate) fn load_skill_meta_from_disk(s: &Shared) -> BTreeMap<String, SkillOri
     if let Ok(rd) = std::fs::read_dir(&local_dir) {
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || out.contains_key(&name) || !entry.path().is_dir() {
+            if name.starts_with('.')
+                || name.eq_ignore_ascii_case(zenpie_agent::DYNAMIC_SKILLS_ROUTER_NAME)
+                || out.contains_key(&name)
+                || !entry.path().is_dir()
+            {
                 continue;
             }
             out.insert(

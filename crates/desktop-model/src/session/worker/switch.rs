@@ -14,7 +14,7 @@ use super::super::plugin_sync::{
 use super::super::quota_cache::{QuotaFetchStamp, invalidate_quota_stamp, spawn_quota_refresh};
 use super::super::remote::RemoteHealthEntry;
 use super::super::runtime_views::{
-    active_usage_summary_query, apply_bootstrap_dto, push_runtime_views, push_traces,
+    active_usage_summary_query, apply_bootstrap_dto, push_runtime_views_scoped, push_traces,
     spawn_external_skills_scan, traces_have_forwarded_peer_hop,
 };
 use super::super::views::{
@@ -170,7 +170,7 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
         let (agents_res, snap_res, (_, _, active_inflight), ()) = tokio::join!(
             fetch_agent_rows(&p.admin),
             snapshot(&p.admin, &p.matrix),
-            apply_bootstrap_dto(&p.admin, dto, &p.tx),
+            apply_bootstrap_dto(&p.admin, dto, is_local, &p.tx),
             push_plugins_local(&p.plugins, false, &p.tx),
         );
         if !is_current(&p.workspace_gen, p.ws_gen) {
@@ -258,7 +258,7 @@ pub(super) fn spawn_full_refresh(p: FullRefreshParams) -> tokio::task::JoinHandl
         let (snap_res, agents, (), (), local_peers, ()) = tokio::join!(
             snapshot(&p.admin, &p.matrix),
             fetch_agent_rows(&p.admin),
-            push_runtime_views(&p.admin, &p.tx),
+            push_runtime_views_scoped(&p.admin, p.is_local, &p.tx),
             push_plugins_local(&p.plugins, false, &p.tx),
             async {
                 if p.is_local {

@@ -6,6 +6,44 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
+/// Environment variables that inject shared libraries, shell startup hooks, or runtime code into
+/// spawned child processes (stdio MCP servers, unpacked bundles).
+pub fn is_dangerous_child_env_var(name: &str) -> bool {
+    let upper = name.trim().to_ascii_uppercase();
+    if upper.starts_with("DYLD_") {
+        return true;
+    }
+    matches!(
+        upper.as_str(),
+        "LD_PRELOAD"
+            | "LD_AUDIT"
+            | "LD_LIBRARY_PATH"
+            | "LD_DEBUG"
+            | "LD_DYNAMIC_WEAK"
+            | "LD_ORIGIN_PATH"
+            | "LD_PROFILE"
+            | "GCONV_PATH"
+            | "HOSTALIASES"
+            | "BASH_ENV"
+            | "ENV"
+            | "ZDOTDIR"
+            | "IFS"
+            | "PROMPT_COMMAND"
+            | "SHELLOPTS"
+            | "BASHOPTS"
+            | "NODE_OPTIONS"
+            | "PYTHONSTARTUP"
+            | "PERL5OPT"
+            | "RUBYOPT"
+            | "JAVA_TOOL_OPTIONS"
+            | "_JAVA_OPTIONS"
+            | "JDK_JAVA_OPTIONS"
+            | "DOTNET_STARTUP_HOOKS"
+            | "COR_PROFILER"
+            | "CORECLR_PROFILER"
+    )
+}
+
 pub fn read_unix_paths_files(paths_file: Option<&Path>, paths_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut read_file = |file: &Path| {

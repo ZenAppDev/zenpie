@@ -155,6 +155,8 @@ async fn proxy_inner(
         ttft_ms: None,
         active_tool: None,
         output_tokens_est: None,
+        input_tokens: None,
+        cache_read_tokens: None,
     });
     {
         let (s_c, req_id_c, ag_c, key_c, proto_c, sec_c) = (

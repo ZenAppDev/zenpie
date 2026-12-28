@@ -208,18 +208,29 @@ pub fn build_live_overview(
     }
 }
 
-pub async fn push_runtime_views(admin: &AdminClient, tx: &UnboundedSender<Update>) {
+pub async fn push_runtime_views_scoped(
+    admin: &AdminClient,
+    is_local: bool,
+    tx: &UnboundedSender<Update>,
+) {
     let summary_query = active_usage_summary_query();
     if let Ok(dto) = admin
         .workspace_bootstrap(summary_query.range.as_deref(), summary_query.tz_offset_mins)
         .await
     {
-        let _ = apply_bootstrap_dto(admin, dto, tx).await;
+        let _ = apply_bootstrap_dto(admin, dto, is_local, tx).await;
     }
+}
+
+pub async fn push_runtime_views(admin: &AdminClient, tx: &UnboundedSender<Update>) {
+    // Only workspace-scoped views are safe without an explicit locality flag; App-Local state
+    // (OTA, autostart, CLI, sync) is already populated by local bootstrap/switch.
+    push_runtime_views_scoped(admin, false, tx).await;
 }
 
 pub async fn push_monitor_views(
     admin: &AdminClient,
+    is_local: bool,
     nodes: &[DesktopNodeRecord],
     tx: &UnboundedSender<Update>,
 ) -> Option<BTreeSet<String>> {
@@ -231,7 +242,7 @@ pub async fn push_monitor_views(
         .ok()?;
     let need_peer_enrichment =
         traces_query.is_none() && !nodes.is_empty() && traces_have_forwarded_peer_hop(&dto.traces);
-    let active_ids = apply_monitor_dto(dto, tx);
+    let active_ids = apply_monitor_dto(dto, is_local, tx);
     if let Some(q) = traces_query.as_ref() {
         let _ = tx.send(Update::Traces(fetch_filtered_traces(admin, q).await));
     } else if need_peer_enrichment {

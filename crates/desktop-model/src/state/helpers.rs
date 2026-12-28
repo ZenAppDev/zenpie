@@ -34,6 +34,10 @@ pub struct ApprovalLoadingContext {
     pub host: PluginHost,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "ApprovalModalState is held in a single transient UI modal slot"
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalModalState {
     Loading(ApprovalLoadingContext),

@@ -261,6 +261,33 @@ impl Shared {
                 "仓库地址 {repo} 必须是 https 地址"
             )));
         }
+        if let Some(api_raw) = release_api_url {
+            let api = reqwest::Url::parse(api_raw.trim())
+                .map_err(|_| GatewayError::Invalid("release_api_url 格式不合法".into()))?;
+            if !api.username().is_empty() || api.password().is_some() {
+                return Err(GatewayError::Invalid(
+                    "release_api_url 不允许包含凭据".into(),
+                ));
+            }
+            if !self.dev_network {
+                if api.scheme() != "https" {
+                    return Err(GatewayError::Invalid(
+                        "release_api_url 必须是 https 地址".into(),
+                    ));
+                }
+                let host = api.host_str().unwrap_or_default().to_ascii_lowercase();
+                if host == "localhost"
+                    || host
+                        .trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| !zenpie_core::net::public_destination(ip))
+                {
+                    return Err(GatewayError::Invalid(
+                        "release_api_url 不能指向本机或内网地址".into(),
+                    ));
+                }
+            }
+        }
         let http = self.http_client();
         let (tag, download_url, expected_sha) =
             discovery::resolve_standalone_release(&http, repo, release_api_url)
@@ -715,7 +742,7 @@ impl Shared {
                 continue;
             };
             let diff = self.preview_with_force(&id, None, false).await?;
-            if diff.requires_individual_confirmation {
+            if diff.requires_individual_confirmation || diff.kind_escalated {
                 self.discard_staged(&id);
                 needs_review.push(
                     json!({"id": id, "added": diff.added, "kind_escalated": diff.kind_escalated}),
@@ -1017,7 +1044,27 @@ async fn install_recommended_route(
     State(s): State<Arc<Shared>>,
     Json(req): Json<zenpie_api::InstallRecommendedRequest>,
 ) -> R<Value> {
-    Ok(Json(
-        super::recommended::install_recommended_plugins(&s, &req.ids).await,
-    ))
+    if let Some(reason) = super::recommended::first_disallowed_recommended_id(&req.ids) {
+        return Err(AdminError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "recommended_not_allowed",
+            reason,
+        ));
+    }
+    let result = super::recommended::install_recommended_plugins(&s, &req.ids).await;
+    if result.get("ok").and_then(Value::as_bool) == Some(false) {
+        let reason = result
+            .get("failed")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|item| item.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("核心推荐插件未通过安全策略校验，请先交互式预览并手动确认安装");
+        return Err(AdminError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "recommended_confirmation_required",
+            reason,
+        ));
+    }
+    Ok(Json(result))
 }

@@ -88,17 +88,14 @@ fn remove_empty_dirs(dirs: &[PathBuf]) {
 }
 
 pub(super) fn is_symlink_or_junction(_path: &Path, meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        (meta.file_attributes() & 0x0400) != 0
+        meta.file_type().is_symlink() || (meta.file_attributes() & 0x0400) != 0
     }
     #[cfg(not(windows))]
     {
-        false
+        meta.file_type().is_symlink()
     }
 }
 

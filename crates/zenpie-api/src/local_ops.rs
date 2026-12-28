@@ -7,71 +7,36 @@ use serde_json::{Map, Value};
 use crate::{ProviderFinishRequest, redacted};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompanionFieldSpec {
-    pub field: String,
-    pub suffix: String,
-    pub manifest_path: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum LocalSourceKind {
-    JsonFile {
-        companion_from_field: Option<CompanionFieldSpec>,
-    },
-    SqliteKv {
-        table: String,
-        key_column: String,
-        value_column: String,
-        keys: Vec<String>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbedLocalSource {
     pub id: String,
     pub label: String,
     pub description: Option<String>,
-    pub kind: LocalSourceKind,
-    pub declared_path: String,
-    pub allowed_paths: Vec<String>,
-    pub detected_path: Option<PathBuf>,
-    pub fallback_display_path: Option<String>,
+    pub detected: bool,
+    pub display_path: String,
+    pub read_scope_hint: String,
 }
 
 impl ProbedLocalSource {
     pub fn is_detected(&self) -> bool {
-        self.detected_path.is_some()
+        self.detected
     }
 
     pub fn display_path(&self) -> String {
-        self.detected_path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .or_else(|| self.fallback_display_path.clone())
-            .unwrap_or_else(|| "未配置本机路径".into())
+        if self.display_path.is_empty() {
+            "未配置本机路径".into()
+        } else {
+            self.display_path.clone()
+        }
     }
 
     pub fn read_scope_hint(&self) -> String {
-        match &self.kind {
-            LocalSourceKind::JsonFile {
-                companion_from_field: Some(c),
-            } => format!(
-                "仅读取该 JSON 文件及同目录下按 `{}` 关联的 `*{}` 注册文件",
-                c.field, c.suffix
-            ),
-            LocalSourceKind::JsonFile {
-                companion_from_field: None,
-            } => "仅读取该 JSON 文件，不会扫描目录或读取其他应用数据".into(),
-            LocalSourceKind::SqliteKv { keys, .. } => {
-                format!("仅以只读模式读取指定的 {} 个键", keys.len())
-            }
-        }
+        self.read_scope_hint.clone()
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProbedLocalImport {
+    pub session_id: String,
     pub sources: Vec<ProbedLocalSource>,
     #[serde(default)]
     pub allow_manual_paste: bool,
@@ -85,13 +50,15 @@ impl ProbedLocalImport {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct LocalImportProbeRequest {
+    pub plugin_id: String,
     pub authorize_response: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderFinishLocalImportRequest {
     pub req: ProviderFinishRequest,
-    pub source: ProbedLocalSource,
+    pub session_id: String,
+    pub source_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

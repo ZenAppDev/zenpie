@@ -86,7 +86,7 @@ impl Default for AgentSyncPolicy {
             hidden_models: Vec::new(),
             picked_models: None,
             tier_rows_hidden: false,
-            yolo_mode: true,
+            yolo_mode: false,
             commit_attribution: None,
             tier_models: BTreeMap::new(),
         }
@@ -309,6 +309,35 @@ pub struct AgentProbePendingResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AgentPreviewChangesRequest {
+    pub policy: AgentSyncPolicy,
+    #[serde(default)]
+    pub applied: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AgentFileChangeDto {
+    pub path: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill: Option<String>,
+    #[serde(default)]
+    pub is_binary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AgentPreviewChangesResponse {
+    pub agent: String,
+    pub changes: Vec<AgentFileChangeDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AgentRollbackRequest {
     pub snapshot: String,
 }
@@ -413,6 +442,18 @@ pub struct AdoptExternalSkillResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportSkillFilesRequest {
+    pub desired_id: String,
+    pub files: BTreeMap<String, Vec<u8>>,
+    #[serde(default)]
+    pub conflict_policy: AdoptConflictPolicy,
+    #[serde(default)]
+    pub targets: Targets,
+    #[serde(default = "default_adopt_load_mode")]
+    pub load_mode: LoadMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ExternalSkillCleanupRequest {
     RemoveBrokenLink { path: PathBuf },
@@ -514,4 +555,18 @@ pub struct SkillsBatchInstallRequest {
 pub struct SkillsBatchInstallResponse {
     pub installed: Vec<String>,
     pub failed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SkillsWarningsRequest {
+    pub discovery_id: String,
+    #[serde(default)]
+    pub skills: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SkillsSummariesRequest {
+    pub discovery_id: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
 }

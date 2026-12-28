@@ -291,7 +291,10 @@ impl WsMux {
         Ok(rx)
     }
 
-    #[allow(clippy::type_complexity)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "Returns the internal request-id, outbound channel, pending map, and response receiver tuple"
+    )]
     fn begin_request(
         &self,
     ) -> Option<(

@@ -9,13 +9,15 @@ use serde_json::{Value, json};
 use zenpie_agent::skills_discovery::{RepositorySkills, Review};
 use zenpie_api::{
     AdoptExternalSkillRequest, AdoptExternalSkillResult, ExternalSkill,
-    ExternalSkillCleanupRequest, RepositorySkillsDto, SearchPage, SkillFindingDto, SkillReviewDto,
-    SkillsBatchInstallRequest, SkillsBatchInstallResponse, SkillsConfirmRequest,
-    SkillsDiscoverRequest, SkillsReviewRequest, SkillsSearchRequest, paths,
+    ExternalSkillCleanupRequest, ImportSkillFilesRequest, RepositorySkillsDto, SearchPage,
+    SkillFindingDto, SkillReviewDto, SkillsBatchInstallRequest, SkillsBatchInstallResponse,
+    SkillsConfirmRequest, SkillsDiscoverRequest, SkillsReviewRequest, SkillsSearchRequest,
+    SkillsSummariesRequest, SkillsWarningsRequest, paths,
 };
 
 use super::Shared;
 use super::admin::{AdminError, AdminResult};
+use super::state::PeerLocality;
 use crate::gateway::Json;
 
 const MAX_CACHED_SESSIONS: usize = 32;
@@ -116,15 +118,21 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
         .route(paths::SKILLS_EXTERNAL, get(scan_external))
         .route(paths::SKILLS_EXTERNAL_ADOPT, post(adopt_external))
         .route(paths::SKILLS_EXTERNAL_CLEANUP, post(cleanup_external))
+        .route(paths::SKILLS_IMPORT_FILES, post(import_skill_files))
         .route(paths::SKILLS_SEARCH, post(search_skills))
         .route(paths::SKILLS_DISCOVER, post(discover_skills))
         .route(paths::SKILLS_REVIEW, post(review_skill))
         .route(paths::SKILLS_CONFIRM, post(confirm_skill))
         .route(paths::SKILLS_BATCH_INSTALL, post(batch_install_skills))
+        .route(paths::SKILLS_WARNINGS, post(skill_warnings))
+        .route(paths::SKILLS_SUMMARIES, post(skill_summaries))
 }
 
-async fn scan_external(State(s): State<Arc<Shared>>) -> AdminResult<Vec<ExternalSkill>> {
-    let host = s.require_local_host()?;
+async fn scan_external(
+    State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
+) -> AdminResult<Vec<ExternalSkill>> {
+    let host = s.require_local_host(peer)?;
     let res = tokio::task::spawn_blocking(move || host.scan_external_skills())
         .await
         .map_err(|e| {
@@ -135,10 +143,25 @@ async fn scan_external(State(s): State<Arc<Shared>>) -> AdminResult<Vec<External
 
 async fn adopt_external(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Json(req): Json<AdoptExternalSkillRequest>,
 ) -> AdminResult<AdoptExternalSkillResult> {
-    let host = s.require_local_host()?;
+    let host = s.require_local_host(peer)?;
     let out = tokio::task::spawn_blocking(move || host.adopt_external_skill(req))
+        .await
+        .map_err(|e| AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string()))?
+        .map_err(host_err)?;
+    s.emit("skills.changed", json!({"adopted": out.id}));
+    Ok(Json(out))
+}
+
+async fn import_skill_files(
+    State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
+    Json(req): Json<ImportSkillFilesRequest>,
+) -> AdminResult<AdoptExternalSkillResult> {
+    let host = s.require_local_host(peer)?;
+    let out = tokio::task::spawn_blocking(move || host.import_skill_files(req))
         .await
         .map_err(|e| AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string()))?
         .map_err(host_err)?;
@@ -148,9 +171,10 @@ async fn adopt_external(
 
 async fn cleanup_external(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Json(req): Json<ExternalSkillCleanupRequest>,
 ) -> AdminResult<Value> {
-    let host = s.require_local_host()?;
+    let host = s.require_local_host(peer)?;
     let res = tokio::task::spawn_blocking(move || match req {
         ExternalSkillCleanupRequest::RemoveBrokenLink { path } => host
             .remove_broken_external_link(&path)
@@ -171,9 +195,10 @@ async fn cleanup_external(
 
 async fn search_skills(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Json(req): Json<SkillsSearchRequest>,
 ) -> AdminResult<Option<SearchPage>> {
-    let host = s.require_local_host()?;
+    let host = s.require_local_host(peer)?;
     let page = host
         .search_skills(&req.query, req.force)
         .await
@@ -183,9 +208,10 @@ async fn search_skills(
 
 async fn discover_skills(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Json(req): Json<SkillsDiscoverRequest>,
 ) -> AdminResult<RepositorySkillsDto> {
-    let host = s.require_local_host()?;
+    let host = s.require_local_host(peer)?;
     let repo = host
         .discover_skills(&req.repository, req.skill.as_deref())
         .await
@@ -205,9 +231,10 @@ async fn discover_skills(
 
 async fn review_skill(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Json(req): Json<SkillsReviewRequest>,
 ) -> AdminResult<SkillReviewDto> {
-    let host = s.require_local_host()?;
+    let host = s.require_local_host(peer)?;
     let repo = s
         .skills_sessions
         .get_discovery(&req.discovery_id)
@@ -229,9 +256,10 @@ async fn review_skill(
 
 async fn confirm_skill(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Json(req): Json<SkillsConfirmRequest>,
 ) -> AdminResult<Value> {
-    let host = s.require_local_host()?;
+    let host = s.require_local_host(peer)?;
     let review = s
         .skills_sessions
         .take_review(&req.review_id)
@@ -257,9 +285,10 @@ async fn confirm_skill(
 
 async fn batch_install_skills(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Json(req): Json<SkillsBatchInstallRequest>,
 ) -> AdminResult<SkillsBatchInstallResponse> {
-    let host = s.require_local_host()?;
+    let host = s.require_local_host(peer)?;
     let repo = s
         .skills_sessions
         .get_discovery(&req.discovery_id)
@@ -294,4 +323,28 @@ async fn batch_install_skills(
         );
     }
     Ok(Json(SkillsBatchInstallResponse { installed, failed }))
+}
+
+async fn skill_warnings(
+    State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
+    Json(req): Json<SkillsWarningsRequest>,
+) -> AdminResult<BTreeMap<String, Vec<String>>> {
+    let host = s.require_local_host(peer)?;
+    let Some(repo) = s.skills_sessions.get_discovery(&req.discovery_id) else {
+        return Ok(Json(BTreeMap::new()));
+    };
+    Ok(Json(host.skill_warnings(&repo, &req.skills).await))
+}
+
+async fn skill_summaries(
+    State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
+    Json(req): Json<SkillsSummariesRequest>,
+) -> AdminResult<BTreeMap<String, String>> {
+    let host = s.require_local_host(peer)?;
+    let Some(repo) = s.skills_sessions.get_discovery(&req.discovery_id) else {
+        return Ok(Json(BTreeMap::new()));
+    };
+    Ok(Json(host.skill_summaries(&repo, &req.paths).await))
 }

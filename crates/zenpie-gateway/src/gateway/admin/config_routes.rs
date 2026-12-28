@@ -172,8 +172,28 @@ pub(super) async fn test_network(
         .map(str::trim)
         .filter(|u| !u.is_empty())
         .unwrap_or("https://api.github.com");
-    if !(test_url.starts_with("http://") || test_url.starts_with("https://")) {
+    let parsed_test =
+        reqwest::Url::parse(test_url).map_err(|_| bad_req("测试地址不是合法的 http/https 链接"))?;
+    if !matches!(parsed_test.scheme(), "http" | "https") {
         return Err(bad_req("测试地址必须以 http:// 或 https:// 开头"));
+    }
+    if !parsed_test.username().is_empty() || parsed_test.password().is_some() {
+        return Err(bad_req("测试地址不能包含用户名或密码"));
+    }
+    if !s.dev_network {
+        let host = parsed_test
+            .host_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if host.is_empty()
+            || host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| !zenpie_core::net::public_destination(ip))
+        {
+            return Err(bad_req("测试地址不能指向本机或内网地址"));
+        }
     }
     let has_override = req.target.is_some()
         || req
@@ -529,25 +549,8 @@ pub(super) async fn put_grants(
     Path(id): Path<String>,
     Json(req): Json<GrantsReq>,
 ) -> AdminResult<Value> {
-    let mut hosts: Vec<String> = req
-        .hosts
-        .iter()
-        .map(|h| h.trim().to_ascii_lowercase())
-        .collect();
-    if let Some(bad) = hosts.iter().find(|h| !zenpie_host::valid_allow_host(h)) {
-        return Err(bad_req(format!(
-            "主机名 {bad} 不合法：只写主机名，不带 scheme、端口或路径"
-        )));
-    }
-    hosts.sort();
-    hosts.dedup();
-    s.mutate_config("plugin.granted_hosts", |cfg| {
-        if hosts.is_empty() {
-            cfg.granted_hosts.remove(&id);
-        } else {
-            cfg.granted_hosts.insert(id.clone(), hosts.clone());
-        }
-        Ok(())
+    let hosts = s.mutate_config("plugin.granted_hosts", |cfg| {
+        crate::gateway::state::set_granted_hosts(cfg, &id, &req.hosts)
     })?;
     Ok(Json(json!({"ok": true, "hosts": hosts})))
 }
@@ -578,70 +581,25 @@ pub(super) fn router_to_dto(cfg: &RouterConfig) -> RouterConfigDto {
     dto
 }
 
-pub(super) fn router_from_dto(dto: RouterConfigDto) -> RouterConfig {
-    let mut cfg: RouterConfig = convert_json(&dto).unwrap_or_default();
-    for r in &mut cfg.routes {
-        r.display_name = r.display_name.as_deref().and_then(trim_non_empty);
-        r.max_context_tokens = r.max_context_tokens.filter(|&v| v > 0);
-        r.allow_cross_zone_fallback = false;
-        r.reasoning_efforts = provider_models::normalize_effort_list(&r.reasoning_efforts);
-        for c in &mut r.candidates {
-            c.allow_cross_zone_fallback = None;
-        }
-    }
-    cfg.disabled_direct_models = cfg
-        .disabled_direct_models
-        .into_iter()
-        .filter_map(|s| trim_non_empty(&s))
-        .collect();
-    cfg
-}
-
 pub(super) async fn get_router(State(s): State<Arc<Shared>>) -> Json<RouterConfigDto> {
     Json(router_to_dto(
         &crate::gateway::state::effective_router_config(&s),
     ))
 }
 
-pub(super) fn validate_router_dto(dto: &RouterConfigDto) -> Result<(), AdminError> {
-    for route in &dto.routes {
-        let ctx = format!("路由 `{}`", route.name);
-        for raw in &route.reasoning_efforts {
-            validate_effort(&ctx, raw.trim())?;
-        }
-    }
-    Ok(())
-}
-
 pub(super) async fn put_router(
     State(s): State<Arc<Shared>>,
     Json(req): Json<RouterConfigDto>,
 ) -> AdminResult<Value> {
-    validate_router_dto(&req)?;
-    let mut router_cfg = router_from_dto(req);
+    let router_cfg: RouterConfig = convert_json(&req).map_err(|e| bad_req(e.to_string()))?;
     let active_router = s.bus.active(Slot::Router);
     s.mutate_config("router.updated", |cfg| {
-        for next_route in &mut router_cfg.routes {
-            if let Some(prev_route) = cfg.router.routes.iter().find(|r| r.name == next_route.name) {
-                next_route.allow_cross_zone_fallback = prev_route.allow_cross_zone_fallback;
-                for next_cand in &mut next_route.candidates {
-                    if let Some(prev_cand) = prev_route.candidates.iter().find(|c| {
-                        c.target == next_cand.target
-                            && c.plugin == next_cand.plugin
-                            && c.provider == next_cand.provider
-                            && c.peer_id == next_cand.peer_id
-                            && c.model == next_cand.model
-                    }) {
-                        next_cand.allow_cross_zone_fallback = prev_cand.allow_cross_zone_fallback;
-                    }
-                }
-            }
-        }
-        provider_models::store_router_config(
-            cfg,
-            active_router.as_ref().map(|r| r.plugin_id.as_str()),
-            router_cfg,
-        );
+        let pids: Vec<&str> = active_router
+            .as_ref()
+            .map(|r| r.plugin_id.as_str())
+            .into_iter()
+            .collect();
+        crate::gateway::state::apply_router_config(cfg, &pids, router_cfg)?;
         Ok(())
     })?;
     s.emit("router.changed", json!({"source": "admin"}));
@@ -750,4 +708,78 @@ pub(super) async fn flush_observer(
         .await
         .map(Json)
         .map_err(|msg| AdminError::new(StatusCode::NOT_FOUND, "not_found", msg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::state::test_support::new_test_gateway;
+    use zenpie_core::router::RouteGroupConfig;
+
+    #[tokio::test]
+    async fn put_router_and_put_grants_use_centralized_policy_helpers() {
+        let gw = new_test_gateway("config-routes-b3-b4", false);
+        gw.shared
+            .mutate_config("seed", |cfg| {
+                cfg.router.routes = vec![RouteGroupConfig {
+                    name: "keep-cz".into(),
+                    allow_cross_zone_fallback: true,
+                    ..Default::default()
+                }];
+                Ok(())
+            })
+            .expect("seed");
+
+        let dto: RouterConfigDto = serde_json::from_value(json!({
+            "routes": [
+                {"name": "keep-cz", "allow_cross_zone_fallback": false, "candidates": []},
+                {"name": "new-cz", "allow_cross_zone_fallback": true, "candidates": []}
+            ],
+            "aliases": {}
+        }))
+        .expect("dto");
+        put_router(State(Arc::clone(&gw.shared)), Json(dto))
+            .await
+            .expect("put_router");
+        let cfg = gw.shared.config();
+        assert!(
+            cfg.router
+                .routes
+                .iter()
+                .find(|r| r.name == "keep-cz")
+                .is_some_and(|r| r.allow_cross_zone_fallback)
+        );
+        assert!(
+            cfg.router
+                .routes
+                .iter()
+                .find(|r| r.name == "new-cz")
+                .is_some_and(|r| !r.allow_cross_zone_fallback)
+        );
+
+        assert!(
+            put_grants(
+                State(Arc::clone(&gw.shared)),
+                Path("provider-a".into()),
+                Json(GrantsReq {
+                    hosts: vec!["*.evil.com".into()]
+                }),
+            )
+            .await
+            .is_err()
+        );
+        put_grants(
+            State(Arc::clone(&gw.shared)),
+            Path("provider-a".into()),
+            Json(GrantsReq {
+                hosts: vec!["API.Example.COM".into(), "api.example.com".into()],
+            }),
+        )
+        .await
+        .expect("valid put_grants");
+        assert_eq!(
+            gw.shared.config().granted_hosts.get("provider-a"),
+            Some(&vec!["api.example.com".to_string()])
+        );
+    }
 }

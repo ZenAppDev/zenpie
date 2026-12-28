@@ -27,7 +27,7 @@ use super::remote::{
 };
 use super::views::{
     fetch_agent_rows, list_local_only_log_files, load_managed_nodes, load_workspace_log_files,
-    push_global_rules, push_monitor_views, push_runtime_views, snapshot,
+    push_global_rules, push_monitor_views, push_runtime_views_scoped, snapshot,
     spawn_external_skills_scan,
 };
 use super::{Command, InstanceConnectionState, SessionWakeSlot, Update, WorkspaceTarget};
@@ -329,6 +329,16 @@ impl WorkspaceRuntime {
     }
 }
 
+fn resolve_daemon_bin_path(
+    env_override: Option<std::ffi::OsString>,
+    current_exe: PathBuf,
+) -> PathBuf {
+    env_override
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or(current_exe)
+}
+
 pub async fn run(
     mut commands: UnboundedReceiver<Command>,
     tx: &UnboundedSender<Update>,
@@ -342,7 +352,7 @@ pub async fn run(
     ));
     let fallback_logs_dir = zenpie_x::dirs::Dirs::resolve(None).ok().map(|d| d.logs);
 
-    let daemon_path = exe;
+    let daemon_path = resolve_daemon_bin_path(std::env::var_os("ZENPIE_DAEMON_BIN"), exe);
     let mut start_attempt: u32 = 0;
     let ctl = loop {
         match DaemonCtl::start(&DaemonOptions::new(daemon_path.clone())).await {
@@ -474,7 +484,7 @@ pub async fn run(
     }
     spawn_external_skills_scan(&rt.admin, tx);
     push_plugins_local(&rt.plugins, false, tx).await;
-    push_runtime_views(&rt.admin, tx).await;
+    push_runtime_views_scoped(&rt.admin, true, tx).await;
     let init_gen = rt.current_gen();
     spawn_quota_refresh(
         rt.admin.clone(),
@@ -686,6 +696,7 @@ pub async fn run(
                         if !throttled && rt.pending_monitor_task.is_none() {
                             rt.last_monitor_at = Some(now);
                             let ws_gen = rt.current_gen();
+                            let is_local = rt.active_workspace.is_local();
                             let (admin, trace_nodes) = (rt.admin.clone(), rt.trace_nodes_slice().to_vec());
                             let (tx_c, bg_tx, q_in, q_last, wgen) = (
                                 tx.clone(),
@@ -695,7 +706,7 @@ pub async fn run(
                                 Arc::clone(&rt.workspace_gen),
                             );
                             rt.pending_monitor_task = Some(tokio::spawn(async move {
-                                let ids = push_monitor_views(&admin, &trace_nodes, &tx_c).await;
+                                let ids = push_monitor_views(&admin, is_local, &trace_nodes, &tx_c).await;
                                 if wgen.load(Ordering::Acquire) == ws_gen {
                                     spawn_quota_refresh(admin, tx_c, q_in, q_last, (wgen, ws_gen), false, false);
                                     let _ = bg_tx.send(BgWorkerMsg::MonitorFinished { ws_gen, active_inflight: ids });
@@ -704,15 +715,20 @@ pub async fn run(
                         }
                     }
                     SseAction::Ota => {
-                        if let Ok(dto) = zenpie_x::json::from_value::<zenpie_api::OtaSnapshotDto>(e.data) {
+                        if rt.active_workspace.is_local()
+                            && let Ok(dto) =
+                                zenpie_x::json::from_value::<zenpie_api::OtaSnapshotDto>(e.data)
+                        {
                             let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(dto)));
                         }
                     }
                     SseAction::OtaApplying => {
-                        crate::updater::set_ota_apply_in_progress(true);
-                        rt.restarting_for_update = true;
-                        let _ = tx.send(Update::QuitApp);
-                        break;
+                        if rt.active_workspace.is_local() {
+                            crate::updater::set_ota_apply_in_progress(true);
+                            rt.restarting_for_update = true;
+                            let _ = tx.send(Update::QuitApp);
+                            break;
+                        }
                     }
                     SseAction::Peers => {
                         if rt.active_workspace.is_local() {
@@ -724,7 +740,10 @@ pub async fn run(
                         }
                     }
                     SseAction::Logs => {
-                        if let Some(ids) = push_monitor_views(&rt.admin, rt.trace_nodes_slice(), tx).await {
+                        let is_local = rt.active_workspace.is_local();
+                        if let Some(ids) =
+                            push_monitor_views(&rt.admin, is_local, rt.trace_nodes_slice(), tx).await
+                        {
                             active_inflight_ids = ids;
                         }
                         let _ = tx.send(Update::LogFiles(load_workspace_log_files(&rt.admin, rt.active_local_logs_dir()).await));
@@ -769,4 +788,29 @@ pub async fn run(
 
     drain_pending_shutdown_commands(&rt.config_dir, &mut rt.closing_for_tray, &mut commands);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use super::resolve_daemon_bin_path;
+
+    #[test]
+    fn daemon_bin_prefers_non_empty_env_and_falls_back_to_current_exe() {
+        let fallback = PathBuf::from("/app/zenpie");
+        assert_eq!(
+            resolve_daemon_bin_path(
+                Some(OsString::from("/custom/zenpie-daemon")),
+                fallback.clone()
+            ),
+            PathBuf::from("/custom/zenpie-daemon")
+        );
+        assert_eq!(
+            resolve_daemon_bin_path(Some(OsString::new()), fallback.clone()),
+            fallback
+        );
+        assert_eq!(resolve_daemon_bin_path(None, fallback.clone()), fallback);
+    }
 }

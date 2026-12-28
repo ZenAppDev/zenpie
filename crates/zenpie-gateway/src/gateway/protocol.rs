@@ -219,7 +219,8 @@ async fn invoke_protocol_raw(
         let val = unwrap_result(out.value.take().unwrap_or(Value::Null))?;
         return Ok((val, Some(out)));
     }
-    let raw_body = body.collect().await.unwrap_or_default();
+    const MAX_PROTOCOL_BODY_BYTES: usize = 16 * 1024 * 1024;
+    let raw_body = body.collect_limited(MAX_PROTOCOL_BODY_BYTES).await?;
     if let Some(o) = msg_obj.as_object_mut() {
         o.insert(
             "body".into(),
@@ -644,12 +645,13 @@ impl ProtocolManager {
             Err(e) if is_unsupported_control_op(e.code, &e.message) => return Ok(None),
             Err(e) => return Err(TranslationError::Failed(e.message)),
         };
+        const MAX_PROTOCOL_BODY_BYTES: usize = 16 * 1024 * 1024;
         let out_body =
             extract_body_from_outcome(outcome.get(msg_key).and_then(|r| r.get("body")), &hold)
-                .collect()
+                .collect_limited(MAX_PROTOCOL_BODY_BYTES)
                 .await
                 .map(Bytes::from)
-                .unwrap_or_default();
+                .map_err(|e| TranslationError::Failed(e.message))?;
         let meta = outcome
             .as_object_mut()
             .and_then(|m| m.remove("meta"))

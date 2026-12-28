@@ -441,7 +441,11 @@ pub(crate) fn collect_skills_snapshot(s: &Shared) -> Result<RemoteSkillsResponse
             let Some(id) = entry.file_name().to_str().map(str::to_string) else {
                 continue;
             };
-            if !is_valid_skill_id(&id) || by_id.contains_key(&id) || !p.join("SKILL.md").is_file() {
+            if !is_valid_skill_id(&id)
+                || id.eq_ignore_ascii_case(zenpie_agent::DYNAMIC_SKILLS_ROUTER_NAME)
+                || by_id.contains_key(&id)
+                || !p.join("SKILL.md").is_file()
+            {
                 continue;
             }
             let (file_count, total_bytes) = dir_stats_bounded(&p);

@@ -31,6 +31,19 @@ static EMPTY_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> 
 static WEBPKI_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
 static NATIVE_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
 static FULL_CLIENT_CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+static PREWARM_FULL_CLIENT_CONFIG: OnceLock<()> = OnceLock::new();
+
+pub fn prewarm_client_config(include_webpki_roots: bool, include_native_roots: bool) {
+    if include_webpki_roots && include_native_roots {
+        PREWARM_FULL_CLIENT_CONFIG.get_or_init(|| {
+            let _ = std::thread::Builder::new()
+                .name("zenpie-tls-prewarm".into())
+                .spawn(|| {
+                    let _ = shared_client_config(true, true);
+                });
+        });
+    }
+}
 
 pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::clone(CRYPTO_PROVIDER.get_or_init(|| Arc::new(rustls_graviola::default_provider())))
@@ -59,6 +72,18 @@ pub fn add_pem_roots(
         return Err(TlsError::RootCert("PEM 中没有证书".into()));
     }
     Ok(added)
+}
+
+pub fn validate_pem_roots(
+    extra_roots_pem: &[&[u8]],
+    require_non_empty: bool,
+) -> Result<usize, TlsError> {
+    let mut store = rustls::RootCertStore::empty();
+    let mut total = 0usize;
+    for pem in extra_roots_pem {
+        total += add_pem_roots(&mut store, pem, require_non_empty)?;
+    }
+    Ok(total)
 }
 
 pub fn add_native_roots(store: &mut rustls::RootCertStore) {

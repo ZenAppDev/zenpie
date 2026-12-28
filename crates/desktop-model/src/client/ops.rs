@@ -1,11 +1,14 @@
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 use zenpie_api::{
     AdoptExternalSkillRequest, AdoptExternalSkillResult, AgentContextCapRequest, AgentLabelEntry,
-    AgentLaunchCmdResponse, AgentProbePendingRequest, AgentProbePendingResponse,
-    AgentRollbackRequest, AgentRollbackResponse, AgentRowDto, AgentSyncPolicy,
-    CatalogIconsResponse, CliInstallInfoDto, ExternalSkill, ExternalSkillCleanupRequest,
-    HubMcpPrepareAddRequest, HubMcpPrepareUpdateRequest, HubProviderStdDeleteRequest,
-    HubProviderStdSaveRequest, HubRouterSaveRequest, InferenceModelItem, InstallRecommendedRequest,
+    AgentLaunchCmdResponse, AgentPreviewChangesRequest, AgentPreviewChangesResponse,
+    AgentProbePendingRequest, AgentProbePendingResponse, AgentRollbackRequest,
+    AgentRollbackResponse, AgentRowDto, AgentSyncPolicy, CatalogIconsResponse, CliInstallInfoDto,
+    ExternalSkill, ExternalSkillCleanupRequest, HubMcpPrepareAddRequest,
+    HubMcpPrepareUpdateRequest, HubProviderStdDeleteRequest, HubProviderStdSaveRequest,
+    HubRouterSaveRequest, ImportSkillFilesRequest, InferenceModelItem, InstallRecommendedRequest,
     LocalImportProbeRequest, MatrixCapability, MatrixRowDto, MatrixSnapshotDto, McpServerInfo,
     OAuthLoopbackPollResponse, OAuthLoopbackStartRequest, OAuthLoopbackStartResponse,
     OtaApplyRequest, OtaCheckResponse, OtaDownloadRequest, OtaPreferencesDto, OtaSnapshotDto,
@@ -13,7 +16,7 @@ use zenpie_api::{
     SafeBatchUpdateResult, SaveAgentPolicyResponse, SaveMatrixBatchRequest, SearchPage,
     SetAutostartRequest, SkillReviewDto, SkillsBatchInstallRequest, SkillsBatchInstallResponse,
     SkillsConfirmRequest, SkillsDiscoverRequest, SkillsReviewRequest, SkillsSearchRequest,
-    SystemInfoDto, paths,
+    SkillsSummariesRequest, SkillsWarningsRequest, SystemInfoDto, paths,
 };
 
 use super::{AdminClient, ClientError, encode_query};
@@ -82,6 +85,15 @@ impl AdminClient {
             .await
     }
 
+    pub async fn preview_agent_changes(
+        &self,
+        plugin_id: &str,
+        req: &AgentPreviewChangesRequest,
+    ) -> Result<AgentPreviewChangesResponse, ClientError> {
+        self.post(&paths::agent_preview_changes(&encode_query(plugin_id)), req)
+            .await
+    }
+
     pub async fn rollback_agent(
         &self,
         plugin_id: &str,
@@ -147,6 +159,13 @@ impl AdminClient {
         self.post(paths::SKILLS_EXTERNAL_ADOPT, req).await
     }
 
+    pub async fn import_skill_files(
+        &self,
+        req: &ImportSkillFilesRequest,
+    ) -> Result<AdoptExternalSkillResult, ClientError> {
+        self.post(paths::SKILLS_IMPORT_FILES, req).await
+    }
+
     pub async fn cleanup_external_skill(
         &self,
         req: &ExternalSkillCleanupRequest,
@@ -184,6 +203,20 @@ impl AdminClient {
         req: &SkillsBatchInstallRequest,
     ) -> Result<SkillsBatchInstallResponse, ClientError> {
         self.post(paths::SKILLS_BATCH_INSTALL, req).await
+    }
+
+    pub async fn skills_warnings(
+        &self,
+        req: &SkillsWarningsRequest,
+    ) -> Result<BTreeMap<String, Vec<String>>, ClientError> {
+        self.post(paths::SKILLS_WARNINGS, req).await
+    }
+
+    pub async fn skills_summaries(
+        &self,
+        req: &SkillsSummariesRequest,
+    ) -> Result<BTreeMap<String, String>, ClientError> {
+        self.post(paths::SKILLS_SUMMARIES, req).await
     }
 
     pub async fn local_import_probe(

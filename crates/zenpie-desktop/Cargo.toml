@@ -1,6 +1,6 @@
 [package]
 name = "zenpie-desktop"
-description = "ZenPie Desktop UI and shell crate"
+description = "ZenPie 桌面界面与原生菜单栏"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,13 +10,74 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
+[build-dependencies]
+tauri-build.workspace = true
+
 [dependencies]
-cpui.workspace = true
-cpui-icons.workspace = true
 desktop-model.workspace = true
+resvg = { version = "0.51", default-features = false }
+serde.workspace = true
 serde_json.workspace = true
+similar = "3"
+tauri.workspace = true
+tauri-plugin-dialog = "2"
+tokio.workspace = true
+toml_edit.workspace = true
+zenpie-agent.workspace = true
 zenpie-api.workspace = true
 zenpie-decl.workspace = true
+zenpie-x.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+  "NSAppearance",
+  "NSApplication",
+  "NSBezierPath",
+  "NSBitmapImageRep",
+  "NSButton",
+  "NSColor",
+  "NSControl",
+  "NSEvent",
+  "NSFont",
+  "NSGraphics",
+  "NSImage",
+  "NSImageView",
+  "NSLayoutAnchor",
+  "NSLayoutConstraint",
+  "NSParagraphStyle",
+  "NSPopover",
+  "NSResponder",
+  "NSStackView",
+  "NSStatusBar",
+  "NSStatusBarButton",
+  "NSStatusItem",
+  "NSTextField",
+  "NSTrackingArea",
+  "NSView",
+  "NSViewController",
+  "NSVisualEffectView",
+  "NSWindow",
+] }
+objc2-core-foundation = "0.3"
+objc2-foundation = { version = "0.3", features = [
+  "NSArray",
+  "NSData",
+  "NSDictionary",
+  "NSError",
+  "NSGeometry",
+  "NSNotification",
+  "NSObject",
+  "NSString",
+  "NSThread",
+] }
+objc2-web-kit = { version = "0.3", features = [
+  "WKSnapshotConfiguration",
+  "WKWebView",
+  "block2",
+] }
 
 [lints]
 workspace = true

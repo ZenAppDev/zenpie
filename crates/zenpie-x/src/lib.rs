@@ -4,6 +4,7 @@ pub mod base64;
 pub mod crypto;
 pub mod daemon;
 pub mod dirs;
+pub mod http;
 pub mod icon;
 pub mod ipc;
 pub mod json;

@@ -1,6 +1,6 @@
 pub(crate) mod autosync;
 pub(crate) mod labels;
-pub(crate) mod sync;
+pub mod sync;
 
 use std::sync::Arc;
 
@@ -9,9 +9,10 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use serde_json::{Value, json};
-use zenpie_agent::LocalState;
+use zenpie_agent::{ChangeGroup, ChangeKind, LocalState};
 use zenpie_api::{
-    AgentContextCapRequest, AgentLabelEntry, AgentLaunchCmdResponse, AgentProbePendingRequest,
+    AgentContextCapRequest, AgentFileChangeDto, AgentLabelEntry, AgentLaunchCmdResponse,
+    AgentPreviewChangesRequest, AgentPreviewChangesResponse, AgentProbePendingRequest,
     AgentProbePendingResponse, AgentRollbackRequest, AgentRollbackResponse, AgentRowDto,
     AgentSyncPolicy, SaveAgentPolicyResponse, paths,
 };
@@ -20,11 +21,12 @@ use self::sync::{
     AgentOwnershipMode, ManualLaunchCommandInput, build_manual_launch_command,
     capture_takeover_baseline_if_needed, clear_takeover_baseline, inspect_agent_launch_ui_status,
     inspect_agent_private_state, load_agent_sync_policies, plan_agent_stop_takeover,
-    plan_agent_sync_unattended, probe_agent_sync_has_changes, prune_agent_keys_for_plugin,
-    resolve_rules_support, save_agent_sync_policy,
+    plan_agent_sync_unattended, preview_agent_changes, probe_agent_sync_has_changes,
+    prune_agent_keys_for_plugin, resolve_rules_support, save_agent_sync_policy,
 };
 use super::Shared;
 use super::admin::{AdminError, AdminResult};
+use super::state::PeerLocality;
 use crate::gateway::Json;
 
 fn local_inference_url(s: &Shared) -> String {
@@ -117,6 +119,10 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
             "/api/v1/agents/{plugin_id}/probe-pending",
             post(probe_pending),
         )
+        .route(
+            "/api/v1/agents/{plugin_id}/preview-changes",
+            post(preview_changes),
+        )
         .route("/api/v1/agents/{plugin_id}/rollback", post(rollback_agent))
         .route("/api/v1/agents/{plugin_id}/launch-cmd", get(launch_cmd))
         .route(
@@ -129,8 +135,11 @@ async fn list_agents(State(s): State<Arc<Shared>>) -> Json<Vec<AgentRowDto>> {
     Json(build_agent_rows(&s))
 }
 
-async fn redetect_agents(State(s): State<Arc<Shared>>) -> AdminResult<Vec<AgentRowDto>> {
-    let host = s.require_local_host()?;
+async fn redetect_agents(
+    State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
+) -> AdminResult<Vec<AgentRowDto>> {
+    let host = s.require_local_host(peer)?;
     let h = Arc::clone(&host);
     let _ = tokio::task::spawn_blocking(move || h.redetect_agents()).await;
     let rows = build_agent_rows(&s);
@@ -144,15 +153,17 @@ async fn list_agent_labels(State(s): State<Arc<Shared>>) -> Json<Vec<AgentLabelE
 
 async fn save_policy(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Path(plugin_id): Path<String>,
     Json(policy): Json<AgentSyncPolicy>,
 ) -> AdminResult<SaveAgentPolicyResponse> {
+    let host = s.require_local_host(peer)?;
     let saved = save_agent_sync_policy(&s.dirs.config, &plugin_id, policy.clone())
         .map_err(|e| AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e))?;
     let _ = saved;
     let mut snapshot = None;
     let mut notice = "已保存工具同步策略".to_string();
-    if let Some(host) = s.local_host.clone() {
+    {
         let _guard = s.agent_autosync_lock.lock().await;
         let inf_url = local_inference_url(&s);
         if policy.mode == AgentOwnershipMode::Private {
@@ -216,10 +227,11 @@ async fn save_policy(
 
 async fn probe_pending(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Path(plugin_id): Path<String>,
     Json(req): Json<AgentProbePendingRequest>,
 ) -> AdminResult<AgentProbePendingResponse> {
-    let host = s.require_local_host()?;
+    let host = s.require_local_host(peer)?;
     let inf_url = local_inference_url(&s);
     let has_changes = probe_agent_sync_has_changes(
         &s,
@@ -235,12 +247,64 @@ async fn probe_pending(
     Ok(Json(AgentProbePendingResponse { has_changes }))
 }
 
+async fn preview_changes(
+    State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
+    Path(plugin_id): Path<String>,
+    Json(req): Json<AgentPreviewChangesRequest>,
+) -> AdminResult<AgentPreviewChangesResponse> {
+    let host = s.require_local_host(peer)?;
+    let _guard = s.agent_autosync_lock.lock().await;
+    let inf_url = local_inference_url(&s);
+    let preview = preview_agent_changes(
+        &s,
+        &host,
+        &s.dirs.config,
+        &s.dirs.data,
+        &inf_url,
+        &plugin_id,
+        &req.policy,
+        req.applied,
+    )
+    .await
+    .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "preview_error", e))?;
+    let changes = preview
+        .changes
+        .into_iter()
+        .map(|c| {
+            let kind = match c.kind() {
+                ChangeKind::Create => "create",
+                ChangeKind::Update => "update",
+                ChangeKind::Delete => "delete",
+            }
+            .to_string();
+            let skill = match c.group {
+                ChangeGroup::Skill { skill, .. } => Some(skill),
+                ChangeGroup::Config => None,
+            };
+            AgentFileChangeDto {
+                path: c.path,
+                kind,
+                before: c.before,
+                after: c.after,
+                skill,
+                is_binary: c.is_binary,
+            }
+        })
+        .collect();
+    Ok(Json(AgentPreviewChangesResponse {
+        agent: preview.agent,
+        changes,
+    }))
+}
+
 async fn rollback_agent(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Path(plugin_id): Path<String>,
     Json(req): Json<AgentRollbackRequest>,
 ) -> AdminResult<AgentRollbackResponse> {
-    let host = s.require_local_host()?;
+    let host = s.require_local_host(peer)?;
     let snap = req.snapshot;
     let h = Arc::clone(&host);
     tokio::task::spawn_blocking(move || h.rollback(&snap))
@@ -260,9 +324,10 @@ async fn rollback_agent(
 
 async fn launch_cmd(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Path(plugin_id): Path<String>,
 ) -> AdminResult<AgentLaunchCmdResponse> {
-    let _ = s.require_local_host()?;
+    let _ = s.require_local_host(peer)?;
     let agent_id = labels::canonical_agent_key(&plugin_id);
     let display_name = labels::resolve_agent_label(&plugin_id);
     let exe = std::env::current_exe().ok();

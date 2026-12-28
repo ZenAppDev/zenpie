@@ -1,0 +1,873 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  ActivityIcon,
+  BotIcon,
+  ChartNoAxesColumnIcon,
+  CloudIcon,
+  SettingsIcon,
+  WrenchIcon,
+} from 'lucide-react';
+import { Button } from '@/components/panelui/button';
+import { NavRail } from '@/components/panelui/nav-rail';
+import { Toast, useToast } from '@/components/panelui/toast';
+import { bridge } from './bridge';
+import { Grain } from './components/Dither';
+import { DrawerHost } from './components/Drawer';
+import { Notice } from './components/shared';
+import { WorkspaceSwitcher } from './components/WorkspaceSwitcher';
+import { AgentsPage } from './pages/AgentsPage';
+import { LivePage } from './pages/LivePage';
+import { SettingsPage, type SettingsSection } from './pages/SettingsPage';
+import { ToolsPage } from './pages/ToolsPage';
+import { UsagePage } from './pages/UsagePage';
+import { VendorsPage, type VendorView } from './pages/VendorsPage';
+import { Scroll } from './scroll';
+import {
+  defaultWorkspaceView,
+  rememberWorkspaceView,
+  transitionWorkspaceView,
+  type WorkspaceViewMemory,
+  type WorkspaceViewState,
+} from './workspace-nav';
+import type { DrawerState, TabKey, UiSnapshot } from './types';
+
+const NAV: { key: TabKey; label: string; icon: ReactNode }[] = [
+  { key: 'agents', label: 'Agent', icon: <BotIcon /> },
+  { key: 'ext', label: '工具', icon: <WrenchIcon /> },
+  { key: 'prov', label: '供应商', icon: <CloudIcon /> },
+  { key: 'live', label: '实时', icon: <ActivityIcon /> },
+  { key: 'use', label: '用量', icon: <ChartNoAxesColumnIcon /> },
+];
+
+const NAV_W = 176;
+const DRAWER_W = 440;
+
+const EMPTY_SNAPSHOT: UiSnapshot = {
+  loaded: false,
+  service: 'connecting',
+  themeOverride: null,
+  agents: [],
+  newAgents: [],
+  choices: [],
+  choiceVendors: [],
+  vendors: [],
+  addable: [],
+  anyAddress: null,
+  indexMissing: false,
+  indexLoading: false,
+  getting: null,
+  marks: {},
+  extensions: [],
+  extReady: [],
+  rulesText: '',
+  kits: [],
+  inflight: [],
+  flow: null,
+  traces: [],
+  usageStatus: null,
+  usageSummary: null,
+  usageBudget: null,
+  router: { active: false, pluginId: null, defaultRoute: null, routes: [] },
+  plugins: [],
+  network: null,
+  sync: null,
+  workspace: {
+    active: 'local',
+    localUrl: '',
+    servers: [],
+    pairing: {
+      probing: false,
+      probeOk: null,
+      probeError: null,
+      connecting: false,
+      connectError: null,
+      lastConnectedId: null,
+    },
+  },
+  ota: {
+    currentVersion: '',
+    state: 'idle',
+    availableVersion: null,
+    readyVersion: null,
+    notesUrl: null,
+    error: null,
+    autoDisabled: false,
+    downloadedBytes: 0,
+    totalBytes: null,
+  },
+  prefs: {
+    appearanceMode: 'light',
+    closeToTray: true,
+    reduceMotion: false,
+    hideAccounts: false,
+    favoriteModels: [],
+    autostart: false,
+    cliInstalled: false,
+    cliPath: null,
+    cliBusy: false,
+    serviceVersion: null,
+  },
+  lastError: null,
+  lastNotice: null,
+  pendingUndos: [],
+};
+
+function ToastSync({
+  snapshot,
+  restored,
+  onClearRestored,
+  onUndo,
+  onClearError,
+  onClearNotice,
+}: {
+  snapshot: UiSnapshot;
+  restored: string | null;
+  onClearRestored: () => void;
+  onUndo: (token: string) => void;
+  onClearError: () => void;
+  onClearNotice: () => void;
+}) {
+  const toast = useToast();
+  const shownUndos = useRef<Map<string, string>>(new Map());
+  const shownError = useRef<string | null>(null);
+  const shownNotice = useRef<string | null>(null);
+
+  useEffect(() => {
+    const activeTokens = new Set(snapshot.pendingUndos.map((u) => u.token));
+    for (const [token, toastId] of shownUndos.current.entries()) {
+      if (!activeTokens.has(token)) {
+        toast.close(toastId);
+        shownUndos.current.delete(token);
+      }
+    }
+    for (const u of snapshot.pendingUndos) {
+      if (!shownUndos.current.has(u.token)) {
+        const id = toast.add({
+          title: `已删除“${u.label}”`,
+          description: '按 ⌘Z 可撤销',
+          timeout: Math.max(1000, u.remainingMs || 8000),
+          actionProps: {
+            children: '撤销',
+            onClick: () => {
+              onUndo(u.token);
+              toast.close(id);
+              shownUndos.current.delete(u.token);
+            },
+          },
+        });
+        shownUndos.current.set(u.token, id);
+      }
+    }
+  }, [snapshot.pendingUndos, toast, onUndo]);
+
+  useEffect(() => {
+    if (!restored) return;
+    toast.add({
+      title: restored,
+      type: 'success',
+      timeout: 4500,
+    });
+    onClearRestored();
+  }, [restored, toast, onClearRestored]);
+
+  useEffect(() => {
+    if (snapshot.lastError && snapshot.lastError !== shownError.current) {
+      shownError.current = snapshot.lastError;
+      toast.add({
+        title: snapshot.lastError,
+        type: 'destructive',
+        timeout: 6000,
+        onClose: onClearError,
+      });
+    } else if (!snapshot.lastError) {
+      shownError.current = null;
+    }
+  }, [snapshot.lastError, toast, onClearError]);
+
+  useEffect(() => {
+    if (snapshot.lastNotice && snapshot.lastNotice !== shownNotice.current) {
+      shownNotice.current = snapshot.lastNotice;
+      toast.add({
+        title: snapshot.lastNotice,
+        type: 'success',
+        timeout: 3500,
+        onClose: onClearNotice,
+      });
+    } else if (!snapshot.lastNotice) {
+      shownNotice.current = null;
+    }
+  }, [snapshot.lastNotice, toast, onClearNotice]);
+
+  return null;
+}
+
+function DesktopShell() {
+  const [snapshot, setSnapshot] = useState<UiSnapshot>(EMPTY_SNAPSHOT);
+  const [tab, setTab] = useState<TabKey>('agents');
+  const [drawer, setDrawer] = useState<DrawerState>(null);
+  const [extView, setExtView] = useState('all');
+  const [vendorView, setVendorView] = useState<VendorView>('vendors');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('plugins');
+  const [dropping, setDropping] = useState(false);
+  const [waitingAgent, setWaitingAgent] = useState<string | null>(null);
+  const waitingAgentRef = useRef<string | null>(null);
+  const activeWorkspaceRef = useRef<string>('local');
+  const workspaceMemoryRef = useRef<WorkspaceViewMemory>({});
+  const currentViewRef = useRef<WorkspaceViewState>(defaultWorkspaceView('local'));
+  const [rulesDirty, setRulesDirty] = useState(false);
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
+  const [restoredNotice, setRestoredNotice] = useState<string | null>(null);
+  const turningOffRef = useRef<Set<string>>(new Set());
+  const prevAgentIdsRef = useRef<Set<string> | null>(null);
+  const [systemDark, setSystemDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+  const [themeOverrideActive, setThemeOverrideActive] = useState(true);
+
+  const setWaiting = useCallback((id: string | null) => {
+    waitingAgentRef.current = id;
+    setWaitingAgent(id);
+  }, []);
+
+  useEffect(() => {
+    const view: WorkspaceViewState = { tab, extView, vendorView, settingsSection };
+    currentViewRef.current = view;
+    workspaceMemoryRef.current = rememberWorkspaceView(
+      workspaceMemoryRef.current,
+      activeWorkspaceRef.current,
+      view,
+    );
+  }, [tab, extView, vendorView, settingsSection]);
+
+  const commitSnapshot = useCallback((next: UiSnapshot) => {
+    setSnapshot(next);
+
+    if (next.workspace.active !== activeWorkspaceRef.current) {
+      const fromId = activeWorkspaceRef.current;
+      const toId = next.workspace.active;
+      const { nextMemory, nextView } = transitionWorkspaceView(
+        workspaceMemoryRef.current,
+        fromId,
+        currentViewRef.current,
+        toId,
+      );
+      workspaceMemoryRef.current = nextMemory;
+      activeWorkspaceRef.current = toId;
+      currentViewRef.current = nextView;
+      prevAgentIdsRef.current = null;
+      waitingAgentRef.current = null;
+      setWaitingAgent(null);
+      setDrawer(null);
+      setRulesDirty(false);
+      setPendingLeave(null);
+      setRestoredNotice(null);
+      setTab(nextView.tab);
+      setExtView(nextView.extView);
+      setVendorView(nextView.vendorView);
+      setSettingsSection(nextView.settingsSection);
+    }
+
+    if (waitingAgentRef.current && next.choices.length > 0) {
+      const id = waitingAgentRef.current;
+      waitingAgentRef.current = null;
+      setWaitingAgent(null);
+      setTab('agents');
+      setDrawer({ kind: 'agent', id, confirming: true });
+    }
+
+    if (next.loaded) {
+      const prev = prevAgentIdsRef.current;
+      const currIds = new Set(next.agents.map((a) => a.id));
+      prevAgentIdsRef.current = currIds;
+      if (prev !== null && currIds.size === prev.size + 1) {
+        let allPrevPresent = true;
+        for (const id of prev) {
+          if (!currIds.has(id)) {
+            allPrevPresent = false;
+            break;
+          }
+        }
+        if (allPrevPresent) {
+          const added = next.agents.find((a) => !prev.has(a.id));
+          if (added) setRestoredNotice(`已添加 ${added.name}`);
+        }
+      }
+    }
+
+    if (next.lastError) {
+      turningOffRef.current.clear();
+    } else if (turningOffRef.current.size > 0) {
+      for (const id of [...turningOffRef.current]) {
+        const a = next.agents.find((x) => x.id === id);
+        if (a && a.takeover === 'off') {
+          turningOffRef.current.delete(id);
+          setRestoredNotice(`已停用 ${a.name}，原始配置已还原`);
+        }
+      }
+    }
+  }, []);
+
+  const apply = useCallback(
+    (next: Promise<UiSnapshot>) => {
+      void next.then(commitSnapshot);
+    },
+    [commitSnapshot],
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const effectiveOverride = themeOverrideActive ? snapshot.themeOverride : null;
+  const themeMode = effectiveOverride ?? snapshot.prefs.appearanceMode;
+  const favorites = snapshot.prefs.favoriteModels;
+  const handleThemeMode = useCallback(
+    (mode: 'system' | 'light' | 'dark') => {
+      setThemeOverrideActive(false);
+      apply(bridge.prefsSave({ appearanceMode: mode }));
+    },
+    [apply],
+  );
+  const handleFavoritesChange = useCallback(
+    (favs: string[]) => apply(bridge.prefsSave({ favoriteModels: favs })),
+    [apply],
+  );
+
+  const dark =
+    themeMode === 'dark' ? true : themeMode === 'light' ? false : systemDark;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (dark) root.classList.add('dark');
+    else root.classList.remove('dark');
+  }, [dark]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (snapshot.prefs.reduceMotion) root.dataset.reduceMotion = 'true';
+    else delete root.dataset.reduceMotion;
+  }, [snapshot.prefs.reduceMotion]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    void bridge
+      .onSnapshot((next) => {
+        if (!cancelled) commitSnapshot(next);
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+
+    // Notify Rust host right after React commits the first DOM tree (avoiding hidden-window RAF pause on macOS).
+    const clearInitialFocus = () => {
+      if (document.activeElement instanceof HTMLElement && document.activeElement.closest('[data-slot="nav-rail"]')) {
+        document.activeElement.blur();
+      }
+    };
+    const onWinFocus = () => window.setTimeout(clearInitialFocus, 0);
+    window.addEventListener('focus', onWinFocus, { once: true });
+
+    const timer = window.setTimeout(() => {
+      clearInitialFocus();
+      void bridge
+        .uiReady()
+        .then((initial) => {
+          if (!cancelled) commitSnapshot(initial);
+          window.setTimeout(clearInitialFocus, 40);
+        })
+        .catch(() => {});
+    }, 30);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onWinFocus);
+      window.clearTimeout(timer);
+      unlisten?.();
+    };
+  }, [commitSnapshot]);
+
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void bridge
+      .onDrag((event) => {
+        if (activeWorkspaceRef.current !== 'local') {
+          setDropping(false);
+          return;
+        }
+        setDropping(event.type === 'enter' || event.type === 'over');
+        if (event.type !== 'drop' || event.paths.length === 0) return;
+        setTab('ext');
+        setWaiting(null);
+        setDrawer({ kind: 'new-ext', paths: event.paths });
+      })
+      .then((fn) => (gone ? fn() : (stop = fn)));
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  }, [setWaiting]);
+
+  // The message stands in the middle of the part of the page that is not covered.
+  const covered = drawer !== null;
+  useEffect(() => {
+    document.documentElement.style.setProperty('--toast-shift', covered ? `${NAV_W - DRAWER_W}px` : `${NAV_W}px`);
+  }, [covered]);
+
+  const handleRulesDirtyChange = useCallback((dirty: boolean) => {
+    setRulesDirty(dirty);
+    if (!dirty) setPendingLeave(null);
+  }, []);
+
+  const leaveRules = useCallback(() => {
+    const act = pendingLeave;
+    setRulesDirty(false);
+    setPendingLeave(null);
+    act?.();
+  }, [pendingLeave]);
+
+  const guardLeave = useCallback(
+    (action: () => void) => {
+      if (drawer?.kind === 'ext' && rulesDirty) {
+        setPendingLeave(() => action);
+        return;
+      }
+      setPendingLeave(null);
+      action();
+    },
+    [drawer, rulesDirty],
+  );
+
+  const openDrawer = useCallback(
+    (next: DrawerState) => {
+      guardLeave(() => setDrawer(next));
+    },
+    [guardLeave],
+  );
+
+  const closeDrawer = useCallback(() => {
+    guardLeave(() => {
+      setDrawer(null);
+      setWaiting(null);
+    });
+  }, [guardLeave, setWaiting]);
+
+  const goTab = useCallback(
+    (next: TabKey) => {
+      guardLeave(() => {
+        setTab(next);
+        setDrawer(null);
+        setWaiting(null);
+      });
+    },
+    [guardLeave, setWaiting],
+  );
+
+  const hasModels = snapshot.choices.length > 0;
+  const handleTurn = useCallback(
+    async (pluginId: string, on: boolean, confirmed = false) => {
+      const target = snapshot.agents.find((a) => a.id === pluginId);
+      if (on && !hasModels && (target?.syncModels ?? true)) {
+        setWaiting(pluginId);
+        setDrawer({ kind: 'new-vendor' });
+        return;
+      }
+      if (on && !confirmed && target && !target.backedUp) {
+        setDrawer({ kind: 'agent', id: pluginId, confirming: true });
+        return;
+      }
+      if (!on) turningOffRef.current.add(pluginId);
+      else turningOffRef.current.delete(pluginId);
+      const next = await bridge.agentTurn(pluginId, on);
+      commitSnapshot(next);
+      if (on && confirmed) {
+        setDrawer((curr) => (curr?.kind === 'agent' && curr.id === pluginId ? null : curr));
+      }
+    },
+    [hasModels, snapshot.agents, setWaiting, commitSnapshot],
+  );
+
+  const handleAddKey = useCallback(
+    async (plugin: string, id: string, key: string) => {
+      commitSnapshot(await bridge.vendorAddKey(plugin, id, key));
+    },
+    [commitSnapshot],
+  );
+
+  const handleSaveAddress = useCallback(
+    async (plugin: string, id: string, name: string, address: string, protocol: string) => {
+      commitSnapshot(await bridge.vendorSaveAddress(plugin, id, name, address, protocol));
+    },
+    [commitSnapshot],
+  );
+
+  const handleAddAddress = useCallback(
+    async (template: string, name: string, address: string, protocol: string, key: string) => {
+      const res = await bridge.vendorAddAddress(template, name, address, protocol, key);
+      commitSnapshot(res.snapshot);
+      return res;
+    },
+    [commitSnapshot],
+  );
+
+  const handleUndo = useCallback((token: string) => apply(bridge.undoRemove(token)), [apply]);
+
+  useEffect(() => {
+    if (snapshot.pendingUndos.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.key.toLowerCase() !== 'z') return;
+      const el = document.activeElement;
+      if (
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLTextAreaElement ||
+        (el instanceof HTMLElement && el.isContentEditable)
+      ) {
+        return;
+      }
+      const latest = snapshot.pendingUndos[snapshot.pendingUndos.length - 1];
+      if (!latest) return;
+      e.preventDefault();
+      handleUndo(latest.token);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [snapshot.pendingUndos, handleUndo]);
+
+  const handleSyncIndex = useCallback(() => apply(bridge.pluginSyncIndex()), [apply]);
+  const handleLookInto = useCallback((id: string) => apply(bridge.pluginLookInto(id)), [apply]);
+  const handleConfirmInstall = useCallback(() => apply(bridge.pluginConfirmInstall()), [apply]);
+  const handleClearGetting = useCallback(() => apply(bridge.pluginClearGetting()), [apply]);
+  const handleClearError = useCallback(() => apply(bridge.clearError()), [apply]);
+  const handleClearNotice = useCallback(() => apply(bridge.clearNotice()), [apply]);
+  const handleLoadUsage = useCallback((range: string) => apply(bridge.usageLoad(range)), [apply]);
+  const handleRefreshLive = useCallback(() => apply(bridge.usageLoad('today')), [apply]);
+  const handleNetworkLoad = useCallback(() => apply(bridge.networkLoad()), [apply]);
+
+  const handleInstallUsage = useCallback(
+    (pluginId: string | null) => {
+      if (pluginId) {
+        openDrawer({ kind: 'plugin', id: pluginId, title: '用量记录插件' });
+      } else {
+        goTab('set');
+      }
+    },
+    [openDrawer, goTab],
+  );
+
+  const handleGoRoutes = useCallback(() => {
+    guardLeave(() => {
+      setTab('prov');
+      setVendorView('routes');
+      setDrawer(null);
+      setWaiting(null);
+    });
+  }, [guardLeave, setWaiting]);
+
+  const isRemote = snapshot.workspace.active !== 'local';
+  const visibleNav = isRemote ? NAV.filter((n) => n.key !== 'agents') : NAV;
+  const activeTab: TabKey = isRemote && tab === 'agents' ? 'prov' : tab;
+  const title = visibleNav.find((n) => n.key === activeTab)?.label ?? '设置';
+
+  const handleSelectWorkspace = useCallback(
+    (target: string) => {
+      guardLeave(() => {
+        setDrawer(null);
+        setWaiting(null);
+        apply(bridge.workspaceSelect(target));
+      });
+    },
+    [guardLeave, setWaiting, apply],
+  );
+
+  const handleManageWorkspaces = useCallback(() => {
+    guardLeave(() => {
+      setTab('set');
+      setSettingsSection('sync');
+      setDrawer(null);
+      setWaiting(null);
+    });
+  }, [guardLeave, setWaiting]);
+
+  return (
+    <div className="flex h-screen w-screen overflow-clip bg-sidebar text-foreground">
+      <NavRail
+        aria-label="主导航"
+        collapsible="none"
+        expandedWidth={NAV_W}
+        data-tauri-drag-region
+        className="h-full shrink-0 rounded-none bg-sidebar bg-none ring-0 dark:ring-0"
+      >
+        <NavRail.Header
+          data-tauri-drag-region
+          className="flex-col items-stretch gap-1 bg-transparent bg-none px-0 pb-2"
+        >
+          <div data-tauri-drag-region className="h-8 w-full" />
+          <WorkspaceSwitcher
+            workspace={snapshot.workspace}
+            service={snapshot.service}
+            onSelect={handleSelectWorkspace}
+            onManage={handleManageWorkspaces}
+          />
+        </NavRail.Header>
+        <NavRail.Content data-tauri-drag-region>
+          <NavRail.Group>
+            {visibleNav.map((item) => (
+              <NavRail.Item
+                key={item.key}
+                icon={item.icon}
+                active={activeTab === item.key}
+                data-t={`nav:${item.key}`}
+                onClick={() => goTab(item.key)}
+              >
+                {item.label}
+              </NavRail.Item>
+            ))}
+          </NavRail.Group>
+        </NavRail.Content>
+        <div data-tauri-drag-region className="min-h-4 flex-1" />
+        <NavRail.Footer data-tauri-drag-region className="bg-transparent bg-none">
+          <NavRail.Item
+            icon={<SettingsIcon />}
+            active={activeTab === 'set'}
+            data-t="nav:set"
+            onClick={() => goTab('set')}
+          >
+            设置
+          </NavRail.Item>
+        </NavRail.Footer>
+      </NavRail>
+
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-clip border-l bg-background">
+        <header
+          data-tauri-drag-region
+          className="flex h-[62px] shrink-0 items-center justify-between gap-3 border-b px-7"
+        >
+          <h1 data-tauri-drag-region className="text-[19px] font-semibold tracking-[-0.01em] select-none">
+            {title}
+          </h1>
+        </header>
+
+        <main className="flex min-h-0 flex-1 flex-col">
+          {snapshot.service === 'stopped' || snapshot.service === 'disconnected' ? (
+            <div className="shrink-0 px-7 pt-3">
+              <Notice
+                tone="danger"
+                action={
+                  isRemote ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-t="switch-local-banner"
+                      className="-my-1.5"
+                      onClick={() => handleSelectWorkspace('local')}
+                    >
+                      切回本机
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-t="restart-daemon"
+                      className="-my-1.5"
+                      onClick={() => void bridge.restartDaemon()}
+                    >
+                      启动
+                    </Button>
+                  )
+                }
+              >
+                {isRemote ? '远程网关连接已断开，请检查节点状态或切回本机' : '后台服务未运行'}
+              </Notice>
+            </div>
+          ) : null}
+          {activeTab === 'ext' ? (
+            <div className="min-h-0 flex-1">
+              <ToolsPage
+                key={snapshot.workspace.active}
+                snapshot={snapshot}
+                drawer={drawer}
+                view={extView}
+                onView={(view) => {
+                  guardLeave(() => {
+                    setExtView(view);
+                    setDrawer(null);
+                    setWaiting(null);
+                  });
+                }}
+                onOpenDrawer={openDrawer}
+                onGoAgents={() => goTab('agents')}
+                onSwitchLocal={() => handleSelectWorkspace('local')}
+                apply={apply}
+              />
+            </div>
+          ) : (
+            <Scroll at={activeTab} className="min-h-0 flex-1 px-7 pb-10">
+              {activeTab === 'agents' ? (
+                <AgentsPage
+                  key={snapshot.workspace.active}
+                  snapshot={snapshot}
+                  drawer={drawer}
+                  favorites={favorites}
+                  onFavoritesChange={handleFavoritesChange}
+                  onOpenDrawer={openDrawer}
+                  onRestartDaemon={() => void bridge.restartDaemon()}
+                  onTurn={(id, on) => void handleTurn(id, on)}
+                  onChooseModel={(id, m) => apply(bridge.agentChooseModel(id, m))}
+                  onSetEffort={(id, e) => apply(bridge.agentSetEffort(id, e))}
+                  onSyncIndex={handleSyncIndex}
+                  onGoTools={() => goTab('ext')}
+                  onGoRoutes={handleGoRoutes}
+                  onGoAddVendor={() => {
+                    setTab('prov');
+                    setVendorView('vendors');
+                    setDrawer({ kind: 'new-vendor' });
+                  }}
+                />
+              ) : activeTab === 'prov' ? (
+                <VendorsPage
+                  key={snapshot.workspace.active}
+                  snapshot={snapshot}
+                  view={vendorView}
+                  onView={setVendorView}
+                  drawer={drawer}
+                  onOpenDrawer={openDrawer}
+                  onOfferModels={(plugin, id, models, on) =>
+                    apply(bridge.vendorOfferModels(plugin, id, models, on))
+                  }
+                  onSaveRouter={(routes, def) => apply(bridge.routerSave(routes, def))}
+                  onInstallRouter={(pluginId) => {
+                    openDrawer({ kind: 'plugin', id: pluginId, title: '智能路由插件' });
+                  }}
+                />
+              ) : activeTab === 'live' ? (
+                <LivePage
+                  key={snapshot.workspace.active}
+                  snapshot={snapshot}
+                  onRefresh={handleRefreshLive}
+                  onInstallUsage={handleInstallUsage}
+                />
+              ) : activeTab === 'use' ? (
+                <UsagePage
+                  key={snapshot.workspace.active}
+                  snapshot={snapshot}
+                  onLoadRange={handleLoadUsage}
+                  onClearHistory={() => apply(bridge.usageClear())}
+                  onInstallUsage={handleInstallUsage}
+                />
+              ) : (
+                <SettingsPage
+                  snapshot={snapshot}
+                  section={settingsSection}
+                  onSection={setSettingsSection}
+                  themeMode={themeMode}
+                  onThemeMode={handleThemeMode}
+                  onSyncIndex={handleSyncIndex}
+                  onApplyUpdates={() => apply(bridge.pluginApplyUpdates())}
+                  onTogglePlugin={(id, host, on) => apply(bridge.pluginSetEnabled(id, host, on))}
+                  onRemovePlugin={(id, host) => apply(bridge.pluginRemove(id, host))}
+                  onNetworkLoad={handleNetworkLoad}
+                  onNetworkSave={(t, np, url) => apply(bridge.networkSave(t, np, url))}
+                  onNetworkTest={(t, np, url) => apply(bridge.networkTest(t, np, url))}
+                  onSelectWorkspace={handleSelectWorkspace}
+                  onRemoveWorkspace={(id) => apply(bridge.workspaceRemove(id))}
+                  onProbeRemote={(args) => bridge.workspaceProbeRemote(args).then(commitSnapshot)}
+                  onConnectRemote={(args) => bridge.workspaceConnectRemote(args).then(commitSnapshot)}
+                  onOtaCheck={() => apply(bridge.otaCheck())}
+                  onOtaDownload={() => apply(bridge.otaDownload())}
+                  onOtaApply={() => apply(bridge.otaApply())}
+                  onOpenExternalUrl={(url) => void bridge.openExternalUrl(url)}
+                  onSyncAction={(action) => apply(bridge.syncAction(action))}
+                  onSavePrefs={(patch) => apply(bridge.prefsSave(patch))}
+                  onSetAutostart={(on) => apply(bridge.setAutostart(on))}
+                  onCliInstall={(install) => apply(bridge.cliInstall(install))}
+                  onOpenLogsDir={() => void bridge.openLogsDir()}
+                  onClearCache={() => apply(bridge.clearCache())}
+                  onRestartDaemon={() => void bridge.restartDaemon()}
+                />
+              )}
+            </Scroll>
+          )}
+        </main>
+
+        <DrawerHost
+          drawer={drawer}
+          snapshot={snapshot}
+          forAgent={snapshot.agents.find((a) => a.id === waitingAgent)?.name}
+          favorites={favorites}
+          onFavoritesChange={handleFavoritesChange}
+          onClose={closeDrawer}
+          apply={apply}
+          onExtView={setExtView}
+          onGoTools={() => goTab('ext')}
+          onOpenDrawer={openDrawer}
+          onChooseModel={(id, m) => apply(bridge.agentChooseModel(id, m))}
+          onSetEffort={(id, e) => apply(bridge.agentSetEffort(id, e))}
+          onUpdatePolicy={(pluginId, patch) => apply(bridge.agentUpdatePolicy({ pluginId, ...patch }))}
+          onTurn={(id, on) => void handleTurn(id, on, true)}
+          onOfferModels={(plugin, id, models, on) =>
+            apply(bridge.vendorOfferModels(plugin, id, models, on))
+          }
+          onAddKey={handleAddKey}
+          onSetStrategy={(plugin, pool, strategy) =>
+            apply(bridge.vendorSetStrategy(plugin, pool, strategy))
+          }
+          onSaveAddress={handleSaveAddress}
+          onAddAddress={handleAddAddress}
+          onScheduleRemove={(plugin, id, keyId, label) =>
+            apply(bridge.vendorScheduleRemove(plugin, id, keyId, label))
+          }
+          onSnapshot={commitSnapshot}
+          onSyncIndex={handleSyncIndex}
+          onLookInto={handleLookInto}
+          onConfirmInstall={handleConfirmInstall}
+          onClearGetting={handleClearGetting}
+          onPluginInstalled={(pluginId) => {
+            if (pluginId === snapshot.usageStatus?.pluginId) {
+              handleRefreshLive();
+            }
+          }}
+          onOpenExternalUrl={(url) => void bridge.openExternalUrl(url)}
+          rulesPendingLeave={pendingLeave !== null}
+          onRulesDirtyChange={handleRulesDirtyChange}
+          onLeaveRules={leaveRules}
+        />
+      </div>
+
+      {dropping ? (
+        <div className="pointer-events-none fixed inset-3 z-50 grid place-items-center overflow-clip rounded-xl border-2 border-dashed border-foreground/40 bg-background/90">
+          <Grain />
+          <span className="relative flex items-center gap-3 text-[17px] font-semibold">
+            <WrenchIcon className="size-5" />
+            松开以识别工具
+          </span>
+        </div>
+      ) : null}
+
+      <ToastSync
+        snapshot={snapshot}
+        restored={restoredNotice}
+        onClearRestored={() => setRestoredNotice(null)}
+        onUndo={handleUndo}
+        onClearError={handleClearError}
+        onClearNotice={handleClearNotice}
+      />
+    </div>
+  );
+}
+
+export function App() {
+  return (
+    <Toast.Provider position="bottom-center" effect="timer" limit={3}>
+      <DesktopShell />
+    </Toast.Provider>
+  );
+}

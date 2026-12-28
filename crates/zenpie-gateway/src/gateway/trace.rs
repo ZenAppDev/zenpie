@@ -38,12 +38,14 @@ struct InFlightEntry {
     last_emit_ms: u64,
 }
 
-struct PhaseUpdate<'a> {
-    phase: RequestPhase,
-    active_tool: Option<&'a str>,
-    ttft_ms: Option<u64>,
-    output_tokens_est: Option<u64>,
-    now_ms: u64,
+pub(crate) struct PhaseUpdate<'a> {
+    pub(crate) phase: RequestPhase,
+    pub(crate) active_tool: Option<&'a str>,
+    pub(crate) ttft_ms: Option<u64>,
+    pub(crate) output_tokens_est: Option<u64>,
+    pub(crate) input_tokens: Option<u64>,
+    pub(crate) cache_read_tokens: Option<u64>,
+    pub(crate) now_ms: u64,
 }
 
 type PhaseEmitSink = Arc<dyn Fn(Value) + Send + Sync>;
@@ -70,6 +72,12 @@ impl std::fmt::Debug for InFlightRegistry {
 }
 
 use super::lock as lock_unpoison;
+
+fn update_max(slot: &mut Option<u64>, next: Option<u64>) {
+    if let Some(val) = next {
+        *slot = Some(slot.map_or(val, |prev| prev.max(val)));
+    }
+}
 
 impl InFlightRegistry {
     pub(crate) fn set_emit_sink_when(&self, sink: PhaseEmitSink, should_emit: PhaseEmitPredicate) {
@@ -193,6 +201,8 @@ impl InFlightRegistry {
             active_tool,
             ttft_ms,
             output_tokens_est,
+            input_tokens,
+            cache_read_tokens,
             now_ms,
         } = update;
         let payload = {
@@ -208,6 +218,9 @@ impl InFlightRegistry {
             let tool_changed =
                 active_tool.is_some() && entry.req.active_tool.as_deref() != active_tool;
             let ttft_first_seen = entry.req.ttft_ms.is_none() && ttft_ms.is_some();
+            let input_first_seen = entry.req.input_tokens.is_none() && input_tokens.is_some();
+            let cache_read_first_seen =
+                entry.req.cache_read_tokens.is_none() && cache_read_tokens.is_some();
 
             if phase_changed {
                 entry.req.phase = phase;
@@ -222,18 +235,15 @@ impl InFlightRegistry {
             if let Some(ttft) = ttft_ms {
                 entry.req.ttft_ms.get_or_insert(ttft);
             }
-            if let Some(toks) = output_tokens_est {
-                entry.req.output_tokens_est = Some(
-                    entry
-                        .req
-                        .output_tokens_est
-                        .map_or(toks, |prev| prev.max(toks)),
-                );
-            }
+            update_max(&mut entry.req.output_tokens_est, output_tokens_est);
+            update_max(&mut entry.req.input_tokens, input_tokens);
+            update_max(&mut entry.req.cache_read_tokens, cache_read_tokens);
 
             let must_emit = phase_changed
                 || tool_changed
                 || ttft_first_seen
+                || input_first_seen
+                || cache_read_first_seen
                 || phase.is_terminal()
                 || now_ms.saturating_sub(entry.last_emit_ms) >= PHASE_THROTTLE_MS;
             if !must_emit {
@@ -357,37 +367,26 @@ impl InFlightGuard {
             .set_target(&self.request_id, self.seq, provider, model, now_ms);
     }
 
-    pub(crate) fn update_phase(
-        &self,
-        phase: RequestPhase,
-        active_tool: Option<&str>,
-        ttft_ms: Option<u64>,
-        output_tokens_est: Option<u64>,
-        now_ms: u64,
-    ) {
-        if active_tool.is_none() && ttft_ms.is_none() && !phase.is_terminal() {
+    pub(crate) fn update_phase(&self, update: PhaseUpdate<'_>) {
+        if update.active_tool.is_none()
+            && update.ttft_ms.is_none()
+            && update.input_tokens.is_none()
+            && update.cache_read_tokens.is_none()
+            && !update.phase.is_terminal()
+        {
             let prev = self.last_phase_packed.load(Ordering::Relaxed);
             let prev_tag = prev >> 56;
             let prev_ms = prev & PHASE_MS_MASK;
-            if prev_tag == phase_tag(phase)
-                && (now_ms & PHASE_MS_MASK).saturating_sub(prev_ms) < LOCAL_PHASE_SKIP_MS
+            if prev_tag == phase_tag(update.phase)
+                && (update.now_ms & PHASE_MS_MASK).saturating_sub(prev_ms) < LOCAL_PHASE_SKIP_MS
             {
                 return;
             }
         }
         self.last_phase_packed
-            .store(pack_phase(phase, now_ms), Ordering::Relaxed);
-        self.registry.update_phase(
-            &self.request_id,
-            self.seq,
-            PhaseUpdate {
-                phase,
-                active_tool,
-                ttft_ms,
-                output_tokens_est,
-                now_ms,
-            },
-        );
+            .store(pack_phase(update.phase, update.now_ms), Ordering::Relaxed);
+        self.registry
+            .update_phase(&self.request_id, self.seq, update);
     }
 
     pub(crate) fn complete(mut self, ok: bool, status: u16, total_ms: u64, now_ms: u64) {
@@ -455,6 +454,12 @@ pub(crate) fn build_phase_payload(
     }
     if let Some(toks) = req.output_tokens_est {
         obj.insert("output_tokens_est".into(), json!(toks));
+    }
+    if let Some(toks) = req.input_tokens {
+        obj.insert("input_tokens".into(), json!(toks));
+    }
+    if let Some(toks) = req.cache_read_tokens {
+        obj.insert("cache_read_tokens".into(), json!(toks));
     }
     if let Some(code) = status {
         obj.insert("status".into(), json!(code));
@@ -587,5 +592,57 @@ pub(crate) fn hop(target: &str, outcome: &str) -> TraceHop {
         upstream_protocol: None,
         translated: false,
         translation_warnings: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_phase_does_not_fast_skip_cache_read_tokens_update() {
+        let reg = Arc::new(InFlightRegistry::default());
+        let emitted = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let sink_buf = Arc::clone(&emitted);
+        reg.set_emit_sink_when(
+            Arc::new(move |val| {
+                lock_unpoison(&sink_buf).push(val);
+            }),
+            Arc::new(|| true),
+        );
+
+        let guard = reg.register(InFlightRequest {
+            request_id: "req-cache-1".into(),
+            instance_id: "inst-1".into(),
+            kind: "inference".into(),
+            phase: RequestPhase::Answering,
+            started_at_ms: 1_000,
+            phase_since_ms: 1_000,
+            ..Default::default()
+        });
+
+        guard.update_phase(PhaseUpdate {
+            phase: RequestPhase::Answering,
+            active_tool: None,
+            ttft_ms: None,
+            output_tokens_est: None,
+            input_tokens: None,
+            cache_read_tokens: Some(12_000),
+            now_ms: 1_020,
+        });
+
+        let snap = reg.snapshot();
+        assert_eq!(snap.len(), 1);
+        assert_eq!(snap[0].cache_read_tokens, Some(12_000));
+        {
+            let events = lock_unpoison(&emitted);
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.get("cache_read_tokens").and_then(Value::as_u64) == Some(12_000)),
+                "first cache_read_tokens must be emitted immediately without waiting for throttle"
+            );
+        }
+        guard.complete(true, 200, 100, 1_100);
     }
 }

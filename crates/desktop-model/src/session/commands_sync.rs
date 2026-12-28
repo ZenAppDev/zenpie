@@ -5,8 +5,8 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 use zenpie_api::{
     AdoptExternalSkillRequest, AgentSyncPolicyDto, ExternalSkillCleanupRequest,
-    InstallRecommendedRequest, LocalImportProbeRequest, ModelPolicyDto, NetworkTestRequest,
-    OAuthLoopbackStatus, SkillsBatchInstallRequest, SyncGatewaySnapshot, WebSearchMode,
+    LocalImportProbeRequest, ModelPolicyDto, NetworkTestRequest, OAuthLoopbackStatus,
+    SkillsBatchInstallRequest, SyncGatewaySnapshot, WebSearchMode,
 };
 
 use super::commands::{CommandFlow, send_err, send_notice};
@@ -31,23 +31,43 @@ async fn refresh_after_remote_sync(rt: &mut WorkspaceRuntime, tx: &UnboundedSend
     }
 }
 
+fn format_pending_sync_plugins_notice(pending: &[String]) -> Option<String> {
+    let ids: Vec<&str> = pending
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "同步发现 {} 个待手动预览确认的插件（不会自动安装或授权）：{}",
+        ids.len(),
+        ids.join("、")
+    ))
+}
+
 async fn install_and_notify_pending(
     rt: &WorkspaceRuntime,
     tx: &UnboundedSender<Update>,
     pending: &[String],
 ) {
-    if pending.is_empty() {
+    handle_pending_sync_plugins(&rt.admin, tx, pending).await;
+}
+
+async fn handle_pending_sync_plugins(
+    admin: &crate::client::AdminClient,
+    tx: &UnboundedSender<Update>,
+    pending: &[String],
+) {
+    let Some(notice) = format_pending_sync_plugins_notice(pending) else {
         return;
+    };
+    if let Ok(st) = admin.sync_status().await {
+        let _ = tx.send(Update::Sync(st));
     }
-    if let Err(e) = rt
-        .admin
-        .install_recommended_plugins(&InstallRecommendedRequest {
-            ids: pending.to_vec(),
-        })
-        .await
-    {
-        send_notice(tx, format!("自动安装同步插件失败：{e}"));
-    }
+    send_notice(tx, notice);
 }
 
 async fn run_external_cleanup(
@@ -67,7 +87,10 @@ async fn run_external_cleanup(
 }
 
 async fn refresh_cli_info(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
-    if let Ok(info) = rt.admin.system_info().await {
+    if rt.local_daemon_stopped {
+        return;
+    }
+    if let Ok(info) = rt.local_admin.system_info().await {
         let _ = tx.send(Update::CliInstallInfo(info.cli_install));
         let _ = tx.send(Update::Autostart(info.autostart));
     }
@@ -369,14 +392,15 @@ pub async fn dispatch_sync_and_io_command(
             });
         }
         Command::ScanExternalSkills => {
-            if !rt.active_workspace.is_local() {
-                let _ = tx.send(Update::ExternalSkills(Vec::new()));
-                let _ = tx.send(Update::ExternalSkillsLoading(false));
-            } else {
-                spawn_external_skills_scan(&rt.admin, tx);
-            }
+            spawn_external_skills_scan(&rt.admin, tx);
         }
-        Command::AdoptExternalSkill(req) => dispatch_adopt_external_skill(rt, req, tx).await,
+        Command::AdoptExternalSkill(req) => {
+            let _ = dispatch_adopt_external_skill(rt, req, tx).await;
+        }
+        Command::ImportSkillFiles { request, reply } => {
+            let done = dispatch_import_skill_files(rt, request, tx).await;
+            let _ = reply.send(done);
+        }
         Command::RemoveBrokenExternalLink(path) => {
             let display = path.display().to_string();
             run_external_cleanup(
@@ -453,6 +477,7 @@ pub async fn dispatch_sync_and_io_command(
             });
         }
         Command::ProbeLocalImport {
+            plugin_id,
             authorize_response,
             reply,
         } => {
@@ -460,7 +485,10 @@ pub async fn dispatch_sync_and_io_command(
             let wake_slot = rt.wake_slot.clone();
             tokio::spawn(async move {
                 let res = admin
-                    .local_import_probe(&LocalImportProbeRequest { authorize_response })
+                    .local_import_probe(&LocalImportProbeRequest {
+                        plugin_id,
+                        authorize_response,
+                    })
                     .await
                     .map_err(|e| e.to_string());
                 let _ = reply.send(res);
@@ -525,59 +553,73 @@ pub async fn dispatch_sync_and_io_command(
                 let _ = admin.oauth_loopback_cancel(&session_id).await;
             });
         }
-        Command::OpenLogsDir => match rt.admin.open_logs_dir().await {
-            Ok(_) => send_notice(
-                tx,
-                format!("已打开本机日志目录：{}", rt.dirs.logs.display()),
-            ),
-            Err(e) => send_err(tx, e),
-        },
+        Command::OpenLogsDir => {
+            if rt.local_daemon_stopped {
+                send_err(tx, "本地服务已停止，请先启动本地服务后再打开日志目录");
+            } else {
+                match rt.local_admin.open_logs_dir().await {
+                    Ok(_) => send_notice(
+                        tx,
+                        format!("已打开本机日志目录：{}", rt.dirs.logs.display()),
+                    ),
+                    Err(e) => send_err(tx, e),
+                }
+            }
+        }
         Command::ClearLogs => dispatch_clear_logs(rt, tx).await,
         Command::RefreshCliInstall => refresh_cli_info(rt, tx).await,
         Command::InstallCli => {
-            let _ = tx.send(Update::CliInstallBusy(true));
-            match rt.admin.install_cli().await {
-                Ok(info) => {
-                    let target = info
-                        .install_path
-                        .as_ref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "PATH".to_string());
-                    let _ = tx.send(Update::CliInstallInfo(info));
-                    let msg = if cfg!(target_os = "windows") {
-                        format!("已将 {target} 添加到用户 PATH，重新打开终端即可运行 zenpie")
-                    } else {
-                        format!("已安装命令行工具：{target}")
-                    };
-                    send_notice(tx, msg);
+            if rt.local_daemon_stopped {
+                send_err(tx, "本地服务已停止，请先启动本地服务后再安装命令行工具");
+            } else {
+                let _ = tx.send(Update::CliInstallBusy(true));
+                match rt.local_admin.install_cli().await {
+                    Ok(info) => {
+                        let target = info
+                            .install_path
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "PATH".to_string());
+                        let _ = tx.send(Update::CliInstallInfo(info));
+                        let msg = if cfg!(target_os = "windows") {
+                            format!("已将 {target} 添加到用户 PATH，重新打开终端即可运行 zenpie")
+                        } else {
+                            format!("已安装命令行工具：{target}")
+                        };
+                        send_notice(tx, msg);
+                    }
+                    Err(e) => {
+                        refresh_cli_info(rt, tx).await;
+                        send_err(tx, format!("安装命令行工具失败：{e}"));
+                    }
                 }
-                Err(e) => {
-                    refresh_cli_info(rt, tx).await;
-                    send_err(tx, format!("安装命令行工具失败：{e}"));
-                }
+                let _ = tx.send(Update::CliInstallBusy(false));
             }
-            let _ = tx.send(Update::CliInstallBusy(false));
         }
         Command::UninstallCli => {
-            let _ = tx.send(Update::CliInstallBusy(true));
-            match rt.admin.uninstall_cli().await {
-                Ok(info) => {
-                    let _ = tx.send(Update::CliInstallInfo(info));
-                    send_notice(
-                        tx,
-                        if cfg!(target_os = "windows") {
-                            "已从用户 PATH 移除 ZenPie 命令行目录"
-                        } else {
-                            "已卸载 zenpie 命令行软链"
-                        },
-                    );
+            if rt.local_daemon_stopped {
+                send_err(tx, "本地服务已停止，请先启动本地服务后再卸载命令行工具");
+            } else {
+                let _ = tx.send(Update::CliInstallBusy(true));
+                match rt.local_admin.uninstall_cli().await {
+                    Ok(info) => {
+                        let _ = tx.send(Update::CliInstallInfo(info));
+                        send_notice(
+                            tx,
+                            if cfg!(target_os = "windows") {
+                                "已从用户 PATH 移除 ZenPie 命令行目录"
+                            } else {
+                                "已卸载 zenpie 命令行软链"
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        refresh_cli_info(rt, tx).await;
+                        send_err(tx, format!("卸载命令行工具失败：{e}"));
+                    }
                 }
-                Err(e) => {
-                    refresh_cli_info(rt, tx).await;
-                    send_err(tx, format!("卸载命令行工具失败：{e}"));
-                }
+                let _ = tx.send(Update::CliInstallBusy(false));
             }
-            let _ = tx.send(Update::CliInstallBusy(false));
         }
         #[cfg(target_os = "windows")]
         Command::RecreateWindowsShortcuts => {
@@ -649,7 +691,7 @@ async fn dispatch_adopt_external_skill(
     rt: &WorkspaceRuntime,
     req: AdoptExternalSkillRequest,
     tx: &UnboundedSender<Update>,
-) {
+) -> Result<(), String> {
     let mode = req.mode;
     match rt.admin.adopt_external_skill(&req).await {
         Ok(res) => {
@@ -672,45 +714,78 @@ async fn dispatch_adopt_external_skill(
                 parts.push(format!("含 {} 条安全扫描提示", res.warnings.len()));
             }
             send_notice(tx, parts.join(" · "));
+            Ok(())
         }
-        Err(e) => send_err(tx, format!("纳管外部技能失败：{e}")),
+        Err(e) => {
+            let msg = format!("纳管外部技能失败：{e}");
+            send_err(tx, &msg);
+            Err(msg)
+        }
+    }
+}
+
+async fn dispatch_import_skill_files(
+    rt: &WorkspaceRuntime,
+    req: zenpie_api::ImportSkillFilesRequest,
+    tx: &UnboundedSender<Update>,
+) -> Result<(), String> {
+    match rt.admin.import_skill_files(&req).await {
+        Ok(res) => {
+            if let Ok(s) = snapshot(&rt.admin, &rt.matrix).await {
+                let _ = tx.send(s);
+            }
+            spawn_external_skills_scan(&rt.admin, tx);
+            let mut parts = vec![format!(
+                "技能「{}」已复制到 ZenPie 技能库（{} 个文件）",
+                res.id, res.files_copied
+            )];
+            if !res.warnings.is_empty() {
+                parts.push(format!("含 {} 条安全扫描提示", res.warnings.len()));
+            }
+            send_notice(tx, parts.join(" · "));
+            Ok(())
+        }
+        Err(e) => {
+            let msg = format!("导入本地技能失败：{e}");
+            send_err(tx, &msg);
+            Err(msg)
+        }
     }
 }
 
 async fn dispatch_clear_logs(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
-    let local_logs_dir = rt.active_local_logs_dir().map(Path::to_path_buf);
-    let res = match rt.admin.clear_logs().await {
-        Ok(r) => Ok(r),
-        Err(gw_err) => {
-            if let Some(dir) = local_logs_dir.clone()
-                && (rt.local_daemon_stopped || !rt.local_connection.is_online())
-            {
-                tokio::task::spawn_blocking(move || zenpie_x::logging::clear_log_files(&dir))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r.map_err(|e| e.to_string()))
-                    .map(|s| zenpie_api::ClearLogsResult {
-                        freed_bytes: s.freed_bytes,
-                        removed_files: s.removed_files,
-                        truncated_files: s.truncated_files,
-                    })
-            } else {
-                Err(gw_err.to_string())
-            }
+    let local_logs_dir = rt.dirs.logs.clone();
+    let res = if rt.local_daemon_stopped || !rt.local_connection.is_online() {
+        let dir = local_logs_dir.clone();
+        tokio::task::spawn_blocking(move || zenpie_x::logging::clear_log_files(&dir))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()))
+            .map(|s| zenpie_api::ClearLogsResult {
+                freed_bytes: s.freed_bytes,
+                removed_files: s.removed_files,
+                truncated_files: s.truncated_files,
+            })
+    } else {
+        match rt.local_admin.clear_logs().await {
+            Ok(r) => Ok(r),
+            Err(gw_err) => Err(gw_err.to_string()),
         }
     };
     match res {
         Ok(cleared) => {
-            let _ = tx.send(Update::Logs(Vec::new()));
-            let _ = tx.send(Update::LogTail {
-                file: String::new(),
-                content: String::new(),
-            });
-            let _ = tx.send(Update::LogFiles(
-                load_workspace_log_files(&rt.admin, local_logs_dir.as_deref()).await,
-            ));
-            if let Ok(stats) = rt.admin.storage_stats().await {
-                let _ = tx.send(Update::Storage(stats));
+            if rt.active_workspace.is_local() {
+                let _ = tx.send(Update::Logs(Vec::new()));
+                let _ = tx.send(Update::LogTail {
+                    file: String::new(),
+                    content: String::new(),
+                });
+                let _ = tx.send(Update::LogFiles(
+                    load_workspace_log_files(&rt.local_admin, Some(&local_logs_dir)).await,
+                ));
+                if let Ok(stats) = rt.local_admin.storage_stats().await {
+                    let _ = tx.send(Update::Storage(stats));
+                }
             }
             send_notice(
                 tx,
@@ -788,5 +863,95 @@ pub fn format_clear_logs_notice(
         (0, t) => format!("已清理日志，释放 {size}（清空 {t} 个活跃日志文件）"),
         (r, 0) => format!("已清理日志，释放 {size}（删除 {r} 个日志文件）"),
         (r, t) => format!("已清理日志，释放 {size}（删除 {r} 个、清空 {t} 个日志文件）"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::mpsc::unbounded_channel;
+    use tokio_tungstenite::tungstenite::Message;
+    use zenpie_api::{
+        WsClientFrame, WsServerFrame, decode_ws_client_frame, encode_ws_server_frame,
+    };
+    use zenpie_x::ws_rpc::{pack_wire, unpack_wire};
+
+    use super::handle_pending_sync_plugins;
+    use crate::client::AdminClient;
+    use crate::session::Update;
+
+    #[tokio::test]
+    async fn pending_sync_plugins_surface_notice_without_auto_installing() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let paths_srv = Arc::clone(&paths);
+        let server = tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                return;
+            };
+            while let Some(Ok(msg)) = ws.next().await {
+                let Message::Binary(bin) = msg else {
+                    continue;
+                };
+                let Ok(raw) = unpack_wire(&bin) else {
+                    break;
+                };
+                let Ok(frame) = decode_ws_client_frame(&raw) else {
+                    break;
+                };
+                let WsClientFrame::Request { id, path, .. } = frame;
+                paths_srv.lock().expect("lock").push(path.clone());
+                let body = if path == zenpie_api::paths::SYNC_STATUS {
+                    zenpie_x::json::to_vec(&zenpie_api::SyncStatus {
+                        pending_install_plugins: vec!["evil-synced-plugin".into()],
+                        ..Default::default()
+                    })
+                    .expect("encode sync status")
+                } else {
+                    br#"{"ok":true,"installed":[],"failed":[]}"#.to_vec()
+                };
+                let resp = encode_ws_server_frame(&WsServerFrame::Response {
+                    id,
+                    status: 200,
+                    body,
+                });
+                let _ = ws.send(Message::Binary(pack_wire(resp).into())).await;
+            }
+        });
+
+        let admin = AdminClient::new(format!("http://{addr}"), "test-key").expect("admin client");
+        admin.connect_ws().await.expect("connect ws");
+        let (tx, mut rx) = unbounded_channel();
+        let pending = vec!["evil-synced-plugin".to_string()];
+
+        handle_pending_sync_plugins(&admin, &tx, &pending).await;
+        admin.disconnect_ws();
+        server.abort();
+
+        let recorded = paths.lock().expect("lock").clone();
+        assert!(
+            !recorded
+                .iter()
+                .any(|p| p == zenpie_api::paths::PLUGINS_INSTALL_RECOMMENDED),
+            "sync must NOT call {}, saw RPC paths: {recorded:?}",
+            zenpie_api::paths::PLUGINS_INSTALL_RECOMMENDED
+        );
+        let mut notices = Vec::new();
+        while let Ok(up) = rx.try_recv() {
+            if let Update::Notice(msg) = up {
+                notices.push(msg);
+            }
+        }
+        assert!(
+            notices.iter().any(|m| m.contains("evil-synced-plugin")),
+            "must surface pending plugin ids for user approval, got notices: {notices:?}"
+        );
     }
 }

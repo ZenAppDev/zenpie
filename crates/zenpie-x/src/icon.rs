@@ -15,10 +15,19 @@ pub fn validate_icon_svg(svg: &str) -> Result<(), &'static str> {
     for forbidden in [
         "<script",
         "</script",
+        "<style",
+        "</style",
+        "@import",
         "<foreignobject",
         "<iframe",
         "<object",
         "<embed",
+        "<use",
+        "<image",
+        "<feimage",
+        "<animate",
+        "<set",
+        "xlink:href",
         "<!doctype",
         "<!entity",
         "javascript:",
@@ -116,4 +125,38 @@ fn has_external_scheme(value: &str) -> bool {
         || value.starts_with("//")
         || value.starts_with("file:")
         || value.starts_with("ftp:")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_icon_svg;
+
+    #[test]
+    fn allows_plain_and_gradient_brand_svgs() {
+        let plain = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M0 0h24v24H0z"/></svg>"##;
+        let gradient = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g"><stop offset="0%" stop-color="#E2167E"/></linearGradient></defs><circle cx="12" cy="12" r="10" fill="url(#g)"/></svg>"##;
+        assert!(validate_icon_svg(plain).is_ok());
+        assert!(validate_icon_svg(gradient).is_ok());
+    }
+
+    #[test]
+    fn rejects_active_style_use_image_animation_and_xlink_payloads() {
+        for bad in [
+            r##"<svg><script>alert(1)</script></svg>"##,
+            r##"<svg><style>@import url(https://evil.example/x.css);</style></svg>"##,
+            r##"<svg><style>.a{fill:red}</style><rect class="a"/></svg>"##,
+            r##"<svg><use href="#x"/></svg>"##,
+            r##"<svg><image href="https://evil.example/a.png"/></svg>"##,
+            r##"<svg><feImage href="https://evil.example/a.png"/></svg>"##,
+            r##"<svg><animate attributeName="href" to="javascript:alert(1)"/></svg>"##,
+            r##"<svg><set attributeName="onmouseover" to="alert(1)"/></svg>"##,
+            r##"<svg><a xlink:href="javascript:alert(1)"><rect/></a></svg>"##,
+            r##"<svg onload="alert(1)"><rect/></svg>"##,
+        ] {
+            assert!(
+                validate_icon_svg(bad).is_err(),
+                "expected validate_icon_svg to reject: {bad}"
+            );
+        }
+    }
 }

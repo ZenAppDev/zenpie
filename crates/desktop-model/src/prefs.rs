@@ -108,6 +108,12 @@ pub struct DesktopPrefs {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_quota_providers: Vec<String>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub favorite_models: Vec<String>,
+
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 fn legacy_schema() -> u32 {
@@ -152,6 +158,8 @@ impl Default for DesktopPrefs {
             filters: BTreeMap::new(),
             quota_provider_order: Vec::new(),
             hidden_quota_providers: Vec::new(),
+            favorite_models: Vec::new(),
+            extra: BTreeMap::new(),
         }
     }
 }

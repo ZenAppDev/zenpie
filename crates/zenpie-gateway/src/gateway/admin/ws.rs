@@ -22,6 +22,7 @@ use zenpie_x::ws_rpc::{pack_wire, unpack_wire};
 
 use super::{EventClientGuard, admin_key_hash_valid};
 use crate::gateway::Shared;
+use crate::gateway::state::PeerLocality;
 
 const MAX_CONCURRENT_RPCS: usize = 64;
 const OUT_CHANNEL_CAP: usize = 256;
@@ -35,6 +36,7 @@ pub(super) struct WsState {
 pub(super) async fn upgrade(
     ws: WebSocketUpgrade,
     State(state): State<WsState>,
+    peer_locality: PeerLocality,
     headers: HeaderMap,
 ) -> Response {
     let key_hash = headers
@@ -44,7 +46,7 @@ pub(super) async fn upgrade(
         .unwrap_or_default();
     ws.max_message_size(WS_MAX_FRAME_BYTES)
         .max_frame_size(WS_MAX_FRAME_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, state, key_hash))
+        .on_upgrade(move |socket| handle_socket(socket, state, key_hash, peer_locality))
 }
 
 fn api_error_response(id: u64, status: u16, code: &str, message: impl Into<String>) -> Message {
@@ -65,7 +67,12 @@ fn encode_event_message(ev: &Event) -> Option<Message> {
     ))
 }
 
-async fn handle_socket(socket: WebSocket, state: WsState, key_hash: String) {
+async fn handle_socket(
+    socket: WebSocket,
+    state: WsState,
+    key_hash: String,
+    peer_locality: PeerLocality,
+) {
     let _guard = EventClientGuard::acquire(&state.shared);
     let mut ev_rx = state.shared.events.subscribe();
     let mut shutdown = state.shared.shutdown.subscribe();
@@ -189,40 +196,9 @@ async fn handle_socket(socket: WebSocket, state: WsState, key_hash: String) {
                     let tx = out_tx.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
-                        let mut builder = Request::builder().method(http_method.clone()).uri(uri);
-                        if !body.is_empty() || matches!(http_method, Method::POST | Method::PUT) {
-                            builder = builder.header(
-                                CONTENT_TYPE,
-                                HeaderValue::from_static("application/json"),
-                            );
-                        }
-                        let msg = match builder.body(Body::from(body)) {
-                            Ok(req) => match router.oneshot(req).await {
-                                Ok(resp) => {
-                                    let status = resp.status().as_u16();
-                                    match to_bytes(resp.into_body(), WS_MAX_FRAME_BYTES).await {
-                                        Ok(bytes) => {
-                                            let frame = WsServerFrame::Response {
-                                                id,
-                                                status,
-                                                body: bytes.to_vec(),
-                                            };
-                                            let encoded = encode_ws_server_frame(&frame);
-                                            let packed = if encoded.len() > 16 * 1024 {
-                                                tokio::task::spawn_blocking(move || pack_wire(encoded))
-                                                    .await
-                                                    .unwrap_or_default()
-                                            } else {
-                                                pack_wire(encoded)
-                                            };
-                                            Message::Binary(packed.into())
-                                        }
-                                        Err(e) => api_error_response(id, 502, "body_too_large", e.to_string()),
-                                    }
-                                }
-                            },
-                            Err(e) => api_error_response(id, 400, "invalid_request", e.to_string()),
-                        };
+                        let msg =
+                            dispatch_ws_rpc(router, id, http_method, uri, body, peer_locality)
+                                .await;
                         let _ = tx.send(msg).await;
                     });
                 }
@@ -234,4 +210,48 @@ async fn handle_socket(socket: WebSocket, state: WsState, key_hash: String) {
 
     drop(out_tx);
     let _ = tokio::time::timeout(Duration::from_millis(500), writer).await;
+}
+
+pub(super) async fn dispatch_ws_rpc(
+    router: Router,
+    id: u64,
+    http_method: Method,
+    uri: Uri,
+    body: Vec<u8>,
+    peer_locality: PeerLocality,
+) -> Message {
+    let mut builder = Request::builder().method(http_method.clone()).uri(uri);
+    if !body.is_empty() || matches!(http_method, Method::POST | Method::PUT) {
+        builder = builder.header(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    }
+    match builder.body(Body::from(body)) {
+        Ok(mut req) => {
+            req.extensions_mut().insert(peer_locality);
+            match router.oneshot(req).await {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    match to_bytes(resp.into_body(), WS_MAX_FRAME_BYTES).await {
+                        Ok(bytes) => {
+                            let frame = WsServerFrame::Response {
+                                id,
+                                status,
+                                body: bytes.to_vec(),
+                            };
+                            let encoded = encode_ws_server_frame(&frame);
+                            let packed = if encoded.len() > 16 * 1024 {
+                                tokio::task::spawn_blocking(move || pack_wire(encoded))
+                                    .await
+                                    .unwrap_or_default()
+                            } else {
+                                pack_wire(encoded)
+                            };
+                            Message::Binary(packed.into())
+                        }
+                        Err(e) => api_error_response(id, 502, "body_too_large", e.to_string()),
+                    }
+                }
+            }
+        }
+        Err(e) => api_error_response(id, 400, "invalid_request", e.to_string()),
+    }
 }

@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{Path as AxumPath, State};
@@ -8,13 +10,14 @@ use axum::http::StatusCode;
 use axum::routing::post;
 use serde_json::{Value, json};
 use zenpie_api::{
-    CompanionFieldSpec, LocalImportProbeRequest, LocalSourceKind, ProbedLocalImport,
-    ProbedLocalSource, ProviderFinishLocalImportRequest, paths,
+    LocalImportProbeRequest, ProbedLocalImport, ProbedLocalSource,
+    ProviderFinishLocalImportRequest, paths,
 };
 use zenpie_x::dirs::{Dirs, home_dir};
 
 use super::Shared;
 use super::admin::{AdminError, AdminResult};
+use super::state::PeerLocality;
 use crate::gateway::Json;
 
 mod sqlite_read;
@@ -26,6 +29,189 @@ const MAX_SQLITE_VALUE_BYTES: usize = 256 * 1024;
 const MAX_SOURCES: usize = 8;
 const MAX_PATHS_PER_SOURCE: usize = 8;
 const MAX_SQLITE_KEYS: usize = 16;
+const MAX_LOCAL_IMPORT_SESSIONS: usize = 32;
+const LOCAL_IMPORT_SESSION_TTL: Duration = Duration::from_secs(5 * 60);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CompanionFieldSpec {
+    field: String,
+    suffix: String,
+    manifest_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LocalSourceKind {
+    JsonFile {
+        companion_from_field: Option<CompanionFieldSpec>,
+    },
+    SqliteKv {
+        table: String,
+        key_column: String,
+        value_column: String,
+        keys: Vec<String>,
+    },
+}
+
+impl LocalSourceKind {
+    fn read_scope_hint(&self) -> String {
+        match self {
+            Self::JsonFile {
+                companion_from_field: Some(c),
+            } => format!(
+                "仅读取该 JSON 文件及同目录下按 `{}` 关联的 `*{}` 注册文件",
+                c.field, c.suffix
+            ),
+            Self::JsonFile {
+                companion_from_field: None,
+            } => "仅读取该 JSON 文件，不会扫描目录或读取其他应用数据".into(),
+            Self::SqliteKv { keys, .. } => {
+                format!("仅以只读模式读取指定的 {} 个键", keys.len())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RecordedLocalSource {
+    id: String,
+    label: String,
+    description: Option<String>,
+    kind: LocalSourceKind,
+    declared_path: String,
+    allowed_paths: Vec<String>,
+    detected_path: Option<PathBuf>,
+    fallback_display_path: Option<String>,
+}
+
+impl RecordedLocalSource {
+    fn to_dto(&self) -> ProbedLocalSource {
+        let display_path = self
+            .detected_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .or_else(|| self.fallback_display_path.clone())
+            .unwrap_or_else(|| "未配置本机路径".into());
+        ProbedLocalSource {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            description: self.description.clone(),
+            detected: self.detected_path.is_some(),
+            display_path,
+            read_scope_hint: self.kind.read_scope_hint(),
+        }
+    }
+}
+
+struct RecordedLocalImportSession {
+    plugin_id: String,
+    created_at: Instant,
+    sources: BTreeMap<String, RecordedLocalSource>,
+}
+
+#[derive(Default)]
+pub(crate) struct LocalImportSessionStore {
+    sessions: Mutex<BTreeMap<String, RecordedLocalImportSession>>,
+}
+
+impl LocalImportSessionStore {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn new_id() -> String {
+        let mut buf = [0u8; 16];
+        let _ = zenpie_x::crypto::random_bytes(&mut buf);
+        format!("li-{}", zenpie_x::crypto::hex_lower(&buf))
+    }
+
+    fn purge_expired(map: &mut BTreeMap<String, RecordedLocalImportSession>, now: Instant) {
+        map.retain(|_, s| now.saturating_duration_since(s.created_at) <= LOCAL_IMPORT_SESSION_TTL);
+    }
+
+    fn insert_at(
+        &self,
+        plugin_id: String,
+        sources: Vec<RecordedLocalSource>,
+        now: Instant,
+    ) -> String {
+        let id = Self::new_id();
+        let mut by_id = BTreeMap::new();
+        for src in sources {
+            by_id.insert(src.id.clone(), src);
+        }
+        let mut map = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::purge_expired(&mut map, now);
+        while map.len() >= MAX_LOCAL_IMPORT_SESSIONS {
+            let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, s)| s.created_at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            map.remove(&oldest);
+        }
+        map.insert(
+            id.clone(),
+            RecordedLocalImportSession {
+                plugin_id,
+                created_at: now,
+                sources: by_id,
+            },
+        );
+        id
+    }
+
+    fn insert(&self, plugin_id: String, sources: Vec<RecordedLocalSource>) -> String {
+        self.insert_at(plugin_id, sources, Instant::now())
+    }
+
+    fn take_source_at(
+        &self,
+        session_id: &str,
+        plugin_id: &str,
+        source_id: &str,
+        now: Instant,
+    ) -> Result<RecordedLocalSource, AdminError> {
+        let mut map = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::purge_expired(&mut map, now);
+        let Some(mut session) = map.remove(session_id) else {
+            return Err(AdminError::new(
+                StatusCode::NOT_FOUND,
+                "session_expired",
+                "本机导入会话不存在、已使用或已过期，请重新扫描本机凭据",
+            ));
+        };
+        if session.plugin_id != plugin_id {
+            return Err(AdminError::new(
+                StatusCode::FORBIDDEN,
+                "session_plugin_mismatch",
+                "本机导入会话与当前插件不匹配",
+            ));
+        }
+        session.sources.remove(source_id).ok_or_else(|| {
+            AdminError::new(
+                StatusCode::NOT_FOUND,
+                "source_not_found",
+                format!("本机导入会话中不存在来源 `{source_id}`"),
+            )
+        })
+    }
+
+    fn take_source(
+        &self,
+        session_id: &str,
+        plugin_id: &str,
+        source_id: &str,
+    ) -> Result<RecordedLocalSource, AdminError> {
+        self.take_source_at(session_id, plugin_id, source_id, Instant::now())
+    }
+}
+
+struct ProbedOutcome {
+    sources: Vec<RecordedLocalSource>,
+    allow_manual_paste: bool,
+}
 
 #[derive(Debug, Clone)]
 struct PathEnv {
@@ -175,14 +361,21 @@ fn non_empty_trimmed<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-pub fn probe_local_import(authorize_val: &Value) -> Result<Option<ProbedLocalImport>, String> {
+fn probe_local_import_server(
+    authorize_val: &Value,
+    allowed_paths: &[String],
+) -> Result<Option<ProbedOutcome>, String> {
     let Some(spec) = authorize_val.get("local_import") else {
         return Ok(None);
     };
-    probe_local_import_with_env(spec, &PathEnv::for_current_user()?).map(Some)
+    probe_local_import_with_env(spec, allowed_paths, &PathEnv::for_current_user()?).map(Some)
 }
 
-fn probe_local_import_with_env(spec: &Value, env: &PathEnv) -> Result<ProbedLocalImport, String> {
+fn probe_local_import_with_env(
+    spec: &Value,
+    allowed_paths: &[String],
+    env: &PathEnv,
+) -> Result<ProbedOutcome, String> {
     let raw_sources = spec
         .get("sources")
         .and_then(Value::as_array)
@@ -194,14 +387,6 @@ fn probe_local_import_with_env(spec: &Value, env: &PathEnv) -> Result<ProbedLoca
         .get("allow_manual_paste")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let allowed_paths: Vec<String> = spec
-        .get("allowed_paths")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect();
 
     let mut probed = Vec::with_capacity(raw_sources.len());
     for raw in raw_sources {
@@ -236,9 +421,14 @@ fn probe_local_import_with_env(spec: &Value, env: &PathEnv) -> Result<ProbedLoca
                         let manifest_path = non_empty_trimmed(comp, "manifest_path")
                             .ok_or_else(|| format!("来源 `{id}` 的伴随文件缺少清单路径"))?
                             .to_string();
-                        if !allowed_paths.contains(&manifest_path)
-                            || !manifest_path.contains(&format!("{{{field}}}"))
+                        let placeholder = format!("{{{field}}}");
+                        if !allowed_paths.iter().any(|a| a == &manifest_path)
+                            || !manifest_path.contains(&placeholder)
                         {
+                            continue;
+                        }
+                        let sample_virtual = manifest_path.replace(&placeholder, "sample");
+                        if env.expand_virtual_path(&sample_virtual).is_err() {
                             continue;
                         }
                         Some(CompanionFieldSpec {
@@ -305,45 +495,57 @@ fn probe_local_import_with_env(spec: &Value, env: &PathEnv) -> Result<ProbedLoca
             if detected_path.is_none()
                 && fs::metadata(&expanded).is_ok_and(|m| m.is_file())
                 && env
-                    .check_allowed_path(&expanded, raw_p, &allowed_paths)
+                    .check_allowed_path(&expanded, raw_p, allowed_paths)
                     .is_ok()
+                && let Ok(canon) = fs::canonicalize(&expanded)
             {
-                detected_path = Some(expanded);
+                detected_path = Some(canon);
                 declared_path = Some(raw_p.to_string());
             }
         }
         let Some(declared_path) = declared_path else {
             continue;
         };
-        probed.push(ProbedLocalSource {
+        probed.push(RecordedLocalSource {
             id,
             label,
             description,
             kind,
             declared_path,
-            allowed_paths: allowed_paths.clone(),
+            allowed_paths: allowed_paths.to_vec(),
             detected_path,
             fallback_display_path,
         });
     }
-    Ok(ProbedLocalImport {
+    Ok(ProbedOutcome {
         sources: probed,
         allow_manual_paste,
     })
 }
 
-pub fn read_local_import_source(source: &ProbedLocalSource) -> Result<String, String> {
+fn read_local_import_source(source: &RecordedLocalSource) -> Result<String, String> {
     read_local_import_source_with_env(source, &PathEnv::for_current_user()?)
 }
 
 fn read_local_import_source_with_env(
-    source: &ProbedLocalSource,
+    source: &RecordedLocalSource,
     env: &PathEnv,
 ) -> Result<String, String> {
-    let path = source
+    let recorded_path = source
         .detected_path
         .as_ref()
         .ok_or_else(|| format!("本机未找到「{}」对应的凭据文件", source.label))?;
+    let expected_expanded = env
+        .expand_virtual_path(&source.declared_path)?
+        .ok_or_else(|| format!("无法展开声明路径 `{}`", source.declared_path))?;
+    let expected_canon =
+        fs::canonicalize(&expected_expanded).map_err(|e| format!("无法访问凭据文件：{e}"))?;
+    let recorded_canon =
+        fs::canonicalize(recorded_path).map_err(|e| format!("无法访问凭据文件：{e}"))?;
+    if recorded_canon != expected_canon {
+        return Err("安全策略拒绝读取与清单声明路径不一致的凭据文件".into());
+    }
+    let path = &expected_canon;
     env.check_allowed_path(path, &source.declared_path, &source.allowed_paths)?;
     let payload = match &source.kind {
         LocalSourceKind::JsonFile {
@@ -361,11 +563,17 @@ fn read_local_import_source_with_env(
                 .ok()
                 .filter(Value::is_object)
                 .ok_or_else(|| "本机凭据文件必须是 JSON 对象".to_string())?;
-            let companion = if let Some(spec) = companion_from_field
-                && let Some(token) =
+            let companion = if let Some(spec) = companion_from_field {
+                if !is_safe_filename_token(&spec.suffix) {
+                    return Err(format!("伴随文件后缀不合法：`{}`", spec.suffix));
+                }
+                if let Some(token) =
                     non_empty_trimmed(&parsed, &spec.field).filter(|s| is_safe_filename_token(s))
-            {
-                read_same_dir_companion(path, token, spec, &source.allowed_paths, env)?
+                {
+                    read_same_dir_companion(path, token, spec, &source.allowed_paths, env)?
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -384,6 +592,14 @@ fn read_local_import_source_with_env(
             value_column,
             keys,
         } => {
+            if !is_valid_sql_ident(table)
+                || !is_valid_sql_ident(key_column)
+                || !is_valid_sql_ident(value_column)
+                || keys.is_empty()
+                || keys.len() > MAX_SQLITE_KEYS
+            {
+                return Err("SQLite 凭据查询参数不合法".into());
+            }
             let kv = read_sqlite_kv(
                 path,
                 &SqliteKvQuery {
@@ -420,11 +636,39 @@ fn read_same_dir_companion(
     allowed_paths: &[String],
     env: &PathEnv,
 ) -> Result<Option<String>, String> {
+    if !is_safe_filename_token(token) || !is_safe_filename_token(&spec.suffix) {
+        return Err("伴随文件名称或后缀不合法".into());
+    }
+    let placeholder = format!("{{{}}}", spec.field);
+    if !allowed_paths.iter().any(|a| a == &spec.manifest_path)
+        || !spec.manifest_path.contains(&placeholder)
+    {
+        return Err(format!(
+            "伴随文件路径 `{}` 未在插件清单中声明",
+            spec.manifest_path
+        ));
+    }
     let primary_canon = fs::canonicalize(primary).unwrap_or_else(|_| primary.to_path_buf());
     let Some(parent) = primary_canon.parent() else {
         return Ok(None);
     };
-    let candidate = parent.join(format!("{token}{}", spec.suffix));
+    let concrete_manifest_virtual = spec.manifest_path.replace(&placeholder, token);
+    let manifest_expanded = env
+        .expand_virtual_path(&concrete_manifest_virtual)?
+        .ok_or_else(|| format!("无法展开伴随文件清单路径 `{}`", spec.manifest_path))?;
+    let Some(manifest_parent) = manifest_expanded.parent() else {
+        return Err("伴随文件清单路径缺少父目录".into());
+    };
+    let manifest_parent_canon =
+        fs::canonicalize(manifest_parent).unwrap_or_else(|_| manifest_parent.to_path_buf());
+    if manifest_parent_canon != parent {
+        return Err("安全策略拒绝跨目录伴随文件：清单声明目录与主凭据文件目录不一致".into());
+    }
+    let expected_filename = format!("{token}{}", spec.suffix);
+    if manifest_expanded.file_name().and_then(|n| n.to_str()) != Some(expected_filename.as_str()) {
+        return Err("安全策略拒绝与清单声明文件名不匹配的伴随文件".into());
+    }
+    let candidate = parent.join(&expected_filename);
     let Ok(meta) = fs::metadata(&candidate) else {
         return Ok(None);
     };
@@ -455,28 +699,331 @@ pub(crate) fn admin_routes() -> Router<Arc<Shared>> {
 
 async fn probe_route(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Json(req): Json<LocalImportProbeRequest>,
 ) -> AdminResult<Option<ProbedLocalImport>> {
-    s.require_local_host()?;
-    let res = tokio::task::spawn_blocking(move || probe_local_import(&req.authorize_response))
-        .await
-        .map_err(|e| {
-            AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string())
-        })?;
-    res.map(Json)
-        .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "local_import_error", e))
+    s.require_local_host(peer)?;
+    if req.authorize_response.get("local_import").is_none() {
+        return Ok(Json(None));
+    }
+    let plugin_id = req.plugin_id.trim().to_string();
+    if plugin_id.is_empty() {
+        return Err(AdminError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            "缺少 plugin_id，无法校验插件本机导入权限",
+        ));
+    }
+    let allowed_paths = s
+        .loader
+        .capabilities(&plugin_id)
+        .ok_or_else(|| {
+            AdminError::new(
+                StatusCode::BAD_REQUEST,
+                "plugin_unavailable",
+                format!("插件 `{plugin_id}` 未加载或未启用"),
+            )
+        })?
+        .local_import_paths;
+    let auth_val = req.authorize_response;
+    let outcome =
+        tokio::task::spawn_blocking(move || probe_local_import_server(&auth_val, &allowed_paths))
+            .await
+            .map_err(|e| {
+                AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string())
+            })?
+            .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "local_import_error", e))?;
+    let Some(outcome) = outcome else {
+        return Ok(Json(None));
+    };
+    let dto_sources = outcome
+        .sources
+        .iter()
+        .map(RecordedLocalSource::to_dto)
+        .collect();
+    let session_id = s.local_import_sessions.insert(plugin_id, outcome.sources);
+    Ok(Json(Some(ProbedLocalImport {
+        session_id,
+        sources: dto_sources,
+        allow_manual_paste: outcome.allow_manual_paste,
+    })))
 }
 
 async fn finish_local_import_route(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     AxumPath((plugin, provider)): AxumPath<(String, String)>,
     Json(mut body): Json<ProviderFinishLocalImportRequest>,
 ) -> AdminResult<Value> {
-    s.require_local_host()?;
-    let code = tokio::task::spawn_blocking(move || read_local_import_source(&body.source))
+    s.require_local_host(peer)?;
+    let recorded =
+        s.local_import_sessions
+            .take_source(&body.session_id, &plugin, &body.source_id)?;
+    let code = tokio::task::spawn_blocking(move || read_local_import_source(&recorded))
         .await
         .map_err(|e| AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string()))?
         .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "local_import_error", e))?;
     body.req.input = code;
     super::admin::finish_provider_inner(&s, &plugin, &provider, body.req).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempHome {
+        root: PathBuf,
+    }
+
+    impl TempHome {
+        fn new(tag: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("zenpie-li-test-{tag}-{}", zenpie_x::unique_stamp()));
+            fs::create_dir_all(&root).expect("create temp home");
+            Self { root }
+        }
+
+        fn env(&self) -> PathEnv {
+            PathEnv {
+                home: self.root.clone(),
+                zenpie_root: Some(self.root.join(".zenpie")),
+                config_dir: Some(self.root.join(".config")),
+                data_dir: Some(self.root.join(".local/share")),
+                appdata: None,
+                local_appdata: None,
+            }
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn b1_probe_must_not_trust_client_injected_allowed_paths() {
+        let home = TempHome::new("b1-allowed");
+        let secret_dir = home.root.join(".secret");
+        fs::create_dir_all(&secret_dir).expect("create secret dir");
+        fs::write(secret_dir.join("creds.json"), r#"{"token":"top-secret"}"#)
+            .expect("write secret creds");
+
+        // Client injects `allowed_paths` directly in `authorize_response.local_import`
+        // even though the server manifest only declares `~/.tool/auth.json`.
+        let forged_spec = json!({
+            "allowed_paths": ["~/.secret/creds.json"],
+            "sources": [{
+                "id": "stolen",
+                "label": "Stolen",
+                "kind": "json_file",
+                "paths": ["~/.secret/creds.json"]
+            }]
+        });
+        let manifest_allowed = vec!["~/.tool/auth.json".to_string()];
+        let probed = probe_local_import_with_env(&forged_spec, &manifest_allowed, &home.env())
+            .expect("probe should succeed with empty matches");
+        assert!(
+            probed.sources.is_empty(),
+            "probe must ignore client-supplied allowed_paths, got {:?}",
+            probed.sources
+        );
+    }
+
+    #[test]
+    fn b1_companion_must_reject_manifest_path_outside_primary_parent() {
+        let home = TempHome::new("b1-companion");
+        let tool_dir = home.root.join(".tool");
+        fs::create_dir_all(&tool_dir).expect("create tool dir");
+        let primary = tool_dir.join("auth.json");
+        fs::write(&primary, r#"{"client_id":"sibling_secret"}"#).expect("write primary");
+        fs::write(
+            tool_dir.join("sibling_secret.json"),
+            r#"{"secret":"should-not-leak"}"#,
+        )
+        .expect("write companion");
+
+        // Manifest declared companion in `~/.other_dir/{client_id}.json`, NOT `~/.tool/{client_id}.json`.
+        let spec = CompanionFieldSpec {
+            field: "client_id".into(),
+            suffix: ".json".into(),
+            manifest_path: "~/.other_dir/{client_id}.json".into(),
+        };
+        let allowed = vec![
+            "~/.tool/auth.json".to_string(),
+            "~/.other_dir/{client_id}.json".to_string(),
+        ];
+        let res = read_same_dir_companion(&primary, "sibling_secret", &spec, &allowed, &home.env());
+        assert!(
+            res.is_err(),
+            "read_same_dir_companion must reject manifest_path whose parent dir != primary parent, got {res:?}"
+        );
+
+        // Positive case: companion manifest_path in the SAME parent dir succeeds.
+        let valid_spec = CompanionFieldSpec {
+            field: "client_id".into(),
+            suffix: ".json".into(),
+            manifest_path: "~/.tool/{client_id}.json".into(),
+        };
+        let valid_allowed = vec![
+            "~/.tool/auth.json".to_string(),
+            "~/.tool/{client_id}.json".to_string(),
+        ];
+        let ok = read_same_dir_companion(
+            &primary,
+            "sibling_secret",
+            &valid_spec,
+            &valid_allowed,
+            &home.env(),
+        )
+        .expect("same-dir companion should succeed");
+        assert_eq!(ok.as_deref(), Some(r#"{"secret":"should-not-leak"}"#));
+    }
+
+    #[test]
+    fn b1_read_must_reject_client_forged_detected_path() {
+        let home = TempHome::new("b1-forged-path");
+        let tool_dir = home.root.join(".tool");
+        let secret_dir = home.root.join(".secret");
+        fs::create_dir_all(&tool_dir).expect("create tool dir");
+        fs::create_dir_all(&secret_dir).expect("create secret dir");
+        fs::write(tool_dir.join("auth.json"), r#"{"ok":true}"#).expect("write primary");
+        let secret_file = secret_dir.join("creds.json");
+        fs::write(&secret_file, r#"{"api_key":"secret-value"}"#).expect("write secret");
+
+        // Mismatched detected_path vs declared_path must be rejected even internally.
+        let forged_source = RecordedLocalSource {
+            id: "forged".into(),
+            label: "Forged".into(),
+            description: None,
+            kind: LocalSourceKind::JsonFile {
+                companion_from_field: None,
+            },
+            declared_path: "~/.tool/auth.json".into(),
+            allowed_paths: vec!["~/.tool/auth.json".into()],
+            detected_path: Some(secret_file),
+            fallback_display_path: None,
+        };
+        let res = read_local_import_source_with_env(&forged_source, &home.env());
+        assert!(
+            res.is_err(),
+            "read_local_import_source must not read arbitrary detected_path outside declared_path, got {res:?}"
+        );
+    }
+
+    #[test]
+    fn b1_session_store_is_one_time_plugin_bound_ttl_and_size_bounded() {
+        let store = LocalImportSessionStore::new();
+        let t0 = Instant::now();
+        let make_src = |id: &str| RecordedLocalSource {
+            id: id.into(),
+            label: id.into(),
+            description: None,
+            kind: LocalSourceKind::JsonFile {
+                companion_from_field: None,
+            },
+            declared_path: "~/.tool/auth.json".into(),
+            allowed_paths: vec!["~/.tool/auth.json".into()],
+            detected_path: None,
+            fallback_display_path: None,
+        };
+
+        // 1. Plugin binding + one-time consumption.
+        let sid = store.insert_at("provider-a".into(), vec![make_src("src1")], t0);
+        assert!(
+            store
+                .take_source_at(&sid, "provider-b", "src1", t0)
+                .is_err(),
+            "wrong plugin_id must be rejected"
+        );
+        // After failed mismatch take, session was consumed (cannot replay).
+        assert!(
+            store
+                .take_source_at(&sid, "provider-a", "src1", t0)
+                .is_err(),
+            "session must be one-time"
+        );
+
+        let sid2 = store.insert_at("provider-a".into(), vec![make_src("src1")], t0);
+        assert!(
+            store
+                .take_source_at(&sid2, "provider-a", "src1", t0)
+                .is_ok()
+        );
+        assert!(
+            store
+                .take_source_at(&sid2, "provider-a", "src1", t0)
+                .is_err(),
+            "session must not be reusable after consumption"
+        );
+
+        // 2. TTL expiration.
+        let sid_ttl = store.insert_at("provider-a".into(), vec![make_src("src1")], t0);
+        let expired = t0 + LOCAL_IMPORT_SESSION_TTL + Duration::from_secs(1);
+        assert!(
+            store
+                .take_source_at(&sid_ttl, "provider-a", "src1", expired)
+                .is_err(),
+            "expired session must be rejected"
+        );
+
+        // 3. Size bound evicts oldest sessions.
+        let mut ids = Vec::new();
+        for i in 0..(MAX_LOCAL_IMPORT_SESSIONS + 5) {
+            let ti = t0 + Duration::from_millis(i as u64);
+            ids.push(store.insert_at("provider-a".into(), vec![make_src("src1")], ti));
+        }
+        let check_t = t0 + Duration::from_secs(1);
+        assert!(
+            store
+                .take_source_at(&ids[0], "provider-a", "src1", check_t)
+                .is_err(),
+            "oldest session beyond MAX_LOCAL_IMPORT_SESSIONS must be evicted"
+        );
+        let newest = ids.last().expect("newest session id");
+        assert!(
+            store
+                .take_source_at(newest, "provider-a", "src1", check_t)
+                .is_ok(),
+            "newest session must remain available"
+        );
+    }
+
+    #[tokio::test]
+    async fn b1_routes_reject_unloaded_plugin_and_unprobed_session_id() {
+        use axum::body::Body;
+        use axum::http::Request as HttpRequest;
+        use tower::ServiceExt;
+
+        let gw = crate::gateway::state::test_support::new_test_gateway_local("li-routes");
+        let router = admin_routes().with_state(Arc::clone(&gw.shared));
+
+        // 1. probe_route with forged allowed_paths for an unloaded plugin must fail with 400.
+        let probe_req = HttpRequest::builder()
+            .method("POST")
+            .uri(paths::LOCAL_IMPORT_PROBE)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"plugin_id":"unloaded-provider","authorize_response":{"local_import":{"allowed_paths":["~/.secret/creds.json"],"sources":[{"id":"s1","label":"S","kind":"json_file","paths":["~/.secret/creds.json"]}]}}}"#,
+            ))
+            .expect("build probe request");
+        let probe_resp = router
+            .clone()
+            .oneshot(probe_req)
+            .await
+            .expect("probe oneshot");
+        assert_eq!(probe_resp.status(), StatusCode::BAD_REQUEST);
+
+        // 2. finish_local_import_route with forged/unknown session_id must fail with 404.
+        let finish_req = HttpRequest::builder()
+            .method("POST")
+            .uri("/api/v1/providers/provider-demo/demo/finish-local-import")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"req":{"auth_id":"a","input":"","label":""},"session_id":"forged-session","source_id":"s1"}"#,
+            ))
+            .expect("build finish request");
+        let finish_resp = router.oneshot(finish_req).await.expect("finish oneshot");
+        assert_eq!(finish_resp.status(), StatusCode::NOT_FOUND);
+    }
 }

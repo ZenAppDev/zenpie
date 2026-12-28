@@ -17,6 +17,8 @@ use frontmatter::frontmatter;
 pub(crate) const MAX_FILES: usize = 256;
 pub(super) const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_BINARY_FILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SUMMARY_SOURCE: usize = 512 * 1024;
+const SUMMARY_TIMEOUT: Duration = Duration::from_secs(6);
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn bad(message: impl Into<String>) -> HostError {
@@ -213,6 +215,10 @@ pub struct RepositorySkills {
 impl RepositorySkills {
     pub fn repository(&self) -> String {
         format!("https://github.com/{}/{}", self.owner, self.repo)
+    }
+
+    pub fn owner_repo(&self) -> String {
+        format!("{}/{}", self.owner, self.repo)
     }
 
     pub fn commit(&self) -> &str {
@@ -473,6 +479,44 @@ async fn download_bounded(
         .error_for_status()
         .map_err(|e| err(e.without_url()))?;
     limited_body(response, max).await
+}
+
+/// What the skills say they are for, by their paths. One that cannot be read is left out.
+pub(crate) async fn summaries(
+    http: &Client,
+    repo: &RepositorySkills,
+    paths: &[String],
+) -> BTreeMap<String, String> {
+    let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+    let mut set = tokio::task::JoinSet::new();
+    for path in paths
+        .iter()
+        .filter(|p| repo.blobs_by_candidate.contains_key(*p))
+    {
+        let file = if path.is_empty() {
+            "SKILL.md".to_owned()
+        } else {
+            format!("{path}/SKILL.md")
+        };
+        let url = raw_github_url(&repo.owner, &repo.repo, &repo.sha, &file);
+        let (http, limit, path) = (http.clone(), std::sync::Arc::clone(&limit), path.clone());
+        set.spawn(async move {
+            let _permit = limit.acquire_owned().await.ok()?;
+            let body = download_bounded(&http, url, MAX_SUMMARY_SOURCE, SUMMARY_TIMEOUT)
+                .await
+                .ok()?;
+            let text = std::str::from_utf8(&body).ok()?;
+            let about = frontmatter::parse_frontmatter_lenient(text)
+                .ok()??
+                .description?;
+            Some((path, about.chars().take(1024).collect()))
+        });
+    }
+    let mut all = BTreeMap::new();
+    while let Some(done) = set.join_next().await {
+        all.extend(done.ok().flatten());
+    }
+    all
 }
 
 pub(super) async fn review(

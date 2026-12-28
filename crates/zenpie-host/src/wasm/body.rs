@@ -1,11 +1,12 @@
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use tokio::sync::mpsc;
-use tokio::sync::mpsc::error::TryRecvError;
+use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 
-use crate::bus::PluginError;
+use crate::bus::{ErrorCode, PluginError};
 
 static LIVE_BODY_HANDLES: AtomicUsize = AtomicUsize::new(0);
 
@@ -16,6 +17,132 @@ pub fn live_body_handles() -> usize {
 pub const MAX_LIVE_HANDLES: usize = 64;
 
 pub const PIPE_CAPACITY: usize = 16;
+
+pub const MAX_CALL_BUFFERED_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Debug)]
+pub(crate) struct ByteBudget {
+    used: Arc<AtomicUsize>,
+    limit: usize,
+}
+
+impl ByteBudget {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            used: Arc::new(AtomicUsize::new(0)),
+            limit,
+        }
+    }
+
+    pub(crate) fn used(&self) -> usize {
+        self.used.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn try_reserve(&self, bytes: usize) -> Result<ByteLease, PluginError> {
+        if bytes == 0 {
+            return Ok(ByteLease::default());
+        }
+        let res = self
+            .used
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                let next = cur.checked_add(bytes)?;
+                (next <= self.limit).then_some(next)
+            });
+        match res {
+            Ok(_) => Ok(ByteLease {
+                used: Some(Arc::clone(&self.used)),
+                bytes,
+            }),
+            Err(_) => Err(PluginError::new(
+                ErrorCode::QuotaExhausted,
+                format!("单次调用缓冲字节数超过上限 {} 字节", self.limit),
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ByteLease {
+    used: Option<Arc<AtomicUsize>>,
+    bytes: usize,
+}
+
+impl ByteLease {
+    pub(crate) fn release(&mut self, n: usize) {
+        let dec = n.min(self.bytes);
+        if dec > 0 {
+            self.bytes -= dec;
+            if let Some(used) = &self.used {
+                used.fetch_sub(dec, Ordering::AcqRel);
+            }
+        }
+    }
+
+    fn split_off(&mut self, at: usize) -> ByteLease {
+        let kept = at.min(self.bytes);
+        let rest = self.bytes - kept;
+        self.bytes = kept;
+        if rest == 0 {
+            ByteLease::default()
+        } else {
+            ByteLease {
+                used: self.used.clone(),
+                bytes: rest,
+            }
+        }
+    }
+}
+
+impl Drop for ByteLease {
+    fn drop(&mut self) {
+        if self.bytes > 0
+            && let Some(used) = &self.used
+        {
+            used.fetch_sub(self.bytes, Ordering::AcqRel);
+        }
+    }
+}
+
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct TrackedBytes {
+    bytes: Bytes,
+    lease: ByteLease,
+}
+
+impl TrackedBytes {
+    pub(crate) fn new(bytes: Bytes, lease: ByteLease) -> Self {
+        Self { bytes, lease }
+    }
+
+    pub(crate) fn untracked(bytes: Bytes) -> Self {
+        Self {
+            bytes,
+            lease: ByteLease::default(),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    pub(crate) fn into_bytes(self) -> Bytes {
+        self.bytes
+    }
+
+    pub(crate) fn split_off(&mut self, at: usize) -> Self {
+        let rest_bytes = self.bytes.split_off(at);
+        let rest_lease = self.lease.split_off(at);
+        Self {
+            bytes: rest_bytes,
+            lease: rest_lease,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum TryNextChunk {
@@ -30,6 +157,11 @@ pub enum Body {
     Channel {
         head: VecDeque<Bytes>,
         rx: mpsc::Receiver<Result<Bytes, PluginError>>,
+    },
+    #[doc(hidden)]
+    Pipe {
+        head: VecDeque<TrackedBytes>,
+        rx: mpsc::Receiver<Result<TrackedBytes, PluginError>>,
     },
 }
 
@@ -58,10 +190,20 @@ impl Body {
         )
     }
 
+    fn untracked_buffered_len(&self) -> usize {
+        match self {
+            Body::Bytes(q) => q.iter().fold(0usize, |acc, b| acc.saturating_add(b.len())),
+            Body::Channel { head, .. } => head
+                .iter()
+                .fold(0usize, |acc, b| acc.saturating_add(b.len())),
+            Body::Pipe { .. } => 0,
+        }
+    }
+
     pub fn try_clone_bytes(&self) -> Option<Self> {
         match self {
             Body::Bytes(q) => Some(Body::Bytes(q.clone())),
-            Body::Channel { .. } => None,
+            Body::Channel { .. } | Body::Pipe { .. } => None,
         }
     }
 
@@ -73,6 +215,13 @@ impl Body {
                     Some(Ok(chunk))
                 } else {
                     rx.recv().await
+                }
+            }
+            Body::Pipe { head, rx } => {
+                if let Some(chunk) = head.pop_front() {
+                    Some(Ok(chunk.into_bytes()))
+                } else {
+                    rx.recv().await.map(|r| r.map(TrackedBytes::into_bytes))
                 }
             }
         }
@@ -94,13 +243,117 @@ impl Body {
                     Err(TryRecvError::Disconnected) => TryNextChunk::Closed,
                 }
             }
+            Body::Pipe { head, rx } => {
+                if let Some(chunk) = head.pop_front() {
+                    return TryNextChunk::Item(Ok(chunk.into_bytes()));
+                }
+                match rx.try_recv() {
+                    Ok(item) => TryNextChunk::Item(item.map(TrackedBytes::into_bytes)),
+                    Err(TryRecvError::Empty) => TryNextChunk::Pending,
+                    Err(TryRecvError::Disconnected) => TryNextChunk::Closed,
+                }
+            }
         }
     }
 
-    pub async fn collect(mut self) -> Result<Vec<u8>, PluginError> {
+    pub(crate) fn try_read_prefix(&mut self, cap: usize) -> TryNextChunk {
+        match self {
+            Body::Pipe { head, rx } => loop {
+                let next = if let Some(chunk) = head.pop_front() {
+                    Ok(chunk)
+                } else {
+                    match rx.try_recv() {
+                        Ok(Ok(chunk)) => Ok(chunk),
+                        Ok(Err(e)) => return TryNextChunk::Item(Err(e)),
+                        Err(TryRecvError::Empty) => return TryNextChunk::Pending,
+                        Err(TryRecvError::Disconnected) => return TryNextChunk::Closed,
+                    }
+                };
+                match next {
+                    Ok(c) if c.is_empty() => continue,
+                    Ok(mut c) => {
+                        if c.len() > cap {
+                            let rest = c.split_off(cap);
+                            head.push_front(rest);
+                        }
+                        return TryNextChunk::Item(Ok(c.into_bytes()));
+                    }
+                    Err(e) => return TryNextChunk::Item(Err(e)),
+                }
+            },
+            _ => loop {
+                match self.try_next_chunk() {
+                    TryNextChunk::Item(Ok(c)) if c.is_empty() => continue,
+                    TryNextChunk::Item(Ok(mut c)) => {
+                        if c.len() > cap {
+                            let rest = c.split_off(cap);
+                            match self {
+                                Body::Bytes(q) => q.push_front(rest),
+                                Body::Channel { head, .. } => head.push_front(rest),
+                                Body::Pipe { .. } => {}
+                            }
+                        }
+                        return TryNextChunk::Item(Ok(c));
+                    }
+                    other => return other,
+                }
+            },
+        }
+    }
+
+    pub(crate) async fn read_prefix(&mut self, cap: usize) -> Option<Result<Bytes, PluginError>> {
+        match self {
+            Body::Pipe { head, rx } => loop {
+                let next = if let Some(chunk) = head.pop_front() {
+                    Some(Ok(chunk))
+                } else {
+                    rx.recv().await
+                };
+                match next {
+                    None => return None,
+                    Some(Err(e)) => return Some(Err(e)),
+                    Some(Ok(c)) if c.is_empty() => continue,
+                    Some(Ok(mut c)) => {
+                        if c.len() > cap {
+                            let rest = c.split_off(cap);
+                            head.push_front(rest);
+                        }
+                        return Some(Ok(c.into_bytes()));
+                    }
+                }
+            },
+            _ => loop {
+                match self.next_chunk().await {
+                    None => return None,
+                    Some(Err(e)) => return Some(Err(e)),
+                    Some(Ok(c)) if c.is_empty() => continue,
+                    Some(Ok(mut c)) => {
+                        if c.len() > cap {
+                            let rest = c.split_off(cap);
+                            match self {
+                                Body::Bytes(q) => q.push_front(rest),
+                                Body::Channel { head, .. } => head.push_front(rest),
+                                Body::Pipe { .. } => {}
+                            }
+                        }
+                        return Some(Ok(c));
+                    }
+                }
+            },
+        }
+    }
+
+    pub async fn collect_limited(mut self, max_bytes: usize) -> Result<Vec<u8>, PluginError> {
         let mut out = Vec::new();
         while let Some(chunk) = self.next_chunk().await {
-            out.extend_from_slice(&chunk?);
+            let chunk = chunk?;
+            if out.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(PluginError::new(
+                    ErrorCode::QuotaExhausted,
+                    format!("消息体超过上限 {max_bytes} 字节"),
+                ));
+            }
+            out.extend_from_slice(&chunk);
         }
         Ok(out)
     }
@@ -115,23 +368,86 @@ impl Body {
                 head.push_front(rest);
                 Body::Channel { head, rx }
             }
+            Body::Pipe { mut head, rx } => {
+                head.push_front(TrackedBytes::untracked(rest));
+                Body::Pipe { head, rx }
+            }
         }
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
+pub(crate) struct BodySlot {
+    pub(crate) body: Body,
+    pub(crate) lease: ByteLease,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PipeWriter {
+    tx: mpsc::Sender<Result<TrackedBytes, PluginError>>,
+    budget: Arc<ByteBudget>,
+}
+
+impl PipeWriter {
+    pub(crate) fn reserve(&self, data: Bytes) -> Result<TrackedBytes, PluginError> {
+        let lease = self.budget.try_reserve(data.len())?;
+        Ok(TrackedBytes::new(data, lease))
+    }
+
+    pub(crate) fn try_send(
+        &self,
+        data: TrackedBytes,
+    ) -> Result<(), TrySendError<Result<TrackedBytes, PluginError>>> {
+        self.tx.try_send(Ok(data))
+    }
+
+    pub(crate) async fn send(&self, data: TrackedBytes) -> Result<(), ()> {
+        self.tx.send(Ok(data)).await.map_err(|_| ())
+    }
+
+    fn try_send_err(&self, err: PluginError) {
+        let _ = self.tx.try_send(Err(err));
+    }
+
+    async fn closed(&self) {
+        self.tx.closed().await;
+    }
+}
+
+#[derive(Debug)]
 pub struct BodyTable {
-    bodies: Vec<Option<Body>>,
-    writers: Vec<Option<mpsc::Sender<Result<Bytes, PluginError>>>>,
+    bodies: Vec<Option<BodySlot>>,
+    writers: Vec<Option<PipeWriter>>,
     body_count: usize,
     writer_count: usize,
+    budget: Arc<ByteBudget>,
+}
+
+impl Default for BodyTable {
+    fn default() -> Self {
+        Self::with_max_buffered_bytes(MAX_CALL_BUFFERED_BYTES)
+    }
 }
 
 impl BodyTable {
+    pub fn with_max_buffered_bytes(max_bytes: usize) -> Self {
+        Self {
+            bodies: Vec::new(),
+            writers: Vec::new(),
+            body_count: 0,
+            writer_count: 0,
+            budget: Arc::new(ByteBudget::new(max_bytes)),
+        }
+    }
+
+    pub fn buffered_bytes(&self) -> usize {
+        self.budget.used()
+    }
+
     fn ensure_capacity(&self) -> Result<(), PluginError> {
         if self.body_count + self.writer_count >= MAX_LIVE_HANDLES {
             return Err(PluginError::new(
-                crate::bus::ErrorCode::Refused,
+                ErrorCode::Refused,
                 format!("活跃句柄超过上限 {MAX_LIVE_HANDLES}"),
             ));
         }
@@ -140,11 +456,13 @@ impl BodyTable {
 
     pub fn insert(&mut self, body: Body) -> Result<u32, PluginError> {
         self.ensure_capacity()?;
+        let lease = self.budget.try_reserve(body.untracked_buffered_len())?;
+        let slot = BodySlot { body, lease };
         let h = if let Some(idx) = self.bodies.iter().position(Option::is_none) {
-            self.bodies[idx] = Some(body);
+            self.bodies[idx] = Some(slot);
             (idx as u32) + 1
         } else {
-            self.bodies.push(Some(body));
+            self.bodies.push(Some(slot));
             self.bodies.len() as u32
         };
         self.body_count += 1;
@@ -153,17 +471,25 @@ impl BodyTable {
     }
 
     pub fn new_pipe(&mut self) -> Result<(u32, u32), PluginError> {
-        let (tx, body) = Body::channel(PIPE_CAPACITY);
+        let (tx, rx) = mpsc::channel(PIPE_CAPACITY.max(1));
+        let body = Body::Pipe {
+            head: VecDeque::new(),
+            rx,
+        };
+        let writer = PipeWriter {
+            tx,
+            budget: Arc::clone(&self.budget),
+        };
         let r = self.insert(body)?;
         if let Err(e) = self.ensure_capacity() {
             self.drop_body(r);
             return Err(e);
         }
         let w = if let Some(idx) = self.writers.iter().position(Option::is_none) {
-            self.writers[idx] = Some(tx);
+            self.writers[idx] = Some(writer);
             (idx as u32) + 1
         } else {
-            self.writers.push(Some(tx));
+            self.writers.push(Some(writer));
             self.writers.len() as u32
         };
         self.writer_count += 1;
@@ -172,6 +498,10 @@ impl BodyTable {
     }
 
     pub fn take(&mut self, handle: u32) -> Option<Body> {
+        self.take_slot(handle).map(|slot| slot.body)
+    }
+
+    pub(crate) fn take_slot(&mut self, handle: u32) -> Option<BodySlot> {
         let idx = handle.checked_sub(1)? as usize;
         let out = self.bodies.get_mut(idx)?.take()?;
         self.body_count -= 1;
@@ -179,20 +509,29 @@ impl BodyTable {
         Some(out)
     }
 
-    pub(crate) fn put_back(&mut self, handle: u32, body: Body) {
+    pub(crate) fn put_back_slot(&mut self, handle: u32, slot: BodySlot) {
         let Some(idx) = handle.checked_sub(1).map(|v| v as usize) else {
             return;
         };
         if idx >= self.bodies.len() {
             self.bodies.resize_with(idx + 1, || None);
         }
-        if self.bodies[idx].replace(body).is_none() {
+        if self.bodies[idx].replace(slot).is_none() {
             self.body_count += 1;
             LIVE_BODY_HANDLES.fetch_add(1, Ordering::Relaxed);
         }
     }
 
-    pub(crate) fn writer(&self, handle: u32) -> Option<mpsc::Sender<Result<Bytes, PluginError>>> {
+    #[cfg(test)]
+    pub(crate) fn put_back(&mut self, handle: u32, body: Body) {
+        let lease = self
+            .budget
+            .try_reserve(body.untracked_buffered_len())
+            .unwrap_or_default();
+        self.put_back_slot(handle, BodySlot { body, lease });
+    }
+
+    pub(crate) fn writer(&self, handle: u32) -> Option<PipeWriter> {
         let idx = handle.checked_sub(1)? as usize;
         self.writers.get(idx)?.clone()
     }
@@ -207,7 +546,7 @@ impl BodyTable {
             self.writer_count -= 1;
             LIVE_BODY_HANDLES.fetch_sub(1, Ordering::Relaxed);
             if let Some(err) = err {
-                let _ = tx.try_send(Err(err));
+                tx.try_send_err(err);
             }
         }
     }
@@ -243,7 +582,7 @@ impl BodyTable {
         self.writer_count = 0;
         LIVE_BODY_HANDLES.fetch_sub(count, Ordering::Relaxed);
         for tx in self.writers.iter_mut().filter_map(Option::take) {
-            let _ = tx.try_send(Err(err.clone()));
+            tx.try_send_err(err.clone());
         }
     }
 
@@ -261,8 +600,8 @@ impl BodyTable {
 
 pub(crate) enum ActiveWriters {
     None,
-    One(mpsc::Sender<Result<Bytes, PluginError>>),
-    Many(Vec<mpsc::Sender<Result<Bytes, PluginError>>>),
+    One(PipeWriter),
+    Many(Vec<PipeWriter>),
 }
 
 impl ActiveWriters {
@@ -457,5 +796,50 @@ mod tests {
         }
 
         assert_eq!(live_body_handles(), base);
+    }
+
+    #[test]
+    fn f1_body_table_caps_buffered_bytes_at_32_mib_and_reclaims_on_drop() {
+        let mut table = BodyTable::default();
+        let chunk = Bytes::from(vec![0u8; 16 * 1024 * 1024]);
+        let h1 = table
+            .insert(Body::from_bytes(chunk.clone()))
+            .expect("first 16 MiB fits");
+        let h2 = table
+            .insert(Body::from_bytes(chunk.clone()))
+            .expect("second 16 MiB fits (32 MiB total)");
+        let err = table
+            .insert(Body::from_bytes(chunk.clone()))
+            .expect_err("third 16 MiB (48 MiB > 32 MiB) must fail with QuotaExhausted");
+        assert_eq!(err.code, crate::bus::ErrorCode::QuotaExhausted);
+
+        // Dropping one 16 MiB handle must reclaim budget so a new 16 MiB insert succeeds.
+        table.drop_body(h1);
+        let h3 = table
+            .insert(Body::from_bytes(chunk))
+            .expect("reclaimed 16 MiB should allow a new insert");
+        table.drop_body(h2);
+        table.drop_body(h3);
+        assert_eq!(table.buffered_bytes(), 0);
+    }
+
+    #[tokio::test]
+    async fn f3_body_collect_limited_enforces_cap() {
+        let ok = Body::from_bytes("0123456789")
+            .collect_limited(10)
+            .await
+            .expect("exact cap fits");
+        assert_eq!(ok, b"0123456789");
+
+        let (tx, body) = Body::channel(4);
+        tokio::spawn(async move {
+            let _ = tx.send(Ok(Bytes::from_static(b"123456"))).await;
+            let _ = tx.send(Ok(Bytes::from_static(b"78901"))).await;
+        });
+        let err = body
+            .collect_limited(10)
+            .await
+            .expect_err("11 bytes must exceed 10-byte cap");
+        assert_eq!(err.code, ErrorCode::QuotaExhausted);
     }
 }

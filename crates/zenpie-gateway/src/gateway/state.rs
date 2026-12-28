@@ -146,27 +146,38 @@ pub(crate) fn collect_allocator_memory() {
     }
 }
 
-struct LazyPrivateState {
+struct LazyTransportState {
     net: zenpie_core::net::NetConfig,
     transport: Option<Arc<ReqwestTransport>>,
 }
 
-pub(crate) struct LazyPrivateTransport {
-    allow_private_ip: bool,
-    fallback: Arc<ReqwestTransport>,
-    state: Mutex<LazyPrivateState>,
+pub(crate) struct LazyOutboundTransport {
+    filter_dangerous_dns: bool,
+    fallback: Option<Arc<LazyOutboundTransport>>,
+    state: Mutex<LazyTransportState>,
 }
 
-impl LazyPrivateTransport {
-    fn new(
+impl LazyOutboundTransport {
+    fn new(net: zenpie_core::net::NetConfig, filter_dangerous_dns: bool) -> Self {
+        Self {
+            filter_dangerous_dns,
+            fallback: None,
+            state: Mutex::new(LazyTransportState {
+                net,
+                transport: None,
+            }),
+        }
+    }
+
+    fn new_private(
         net: zenpie_core::net::NetConfig,
         allow_private_ip: bool,
-        fallback: Arc<ReqwestTransport>,
+        fallback: Arc<LazyOutboundTransport>,
     ) -> Self {
         Self {
-            allow_private_ip,
-            fallback,
-            state: Mutex::new(LazyPrivateState {
+            filter_dangerous_dns: true,
+            fallback: allow_private_ip.then_some(fallback),
+            state: Mutex::new(LazyTransportState {
                 net,
                 transport: None,
             }),
@@ -179,24 +190,39 @@ impl LazyPrivateTransport {
         guard.transport = None;
     }
 
+    fn swap_network_config(&self, net: zenpie_core::net::NetConfig, client: reqwest::Client) {
+        let mut guard = lock(&self.state);
+        if let Some(existing) = &guard.transport {
+            existing.swap_network_config(net.clone(), client);
+            guard.net = net;
+        } else {
+            guard.transport = Some(Arc::new(ReqwestTransport::with_client_and_config(
+                client,
+                net.clone(),
+                self.filter_dangerous_dns,
+            )));
+            guard.net = net;
+        }
+    }
+
     fn get_or_init(&self) -> Result<Arc<ReqwestTransport>, PluginError> {
-        if self.allow_private_ip {
-            return Ok(Arc::clone(&self.fallback));
+        if let Some(fallback) = &self.fallback {
+            return fallback.get_or_init();
         }
         let mut guard = lock(&self.state);
         if let Some(existing) = &guard.transport {
             return Ok(Arc::clone(existing));
         }
         let transport = Arc::new(
-            ReqwestTransport::from_plugin_config(&guard.net, true)
-                .map_err(|e| PluginError::internal(format!("初始化内网 HTTP 客户端失败：{e}")))?,
+            ReqwestTransport::from_plugin_config(&guard.net, self.filter_dangerous_dns)
+                .map_err(|e| PluginError::internal(format!("初始化出站 HTTP 客户端失败：{e}")))?,
         );
         guard.transport = Some(Arc::clone(&transport));
         Ok(transport)
     }
 }
 
-impl HttpTransport for LazyPrivateTransport {
+impl HttpTransport for LazyOutboundTransport {
     fn send(
         &self,
         req: OutboundRequest,
@@ -254,9 +280,10 @@ pub struct Shared {
     pub(crate) inference_addr: Mutex<String>,
     pub(crate) admin_addr: Mutex<String>,
     pub(crate) refresh_lock: tokio::sync::Mutex<()>,
-    pub(crate) http: ArcSwap<reqwest::Client>,
-    pub(crate) plugin_transport: Arc<ReqwestTransport>,
-    pub(crate) plugin_private_transport: Arc<LazyPrivateTransport>,
+    pub(crate) http: ArcSwapOption<reqwest::Client>,
+    pub(crate) http_net: Mutex<zenpie_core::net::NetConfig>,
+    pub(crate) plugin_transport: Arc<LazyOutboundTransport>,
+    pub(crate) plugin_private_transport: Arc<LazyOutboundTransport>,
     pub(crate) http_policy: HttpPolicy,
     pub(crate) effort_clamp: Mutex<BTreeMap<(String, String), Vec<String>>>,
     pub(crate) sync_coord: Arc<IndexSyncCoordinator>,
@@ -282,6 +309,77 @@ pub struct Shared {
     pub(crate) ota: Arc<super::ota::GatewayOtaManager>,
     pub(crate) catalog_icons_cache: Mutex<BTreeMap<String, String>>,
     pub(crate) skills_sessions: Arc<super::skills_hub::SkillsSessionStore>,
+    pub(crate) local_import_sessions: Arc<super::local_import::LocalImportSessionStore>,
+}
+
+/// Internal request extension recording whether the originating admin TCP peer
+/// is a loopback address (`127.0.0.0/8`, `::1`, or IPv4-mapped loopback).
+///
+/// Populated ONLY from TCP `ConnectInfo<SocketAddr>` at WS upgrade (or direct
+/// router call); never derived from client-controlled HTTP headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PeerLocality {
+    is_loopback: bool,
+}
+
+fn is_loopback_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback(),
+        std::net::IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+impl PeerLocality {
+    #[cfg(test)]
+    pub(crate) const LOOPBACK: Self = Self { is_loopback: true };
+    pub(crate) const REMOTE: Self = Self { is_loopback: false };
+
+    pub(crate) fn from_addr(addr: std::net::SocketAddr) -> Self {
+        Self {
+            is_loopback: is_loopback_ip(addr.ip()),
+        }
+    }
+
+    fn missing_connect_info_default() -> Self {
+        #[cfg(test)]
+        {
+            Self::LOOPBACK
+        }
+        #[cfg(not(test))]
+        {
+            Self::REMOTE
+        }
+    }
+
+    pub(crate) fn is_loopback(self) -> bool {
+        self.is_loopback
+    }
+}
+
+impl<S> axum::extract::FromRequestParts<S> for PeerLocality
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        if let Some(loc) = parts.extensions.get::<PeerLocality>().copied() {
+            return Ok(loc);
+        }
+        if let Some(axum::extract::ConnectInfo(addr)) = parts
+            .extensions
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .copied()
+        {
+            return Ok(Self::from_addr(addr));
+        }
+        Ok(Self::missing_connect_info_default())
+    }
 }
 
 impl std::fmt::Debug for Shared {
@@ -319,25 +417,46 @@ fn build_net_config(
     Ok(net)
 }
 
-fn build_outbound_clients(
-    net: &zenpie_core::net::NetConfig,
-    allow_private_ip: bool,
-) -> Result<(reqwest::Client, reqwest::Client), GatewayError> {
+fn discovery_net_config(net: &zenpie_core::net::NetConfig) -> zenpie_core::net::NetConfig {
     let discovery_resolved = net.network.as_ref().and_then(|nc| {
         let target = nc.select_target(zenpie_x::proxy::ProxyScope::PluginRegistry);
         (!target.is_inherit()).then(|| nc.resolve_target(&target))
     });
-    let discovery_net = zenpie_core::net::NetConfig {
+    zenpie_core::net::NetConfig {
         max_redirects: 5,
         no_proxy: net.no_proxy || discovery_resolved.as_ref().is_some_and(|p| p.is_direct()),
         resolved_proxy: discovery_resolved.or_else(|| net.resolved_proxy.clone()),
         ..net.clone()
-    };
+    }
+}
+
+fn validate_outbound_configs(
+    net: &zenpie_core::net::NetConfig,
+) -> Result<zenpie_core::net::NetConfig, GatewayError> {
+    let discovery_net = discovery_net_config(net);
+    zenpie_core::net::validate_net_config(&discovery_net)
+        .map_err(|e| GatewayError::Config(e.to_string()))?;
+    zenpie_core::net::validate_net_config(net).map_err(|e| GatewayError::Config(e.to_string()))?;
+    Ok(discovery_net)
+}
+
+fn build_outbound_clients(
+    net: &zenpie_core::net::NetConfig,
+    allow_private_ip: bool,
+) -> Result<
+    (
+        zenpie_core::net::NetConfig,
+        reqwest::Client,
+        reqwest::Client,
+    ),
+    GatewayError,
+> {
+    let discovery_net = discovery_net_config(net);
     let discovery = zenpie_core::net::http_client(&discovery_net)
         .map_err(|e| GatewayError::Config(e.to_string()))?;
     let plugin = zenpie_core::net::plugin_http_client(net, !allow_private_ip)
         .map_err(|e| GatewayError::Config(e.to_string()))?;
-    Ok((discovery, plugin))
+    Ok((discovery_net, discovery, plugin))
 }
 
 pub(crate) struct SharedInit {
@@ -355,7 +474,7 @@ pub(crate) struct SharedInit {
 }
 
 impl Shared {
-    pub(crate) fn new(init: SharedInit) -> Result<Arc<Self>, GatewayError> {
+    pub(crate) fn new_timed(init: SharedInit) -> Result<(Arc<Self>, f64), GatewayError> {
         let SharedInit {
             dirs,
             instance_id,
@@ -383,18 +502,18 @@ impl Shared {
             .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
         let active_network = net_override.clone().unwrap_or_default();
         let net = build_net_config(&config.load().net, net_override)?;
-        let (discovery_http, plugin_http) =
-            build_outbound_clients(&net, http_policy.allow_private_ip)?;
-        let plugin_transport = Arc::new(ReqwestTransport::with_client_and_config(
-            plugin_http,
+        let t_clients = Instant::now();
+        let discovery_net = validate_outbound_configs(&net)?;
+        let plugin_transport = Arc::new(LazyOutboundTransport::new(
             net.clone(),
             !http_policy.allow_private_ip,
         ));
-        let plugin_private_transport = Arc::new(LazyPrivateTransport::new(
+        let plugin_private_transport = Arc::new(LazyOutboundTransport::new_private(
             net,
             http_policy.allow_private_ip,
             Arc::clone(&plugin_transport),
         ));
+        let outbound_clients_ms = t_clients.elapsed().as_secs_f64() * 1000.0;
         let revision = Arc::new(AtomicU64::new(1));
         let provider_models = Arc::new(super::provider_models::ProviderModelsStore::open(
             &dirs.cache,
@@ -456,6 +575,7 @@ impl Shared {
         ));
         let oauth_loopback = Arc::new(super::oauth_loopback::OAuthLoopbackManager::new());
         let skills_sessions = Arc::new(super::skills_hub::SkillsSessionStore::new());
+        let local_import_sessions = Arc::new(super::local_import::LocalImportSessionStore::new());
         let _ = zenpie_host::discovery::Staged::cleanup_stale_staging_dirs(
             &dirs.plugins(),
             Duration::from_secs(3600),
@@ -509,7 +629,8 @@ impl Shared {
             inference_addr: Mutex::new(String::new()),
             admin_addr: Mutex::new(String::new()),
             refresh_lock: tokio::sync::Mutex::new(()),
-            http: ArcSwap::from_pointee(discovery_http),
+            http: ArcSwapOption::empty(),
+            http_net: Mutex::new(discovery_net),
             plugin_transport,
             plugin_private_transport,
             dev_network: http_policy.allow_plain_http,
@@ -522,6 +643,7 @@ impl Shared {
             ota,
             catalog_icons_cache: Mutex::new(BTreeMap::new()),
             skills_sessions,
+            local_import_sessions,
             http_policy,
             effort_clamp: Mutex::new(BTreeMap::new()),
             sync_coord: Arc::new(IndexSyncCoordinator::default()),
@@ -596,7 +718,7 @@ impl Shared {
                     &[],
                 );
             }));
-        Ok(shared)
+        Ok((shared, outbound_clients_ms))
     }
 
     pub fn request_shutdown(&self) {
@@ -667,6 +789,26 @@ impl Shared {
         self.mcp_cache_epoch.fetch_add(1, Ordering::Release);
     }
 
+    pub fn mcp_cache_epoch(&self) -> u64 {
+        self.mcp_cache_epoch.load(Ordering::Acquire)
+    }
+
+    pub fn report_key_outcome(
+        &self,
+        plugin_id: &str,
+        pool_id: &str,
+        key_id: &str,
+        outcome: KeyOutcome,
+    ) {
+        zenpie_host::wasm::KeyPoolRegistry::report(
+            self.keypools.as_ref(),
+            plugin_id,
+            pool_id,
+            key_id,
+            outcome,
+        );
+    }
+
     pub(crate) fn invalidate_mcp_catalog_cache(&self) {
         self.bump_mcp_cache_epoch();
         lock(&self.mcp_catalog_cache).clear();
@@ -721,7 +863,27 @@ impl Shared {
     }
 
     pub(crate) fn http_client(&self) -> Arc<reqwest::Client> {
-        self.http.load_full()
+        if let Some(existing) = self.http.load_full() {
+            return existing;
+        }
+        let guard = lock(&self.http_net);
+        if let Some(existing) = self.http.load_full() {
+            return existing;
+        }
+        let build = |cfg: &zenpie_core::net::NetConfig| {
+            if self.dev_network {
+                zenpie_core::net::http_client(cfg)
+            } else {
+                zenpie_core::net::public_http_client(cfg)
+            }
+        };
+        let client = build(&guard).unwrap_or_else(|err| {
+            tracing::warn!("延迟构建发现 HTTP 客户端失败，回退默认配置：{err}");
+            build(&zenpie_core::net::NetConfig::default()).expect("default http client")
+        });
+        let arc = Arc::new(client);
+        self.http.store(Some(Arc::clone(&arc)));
+        arc
     }
 
     pub(crate) fn proxy_override_for_scope(
@@ -783,7 +945,7 @@ impl Shared {
             .map_err(|e| GatewayError::Invalid(e.to_string()))?;
         let cfg = self.config();
         let core_net = build_net_config(&cfg.net, Some(normalized.clone()))?;
-        let (discovery_http, plugin_http) =
+        let (discovery_net, discovery_http, plugin_http) =
             build_outbound_clients(&core_net, self.http_policy.allow_private_ip)?;
         zenpie_x::proxy::save_network_config(&self.dirs, &normalized)
             .map_err(|e| GatewayError::Config(format!("保存 network.toml 失败：{e}")))?;
@@ -791,7 +953,11 @@ impl Shared {
             zenpie_x::proxy::resolve_proxy(&normalized, cfg.net.proxy.as_deref());
         self.network.store(Arc::new(normalized.clone()));
         self.default_proxy.store(Arc::new(new_default_proxy));
-        self.http.store(Arc::new(discovery_http));
+        {
+            let mut net_guard = lock(&self.http_net);
+            *net_guard = discovery_net;
+            self.http.store(Some(Arc::new(discovery_http)));
+        }
         self.plugin_transport
             .swap_network_config(core_net.clone(), plugin_http);
         self.plugin_private_transport.update_config(core_net);
@@ -976,7 +1142,15 @@ impl Shared {
 
     pub(crate) fn require_local_host(
         &self,
+        peer: PeerLocality,
     ) -> Result<Arc<zenpie_agent::LocalHost>, super::admin::AdminError> {
+        if !peer.is_loopback() {
+            return Err(super::admin::AdminError::new(
+                axum::http::StatusCode::FORBIDDEN,
+                "local_only",
+                "拒绝远程管理连接执行本机操作（仅允许本机回环地址访问）",
+            ));
+        }
         self.local_host.clone().ok_or_else(|| {
             super::admin::AdminError::new(
                 axum::http::StatusCode::BAD_REQUEST,
@@ -1012,4 +1186,240 @@ fn mcp_config_changed(prev: &GatewayConfig, next: &GatewayConfig) -> bool {
         || prev.api_keys != next.api_keys
         || prev.model_visibility != next.model_visibility
         || prev.zone_profiles != next.zone_profiles
+}
+
+pub(crate) fn validate_router_config(
+    router: &zenpie_core::router::RouterConfig,
+) -> Result<(), GatewayError> {
+    for route in &router.routes {
+        let ctx = format!("路由 `{}`", route.name);
+        for raw in &route.reasoning_efforts {
+            let effort = raw.trim();
+            if !super::provider_models::is_canonical_effort(effort) {
+                return Err(GatewayError::Invalid(format!(
+                    "{ctx} 的思考强度 `{effort}` 不合法，仅支持 {}",
+                    super::provider_models::EFFORT_ORDER.join(" / ")
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Centralized router write helper: validates efforts, normalizes router fields,
+/// strips caller-supplied `allow_cross_zone_fallback` flags while preserving
+/// existing server-side flags, persists `cfg.router`, and mirrors sanitized keys
+/// back into any router plugin default settings.
+pub(crate) fn apply_router_config(
+    cfg: &mut GatewayConfig,
+    router_plugin_ids: &[&str],
+    mut next: zenpie_core::router::RouterConfig,
+) -> Result<zenpie_core::router::RouterConfig, GatewayError> {
+    validate_router_config(&next)?;
+    for route in &mut next.routes {
+        route.display_name = route
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        route.max_context_tokens = route.max_context_tokens.filter(|&v| v > 0);
+        route.reasoning_efforts =
+            super::provider_models::normalize_effort_list(&route.reasoning_efforts);
+        route.allow_cross_zone_fallback = false;
+        for cand in &mut route.candidates {
+            cand.allow_cross_zone_fallback = None;
+        }
+        if let Some(prev_route) = cfg.router.routes.iter().find(|r| r.name == route.name) {
+            route.allow_cross_zone_fallback = prev_route.allow_cross_zone_fallback;
+            for next_cand in &mut route.candidates {
+                if let Some(prev_cand) = prev_route.candidates.iter().find(|c| {
+                    c.target == next_cand.target
+                        && c.plugin == next_cand.plugin
+                        && c.provider == next_cand.provider
+                        && c.peer_id == next_cand.peer_id
+                        && c.model == next_cand.model
+                }) {
+                    next_cand.allow_cross_zone_fallback = prev_cand.allow_cross_zone_fallback;
+                }
+            }
+        }
+    }
+    next.disabled_direct_models = next
+        .disabled_direct_models
+        .into_iter()
+        .filter_map(|s| {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        })
+        .collect();
+    let stored = next.clone();
+    let primary = router_plugin_ids.first().copied();
+    super::provider_models::store_router_config(cfg, primary, next);
+    if router_plugin_ids.len() > 1 {
+        let view = stored.to_legacy_value();
+        for &pid in &router_plugin_ids[1..] {
+            super::provider_models::mirror_router_settings(cfg, Some(pid), &view);
+        }
+    }
+    Ok(stored)
+}
+
+pub(crate) fn validate_allow_host(host: &str) -> Result<String, GatewayError> {
+    let normalized = host.trim().to_ascii_lowercase();
+    if !zenpie_host::valid_allow_host(&normalized) {
+        return Err(GatewayError::Invalid(format!(
+            "主机名 {normalized} 不合法：只写主机名，不带 scheme、端口或路径"
+        )));
+    }
+    Ok(normalized)
+}
+
+/// Centralized `granted_hosts` replacement setter enforcing `zenpie_host::valid_allow_host`.
+pub(crate) fn set_granted_hosts(
+    cfg: &mut GatewayConfig,
+    plugin_id: &str,
+    hosts: &[String],
+) -> Result<Vec<String>, GatewayError> {
+    let mut normalized = Vec::with_capacity(hosts.len());
+    for host in hosts {
+        normalized.push(validate_allow_host(host)?);
+    }
+    normalized.sort();
+    normalized.dedup();
+    if normalized.is_empty() {
+        cfg.granted_hosts.remove(plugin_id);
+    } else {
+        cfg.granted_hosts
+            .insert(plugin_id.to_string(), normalized.clone());
+    }
+    Ok(normalized)
+}
+
+/// Centralized `granted_hosts` append setter enforcing `zenpie_host::valid_allow_host`.
+pub(crate) fn grant_host(
+    cfg: &mut GatewayConfig,
+    plugin_id: &str,
+    host: &str,
+) -> Result<String, GatewayError> {
+    let normalized = validate_allow_host(host)?;
+    let hosts = cfg.granted_hosts.entry(plugin_id.to_string()).or_default();
+    if !hosts.iter().any(|h| h.eq_ignore_ascii_case(&normalized)) {
+        hosts.push(normalized.clone());
+        hosts.sort();
+        hosts.dedup();
+    }
+    Ok(normalized)
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use zenpie_host::{Activation, Capabilities, Cardinality, Limits, ModuleDecl, PluginKind};
+
+    pub(crate) struct TestGateway {
+        pub(crate) root: PathBuf,
+        pub(crate) shared: Arc<Shared>,
+    }
+
+    impl Drop for TestGateway {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    pub(crate) fn new_test_gateway(tag: &str, dev_network: bool) -> TestGateway {
+        new_test_gateway_opts(tag, dev_network, false)
+    }
+
+    pub(crate) fn new_test_gateway_local(tag: &str) -> TestGateway {
+        new_test_gateway_opts(tag, false, true)
+    }
+
+    fn new_test_gateway_opts(
+        tag: &str,
+        dev_network: bool,
+        local_host_enabled: bool,
+    ) -> TestGateway {
+        let root =
+            std::env::temp_dir().join(format!("zenpie-gw-test-{tag}-{}", zenpie_x::unique_stamp()));
+        let dirs = Dirs::under(&root);
+        for d in [
+            &dirs.config,
+            &dirs.data,
+            &dirs.state,
+            &dirs.cache,
+            &dirs.logs,
+            &dirs.runtime,
+            &dirs.plugins(),
+        ] {
+            std::fs::create_dir_all(d).expect("create test dir");
+        }
+        let guard = Arc::new(
+            CrashGuard::open(dirs.state.join("crash-guard.json")).expect("open crash guard"),
+        );
+        let http_policy = HttpPolicy {
+            allow_plain_http: dev_network,
+            ..HttpPolicy::default()
+        };
+        let (shared, _) = Shared::new_timed(SharedInit {
+            dirs,
+            instance_id: format!("inst-{tag}"),
+            key: MasterKey::from_bytes([7u8; 32]),
+            config: GatewayConfig::default(),
+            host_policy: HostPolicy::default(),
+            http_policy,
+            allow_stdio_mcp: false,
+            local_host_enabled,
+            ota_relaunch_args: Vec::new(),
+            guard,
+            safe_mode: false,
+        })
+        .expect("init test Shared");
+        TestGateway { root, shared }
+    }
+
+    pub(crate) fn register_test_plugin(shared: &Shared, id: &str, slot: Slot) {
+        let manifest = Manifest {
+            schema_version: zenpie_host::SCHEMA_VERSION,
+            id: id.to_string(),
+            name: id.to_string(),
+            version: "0.1.0".to_string(),
+            abi_version: "1".to_string(),
+            decl_version: None,
+            kind: PluginKind::Wasm,
+            activation: Activation::Eager,
+            repository: "https://github.com/example/test-plugin".to_string(),
+            description: "test plugin".to_string(),
+            license: None,
+            min_host_version: None,
+            replaces: Vec::new(),
+            modules: vec![ModuleDecl {
+                slot,
+                name: "default".to_string(),
+                cardinality: Cardinality::Multi,
+            }],
+            ui: None,
+            capabilities: Capabilities::default(),
+            limits: Limits::default(),
+        };
+        let candidate = Candidate {
+            manifest,
+            sha256: "0".repeat(64),
+            source: "official".to_string(),
+        };
+        let rec = PluginRecord {
+            candidate: Some(candidate),
+            rejected_manifest: None,
+            rejected_source: None,
+            dir: shared.dirs.plugins().join(id),
+            state: PluginState::Active {
+                instantiated: false,
+            },
+            icon_svg: None,
+            pinned: false,
+            can_rollback: false,
+        };
+        lock(&shared.plugins).insert(id.to_string(), rec);
+    }
 }

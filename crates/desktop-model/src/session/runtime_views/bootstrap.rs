@@ -12,6 +12,7 @@ use crate::session::Update;
 pub(crate) async fn apply_bootstrap_dto(
     admin: &AdminClient,
     dto: WorkspaceBootstrapDto,
+    is_local: bool,
     tx: &UnboundedSender<Update>,
 ) -> (u64, String, BTreeSet<String>) {
     let revision = dto.status.revision;
@@ -32,19 +33,19 @@ pub(crate) async fn apply_bootstrap_dto(
     if !dto.catalog_icons.is_empty() {
         let _ = tx.send(Update::CatalogIcons(dto.catalog_icons));
     }
-    if let Some(ota) = dto.ota {
-        let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(ota)));
-    }
-    if let Some(prefs_val) = dto.prefs
-        && let Ok(prefs) = zenpie_x::json::from_value(prefs_val)
-    {
-        let _ = tx.send(Update::DesktopPrefs(prefs));
-    }
-    if let Some(autostart) = dto.autostart {
-        let _ = tx.send(Update::Autostart(autostart));
-    }
-    if let Some(cli) = dto.cli_install {
-        let _ = tx.send(Update::CliInstallInfo(cli));
+    // App-Local desktop state (OTA, autostart, CLI install) belongs strictly to the local host.
+    // DesktopPrefs is owned exclusively by local disk (`worker.rs` startup + `SaveDesktopPrefs`)
+    // and must never be overwritten by remote or stale bootstrap snapshots.
+    if is_local {
+        if let Some(ota) = dto.ota {
+            let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(ota)));
+        }
+        if let Some(autostart) = dto.autostart {
+            let _ = tx.send(Update::Autostart(autostart));
+        }
+        if let Some(cli) = dto.cli_install {
+            let _ = tx.send(Update::CliInstallInfo(cli));
+        }
     }
     let _ = tx.send(Update::InFlightSnapshot(dto.inflight));
     let inference_url = crate::federation::normalize_http_url(&dto.status.inference_addr);
@@ -141,7 +142,7 @@ pub(crate) async fn apply_bootstrap_dto(
     if let Some(stats) = dto.storage {
         let _ = tx.send(Update::Storage(stats));
     }
-    if let Some(sync) = dto.sync {
+    if is_local && let Some(sync) = dto.sync {
         let _ = tx.send(Update::Sync(sync));
     }
     if super::active_usage_traces_query().is_none() {
@@ -219,6 +220,7 @@ pub(crate) async fn apply_bootstrap_dto(
 
 pub(crate) fn apply_monitor_dto(
     dto: WorkspaceMonitorDto,
+    is_local: bool,
     tx: &UnboundedSender<Update>,
 ) -> BTreeSet<String> {
     let active_ids: BTreeSet<String> = dto
@@ -227,7 +229,7 @@ pub(crate) fn apply_monitor_dto(
         .filter(|f| !f.phase.is_terminal() && !f.request_id.trim().is_empty())
         .map(|f| f.request_id.clone())
         .collect();
-    if let Some(ota) = dto.ota {
+    if is_local && let Some(ota) = dto.ota {
         let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(ota)));
     }
     if !dto.agents.is_empty() {
@@ -270,4 +272,76 @@ pub(crate) fn apply_monitor_dto(
         let _ = tx.send(Update::FlowMetrics(fm));
     }
     active_ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zenpie_api::{CliInstallInfoDto, OtaSnapshotDto, SyncStatus};
+
+    #[tokio::test]
+    async fn remote_bootstrap_and_monitor_never_overwrite_app_local_state() {
+        let admin = AdminClient::new("http://127.0.0.1:1", String::new()).expect("dummy admin");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let dto = WorkspaceBootstrapDto {
+            prefs: Some(serde_json::json!({ "appearance_mode": "light" })),
+            ota: Some(OtaSnapshotDto::default()),
+            autostart: Some(true),
+            cli_install: Some(CliInstallInfoDto::default()),
+            sync: Some(SyncStatus::default()),
+            ..Default::default()
+        };
+
+        let _ = apply_bootstrap_dto(&admin, dto.clone(), false, &tx).await;
+        let _ = apply_monitor_dto(
+            WorkspaceMonitorDto {
+                ota: Some(OtaSnapshotDto::default()),
+                ..Default::default()
+            },
+            false,
+            &tx,
+        );
+
+        let mut remote_updates = Vec::new();
+        while let Ok(u) = rx.try_recv() {
+            remote_updates.push(u);
+        }
+        assert!(
+            !remote_updates.iter().any(|u| matches!(
+                u,
+                Update::DesktopPrefs(_)
+                    | Update::Ota(_)
+                    | Update::Autostart(_)
+                    | Update::CliInstallInfo(_)
+                    | Update::Sync(_)
+            )),
+            "remote bootstrap/monitor must never emit App-Local updates"
+        );
+
+        // Local bootstrap hydrates host-local OTA/autostart/CLI/sync, while still leaving
+        // DesktopPrefs owned solely by local disk (no stale race overwrite).
+        let _ = apply_bootstrap_dto(&admin, dto, true, &tx).await;
+        let mut local_updates = Vec::new();
+        while let Ok(u) = rx.try_recv() {
+            local_updates.push(u);
+        }
+        assert!(
+            !local_updates
+                .iter()
+                .any(|u| matches!(u, Update::DesktopPrefs(_))),
+            "bootstrap must never overwrite local-disk DesktopPrefs"
+        );
+        assert!(local_updates.iter().any(|u| matches!(u, Update::Ota(_))));
+        assert!(
+            local_updates
+                .iter()
+                .any(|u| matches!(u, Update::Autostart(true)))
+        );
+        assert!(
+            local_updates
+                .iter()
+                .any(|u| matches!(u, Update::CliInstallInfo(_)))
+        );
+        assert!(local_updates.iter().any(|u| matches!(u, Update::Sync(_))));
+    }
 }

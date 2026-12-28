@@ -316,17 +316,22 @@ fn normalize_std_protocol(raw: &str) -> String {
 
 fn host_from_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority.rsplit('@').next().unwrap_or_default();
-    let host = if let Some(v6) = host_port.strip_prefix('[') {
-        v6.split(']').next().unwrap_or_default()
-    } else {
-        host_port.split(':').next().unwrap_or_default()
-    };
-    let host = host.trim().to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b.is_ascii_control())
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed
+        .host_str()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim()
+        .to_ascii_lowercase();
     (!host.is_empty()).then_some(host)
 }
 
@@ -401,6 +406,11 @@ async fn resolve_custom_instances_plugin_id(
 ) -> Result<String, AdminError> {
     let trimmed = requested.trim();
     if !trimmed.is_empty() {
+        if !s.plugin_has_slot(trimmed, Slot::Provider) {
+            return Err(bad_req(format!(
+                "插件 `{trimmed}` 未安装或未声明 provider 槽位"
+            )));
+        }
         return Ok(trimmed.to_string());
     }
     let plugins = s.plugin_infos();
@@ -543,6 +553,7 @@ async fn provider_std_save(
     let base_url = req.base_url.trim().to_string();
     let host = host_from_url(&base_url)
         .ok_or_else(|| bad_req("接口地址必须以 https:// 或 http:// 开头"))?;
+    let host = crate::gateway::state::validate_allow_host(&host)?;
     let label = if req.label.trim().is_empty() {
         id.clone()
     } else {
@@ -556,12 +567,7 @@ async fn provider_std_save(
     next["instances"] = Value::Object(map);
     let saved = next.clone();
     s.mutate_config("plugin.settings", |cfg| {
-        let hosts = cfg.granted_hosts.entry(target_pid.clone()).or_default();
-        if !hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
-            hosts.push(host.clone());
-            hosts.sort();
-            hosts.dedup();
-        }
+        crate::gateway::state::grant_host(cfg, &target_pid, &host)?;
         cfg.plugin_settings
             .entry(target_pid.clone())
             .or_default()
@@ -604,26 +610,29 @@ async fn provider_std_delete(
     ))
 }
 
+fn persist_router_save(s: &Shared, target_pid: &str, next: Value) -> Result<Value, AdminError> {
+    if !next.is_object() {
+        return Err(bad_req("路由设置必须是 JSON 对象"));
+    }
+    let parsed_router = RouterConfig::from_legacy_value(&next);
+    let saved = s.mutate_config("router.updated", |cfg| {
+        cfg.plugin_settings
+            .entry(target_pid.to_string())
+            .or_default()
+            .insert("default".into(), next);
+        crate::gateway::state::apply_router_config(cfg, &[target_pid], parsed_router)?;
+        Ok(cfg.settings(target_pid, "default"))
+    })?;
+    Ok(saved)
+}
+
 async fn router_save(
     State(s): State<Arc<Shared>>,
     Json(req): Json<HubRouterSaveRequest>,
 ) -> AdminResult<Value> {
     let target_pid = resolve_router_plugin_id(&s, &req.plugin_id).await?;
     let validated = invoke_ui_action(&s, &target_pid, "default", req.validate_call).await?;
-    if !req.next.is_object() {
-        return Err(bad_req("路由设置必须是 JSON 对象"));
-    }
-    let next = req.next;
-    let parsed_router = RouterConfig::from_legacy_value(&next);
-    let saved = next.clone();
-    s.mutate_config("router.updated", |cfg| {
-        cfg.router = parsed_router;
-        cfg.plugin_settings
-            .entry(target_pid.clone())
-            .or_default()
-            .insert("default".into(), next);
-        Ok(())
-    })?;
+    let saved = persist_router_save(&s, &target_pid, req.next)?;
     s.emit(
         "plugin.settings_changed",
         json!({"id": target_pid, "module": "default"}),
@@ -632,4 +641,187 @@ async fn router_save(
     Ok(Json(
         json!({"ok": true, "plugin_id": target_pid, "validated": validated, "settings": saved}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::state::test_support::{new_test_gateway, register_test_plugin};
+
+    #[tokio::test]
+    async fn provider_std_save_requires_provider_slot_and_valid_allow_host() {
+        let gw = new_test_gateway("hub-b4", false);
+        register_test_plugin(&gw.shared, "provider-std", Slot::Provider);
+        register_test_plugin(&gw.shared, "mcp-bridge", Slot::Mcp);
+
+        // Pre-populate non-empty instances map so load_instance_settings_and_builtins skips plugin RPC.
+        gw.shared
+            .mutate_config("seed", |cfg| {
+                for pid in ["provider-std", "mcp-bridge"] {
+                    cfg.plugin_settings.entry(pid.into()).or_default().insert(
+                        "default".into(),
+                        json!({"instances": {"seed": {"kind": "openai", "base_url": "https://api.openai.com/v1", "label": "Seed"}}}),
+                    );
+                }
+                Ok(())
+            })
+            .expect("seed settings");
+
+        // 1. Non-provider plugin_id must be rejected.
+        let non_provider = provider_std_save(
+            State(Arc::clone(&gw.shared)),
+            Json(HubProviderStdSaveRequest {
+                plugin_id: "mcp-bridge".into(),
+                id: "my-api".into(),
+                label: "My API".into(),
+                protocol: "openai".into(),
+                base_url: "https://api.example.com/v1".into(),
+            }),
+        )
+        .await;
+        assert!(
+            non_provider.is_err(),
+            "provider_std_save must reject non-provider plugin_id"
+        );
+        assert!(
+            !gw.shared.config().granted_hosts.contains_key("mcp-bridge"),
+            "non-provider plugin must not receive granted_hosts"
+        );
+
+        // 2. Uninstalled plugin_id must be rejected.
+        let missing = provider_std_save(
+            State(Arc::clone(&gw.shared)),
+            Json(HubProviderStdSaveRequest {
+                plugin_id: "ghost-plugin".into(),
+                id: "my-api".into(),
+                label: "My API".into(),
+                protocol: "openai".into(),
+                base_url: "https://api.example.com/v1".into(),
+            }),
+        )
+        .await;
+        assert!(
+            missing.is_err(),
+            "provider_std_save must reject unknown plugin_id"
+        );
+
+        // 3. Invalid allow_host (wildcard / underscore / bad label) must be rejected even for a real provider plugin.
+        for bad_url in [
+            "https://*.evil.com/v1",
+            "https://bad_host.example.com/v1",
+            "https://-bad.example.com/v1",
+        ] {
+            let res = provider_std_save(
+                State(Arc::clone(&gw.shared)),
+                Json(HubProviderStdSaveRequest {
+                    plugin_id: "provider-std".into(),
+                    id: "bad-host".into(),
+                    label: "Bad".into(),
+                    protocol: "openai".into(),
+                    base_url: bad_url.into(),
+                }),
+            )
+            .await;
+            assert!(
+                res.is_err(),
+                "provider_std_save must reject invalid host in {bad_url}"
+            );
+        }
+        assert!(
+            gw.shared
+                .config()
+                .granted_hosts
+                .get("provider-std")
+                .is_none_or(Vec::is_empty),
+            "invalid hosts must not be written to granted_hosts"
+        );
+
+        // 4. Valid provider plugin + valid host succeeds.
+        provider_std_save(
+            State(Arc::clone(&gw.shared)),
+            Json(HubProviderStdSaveRequest {
+                plugin_id: "provider-std".into(),
+                id: "good-api".into(),
+                label: "Good".into(),
+                protocol: "openai".into(),
+                base_url: "https://api.example.com/v1".into(),
+            }),
+        )
+        .await
+        .expect("valid provider_std_save should succeed");
+        assert_eq!(
+            gw.shared.config().granted_hosts.get("provider-std"),
+            Some(&vec!["api.example.com".to_string()])
+        );
+    }
+
+    #[test]
+    fn persist_router_save_strips_cross_zone_fallback_and_validates_efforts() {
+        let gw = new_test_gateway("hub-b3-router-save", false);
+        gw.shared
+            .mutate_config("seed", |cfg| {
+                cfg.router.routes = vec![zenpie_core::router::RouteGroupConfig {
+                    name: "keep-cross".into(),
+                    allow_cross_zone_fallback: true,
+                    ..Default::default()
+                }];
+                Ok(())
+            })
+            .expect("seed");
+
+        let saved = persist_router_save(
+            &gw.shared,
+            "router-basic",
+            json!({
+                "routes": [
+                    {"name": "keep-cross", "allow_cross_zone_fallback": false, "candidates": []},
+                    {"name": "new-route", "allow_cross_zone_fallback": true, "candidates": []}
+                ]
+            }),
+        )
+        .expect("router_save should succeed with sanitized flags");
+
+        let cfg = gw.shared.config();
+        assert!(
+            cfg.router
+                .routes
+                .iter()
+                .find(|r| r.name == "keep-cross")
+                .is_some_and(|r| r.allow_cross_zone_fallback)
+        );
+        assert!(
+            cfg.router
+                .routes
+                .iter()
+                .find(|r| r.name == "new-route")
+                .is_some_and(|r| !r.allow_cross_zone_fallback)
+        );
+        let saved_new = saved["routes"]
+            .as_array()
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|r| r.get("name").and_then(Value::as_str) == Some("new-route"))
+            })
+            .expect("saved route present");
+        assert_ne!(
+            saved_new
+                .get("allow_cross_zone_fallback")
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+
+        let bad = persist_router_save(
+            &gw.shared,
+            "router-basic",
+            json!({
+                "routes": [
+                    {"name": "bad", "reasoning_efforts": ["invalid-level"], "candidates": []}
+                ]
+            }),
+        );
+        assert!(
+            bad.is_err(),
+            "router_save must reject invalid reasoning_efforts"
+        );
+    }
 }

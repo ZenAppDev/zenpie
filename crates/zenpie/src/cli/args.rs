@@ -457,23 +457,39 @@ fn parse_plugins(cur: &mut Cursor, cli: &mut CliArgs) -> Result<PluginsCommand, 
             Ok(PluginsCommand::Discover { source, new })
         }
         "install" => {
-            let (mut id, mut source) = (None, None);
+            let (mut id, mut source, mut yes_permissions, mut sha256) = (None, None, false, None);
             scan_flags!(cur, f, v;
                 "--source" => source = Some(cur.take(f, v)?),
+                "--yes-permissions" => yes_permissions = true,
+                "--sha256" => sha256 = Some(cur.take(f, v)?),
                 pos if !pos.starts_with('-') => id = Some(pos.to_string()),
             );
             let id = id.ok_or_else(|| "missing required argument <ID>".to_string())?;
-            Ok(PluginsCommand::Install { id, source })
+            Ok(PluginsCommand::Install {
+                id,
+                source,
+                yes_permissions,
+                sha256,
+            })
         }
         "update" => {
-            let (mut id, mut yes_unchanged_perms) = (None, false);
-            scan_flags!(cur, _f, _v;
+            let (mut id, mut yes_unchanged_perms, mut yes_permissions, mut sha256) =
+                (None, false, false, None);
+            scan_flags!(cur, f, v;
                 "--yes-unchanged-perms" => yes_unchanged_perms = true,
+                "--yes-permissions" => yes_permissions = true,
+                "--sha256" => sha256 = Some(cur.take(f, v)?),
                 pos if !pos.starts_with('-') => id = Some(pos.to_string()),
             );
+            conflict(
+                yes_unchanged_perms && sha256.is_some(),
+                "--yes-unchanged-perms and --sha256 conflict",
+            )?;
             Ok(PluginsCommand::Update {
                 id,
                 yes_unchanged_perms,
+                yes_permissions,
+                sha256,
             })
         }
         "pack" => {
@@ -636,5 +652,80 @@ fn parse_update(cur: &mut Cursor) -> Result<UpdateCommand, String> {
             Ok(UpdateCommand::Auto { on, off, json })
         }
         other => Err(format!("unknown update subcommand: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::{ParseOutcome, parse_cli};
+    use crate::cli::{Command, PluginsCommand};
+
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn parse_plugins_install_and_update_confirmation_flags() {
+        let install = parse_cli(&os(&[
+            "zenpie",
+            "plugins",
+            "install",
+            "demo-plugin",
+            "--yes-permissions",
+            "--sha256",
+            "deadbeef",
+        ]))
+        .expect("parse install flags");
+        let ParseOutcome::Parsed(cli) = install else {
+            panic!("expected Parsed");
+        };
+        assert!(matches!(
+            cli.command,
+            Some(Command::Plugins {
+                command: PluginsCommand::Install {
+                    ref id,
+                    source: None,
+                    yes_permissions: true,
+                    sha256: Some(ref sha),
+                }
+            }) if id == "demo-plugin" && sha == "deadbeef"
+        ));
+
+        let update = parse_cli(&os(&[
+            "zenpie",
+            "plugins",
+            "update",
+            "demo-plugin",
+            "--yes-permissions",
+            "--sha256=deadbeef",
+        ]))
+        .expect("parse update flags");
+        let ParseOutcome::Parsed(cli) = update else {
+            panic!("expected Parsed");
+        };
+        assert!(matches!(
+            cli.command,
+            Some(Command::Plugins {
+                command: PluginsCommand::Update {
+                    id: Some(ref id),
+                    yes_unchanged_perms: false,
+                    yes_permissions: true,
+                    sha256: Some(ref sha),
+                }
+            }) if id == "demo-plugin" && sha == "deadbeef"
+        ));
+
+        let err = parse_cli(&os(&[
+            "zenpie",
+            "plugins",
+            "update",
+            "--yes-unchanged-perms",
+            "--sha256",
+            "deadbeef",
+        ]))
+        .expect_err("conflicting update flags must fail");
+        assert!(err.contains("conflict"), "got {err}");
     }
 }

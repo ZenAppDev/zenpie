@@ -12,6 +12,7 @@ use zenpie_x::autostart::AutostartConfig;
 
 use super::Shared;
 use super::admin::{AdminError, AdminResult};
+use super::state::PeerLocality;
 use crate::gateway::Json;
 
 pub(crate) fn autostart_config_for_current_exe() -> AutostartConfig {
@@ -60,9 +61,10 @@ async fn system_info(State(s): State<Arc<Shared>>) -> Json<SystemInfoDto> {
 
 async fn set_autostart(
     State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
     Json(req): Json<SetAutostartRequest>,
 ) -> AdminResult<Value> {
-    s.require_local_host()?;
+    s.require_local_host(peer)?;
     let cfg = autostart_config_for_current_exe();
     let res = tokio::task::spawn_blocking(move || {
         if req.enabled {
@@ -80,8 +82,11 @@ async fn set_autostart(
     Ok(Json(json!({"ok": true, "enabled": req.enabled})))
 }
 
-async fn install_cli(State(s): State<Arc<Shared>>) -> AdminResult<CliInstallInfoDto> {
-    s.require_local_host()?;
+async fn install_cli(
+    State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
+) -> AdminResult<CliInstallInfoDto> {
+    s.require_local_host(peer)?;
     let dirs = s.dirs.clone();
     let info = tokio::task::spawn_blocking(move || cli_install::install(&dirs))
         .await
@@ -91,8 +96,11 @@ async fn install_cli(State(s): State<Arc<Shared>>) -> AdminResult<CliInstallInfo
     Ok(Json(info))
 }
 
-async fn uninstall_cli(State(s): State<Arc<Shared>>) -> AdminResult<CliInstallInfoDto> {
-    s.require_local_host()?;
+async fn uninstall_cli(
+    State(s): State<Arc<Shared>>,
+    peer: PeerLocality,
+) -> AdminResult<CliInstallInfoDto> {
+    s.require_local_host(peer)?;
     let dirs = s.dirs.clone();
     let info = tokio::task::spawn_blocking(move || cli_install::uninstall(&dirs))
         .await
@@ -102,8 +110,8 @@ async fn uninstall_cli(State(s): State<Arc<Shared>>) -> AdminResult<CliInstallIn
     Ok(Json(info))
 }
 
-async fn open_logs_dir(State(s): State<Arc<Shared>>) -> AdminResult<Value> {
-    s.require_local_host()?;
+async fn open_logs_dir(State(s): State<Arc<Shared>>, peer: PeerLocality) -> AdminResult<Value> {
+    s.require_local_host(peer)?;
     let logs = s.dirs.logs.clone();
     let res = tokio::task::spawn_blocking(move || {
         let _ = std::fs::create_dir_all(&logs);

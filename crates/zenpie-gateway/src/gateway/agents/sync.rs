@@ -1,4 +1,4 @@
-mod baseline;
+pub mod baseline;
 mod efforts;
 mod inspect;
 mod keys;
@@ -23,7 +23,7 @@ pub use self::launch::{
 };
 pub use self::plan::{
     SharedAgentSyncContext, plan_agent_stop_takeover, plan_agent_sync_unattended,
-    plan_agent_sync_unattended_with_context, probe_agent_sync_has_changes,
+    plan_agent_sync_unattended_with_context, preview_agent_changes, probe_agent_sync_has_changes,
 };
 pub use self::protocols::is_provider_entry_configured;
 

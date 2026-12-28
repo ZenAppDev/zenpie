@@ -419,19 +419,23 @@ async fn put_settings(
         None => s.plugin_has_slot(&id, zenpie_host::Slot::Router),
     };
     s.mutate_config("plugin.settings", |cfg| {
-        if module == "default"
+        let is_router_payload = module == "default"
             && is_active_router
-            && let Some(obj) = value.as_object()
-            && (obj.contains_key("routes")
-                || obj.contains_key("aliases")
-                || obj.contains_key("default_route"))
-        {
-            cfg.router = RouterConfig::from_legacy_value(&value);
-        }
+            && value.as_object().is_some_and(|obj| {
+                obj.contains_key("routes")
+                    || obj.contains_key("aliases")
+                    || obj.contains_key("default_route")
+                    || obj.contains_key("disabled_direct_models")
+                    || obj.contains_key("auto_group_models")
+            });
+        let parsed_router = is_router_payload.then(|| RouterConfig::from_legacy_value(&value));
         cfg.plugin_settings
             .entry(id.clone())
             .or_default()
             .insert(module.clone(), value);
+        if let Some(router_cfg) = parsed_router {
+            super::state::apply_router_config(cfg, &[id.as_str()], router_cfg)?;
+        }
         Ok(())
     })?;
     s.emit(
@@ -583,4 +587,293 @@ async fn models_detailed(
     State(s): State<Arc<Shared>>,
 ) -> Json<Vec<zenpie_api::InferenceModelItem>> {
     Json(build_detailed_models(&s).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::state::test_support::{new_test_gateway, register_test_plugin};
+    use zenpie_core::router::{RouteCandidateConfig, RouteGroupConfig};
+    use zenpie_host::Slot;
+
+    #[tokio::test]
+    async fn put_settings_preserves_cross_zone_policy_and_validates_efforts() {
+        let gw = new_test_gateway("admin-put-settings-b3", false);
+        register_test_plugin(&gw.shared, "router-basic", Slot::Router);
+
+        // Seed one route with existing server-side allow_cross_zone_fallback = true
+        // and one route with allow_cross_zone_fallback = false.
+        gw.shared
+            .mutate_config("seed", |cfg| {
+                cfg.router.routes = vec![
+                    RouteGroupConfig {
+                        name: "trusted-cross".into(),
+                        allow_cross_zone_fallback: true,
+                        candidates: vec![RouteCandidateConfig {
+                            target: Some("provider".into()),
+                            plugin: Some("p1".into()),
+                            provider: Some("prov1".into()),
+                            model: "m1".into(),
+                            allow_cross_zone_fallback: Some(true),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    RouteGroupConfig {
+                        name: "strict-local".into(),
+                        allow_cross_zone_fallback: false,
+                        candidates: vec![RouteCandidateConfig {
+                            target: Some("provider".into()),
+                            plugin: Some("p1".into()),
+                            provider: Some("prov1".into()),
+                            model: "m2".into(),
+                            allow_cross_zone_fallback: None,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ];
+                Ok(())
+            })
+            .expect("seed router");
+
+        // Attempt to silently enable allow_cross_zone_fallback via put_settings.
+        let payload = json!({
+            "routes": [
+                {
+                    "name": "trusted-cross",
+                    "allow_cross_zone_fallback": false,
+                    "candidates": [
+                        {
+                            "target": "provider",
+                            "plugin": "p1",
+                            "provider": "prov1",
+                            "model": "m1",
+                            "allow_cross_zone_fallback": false
+                        }
+                    ]
+                },
+                {
+                    "name": "strict-local",
+                    "allow_cross_zone_fallback": true,
+                    "candidates": [
+                        {
+                            "target": "provider",
+                            "plugin": "p1",
+                            "provider": "prov1",
+                            "model": "m2",
+                            "allow_cross_zone_fallback": true
+                        }
+                    ]
+                },
+                {
+                    "name": "brand-new",
+                    "allow_cross_zone_fallback": true,
+                    "candidates": [
+                        {
+                            "target": "provider",
+                            "plugin": "p1",
+                            "provider": "prov1",
+                            "model": "m3",
+                            "allow_cross_zone_fallback": true
+                        }
+                    ]
+                }
+            ]
+        });
+
+        put_settings(
+            State(Arc::clone(&gw.shared)),
+            Path(("router-basic".into(), "default".into())),
+            Json(payload),
+        )
+        .await
+        .expect("put_settings succeeds with sanitized flags");
+
+        let cfg = gw.shared.config();
+        let trusted = cfg
+            .router
+            .routes
+            .iter()
+            .find(|r| r.name == "trusted-cross")
+            .expect("trusted-cross present");
+        assert!(trusted.allow_cross_zone_fallback);
+        assert_eq!(trusted.candidates[0].allow_cross_zone_fallback, Some(true));
+
+        let strict = cfg
+            .router
+            .routes
+            .iter()
+            .find(|r| r.name == "strict-local")
+            .expect("strict-local present");
+        assert!(
+            !strict.allow_cross_zone_fallback,
+            "put_settings must not enable cross-zone fallback on existing false route"
+        );
+        assert_eq!(strict.candidates[0].allow_cross_zone_fallback, None);
+
+        let brand_new = cfg
+            .router
+            .routes
+            .iter()
+            .find(|r| r.name == "brand-new")
+            .expect("brand-new present");
+        assert!(
+            !brand_new.allow_cross_zone_fallback,
+            "put_settings must strip cross-zone fallback on new route"
+        );
+        assert_eq!(brand_new.candidates[0].allow_cross_zone_fallback, None);
+
+        // Invalid reasoning_efforts must be rejected by put_settings too.
+        let bad_effort = json!({
+            "routes": [
+                {
+                    "name": "bad-effort",
+                    "reasoning_efforts": ["turbo-invalid"],
+                    "candidates": []
+                }
+            ]
+        });
+        let err = put_settings(
+            State(Arc::clone(&gw.shared)),
+            Path(("router-basic".into(), "default".into())),
+            Json(bad_effort),
+        )
+        .await;
+        assert!(
+            err.is_err(),
+            "put_settings must reject invalid reasoning_efforts"
+        );
+    }
+
+    #[tokio::test]
+    async fn c1_non_loopback_admin_peer_rejected_on_local_host_routes() {
+        use axum::body::Body;
+        use axum::extract::ConnectInfo;
+        use axum::http::{HeaderValue, Request as HttpRequest};
+        use std::net::SocketAddr;
+        use tower::ServiceExt;
+
+        let gw = crate::gateway::state::test_support::new_test_gateway_local("admin-c1-loopback");
+        let remote_addr: SocketAddr = "192.168.1.50:54321".parse().expect("parse remote addr");
+
+        let router =
+            super::super::oauth_loopback::admin_routes().with_state(Arc::clone(&gw.shared));
+        let mut req = HttpRequest::builder()
+            .method("POST")
+            .uri(paths::OAUTH_LOOPBACK_START)
+            .header("content-type", "application/json")
+            // Spoofed loopback headers must NEVER bypass TCP peer IP check!
+            .header("x-forwarded-for", HeaderValue::from_static("127.0.0.1"))
+            .header("x-real-ip", HeaderValue::from_static("127.0.0.1"))
+            .body(Body::from(
+                r#"{"use_localhost":true,"port":0,"path":"/callback","paths":[]}"#,
+            ))
+            .expect("build oauth loopback req");
+        req.extensions_mut().insert(ConnectInfo(remote_addr));
+
+        let resp = router.oneshot(req).await.expect("oneshot oauth route");
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "non-loopback admin peer must be rejected with 403 even on non-headless gateway"
+        );
+
+        // Verify PeerLocality classification across IPv4, IPv6, and IPv4-mapped IPv6.
+        use crate::gateway::state::PeerLocality;
+        let addr = |s: &str| s.parse::<SocketAddr>().expect("parse addr");
+        assert!(PeerLocality::from_addr(addr("127.0.0.1:1234")).is_loopback());
+        assert!(PeerLocality::from_addr(addr("[::1]:1234")).is_loopback());
+        assert!(PeerLocality::from_addr(addr("[::ffff:127.0.0.1]:1234")).is_loopback());
+        assert!(!PeerLocality::from_addr(addr("192.168.1.50:1234")).is_loopback());
+        assert!(!PeerLocality::from_addr(addr("[2001:db8::1]:1234")).is_loopback());
+        assert!(!PeerLocality::from_addr(addr("[::ffff:192.168.1.50]:1234")).is_loopback());
+
+        // Verify WS RPC dispatch attaches PeerLocality extension and enforces it on local-host routes.
+        let rpc_router = Router::new()
+            .merge(super::super::oauth_loopback::admin_routes())
+            .merge(super::super::local_import::admin_routes())
+            .merge(super::super::system::admin_routes())
+            .merge(super::super::skills_hub::admin_routes())
+            .merge(super::super::agents::admin_routes())
+            .with_state(Arc::clone(&gw.shared));
+        for (method, path, body) in [
+            (
+                axum::http::Method::POST,
+                paths::OAUTH_LOOPBACK_START,
+                br#"{"use_localhost":true,"port":0,"path":"/callback","paths":[]}"#.to_vec(),
+            ),
+            (
+                axum::http::Method::POST,
+                paths::LOCAL_IMPORT_PROBE,
+                br#"{"plugin_id":"p","authorize_response":{"local_import":{"sources":[]}}}"#
+                    .to_vec(),
+            ),
+            (
+                axum::http::Method::POST,
+                paths::SYSTEM_LOGS_OPEN,
+                b"{}".to_vec(),
+            ),
+            (axum::http::Method::GET, paths::SKILLS_EXTERNAL, Vec::new()),
+            (
+                axum::http::Method::POST,
+                paths::AGENTS_REDETECT,
+                b"{}".to_vec(),
+            ),
+            (
+                axum::http::Method::PUT,
+                "/api/v1/agents/agent-claude/policy",
+                b"{}".to_vec(),
+            ),
+        ] {
+            let msg = ws::dispatch_ws_rpc(
+                rpc_router.clone(),
+                1,
+                method,
+                path.parse().expect("parse uri"),
+                body,
+                PeerLocality::REMOTE,
+            )
+            .await;
+            let axum::extract::ws::Message::Binary(bin) = msg else {
+                panic!("expected binary WS frame for {path}");
+            };
+            let raw = zenpie_x::ws_rpc::unpack_wire(&bin).expect("unpack wire");
+            let zenpie_api::WsServerFrame::Response { status, body, .. } =
+                zenpie_api::decode_ws_server_frame(&raw).expect("decode server frame")
+            else {
+                panic!("expected Response frame for {path}");
+            };
+            assert_eq!(
+                status,
+                403,
+                "remote WS peer must get 403 on {path}, got {status} ({})",
+                String::from_utf8_lossy(&body)
+            );
+        }
+
+        // Loopback WS peer is allowed past require_local_host (and cancels session cleanly).
+        let msg = ws::dispatch_ws_rpc(
+            rpc_router.clone(),
+            2,
+            axum::http::Method::POST,
+            paths::OAUTH_LOOPBACK_START.parse().expect("parse uri"),
+            br#"{"use_localhost":true,"port":0,"path":"/callback","paths":[]}"#.to_vec(),
+            PeerLocality::LOOPBACK,
+        )
+        .await;
+        let axum::extract::ws::Message::Binary(bin) = msg else {
+            panic!("expected binary WS frame");
+        };
+        let raw = zenpie_x::ws_rpc::unpack_wire(&bin).expect("unpack wire");
+        let zenpie_api::WsServerFrame::Response { status, body, .. } =
+            zenpie_api::decode_ws_server_frame(&raw).expect("decode server frame")
+        else {
+            panic!("expected Response frame");
+        };
+        assert_eq!(status, 200, "loopback WS peer must succeed on local route");
+        let started: zenpie_api::OAuthLoopbackStartResponse =
+            serde_json::from_slice(&body).expect("decode loopback start response");
+        gw.shared.oauth_loopback.cancel(&started.session_id);
+    }
 }
