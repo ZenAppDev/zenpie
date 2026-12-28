@@ -6,7 +6,7 @@ pub use helpers::{
     ApprovalLoadingContext, ApprovalModalState, OTA_CHECKING_MESSAGE, OTA_DOWNLOADING_MESSAGE,
     PaletteAction, PaletteItem, RowKey, TOAST_AUTO_DISMISS, apply_ota_update, compact_host_port,
     filter_palette_items, format_bytes, format_synced_ago, initial_cli_install_info,
-    initial_install_info, pipeline_status_to_config, recover_startup_connection_status, row_key,
+    pipeline_status_to_config, recover_startup_connection_status, row_key,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,7 +35,6 @@ use crate::session::{
     RemoteProbeReport, SessionClient, Update, WorkspaceServerSummary, WorkspaceTarget,
 };
 use crate::shell::{CapabilityPlugin, PageId, PluginCategory, PluginSection};
-use crate::win_install::InstallInfo;
 
 #[derive(Debug)]
 pub struct LiveMatrix {
@@ -136,7 +135,6 @@ pub struct LiveMatrix {
     pub custom_provider_presets: Option<CustomProviderPresetsMeta>,
     pub custom_provider_presets_plugin: Option<String>,
     pub meta_requests_sent: std::sync::Mutex<BTreeSet<String>>,
-    pub install_info: InstallInfo,
     pub cli_install_info: CliInstallInfo,
     pub cli_install_busy: bool,
     pub approval: Option<ApprovalModalState>,
@@ -302,7 +300,6 @@ impl LiveMatrix {
             custom_provider_presets: None,
             custom_provider_presets_plugin: None,
             meta_requests_sent: std::sync::Mutex::new(BTreeSet::new()),
-            install_info: initial_install_info(),
             cli_install_info: initial_cli_install_info(),
             cli_install_busy: false,
             approval: None,
@@ -364,7 +361,6 @@ impl LiveMatrix {
             marketplace_plugin_category,
             pending_focus_agent,
             router_enabled,
-            install_info,
             cli_install_info,
             cli_install_busy,
             approval_request_seq,
@@ -622,7 +618,6 @@ impl LiveMatrix {
                 self.custom_provider_presets_plugin = plugin_id;
                 self.custom_provider_presets = meta;
             }
-            Update::InstallInfo(info) => self.install_info = info,
             Update::CliInstallInfo(info) => self.cli_install_info = info,
             Update::CliInstallBusy(busy) => self.cli_install_busy = busy,
             Update::Peers(peers) => self.peers = peers,

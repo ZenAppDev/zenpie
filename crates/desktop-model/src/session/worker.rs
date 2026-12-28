@@ -336,7 +336,7 @@ pub async fn run(
 ) -> Result<(), String> {
     crate::updater::register_gui_ui_busy(ui_busy);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let autostart_cfg = crate::win_install::autostart_desktop_config(&exe);
+    let autostart_cfg = zenpie_x::autostart::AutostartConfig::desktop(exe.clone());
     let _ = tx.send(Update::Autostart(
         zenpie_x::autostart::is_enabled(&autostart_cfg).unwrap_or(false),
     ));
@@ -389,9 +389,6 @@ pub async fn run(
     };
     let recovered_after_retry = start_attempt > 0;
     let dirs = ctl.dirs().clone();
-    let _ = tx.send(Update::InstallInfo(
-        crate::win_install::windows_install_info(&dirs),
-    ));
     let (config_dir, data_dir) = (dirs.config.clone(), dirs.data.clone());
     let local_inference_url = ctl.inference_url().to_string();
     let local_admin = ctl.admin().clone();

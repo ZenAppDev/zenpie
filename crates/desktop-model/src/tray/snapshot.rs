@@ -802,17 +802,14 @@ pub(super) async fn pull_live_snapshot(
     true
 }
 
-pub(super) fn find_daemon_binary(dirs: &Dirs) -> Option<PathBuf> {
-    DaemonCtl::current_binary().or_else(|| {
-        let canonical = crate::win_install::canonical_exe(dirs);
-        canonical.is_file().then_some(canonical)
-    })
+pub(super) fn find_daemon_binary() -> Option<PathBuf> {
+    DaemonCtl::current_binary()
 }
 
 pub(super) async fn stop_local_daemon_ipc(dirs: &Dirs) -> Result<(), String> {
     crate::daemonctl::stop_running_daemon(
         &dirs.runtime,
-        find_daemon_binary(dirs).as_deref(),
+        find_daemon_binary().as_deref(),
         Duration::from_secs(6),
     )
     .await

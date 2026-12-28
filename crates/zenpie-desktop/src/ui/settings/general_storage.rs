@@ -4,8 +4,6 @@ use cpui_icons::IconName;
 
 use super::{settings_labeled_value_row, settings_row_split, truncating_mono_chip};
 use crate::ui::ShellView;
-#[cfg(target_os = "windows")]
-use crate::ui::components::dot;
 use crate::ui::components::{hairline_h, label, section_heading, status_pill, surface_card};
 use desktop_model::cli_install::CliInstallStatus;
 use desktop_model::pages::Status;
@@ -248,99 +246,6 @@ impl ShellView {
             if refresh_clicked {
                 let _ = live.tx.send(Command::RefreshCliInstall);
             }
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    pub(super) fn settings_windows_install_card(&mut self, ui: &mut Ui<'_>) {
-        let p = self.palette;
-        let Some(live) = self.live.as_ref() else {
-            return;
-        };
-        let info = &live.install_info;
-        let install_dir = if info.bin_dir.as_os_str().is_empty() {
-            "~/.zenpie/bin/".to_string()
-        } else {
-            info.bin_dir.display().to_string()
-        };
-        let (mode_st, mode_label) = if info.portable_override {
-            (Status::Warn, "便携模式")
-        } else if info.running_from_install_dir {
-            (Status::Ok, "已从安装目录运行")
-        } else if info.installed_exe_exists {
-            (Status::Ok, "已安装到本地目录")
-        } else {
-            (Status::Idle, "未安装到默认目录")
-        };
-        let desktop_ok = info.desktop_shortcut_exists;
-        let start_menu_ok = info.start_menu_shortcut_exists;
-        let mut recreate_clicked = false;
-
-        surface_card(ui, &p).p(20.0).gap(12.0).show(|ui| {
-            section_heading(
-                ui,
-                &p,
-                IconName::HardDrive,
-                "Windows 安装与快捷方式",
-                |ui| {
-                    status_pill(ui, &p, mode_st, mode_label);
-                },
-            );
-
-            hairline_h(ui, &p);
-            settings_labeled_value_row(ui, &p, "程序安装目录", |ui| {
-                truncating_mono_chip(ui, &p, &install_dir);
-            });
-
-            hairline_h(ui, &p);
-            settings_labeled_value_row(ui, &p, "快捷方式状态", |ui| {
-                ui.row().flex_wrap().items_center().gap(16.0).show(|ui| {
-                    for (ok, yes_lbl, no_lbl) in [
-                        (desktop_ok, "桌面快捷方式：已创建", "桌面快捷方式：未找到"),
-                        (start_menu_ok, "开始菜单：已创建", "开始菜单：未找到"),
-                    ] {
-                        ui.row().items_center().gap(6.0).show(|ui| {
-                            dot(ui, &p, if ok { Status::Ok } else { Status::Idle });
-                            label(
-                                ui,
-                                type_scale::SUB,
-                                p.text_primary,
-                                if ok { yes_lbl } else { no_lbl },
-                            );
-                        });
-                    }
-                });
-            });
-
-            hairline_h(ui, &p);
-            ui.row()
-                .w_fill()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(16.0)
-                .show(|ui| {
-                    ui.column().w_fill().min_w(200.0).show(|ui| {
-                        label(
-                            ui,
-                            type_scale::SUB,
-                            p.text_secondary,
-                            "如果误删了桌面或开始菜单图标，可随时一键恢复",
-                        )
-                        .w_fill();
-                    });
-                    if ui
-                        .button("重新创建桌面与开始菜单快捷方式")
-                        .outline()
-                        .clicked()
-                    {
-                        recreate_clicked = true;
-                    }
-                });
-        });
-
-        if recreate_clicked && let Some(live) = &self.live {
-            let _ = live.tx.send(Command::RecreateWindowsShortcuts);
         }
     }
 

@@ -348,15 +348,6 @@ pub(super) fn acquire_tray_instance(
     )
 }
 
-pub(super) fn signal_existing_gui(runtime: &Path) -> bool {
-    let ep = zenpie_x::ipc::Endpoint::for_named(runtime, GUI_INSTANCE_NAME);
-    zenpie_x::ipc::call_blocking_ok(
-        &ep,
-        &GuiIpcRequest::focus().to_json(),
-        zenpie_x::ipc::DEFAULT_PIPE_OPEN_TIMEOUT,
-    )
-}
-
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(super) fn call_gui_blocking(
     runtime: &Path,

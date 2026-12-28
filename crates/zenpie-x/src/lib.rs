@@ -21,6 +21,8 @@ pub mod tls;
 pub mod tmp;
 pub mod toml_codec;
 pub mod url;
+#[cfg(windows)]
+pub mod win_reg;
 pub mod ws_rpc;
 
 pub use single_flight::SingleFlight;
@@ -140,6 +142,52 @@ pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
 
 pub fn canonicalize_clean(path: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(path).map(|p| strip_verbatim_prefix(&p))
+}
+
+pub fn normalize_windows_path(path: &Path) -> String {
+    let clean = strip_verbatim_prefix(path);
+    let raw = clean.to_string_lossy().replace('/', "\\");
+    let is_unc = raw.starts_with(r"\\");
+
+    let (prefix, rest) = if is_unc {
+        (r"\\".to_string(), raw.trim_start_matches('\\'))
+    } else if raw.len() >= 2 && raw.as_bytes()[1] == b':' && raw.as_bytes()[0].is_ascii_alphabetic()
+    {
+        let drive = raw[..2].to_ascii_lowercase();
+        let after = raw[2..].trim_start_matches('\\');
+        (format!(r"{drive}\"), after)
+    } else if raw.starts_with('\\') {
+        (r"\".to_string(), raw.trim_start_matches('\\'))
+    } else {
+        (String::new(), raw.as_str())
+    };
+
+    let mut stack: Vec<String> = Vec::new();
+    for seg in rest.split('\\') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if let Some(last) = stack.last()
+                && last != ".."
+            {
+                stack.pop();
+            } else if prefix.is_empty() {
+                stack.push("..".to_string());
+            }
+            continue;
+        }
+        stack.push(seg.to_lowercase());
+    }
+
+    let joined = stack.join("\\");
+    if prefix.is_empty() {
+        joined
+    } else if joined.is_empty() {
+        prefix
+    } else {
+        format!("{prefix}{joined}")
+    }
 }
 
 pub fn percent_encode(input: &str) -> String {

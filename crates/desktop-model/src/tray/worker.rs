@@ -223,7 +223,7 @@ impl SyncWorker {
             if let Some(conn) = probe_local_admin(&self.dirs).await {
                 self.admin = Some(conn);
                 self.owned_daemon = false;
-            } else if let Some(bin) = find_daemon_binary(&self.dirs)
+            } else if let Some(bin) = find_daemon_binary()
                 && let Ok(ctl) = DaemonCtl::start(&DaemonOptions::new(bin)).await
             {
                 self.owned_daemon = !ctl.attached();
@@ -779,7 +779,7 @@ impl SyncWorker {
             }
         } else {
             self.user_paused = false;
-            if let Some(bin) = find_daemon_binary(&self.dirs) {
+            if let Some(bin) = find_daemon_binary() {
                 match DaemonCtl::start(&DaemonOptions::new(bin)).await {
                     Ok(ctl) => {
                         self.owned_daemon = !ctl.attached();

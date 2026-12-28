@@ -242,9 +242,18 @@ jobs:
       - name: Sign macOS binary
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
         run: python3 scripts/release.py macos-sign sign-binaries "target/$TARGET/$PROFILE/zenpie"
-      - name: Package archive (Windows and Linux)
-        if: runner.os == 'Windows' || runner.os == 'Linux'
+      - name: Package archive (Linux)
+        if: runner.os == 'Linux'
         run: python scripts/release.py package --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+      - name: Package Windows archive and installer
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          if ! command -v makensis >/dev/null 2>&1 && [ ! -f "/c/Program Files (x86)/NSIS/makensis.exe" ] && [ ! -f "/c/Program Files/NSIS/makensis.exe" ]; then
+            choco install nsis -y --no-progress
+          fi
+          python scripts/release.py package --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+          python scripts/release.py windows-installer --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
       - name: Package macOS archive and DMG
         if: runner.os == 'macOS'
         env:

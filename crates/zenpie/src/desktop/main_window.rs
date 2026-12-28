@@ -8,7 +8,6 @@ use cpui::{App, AppControl, Ui, Waker, Window};
 use desktop_model::prefs::{DesktopPrefs, WindowPrefs};
 use desktop_model::shell::PageId;
 use desktop_model::tokens::{ThemeMode, size};
-use desktop_model::win_install::{self, SelfInstallOutcome};
 use tokio::sync::mpsc::UnboundedReceiver;
 use zenpie_desktop::ui::ShellView;
 
@@ -272,9 +271,6 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
     super::register_memory_hooks();
     win_window::register_backdrop_hook();
 
-    #[cfg(windows)]
-    win_shell::register_backends();
-
     let resolved_dirs = match home.as_deref() {
         Some(h) => Some(zenpie_x::dirs::Dirs::under(h)),
         None => zenpie_x::dirs::Dirs::resolve(None).ok(),
@@ -283,35 +279,6 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
     let _log_guard = resolved_dirs.as_ref().map(|dirs| {
         zenpie_x::logging::init_file_logging(&dirs.logs, "zenpie-gui", cfg!(debug_assertions))
     });
-
-    if let Some(dirs) = resolved_dirs.as_ref() {
-        let mut forward_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-        if !forward_args.iter().any(|a| a == win_install::GUI_ARG) {
-            forward_args.insert(0, std::ffi::OsString::from(win_install::GUI_ARG));
-        }
-        match win_install::maybe_self_install(
-            dirs,
-            args.demo,
-            args.exit_after.is_some(),
-            &forward_args,
-            super::single_instance::signal_existing_gui,
-        ) {
-            SelfInstallOutcome::InstalledAndRelaunched { .. } => {
-                return ExitCode::SUCCESS;
-            }
-            SelfInstallOutcome::FocusedExisting { .. } => {
-                if let Some(dirs) = resolved_dirs.as_ref() {
-                    process_link::ensure_tray_running(&dirs.runtime, home.as_deref());
-                }
-                return ExitCode::SUCCESS;
-            }
-            SelfInstallOutcome::FallbackInPlace(reason) => {
-                tracing::warn!("Windows 自动安装未完成，已直接从当前目录启动：{reason}");
-                eprintln!("zenpie: Windows 自动安装未完成，已直接从当前目录启动：{reason}");
-            }
-            SelfInstallOutcome::Skipped(_) => {}
-        }
-    }
 
     let saved_prefs = if !args.demo
         && let Some(dirs) = resolved_dirs.as_ref()

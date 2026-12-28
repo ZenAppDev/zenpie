@@ -221,7 +221,15 @@ fn parse_command(
                 allow_stdio_mcp,
             }
         }
-        "stop" => Command::Stop,
+        "stop" => {
+            let mut all = false;
+            scan_flags!(cur, f, v;
+                "--home" => cli.home = Some(PathBuf::from(cur.take(f, v)?)),
+                "--all" => all = true,
+                "-h" | "--help" => return Ok(Some("Usage: zenpie stop [--all]\n".into())),
+            );
+            Command::Stop { all }
+        }
         "status" => Command::Status,
         "mcp" => {
             let (mut profile, mut api_key) = (None, env_opt("ZENPIE_API_KEY"));

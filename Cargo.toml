@@ -84,27 +84,15 @@ unsafe_code = "warn"
 
 [workspace.lints.clippy]
 mod_module_files = "deny"
-dbg_macro = "warn"
-todo = "warn"
-unwrap_used = "warn"
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny"
 significant_drop_in_scrutinee = "deny"
 
-[profile.dev.package.wasmi]
-opt-level = 3
-
-[profile.dev.package.wasmi_core]
-opt-level = 3
-
-[profile.dev.package.wasmi_ir]
-opt-level = 3
-
-[profile.dev.package.wasmi_collections]
-opt-level = 3
 
 [profile.release]
 opt-level = 3
 lto = "fat"
-codegen-units = 1
 panic = "unwind"
 strip = "symbols"
 

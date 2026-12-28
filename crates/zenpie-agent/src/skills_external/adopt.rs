@@ -13,13 +13,13 @@ use crate::skills_discovery::{self, Finding, MAX_BYTES, MAX_FILES};
 use crate::skills_library::{
     LOCAL_SKILLS_SUBDIR, normalize_inner_rel_path, normalize_skill_rel_path,
 };
-use crate::sync::SKILL_MANIFEST;
+use crate::sync::{DYNAMIC_SKILLS_ROUTER_NAME, SKILL_MANIFEST};
 
 use super::{
     AdoptConflictPolicy, AdoptExternalSkillRequest, AdoptExternalSkillResult, AdoptMode,
     AgentSkillRoot, ExternalSkillRoot, MAX_RETURNED_WARNINGS, canonical_or_self, err,
     external_skill_roots, io_err, is_link_entry, is_link_path, is_registered_name,
-    normalize_skill_slug, read_bounded_file,
+    is_reserved_skill_name, normalize_skill_slug, read_bounded_file,
 };
 
 pub(crate) struct CollectedExternalSkill {
@@ -542,9 +542,9 @@ pub(crate) fn adopt_external_skill_with(
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| err("无效技能目录名"))?;
-    if source_name.is_empty() || source_name.starts_with('.') {
+    if is_reserved_skill_name(source_name) {
         return Err(err(format!(
-            "路径 {} 是隐藏或内部暂存目录，拒绝纳管",
+            "路径 {} 是隐藏或受保护目录，拒绝纳管",
             req.source_path.display()
         )));
     }
@@ -555,6 +555,11 @@ pub(crate) fn adopt_external_skill_with(
         .or_else(|| req.skill_id.as_deref().filter(|s| !s.trim().is_empty()))
         .unwrap_or(source_name);
     let base_id = normalize_skill_slug(raw_id)?;
+    if base_id.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME) {
+        return Err(err(format!(
+            "技能标识 `{base_id}` 为 ZenPie 保留名称，拒绝纳管"
+        )));
+    }
 
     let collected = collect_external_skill_files(&req.source_path, &base_id)?;
 

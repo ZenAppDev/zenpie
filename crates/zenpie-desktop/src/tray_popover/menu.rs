@@ -21,10 +21,25 @@ use super::{
     popup_surface_alpha, status_dot_color,
 };
 
-pub fn desired_quick_menu_height(text_scale: f32) -> f32 {
+const MENU_BORDER: f32 = 1.0;
+const MENU_PAD: f32 = 6.0;
+const MENU_GAP: f32 = 2.0;
+const MENU_ITEM_BASE_H: f32 = 32.0;
+const MENU_ITEM_COUNT: usize = 5;
+const MENU_DIVIDER_PY: f32 = 3.0;
+const MENU_DIVIDER_H: f32 = 1.0;
+const MENU_CHILD_COUNT: usize = MENU_ITEM_COUNT + 1;
+
+fn quick_menu_item_height(text_scale: f32) -> f32 {
     let scale = clamp_text_scale(text_scale);
-    (QUICK_MENU_MIN_HEIGHT * (0.72 + 0.28 * scale))
-        .round()
+    (MENU_ITEM_BASE_H * (0.72 + 0.28 * scale)).round()
+}
+
+pub fn desired_quick_menu_height(text_scale: f32) -> f32 {
+    let item_h = quick_menu_item_height(text_scale);
+    let divider_h = MENU_DIVIDER_PY * 2.0 + MENU_DIVIDER_H;
+    let gaps = MENU_GAP * (MENU_CHILD_COUNT - 1) as f32;
+    (MENU_BORDER * 2.0 + MENU_PAD * 2.0 + item_h * MENU_ITEM_COUNT as f32 + divider_h + gaps)
         .clamp(QUICK_MENU_MIN_HEIGHT, QUICK_MENU_MAX_HEIGHT)
 }
 
@@ -52,6 +67,7 @@ struct MenuItemSpec<'a> {
 
 fn menu_item(
     ui: &mut Ui<'_>,
+    height: f32,
     spec: MenuItemSpec<'_>,
     leading: impl FnOnce(&mut Ui<'_>),
     trailing: Option<IconName>,
@@ -59,9 +75,9 @@ fn menu_item(
     let (_, resp) = ui
         .row()
         .w_fill()
-        .h(34.0)
-        .px(10.0)
-        .rounded(10.0)
+        .h(height)
+        .px(9.0)
+        .rounded(6.0)
         .when_some(spec.bg, |r, bg| r.bg(bg))
         .when(!spec.disabled, |r| r.hover(|s| s.bg(spec.hover)))
         .when(spec.disabled, |r| r.opacity(0.65))
@@ -145,6 +161,7 @@ impl TrayMenuView {
         let copied = self.popup.copied_endpoint;
         let dot_color = status_dot_color(&p, &snap);
 
+        let item_h = quick_menu_item_height(self.popup.prefs.text_scale);
         let is_windows = cfg!(target_os = "windows");
         let solid_bg = c_alpha(p.elevated, popup_surface_alpha(&p, true, is_windows));
         let border = popup_border_color(&p, is_windows);
@@ -154,15 +171,16 @@ impl TrayMenuView {
         ui.column()
             .w_fill()
             .h_fill()
-            .rounded(14.0)
+            .rounded(12.0)
             .overflow_hidden()
-            .border(1.0, border)
+            .border(MENU_BORDER, border)
             .bg(solid_bg)
-            .p(6.0)
-            .gap(2.0)
+            .p(MENU_PAD)
+            .gap(MENU_GAP)
             .show(|ui| {
                 window_clicked = menu_item(
                     ui,
+                    item_h,
                     MenuItemSpec {
                         text: main_window.action_label(),
                         fg: p.text_primary,
@@ -185,6 +203,7 @@ impl TrayMenuView {
 
                 toggle_gw = menu_item(
                     ui,
+                    item_h,
                     MenuItemSpec {
                         text: &gateway_label,
                         fg: if snap.gateway_busy {
@@ -206,6 +225,7 @@ impl TrayMenuView {
 
                 copy_url = menu_item(
                     ui,
+                    item_h,
                     MenuItemSpec {
                         text: if copied {
                             "已复制服务地址"
@@ -251,6 +271,7 @@ impl TrayMenuView {
                 };
                 update_now = menu_item(
                     ui,
+                    item_h,
                     MenuItemSpec {
                         text: &update_label,
                         fg: upd_fg,
@@ -266,15 +287,16 @@ impl TrayMenuView {
                     None,
                 );
 
-                ui.row().w_fill().px(8.0).py(4.0).show(|ui| {
+                ui.row().w_fill().px(9.0).py(MENU_DIVIDER_PY).show(|ui| {
                     ui.row()
                         .w_fill()
-                        .h(1.0)
+                        .h(MENU_DIVIDER_H)
                         .bg(c_alpha(p.hairline, if p.is_dark() { 0.70 } else { 0.85 }));
                 });
 
                 quit_all = menu_item(
                     ui,
+                    item_h,
                     MenuItemSpec {
                         text: "全部退出（含本地服务）",
                         fg: p.error,

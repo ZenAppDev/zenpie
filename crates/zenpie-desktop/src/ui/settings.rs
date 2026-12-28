@@ -253,8 +253,6 @@ impl ShellView {
                 scroll_column(ui).gap(14.0).show(|ui| {
                     self.settings_startup_tray_card(ui);
                     self.settings_cli_install_card(ui);
-                    #[cfg(target_os = "windows")]
-                    self.settings_windows_install_card(ui);
                     self.settings_local_service_card(ui);
                 });
             });
