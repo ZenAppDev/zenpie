@@ -1,0 +1,197 @@
+name: Gateway CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'crates/gateway/**'
+      - 'crates/shared/zenpie-abi/**'
+      - 'crates/shared/zenpie-api/**'
+      - 'crates/shared/zenpie-decl/**'
+      - 'crates/shared/zenpie-x/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/gateway.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'crates/gateway/**'
+      - 'crates/shared/zenpie-abi/**'
+      - 'crates/shared/zenpie-api/**'
+      - 'crates/shared/zenpie-decl/**'
+      - 'crates/shared/zenpie-x/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/gateway.yml'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+      version:
+        type: string
+        default: ''
+      tag:
+        type: string
+        default: ''
+      sha:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: '5'
+  CARGO_HTTP_TIMEOUT: '60'
+  RUSTFLAGS: -D warnings
+  RUST_TOOLCHAIN: stable
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  checks:
+    if: ${{ !inputs.release && github.actor != 'github-actions[bot]' }}
+    name: Gateway checks (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    concurrency:
+      group: gateway-checks-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, name: Linux}
+          - {os: blacksmith-6vcpu-macos-26, name: macOS}
+    env:
+      PACKAGES: -p zenpie-gateway -p zenpie-core -p zenpie-host -p zenpie-agent -p zenpie-abi -p zenpie-api -p zenpie-decl -p zenpie-x
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gateway-checks-${{ matrix.name }}
+          cache-on-failure: true
+          save-if: &cache-save-if ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      - if: runner.os == 'Linux'
+        run: cargo fmt $PACKAGES --check
+      - run: cargo check $PACKAGES
+      - run: cargo clippy $PACKAGES --all-targets
+      - name: Verify gateway dependency isolation
+        run: |
+          set -euo pipefail
+          gw_tree=$(cargo tree -p zenpie-gateway --prefix none)
+          for forbidden in cpui cpui-desktop cpui-icons zenpie-gui zenpie-client; do
+            if grep -qE "^${forbidden} v" <<< "$gw_tree"; then
+              echo "::error::zenpie-gateway must not depend on ${forbidden}"
+              exit 1
+            fi
+          done
+
+  release-build:
+    if: ${{ inputs.release }}
+    name: Gateway release (${{ matrix.platform }})
+    permissions:
+      contents: write
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: blacksmith-6vcpu-macos-26, platform: macos, target: aarch64-apple-darwin}
+          - {os: windows-latest, platform: windows-x64, target: x86_64-pc-windows-msvc}
+          - {os: windows-11-arm, platform: windows-arm64, target: aarch64-pc-windows-msvc}
+          - {os: ubuntu-24.04, platform: linux-x64, target: x86_64-unknown-linux-musl}
+          - {os: ubuntu-24.04-arm, platform: linux-arm64, target: aarch64-unknown-linux-musl}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ inputs.version }}
+      PROFILE: dist
+      PYTHONUTF8: '1'
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+      CFLAGS_x86_64_unknown_linux_musl: -DMI_LIBC_MUSL=1
+      CFLAGS_aarch64_unknown_linux_musl: -DMI_LIBC_MUSL=1 -mno-outline-atomics
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gateway-release-${{ matrix.platform }}
+          save-if: *cache-save-if
+          cache-on-failure: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
+      - name: Setup macOS code signing
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: python3 scripts/release.py macos-sign setup
+      - name: Install musl toolchain on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Build gateway
+        run: cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gateway --bin zenpie
+      - name: Verify Linux gateway binary
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/$PROFILE/zenpie"
+          ! readelf -d "$bin" | grep -q '(NEEDED)'
+          ! readelf -l "$bin" | grep -qE '^\s*INTERP\b'
+          "$bin" --version
+      - name: Sign macOS gateway binary
+        if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
+        run: python3 scripts/release.py macos-sign sign-binaries "target/$TARGET/$PROFILE/zenpie"
+      - name: Package gateway archive
+        run: |
+          python scripts/release.py package --family zenpie-gateway --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+          python scripts/release.py package --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+      - name: Notarize macOS gateway binary
+        if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: python3 scripts/release.py macos-sign notarize-binaries "target/$TARGET/$PROFILE/zenpie"
+      - name: Verify and upload gateway assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          python scripts/release.py package --verify-only --version "$VERSION" --platform "$PLATFORM" --family zenpie-gateway --out dist
+          uploaded=""
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" dist/* --clobber; then
+              uploaded=1
+              break
+            fi
+            sleep 10
+          done
+          [ "$uploaded" = "1" ]
+      - name: Cleanup macOS signing keychain
+        if: always() && runner.os == 'macOS'
+        run: python3 scripts/release.py macos-sign cleanup

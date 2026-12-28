@@ -100,9 +100,11 @@ impl DesktopUpdater {
                 Ok(())
             },
         );
-        if let PendingUpdate::Applied(ref ver) = pending {
-            sync_windows_uninstall_version(AssetFamily::Gui, current_exe, ver);
-        }
+        let ver = match &pending {
+            PendingUpdate::Applied(v) => v.as_str(),
+            _ => current_version,
+        };
+        sync_windows_uninstall_version(AssetFamily::Gui, current_exe, ver);
         pending
     }
 }

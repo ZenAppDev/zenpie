@@ -10,6 +10,7 @@ OFFICIAL_REPO = "ZenAppDev/zenpie"
 DEFAULT_IMAGE = "ghcr.io/zenappdev/zenpie"
 MAC_TARGET = "aarch64-apple-darwin"
 FAMILY_BINARIES: Mapping[str, str] = {
+    "zenpie": "zenpie",
     "zenpie-gateway": "zenpie",
     "zenpie-gui": "zenpie-gui",
 }
@@ -582,10 +583,13 @@ def archive_name(family: str, ver: str, target: str) -> str:
     return f"{family}-v{ver}-{target}.{TARGETS[target]}"
 
 
-def dmg_name(ver: str, *, bundled: bool = False) -> str:
+def dmg_name(ver: str, *, bundled: bool = False, legacy_bridge: bool = False) -> str:
     if not VERSION_RE.match(ver):
         raise ReleaseError(f"invalid dmg version: {ver}")
-    prefix = "zenpie-desktop" if bundled else "zenpie-gui"
+    if legacy_bridge:
+        prefix = "zenpie"
+    else:
+        prefix = "zenpie-desktop" if bundled else "zenpie-gui"
     return f"{prefix}-v{ver}-{MAC_TARGET}.dmg"
 
 
@@ -595,18 +599,23 @@ def setup_name(ver: str, target: str) -> str:
     return f"zenpie-desktop-v{ver}-{target}-setup.exe"
 
 
-def expected_platform_assets(ver: str, platforms: Iterable[str]) -> Set[str]:
+def expected_platform_assets(ver: str, platforms: Iterable[str], family: str = "") -> Set[str]:
     names: Set[str] = set()
     for plat in platforms:
         if plat not in PLATFORMS:
             raise ReleaseError(f"unknown platform: {plat}")
-        for binary, target in PLATFORMS[plat]:
-            names.add(archive_name(binary, ver, target))
-        if plat == "macos":
-            names.add(dmg_name(ver, bundled=False))
-            names.add(dmg_name(ver, bundled=True))
-        elif plat in PLATFORM_WINDOWS_TARGET:
-            names.add(setup_name(ver, PLATFORM_WINDOWS_TARGET[plat]))
+        targets = dict(PLATFORMS[plat])
+        if family in ("", "zenpie-gateway"):
+            names.add(archive_name("zenpie-gateway", ver, targets["zenpie-gateway"]))
+            names.add(archive_name("zenpie", ver, targets["zenpie-gateway"]))
+        if family in ("", "zenpie-gui"):
+            names.add(archive_name("zenpie-gui", ver, targets["zenpie-gui"]))
+            if plat == "macos":
+                names.add(dmg_name(ver, bundled=False))
+                names.add(dmg_name(ver, bundled=True))
+                names.add(dmg_name(ver, legacy_bridge=True))
+            elif plat in PLATFORM_WINDOWS_TARGET:
+                names.add(setup_name(ver, PLATFORM_WINDOWS_TARGET[plat]))
     return names
 
 
@@ -665,7 +674,7 @@ def cmd_package(args: argparse.Namespace) -> int:
     out_dir = Path(args.out)
     if args.verify_only:
         platforms = [args.platform] if args.platform else list(PLATFORMS)
-        names = expected_platform_assets(args.version, platforms)
+        names = expected_platform_assets(args.version, platforms, args.family)
         expected, actual = names | {n + ".sha256" for n in names}, {p.name for p in out_dir.iterdir()}
         if expected != actual:
             raise ReleaseError(f"missing {sorted(expected - actual)}, extra {sorted(actual - expected)}")
@@ -766,9 +775,12 @@ def cmd_dmg(args: argparse.Namespace) -> int:
     gw_src = Path(args.gateway_bin) if args.gateway_bin else None
     if gw_src is not None and not gw_src.is_file():
         raise ReleaseError(f"missing gateway binary: {gw_src}")
+    bridge_src = Path(args.bridge_bin) if args.bridge_bin else None
+    if bridge_src is not None and not bridge_src.is_file():
+        raise ReleaseError(f"missing bridge binary: {bridge_src}")
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    dmg_path = out_dir / dmg_name(args.version, bundled=gw_src is not None)
+    dmg_path = out_dir / dmg_name(args.version, bundled=gw_src is not None, legacy_bridge=bridge_src is not None)
     bg_src = ROOT / "assets/installer/zenpie-dmg-background.png"
     work = Path(tempfile.mkdtemp(prefix="zenpie-dmg-")).resolve()
     mp = work / "volume"
@@ -802,6 +814,15 @@ def cmd_dmg(args: argparse.Namespace) -> int:
             gw_dst = app / "Contents/Helpers/zenpie"
             shutil.copy2(gw_src, gw_dst)
             os.chmod(gw_dst, 0o755)
+        app_bridge_dst: Optional[Path] = None
+        helper_bridge_dst: Optional[Path] = None
+        if bridge_src is not None:
+            app_bridge_dst = app / "Contents/MacOS/zenpie"
+            shutil.copy2(bridge_src, app_bridge_dst)
+            os.chmod(app_bridge_dst, 0o755)
+            helper_bridge_dst = helper / "Contents/MacOS/zenpie"
+            shutil.copy2(bridge_src, helper_bridge_dst)
+            os.chmod(helper_bridge_dst, 0o755)
         bg1, bg2 = work / "background-1x.tiff", work / "background-2x.tiff"
         run_cmd(["sips", "-z", "512", "768", "-s", "format", "tiff", str(bg_src), "--out", str(bg1)])
         run_cmd(["sips", "-s", "format", "tiff", str(bg_src), "--out", str(bg2)])
@@ -811,13 +832,21 @@ def cmd_dmg(args: argparse.Namespace) -> int:
         if identity:
             if gw_dst is not None:
                 run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(gw_dst)])
+            if helper_bridge_dst is not None:
+                run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(helper_bridge_dst)])
             run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(helper)])
+            if app_bridge_dst is not None:
+                run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(app_bridge_dst)])
             run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(app)])
             run_cmd(["codesign", "--verify", "--strict", "--deep", "--verbose=2", str(app)])
         else:
             if gw_dst is not None:
                 run_cmd(["codesign", "--force", "--sign", "-", str(gw_dst)])
+            if helper_bridge_dst is not None:
+                run_cmd(["codesign", "--force", "--sign", "-", str(helper_bridge_dst)])
             run_cmd(["codesign", "--force", "--sign", "-", str(helper)])
+            if app_bridge_dst is not None:
+                run_cmd(["codesign", "--force", "--sign", "-", str(app_bridge_dst)])
             run_cmd(["codesign", "--force", "--sign", "-", str(app)])
             run_cmd(["codesign", "--verify", "--strict", "--deep", str(app)])
         kb = int(run_cmd(["du", "-sk", str(app)]).stdout.split()[0])
@@ -940,7 +969,7 @@ def main() -> int:
     p = sub.add_parser("package")
     p.add_argument("--version", required=True); p.add_argument("--family", choices=sorted(FAMILY_BINARIES), default=""); p.add_argument("--target", choices=sorted(TARGETS), default=""); p.add_argument("--platform", choices=sorted(PLATFORMS), default=""); p.add_argument("--bin-dir", default=""); p.add_argument("--out", default="dist"); p.add_argument("--verify-only", action="store_true")
     p = sub.add_parser("dmg")
-    p.add_argument("--version", required=True); p.add_argument("--bin-dir", required=True); p.add_argument("--gateway-bin", default=""); p.add_argument("--out", default="dist"); p.add_argument("--skip-notarize", action="store_true")
+    p.add_argument("--version", required=True); p.add_argument("--bin-dir", required=True); p.add_argument("--gateway-bin", default=""); p.add_argument("--bridge-bin", default=""); p.add_argument("--out", default="dist"); p.add_argument("--skip-notarize", action="store_true")
     p = sub.add_parser("windows-installer")
     p.add_argument("--version", required=True); p.add_argument("--target", choices=sorted(WINDOWS_TARGETS), required=True); p.add_argument("--gui-bin", required=True); p.add_argument("--gateway-bin", required=True); p.add_argument("--out", default="dist")
     p = sub.add_parser("macos-sign")

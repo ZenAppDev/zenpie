@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +15,7 @@ pub struct ShortcutSpec {
 #[derive(Clone, Copy)]
 pub struct ShortcutBackends {
     pub write_shortcut: fn(&ShortcutSpec) -> Result<(), String>,
+    pub read_shortcut_target: fn(&Path) -> Option<PathBuf>,
     pub desktop_dir: fn() -> Option<PathBuf>,
     pub programs_dir: fn() -> Option<PathBuf>,
 }
@@ -99,4 +100,52 @@ pub fn recreate_shortcuts() -> Result<WindowsShortcutsInfo, String> {
         return Err("未找到桌面或开始菜单目录".into());
     }
     Ok(inspect())
+}
+
+pub fn migrate_legacy_shortcuts() {
+    let Some(backends) = BACKENDS.get() else {
+        return;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(working_dir) = exe.parent().map(PathBuf::from) else {
+        return;
+    };
+    let exe_name = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase);
+    if exe_name.as_deref() == Some("zenpie.exe") {
+        return;
+    }
+    let candidates = [
+        resolve_desktop_dir().map(|d| d.join("ZenPie.lnk")),
+        resolve_programs_dir().map(|d| d.join("ZenPie").join("ZenPie.lnk")),
+    ];
+    for link_path in candidates.into_iter().flatten() {
+        if !link_path.is_file() {
+            continue;
+        }
+        let Some(target) = (backends.read_shortcut_target)(&link_path) else {
+            continue;
+        };
+        let is_legacy = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("zenpie.exe"));
+        if !is_legacy {
+            continue;
+        }
+        let spec = ShortcutSpec {
+            link_path,
+            target_path: exe.clone(),
+            working_dir: working_dir.clone(),
+            icon_path: exe.clone(),
+            icon_index: 0,
+            description: "ZenPie".into(),
+            arguments: String::new(),
+        };
+        let _ = (backends.write_shortcut)(&spec);
+    }
 }

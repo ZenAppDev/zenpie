@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
 #[cfg(all(windows, target_env = "msvc"))]
 extern crate vc_ltl as _;
 
@@ -18,20 +20,25 @@ static GLOBAL: MiMalloc = MiMalloc;
 #[cfg(windows)]
 #[expect(
     unsafe_code,
-    reason = "Windows OTA update helper requires clearing std handle inheritance via kernel32"
+    reason = "Windows CLI parent console attachment and OTA handle inheritance cleanup require kernel32"
 )]
 pub(crate) mod win_console {
     use std::ffi::c_void;
 
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
     const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
     const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
     const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+    const FILE_TYPE_UNKNOWN: u32 = 0x0000;
     const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
     const INVALID_HANDLE_VALUE: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        fn AttachConsole(dw_process_id: u32) -> i32;
         fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
+        fn SetStdHandle(n_std_handle: u32, h_handle: *mut c_void) -> i32;
+        fn GetFileType(h_file: *mut c_void) -> u32;
         fn SetHandleInformation(h_object: *mut c_void, dw_mask: u32, dw_flags: u32) -> i32;
     }
 
@@ -43,6 +50,44 @@ pub(crate) mod win_console {
             }
         }
     }
+
+    fn valid_std_handle(kind: u32) -> Option<*mut c_void> {
+        let handle = unsafe { GetStdHandle(kind) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        if unsafe { GetFileType(handle) } == FILE_TYPE_UNKNOWN {
+            return None;
+        }
+        Some(handle)
+    }
+
+    pub(crate) fn attach_parent_console() {
+        let saved_in = valid_std_handle(STD_INPUT_HANDLE);
+        let saved_out = valid_std_handle(STD_OUTPUT_HANDLE);
+        let saved_err = valid_std_handle(STD_ERROR_HANDLE);
+
+        if saved_out.is_some() && saved_err.is_some() {
+            return;
+        }
+
+        if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0 {
+            if let Some(h) = saved_in {
+                unsafe { SetStdHandle(STD_INPUT_HANDLE, h) };
+            }
+            if let Some(h) = saved_out {
+                unsafe { SetStdHandle(STD_OUTPUT_HANDLE, h) };
+            }
+            if let Some(h) = saved_err {
+                unsafe { SetStdHandle(STD_ERROR_HANDLE, h) };
+            }
+        }
+    }
+}
+
+fn attach_console_for_cli() {
+    #[cfg(windows)]
+    win_console::attach_parent_console();
 }
 
 #[cfg(unix)]
@@ -142,20 +187,28 @@ fn main() -> ExitCode {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
 
     if let Some((home, command)) = parse_agent_fast_path(&raw_args) {
+        attach_console_for_cli();
         return cli::agent::run_agent_command(home.as_ref(), command);
+    }
+
+    if let Some(code) = cli::legacy_bridge::try_run(&raw_args) {
+        return code;
     }
 
     let parsed = match parse_cli(&raw_args) {
         Ok(ParseOutcome::Parsed(c)) => *c,
         Ok(ParseOutcome::Help(text)) => {
+            attach_console_for_cli();
             print!("{text}");
             return ExitCode::SUCCESS;
         }
         Ok(ParseOutcome::Version) => {
+            attach_console_for_cli();
             println!("zenpie {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Err(err) => {
+            attach_console_for_cli();
             eprintln!("zenpie: {err}");
             return ExitCode::from(2);
         }
@@ -163,10 +216,17 @@ fn main() -> ExitCode {
 
     match parsed.command {
         Some(cli::Command::Agent { command }) => {
+            attach_console_for_cli();
             cli::agent::run_agent_command(parsed.home.as_ref(), command)
         }
-        Some(cmd) => cli::run_command(parsed.home.as_ref(), cmd),
+        Some(cmd) => {
+            if !matches!(cmd, cli::Command::Mcp { .. }) {
+                attach_console_for_cli();
+            }
+            cli::run_command(parsed.home.as_ref(), cmd)
+        }
         None => {
+            attach_console_for_cli();
             print!(
                 "zenpie {}\nUse --help for usage.\n",
                 env!("CARGO_PKG_VERSION")

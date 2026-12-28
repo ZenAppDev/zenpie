@@ -271,6 +271,9 @@ jobs:
         run: |
           cargo build --profile "$PROFILE" --locked --target "$GW_TARGET" -p zenpie-gateway --bin zenpie
           cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gui --bin zenpie-gui
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gui --bin zenpie-macos-bridge
+          fi
       - name: Build gateway (Linux musl) and GUI (Linux glibc)
         if: runner.os == 'Linux'
         env:
@@ -292,11 +295,12 @@ jobs:
           "target/$TARGET/$PROFILE/zenpie-gui" --version
       - name: Sign macOS binaries
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
-        run: python3 scripts/release.py macos-sign sign-binaries "target/$GW_TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui"
+        run: python3 scripts/release.py macos-sign sign-binaries "target/$GW_TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui" "target/$TARGET/$PROFILE/zenpie-macos-bridge"
       - name: Package archives (Linux)
         if: runner.os == 'Linux'
         run: |
           python scripts/release.py package --family zenpie-gateway --version "$VERSION" --target "$GW_TARGET" --bin-dir "target/$GW_TARGET/$PROFILE" --out dist
+          python scripts/release.py package --family zenpie --version "$VERSION" --target "$GW_TARGET" --bin-dir "target/$GW_TARGET/$PROFILE" --out dist
           python scripts/release.py package --family zenpie-gui --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
       - name: Package Windows archives and desktop installer
         if: runner.os == 'Windows'
@@ -306,6 +310,7 @@ jobs:
             choco install nsis -y --no-progress
           fi
           python scripts/release.py package --family zenpie-gateway --version "$VERSION" --target "$GW_TARGET" --bin-dir "target/$GW_TARGET/$PROFILE" --out dist
+          python scripts/release.py package --family zenpie --version "$VERSION" --target "$GW_TARGET" --bin-dir "target/$GW_TARGET/$PROFILE" --out dist
           python scripts/release.py package --family zenpie-gui --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
           python scripts/release.py windows-installer --version "$VERSION" --target "$TARGET" --gui-bin "target/$TARGET/$PROFILE/zenpie-gui.exe" --gateway-bin "target/$GW_TARGET/$PROFILE/zenpie.exe" --out dist
       - name: Package macOS archives and DMGs
@@ -317,25 +322,31 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/release.py package --family zenpie-gateway --version "$VERSION" --target "$GW_TARGET" --bin-dir "target/$GW_TARGET/$PROFILE" --out dist
+          python3 scripts/release.py package --family zenpie --version "$VERSION" --target "$GW_TARGET" --bin-dir "target/$GW_TARGET/$PROFILE" --out dist
           python3 scripts/release.py package --family zenpie-gui --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
           python3 -m pip install ds-store==1.3.4 mac-alias==2.2.4
           python3 scripts/release.py dmg --skip-notarize --version "$VERSION" --bin-dir "target/$TARGET/$PROFILE" --out dist
           python3 scripts/release.py dmg --skip-notarize --version "$VERSION" --bin-dir "target/$TARGET/$PROFILE" --gateway-bin "target/$GW_TARGET/$PROFILE/zenpie" --out dist
+          python3 scripts/release.py dmg --skip-notarize --version "$VERSION" --bin-dir "target/$TARGET/$PROFILE" --gateway-bin "target/$GW_TARGET/$PROFILE/zenpie" --bridge-bin "target/$TARGET/$PROFILE/zenpie-macos-bridge" --out dist
           if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
             bin_log="$RUNNER_TEMP/macos-bin-notary.log"
             gui_dmg_log="$RUNNER_TEMP/macos-gui-dmg-notary.log"
             bundle_dmg_log="$RUNNER_TEMP/macos-desktop-dmg-notary.log"
-            python3 scripts/release.py macos-sign notarize-binaries "target/$GW_TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui" > "$bin_log" 2>&1 &
+            bridge_dmg_log="$RUNNER_TEMP/macos-bridge-dmg-notary.log"
+            python3 scripts/release.py macos-sign notarize-binaries "target/$GW_TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui" "target/$TARGET/$PROFILE/zenpie-macos-bridge" > "$bin_log" 2>&1 &
             p_bins=$!
             python3 scripts/release.py macos-sign notarize-dmg "dist/zenpie-gui-v${VERSION}-${TARGET}.dmg" > "$gui_dmg_log" 2>&1 &
             p_gui=$!
             python3 scripts/release.py macos-sign notarize-dmg "dist/zenpie-desktop-v${VERSION}-${TARGET}.dmg" > "$bundle_dmg_log" 2>&1 &
             p_bundle=$!
+            python3 scripts/release.py macos-sign notarize-dmg "dist/zenpie-v${VERSION}-${TARGET}.dmg" > "$bridge_dmg_log" 2>&1 &
+            p_bridge=$!
             st=0
             wait "$p_bins" || st=$?
             wait "$p_gui" || st=$?
             wait "$p_bundle" || st=$?
-            cat "$bin_log" "$gui_dmg_log" "$bundle_dmg_log"
+            wait "$p_bridge" || st=$?
+            cat "$bin_log" "$gui_dmg_log" "$bundle_dmg_log" "$bridge_dmg_log"
             exit "$st"
           fi
       - name: Verify and upload release assets
