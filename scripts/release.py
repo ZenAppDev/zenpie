@@ -391,7 +391,9 @@ def path_matches(files: Iterable[str], patterns: Sequence[str]) -> bool:
 
 def parse_modules_arg(raw: str) -> List[str]:
     spec = (raw or "").strip().lower()
-    if not spec or spec == "all":
+    if not spec:
+        raise ReleaseError("at least one release module is required")
+    if spec == "all":
         return list(ALL_MODULES)
     chosen: Set[str] = set()
     for item in spec.split(","):
@@ -642,49 +644,46 @@ def release_title(modules: Sequence[str], tag: str) -> str:
 def render_downloads(ver: str, repo: str, tag: str, modules: Sequence[str], image: str = DEFAULT_IMAGE) -> str:
     base = f"https://github.com/{repo}/releases/download/{tag}"
     mods = set(modules)
-    macos_badges: List[str] = []
-    windows_badges: List[str] = []
-    linux_badges: List[str] = []
+    desktop_cells: Dict[str, str] = {}
+    gateway_cells: Dict[str, str] = {}
     if "desktop" in mods:
-        macos_badges.extend([
+        desktop_cells["macOS"] = "<br>".join([
             badge_link("macOS Desktop Bundle DMG Apple Silicon", "Desktop DMG", "Apple Silicon (GUI + Gateway)", "000000", f"{base}/{dmg_name(ver, bundled=True)}", logo="apple", logo_color="white"),
             badge_link("macOS GUI DMG Apple Silicon", "GUI DMG", "Apple Silicon", "2563EB", f"{base}/{dmg_name(ver, bundled=False)}", logo="apple", logo_color="white"),
             badge_link("macOS GUI tar.gz Apple Silicon", "GUI tar.gz", "Apple Silicon", "4A4A4A", f"{base}/{archive_name('zenpie-gui', ver, MAC_TARGET)}", logo="apple", logo_color="white"),
         ])
-        windows_badges.extend([
+        desktop_cells["Windows"] = "<br>".join([
             badge_link("Windows Desktop Setup EXE x64", "Desktop Setup", "x64 (GUI + Gateway)", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}"),
             badge_link("Windows Desktop Setup EXE ARM64", "Desktop Setup", "ARM64 (GUI + Gateway)", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}"),
             badge_link("Windows GUI ZIP x64", "GUI ZIP", "x64", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-pc-windows-msvc')}"),
             badge_link("Windows GUI ZIP ARM64", "GUI ZIP", "ARM64", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-pc-windows-msvc')}"),
         ])
-        linux_badges.extend([
+        desktop_cells["Linux"] = "<br>".join([
             badge_link("Linux GUI tar.gz x64 (glibc)", "GUI tar.gz", "x64 (glibc)", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-unknown-linux-gnu')}", logo="linux"),
             badge_link("Linux GUI tar.gz ARM64 (glibc)", "GUI tar.gz", "ARM64 (glibc)", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-unknown-linux-gnu')}", logo="linux"),
         ])
     if "gateway" in mods:
-        macos_badges.append(
-            badge_link("macOS Gateway tar.gz Apple Silicon", "Gateway tar.gz", "Apple Silicon", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, MAC_TARGET)}", logo="apple", logo_color="white")
-        )
-        windows_badges.extend([
+        gateway_cells["macOS"] = badge_link("macOS Gateway tar.gz Apple Silicon", "Gateway tar.gz", "Apple Silicon", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, MAC_TARGET)}", logo="apple", logo_color="white")
+        gateway_cells["Windows"] = "<br>".join([
             badge_link("Windows Gateway ZIP x64", "Gateway ZIP", "x64", "4A4A4A", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-pc-windows-msvc')}"),
             badge_link("Windows Gateway ZIP ARM64", "Gateway ZIP", "ARM64", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-pc-windows-msvc')}"),
         ])
-        linux_badges.extend([
+        gateway_cells["Linux"] = "<br>".join([
             badge_link("Linux Gateway tar.gz x64 (musl)", "Gateway tar.gz", "x64 (musl)", "E95420", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-unknown-linux-musl')}", logo="linux"),
             badge_link("Linux Gateway tar.gz ARM64 (musl)", "Gateway tar.gz", "ARM64 (musl)", "F28C28", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-unknown-linux-musl')}", logo="linux"),
         ])
-    rows: List[Tuple[str, str]] = []
-    if macos_badges:
-        rows.append(("macOS", "<br>".join(macos_badges)))
-    if windows_badges:
-        rows.append(("Windows", "<br>".join(windows_badges)))
-    if linux_badges:
-        rows.append(("Linux", "<br>".join(linux_badges)))
+    rows: List[Tuple[str, str, str]] = []
+    for os_name in ("macOS", "Windows", "Linux"):
+        d_cell = desktop_cells.get(os_name)
+        g_cell = gateway_cells.get(os_name)
+        if d_cell or g_cell:
+            rows.append((os_name, d_cell or "—", g_cell or "—"))
     if "docker" in mods and image:
         pkg = image.rsplit("/", 1)[-1]
         img_url = f"https://github.com/{repo}/pkgs/container/{pkg}" if image.startswith("ghcr.io/") else f"https://{image}"
         rows.append((
             "Docker",
+            "—",
             "<br>".join([
                 badge_link("Docker Gateway amd64 / arm64", "Docker", "amd64 / arm64 (Gateway)", "2496ED", img_url, logo="docker", logo_color="white"),
                 f"`{image}:v{ver}`",
@@ -694,9 +693,9 @@ def render_downloads(ver: str, repo: str, tag: str, modules: Sequence[str], imag
         "<!-- zenpie-downloads:start -->",
         "**Download based on your OS:**",
         "",
-        "| OS | Download |",
-        "| --- | --- |",
-        *(f"| {os_name} | {cell} |" for os_name, cell in rows),
+        "| OS | Desktop (All-in-One) | Gateway (Only) |",
+        "| --- | --- | --- |",
+        *(f"| {os_name} | {desktop_cell} | {gateway_cell} |" for os_name, desktop_cell, gateway_cell in rows),
         "<!-- zenpie-downloads:end -->",
     ]
     return "\n".join(lines)
