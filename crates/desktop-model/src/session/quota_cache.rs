@@ -407,14 +407,16 @@ mod tests {
         let mut prev = BTreeMap::new();
         prev.insert(
             (None, "provider-openai".into(), "openai".into()),
-            make_entry(None, Some("USD"), Some("$"), Some("local cooldown"), Some(false)),
+            make_entry(
+                None,
+                Some("USD"),
+                Some("$"),
+                Some("local cooldown"),
+                Some(false),
+            ),
         );
         prev.insert(
-            (
-                Some("hk".into()),
-                "provider-openai".into(),
-                "openai".into(),
-            ),
+            (Some("hk".into()), "provider-openai".into(), "openai".into()),
             make_entry(Some("hk"), Some("CNY"), Some("¥"), None, Some(true)),
         );
 

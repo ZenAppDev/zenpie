@@ -181,8 +181,20 @@ impl ProviderQuotaCache {
         );
     }
 
-    pub(crate) fn merge_remote_single(&self, node_id: &str, entry: &ProviderQuotaEntry, now: u64) {
+    pub(crate) fn merge_remote_single(
+        &self,
+        node_id: &str,
+        entry: &ProviderQuotaEntry,
+        now: u64,
+        expected_gen: u64,
+    ) {
+        if self.remote_generation.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
         let mut guard = lock(&self.remotes);
+        if self.remote_generation.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
         let Some(cached) = guard.get_mut(node_id) else {
             return;
         };

@@ -65,6 +65,7 @@ impl ModelsWindowState {
         self.location_filter = 0;
         self.selected_group = Some(target_key);
         self.provider_modal_open = true;
+        self.pending_open_key_input = None;
     }
 
     pub fn focus_provider_for_key_setup(&mut self, plugin_id: String) {

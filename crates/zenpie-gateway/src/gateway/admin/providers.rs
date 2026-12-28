@@ -856,9 +856,10 @@ async fn fetch_remote_quota_network(
         let (rec, api_key) = s
             .peer_record_and_key(&peer.id)
             .map_err(|e| format!("读取远程服务器密钥失败：{e}"))?;
+        let net_snap = s.network.load();
         let client = s
             .peers
-            .get_or_build_client(&s.dirs, &s.config().net, &rec)
+            .get_or_build_client(&net_snap, &s.config().net, &rec)
             .map_err(|e| format!("初始化远程服务器客户端失败：{e}"))?;
         let url = format!(
             "{}{}?force={force}",
@@ -1130,6 +1131,7 @@ async fn refresh_remote_provider_quota(
     provider_id: &str,
     now: u64,
 ) -> AdminResult<ProviderQuotaEntry> {
+    let start_gen = s.quota_cache.remote_generation();
     let target = eligible_remote_quota_targets(s)
         .into_iter()
         .find(|t| t.id == node_id)
@@ -1155,9 +1157,10 @@ async fn refresh_remote_provider_quota(
                 e.to_string(),
             )
         })?;
+        let net_snap = s.network.load();
         let client = s
             .peers
-            .get_or_build_client(&s.dirs, &s.config().net, &rec)
+            .get_or_build_client(&net_snap, &s.config().net, &rec)
             .map_err(|e| {
                 AdminError::new(
                     StatusCode::BAD_GATEWAY,
@@ -1260,7 +1263,7 @@ async fn refresh_remote_provider_quota(
         entry.fetched_at = now;
     }
     s.quota_cache
-        .merge_remote_single(&target.id, &entry, entry.fetched_at);
+        .merge_remote_single(&target.id, &entry, entry.fetched_at, start_gen);
     Ok(Json(entry))
 }
 

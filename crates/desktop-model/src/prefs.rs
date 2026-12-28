@@ -513,8 +513,8 @@ mod tests {
         ];
 
         // With include_hidden = true: order should be hk/openai, local/openai, us/openai, local/anthropic.
-        let ordered_all =
-            prefs.order_and_filter_quota_items_scoped(items, true, |i| (i.node, i.plugin, i.provider));
+        let ordered_all = prefs
+            .order_and_filter_quota_items_scoped(items, true, |i| (i.node, i.plugin, i.provider));
         assert_eq!(
             ordered_all
                 .iter()
@@ -529,11 +529,9 @@ mod tests {
         );
 
         // With include_hidden = false: only local openai is hidden; hk/openai and us/openai remain!
-        let ordered_visible = prefs.order_and_filter_quota_items_scoped(
-            ordered_all,
-            false,
-            |i| (i.node, i.plugin, i.provider),
-        );
+        let ordered_visible = prefs.order_and_filter_quota_items_scoped(ordered_all, false, |i| {
+            (i.node, i.plugin, i.provider)
+        });
         assert_eq!(
             ordered_visible
                 .iter()
