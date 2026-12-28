@@ -11,6 +11,7 @@ mod views;
 mod worker;
 
 pub use client::{HubStream, PendingReply, SessionClient};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub use views::active_mcp_plugin_id;
 
 use std::path::PathBuf;

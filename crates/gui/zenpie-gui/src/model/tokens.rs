@@ -17,7 +17,9 @@ use surfaces::{compose_palette, surface_for_preset};
 pub enum WindowBackdrop {
     #[default]
     Opaque,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     Transparent,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     Blurred,
 }
 
