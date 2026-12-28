@@ -30,6 +30,7 @@ pub(super) enum SyncCommand {
     RefreshQuotas {
         force: bool,
     },
+    #[cfg(windows)]
     ToggleGateway,
     UpdateNow,
     SetAgentContextCap {
@@ -67,6 +68,7 @@ impl TraySyncHandle {
         let _ = self.tx.send(SyncCommand::RefreshQuotas { force: true });
     }
 
+    #[cfg(windows)]
     pub fn toggle_gateway(&self) {
         let _ = self.tx.send(SyncCommand::ToggleGateway);
     }
@@ -452,6 +454,7 @@ impl SyncWorker {
                 self.handle_refresh_quotas(force).await;
                 false
             }
+            #[cfg(windows)]
             SyncCommand::ToggleGateway => {
                 self.handle_toggle_gateway().await;
                 false
@@ -778,6 +781,7 @@ impl SyncWorker {
         });
     }
 
+    #[cfg(windows)]
     async fn handle_toggle_gateway(&mut self) {
         let running = self.store.read(|s| s.summary.gateway_running);
         self.store.update(|s| {

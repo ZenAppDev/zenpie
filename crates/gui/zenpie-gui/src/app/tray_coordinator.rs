@@ -421,6 +421,7 @@ impl TrayCoordinator {
                 TrayEvent::SetAgentContextCap { agent_id, cap } => {
                     self.sync.set_agent_context_cap(agent_id, cap);
                 }
+                #[cfg(windows)]
                 TrayEvent::ToggleGateway => self.sync.toggle_gateway(),
                 TrayEvent::UpdateNow => self.sync.update_now(),
                 TrayEvent::EnsureQuotasCached => self.sync.ensure_quotas_cached(),

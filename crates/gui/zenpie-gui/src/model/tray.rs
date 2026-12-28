@@ -68,7 +68,11 @@ pub enum TrayEvent {
     CloseMainWindow,
     OpenAgentInMainWindow(String),
     OpenTraceInMainWindow(String),
-    SetAgentContextCap { agent_id: String, cap: Option<u64> },
+    SetAgentContextCap {
+        agent_id: String,
+        cap: Option<u64>,
+    },
+    #[cfg(windows)]
     ToggleGateway,
     UpdateNow,
     QuitForUpdate,
