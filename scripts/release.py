@@ -10,9 +10,12 @@ OFFICIAL_REPO = "ZenAppDev/zenpie"
 DEFAULT_IMAGE = "ghcr.io/zenappdev/zenpie"
 MAC_TARGET = "aarch64-apple-darwin"
 FAMILY_BINARIES: Mapping[str, str] = {
-    "zenpie": "zenpie",
     "zenpie-gateway": "zenpie",
     "zenpie-gui": "zenpie-gui",
+}
+FAMILY_TITLES: Mapping[str, str] = {
+    "zenpie-gateway": "ZenPie Gateway",
+    "zenpie-gui": "ZenPie Desktop",
 }
 WINDOWS_TARGETS = {
     "x86_64-pc-windows-msvc": "x64",
@@ -299,7 +302,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if args.mode in ("stable", "rc"):
         prerelease: Optional[bool] = args.mode == "rc"
     else:
-        hs, hr = any("[release]" in s for s in subjects), any("[release:rc]" in s for s in subjects)
+        hs, hr = any(any(m in s for m in ("[release]", "[release:gui]", "[release:gateway]")) for s in subjects), any(any(m in s for m in ("[release:rc]", "[release:rc:gui]", "[release:rc:gateway]")) for s in subjects)
         if hs and hr:
             raise ReleaseError("push cannot contain both [release] and [release:rc]")
         prerelease = True if hr else (False if hs else None)
@@ -436,49 +439,66 @@ def badge_link(alt: str, label: str, message: str, color: str, url: str, *, logo
     return f"[![{alt}]({badge_url(label, message, color, logo=logo, logo_color=logo_color)})]({url})"
 
 
-def render_downloads(ver: str, repo: str, tag: str, image: str = DEFAULT_IMAGE) -> str:
+def render_downloads(ver: str, repo: str, tag: str, family: str, image: str = DEFAULT_IMAGE) -> str:
     base = f"https://github.com/{repo}/releases/download/{tag}"
-    rows = [
-        (
-            "macOS",
-            "<br>".join([
-                badge_link("macOS Desktop Bundle DMG Apple Silicon", "Desktop DMG", "Apple Silicon (GUI + Gateway)", "000000", f"{base}/{dmg_name(ver, bundled=True)}", logo="apple", logo_color="white"),
-                badge_link("macOS GUI DMG Apple Silicon", "GUI DMG", "Apple Silicon", "2563EB", f"{base}/{dmg_name(ver, bundled=False)}", logo="apple", logo_color="white"),
-                badge_link("macOS GUI tar.gz Apple Silicon", "GUI tar.gz", "Apple Silicon", "4A4A4A", f"{base}/{archive_name('zenpie-gui', ver, MAC_TARGET)}", logo="apple", logo_color="white"),
+    if family == "zenpie-gui":
+        rows = [
+            (
+                "macOS",
+                "<br>".join([
+                    badge_link("macOS Desktop Bundle DMG Apple Silicon", "Desktop DMG", "Apple Silicon (GUI + Gateway)", "000000", f"{base}/{dmg_name(ver, bundled=True)}", logo="apple", logo_color="white"),
+                    badge_link("macOS GUI DMG Apple Silicon", "GUI DMG", "Apple Silicon", "2563EB", f"{base}/{dmg_name(ver, bundled=False)}", logo="apple", logo_color="white"),
+                    badge_link("macOS GUI tar.gz Apple Silicon", "GUI tar.gz", "Apple Silicon", "4A4A4A", f"{base}/{archive_name('zenpie-gui', ver, MAC_TARGET)}", logo="apple", logo_color="white"),
+                ]),
+            ),
+            (
+                "Windows",
+                "<br>".join([
+                    badge_link("Windows Desktop Setup EXE x64", "Desktop Setup", "x64 (GUI + Gateway)", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}"),
+                    badge_link("Windows Desktop Setup EXE ARM64", "Desktop Setup", "ARM64 (GUI + Gateway)", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}"),
+                    badge_link("Windows GUI ZIP x64", "GUI ZIP", "x64", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-pc-windows-msvc')}"),
+                    badge_link("Windows GUI ZIP ARM64", "GUI ZIP", "ARM64", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-pc-windows-msvc')}"),
+                ]),
+            ),
+            (
+                "Linux",
+                "<br>".join([
+                    badge_link("Linux GUI tar.gz x64 (glibc)", "GUI tar.gz", "x64 (glibc)", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-unknown-linux-gnu')}", logo="linux"),
+                    badge_link("Linux GUI tar.gz ARM64 (glibc)", "GUI tar.gz", "ARM64 (glibc)", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-unknown-linux-gnu')}", logo="linux"),
+                ]),
+            ),
+        ]
+    else:
+        rows = [
+            (
+                "macOS",
                 badge_link("macOS Gateway tar.gz Apple Silicon", "Gateway tar.gz", "Apple Silicon", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, MAC_TARGET)}", logo="apple", logo_color="white"),
-            ]),
-        ),
-        (
-            "Windows",
-            "<br>".join([
-                badge_link("Windows Desktop Setup EXE x64", "Desktop Setup", "x64 (GUI + Gateway)", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}"),
-                badge_link("Windows Desktop Setup EXE ARM64", "Desktop Setup", "ARM64 (GUI + Gateway)", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}"),
-                badge_link("Windows GUI ZIP x64", "GUI ZIP", "x64", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-pc-windows-msvc')}"),
-                badge_link("Windows GUI ZIP ARM64", "GUI ZIP", "ARM64", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-pc-windows-msvc')}"),
-                badge_link("Windows Gateway ZIP x64", "Gateway ZIP", "x64", "4A4A4A", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-pc-windows-msvc')}"),
-                badge_link("Windows Gateway ZIP ARM64", "Gateway ZIP", "ARM64", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-pc-windows-msvc')}"),
-            ]),
-        ),
-        (
-            "Linux",
-            "<br>".join([
-                badge_link("Linux Gateway tar.gz x64 (musl)", "Gateway tar.gz", "x64 (musl)", "E95420", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-unknown-linux-musl')}", logo="linux"),
-                badge_link("Linux Gateway tar.gz ARM64 (musl)", "Gateway tar.gz", "ARM64 (musl)", "F28C28", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-unknown-linux-musl')}", logo="linux"),
-                badge_link("Linux GUI tar.gz x64 (glibc)", "GUI tar.gz", "x64 (glibc)", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-unknown-linux-gnu')}", logo="linux"),
-                badge_link("Linux GUI tar.gz ARM64 (glibc)", "GUI tar.gz", "ARM64 (glibc)", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-unknown-linux-gnu')}", logo="linux"),
-            ]),
-        ),
-    ]
-    if image:
-        pkg = image.rsplit("/", 1)[-1]
-        img_url = f"https://github.com/{repo}/pkgs/container/{pkg}" if image.startswith("ghcr.io/") else f"https://{image}"
-        rows.append((
-            "Docker",
-            "<br>".join([
-                badge_link("Docker Gateway amd64 / arm64", "Docker", "amd64 / arm64 (Gateway)", "2496ED", img_url, logo="docker", logo_color="white"),
-                f"`{image}:{tag}`",
-            ]),
-        ))
+            ),
+            (
+                "Windows",
+                "<br>".join([
+                    badge_link("Windows Gateway ZIP x64", "Gateway ZIP", "x64", "4A4A4A", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-pc-windows-msvc')}"),
+                    badge_link("Windows Gateway ZIP ARM64", "Gateway ZIP", "ARM64", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-pc-windows-msvc')}"),
+                ]),
+            ),
+            (
+                "Linux",
+                "<br>".join([
+                    badge_link("Linux Gateway tar.gz x64 (musl)", "Gateway tar.gz", "x64 (musl)", "E95420", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-unknown-linux-musl')}", logo="linux"),
+                    badge_link("Linux Gateway tar.gz ARM64 (musl)", "Gateway tar.gz", "ARM64 (musl)", "F28C28", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-unknown-linux-musl')}", logo="linux"),
+                ]),
+            ),
+        ]
+        if image:
+            pkg = image.rsplit("/", 1)[-1]
+            img_url = f"https://github.com/{repo}/pkgs/container/{pkg}" if image.startswith("ghcr.io/") else f"https://{image}"
+            rows.append((
+                "Docker",
+                "<br>".join([
+                    badge_link("Docker Gateway amd64 / arm64", "Docker", "amd64 / arm64 (Gateway)", "2496ED", img_url, logo="docker", logo_color="white"),
+                    f"`{image}:v{ver}`",
+                ]),
+            ))
     lines = [
         "<!-- zenpie-downloads:start -->",
         "**Download based on your OS:**",
@@ -490,8 +510,7 @@ def render_downloads(ver: str, repo: str, tag: str, image: str = DEFAULT_IMAGE) 
     ]
     return "\n".join(lines)
 
-
-def compose_notes(changelog: str, ver: str, repo: str, tag: str, prev_tag: str, sha: str, api: Api, image: str = DEFAULT_IMAGE) -> str:
+def compose_notes(changelog: str, ver: str, repo: str, tag: str, prev_tag: str, sha: str, api: Api, family: str, image: str = DEFAULT_IMAGE) -> str:
     _, rc = parse_rel_ver(ver)
     summary = changelog_section(changelog, ver)
     has_sum = has_real_entries(summary)
@@ -530,7 +549,7 @@ def compose_notes(changelog: str, ver: str, repo: str, tag: str, prev_tag: str, 
     if urls:
         parts.append("## Fixed issues\n\n" + "\n".join(f"- [{l}]({u})" for u, l in urls.items()))
     parts.append(f"**Full Changelog**: {REPO_URL}/compare/{prev_tag}...{tag}" if prev_tag else f"**Full Changelog**: {REPO_URL}/commits/{tag}")
-    parts.append(render_downloads(ver, repo, tag, image))
+    parts.append(render_downloads(ver, repo, tag, family, image))
     return "\n\n".join(parts) + "\n"
 
 
@@ -545,19 +564,20 @@ def cmd_publish(args: argparse.Namespace) -> int:
             raise ReleaseError(f"tag {args.tag} points to {got}, expected {sha}")
     else:
         now = f"{int(datetime.datetime.now(datetime.timezone.utc).timestamp())} +0000"
-        git(["-c", f"user.name={BOT_NAME}", "-c", f"user.email={BOT_EMAIL}", "-c", "tag.gpgSign=false", "tag", "-a", "-f", args.tag, sha, "-m", f"ZenPie {args.tag}"], cwd=args.repo_dir, env={"GIT_COMMITTER_NAME": BOT_NAME, "GIT_COMMITTER_EMAIL": BOT_EMAIL, "GIT_COMMITTER_DATE": now})
+        git(["-c", f"user.name={BOT_NAME}", "-c", f"user.email={BOT_EMAIL}", "-c", "tag.gpgSign=false", "tag", "-a", "-f", args.tag, sha, "-m", f"{FAMILY_TITLES[args.family]} {args.tag}"], cwd=args.repo_dir, env={"GIT_COMMITTER_NAME": BOT_NAME, "GIT_COMMITTER_EMAIL": BOT_EMAIL, "GIT_COMMITTER_DATE": now})
         git(["push", "--quiet", "origin", f"{ref}:{ref}"], cwd=args.repo_dir)
     _, rc = parse_rel_ver(args.version)
     cl_path = Path(args.repo_dir) / "CHANGELOG.md"
     if not cl_path.is_file() and rc is None:
         raise ReleaseError("missing CHANGELOG.md")
     changelog = cl_path.read_text(encoding="utf-8") if cl_path.is_file() else ""
+    title = f"{FAMILY_TITLES[args.family]} {args.tag}"
     notes_path = Path(args.repo_dir) / "release-notes.md"
-    notes_path.write_text(compose_notes(changelog, args.version, os.environ.get("GITHUB_REPOSITORY", OFFICIAL_REPO), args.tag, args.prev_tag or "", sha, github_api(os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""), args.image), encoding="utf-8")
+    notes_path.write_text(compose_notes(changelog, args.version, os.environ.get("GITHUB_REPOSITORY", OFFICIAL_REPO), args.tag, args.prev_tag or "", sha, github_api(os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""), args.family, args.image), encoding="utf-8")
     if run_cmd(["gh", "release", "view", args.tag, "--json", "tagName"], cwd=args.repo_dir, check=False).returncode == 0:
-        run_cmd(["gh", "release", "edit", args.tag, "--title", f"ZenPie {args.tag}", "--notes-file", str(notes_path)], cwd=args.repo_dir)
+        run_cmd(["gh", "release", "edit", args.tag, "--title", title, "--notes-file", str(notes_path)], cwd=args.repo_dir)
     else:
-        run_cmd(["gh", "release", "create", args.tag, "--verify-tag", "--draft", "--title", f"ZenPie {args.tag}", "--notes-file", str(notes_path), *(["--prerelease"] if args.prerelease else [])], cwd=args.repo_dir)
+        run_cmd(["gh", "release", "create", args.tag, "--verify-tag", "--draft", "--title", title, "--notes-file", str(notes_path), *(["--prerelease"] if args.prerelease else [])], cwd=args.repo_dir)
     if not args.prerelease:
         advance_main(args.repo_dir, sha, args.version)
     return 0
@@ -583,13 +603,10 @@ def archive_name(family: str, ver: str, target: str) -> str:
     return f"{family}-v{ver}-{target}.{TARGETS[target]}"
 
 
-def dmg_name(ver: str, *, bundled: bool = False, legacy_bridge: bool = False) -> str:
+def dmg_name(ver: str, *, bundled: bool = False) -> str:
     if not VERSION_RE.match(ver):
         raise ReleaseError(f"invalid dmg version: {ver}")
-    if legacy_bridge:
-        prefix = "zenpie"
-    else:
-        prefix = "zenpie-desktop" if bundled else "zenpie-gui"
+    prefix = "zenpie-desktop" if bundled else "zenpie-gui"
     return f"{prefix}-v{ver}-{MAC_TARGET}.dmg"
 
 
@@ -607,13 +624,11 @@ def expected_platform_assets(ver: str, platforms: Iterable[str], family: str = "
         targets = dict(PLATFORMS[plat])
         if family in ("", "zenpie-gateway"):
             names.add(archive_name("zenpie-gateway", ver, targets["zenpie-gateway"]))
-            names.add(archive_name("zenpie", ver, targets["zenpie-gateway"]))
         if family in ("", "zenpie-gui"):
             names.add(archive_name("zenpie-gui", ver, targets["zenpie-gui"]))
             if plat == "macos":
                 names.add(dmg_name(ver, bundled=False))
                 names.add(dmg_name(ver, bundled=True))
-                names.add(dmg_name(ver, legacy_bridge=True))
             elif plat in PLATFORM_WINDOWS_TARGET:
                 names.add(setup_name(ver, PLATFORM_WINDOWS_TARGET[plat]))
     return names
@@ -775,12 +790,9 @@ def cmd_dmg(args: argparse.Namespace) -> int:
     gw_src = Path(args.gateway_bin) if args.gateway_bin else None
     if gw_src is not None and not gw_src.is_file():
         raise ReleaseError(f"missing gateway binary: {gw_src}")
-    bridge_src = Path(args.bridge_bin) if args.bridge_bin else None
-    if bridge_src is not None and not bridge_src.is_file():
-        raise ReleaseError(f"missing bridge binary: {bridge_src}")
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    dmg_path = out_dir / dmg_name(args.version, bundled=gw_src is not None, legacy_bridge=bridge_src is not None)
+    dmg_path = out_dir / dmg_name(args.version, bundled=gw_src is not None)
     bg_src = ROOT / "assets/installer/zenpie-dmg-background.png"
     work = Path(tempfile.mkdtemp(prefix="zenpie-dmg-")).resolve()
     mp = work / "volume"
@@ -814,15 +826,6 @@ def cmd_dmg(args: argparse.Namespace) -> int:
             gw_dst = app / "Contents/Helpers/zenpie"
             shutil.copy2(gw_src, gw_dst)
             os.chmod(gw_dst, 0o755)
-        app_bridge_dst: Optional[Path] = None
-        helper_bridge_dst: Optional[Path] = None
-        if bridge_src is not None:
-            app_bridge_dst = app / "Contents/MacOS/zenpie"
-            shutil.copy2(bridge_src, app_bridge_dst)
-            os.chmod(app_bridge_dst, 0o755)
-            helper_bridge_dst = helper / "Contents/MacOS/zenpie"
-            shutil.copy2(bridge_src, helper_bridge_dst)
-            os.chmod(helper_bridge_dst, 0o755)
         bg1, bg2 = work / "background-1x.tiff", work / "background-2x.tiff"
         run_cmd(["sips", "-z", "512", "768", "-s", "format", "tiff", str(bg_src), "--out", str(bg1)])
         run_cmd(["sips", "-s", "format", "tiff", str(bg_src), "--out", str(bg2)])
@@ -832,21 +835,13 @@ def cmd_dmg(args: argparse.Namespace) -> int:
         if identity:
             if gw_dst is not None:
                 run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(gw_dst)])
-            if helper_bridge_dst is not None:
-                run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(helper_bridge_dst)])
             run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(helper)])
-            if app_bridge_dst is not None:
-                run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(app_bridge_dst)])
             run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(app)])
             run_cmd(["codesign", "--verify", "--strict", "--deep", "--verbose=2", str(app)])
         else:
             if gw_dst is not None:
                 run_cmd(["codesign", "--force", "--sign", "-", str(gw_dst)])
-            if helper_bridge_dst is not None:
-                run_cmd(["codesign", "--force", "--sign", "-", str(helper_bridge_dst)])
             run_cmd(["codesign", "--force", "--sign", "-", str(helper)])
-            if app_bridge_dst is not None:
-                run_cmd(["codesign", "--force", "--sign", "-", str(app_bridge_dst)])
             run_cmd(["codesign", "--force", "--sign", "-", str(app)])
             run_cmd(["codesign", "--verify", "--strict", "--deep", str(app)])
         kb = int(run_cmd(["du", "-sk", str(app)]).stdout.split()[0])
@@ -965,11 +960,11 @@ def main() -> int:
     p = sub.add_parser("plan")
     p.add_argument("--repo-dir", default="."); p.add_argument("--mode", choices=("auto", "stable", "rc"), default="auto"); p.add_argument("--before", default=""); p.add_argument("--head", required=True)
     p = sub.add_parser("publish")
-    p.add_argument("--repo-dir", default="."); p.add_argument("--tag", required=True); p.add_argument("--sha", required=True); p.add_argument("--version", required=True); p.add_argument("--prev-tag", default=""); p.add_argument("--image", default=os.environ.get("IMAGE", DEFAULT_IMAGE)); p.add_argument("--prerelease", action="store_true")
+    p.add_argument("--repo-dir", default="."); p.add_argument("--family", choices=sorted(FAMILY_BINARIES), required=True); p.add_argument("--tag", required=True); p.add_argument("--sha", required=True); p.add_argument("--version", required=True); p.add_argument("--prev-tag", default=""); p.add_argument("--image", default=os.environ.get("IMAGE", DEFAULT_IMAGE)); p.add_argument("--prerelease", action="store_true")
     p = sub.add_parser("package")
     p.add_argument("--version", required=True); p.add_argument("--family", choices=sorted(FAMILY_BINARIES), default=""); p.add_argument("--target", choices=sorted(TARGETS), default=""); p.add_argument("--platform", choices=sorted(PLATFORMS), default=""); p.add_argument("--bin-dir", default=""); p.add_argument("--out", default="dist"); p.add_argument("--verify-only", action="store_true")
     p = sub.add_parser("dmg")
-    p.add_argument("--version", required=True); p.add_argument("--bin-dir", required=True); p.add_argument("--gateway-bin", default=""); p.add_argument("--bridge-bin", default=""); p.add_argument("--out", default="dist"); p.add_argument("--skip-notarize", action="store_true")
+    p.add_argument("--version", required=True); p.add_argument("--bin-dir", required=True); p.add_argument("--gateway-bin", default=""); p.add_argument("--out", default="dist"); p.add_argument("--skip-notarize", action="store_true")
     p = sub.add_parser("windows-installer")
     p.add_argument("--version", required=True); p.add_argument("--target", choices=sorted(WINDOWS_TARGETS), required=True); p.add_argument("--gui-bin", required=True); p.add_argument("--gateway-bin", required=True); p.add_argument("--out", default="dist")
     p = sub.add_parser("macos-sign")

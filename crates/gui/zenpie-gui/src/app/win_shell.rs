@@ -6,14 +6,14 @@
 use std::ffi::OsString;
 use std::ops::ControlFlow;
 use std::os::windows::ffi::OsStringExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use crate::model::win_shortcuts::{ShortcutBackends, ShortcutSpec};
 use windows::Win32::Foundation::{LPARAM, RPC_E_CHANGED_MODE, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoTaskMemFree, CoUninitialize, IPersistFile, STGM,
+    CoTaskMemFree, CoUninitialize, IPersistFile,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
@@ -177,22 +177,6 @@ fn create_shortcut(spec: &ShortcutSpec) -> Result<(), String> {
     Ok(())
 }
 
-fn read_shortcut_target(link_path: &Path) -> Option<PathBuf> {
-    let _com = ComGuard::init().ok()?;
-    let link: IShellLinkW =
-        unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.ok()?;
-    let persist: IPersistFile = link.cast().ok()?;
-    let path_h = HSTRING::from(link_path.as_os_str());
-    unsafe { persist.Load(&path_h, STGM(0)) }.ok()?;
-    let mut buf = [0u16; 1024];
-    unsafe { link.GetPath(&mut buf, std::ptr::null_mut(), 0) }.ok()?;
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    if len == 0 {
-        return None;
-    }
-    Some(PathBuf::from(OsString::from_wide(&buf[..len])))
-}
-
 fn known_folder(id: &GUID) -> Option<PathBuf> {
     let pwstr = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
     let wide = unsafe { pwstr.as_wide() };
@@ -216,7 +200,6 @@ fn known_programs_dir() -> Option<PathBuf> {
 pub(super) fn register_backends() {
     crate::model::win_shortcuts::register_backends(ShortcutBackends {
         write_shortcut: create_shortcut,
-        read_shortcut_target,
         desktop_dir: known_desktop_dir,
         programs_dir: known_programs_dir,
     });

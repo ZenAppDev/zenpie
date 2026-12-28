@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- 【发布】GUI 与网关改为独立 CI 发版与独立版本 tag（Desktop CI / Gateway CI 各自计划、构建与发布），OTA 继续按资产名分族查询；网关 Windows 可执行文件补齐应用图标。
+
+### Changed
+
+- 【发布】移除旧单二进制 OTA 过桥代码、`zenpie-v*` 过桥资产与相关兼容逻辑；新版本发布不再包含 `zenpie-v*` 资产，旧单二进制客户端只会检测到 `v0.2.9` 过桥版本。
+
+### Fixed
+
+- 【桌面界面 zenpie-gui】修复 Windows NSIS 安装程序在 64 位系统上误报 `This installer requires 64-bit Windows.`。
+
 ## [0.2.9] - 2026-12-28
 
 ### Added

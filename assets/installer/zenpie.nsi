@@ -144,7 +144,7 @@ FunctionEnd
 !insertmacro DefineRemoveDirFromUserPath "un."
 
 Function .onInit
-  System::Call 'kernel32::IsWow64Process2(p -1, *i 0 .r0, *i 0 .r1)i.r2'
+  System::Call 'kernel32::IsWow64Process2(p -1, *i0r0, *i0r1)i.r2'
   ${If} $2 <> 0
     IntOp $1 $1 & 0xFFFF
     !if "${ARCH}" == "arm64"

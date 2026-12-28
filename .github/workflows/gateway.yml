@@ -2,7 +2,7 @@ name: Gateway CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - 'crates/gateway/**'
       - 'crates/shared/zenpie-abi/**'
@@ -11,6 +11,8 @@ on:
       - 'crates/shared/zenpie-x/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'CHANGELOG.md'
+      - 'scripts/**'
       - '.github/workflows/gateway.yml'
   push:
     branches: [main]
@@ -22,20 +24,21 @@ on:
       - 'crates/shared/zenpie-x/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'CHANGELOG.md'
+      - 'scripts/**'
       - '.github/workflows/gateway.yml'
   workflow_dispatch:
-  workflow_call:
     inputs:
-      release:
-        type: boolean
-        default: false
-      version:
-        type: string
-        default: ''
-      tag:
-        type: string
-        default: ''
-      sha:
+      release_mode:
+        description: "Manual release trigger: none, rc, or stable"
+        type: choice
+        default: none
+        options:
+          - none
+          - rc
+          - stable
+      docker_tag:
+        description: "Rebuild & push Docker image only for an existing tag (e.g. v0.2.4-rc.2)"
         type: string
         default: ''
 
@@ -50,10 +53,14 @@ env:
   RUSTFLAGS: -D warnings
   RUST_TOOLCHAIN: stable
   RUSTUP_TOOLCHAIN: stable
+  IMAGE: ghcr.io/zenappdev/zenpie
 
 jobs:
   checks:
-    if: ${{ !inputs.release && github.actor != 'github-actions[bot]' }}
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action != 'labeled')
+      || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none' && inputs.docker_tag == '')
+      || (github.event_name == 'push' && github.actor != 'github-actions[bot]')
     name: Gateway checks (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     concurrency:
@@ -93,8 +100,136 @@ jobs:
             fi
           done
 
+  release-plan:
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
+        && (contains(toJSON(github.event.commits.*.message), '[release:gateway]')
+            || contains(toJSON(github.event.commits.*.message), '[release:rc:gateway]')))
+      || (github.event_name == 'workflow_dispatch' && (inputs.release_mode != 'none' || inputs.docker_tag != ''))
+      || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc:gateway' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      docker_only: ${{ steps.plan.outputs.docker_only }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      prev_tag: ${{ steps.plan.outputs.prev_tag }}
+      cleanup_ref: ${{ steps.plan.outputs.cleanup_ref }}
+      pr_number: ${{ steps.plan.outputs.pr_number }}
+    steps:
+      - name: Verify release branch and actor permission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.release_mode }}
+          REF_NAME: ${{ github.ref }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$INPUT_MODE" = "stable" ] && [ "$REF_NAME" != "refs/heads/main" ]; then
+              echo "::error::Formal stable release must be triggered from refs/heads/main"
+              exit 1
+            fi
+            if [[ "$REF_NAME" != refs/heads/* ]]; then
+              echo "::error::Manual release must target a branch"
+              exit 1
+            fi
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)
+            case "$perm" in
+              admin|maintain|write) ;;
+              *)
+                echo "::error::Actor $ACTOR ($perm) lacks write permission"
+                exit 1
+                ;;
+            esac
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - id: plan
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+          TARGET_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode || (github.event_name == 'pull_request' && 'rc' || 'auto') }}
+          DOCKER_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.docker_tag || '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$DOCKER_TAG" ]; then
+            if [ "$RELEASE_MODE" != "none" ]; then
+              echo "::error::docker_tag cannot be combined with release_mode=$RELEASE_MODE"
+              exit 1
+            fi
+            if [[ ! "$DOCKER_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]; then
+              echo "::error::Invalid docker_tag: $DOCKER_TAG"
+              exit 1
+            fi
+            git fetch --quiet origin "refs/tags/$DOCKER_TAG:refs/tags/$DOCKER_TAG"
+            tag_sha=$(git rev-parse --verify "refs/tags/$DOCKER_TAG^{commit}")
+            ver="${DOCKER_TAG#v}"
+            prerelease="false"
+            if [[ "$ver" == *-rc.* ]]; then
+              prerelease="true"
+            fi
+            {
+              echo "release=false"
+              echo "docker_only=true"
+              echo "prerelease=$prerelease"
+              echo "sha=$tag_sha"
+              echo "version=$ver"
+              echo "tag=$DOCKER_TAG"
+              echo "prev_tag="
+              echo "cleanup_ref="
+              echo "pr_number="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 scripts/release.py plan --mode "$RELEASE_MODE" --before "$BEFORE" --head "$TARGET_SHA"
+          echo "docker_only=false" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+
+  release-tag:
+    needs: release-plan
+    if: needs.release-plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.release-plan.outputs.tag }}
+      VERSION: ${{ needs.release-plan.outputs.version }}
+      PRERELEASE: ${{ needs.release-plan.outputs.prerelease }}
+      SHA: ${{ needs.release-plan.outputs.sha }}
+      PREVIOUS: ${{ needs.release-plan.outputs.prev_tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-plan.outputs.sha }}
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test "$TAG" = "v$VERSION"
+          python3 -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
+          extra=""
+          if [ "$PRERELEASE" = "true" ]; then
+            extra="--prerelease"
+          fi
+          python3 scripts/release.py publish --family zenpie-gateway --tag "$TAG" --sha "$SHA" --version "$VERSION" --prev-tag "$PREVIOUS" --image "$IMAGE" $extra
+
   release-build:
-    if: ${{ inputs.release }}
+    needs: [release-plan, release-tag]
+    if: needs.release-plan.outputs.release == 'true'
     name: Gateway release (${{ matrix.platform }})
     permissions:
       contents: write
@@ -111,7 +246,7 @@ jobs:
     env:
       PLATFORM: ${{ matrix.platform }}
       TARGET: ${{ matrix.target }}
-      VERSION: ${{ inputs.version }}
+      VERSION: ${{ needs.release-plan.outputs.version }}
       PROFILE: dist
       PYTHONUTF8: '1'
       CC_x86_64_unknown_linux_musl: musl-gcc
@@ -124,7 +259,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.sha }}
+          ref: ${{ needs.release-plan.outputs.sha }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -166,9 +301,7 @@ jobs:
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
         run: python3 scripts/release.py macos-sign sign-binaries "target/$TARGET/$PROFILE/zenpie"
       - name: Package gateway archive
-        run: |
-          python scripts/release.py package --family zenpie-gateway --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
-          python scripts/release.py package --family zenpie --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+        run: python scripts/release.py package --family zenpie-gateway --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
       - name: Notarize macOS gateway binary
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
         env:
@@ -179,7 +312,7 @@ jobs:
       - name: Verify and upload gateway assets
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ needs.release-plan.outputs.tag }}
         run: |
           set -euo pipefail
           python scripts/release.py package --verify-only --version "$VERSION" --platform "$PLATFORM" --family zenpie-gateway --out dist
@@ -195,3 +328,163 @@ jobs:
       - name: Cleanup macOS signing keychain
         if: always() && runner.os == 'macOS'
         run: python3 scripts/release.py macos-sign cleanup
+
+  release-image:
+    needs: release-plan
+    if: needs.release-plan.outputs.release == 'true' || needs.release-plan.outputs.docker_only == 'true'
+    name: Release Image (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, arch: amd64}
+          - {os: ubuntu-24.04-arm, arch: arm64}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-plan.outputs.docker_only == 'true' && needs.release-plan.outputs.tag || needs.release-plan.outputs.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          build-args: |
+            RUST_TOOLCHAIN=${{ env.RUST_TOOLCHAIN }}
+            CARGO_PROFILE=dist
+          provenance: false
+          labels: |
+            org.opencontainers.image.title=zenpie
+            org.opencontainers.image.description=ZenPie headless gateway
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.release-plan.outputs.version }}
+            org.opencontainers.image.revision=${{ needs.release-plan.outputs.sha }}
+            org.opencontainers.image.licenses=MIT
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=zenpie-gateway-${{ matrix.arch }}-chef-dist
+          cache-to: type=gha,mode=max,ignore-error=true,scope=zenpie-gateway-${{ matrix.arch }}-chef-dist
+      - env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/digests"
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/digests/$ARCH"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release-image-tags:
+    needs: [release-plan, release-image]
+    if: needs.release-plan.outputs.release == 'true' || needs.release-plan.outputs.docker_only == 'true'
+    name: Release Image Tags
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.release-plan.outputs.tag }}
+      VERSION: ${{ needs.release-plan.outputs.version }}
+      SHA: ${{ needs.release-plan.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: image-digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Tag multi-arch image
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          sources=()
+          for arch in amd64 arm64; do
+            digest=$(cat "$RUNNER_TEMP/digests/$arch")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            sources+=("$IMAGE@$digest")
+          done
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.description=ZenPie headless gateway" \
+            --annotation "index:org.opencontainers.image.version=$VERSION" \
+            --annotation "index:org.opencontainers.image.revision=$SHA" \
+            --annotation "index:org.opencontainers.image.licenses=MIT" \
+            -t "$IMAGE:$TAG" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:$TAG"
+
+  release-publish:
+    needs: [release-plan, release-build, release-image-tags]
+    if: needs.release-plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.release-plan.outputs.tag }}
+    steps:
+      - run: gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"
+
+  release-image-latest:
+    needs: [release-plan, release-publish, release-image-tags]
+    if: >-
+      !cancelled()
+      && needs.release-plan.outputs.release == 'true'
+      && needs.release-plan.outputs.prerelease != 'true'
+      && needs.release-image-tags.result == 'success'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-latest.yml
+
+  release-cleanup:
+    if: always() && (needs.release-plan.outputs.cleanup_ref != '' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc:gateway' && github.event.pull_request.head.repo.full_name == github.repository))
+    needs: [release-plan, release-build, release-image, release-publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        if: needs.release-plan.outputs.cleanup_ref != ''
+      - name: Delete temporary release branch
+        if: needs.release-plan.outputs.cleanup_ref != ''
+        env:
+          TEMP_REF: ${{ needs.release-plan.outputs.cleanup_ref }}
+        run: |
+          [[ "$TEMP_REF" =~ ^ci/release-[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?-[0-9]+$ ]]
+          if git ls-remote --exit-code --heads origin "$TEMP_REF" >/dev/null 2>&1; then
+            git push origin --delete "$TEMP_REF"
+          fi
+      - name: Comment published prerelease link on PR
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc:gateway' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-plan.outputs.tag }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft -q '.isDraft' 2>/dev/null || echo true)" = "false" ]; then
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "Published prerelease **$TAG**: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" || true
+          fi
+      - name: Remove one-shot release:rc:gateway PR label
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc:gateway' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "release:rc:gateway" || true
