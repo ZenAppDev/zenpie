@@ -61,7 +61,7 @@ jobs:
     name: Desktop checks (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     concurrency:
-      group: desktop-checks-${{ github.ref }}
+      group: desktop-checks-${{ github.ref }}-${{ matrix.name }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false

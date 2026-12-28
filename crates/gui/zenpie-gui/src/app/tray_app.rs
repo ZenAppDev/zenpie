@@ -192,9 +192,9 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
     #[cfg(windows)]
     {
         super::win_shell::register_backends();
+        crate::model::win_shortcuts::migrate_legacy_shortcuts();
         super::win_tray_anchor::register_probe();
     }
-    crate::model::win_shortcuts::migrate_legacy_shortcuts();
     #[cfg(target_os = "macos")]
     super::macos_tray_anchor::register_probe();
 

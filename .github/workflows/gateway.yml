@@ -57,7 +57,7 @@ jobs:
     name: Gateway checks (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     concurrency:
-      group: gateway-checks-${{ github.ref }}
+      group: gateway-checks-${{ github.ref }}-${{ matrix.name }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
