@@ -11,6 +11,142 @@ pub const MAX_MESSAGE: usize = 1 << 20;
 
 pub const DEFAULT_PIPE_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Owner-only protected DACL for Windows Named Pipes (matches Unix `0o600`):
+/// Protected DACL (`D:P`) granting Generic All (`GA`) strictly to Owner (`OW`) and Local System (`SY`).
+pub const WINDOWS_PIPE_OWNER_ONLY_SDDL: &str = "D:P(A;;GA;;;OW)(A;;GA;;;SY)";
+
+/// Validates that a Windows Named Pipe SDDL defines a protected DACL (`D:P`)
+/// whose allow ACEs restrict access exclusively to Owner (`OW`) and Local System (`SY`).
+pub fn validate_windows_pipe_sddl(sddl: &str) -> Result<(), &'static str> {
+    let Some(mut rest) = sddl.strip_prefix("D:P") else {
+        return Err("SDDL must start with protected DACL prefix D:P");
+    };
+    if rest.is_empty() {
+        return Err("SDDL DACL must contain at least one ACE");
+    }
+    let mut has_owner = false;
+    while !rest.is_empty() {
+        let Some(after_open) = rest.strip_prefix('(') else {
+            return Err("malformed SDDL ACE syntax");
+        };
+        let Some(close_idx) = after_open.find(')') else {
+            return Err("unterminated SDDL ACE");
+        };
+        let ace = &after_open[..close_idx];
+        let parts: Vec<&str> = ace.split(';').collect();
+        if parts.len() != 6 {
+            return Err("SDDL ACE must have 6 semicolon-separated fields");
+        }
+        if parts[0] != "A" {
+            return Err("SDDL ACE must be an allow ACE");
+        }
+        if parts[2].is_empty() {
+            return Err("SDDL ACE must specify access rights");
+        }
+        match parts[5] {
+            "OW" => has_owner = true,
+            "SY" => {}
+            _ => return Err("SDDL trustee must be restricted to OW or SY"),
+        }
+        rest = &after_open[close_idx + 1..];
+    }
+    if !has_owner {
+        return Err("SDDL DACL must include Owner (OW) ACE");
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "Windows Named Pipe requires ConvertStringSecurityDescriptorToSecurityDescriptorW and create_with_security_attributes_raw to enforce an owner-only DACL matching Unix 0o600"
+)]
+fn create_owner_only_pipe(
+    name: &str,
+    first_instance: bool,
+) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use std::ffi::c_void;
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    const SDDL_REVISION_1: u32 = 1;
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        n_length: u32,
+        lp_security_descriptor: *mut c_void,
+        b_inherit_handle: i32,
+    }
+
+    struct OwnedSecurityDescriptor(*mut c_void);
+
+    impl Drop for OwnedSecurityDescriptor {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                #[link(name = "kernel32")]
+                unsafe extern "system" {
+                    fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+                }
+                // SAFETY: `self.0` was allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW
+                // and has not been freed yet.
+                unsafe {
+                    let _ = LocalFree(self.0);
+                }
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string_security_descriptor: *const u16,
+            string_sd_revision: u32,
+            security_descriptor: *mut *mut c_void,
+            security_descriptor_size: *mut u32,
+        ) -> i32;
+    }
+
+    validate_windows_pipe_sddl(WINDOWS_PIPE_OWNER_ONLY_SDDL)
+        .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
+
+    let sddl_wide: Vec<u16> = WINDOWS_PIPE_OWNER_ONLY_SDDL
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut raw_sd: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `sddl_wide` is a valid NUL-terminated UTF-16 buffer; `raw_sd` is a valid out pointer.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_wide.as_ptr(),
+            SDDL_REVISION_1,
+            &mut raw_sd,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 || raw_sd.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let sd = OwnedSecurityDescriptor(raw_sd);
+    let mut sa = SecurityAttributes {
+        n_length: std::mem::size_of::<SecurityAttributes>() as u32,
+        lp_security_descriptor: sd.0,
+        b_inherit_handle: 0,
+    };
+    let mut opts = ServerOptions::new();
+    opts.reject_remote_clients(true);
+    if first_instance {
+        opts.first_pipe_instance(true);
+    }
+    // SAFETY: `sa` is a properly initialized Windows SECURITY_ATTRIBUTES struct whose
+    // `lp_security_descriptor` stays alive via `sd` for the duration of this call.
+    unsafe {
+        opts.create_with_security_attributes_raw(
+            name,
+            (&mut sa as *mut SecurityAttributes).cast::<c_void>(),
+        )
+    }
+}
+
 pub fn take_envelope_response(
     v: &mut crate::json::Value,
 ) -> Option<Result<crate::json::Value, String>> {
@@ -185,18 +321,13 @@ impl IpcServer {
         }
         #[cfg(windows)]
         {
-            use tokio::net::windows::named_pipe::ServerOptions;
-            let next = ServerOptions::new()
-                .first_pipe_instance(true)
-                .reject_remote_clients(true)
-                .create(&endpoint.name)
-                .map_err(|e| {
-                    if e.raw_os_error() == Some(5) {
-                        io::Error::new(io::ErrorKind::AddrInUse, "已有 zenpie 实例在运行")
-                    } else {
-                        e
-                    }
-                })?;
+            let next = create_owner_only_pipe(&endpoint.name, true).map_err(|e| {
+                if e.raw_os_error() == Some(5) {
+                    io::Error::new(io::ErrorKind::AddrInUse, "已有 zenpie 实例在运行")
+                } else {
+                    e
+                }
+            })?;
             Ok(Self {
                 endpoint: endpoint.clone(),
                 next,
@@ -254,7 +385,6 @@ impl IpcServer {
         }
         #[cfg(windows)]
         {
-            use tokio::net::windows::named_pipe::ServerOptions;
             let mut server = self.next;
             loop {
                 tokio::select! {
@@ -262,16 +392,12 @@ impl IpcServer {
                     connected = server.connect() => {
                         if let Err(_err) = connected {
                             if server.disconnect().is_err() {
-                                server = ServerOptions::new()
-                                    .reject_remote_clients(true)
-                                    .create(&self.endpoint.name)?;
+                                server = create_owner_only_pipe(&self.endpoint.name, false)?;
                             }
                             continue;
                         }
                         let client = server;
-                        server = ServerOptions::new()
-                            .reject_remote_clients(true)
-                            .create(&self.endpoint.name)?;
+                        server = create_owner_only_pipe(&self.endpoint.name, false)?;
                         let handler = std::sync::Arc::clone(&handler);
                         tokio::spawn(async move {
                             let (r, mut w) = tokio::io::split(client);
@@ -367,4 +493,58 @@ pub fn call_blocking(
 
 pub fn call_blocking_ok(endpoint: &Endpoint, request: &[u8], timeout: Duration) -> bool {
     call_blocking(endpoint, request, timeout).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WINDOWS_PIPE_OWNER_ONLY_SDDL, validate_windows_pipe_sddl};
+
+    #[test]
+    fn windows_named_pipe_uses_owner_only_security_attributes() {
+        let src = include_str!("ipc.rs");
+        let prod_src = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            prod_src.contains("create_with_security_attributes_raw"),
+            "ipc.rs must create Windows named pipes with create_with_security_attributes_raw"
+        );
+        assert!(
+            prod_src.contains("D:P(A;;GA;;;OW)(A;;GA;;;SY)"),
+            "ipc.rs must define the owner-only Windows SDDL D:P(A;;GA;;;OW)(A;;GA;;;SY)"
+        );
+        assert!(
+            prod_src.contains("ConvertStringSecurityDescriptorToSecurityDescriptorW")
+                && prod_src.contains("LocalFree"),
+            "ipc.rs must convert SDDL and release the descriptor via LocalFree"
+        );
+        let bare_create = concat!(".create(", "&");
+        assert!(
+            !prod_src.contains(bare_create),
+            "ipc.rs must not call bare ServerOptions::create(&...) without explicit security attributes"
+        );
+    }
+
+    #[test]
+    fn windows_pipe_sddl_validator_enforces_owner_only_protected_dacl() {
+        assert!(validate_windows_pipe_sddl(WINDOWS_PIPE_OWNER_ONLY_SDDL).is_ok());
+        assert!(validate_windows_pipe_sddl("D:P(A;;GA;;;OW)").is_ok());
+
+        for bad in [
+            "",
+            "D:P",
+            "D:(A;;GA;;;OW)(A;;GA;;;SY)",
+            "D:P(A;;GA;;;WD)",
+            "D:P(A;;GA;;;OW)(A;;GA;;;AU)",
+            "D:P(A;;GA;;;OW)(A;;GA;;;BU)",
+            "D:P(A;;GA;;;SY)",
+            "D:P(D;;GA;;;OW)",
+            "D:P(A;;;;;OW)",
+            "D:P(A;;GA;;;OW",
+            "D:P(A;;GA;OW)",
+        ] {
+            assert!(
+                validate_windows_pipe_sddl(bad).is_err(),
+                "expected validate_windows_pipe_sddl to reject {bad:?}"
+            );
+        }
+    }
 }
