@@ -119,6 +119,8 @@ pub mod paths {
     pub const LOGS_CLEAR: &str = "/api/v1/logs/clear";
     pub const PEERS: &str = "/api/v1/peers";
     pub const FEDERATION_CATALOG: &str = "/v1/federation/catalog";
+    pub const FEDERATION_QUOTA: &str = "/v1/federation/quota";
+    pub const FEDERATION_QUOTA_REFRESH: &str = "/v1/federation/quota/refresh";
     pub const ZONE_PROFILES: &str = "/api/v1/zone-profiles";
     pub const REQUESTS: &str = "/api/v1/requests";
     pub const REQUESTS_INFLIGHT: &str = "/api/v1/requests/inflight";

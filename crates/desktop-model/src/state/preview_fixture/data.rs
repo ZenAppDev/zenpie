@@ -278,6 +278,9 @@ pub fn preview_telemetry() -> PreviewTelemetry {
             message: None,
             latency_ms: 150,
             fetched_at: zenpie_x::now_unix_secs(),
+            node_id: None,
+            node_name: None,
+            node_zone: None,
             quota: Some(ProviderQuotaSnapshot {
                 label: Some(s("Anthropic Pro")),
                 unit: Some(s("%")),
@@ -293,6 +296,7 @@ pub fn preview_telemetry() -> PreviewTelemetry {
                 ..Default::default()
             }),
         }],
+        remote_nodes: Vec::new(),
     };
     let usage_summary = UsageSummaryDto {
         available: true,

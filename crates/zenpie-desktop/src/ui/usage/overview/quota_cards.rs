@@ -1,24 +1,27 @@
 use super::{QuotaDisplayAction, QuotaSetupAction, UsageOverviewActions, compute_usage_grid_cols};
 use crate::ui::components::{
-    ContainerDynExt, empty_state_card, hairline_h, label, mask_account, mono_chip, progress_bar,
-    section_heading, state_layer_hover, status_pill, subtle_pill, surface_card, weight,
+    ContainerDynExt, c, c_alpha, empty_state_card, hairline_h, label, mask_account, mono_chip,
+    pointer_on_hover, progress_bar, section_heading, state_layer_hover, status_pill, subtle_pill,
+    surface_card, weight,
 };
 use crate::ui::state::{LiveMatrix, format_synced_ago};
 use crate::ui::svg_icon::plugin_icon_badge;
 use crate::ui::usage::{
     actionable_unconfigured_quotas, format_quota_balance, format_quota_expiry_date,
     format_quota_money, format_quota_number, format_quota_remaining, format_quota_reset_countdown,
-    format_quota_window_detail, primary_quota_max_ratio, quota_window_ratio, visible_quota_entries,
+    format_quota_window_detail, primary_quota_max_ratio, quota_window_ratio,
+    resolve_remote_node_label, visible_quota_entries,
 };
 use cpui::Ui;
 use cpui_icons::IconName;
 use desktop_model::pages::Status;
 use desktop_model::plugins::resolve_plugin_icon_svg;
-use desktop_model::prefs::quota_provider_key;
+use desktop_model::prefs::scoped_quota_provider_key;
 use desktop_model::shell::PageId;
 use desktop_model::tokens::{Palette, size, type_scale};
 use zenpie_api::{
-    ProviderQuotaEntry, ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
+    ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus,
+    ProviderQuotaWindow, RemoteQuotaNodeStatus,
 };
 
 pub fn quota_snapshot_status_and_tier(
@@ -78,6 +81,229 @@ pub fn format_quota_window_compact(
     (format!("{}%", format_quota_number(pct)), sub)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotaSourceOption {
+    pub node_id: String,
+    pub label: String,
+    pub count: usize,
+    pub reachable: Option<bool>,
+}
+
+pub fn has_remote_quota_sources(resp: &ProviderQuotaResponse) -> bool {
+    !resp.remote_nodes.is_empty() || resp.entries.iter().any(|e| e.node_id.is_some())
+}
+
+pub fn collect_remote_quota_sources(
+    resp: &ProviderQuotaResponse,
+    counted_entries: &[&ProviderQuotaEntry],
+) -> Vec<QuotaSourceOption> {
+    let mut out: Vec<QuotaSourceOption> = Vec::new();
+    for rn in &resp.remote_nodes {
+        let nid = rn.node_id.trim();
+        if nid.is_empty() || out.iter().any(|o| o.node_id == nid) {
+            continue;
+        }
+        let count = counted_entries
+            .iter()
+            .filter(|e| e.node_id.as_deref().map(str::trim) == Some(nid))
+            .count();
+        out.push(QuotaSourceOption {
+            node_id: nid.to_string(),
+            label: resolve_remote_node_label(Some(rn.node_name.as_str()), nid),
+            count,
+            reachable: Some(rn.reachable),
+        });
+    }
+    for entry in &resp.entries {
+        let Some(nid) = entry
+            .node_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if out.iter().any(|o| o.node_id == nid) {
+            continue;
+        }
+        let count = counted_entries
+            .iter()
+            .filter(|e| e.node_id.as_deref().map(str::trim) == Some(nid))
+            .count();
+        out.push(QuotaSourceOption {
+            node_id: nid.to_string(),
+            label: resolve_remote_node_label(entry.node_name.as_deref(), nid),
+            count,
+            reachable: None,
+        });
+    }
+    out
+}
+
+pub fn normalize_quota_source_filter(
+    selected: &str,
+    show_source_filter: bool,
+    remote_sources: &[QuotaSourceOption],
+) -> String {
+    if !show_source_filter || selected.is_empty() {
+        return String::new();
+    }
+    if selected == "local" {
+        return "local".to_string();
+    }
+    if remote_sources.iter().any(|s| s.node_id == selected) {
+        selected.to_string()
+    } else {
+        String::new()
+    }
+}
+
+pub fn matches_quota_source_filter(entry_node_id: Option<&str>, filter: &str) -> bool {
+    let trimmed = entry_node_id.map(str::trim).filter(|s| !s.is_empty());
+    match filter {
+        "" => true,
+        "local" => trimmed.is_none(),
+        target => trimmed == Some(target),
+    }
+}
+
+pub fn matches_remote_node_filter(remote_node_id: &str, filter: &str) -> bool {
+    match filter {
+        "" => true,
+        "local" => false,
+        target => remote_node_id.trim() == target,
+    }
+}
+
+pub fn compute_filtered_move_deltas(
+    all_keys: &[String],
+    visible_keys: &[String],
+    visible_idx: usize,
+) -> (Option<isize>, Option<isize>) {
+    let Some(cur_key) = visible_keys.get(visible_idx) else {
+        return (None, None);
+    };
+    let Some(cur_pos) = all_keys
+        .iter()
+        .position(|k| k.eq_ignore_ascii_case(cur_key))
+    else {
+        return (None, None);
+    };
+    let up_delta = visible_idx
+        .checked_sub(1)
+        .and_then(|pi| visible_keys.get(pi))
+        .and_then(|pk| all_keys.iter().position(|k| k.eq_ignore_ascii_case(pk)))
+        .map(|prev_pos| prev_pos as isize - cur_pos as isize);
+    let down_delta = visible_keys
+        .get(visible_idx + 1)
+        .and_then(|nk| all_keys.iter().position(|k| k.eq_ignore_ascii_case(nk)))
+        .map(|next_pos| next_pos as isize - cur_pos as isize);
+    (up_delta, down_delta)
+}
+
+fn render_source_filter_pill(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    text: &str,
+    active: bool,
+    reachable: Option<bool>,
+) -> bool {
+    let hover_bg = state_layer_hover(p, active);
+    let (_, resp) = ui
+        .row()
+        .h(28.0)
+        .px(10.0)
+        .gap(6.0)
+        .rounded(size::COMPACT_TRACK_RADIUS)
+        .items_center()
+        .when(active, |r| {
+            r.bg(c(p.primary_container)).border(
+                1.0,
+                c_alpha(p.accent, if p.is_dark() { 0.45 } else { 0.24 }),
+            )
+        })
+        .when(!active, |r| {
+            r.bg(c(p.elevated))
+                .border(1.0, c(p.hairline))
+                .hover(|s| s.bg(hover_bg))
+        })
+        .show_with_response(|ui| {
+            if let Some(ok) = reachable {
+                let dot_col = if ok { p.ok } else { p.error };
+                ui.row().size(6.0, 6.0).rounded_full().bg(c(dot_col));
+            }
+            label(
+                ui,
+                type_scale::SUB,
+                if active {
+                    p.on_primary_container
+                } else {
+                    p.text_secondary
+                },
+                text,
+            )
+            .font_weight(weight(if active { 600 } else { 500 }))
+            .tabular_nums(true)
+            .truncate();
+        });
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
+}
+
+fn render_unreachable_remote_nodes_strip(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    nodes: &[&RemoteQuotaNodeStatus],
+    hide_accounts: bool,
+    loading: bool,
+    actions: &mut UsageOverviewActions,
+) {
+    surface_card(ui, p)
+        .px(16.0)
+        .py(12.0)
+        .border(1.0, c_alpha(p.warn, if p.is_dark() { 0.36 } else { 0.28 }))
+        .show(|ui| {
+            ui.row()
+                .w_fill()
+                .min_w(0.0)
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(6.0).show(|ui| {
+                        for node in nodes {
+                            let raw_name = resolve_remote_node_label(
+                                Some(node.node_name.as_str()),
+                                &node.node_id,
+                            );
+                            let masked_name = mask_account(&raw_name, hide_accounts);
+                            let err = node
+                                .error
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("远程节点不可达");
+                            ui.row()
+                                .w_fill()
+                                .min_w(0.0)
+                                .items_center()
+                                .gap(8.0)
+                                .show(|ui| {
+                                    ui.icon(IconName::Warning).size(14.0).text_color(c(p.warn));
+                                    subtle_pill(ui, p, &masked_name);
+                                    label(ui, type_scale::SUB, p.text_secondary, err)
+                                        .w_fill()
+                                        .line_clamp(2);
+                                });
+                        }
+                    });
+                    if ui.button("重试").outline().disabled(loading).clicked() {
+                        actions.refresh_quotas = true;
+                    }
+                });
+        });
+}
+
 pub struct QuotaSectionCtx {
     pub sidebar_pref_collapsed: bool,
     pub hide_accounts: bool,
@@ -120,19 +346,23 @@ pub fn render_provider_quota_section(
 
     let ordered_all =
         live.prefs
-            .order_and_filter_quota_items(visible_quota_entries(resp), true, |e| {
-                (&e.plugin_id, &e.provider_id)
+            .order_and_filter_quota_items_scoped(visible_quota_entries(resp), true, |e| {
+                (e.node_id.as_deref(), &e.plugin_id, &e.provider_id)
             });
     let hidden_count = ordered_all
         .iter()
         .filter(|e| {
-            live.prefs
-                .is_quota_provider_hidden(&e.plugin_id, &e.provider_id)
+            live.prefs.is_quota_provider_hidden_scoped(
+                e.node_id.as_deref(),
+                &e.plugin_id,
+                &e.provider_id,
+            )
         })
         .count();
     let ordered_len = ordered_all.len();
     let unconfigured = actionable_unconfigured_quotas(resp, &live.keypools);
-    if ordered_len == 0 && unconfigured.is_empty() {
+    let has_unreachable_remote = resp.remote_nodes.iter().any(|n| !n.reachable);
+    if ordered_len == 0 && unconfigured.is_empty() && !has_unreachable_remote {
         empty_state_card(
             ui,
             p,
@@ -165,23 +395,73 @@ pub fn render_provider_quota_section(
     let all_keys: Vec<String> = if manage_mode {
         ordered_all
             .iter()
-            .map(|e| quota_provider_key(&e.plugin_id, &e.provider_id))
+            .map(|e| scoped_quota_provider_key(e.node_id.as_deref(), &e.plugin_id, &e.provider_id))
             .collect()
     } else {
         vec![]
     };
-    let visible: Vec<&ProviderQuotaEntry> = if manage_mode {
-        ordered_all
+    let base_visible: Vec<&ProviderQuotaEntry> = if manage_mode {
+        ordered_all.clone()
     } else {
         ordered_all
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|e| {
-                !live
-                    .prefs
-                    .is_quota_provider_hidden(&e.plugin_id, &e.provider_id)
+                !live.prefs.is_quota_provider_hidden_scoped(
+                    e.node_id.as_deref(),
+                    &e.plugin_id,
+                    &e.provider_id,
+                )
             })
             .collect()
     };
+
+    let show_source_filter = live.active_workspace.is_local() && has_remote_quota_sources(resp);
+    let remote_sources = if show_source_filter {
+        collect_remote_quota_sources(resp, &base_visible)
+    } else {
+        Vec::new()
+    };
+    let raw_source_filter = ui.local("usage-quota-source-filter", String::new);
+    let mut source_filter =
+        normalize_quota_source_filter(&raw_source_filter, show_source_filter, &remote_sources);
+
+    let total_count = base_visible.len();
+    let local_count = base_visible.iter().filter(|e| e.node_id.is_none()).count();
+    let visible: Vec<&ProviderQuotaEntry> = base_visible
+        .into_iter()
+        .filter(|e| matches_quota_source_filter(e.node_id.as_deref(), &source_filter))
+        .collect();
+    let visible_keys: Vec<String> = if manage_mode {
+        visible
+            .iter()
+            .map(|e| scoped_quota_provider_key(e.node_id.as_deref(), &e.plugin_id, &e.provider_id))
+            .collect()
+    } else {
+        vec![]
+    };
+    let filtered_unconfigured: Vec<&ProviderQuotaEntry> =
+        if matches_quota_source_filter(None, &source_filter) {
+            unconfigured
+        } else {
+            vec![]
+        };
+    let hidden_in_source = ordered_all
+        .iter()
+        .filter(|e| {
+            matches_quota_source_filter(e.node_id.as_deref(), &source_filter)
+                && live.prefs.is_quota_provider_hidden_scoped(
+                    e.node_id.as_deref(),
+                    &e.plugin_id,
+                    &e.provider_id,
+                )
+        })
+        .count();
+    let unreachable_nodes: Vec<&RemoteQuotaNodeStatus> = resp
+        .remote_nodes
+        .iter()
+        .filter(|n| !n.reachable && matches_remote_node_filter(&n.node_id, &source_filter))
+        .collect();
     let cols = compute_usage_grid_cols(ui.window_size().0, sidebar_pref_collapsed);
 
     ui.column().w_fill().gap(12.0).show(|ui| {
@@ -213,7 +493,56 @@ pub fn render_provider_quota_section(
                 }
             });
         });
-        if !manage_mode && visible.is_empty() && hidden_count > 0 {
+        if show_source_filter {
+            ui.row()
+                .w_fill()
+                .flex_wrap()
+                .items_center()
+                .gap(6.0)
+                .show(|ui| {
+                    if render_source_filter_pill(
+                        ui,
+                        p,
+                        &format!("全部 ({total_count})"),
+                        source_filter.is_empty(),
+                        None,
+                    ) {
+                        source_filter.clear();
+                    }
+                    if render_source_filter_pill(
+                        ui,
+                        p,
+                        &format!("本机 ({local_count})"),
+                        source_filter == "local",
+                        None,
+                    ) {
+                        source_filter = "local".into();
+                    }
+                    for src in &remote_sources {
+                        let masked = mask_account(&src.label, hide_accounts);
+                        if render_source_filter_pill(
+                            ui,
+                            p,
+                            &format!("{masked} ({})", src.count),
+                            source_filter == src.node_id,
+                            src.reachable,
+                        ) {
+                            source_filter = src.node_id.clone();
+                        }
+                    }
+                });
+        }
+        if !unreachable_nodes.is_empty() {
+            render_unreachable_remote_nodes_strip(
+                ui,
+                p,
+                &unreachable_nodes,
+                hide_accounts,
+                live.provider_quotas_loading,
+                actions,
+            );
+        }
+        if !manage_mode && visible.is_empty() && hidden_in_source > 0 {
             surface_card(ui, p).px(16.0).py(12.0).show(|ui| {
                 ui.row()
                     .w_fill()
@@ -227,7 +556,7 @@ pub fn render_provider_quota_section(
                             type_scale::SUB,
                             p.text_secondary,
                             format!(
-                                "已隐藏 {hidden_count} 个供应商额度卡片（主窗口与托盘小窗同步生效）"
+                                "已隐藏 {hidden_in_source} 个供应商额度卡片（主窗口与托盘小窗同步生效）"
                             ),
                         );
                         ui.row().items_center().gap(8.0).show(|ui| {
@@ -241,14 +570,18 @@ pub fn render_provider_quota_section(
                     });
             });
         }
-        if !visible.is_empty() || !unconfigured.is_empty() {
-            let visible_len = visible.len();
+        if !visible.is_empty() || !filtered_unconfigured.is_empty() {
             ui.grid_cols(cols)
                 .w_fill()
                 .gap(size::GRID_GAP)
                 .items_stretch()
                 .show(|ui| {
                     for (idx, entry) in visible.into_iter().enumerate() {
+                        let (up_delta, down_delta) = if manage_mode {
+                            compute_filtered_move_deltas(&all_keys, &visible_keys, idx)
+                        } else {
+                            (None, None)
+                        };
                         render_quota_card(
                             ui,
                             p,
@@ -256,7 +589,8 @@ pub fn render_provider_quota_section(
                             entry,
                             QuotaCardCtx {
                                 idx,
-                                visible_len,
+                                up_delta,
+                                down_delta,
                                 hide_accounts,
                                 manage_mode,
                                 now_secs,
@@ -265,12 +599,27 @@ pub fn render_provider_quota_section(
                             actions,
                         );
                     }
-                    for entry in unconfigured {
+                    for entry in filtered_unconfigured {
                         render_unconfigured_quota_card(ui, p, live, entry, hide_accounts, actions);
                     }
                 });
+        } else if unreachable_nodes.is_empty() && hidden_in_source == 0 {
+            surface_card(ui, p).px(16.0).py(14.0).show(|ui| {
+                label(
+                    ui,
+                    type_scale::SUB,
+                    p.text_secondary,
+                    "当前来源暂无可显示的供应商额度。",
+                );
+            });
         }
     });
+
+    if source_filter != raw_source_filter {
+        ui.local_mut("usage-quota-source-filter", String::new, |s| {
+            *s = source_filter
+        });
+    }
 }
 
 fn is_noise_account_status(raw: &str) -> bool {
@@ -345,6 +694,7 @@ struct QuotaHeaderText<'a> {
     title: &'a str,
     subtitle: &'a str,
     title_color: u32,
+    node_badge: Option<&'a str>,
 }
 
 #[inline(never)]
@@ -376,9 +726,22 @@ fn render_quota_card_header_dyn(
                 .show(|ui| {
                     plugin_icon_badge(ui, p, icon_svg, IconName::Cpu, 24.0);
                     ui.column().w_fill().min_w(0.0).gap(2.0).show(|ui| {
-                        label(ui, type_scale::GROUP, header.title_color, header.title)
-                            .w_fill()
-                            .truncate();
+                        if let Some(node_badge) = header.node_badge {
+                            ui.row()
+                                .w_fill()
+                                .min_w(0.0)
+                                .items_center()
+                                .gap(6.0)
+                                .show(|ui| {
+                                    label(ui, type_scale::GROUP, header.title_color, header.title)
+                                        .truncate();
+                                    subtle_pill(ui, p, node_badge);
+                                });
+                        } else {
+                            label(ui, type_scale::GROUP, header.title_color, header.title)
+                                .w_fill()
+                                .truncate();
+                        }
                         label(ui, type_scale::CAPTION, p.text_tertiary, header.subtitle)
                             .w_fill()
                             .tabular_nums(true)
@@ -402,7 +765,8 @@ fn render_quota_card_header(
 
 pub struct QuotaCardCtx<'a> {
     pub idx: usize,
-    pub visible_len: usize,
+    pub up_delta: Option<isize>,
+    pub down_delta: Option<isize>,
     pub hide_accounts: bool,
     pub manage_mode: bool,
     pub now_secs: u64,
@@ -417,9 +781,11 @@ pub fn render_quota_card(
     ctx: QuotaCardCtx<'_>,
     actions: &mut UsageOverviewActions,
 ) {
-    let is_hidden = live
-        .prefs
-        .is_quota_provider_hidden(&entry.plugin_id, &entry.provider_id);
+    let is_hidden = live.prefs.is_quota_provider_hidden_scoped(
+        entry.node_id.as_deref(),
+        &entry.plugin_id,
+        &entry.provider_id,
+    );
     let raw_title = if entry.label.trim().is_empty() {
         entry.provider_id.as_str()
     } else {
@@ -427,6 +793,15 @@ pub fn render_quota_card(
     };
     let title = mask_account(raw_title, ctx.hide_accounts);
     let subtitle = build_quota_subtitle(entry, raw_title, ctx.hide_accounts);
+    let remote_node_id = entry
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let remote_node_label = remote_node_id.map(|nid| {
+        let raw_node = resolve_remote_node_label(entry.node_name.as_deref(), nid);
+        mask_account(&raw_node, ctx.hide_accounts)
+    });
     let (_, tier_label) = match entry.status {
         ProviderQuotaStatus::Ok => entry.quota.as_ref().map_or((Status::Ok, None), |s| {
             quota_snapshot_status_and_tier(s, ctx.hide_accounts)
@@ -438,162 +813,223 @@ pub fn render_quota_card(
         .then(|| entry.quota.as_ref().and_then(format_quota_balance))
         .flatten();
     let is_refreshing = live.provider_quotas_loading
-        || live
-            .provider_quotas_refreshing
-            .contains(&(entry.plugin_id.clone(), entry.provider_id.clone()));
+        || live.provider_quotas_refreshing.contains(&(
+            entry.node_id.clone(),
+            entry.plugin_id.clone(),
+            entry.provider_id.clone(),
+        ));
 
-    ui.key(("quota-card", &entry.plugin_id, &entry.provider_id), |ui| {
-        surface_card(ui, p)
-            .w_fill()
-            .h_fill()
-            .min_w(0.0)
-            .p(16.0)
-            .gap(12.0)
-            .hover(|s| s.bg(state_layer_hover(p, false)))
-            .when(is_hidden, |c| c.opacity(0.62))
-            .justify_between()
-            .show(|ui| {
-                ui.column().w_fill().min_w(0.0).gap(12.0).show(|ui| {
-                    render_quota_card_header(
-                        ui,
-                        p,
-                        live,
-                        entry,
-                        QuotaHeaderText {
-                            title: &title,
-                            subtitle: &subtitle,
-                            title_color: if is_hidden {
-                                p.text_secondary
-                            } else {
-                                p.text_primary
+    ui.key(
+        (
+            "quota-card",
+            entry.node_id.as_deref().unwrap_or("local"),
+            &entry.plugin_id,
+            &entry.provider_id,
+        ),
+        |ui| {
+            surface_card(ui, p)
+                .w_fill()
+                .h_fill()
+                .min_w(0.0)
+                .p(16.0)
+                .gap(12.0)
+                .hover(|s| s.bg(state_layer_hover(p, false)))
+                .when(is_hidden, |c| c.opacity(0.62))
+                .justify_between()
+                .show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(12.0).show(|ui| {
+                        render_quota_card_header(
+                            ui,
+                            p,
+                            live,
+                            entry,
+                            QuotaHeaderText {
+                                title: &title,
+                                subtitle: &subtitle,
+                                title_color: if is_hidden {
+                                    p.text_secondary
+                                } else {
+                                    p.text_primary
+                                },
+                                node_badge: remote_node_label.as_deref(),
                             },
-                        },
-                        |ui| {
-                            if is_hidden {
-                                status_pill(ui, p, Status::Idle, "已隐藏");
-                            } else if entry.status == ProviderQuotaStatus::Error {
-                                status_pill(ui, p, Status::Error, "查询失败");
-                            }
-                            if !ctx.manage_mode {
-                                if is_refreshing {
-                                    ui.row().size(28.0, 28.0).center().show(|ui| {
-                                        ui.spinner().size(13.0);
-                                    });
-                                } else if ui
-                                    .button("刷新")
-                                    .icon(IconName::Refresh)
-                                    .ghost()
-                                    .icon_only()
-                                    .tooltip("单独刷新该供应商额度")
-                                    .clicked()
-                                {
-                                    actions.refresh_single_quota =
-                                        Some((entry.plugin_id.clone(), entry.provider_id.clone()));
+                            |ui| {
+                                if is_hidden {
+                                    status_pill(ui, p, Status::Idle, "已隐藏");
+                                } else if entry.status == ProviderQuotaStatus::Error {
+                                    status_pill(ui, p, Status::Error, "查询失败");
                                 }
-                                if ui
-                                    .button("管理")
-                                    .icon(IconName::Settings)
-                                    .ghost()
-                                    .icon_only()
-                                    .tooltip("前往模型供应商管理")
-                                    .clicked()
+                                if !ctx.manage_mode {
+                                    if is_refreshing {
+                                        ui.row().size(28.0, 28.0).center().show(|ui| {
+                                            ui.spinner().size(13.0);
+                                        });
+                                    } else {
+                                        let refresh_tip = match remote_node_label.as_deref() {
+                                            Some(node_label) => {
+                                                format!("单独刷新「{node_label}」该供应商额度")
+                                            }
+                                            None => "单独刷新该供应商额度".into(),
+                                        };
+                                        if ui
+                                            .button("刷新")
+                                            .icon(IconName::Refresh)
+                                            .ghost()
+                                            .icon_only()
+                                            .tooltip(refresh_tip)
+                                            .clicked()
+                                        {
+                                            actions.refresh_single_quota = Some((
+                                                entry.node_id.clone(),
+                                                entry.plugin_id.clone(),
+                                                entry.provider_id.clone(),
+                                            ));
+                                        }
+                                    }
+                                    if let Some(nid) = remote_node_id {
+                                        let node_label =
+                                            remote_node_label.as_deref().unwrap_or(nid);
+                                        let manageable = live
+                                            .workspace_servers
+                                            .iter()
+                                            .any(|s| s.id == nid && s.manageable);
+                                        let settings_tip = if manageable {
+                                            format!("切换到「{node_label}」管理该供应商")
+                                        } else {
+                                            format!("查看「{node_label}」远程节点详情")
+                                        };
+                                        if ui
+                                            .button("管理")
+                                            .icon(IconName::Settings)
+                                            .ghost()
+                                            .icon_only()
+                                            .tooltip(settings_tip)
+                                            .clicked()
+                                        {
+                                            actions.quota_setup_action = Some(if manageable {
+                                                QuotaSetupAction::SwitchRemoteProvider {
+                                                    node_id: nid.to_string(),
+                                                    provider_id: entry.provider_id.clone(),
+                                                }
+                                            } else {
+                                                QuotaSetupAction::GotoProvider(format!(
+                                                    "peer::{nid}"
+                                                ))
+                                            });
+                                        }
+                                    } else if ui
+                                        .button("管理")
+                                        .icon(IconName::Settings)
+                                        .ghost()
+                                        .icon_only()
+                                        .tooltip("前往模型供应商管理")
+                                        .clicked()
+                                    {
+                                        actions.quota_setup_action =
+                                            Some(QuotaSetupAction::GotoProvider(
+                                                entry.provider_id.clone(),
+                                            ));
+                                    }
+                                }
+                            },
+                        );
+                        match entry.status {
+                            ProviderQuotaStatus::Ok => {
+                                if let Some(snap) = &entry.quota
+                                    && !render_quota_card_body(
+                                        ui,
+                                        p,
+                                        snap,
+                                        balance.as_deref(),
+                                        ctx.now_secs,
+                                    )
                                 {
-                                    actions.quota_setup_action = Some(
-                                        QuotaSetupAction::GotoProvider(entry.provider_id.clone()),
+                                    label(
+                                        ui,
+                                        type_scale::CAPTION,
+                                        p.text_tertiary,
+                                        "当前套餐与账户状态正常",
                                     );
                                 }
                             }
-                        },
-                    );
-                    match entry.status {
-                        ProviderQuotaStatus::Ok => {
-                            if let Some(snap) = &entry.quota
-                                && !render_quota_card_body(
-                                    ui,
-                                    p,
-                                    snap,
-                                    balance.as_deref(),
-                                    ctx.now_secs,
-                                )
-                            {
-                                label(
-                                    ui,
-                                    type_scale::CAPTION,
-                                    p.text_tertiary,
-                                    "当前套餐与账户状态正常",
-                                );
+                            ProviderQuotaStatus::Error => {
+                                let err = entry
+                                    .message
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("查询该供应商额度失败，请稍后重试。");
+                                label(ui, type_scale::SUB, p.error, err)
+                                    .w_fill()
+                                    .line_clamp(3);
                             }
+                            _ => {}
                         }
-                        ProviderQuotaStatus::Error => {
-                            let err = entry
-                                .message
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("查询该供应商额度失败，请稍后重试。");
-                            label(ui, type_scale::SUB, p.error, err)
+                    });
+                    if ctx.manage_mode {
+                        ui.column().w_fill().min_w(0.0).gap(10.0).show(|ui| {
+                            hairline_h(ui, p);
+                            ui.row()
                                 .w_fill()
-                                .line_clamp(3);
-                        }
-                        _ => {}
-                    }
-                });
-                if ctx.manage_mode {
-                    ui.column().w_fill().min_w(0.0).gap(10.0).show(|ui| {
-                        hairline_h(ui, p);
-                        ui.row()
-                            .w_fill()
-                            .min_w(0.0)
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(8.0)
-                            .show(|ui| {
-                                ui.row().items_center().gap(6.0).show(|ui| {
-                                    mono_chip(ui, p, format!("#{}", ctx.idx + 1));
-                                    if let Some(tier) = &tier_label {
-                                        subtle_pill(ui, p, tier);
-                                    }
-                                });
-                                ui.row().flex_wrap().items_center().gap(4.0).show(|ui| {
-                                    for (lbl, disabled, delta) in [
-                                        ("上移", ctx.idx == 0, -1isize),
-                                        ("下移", ctx.idx + 1 >= ctx.visible_len, 1isize),
-                                    ] {
-                                        if ui.button(lbl).ghost().disabled(disabled).clicked() {
+                                .min_w(0.0)
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(8.0)
+                                .show(|ui| {
+                                    ui.row().items_center().gap(6.0).show(|ui| {
+                                        mono_chip(ui, p, format!("#{}", ctx.idx + 1));
+                                        if let Some(tier) = &tier_label {
+                                            subtle_pill(ui, p, tier);
+                                        }
+                                    });
+                                    ui.row().flex_wrap().items_center().gap(4.0).show(|ui| {
+                                        for (lbl, delta_opt) in
+                                            [("上移", ctx.up_delta), ("下移", ctx.down_delta)]
+                                        {
+                                            if ui
+                                                .button(lbl)
+                                                .ghost()
+                                                .disabled(delta_opt.is_none())
+                                                .clicked()
+                                                && let Some(delta) = delta_opt
+                                            {
+                                                actions.quota_display_action =
+                                                    Some(QuotaDisplayAction::Move {
+                                                        all_keys: ctx.all_keys.to_vec(),
+                                                        key: scoped_quota_provider_key(
+                                                            entry.node_id.as_deref(),
+                                                            &entry.plugin_id,
+                                                            &entry.provider_id,
+                                                        ),
+                                                        delta,
+                                                    });
+                                            }
+                                        }
+                                        let btn = ui.button(if is_hidden {
+                                            "恢复显示"
+                                        } else {
+                                            "隐藏"
+                                        });
+                                        if if is_hidden {
+                                            btn.outline().clicked()
+                                        } else {
+                                            btn.ghost().clicked()
+                                        } {
                                             actions.quota_display_action =
-                                                Some(QuotaDisplayAction::Move {
-                                                    all_keys: ctx.all_keys.to_vec(),
-                                                    key: quota_provider_key(
-                                                        &entry.plugin_id,
-                                                        &entry.provider_id,
-                                                    ),
-                                                    delta,
+                                                Some(QuotaDisplayAction::ToggleHide {
+                                                    node_id: entry.node_id.clone(),
+                                                    plugin_id: entry.plugin_id.clone(),
+                                                    provider_id: entry.provider_id.clone(),
                                                 });
                                         }
-                                    }
-                                    let btn = ui.button(if is_hidden {
-                                        "恢复显示"
-                                    } else {
-                                        "隐藏"
                                     });
-                                    if if is_hidden {
-                                        btn.outline().clicked()
-                                    } else {
-                                        btn.ghost().clicked()
-                                    } {
-                                        actions.quota_display_action =
-                                            Some(QuotaDisplayAction::ToggleHide {
-                                                plugin_id: entry.plugin_id.clone(),
-                                                provider_id: entry.provider_id.clone(),
-                                            });
-                                    }
                                 });
-                            });
-                    });
-                }
-            });
-    });
+                        });
+                    }
+                });
+        },
+    );
 }
 
 pub fn render_quota_card_body(
@@ -778,6 +1214,7 @@ pub fn render_unconfigured_quota_card(
                                 title: &title,
                                 subtitle: &entry.provider_id,
                                 title_color: p.text_primary,
+                                node_badge: None,
                             },
                             |ui| status_pill(ui, p, Status::Warn, "待配置"),
                         );
@@ -813,4 +1250,175 @@ pub fn render_unconfigured_quota_card(
                 });
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use desktop_model::prefs::DesktopPrefs;
+
+    fn sample_entry(
+        node_id: Option<&str>,
+        node_name: Option<&str>,
+        plugin_id: &str,
+        provider_id: &str,
+    ) -> ProviderQuotaEntry {
+        ProviderQuotaEntry {
+            plugin_id: plugin_id.into(),
+            provider_id: provider_id.into(),
+            label: provider_id.into(),
+            status: ProviderQuotaStatus::Ok,
+            node_id: node_id.map(str::to_string),
+            node_name: node_name.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn has_remote_quota_sources_detects_nodes_or_remote_entries() {
+        let local_only = ProviderQuotaResponse {
+            fetched_at: 1,
+            entries: vec![sample_entry(None, None, "p1", "openai")],
+            remote_nodes: vec![],
+        };
+        assert!(!has_remote_quota_sources(&local_only));
+
+        let with_node_status = ProviderQuotaResponse {
+            fetched_at: 1,
+            entries: vec![],
+            remote_nodes: vec![RemoteQuotaNodeStatus {
+                node_id: "hk".into(),
+                node_name: "香港节点".into(),
+                reachable: false,
+                fetched_at: 1,
+                error: Some("timeout".into()),
+                ..Default::default()
+            }],
+        };
+        assert!(has_remote_quota_sources(&with_node_status));
+
+        let with_remote_entry = ProviderQuotaResponse {
+            fetched_at: 1,
+            entries: vec![sample_entry(Some("us"), Some("美西"), "p1", "openai")],
+            remote_nodes: vec![],
+        };
+        assert!(has_remote_quota_sources(&with_remote_entry));
+    }
+
+    #[test]
+    fn source_filter_collect_normalize_and_matching() {
+        let resp = ProviderQuotaResponse {
+            fetched_at: 10,
+            entries: vec![
+                sample_entry(None, None, "p1", "openai"),
+                sample_entry(Some("hk"), Some("香港节点"), "p1", "openai"),
+                sample_entry(Some("hk"), Some("香港节点"), "p2", "claude"),
+                sample_entry(Some("sg"), Some("  "), "p1", "gemini"),
+            ],
+            remote_nodes: vec![
+                RemoteQuotaNodeStatus {
+                    node_id: "hk".into(),
+                    node_name: " 香港节点 ".into(),
+                    reachable: true,
+                    fetched_at: 10,
+                    error: None,
+                    ..Default::default()
+                },
+                RemoteQuotaNodeStatus {
+                    node_id: "jp".into(),
+                    node_name: "".into(),
+                    reachable: false,
+                    fetched_at: 10,
+                    error: Some("connection refused".into()),
+                    ..Default::default()
+                },
+            ],
+        };
+
+        let all_refs: Vec<&ProviderQuotaEntry> = resp.entries.iter().collect();
+        let sources = collect_remote_quota_sources(&resp, &all_refs);
+        assert_eq!(
+            sources,
+            vec![
+                QuotaSourceOption {
+                    node_id: "hk".into(),
+                    label: "香港节点".into(),
+                    count: 2,
+                    reachable: Some(true),
+                },
+                QuotaSourceOption {
+                    node_id: "jp".into(),
+                    label: "jp".into(),
+                    count: 0,
+                    reachable: Some(false),
+                },
+                QuotaSourceOption {
+                    node_id: "sg".into(),
+                    label: "sg".into(),
+                    count: 1,
+                    reachable: None,
+                },
+            ]
+        );
+
+        assert_eq!(normalize_quota_source_filter("", true, &sources), "");
+        assert_eq!(
+            normalize_quota_source_filter("local", true, &sources),
+            "local"
+        );
+        assert_eq!(normalize_quota_source_filter("hk", true, &sources), "hk");
+        assert_eq!(
+            normalize_quota_source_filter("gone-node", true, &sources),
+            ""
+        );
+        assert_eq!(normalize_quota_source_filter("hk", false, &sources), "");
+
+        assert!(matches_quota_source_filter(None, ""));
+        assert!(matches_quota_source_filter(Some("hk"), ""));
+        assert!(matches_quota_source_filter(None, "local"));
+        assert!(!matches_quota_source_filter(Some("hk"), "local"));
+        assert!(!matches_quota_source_filter(None, "hk"));
+        assert!(matches_quota_source_filter(Some("hk"), "hk"));
+        assert!(!matches_quota_source_filter(Some("jp"), "hk"));
+
+        assert!(matches_remote_node_filter("jp", ""));
+        assert!(!matches_remote_node_filter("jp", "local"));
+        assert!(matches_remote_node_filter("jp", "jp"));
+        assert!(!matches_remote_node_filter("jp", "hk"));
+    }
+
+    #[test]
+    fn filtered_move_deltas_preserve_global_order() {
+        let all_keys = vec![
+            "p1/local-a".to_string(),
+            "peer:hk/p1/openai".to_string(),
+            "p2/local-b".to_string(),
+            "peer:hk/p2/claude".to_string(),
+        ];
+        let hk_visible = vec![
+            "peer:hk/p1/openai".to_string(),
+            "peer:hk/p2/claude".to_string(),
+        ];
+
+        assert_eq!(
+            compute_filtered_move_deltas(&all_keys, &hk_visible, 0),
+            (None, Some(2))
+        );
+        assert_eq!(
+            compute_filtered_move_deltas(&all_keys, &hk_visible, 1),
+            (Some(-2), None)
+        );
+
+        let mut prefs = DesktopPrefs::default();
+        assert!(prefs.move_quota_provider(&all_keys, "peer:hk/p2/claude", -2));
+        assert_eq!(
+            prefs.quota_provider_order,
+            vec![
+                "p1/local-a",
+                "peer:hk/p2/claude",
+                "peer:hk/p1/openai",
+                "p2/local-b",
+            ]
+        );
+    }
 }

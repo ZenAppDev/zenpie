@@ -20,7 +20,7 @@ use super::commands::{CommandFlow, dispatch_command};
 use super::plugin_sync::{
     ModelsFreshStamp, PluginSyncContext, push_plugins_local, spawn_ensure_provider_models_fresh,
 };
-use super::quota_cache::{QuotaFetchStamp, spawn_quota_refresh};
+use super::quota_cache::{QuotaFetchStamp, invalidate_quota_stamp, spawn_quota_refresh};
 use super::remote::{
     RemoteHealthEntry, build_workspace_summaries, resolve_reachable_inference_url,
     spawn_initial_managed_probes,
@@ -59,7 +59,9 @@ pub fn classify_sse_event(event: &str) -> SseAction {
         "logs.changed" => SseAction::Logs,
         "storage.changed" => SseAction::Storage,
         "observer.health_changed" | "pipeline.updated" | "protocol.updated" => SseAction::Pipeline,
-        "peer.state_changed" | "peer.catalog_changed" => SseAction::Peers,
+        "peer.state_changed" | "peer.catalog_changed" | "workspace.nodes_changed" => {
+            SseAction::Peers
+        }
         "ota.updated" => SseAction::Ota,
         "ota.applying" => SseAction::OtaApplying,
         "hello" | "resync" => SseAction::Full {
@@ -482,6 +484,7 @@ pub async fn run(
         (Arc::clone(&rt.workspace_gen), init_gen),
         false,
         false,
+        rt.active_workspace.is_local(),
     );
     let _ = tx.send(Update::LogFiles(
         load_workspace_log_files(&rt.admin, Some(&rt.dirs.logs)).await,
@@ -686,6 +689,7 @@ pub async fn run(
                         if !throttled && rt.pending_monitor_task.is_none() {
                             rt.last_monitor_at = Some(now);
                             let ws_gen = rt.current_gen();
+                            let is_local = rt.active_workspace.is_local();
                             let (admin, trace_nodes) = (rt.admin.clone(), rt.trace_nodes_slice().to_vec());
                             let (tx_c, bg_tx, q_in, q_last, wgen) = (
                                 tx.clone(),
@@ -697,7 +701,7 @@ pub async fn run(
                             rt.pending_monitor_task = Some(tokio::spawn(async move {
                                 let ids = push_monitor_views(&admin, &trace_nodes, &tx_c).await;
                                 if wgen.load(Ordering::Acquire) == ws_gen {
-                                    spawn_quota_refresh(admin, tx_c, q_in, q_last, (wgen, ws_gen), false, false);
+                                    spawn_quota_refresh(admin, tx_c, q_in, q_last, (wgen, ws_gen), false, false, is_local);
                                     let _ = bg_tx.send(BgWorkerMsg::MonitorFinished { ws_gen, active_inflight: ids });
                                 }
                             }));
@@ -723,6 +727,17 @@ pub async fn run(
                             rt.refresh_local_peers().await;
                             let _ = tx.send(Update::Peers(rt.local_peers.clone()));
                             rt.emit_workspace_state(tx);
+                            invalidate_quota_stamp(&rt.last_quota_fetch);
+                            spawn_quota_refresh(
+                                rt.admin.clone(),
+                                tx.clone(),
+                                Arc::clone(&rt.quota_in_flight),
+                                Arc::clone(&rt.last_quota_fetch),
+                                (Arc::clone(&rt.workspace_gen), rt.current_gen()),
+                                false,
+                                false,
+                                true,
+                            );
                         } else if let Ok(peers) = rt.admin.peers().await {
                             let _ = tx.send(Update::Peers(peers));
                         }
@@ -773,4 +788,19 @@ pub async fn run(
 
     drain_pending_shutdown_commands(&rt.config_dir, &mut commands);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_sse_event_routes_peer_and_workspace_node_events_to_peers() {
+        assert_eq!(classify_sse_event("peer.state_changed"), SseAction::Peers);
+        assert_eq!(classify_sse_event("peer.catalog_changed"), SseAction::Peers);
+        assert_eq!(
+            classify_sse_event("workspace.nodes_changed"),
+            SseAction::Peers
+        );
+    }
 }

@@ -1,13 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use deser::Deserialize;
 use zenpie_api::{
     FEDERATION_PROTOCOL_VERSION, FederationCatalog, FederationMcpService, FederationMcpTool,
     FederationModel, McpServerToolInfo, ModelProviderOrigin, NetworkZone, PeerHealth,
-    ProviderModelFetchStatus, ProviderModelItem, ProviderModelLimit, federation_headers,
+    ProviderModelFetchStatus, ProviderModelItem, ProviderModelLimit, ProviderQuotaEntry,
+    ProviderQuotaStatus, RefreshProviderQuotaRequest, federation_headers,
 };
 use zenpie_core::config::{GatewayConfig, ModelPolicyConfig};
 use zenpie_core::router::RouteGroupConfig;
@@ -27,7 +30,7 @@ use crate::gateway::protocol::{normalize_protocol_list, same_protocol};
 use crate::gateway::provider_models::{
     active_provider_plugins, has_configured_key, normalize_effort_list,
 };
-use crate::gateway::{Json, Shared};
+use crate::gateway::{Json, Query, Shared};
 
 #[derive(Debug, Clone)]
 struct LocalModelEntry {
@@ -759,12 +762,117 @@ pub(super) async fn federation_catalog(
         zone: NetworkZone::parse_lossy(&cfg.zone),
         env: cfg.env.clone(),
         revision: s.revision(),
-        capabilities: vec!["inference".into(), "mcp".into(), "catalog".into()],
+        capabilities: vec![
+            "inference".into(),
+            "mcp".into(),
+            "catalog".into(),
+            "quota".into(),
+        ],
         models,
         mcp_tools,
         mcp_services,
     };
     attach_request_id(Json(cat).into_response(), &fed.request_id)
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(super) struct FederationQuotaQuery {
+    #[deser(default)]
+    force: bool,
+}
+
+fn sanitize_federation_quota_entry(mut entry: ProviderQuotaEntry) -> ProviderQuotaEntry {
+    if let Some(q) = entry.quota.as_mut() {
+        q.raw = None;
+    }
+    entry.node_id = None;
+    entry.node_name = None;
+    entry.node_zone = None;
+    entry
+}
+
+pub(super) async fn federation_quota(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Query(q): Query<FederationQuotaQuery>,
+) -> Response {
+    let _caller = match authenticate(&s, &headers) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let fed = match check_federation_headers(&s, &headers) {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
+    let now = zenpie_x::now_unix_secs();
+    let mut resp = s
+        .quota_cache
+        .get_or_fetch(true, q.force, now, |held| {
+            crate::gateway::admin::fetch_providers_quota(&s, true, held)
+        })
+        .await;
+    resp.entries = resp
+        .entries
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e.status,
+                ProviderQuotaStatus::Ok | ProviderQuotaStatus::Error
+            )
+        })
+        .map(sanitize_federation_quota_entry)
+        .collect();
+    resp.remote_nodes = Vec::new();
+    attach_request_id(Json(resp).into_response(), &fed.request_id)
+}
+
+pub(super) async fn federation_quota_refresh(
+    State(s): State<Arc<Shared>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let _caller = match authenticate(&s, &headers) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let fed = match check_federation_headers(&s, &headers) {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
+    let req: RefreshProviderQuotaRequest = match zenpie_x::json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => {
+            return attach_request_id(
+                super::auth::error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    format!("请求体 JSON 格式错误：{e}"),
+                ),
+                &fed.request_id,
+            );
+        }
+    };
+    let plugin_id = req.plugin_id.trim().to_string();
+    let provider_id = req.provider_id.trim().to_string();
+    if plugin_id.is_empty() || provider_id.is_empty() {
+        return attach_request_id(
+            super::auth::error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "plugin_id 与 provider_id 不能为空",
+            ),
+            &fed.request_id,
+        );
+    }
+    let now = zenpie_x::now_unix_secs();
+    let entry = s
+        .quota_cache
+        .refresh_single(&plugin_id, &provider_id, now, || {
+            crate::gateway::admin::fetch_single_provider_quota(&s, &plugin_id, &provider_id)
+        })
+        .await;
+    let sanitized = sanitize_federation_quota_entry(entry);
+    attach_request_id(Json(sanitized).into_response(), &fed.request_id)
 }
 
 fn attach_limit_and_translated(

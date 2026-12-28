@@ -6,6 +6,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use zenpie_api::{
     PROVIDER_QUOTA_TTL_SECS, ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaStatus,
+    RemoteQuotaNodeStatus,
 };
 use zenpie_x::{SingleFlight, now_unix_secs};
 
@@ -44,6 +45,13 @@ struct CachedQuota {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct CachedRemoteQuota {
+    pub(crate) cached_at: u64,
+    pub(crate) fetched_at: u64,
+    pub(crate) entries: Vec<ProviderQuotaEntry>,
+}
+
+#[derive(Debug, Clone)]
 struct QuotaBackoff {
     until: u64,
     misses: u32,
@@ -55,12 +63,15 @@ pub(crate) struct ProviderQuotaCache {
     ttl_secs: u64,
     configured: Mutex<Option<CachedQuota>>,
     all: Mutex<Option<CachedQuota>>,
+    remotes: Mutex<BTreeMap<String, CachedRemoteQuota>>,
     backoffs: Mutex<BTreeMap<QuotaProviderKey, QuotaBackoff>>,
     last_accessed_secs: AtomicU64,
     generation: AtomicU64,
+    remote_generation: AtomicU64,
     wake: Notify,
     flights: SingleFlight<ProviderQuotaResponse>,
     single_flights: SingleFlight<ProviderQuotaEntry>,
+    remote_flights: SingleFlight<(Vec<ProviderQuotaEntry>, RemoteQuotaNodeStatus)>,
 }
 
 impl Default for ProviderQuotaCache {
@@ -75,12 +86,15 @@ impl ProviderQuotaCache {
             ttl_secs,
             configured: Mutex::new(None),
             all: Mutex::new(None),
+            remotes: Mutex::new(BTreeMap::new()),
             backoffs: Mutex::new(BTreeMap::new()),
             last_accessed_secs: AtomicU64::new(0),
             generation: AtomicU64::new(0),
+            remote_generation: AtomicU64::new(0),
             wake: Notify::new(),
             flights: SingleFlight::default(),
             single_flights: SingleFlight::default(),
+            remote_flights: SingleFlight::default(),
         }
     }
 
@@ -98,9 +112,131 @@ impl ProviderQuotaCache {
 
     pub(crate) fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
+        self.remote_generation.fetch_add(1, Ordering::AcqRel);
         *lock(&self.configured) = None;
         *lock(&self.all) = None;
+        lock(&self.remotes).clear();
         self.notify_activity();
+    }
+
+    pub(crate) fn invalidate_remote(&self, node_id: &str) {
+        self.remote_generation.fetch_add(1, Ordering::AcqRel);
+        lock(&self.remotes).remove(node_id);
+    }
+
+    pub(crate) fn remote_generation(&self) -> u64 {
+        self.remote_generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn get_remote_fresh(&self, node_id: &str, now: u64) -> Option<CachedRemoteQuota> {
+        let guard = lock(&self.remotes);
+        let entry = guard.get(node_id)?;
+        if now.saturating_sub(entry.cached_at) < self.ttl_secs {
+            Some(entry.clone())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn get_remote_stale(&self, node_id: &str) -> Option<CachedRemoteQuota> {
+        lock(&self.remotes).get(node_id).cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_local_for_test(
+        &self,
+        configured_only: bool,
+        now: u64,
+        response: ProviderQuotaResponse,
+    ) {
+        *lock(self.slot(configured_only)) = Some(CachedQuota {
+            cached_at: now,
+            ttl_secs: self.ttl_secs,
+            response,
+        });
+    }
+
+    pub(crate) fn store_remote_if_gen(
+        &self,
+        node_id: &str,
+        cached_at: u64,
+        fetched_at: u64,
+        entries: Vec<ProviderQuotaEntry>,
+        expected_gen: u64,
+    ) {
+        if self.remote_generation.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        let mut guard = lock(&self.remotes);
+        if self.remote_generation.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        guard.insert(
+            node_id.to_string(),
+            CachedRemoteQuota {
+                cached_at,
+                fetched_at,
+                entries,
+            },
+        );
+    }
+
+    pub(crate) fn merge_remote_single(
+        &self,
+        node_id: &str,
+        entry: &ProviderQuotaEntry,
+        now: u64,
+        expected_gen: u64,
+    ) {
+        if self.remote_generation.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        let mut guard = lock(&self.remotes);
+        if self.remote_generation.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        let Some(cached) = guard.get_mut(node_id) else {
+            return;
+        };
+        if matches!(
+            entry.status,
+            ProviderQuotaStatus::Ok | ProviderQuotaStatus::Error
+        ) {
+            if let Some(existing) = cached
+                .entries
+                .iter_mut()
+                .find(|e| e.plugin_id == entry.plugin_id && e.provider_id == entry.provider_id)
+            {
+                *existing = entry.clone();
+            } else {
+                cached.entries.push(entry.clone());
+                cached.entries.sort_by(|a, b| {
+                    a.plugin_id
+                        .cmp(&b.plugin_id)
+                        .then_with(|| a.provider_id.cmp(&b.provider_id))
+                });
+            }
+        } else {
+            cached.entries.retain(|e| {
+                !(e.plugin_id == entry.plugin_id && e.provider_id == entry.provider_id)
+            });
+        }
+        cached.fetched_at = cached.fetched_at.max(now);
+    }
+
+    pub(crate) async fn run_remote_flight<F, Fut>(
+        &self,
+        node_id: &str,
+        fetch: F,
+    ) -> Result<(Vec<ProviderQuotaEntry>, RemoteQuotaNodeStatus), String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = (Vec<ProviderQuotaEntry>, RemoteQuotaNodeStatus)>,
+    {
+        let key = format!("quota:remote:{node_id}");
+        self.remote_flights
+            .run_str(&key, async { Ok(fetch().await) })
+            .await
     }
 
     pub(crate) fn get_fresh(
@@ -280,6 +416,7 @@ impl ProviderQuotaCache {
                     response: ProviderQuotaResponse {
                         fetched_at: entry.fetched_at,
                         entries: vec![entry.clone()],
+                        remote_nodes: Vec::new(),
                     },
                     rate_limited: rate_limited
                         .map(|retry_after_ms| RateLimitedQuota {
@@ -310,6 +447,9 @@ impl ProviderQuotaCache {
                 message: Some(msg),
                 latency_ms: 0,
                 fetched_at: now,
+                node_id: None,
+                node_name: None,
+                node_zone: None,
             },
         }
     }
@@ -403,6 +543,7 @@ impl ProviderQuotaCache {
             Err(_) => ProviderQuotaResponse {
                 fetched_at: now,
                 entries: Vec::new(),
+                remote_nodes: Vec::new(),
             },
         }
     }

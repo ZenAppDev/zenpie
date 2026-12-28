@@ -13,7 +13,9 @@ use super::plugin_sync::{
 use super::plugin_ui::{
     handle_plugin_drawer_action, spawn_invoke_plugin_action, spawn_load_plugin_ui,
 };
-use super::quota_cache::{mark_quota_fetched, spawn_quota_refresh, spawn_single_quota_refresh};
+use super::quota_cache::{
+    invalidate_quota_stamp, mark_quota_fetched, spawn_quota_refresh, spawn_single_quota_refresh,
+};
 use super::remote::{
     RemoteHealthEntry, connect_remote_server, handle_probe_managed_server,
     handle_update_remote_server, probe_all_managed_servers, probe_remote_server,
@@ -350,6 +352,17 @@ pub async fn dispatch_command(
                     } else {
                         if rt.active_workspace.is_local() {
                             push_runtime_views(&rt.admin, tx).await;
+                            invalidate_quota_stamp(&rt.last_quota_fetch);
+                            spawn_quota_refresh(
+                                rt.admin.clone(),
+                                tx.clone(),
+                                Arc::clone(&rt.quota_in_flight),
+                                Arc::clone(&rt.last_quota_fetch),
+                                (Arc::clone(&rt.workspace_gen), rt.current_gen()),
+                                false,
+                                false,
+                                true,
+                            );
                         }
                         send_notice(tx, format!("已连接远程服务器「{server_name}」"));
                     }
@@ -386,6 +399,17 @@ pub async fn dispatch_command(
                         rt.emit_workspace_state(tx);
                         if rt.active_workspace.is_local() {
                             push_runtime_views(&rt.admin, tx).await;
+                            invalidate_quota_stamp(&rt.last_quota_fetch);
+                            spawn_quota_refresh(
+                                rt.admin.clone(),
+                                tx.clone(),
+                                Arc::clone(&rt.quota_in_flight),
+                                Arc::clone(&rt.last_quota_fetch),
+                                (Arc::clone(&rt.workspace_gen), rt.current_gen()),
+                                false,
+                                false,
+                                true,
+                            );
                         }
                     }
                     send_notice(tx, format!("已移除远程服务器 {id}"));
@@ -442,9 +466,11 @@ pub async fn dispatch_command(
                 (Arc::clone(&rt.workspace_gen), rt.current_gen()),
                 force,
                 force,
+                rt.active_workspace.is_local(),
             );
         }
         Command::RefreshProviderQuota {
+            node_id,
             plugin_id,
             provider_id,
         } => {
@@ -452,6 +478,7 @@ pub async fn dispatch_command(
                 rt.admin.clone(),
                 tx.clone(),
                 (Arc::clone(&rt.workspace_gen), rt.current_gen()),
+                node_id,
                 plugin_id,
                 provider_id,
             );
@@ -671,6 +698,7 @@ async fn dispatch_hub_command(
     };
     let admin = rt.admin.clone();
     let matrix = rt.matrix.clone();
+    let include_remotes = rt.active_workspace.is_local();
     let quota_stamp = Arc::clone(&rt.last_quota_fetch);
     let wake_slot = rt.wake_slot.clone();
     let tx = tx.clone();
@@ -703,7 +731,9 @@ async fn dispatch_hub_command(
                     });
                 }
                 if cred_mut
-                    && let Ok(quotas) = admin.provider_quotas_configured_with_force(true).await
+                    && let Ok(quotas) = admin
+                        .provider_quotas_configured_with_options(true, include_remotes)
+                        .await
                 {
                     mark_quota_fetched(&quota_stamp, Instant::now());
                     let _ = tx.send(Update::ProviderQuotas(quotas));

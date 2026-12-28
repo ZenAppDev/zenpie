@@ -169,10 +169,12 @@ pub async fn wait_startup_retry_backoff_with_opener(
                     let _ = tx.send(Update::ProviderQuotasLoading(false));
                 }
                 Some(Command::RefreshProviderQuota {
+                    node_id,
                     plugin_id,
                     provider_id,
                 }) => {
                     let _ = tx.send(Update::ProviderQuotaRefreshing {
+                        node_id,
                         plugin_id,
                         provider_id,
                         loading: false,

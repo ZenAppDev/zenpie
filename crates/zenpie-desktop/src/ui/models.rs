@@ -60,11 +60,16 @@ pub struct ModelsWindowState {
 }
 
 impl ModelsWindowState {
-    pub fn focus_provider_for_key_setup(&mut self, plugin_id: String) {
+    pub fn focus_provider_group(&mut self, target_key: String) {
         self.provider_search_query.clear();
         self.location_filter = 0;
-        self.selected_group = Some(plugin_id.clone());
+        self.selected_group = Some(target_key);
         self.provider_modal_open = true;
+        self.pending_open_key_input = None;
+    }
+
+    pub fn focus_provider_for_key_setup(&mut self, plugin_id: String) {
+        self.focus_provider_group(plugin_id.clone());
         self.provider_tab = ProviderDetailTab::Keys;
         self.pending_open_key_input = Some(plugin_id);
     }

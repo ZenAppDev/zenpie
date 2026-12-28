@@ -144,6 +144,8 @@ pub struct TrayAgentItem {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrayQuotaItem {
+    pub node_id: Option<String>,
+    pub node_name: Option<String>,
     pub plugin_id: String,
     pub provider_id: String,
     pub label: String,

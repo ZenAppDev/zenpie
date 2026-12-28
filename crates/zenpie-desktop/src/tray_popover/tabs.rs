@@ -1,4 +1,5 @@
 use crate::ui::components::ContainerDynExt;
+use crate::ui::usage::resolve_remote_node_label;
 use cpui::{Color, Rect, Sizing, Ui};
 use cpui_icons::IconName;
 
@@ -122,8 +123,8 @@ impl TrayPopoverView {
         let ordered =
             self.popup
                 .prefs
-                .order_and_filter_quota_items(snap.quotas.clone(), false, |q| {
-                    (&q.plugin_id, &q.provider_id)
+                .order_and_filter_quota_items_scoped(snap.quotas.clone(), false, |q| {
+                    (q.node_id.as_deref(), &q.plugin_id, &q.provider_id)
                 });
         let all_hidden = !snap.quotas.is_empty() && ordered.is_empty();
         let (page_quotas, quota_page, total_pages) =
@@ -347,6 +348,25 @@ impl TrayPopoverView {
                                     .font_weight(weight(500))
                                     .text_color(c(p.text_primary))
                                     .truncate();
+                                if let Some(node_id) = quota
+                                    .node_id
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    let node_label = resolve_remote_node_label(
+                                        quota.node_name.as_deref(),
+                                        node_id,
+                                    );
+                                    let masked_node = mask_if_hidden(&node_label, hide_accounts);
+                                    badge_pill(
+                                        ui,
+                                        c(p.surface_container_high),
+                                        c(p.text_secondary),
+                                        masked_node,
+                                        (16.0, 5.0, 10.5, 500),
+                                    );
+                                }
                                 if let Some(hint) = &quota.reset_hint {
                                     ui.text(hint)
                                         .text_size(11.5)

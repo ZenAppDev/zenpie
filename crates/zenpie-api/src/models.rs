@@ -162,12 +162,32 @@ pub struct ProviderQuotaEntry {
     pub latency_ms: u64,
     #[deser(default)]
     pub fetched_at: u64,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub node_id: Option<String>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub node_name: Option<String>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub node_zone: Option<crate::NetworkZone>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RefreshProviderQuotaRequest {
     pub plugin_id: String,
     pub provider_id: String,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub node_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[deser(default)]
+pub struct RemoteQuotaNodeStatus {
+    pub node_id: String,
+    pub node_name: String,
+    pub zone: crate::NetworkZone,
+    pub reachable: bool,
+    pub fetched_at: u64,
+    #[deser(skip_serializing_if = Option::is_none)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -175,6 +195,8 @@ pub struct RefreshProviderQuotaRequest {
 pub struct ProviderQuotaResponse {
     pub fetched_at: u64,
     pub entries: Vec<ProviderQuotaEntry>,
+    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    pub remote_nodes: Vec<RemoteQuotaNodeStatus>,
 }
 
 pub const PROVIDER_QUOTA_TTL_SECS: u64 = 5 * 60;
@@ -1015,4 +1037,101 @@ pub fn calculate_usage_cost(
         }
     };
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NetworkZone;
+
+    #[test]
+    fn quota_models_serde_backward_compatible() {
+        let legacy_entry = zenpie_abi::json::json!({
+            "plugin_id": "provider-openai",
+            "provider_id": "openai",
+            "label": "OpenAI",
+            "status": "ok",
+            "latency_ms": 42,
+            "fetched_at": 1700000000u64
+        });
+        let entry: ProviderQuotaEntry =
+            zenpie_abi::json::from_value(legacy_entry).expect("deserialize legacy entry");
+        assert_eq!(entry.plugin_id, "provider-openai");
+        assert_eq!(entry.node_id, None);
+        assert_eq!(entry.node_name, None);
+        assert_eq!(entry.node_zone, None);
+        let reserialized = zenpie_abi::json::to_value(&entry).expect("serialize entry");
+        assert!(reserialized.get("node_id").is_none());
+        assert!(reserialized.get("node_name").is_none());
+        assert!(reserialized.get("node_zone").is_none());
+
+        let legacy_resp = zenpie_abi::json::json!({
+            "fetched_at": 1700000000u64,
+            "entries": [reserialized]
+        });
+        let resp: ProviderQuotaResponse =
+            zenpie_abi::json::from_value(legacy_resp).expect("deserialize legacy response");
+        assert!(resp.remote_nodes.is_empty());
+        let resp_val = zenpie_abi::json::to_value(&resp).expect("serialize response");
+        assert!(resp_val.get("remote_nodes").is_none());
+
+        let legacy_req = zenpie_abi::json::json!({
+            "plugin_id": "provider-openai",
+            "provider_id": "openai"
+        });
+        let req: RefreshProviderQuotaRequest =
+            zenpie_abi::json::from_value(legacy_req).expect("deserialize legacy request");
+        assert_eq!(req.node_id, None);
+        let req_val = zenpie_abi::json::to_value(&req).expect("serialize request");
+        assert!(req_val.get("node_id").is_none());
+    }
+
+    #[test]
+    fn quota_models_serde_with_remote_fields() {
+        let entry = ProviderQuotaEntry {
+            plugin_id: "provider-claude".into(),
+            provider_id: "anthropic".into(),
+            label: "Anthropic".into(),
+            status: ProviderQuotaStatus::Ok,
+            fetched_at: 1700000100,
+            node_id: Some("office-mac".into()),
+            node_name: Some("Office Mac".into()),
+            node_zone: Some(NetworkZone::Intranet),
+            ..ProviderQuotaEntry::default()
+        };
+        let resp = ProviderQuotaResponse {
+            fetched_at: 1700000100,
+            entries: vec![entry],
+            remote_nodes: vec![RemoteQuotaNodeStatus {
+                node_id: "office-mac".into(),
+                node_name: "Office Mac".into(),
+                zone: NetworkZone::Intranet,
+                reachable: true,
+                fetched_at: 1700000100,
+                error: None,
+            }],
+        };
+        let val = zenpie_abi::json::to_value(&resp).expect("serialize response");
+        assert_eq!(val["entries"][0]["node_id"], "office-mac");
+        assert_eq!(val["entries"][0]["node_name"], "Office Mac");
+        assert_eq!(val["entries"][0]["node_zone"], "intranet");
+        assert_eq!(val["remote_nodes"][0]["node_id"], "office-mac");
+        assert_eq!(val["remote_nodes"][0]["zone"], "intranet");
+        assert_eq!(val["remote_nodes"][0]["reachable"], true);
+        assert!(val["remote_nodes"][0].get("error").is_none());
+        let roundtrip: ProviderQuotaResponse =
+            zenpie_abi::json::from_value(val).expect("deserialize response");
+        assert_eq!(roundtrip, resp);
+
+        let req = RefreshProviderQuotaRequest {
+            plugin_id: "provider-claude".into(),
+            provider_id: "anthropic".into(),
+            node_id: Some("office-mac".into()),
+        };
+        let req_val = zenpie_abi::json::to_value(&req).expect("serialize request");
+        assert_eq!(req_val["node_id"], "office-mac");
+        let req_rt: RefreshProviderQuotaRequest =
+            zenpie_abi::json::from_value(req_val).expect("deserialize request");
+        assert_eq!(req_rt, req);
+    }
 }

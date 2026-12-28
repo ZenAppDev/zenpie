@@ -199,7 +199,7 @@ pub fn resolve_extra_pools(
         for entry in quotas
             .entries
             .iter()
-            .filter(|e| e.plugin_id == cap.plugin_id)
+            .filter(|e| e.node_id.is_none() && e.plugin_id == cap.plugin_id)
         {
             merge_quota(entry.quota_pool.as_deref());
         }
@@ -960,4 +960,44 @@ pub fn resolve_active_workspace_key(
         }
     }
     fallback()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zenpie_api::ProviderQuotaEntry;
+
+    #[test]
+    fn resolve_extra_pools_ignores_remote_quota_entries() {
+        let cap = ProviderCapabilityInfo {
+            plugin_id: "provider-openai".into(),
+            provider_id: "openai".into(),
+            ..Default::default()
+        };
+        let quotas = ProviderQuotaResponse {
+            fetched_at: 100,
+            entries: vec![
+                ProviderQuotaEntry {
+                    plugin_id: "provider-openai".into(),
+                    provider_id: "openai".into(),
+                    quota_pool: Some("local_quota_pool".into()),
+                    node_id: None,
+                    ..Default::default()
+                },
+                ProviderQuotaEntry {
+                    plugin_id: "provider-openai".into(),
+                    provider_id: "openai".into(),
+                    quota_pool: Some("remote_quota_pool".into()),
+                    node_id: Some("hk".into()),
+                    node_name: Some("HK".into()),
+                    ..Default::default()
+                },
+            ],
+            remote_nodes: Vec::new(),
+        };
+
+        let pools = resolve_extra_pools(&cap, &BTreeSet::new(), None, Some(&quotas), &[]);
+        let names: Vec<&str> = pools.iter().map(|p| p.pool.as_str()).collect();
+        assert_eq!(names, vec!["local_quota_pool"]);
+    }
 }

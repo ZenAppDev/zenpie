@@ -14,7 +14,7 @@ use crate::client::AdminClient;
 
 pub const QUOTA_CACHE_TTL: Duration = Duration::from_secs(zenpie_api::PROVIDER_QUOTA_TTL_SECS);
 pub type QuotaFetchStamp = Arc<Mutex<Option<Instant>>>;
-type QuotaEntryKey = (String, String);
+pub type QuotaEntryKey = (Option<String>, String, String);
 
 fn last_quota_entries() -> &'static Mutex<BTreeMap<QuotaEntryKey, ProviderQuotaEntry>> {
     static CACHE: OnceLock<Mutex<BTreeMap<QuotaEntryKey, ProviderQuotaEntry>>> = OnceLock::new();
@@ -109,7 +109,11 @@ pub fn reconcile_quota_response(
 ) -> ProviderQuotaResponse {
     for entry in &mut incoming.entries {
         let Some(old_quota) = prev
-            .get(&(entry.plugin_id.clone(), entry.provider_id.clone()))
+            .get(&(
+                entry.node_id.clone(),
+                entry.plugin_id.clone(),
+                entry.provider_id.clone(),
+            ))
             .and_then(|o| o.quota.as_ref())
         else {
             continue;
@@ -159,7 +163,11 @@ fn reconcile_with_cache(incoming: ProviderQuotaResponse, force: bool) -> Provide
     let reconciled = reconcile_quota_response(&cache, incoming, now, force);
     for entry in &reconciled.entries {
         cache.insert(
-            (entry.plugin_id.clone(), entry.provider_id.clone()),
+            (
+                entry.node_id.clone(),
+                entry.plugin_id.clone(),
+                entry.provider_id.clone(),
+            ),
             entry.clone(),
         );
     }
@@ -214,6 +222,7 @@ impl Drop for QuotaInFlightGuard {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_quota_refresh(
     admin: AdminClient,
     tx: UnboundedSender<Update>,
@@ -222,6 +231,7 @@ pub fn spawn_quota_refresh(
     fence: (Arc<AtomicU64>, u64),
     force: bool,
     show_loading: bool,
+    include_remotes: bool,
 ) -> bool {
     let (workspace_gen, expected_gen) = fence;
     let last = stamp.lock().ok().and_then(|g| *g);
@@ -253,7 +263,10 @@ pub fn spawn_quota_refresh(
             workspace_gen: Arc::clone(&workspace_gen),
             tx: tx.clone(),
         };
-        match admin.provider_quotas_configured_with_force(force).await {
+        match admin
+            .provider_quotas_configured_with_options(force, include_remotes)
+            .await
+        {
             Ok(resp)
                 if workspace_gen.load(Ordering::Acquire) == expected_gen
                     && in_flight.load(Ordering::Acquire) == req_seq =>
@@ -279,6 +292,7 @@ pub fn spawn_quota_refresh(
 }
 
 struct SingleQuotaGuard {
+    node_id: Option<String>,
     plugin_id: String,
     provider_id: String,
     expected_gen: u64,
@@ -290,6 +304,7 @@ impl Drop for SingleQuotaGuard {
     fn drop(&mut self) {
         if self.workspace_gen.load(Ordering::Acquire) == self.expected_gen {
             let _ = self.tx.send(Update::ProviderQuotaRefreshing {
+                node_id: self.node_id.clone(),
                 plugin_id: self.plugin_id.clone(),
                 provider_id: self.provider_id.clone(),
                 loading: false,
@@ -302,12 +317,14 @@ pub fn spawn_single_quota_refresh(
     admin: AdminClient,
     tx: UnboundedSender<Update>,
     fence: (Arc<AtomicU64>, u64),
+    node_id: Option<String>,
     plugin_id: String,
     provider_id: String,
 ) {
     let (workspace_gen, expected_gen) = fence;
     if workspace_gen.load(Ordering::Acquire) == expected_gen {
         let _ = tx.send(Update::ProviderQuotaRefreshing {
+            node_id: node_id.clone(),
             plugin_id: plugin_id.clone(),
             provider_id: provider_id.clone(),
             loading: true,
@@ -315,6 +332,7 @@ pub fn spawn_single_quota_refresh(
     }
     tokio::spawn(async move {
         let _guard = SingleQuotaGuard {
+            node_id: node_id.clone(),
             plugin_id: plugin_id.clone(),
             provider_id: provider_id.clone(),
             expected_gen,
@@ -324,6 +342,7 @@ pub fn spawn_single_quota_refresh(
         let req = RefreshProviderQuotaRequest {
             plugin_id: plugin_id.clone(),
             provider_id: provider_id.clone(),
+            node_id,
         };
         match admin.refresh_provider_quota(&req).await {
             Ok(entry) if workspace_gen.load(Ordering::Acquire) == expected_gen => {
@@ -331,17 +350,17 @@ pub fn spawn_single_quota_refresh(
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 let mut entry = entry;
-                if let Some(old_quota) = cache
-                    .get(&(entry.plugin_id.clone(), entry.provider_id.clone()))
-                    .and_then(|o| o.quota.as_ref())
+                let key = (
+                    entry.node_id.clone(),
+                    entry.plugin_id.clone(),
+                    entry.provider_id.clone(),
+                );
+                if let Some(old_quota) = cache.get(&key).and_then(|o| o.quota.as_ref())
                     && let Some(new_quota) = entry.quota.as_mut()
                 {
                     preserve_native_units(old_quota, new_quota);
                 }
-                cache.insert(
-                    (entry.plugin_id.clone(), entry.provider_id.clone()),
-                    entry.clone(),
-                );
+                cache.insert(key, entry.clone());
                 drop(cache);
                 let _ = tx.send(Update::ProviderQuotaEntryUpdated(entry));
             }
@@ -351,4 +370,96 @@ pub fn spawn_single_quota_refresh(
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_entry(
+        node_id: Option<&str>,
+        unit: Option<&str>,
+        currency: Option<&str>,
+        warning: Option<&str>,
+        healthy: Option<bool>,
+    ) -> ProviderQuotaEntry {
+        ProviderQuotaEntry {
+            node_id: node_id.map(str::to_string),
+            node_name: node_id.map(|n| format!("Node {n}")),
+            plugin_id: "provider-openai".into(),
+            provider_id: "openai".into(),
+            label: "OpenAI".into(),
+            status: ProviderQuotaStatus::Ok,
+            fetched_at: 1_700_000_000,
+            quota: Some(ProviderQuotaSnapshot {
+                unit: unit.map(str::to_string),
+                currency: currency.map(str::to_string),
+                warning: warning.map(str::to_string),
+                healthy,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn reconcile_isolates_identical_provider_across_local_and_remote_nodes() {
+        let mut prev = BTreeMap::new();
+        prev.insert(
+            (None, "provider-openai".into(), "openai".into()),
+            make_entry(
+                None,
+                Some("USD"),
+                Some("$"),
+                Some("local cooldown"),
+                Some(false),
+            ),
+        );
+        prev.insert(
+            (Some("hk".into()), "provider-openai".into(), "openai".into()),
+            make_entry(Some("hk"), Some("CNY"), Some("¥"), None, Some(true)),
+        );
+
+        let incoming = ProviderQuotaResponse {
+            fetched_at: 1_700_000_060,
+            entries: vec![
+                make_entry(None, None, None, None, Some(true)),
+                make_entry(Some("hk"), None, None, None, Some(true)),
+                make_entry(Some("us"), None, None, None, Some(true)),
+            ],
+            remote_nodes: Vec::new(),
+        };
+
+        let reconciled = reconcile_quota_response(&prev, incoming, 1_700_000_060, false);
+        assert_eq!(reconciled.entries.len(), 3);
+
+        // Local entry preserves local unit/currency and active cooldown warning.
+        let local_q = reconciled.entries[0]
+            .quota
+            .as_ref()
+            .expect("local quota present");
+        assert_eq!(local_q.unit.as_deref(), Some("USD"));
+        assert_eq!(local_q.currency.as_deref(), Some("$"));
+        assert_eq!(local_q.warning.as_deref(), Some("local cooldown"));
+        assert_eq!(local_q.healthy, Some(false));
+
+        // HK remote entry preserves HK unit/currency and is NOT polluted by local cooldown.
+        let hk_q = reconciled.entries[1]
+            .quota
+            .as_ref()
+            .expect("hk quota present");
+        assert_eq!(hk_q.unit.as_deref(), Some("CNY"));
+        assert_eq!(hk_q.currency.as_deref(), Some("¥"));
+        assert_eq!(hk_q.warning, None);
+        assert_eq!(hk_q.healthy, Some(true));
+
+        // US remote entry has no prior cache entry, so it stays clean.
+        let us_q = reconciled.entries[2]
+            .quota
+            .as_ref()
+            .expect("us quota present");
+        assert_eq!(us_q.unit, None);
+        assert_eq!(us_q.currency, None);
+        assert_eq!(us_q.warning, None);
+    }
 }

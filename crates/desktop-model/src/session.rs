@@ -295,6 +295,7 @@ pub enum Command {
     },
     RefreshProviderQuotas,
     RefreshProviderQuota {
+        node_id: Option<String>,
         plugin_id: String,
         provider_id: String,
     },
@@ -659,6 +660,7 @@ pub enum Update {
     ProviderQuotas(ProviderQuotaResponse),
     ProviderQuotasLoading(bool),
     ProviderQuotaRefreshing {
+        node_id: Option<String>,
         plugin_id: String,
         provider_id: String,
         loading: bool,

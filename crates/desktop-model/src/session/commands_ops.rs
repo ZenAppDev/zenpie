@@ -203,7 +203,11 @@ pub async fn dispatch_ops_command(
                     status_view,
                     error,
                 });
-                if let Ok(quotas) = rt.admin.provider_quotas_configured_with_force(true).await {
+                if let Ok(quotas) = rt
+                    .admin
+                    .provider_quotas_configured_with_options(true, rt.active_workspace.is_local())
+                    .await
+                {
                     mark_quota_fetched(&rt.last_quota_fetch, Instant::now());
                     let _ = tx.send(Update::ProviderQuotas(quotas));
                 }

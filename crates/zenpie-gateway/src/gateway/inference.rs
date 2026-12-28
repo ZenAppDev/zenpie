@@ -44,7 +44,9 @@ use zenpie_x::json::{Value, json};
 
 pub(crate) use self::auth::Caller;
 use self::auth::{attach_request_id, authenticate_for, check_federation_headers_for, error_for};
-use self::catalog::{federation_catalog, gemini_models, models};
+use self::catalog::{
+    federation_catalog, federation_quota, federation_quota_refresh, gemini_models, models,
+};
 use self::dispatch::proxy;
 use self::mcp::mcp;
 use super::Shared;
@@ -74,6 +76,11 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/models", get(models))
         .route("/v1beta/models", get(gemini_models))
         .route(paths::FEDERATION_CATALOG, get(federation_catalog))
+        .route(paths::FEDERATION_QUOTA, get(federation_quota))
+        .route(
+            paths::FEDERATION_QUOTA_REFRESH,
+            post(federation_quota_refresh),
+        )
         .route("/mcp", post(mcp))
         .merge(super::media::routes())
         .fallback(dynamic_protocol_proxy)

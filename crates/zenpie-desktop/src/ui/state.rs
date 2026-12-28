@@ -142,6 +142,18 @@ impl ShellView {
         self.bounds_save_deadline = Some(Instant::now() + Duration::from_millis(400));
     }
 
+    fn consume_pending_remote_provider(&mut self, switched_to_remote: bool) -> Option<String> {
+        let (target_node, provider_id) = self.pending_remote_provider.take()?;
+        if !switched_to_remote {
+            return None;
+        }
+        let active_remote = self
+            .live
+            .as_ref()
+            .and_then(|l| l.active_workspace.remote_id());
+        (active_remote == Some(target_node.as_str())).then_some(provider_id)
+    }
+
     pub(in crate::ui) fn apply_session_update(&mut self, update: Update) {
         let Some(live) = &mut self.live else { return };
         let effects = live.apply_update(update, &self.page, &mut self.capabilities);
@@ -151,10 +163,16 @@ impl ShellView {
                     crate::ui::agents::reset_agents_ui_for_workspace_switch();
                     self.clear_plugin_inspector();
                     self.update_dialog_open = false;
+                    let matched_provider = self.consume_pending_remote_provider(switched_to_remote);
                     if switched_to_remote {
                         self.expanded_groups
                             .remove(&desktop_model::shell::NavGroupId::Settings);
-                        self.goto(desktop_model::shell::PageId::Overview);
+                        if let Some(provider_id) = matched_provider {
+                            self.models_ui.focus_provider_group(provider_id);
+                            self.goto(desktop_model::shell::PageId::Providers);
+                        } else {
+                            self.goto(desktop_model::shell::PageId::Overview);
+                        }
                     }
                 }
                 UiSideEffect::RebuildNav => self.rebuild_nav(),
@@ -287,5 +305,91 @@ impl ShellView {
             live.prefs.selections = live.selected.clone();
             let _ = live.tx.send(Command::SaveDesktopPrefs(live.prefs.clone()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use desktop_model::session::{SessionClient, WorkspaceTarget};
+    use desktop_model::shell::PageId;
+    use desktop_model::tokens::ThemeMode;
+
+    fn test_shell_on_usage() -> ShellView {
+        let mut view = ShellView::new(PageId::Usage, ThemeMode::Light, false);
+        view.live = Some(LiveMatrix::base(SessionClient::disconnected()));
+        view
+    }
+
+    #[test]
+    fn workspace_changed_consumes_matching_pending_remote_provider_and_opens_providers_modal() {
+        let mut view = test_shell_on_usage();
+        view.models_ui.provider_search_query = "old-query".into();
+        view.models_ui.location_filter = 2;
+        view.models_ui.provider_modal_open = false;
+        view.pending_remote_provider = Some(("hk".into(), "openai".into()));
+
+        view.apply_session_update(Update::WorkspaceState {
+            active: WorkspaceTarget::Remote("hk".into()),
+            local_inference_url: "http://127.0.0.1:3625".into(),
+            servers: vec![],
+        });
+
+        assert_eq!(view.page, PageId::Providers);
+        assert_eq!(view.models_ui.selected_group.as_deref(), Some("openai"));
+        assert!(view.models_ui.provider_modal_open);
+        assert!(view.models_ui.provider_search_query.is_empty());
+        assert_eq!(view.models_ui.location_filter, 0);
+        assert!(view.pending_remote_provider.is_none());
+    }
+
+    #[test]
+    fn workspace_changed_clears_mismatched_pending_remote_provider_and_goes_to_overview() {
+        let mut view = test_shell_on_usage();
+        view.pending_remote_provider = Some(("hk".into(), "openai".into()));
+
+        view.apply_session_update(Update::WorkspaceState {
+            active: WorkspaceTarget::Remote("us".into()),
+            local_inference_url: "http://127.0.0.1:3625".into(),
+            servers: vec![],
+        });
+
+        assert_eq!(view.page, PageId::Overview);
+        assert!(view.pending_remote_provider.is_none());
+        assert!(!view.models_ui.provider_modal_open);
+    }
+
+    #[test]
+    fn workspace_changed_to_local_clears_stale_pending_remote_provider() {
+        let mut view = test_shell_on_usage();
+        if let Some(live) = &mut view.live {
+            live.active_workspace = WorkspaceTarget::Remote("hk".into());
+        }
+        view.pending_remote_provider = Some(("us".into(), "claude".into()));
+
+        view.apply_session_update(Update::WorkspaceState {
+            active: WorkspaceTarget::Local,
+            local_inference_url: "http://127.0.0.1:3625".into(),
+            servers: vec![],
+        });
+
+        assert!(view.pending_remote_provider.is_none());
+    }
+
+    #[test]
+    fn focus_provider_group_resets_filters_and_keeps_modal_open_on_goto_providers() {
+        let mut view = test_shell_on_usage();
+        view.models_ui.provider_search_query = "anthropic".into();
+        view.models_ui.location_filter = 1;
+        view.models_ui.provider_modal_open = false;
+
+        view.models_ui.focus_provider_group("peer::hk".into());
+        view.goto(PageId::Providers);
+
+        assert_eq!(view.page, PageId::Providers);
+        assert_eq!(view.models_ui.selected_group.as_deref(), Some("peer::hk"));
+        assert!(view.models_ui.provider_modal_open);
+        assert!(view.models_ui.provider_search_query.is_empty());
+        assert_eq!(view.models_ui.location_filter, 0);
     }
 }

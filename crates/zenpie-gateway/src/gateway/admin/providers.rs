@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -6,13 +6,14 @@ use crate::gateway::Json;
 use crate::gateway::Query;
 use axum::extract::State;
 use axum::http::StatusCode;
-use deser::Deserialize;
+use deser::{Deserialize, Serialize};
 use zenpie_api::{
-    KeyPoolSpec, ProviderAuthMethod, ProviderCapabilityInfo, ProviderQuotaEntry,
-    ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus, ProviderQuotaWindow,
-    RefreshProviderQuotaRequest, UpdateProviderProtocolRequest,
+    ADMIN_HEADER, KeyPoolSpec, NetworkZone, PeerHealth, ProviderAuthMethod, ProviderCapabilityInfo,
+    ProviderQuotaEntry, ProviderQuotaResponse, ProviderQuotaSnapshot, ProviderQuotaStatus,
+    ProviderQuotaWindow, RefreshProviderQuotaRequest, RemoteQuotaNodeStatus,
+    UpdateProviderProtocolRequest, federation_headers, paths,
 };
-use zenpie_core::config::{GatewayConfig, normalize_preferred_protocol};
+use zenpie_core::config::{GatewayConfig, PeerRecord, normalize_preferred_protocol};
 use zenpie_host::bus::{CallContext, PluginError};
 use zenpie_host::wasm::{HostKeyPools, unwrap_result};
 use zenpie_x::json::{Value, json};
@@ -23,6 +24,9 @@ use crate::gateway::{Shared, pipeline, provider_models};
 
 const QUOTA_LIST_BUDGET: Duration = Duration::from_secs(10);
 const QUOTA_CALL_BUDGET: Duration = Duration::from_secs(12);
+const REMOTE_QUOTA_TIMEOUT: Duration = Duration::from_secs(4);
+const REMOTE_QUOTA_FORCE_TIMEOUT: Duration = Duration::from_secs(6);
+const REMOTE_QUOTA_REFRESH_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProviderDescriptor {
@@ -265,6 +269,9 @@ fn quota_entry(
         message,
         latency_ms,
         fetched_at: zenpie_x::now_unix_secs(),
+        node_id: None,
+        node_name: None,
+        node_zone: None,
     }
 }
 
@@ -374,6 +381,9 @@ pub(super) fn interpret_quota_value(
                     message: msg,
                     latency_ms,
                     fetched_at: zenpie_x::now_unix_secs(),
+                    node_id: None,
+                    node_name: None,
+                    node_zone: None,
                 }
             }
             Err(e) => quota_entry(
@@ -550,6 +560,8 @@ pub(super) struct ProvidersQuotaQuery {
     configured_only: bool,
     #[deser(default)]
     force: bool,
+    #[deser(default)]
+    include_remotes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -614,18 +626,645 @@ pub(super) fn retain_configured_quota_entry(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DesktopNodeRecord {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) zone: NetworkZone,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub(crate) env: Option<String>,
+    pub(crate) inference_url: String,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub(crate) admin_url: Option<String>,
+    #[deser(default, skip_serializing_if = Option::is_none)]
+    pub(crate) admin_key: Option<String>,
+}
+
+fn load_desktop_nodes(s: &Shared) -> Vec<DesktopNodeRecord> {
+    let path = s.dirs.data.join("desktop-nodes.json");
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Vec::new();
+    };
+    zenpie_x::json::from_slice(&bytes).unwrap_or_default()
+}
+
+#[derive(Debug, Clone)]
+struct RemoteQuotaTarget {
+    id: String,
+    name: String,
+    zone: NetworkZone,
+    peer: Option<PeerRecord>,
+    admin_url: Option<String>,
+    admin_key: Option<String>,
+}
+
+fn eligible_remote_quota_targets(s: &Shared) -> Vec<RemoteQuotaTarget> {
+    let cfg = s.config();
+    let desktop_nodes = load_desktop_nodes(s);
+    let mut by_id: BTreeMap<String, RemoteQuotaTarget> = BTreeMap::new();
+    let mut disabled_peer_ids = BTreeSet::new();
+
+    for peer in &cfg.peers {
+        let id = peer.id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        if !peer.enabled {
+            disabled_peer_ids.insert(id.to_string());
+            continue;
+        }
+        let name = if peer.name.trim().is_empty() {
+            id.to_string()
+        } else {
+            peer.name.trim().to_string()
+        };
+        by_id.insert(
+            id.to_string(),
+            RemoteQuotaTarget {
+                id: id.to_string(),
+                name,
+                zone: NetworkZone::parse_lossy(&peer.zone),
+                peer: Some(peer.clone()),
+                admin_url: peer
+                    .admin_url
+                    .as_deref()
+                    .map(|u| u.trim().trim_end_matches('/').to_string())
+                    .filter(|u| !u.is_empty()),
+                admin_key: None,
+            },
+        );
+    }
+
+    for rec in desktop_nodes {
+        let id = rec.id.trim();
+        if id.is_empty() || disabled_peer_ids.contains(id) {
+            continue;
+        }
+        let admin_url = rec
+            .admin_url
+            .as_deref()
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty());
+        let admin_key = rec
+            .admin_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_string);
+        if let Some(existing) = by_id.get_mut(id) {
+            if existing.name == existing.id && !rec.name.trim().is_empty() {
+                existing.name = rec.name.trim().to_string();
+            }
+            if let Some(url) = admin_url {
+                existing.admin_url = Some(url);
+            }
+            if let Some(key) = admin_key {
+                existing.admin_key = Some(key);
+            }
+        } else {
+            let name = if rec.name.trim().is_empty() {
+                id.to_string()
+            } else {
+                rec.name.trim().to_string()
+            };
+            by_id.insert(
+                id.to_string(),
+                RemoteQuotaTarget {
+                    id: id.to_string(),
+                    name,
+                    zone: rec.zone,
+                    peer: None,
+                    admin_url,
+                    admin_key,
+                },
+            );
+        }
+    }
+
+    by_id.into_values().collect()
+}
+
+fn is_loopback_url(raw_url: &str) -> bool {
+    let Ok(parsed) = zenpie_x::url::Url::parse(raw_url.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let bare = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    bare.eq_ignore_ascii_case("localhost")
+        || bare.eq_ignore_ascii_case("localhost.localdomain")
+        || bare
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn remote_admin_http_client(s: &Shared, url: &str) -> Arc<zenpie_x::http::Client> {
+    if is_loopback_url(url) {
+        let net = zenpie_core::net::NetConfig {
+            no_proxy: true,
+            max_redirects: 0,
+            ..zenpie_core::net::NetConfig::default()
+        };
+        if let Ok(client) = zenpie_core::net::plugin_http_client(&net, true) {
+            return Arc::new(client);
+        }
+    }
+    s.http_client()
+}
+
+fn sanitize_and_stamp_remote_entry(
+    mut entry: ProviderQuotaEntry,
+    target: &RemoteQuotaTarget,
+) -> ProviderQuotaEntry {
+    if let Some(q) = entry.quota.as_mut() {
+        q.raw = None;
+    }
+    entry.node_id = Some(target.id.clone());
+    entry.node_name = Some(target.name.clone());
+    entry.node_zone = Some(target.zone);
+    entry
+}
+
+fn sanitize_and_stamp_remote_entries(
+    entries: Vec<ProviderQuotaEntry>,
+    target: &RemoteQuotaTarget,
+) -> Vec<ProviderQuotaEntry> {
+    entries
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e.status,
+                ProviderQuotaStatus::Ok | ProviderQuotaStatus::Error
+            )
+        })
+        .map(|e| sanitize_and_stamp_remote_entry(e, target))
+        .collect()
+}
+
+fn format_http_error(status: StatusCode, bytes: &[u8]) -> String {
+    let body = String::from_utf8_lossy(bytes);
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        format!("HTTP {}", status.as_u16())
+    } else {
+        let brief: String = trimmed.chars().take(200).collect();
+        format!("HTTP {}: {brief}", status.as_u16())
+    }
+}
+
+async fn fetch_remote_quota_via_admin(
+    client: &zenpie_x::http::Client,
+    admin_url: &str,
+    admin_key: &str,
+    force: bool,
+    timeout: Duration,
+) -> Result<ProviderQuotaResponse, String> {
+    let url = format!(
+        "{}{}?configured_only=true&force={force}",
+        admin_url.trim_end_matches('/'),
+        paths::PROVIDERS_QUOTA
+    );
+    let resp = client
+        .get(&url)
+        .header(ADMIN_HEADER, admin_key)
+        .timeout(timeout)
+        .send()
+        .await
+        .map_err(|e| format!("连接远程管理接口失败：{e}"))?;
+    let status = resp.status();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取远程配额响应失败：{e}"))?;
+    if !status.is_success() {
+        return Err(format_http_error(status, &bytes));
+    }
+    zenpie_x::json::from_slice(&bytes).map_err(|e| format!("解析远程配额响应失败：{e}"))
+}
+
+async fn fetch_remote_quota_network(
+    s: &Shared,
+    target: &RemoteQuotaTarget,
+    force: bool,
+    timeout: Duration,
+) -> Result<ProviderQuotaResponse, String> {
+    if let Some(peer) = &target.peer {
+        let (rec, api_key) = s
+            .peer_record_and_key(&peer.id)
+            .map_err(|e| format!("读取远程服务器密钥失败：{e}"))?;
+        let net_snap = s.network.load();
+        let client = s
+            .peers
+            .get_or_build_client(&net_snap, &s.config().net, &rec)
+            .map_err(|e| format!("初始化远程服务器客户端失败：{e}"))?;
+        let url = format!(
+            "{}{}?force={force}",
+            rec.inference_url.trim_end_matches('/'),
+            paths::FEDERATION_QUOTA
+        );
+        let resp = client
+            .get(&url)
+            .header("authorization", format!("Bearer {api_key}"))
+            .header(federation_headers::VIA, s.instance_id())
+            .header(federation_headers::HOPS_REMAINING, "0")
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|e| format!("远程服务器不可达：{e}"))?;
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED {
+            if let (Some(admin_url), Some(admin_key)) =
+                (target.admin_url.as_deref(), target.admin_key.as_deref())
+            {
+                return fetch_remote_quota_via_admin(&client, admin_url, admin_key, force, timeout)
+                    .await;
+            }
+            return Err(format!(
+                "远程服务器不支持联邦配额接口（HTTP {}）",
+                status.as_u16()
+            ));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("读取远程配额响应失败：{e}"))?;
+        if !status.is_success() {
+            return Err(format_http_error(status, &bytes));
+        }
+        return zenpie_x::json::from_slice(&bytes)
+            .map_err(|e| format!("解析远程配额响应失败：{e}"));
+    }
+
+    if let (Some(admin_url), Some(admin_key)) =
+        (target.admin_url.as_deref(), target.admin_key.as_deref())
+    {
+        let client = remote_admin_http_client(s, admin_url);
+        return fetch_remote_quota_via_admin(&client, admin_url, admin_key, force, timeout).await;
+    }
+
+    Err("未配置远程访问凭证".into())
+}
+
+async fn fetch_remote_node_quota(
+    s: Arc<Shared>,
+    target: RemoteQuotaTarget,
+    force: bool,
+    now: u64,
+) -> (Vec<ProviderQuotaEntry>, RemoteQuotaNodeStatus) {
+    if !force && let Some(peer) = &target.peer {
+        let rt = s.peers.runtime(&peer.id);
+        if rt.health == PeerHealth::Unreachable {
+            let stale = s.quota_cache.get_remote_stale(&target.id);
+            let (entries, fetched_at) = stale
+                .map(|c| {
+                    (
+                        sanitize_and_stamp_remote_entries(c.entries, &target),
+                        c.fetched_at,
+                    )
+                })
+                .unwrap_or_else(|| (Vec::new(), 0));
+            return (
+                entries,
+                RemoteQuotaNodeStatus {
+                    node_id: target.id.clone(),
+                    node_name: target.name.clone(),
+                    zone: target.zone,
+                    reachable: false,
+                    fetched_at,
+                    error: rt.last_error.or_else(|| Some("远程服务器不可达".into())),
+                },
+            );
+        }
+    }
+
+    if !force && let Some(cached) = s.quota_cache.get_remote_fresh(&target.id, now) {
+        return (
+            sanitize_and_stamp_remote_entries(cached.entries, &target),
+            RemoteQuotaNodeStatus {
+                node_id: target.id.clone(),
+                node_name: target.name.clone(),
+                zone: target.zone,
+                reachable: true,
+                fetched_at: cached.fetched_at,
+                error: None,
+            },
+        );
+    }
+
+    let timeout = if force {
+        REMOTE_QUOTA_FORCE_TIMEOUT
+    } else {
+        REMOTE_QUOTA_TIMEOUT
+    };
+
+    let do_fetch = {
+        let s = Arc::clone(&s);
+        let target = target.clone();
+        async move {
+            let start_gen = s.quota_cache.remote_generation();
+            match fetch_remote_quota_network(&s, &target, force, timeout).await {
+                Ok(resp) => {
+                    let fetched_at = if resp.fetched_at == 0 {
+                        now
+                    } else {
+                        resp.fetched_at
+                    };
+                    let entries = sanitize_and_stamp_remote_entries(resp.entries, &target);
+                    s.quota_cache.store_remote_if_gen(
+                        &target.id,
+                        now,
+                        fetched_at,
+                        entries.clone(),
+                        start_gen,
+                    );
+                    (
+                        entries,
+                        RemoteQuotaNodeStatus {
+                            node_id: target.id.clone(),
+                            node_name: target.name.clone(),
+                            zone: target.zone,
+                            reachable: true,
+                            fetched_at,
+                            error: None,
+                        },
+                    )
+                }
+                Err(err) => {
+                    let redacted = redact_quota_message(&s, &err);
+                    let stale = s.quota_cache.get_remote_stale(&target.id);
+                    let (entries, fetched_at) = stale
+                        .map(|c| {
+                            (
+                                sanitize_and_stamp_remote_entries(c.entries, &target),
+                                c.fetched_at,
+                            )
+                        })
+                        .unwrap_or_else(|| (Vec::new(), 0));
+                    (
+                        entries,
+                        RemoteQuotaNodeStatus {
+                            node_id: target.id.clone(),
+                            node_name: target.name.clone(),
+                            zone: target.zone,
+                            reachable: false,
+                            fetched_at,
+                            error: Some(redacted),
+                        },
+                    )
+                }
+            }
+        }
+    };
+
+    if force {
+        do_fetch.await
+    } else {
+        match s
+            .quota_cache
+            .run_remote_flight(&target.id, || do_fetch)
+            .await
+        {
+            Ok(result) => result,
+            Err(err) => (
+                Vec::new(),
+                RemoteQuotaNodeStatus {
+                    node_id: target.id,
+                    node_name: target.name,
+                    zone: target.zone,
+                    reachable: false,
+                    fetched_at: 0,
+                    error: Some(err),
+                },
+            ),
+        }
+    }
+}
+
 pub(super) async fn providers_quota(
     State(s): State<Arc<Shared>>,
     Query(query): Query<ProvidersQuotaQuery>,
 ) -> Json<ProviderQuotaResponse> {
     let now = zenpie_x::now_unix_secs();
-    Json(
-        s.quota_cache
-            .get_or_fetch(query.configured_only, query.force, now, |held| {
-                fetch_providers_quota(&s, query.configured_only, held)
-            })
-            .await,
-    )
+    if !query.include_remotes {
+        return Json(
+            s.quota_cache
+                .get_or_fetch(query.configured_only, query.force, now, |held| {
+                    fetch_providers_quota(&s, query.configured_only, held)
+                })
+                .await,
+        );
+    }
+
+    let targets = eligible_remote_quota_targets(&s);
+    let local_fut = s
+        .quota_cache
+        .get_or_fetch(query.configured_only, query.force, now, |held| {
+            fetch_providers_quota(&s, query.configured_only, held)
+        });
+    let remotes_fut = futures_util::future::join_all(
+        targets
+            .into_iter()
+            .map(|target| fetch_remote_node_quota(Arc::clone(&s), target, query.force, now)),
+    );
+
+    let (mut resp, remote_results) = tokio::join!(local_fut, remotes_fut);
+    let mut remote_entries = Vec::new();
+    let mut remote_nodes = Vec::new();
+    let mut max_fetched_at = resp.fetched_at;
+    for (entries, status) in remote_results {
+        max_fetched_at = max_fetched_at.max(status.fetched_at);
+        remote_entries.extend(entries);
+        remote_nodes.push(status);
+    }
+    remote_entries.sort_by(|a, b| {
+        a.node_id
+            .cmp(&b.node_id)
+            .then_with(|| a.plugin_id.cmp(&b.plugin_id))
+            .then_with(|| a.provider_id.cmp(&b.provider_id))
+    });
+    remote_nodes.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+    resp.entries.extend(remote_entries);
+    resp.remote_nodes = remote_nodes;
+    resp.fetched_at = max_fetched_at;
+    Json(resp)
+}
+
+async fn refresh_remote_quota_via_admin(
+    client: &zenpie_x::http::Client,
+    admin_url: &str,
+    admin_key: &str,
+    forward_body: Vec<u8>,
+) -> Result<ProviderQuotaEntry, String> {
+    let url = format!(
+        "{}{}",
+        admin_url.trim_end_matches('/'),
+        paths::PROVIDERS_QUOTA_REFRESH
+    );
+    let resp = client
+        .post(&url)
+        .header(ADMIN_HEADER, admin_key)
+        .header("content-type", "application/json")
+        .body(forward_body)
+        .timeout(REMOTE_QUOTA_REFRESH_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| format!("连接远程管理接口失败：{e}"))?;
+    let status = resp.status();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取远程刷新响应失败：{e}"))?;
+    if !status.is_success() {
+        return Err(format_http_error(status, &bytes));
+    }
+    zenpie_x::json::from_slice(&bytes).map_err(|e| format!("解析远程刷新响应失败：{e}"))
+}
+
+async fn refresh_remote_provider_quota(
+    s: &Shared,
+    node_id: &str,
+    plugin_id: &str,
+    provider_id: &str,
+    now: u64,
+) -> AdminResult<ProviderQuotaEntry> {
+    let start_gen = s.quota_cache.remote_generation();
+    let target = eligible_remote_quota_targets(s)
+        .into_iter()
+        .find(|t| t.id == node_id)
+        .ok_or_else(|| {
+            AdminError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("未找到远程服务器 {node_id}"),
+            )
+        })?;
+    let forward_body = zenpie_x::json::to_vec(&RefreshProviderQuotaRequest {
+        plugin_id: plugin_id.to_string(),
+        provider_id: provider_id.to_string(),
+        node_id: None,
+    })
+    .map_err(|e| AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))?;
+
+    let fetched = if let Some(peer) = &target.peer {
+        let (rec, api_key) = s.peer_record_and_key(&peer.id).map_err(|e| {
+            AdminError::new(
+                StatusCode::BAD_GATEWAY,
+                "remote_quota_refresh_failed",
+                e.to_string(),
+            )
+        })?;
+        let net_snap = s.network.load();
+        let client = s
+            .peers
+            .get_or_build_client(&net_snap, &s.config().net, &rec)
+            .map_err(|e| {
+                AdminError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "remote_quota_refresh_failed",
+                    e.to_string(),
+                )
+            })?;
+        let url = format!(
+            "{}{}",
+            rec.inference_url.trim_end_matches('/'),
+            paths::FEDERATION_QUOTA_REFRESH
+        );
+        let resp = client
+            .post(&url)
+            .header("authorization", format!("Bearer {api_key}"))
+            .header("content-type", "application/json")
+            .header(federation_headers::VIA, s.instance_id())
+            .header(federation_headers::HOPS_REMAINING, "0")
+            .body(forward_body.clone())
+            .timeout(REMOTE_QUOTA_REFRESH_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| {
+                AdminError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "remote_quota_refresh_failed",
+                    redact_quota_message(s, &format!("远程服务器不可达：{e}")),
+                )
+            })?;
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED {
+            if let (Some(admin_url), Some(admin_key)) =
+                (target.admin_url.as_deref(), target.admin_key.as_deref())
+            {
+                refresh_remote_quota_via_admin(&client, admin_url, admin_key, forward_body)
+                    .await
+                    .map_err(|e| {
+                        AdminError::new(
+                            StatusCode::BAD_GATEWAY,
+                            "remote_quota_refresh_failed",
+                            redact_quota_message(s, &e),
+                        )
+                    })?
+            } else {
+                return Err(AdminError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "remote_quota_refresh_failed",
+                    format!(
+                        "远程服务器不支持联邦配额刷新接口（HTTP {}）",
+                        status.as_u16()
+                    ),
+                ));
+            }
+        } else {
+            let bytes = resp.bytes().await.map_err(|e| {
+                AdminError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "remote_quota_refresh_failed",
+                    redact_quota_message(s, &format!("读取远程刷新响应失败：{e}")),
+                )
+            })?;
+            if !status.is_success() {
+                return Err(AdminError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "remote_quota_refresh_failed",
+                    redact_quota_message(s, &format_http_error(status, &bytes)),
+                ));
+            }
+            zenpie_x::json::from_slice(&bytes).map_err(|e| {
+                AdminError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "remote_quota_refresh_failed",
+                    redact_quota_message(s, &format!("解析远程刷新响应失败：{e}")),
+                )
+            })?
+        }
+    } else if let (Some(admin_url), Some(admin_key)) =
+        (target.admin_url.as_deref(), target.admin_key.as_deref())
+    {
+        let client = remote_admin_http_client(s, admin_url);
+        refresh_remote_quota_via_admin(&client, admin_url, admin_key, forward_body)
+            .await
+            .map_err(|e| {
+                AdminError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "remote_quota_refresh_failed",
+                    redact_quota_message(s, &e),
+                )
+            })?
+    } else {
+        return Err(AdminError::new(
+            StatusCode::BAD_GATEWAY,
+            "remote_quota_refresh_failed",
+            "未配置远程访问凭证",
+        ));
+    };
+
+    let mut entry = sanitize_and_stamp_remote_entry(fetched, &target);
+    if entry.fetched_at == 0 {
+        entry.fetched_at = now;
+    }
+    s.quota_cache
+        .merge_remote_single(&target.id, &entry, entry.fetched_at, start_gen);
+    Ok(Json(entry))
 }
 
 pub(super) async fn refresh_provider_quota(
@@ -642,6 +1281,14 @@ pub(super) async fn refresh_provider_quota(
         ));
     }
     let now = zenpie_x::now_unix_secs();
+    if let Some(node_id) = req
+        .node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        return refresh_remote_provider_quota(&s, node_id, &plugin_id, &provider_id, now).await;
+    }
     let entry = s
         .quota_cache
         .refresh_single(&plugin_id, &provider_id, now, || {
@@ -746,7 +1393,7 @@ async fn fetch_one_provider_quota(
     }
 }
 
-async fn fetch_single_provider_quota(
+pub(crate) async fn fetch_single_provider_quota(
     s: &Arc<Shared>,
     plugin_id: &str,
     provider_id: &str,
@@ -845,7 +1492,7 @@ async fn fetch_single_provider_quota(
     }
 }
 
-pub(super) async fn fetch_providers_quota(
+pub(crate) async fn fetch_providers_quota(
     s: &Arc<Shared>,
     configured_only: bool,
     held: BTreeMap<QuotaProviderKey, ProviderQuotaEntry>,
@@ -974,6 +1621,7 @@ pub(super) async fn fetch_providers_quota(
         response: ProviderQuotaResponse {
             fetched_at: zenpie_x::now_unix_secs(),
             entries,
+            remote_nodes: Vec::new(),
         },
         rate_limited,
     }
