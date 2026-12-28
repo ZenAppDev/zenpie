@@ -13,6 +13,14 @@ on:
       - 'assets/brand/png/avatar/**'
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'assets/brand/web/**'
+      - 'assets/brand/svg/logo/**'
+      - 'assets/brand/svg/symbol/**'
+      - 'assets/brand/svg/avatar/**'
+      - 'assets/brand/png/logo/**'
+      - 'assets/brand/png/avatar/**'
   workflow_dispatch:
 
 permissions:

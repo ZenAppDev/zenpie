@@ -13,9 +13,38 @@ FAMILY_BINARIES: Mapping[str, str] = {
     "zenpie-gateway": "zenpie",
     "zenpie-gui": "zenpie-gui",
 }
-FAMILY_TITLES: Mapping[str, str] = {
-    "zenpie-gateway": "ZenPie Gateway",
-    "zenpie-gui": "ZenPie Desktop",
+ALL_MODULES: Tuple[str, ...] = ("gateway", "desktop", "docker")
+MODULE_PATHS: Mapping[str, Tuple[str, ...]] = {
+    "gateway": (
+        "crates/gateway/",
+        "crates/shared/zenpie-abi/",
+        "crates/shared/zenpie-api/",
+        "crates/shared/zenpie-decl/",
+        "crates/shared/zenpie-x/",
+        "crates/shared/build/",
+        "Cargo.toml",
+        "Cargo.lock",
+        "scripts/release.py",
+        ".github/workflows/gateway.yml",
+    ),
+    "desktop": (
+        "crates/gui/",
+        "crates/shared/zenpie-abi/",
+        "crates/shared/zenpie-api/",
+        "crates/shared/zenpie-client/",
+        "crates/shared/zenpie-decl/",
+        "crates/shared/zenpie-x/",
+        "crates/shared/build/",
+        "assets/",
+        "Cargo.toml",
+        "Cargo.lock",
+        "scripts/release.py",
+        ".github/workflows/desktop.yml",
+    ),
+    "docker": (
+        "Dockerfile",
+        ".github/workflows/docker.yml",
+    ),
 }
 WINDOWS_TARGETS = {
     "x86_64-pc-windows-msvc": "x64",
@@ -258,17 +287,149 @@ def remote_tags(remote: str, cwd: str) -> dict:
     return tags
 
 
-def github_release_tags(repo: str) -> List[str]:
+def github_releases(repo: str) -> List[dict]:
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if not token or not repo:
         return []
-    api, tags = github_api(token), []
+    api, releases = github_api(token), []
     for page in range(1, 11):
         batch = api("GET", f"/repos/{repo}/releases?per_page=100&page={page}", None)
-        tags.extend(r.get("tag_name", "") for r in batch)
+        if not isinstance(batch, list):
+            break
+        releases.extend(batch)
         if len(batch) < 100:
             break
-    return tags
+    return releases
+
+
+def github_release_tags(repo: str, releases: Optional[Sequence[dict]] = None) -> List[str]:
+    items = releases if releases is not None else github_releases(repo)
+    return [t for r in items if (t := r.get("tag_name", ""))]
+
+
+def release_version_key(tag: str) -> Optional[Tuple[int, int, int, int, int]]:
+    t = norm_tag(tag)
+    if not t.startswith("v"):
+        return None
+    m = SEMVER_RE.match(t[1:])
+    if not m:
+        return None
+    return (int(m[1]), int(m[2]), int(m[3]), 0 if m[4] else 1, int(m[4]) if m[4] else 0)
+
+
+def release_modules(rel: Mapping[str, object]) -> Set[str]:
+    mods: Set[str] = set()
+    assets = rel.get("assets") or []
+    names = [str(a.get("name", "")) for a in assets if isinstance(a, Mapping)]
+    if any(n.startswith(("zenpie-gateway-", "zenpie-v")) for n in names):
+        mods.add("gateway")
+    if any(n.startswith(("zenpie-gui-", "zenpie-desktop-")) for n in names):
+        mods.add("desktop")
+    body = str(rel.get("body") or "")
+    if "gateway" in mods or "ghcr.io/" in body or "| Docker |" in body:
+        mods.add("docker")
+    return mods
+
+
+def latest_module_tag(module: str, releases: Sequence[dict], git_tags: Mapping[str, str], *, prerelease: bool) -> Optional[str]:
+    candidates: List[Tuple[Tuple[int, int, int, int, int], str]] = []
+    for rel in releases:
+        if rel.get("draft"):
+            continue
+        tag = str(rel.get("tag_name") or "")
+        if tag not in git_tags:
+            continue
+        key = release_version_key(tag)
+        if key is None:
+            continue
+        is_pre = bool(rel.get("prerelease")) or key[3] == 0
+        if not prerelease and is_pre:
+            continue
+        if module in release_modules(rel):
+            candidates.append((key, tag))
+    if candidates:
+        return max(candidates)[1]
+    if releases:
+        return None
+    fallback = [
+        (key, tag)
+        for tag in git_tags
+        if (key := release_version_key(tag)) is not None and (prerelease or key[3] == 1)
+    ]
+    return max(fallback)[1] if fallback else None
+
+
+def changed_files_since(cwd: str, base_tag: Optional[str], head: str) -> Optional[Set[str]]:
+    if not base_tag:
+        return None
+    if run_cmd(["git", "rev-parse", "--verify", f"refs/tags/{base_tag}^{{commit}}"], cwd=cwd, check=False).returncode != 0:
+        return None
+    out = git(
+        [
+            "log",
+            "--no-merges",
+            "--invert-grep",
+            "--grep=^chore(release): bump to ",
+            "--name-only",
+            "--pretty=format:",
+            f"{base_tag}..{head}",
+        ],
+        cwd=cwd,
+    )
+    return {line.strip() for line in out.splitlines() if line.strip()}
+
+
+def path_matches(files: Iterable[str], patterns: Sequence[str]) -> bool:
+    for f in files:
+        for pat in patterns:
+            if pat.endswith("/") and f.startswith(pat):
+                return True
+            if f == pat:
+                return True
+    return False
+
+
+def parse_modules_arg(raw: str) -> List[str]:
+    spec = (raw or "").strip().lower()
+    if not spec or spec == "all":
+        return list(ALL_MODULES)
+    chosen: Set[str] = set()
+    for item in spec.split(","):
+        mod = item.strip()
+        if not mod:
+            continue
+        if mod not in ALL_MODULES:
+            raise ReleaseError(f"unknown release module: {mod!r}")
+        chosen.add(mod)
+    if not chosen:
+        raise ReleaseError("at least one release module is required")
+    return [m for m in ALL_MODULES if m in chosen]
+
+
+def resolve_modules(spec: str, cwd: str, head: str, releases: Sequence[dict], git_tags: Mapping[str, str], *, prerelease: bool) -> List[str]:
+    mode = (spec or "auto").strip().lower()
+    if mode != "auto":
+        return parse_modules_arg(mode)
+    gw_base = latest_module_tag("gateway", releases, git_tags, prerelease=prerelease)
+    gui_base = latest_module_tag("desktop", releases, git_tags, prerelease=prerelease)
+    dk_base = latest_module_tag("docker", releases, git_tags, prerelease=prerelease)
+    gw_files = changed_files_since(cwd, gw_base, head)
+    gui_files = changed_files_since(cwd, gui_base, head)
+    dk_files = changed_files_since(cwd, dk_base, head)
+    gw = gw_files is None or path_matches(gw_files, MODULE_PATHS["gateway"])
+    gui = gui_files is None or path_matches(gui_files, MODULE_PATHS["desktop"])
+    dk_changed = dk_files is None or path_matches(dk_files, MODULE_PATHS["docker"])
+    if dk_changed:
+        gw = True
+    dk = gw or dk_changed
+    selected: List[str] = []
+    if gw:
+        selected.append("gateway")
+    if gui:
+        selected.append("desktop")
+    if dk:
+        selected.append("docker")
+    return selected
 
 
 def already_released(head: str, tags: dict, cwd: str, prerelease: bool = False) -> Optional[str]:
@@ -295,6 +456,19 @@ def commit_bot(cwd: str, message: str) -> str:
     return git(["rev-parse", "HEAD"], cwd=cwd)
 
 
+def emit_no_release(reason: str) -> int:
+    write_output(
+        release="false",
+        prerelease="false",
+        build_gateway="false",
+        build_desktop="false",
+        build_docker="false",
+        modules="",
+        reason=reason,
+    )
+    return 0
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
     cwd = args.repo_dir
     rng = f"{args.before}..{args.head}" if args.before and args.before != ZERO and git(["cat-file", "-t", args.before], cwd=cwd, check=False) == "commit" else None
@@ -302,20 +476,30 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if args.mode in ("stable", "rc"):
         prerelease: Optional[bool] = args.mode == "rc"
     else:
-        hs, hr = any(any(m in s for m in ("[release]", "[release:gui]", "[release:gateway]")) for s in subjects), any(any(m in s for m in ("[release:rc]", "[release:rc:gui]", "[release:rc:gateway]")) for s in subjects)
+        hs = any("[release]" in s for s in subjects)
+        hr = any("[release:rc]" in s for s in subjects)
         if hs and hr:
             raise ReleaseError("push cannot contain both [release] and [release:rc]")
         prerelease = True if hr else (False if hs else None)
     if prerelease is None:
-        write_output(release="false", prerelease="false", reason="no [release] marker")
-        return 0
+        return emit_no_release("no [release] marker")
     tags = remote_tags("origin", cwd)
     if tags:
         git(["fetch", "--quiet", "origin", "--tags"], cwd=cwd, check=False)
     if reason := already_released(args.head, tags, cwd, prerelease=prerelease):
-        write_output(release="false", prerelease="false", reason=reason)
-        return 0
-    all_tags = list(tags) + github_release_tags(os.environ.get("GITHUB_REPOSITORY", OFFICIAL_REPO))
+        return emit_no_release(reason)
+    repo = os.environ.get("GITHUB_REPOSITORY", OFFICIAL_REPO)
+    releases = github_releases(repo)
+    modules = resolve_modules(args.modules, cwd, args.head, releases, tags, prerelease=prerelease)
+    if not modules:
+        return emit_no_release("no releasable module changes since previous release")
+    mod_flags = {
+        "build_gateway": "true" if "gateway" in modules else "false",
+        "build_desktop": "true" if "desktop" in modules else "false",
+        "build_docker": "true" if "docker" in modules else "false",
+        "modules": ",".join(modules),
+    }
+    all_tags = list(tags) + github_release_tags(repo, releases)
     occupied = set(stable_versions(all_tags))
     highest = max(occupied) if occupied else None
     prev_stable = fmt_ver(highest) if highest else ""
@@ -334,14 +518,14 @@ def cmd_plan(args: argparse.Namespace) -> int:
             ver = fmt_ver(ws_base)
             if not has_real_entries(changelog_section(changelog or "", ver)):
                 raise ReleaseError(f"CHANGELOG.md missing real entries for {ver}")
-            write_output(release="true", prerelease="false", reason="manual bump commit", version=ver, tag=f"v{ver}", sha=args.head, prev_tag=f"v{prev_stable}" if prev_stable else "", cleanup_ref="")
+            write_output(release="true", prerelease="false", reason="manual bump commit", version=ver, tag=f"v{ver}", sha=args.head, prev_tag=f"v{prev_stable}" if prev_stable else "", cleanup_ref="", **mod_flags)
             return 0
         ver, prev = fmt_ver(target_base), prev_stable
     else:
         next_rc, prev_rc = choose_rc(target_base, all_tags)
         prev = f"{fmt_ver(target_base)}-rc.{prev_rc}" if prev_rc is not None else prev_stable
         if manual and ws_rc is not None and manual[1] == fmt_ver(ws_base, ws_rc) and f"v{manual[1]}" not in set(all_tags) and ws_base >= target_base:
-            write_output(release="true", prerelease="true", reason="manual rc bump commit", version=manual[1], tag=f"v{manual[1]}", sha=args.head, prev_tag=f"v{prev}" if prev else "", cleanup_ref="")
+            write_output(release="true", prerelease="true", reason="manual rc bump commit", version=manual[1], tag=f"v{manual[1]}", sha=args.head, prev_tag=f"v{prev}" if prev else "", cleanup_ref="", **mod_flags)
             return 0
         ver = fmt_ver(target_base, next_rc)
     today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
@@ -352,10 +536,13 @@ def cmd_plan(args: argparse.Namespace) -> int:
     git(["checkout", "--quiet", "--detach", args.head], cwd=cwd)
     write_files(cwd, updates)
     git(["add", *(n for n, _ in updates)], cwd=cwd)
-    sha = commit_bot(cwd, f"chore(release): bump to {ver}")
-    cleanup_ref = f"ci/release-{ver}-{os.environ.get('GITHUB_RUN_ID', 'local')}"
-    git(["push", "--quiet", "origin", f"{sha}:refs/heads/{cleanup_ref}"], cwd=cwd)
-    write_output(release="true", prerelease="true" if prerelease else "false", reason="planned rc" if prerelease else "planned", version=ver, tag=f"v{ver}", sha=sha, prev_tag=f"v{prev}" if prev else "", cleanup_ref=cleanup_ref)
+    if git(["diff", "--cached", "--name-only"], cwd=cwd):
+        sha = commit_bot(cwd, f"chore(release): bump to {ver}")
+        cleanup_ref = f"ci/release-{ver}-{os.environ.get('GITHUB_RUN_ID', 'local')}"
+        git(["push", "--quiet", "origin", f"{sha}:refs/heads/{cleanup_ref}"], cwd=cwd)
+    else:
+        sha, cleanup_ref = args.head, ""
+    write_output(release="true", prerelease="true" if prerelease else "false", reason="planned rc" if prerelease else "planned", version=ver, tag=f"v{ver}", sha=sha, prev_tag=f"v{prev}" if prev else "", cleanup_ref=cleanup_ref, **mod_flags)
     return 0
 
 
@@ -400,7 +587,7 @@ def advance_main(cwd: str, built_sha: str, ver: str, branch: str = "main") -> No
             git(["checkout", "--quiet", "--detach", base], cwd=cwd)
             main_toml = git(["show", f"{base}:Cargo.toml"], cwd=cwd) + "\n"
             updates = [("CHANGELOG.md", merge_changelog(git(["show", f"{base}:CHANGELOG.md"], cwd=cwd) + "\n", git(["show", f"{built_sha}:CHANGELOG.md"], cwd=cwd) + "\n", ver))]
-            if parse_ver(workspace_version(main_toml)) < parse_ver(ver):
+            if parse_rel_ver(workspace_version(main_toml))[0] < parse_ver(ver):
                 updates += [("Cargo.toml", rewrite_cargo_toml(main_toml, ver)), ("Cargo.lock", rewrite_cargo_lock(git(["show", f"{base}:Cargo.lock"], cwd=cwd) + "\n", ver))]
             for n, t in updates:
                 if re.search(r"^(<<<<<<<|=======|>>>>>>>)( |$)", t, flags=re.M):
@@ -416,9 +603,11 @@ def advance_main(cwd: str, built_sha: str, ver: str, branch: str = "main") -> No
         last = (proc.stderr + proc.stdout).strip()
         if any(k in last for k in PROT_MARKERS):
             sync = f"release/sync-v{ver}"
-            run_cmd(["git", "push", "origin", f"{target}:refs/heads/{sync}"], cwd=cwd)
+            run_cmd(["git", "push", "--force", "origin", f"{target}:refs/heads/{sync}"], cwd=cwd)
             if shutil.which("gh") and os.environ.get("GH_TOKEN"):
-                run_cmd(["gh", "pr", "create", "--base", branch, "--head", sync, "--title", f"chore(release): sync main to v{ver}", "--body", f"Synced version files for release v{ver}."], cwd=cwd, check=False)
+                existing = run_cmd(["gh", "pr", "list", "--base", branch, "--head", sync, "--state", "open", "--json", "number", "--jq", "length"], cwd=cwd, check=False)
+                if existing.returncode != 0 or existing.stdout.strip() in ("", "0"):
+                    run_cmd(["gh", "pr", "create", "--base", branch, "--head", sync, "--title", f"chore(release): sync main to v{ver}", "--body", f"Synced version files for release v{ver}."], cwd=cwd, check=False)
             return
         if not any(k in last for k in NON_FF_MARKERS):
             raise ReleaseError(f"push {branch} failed: {last}")
@@ -439,66 +628,68 @@ def badge_link(alt: str, label: str, message: str, color: str, url: str, *, logo
     return f"[![{alt}]({badge_url(label, message, color, logo=logo, logo_color=logo_color)})]({url})"
 
 
-def render_downloads(ver: str, repo: str, tag: str, family: str, image: str = DEFAULT_IMAGE) -> str:
+def release_title(modules: Sequence[str], tag: str) -> str:
+    mods = set(modules)
+    if "desktop" in mods and "gateway" in mods:
+        return f"ZenPie {tag}"
+    if "desktop" in mods:
+        return f"ZenPie Desktop {tag}"
+    if "gateway" in mods:
+        return f"ZenPie Gateway {tag}"
+    return f"ZenPie Docker {tag}"
+
+
+def render_downloads(ver: str, repo: str, tag: str, modules: Sequence[str], image: str = DEFAULT_IMAGE) -> str:
     base = f"https://github.com/{repo}/releases/download/{tag}"
-    if family == "zenpie-gui":
-        rows = [
-            (
-                "macOS",
-                "<br>".join([
-                    badge_link("macOS Desktop Bundle DMG Apple Silicon", "Desktop DMG", "Apple Silicon (GUI + Gateway)", "000000", f"{base}/{dmg_name(ver, bundled=True)}", logo="apple", logo_color="white"),
-                    badge_link("macOS GUI DMG Apple Silicon", "GUI DMG", "Apple Silicon", "2563EB", f"{base}/{dmg_name(ver, bundled=False)}", logo="apple", logo_color="white"),
-                    badge_link("macOS GUI tar.gz Apple Silicon", "GUI tar.gz", "Apple Silicon", "4A4A4A", f"{base}/{archive_name('zenpie-gui', ver, MAC_TARGET)}", logo="apple", logo_color="white"),
-                ]),
-            ),
-            (
-                "Windows",
-                "<br>".join([
-                    badge_link("Windows Desktop Setup EXE x64", "Desktop Setup", "x64 (GUI + Gateway)", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}"),
-                    badge_link("Windows Desktop Setup EXE ARM64", "Desktop Setup", "ARM64 (GUI + Gateway)", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}"),
-                    badge_link("Windows GUI ZIP x64", "GUI ZIP", "x64", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-pc-windows-msvc')}"),
-                    badge_link("Windows GUI ZIP ARM64", "GUI ZIP", "ARM64", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-pc-windows-msvc')}"),
-                ]),
-            ),
-            (
-                "Linux",
-                "<br>".join([
-                    badge_link("Linux GUI tar.gz x64 (glibc)", "GUI tar.gz", "x64 (glibc)", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-unknown-linux-gnu')}", logo="linux"),
-                    badge_link("Linux GUI tar.gz ARM64 (glibc)", "GUI tar.gz", "ARM64 (glibc)", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-unknown-linux-gnu')}", logo="linux"),
-                ]),
-            ),
-        ]
-    else:
-        rows = [
-            (
-                "macOS",
-                badge_link("macOS Gateway tar.gz Apple Silicon", "Gateway tar.gz", "Apple Silicon", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, MAC_TARGET)}", logo="apple", logo_color="white"),
-            ),
-            (
-                "Windows",
-                "<br>".join([
-                    badge_link("Windows Gateway ZIP x64", "Gateway ZIP", "x64", "4A4A4A", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-pc-windows-msvc')}"),
-                    badge_link("Windows Gateway ZIP ARM64", "Gateway ZIP", "ARM64", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-pc-windows-msvc')}"),
-                ]),
-            ),
-            (
-                "Linux",
-                "<br>".join([
-                    badge_link("Linux Gateway tar.gz x64 (musl)", "Gateway tar.gz", "x64 (musl)", "E95420", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-unknown-linux-musl')}", logo="linux"),
-                    badge_link("Linux Gateway tar.gz ARM64 (musl)", "Gateway tar.gz", "ARM64 (musl)", "F28C28", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-unknown-linux-musl')}", logo="linux"),
-                ]),
-            ),
-        ]
-        if image:
-            pkg = image.rsplit("/", 1)[-1]
-            img_url = f"https://github.com/{repo}/pkgs/container/{pkg}" if image.startswith("ghcr.io/") else f"https://{image}"
-            rows.append((
-                "Docker",
-                "<br>".join([
-                    badge_link("Docker Gateway amd64 / arm64", "Docker", "amd64 / arm64 (Gateway)", "2496ED", img_url, logo="docker", logo_color="white"),
-                    f"`{image}:v{ver}`",
-                ]),
-            ))
+    mods = set(modules)
+    macos_badges: List[str] = []
+    windows_badges: List[str] = []
+    linux_badges: List[str] = []
+    if "desktop" in mods:
+        macos_badges.extend([
+            badge_link("macOS Desktop Bundle DMG Apple Silicon", "Desktop DMG", "Apple Silicon (GUI + Gateway)", "000000", f"{base}/{dmg_name(ver, bundled=True)}", logo="apple", logo_color="white"),
+            badge_link("macOS GUI DMG Apple Silicon", "GUI DMG", "Apple Silicon", "2563EB", f"{base}/{dmg_name(ver, bundled=False)}", logo="apple", logo_color="white"),
+            badge_link("macOS GUI tar.gz Apple Silicon", "GUI tar.gz", "Apple Silicon", "4A4A4A", f"{base}/{archive_name('zenpie-gui', ver, MAC_TARGET)}", logo="apple", logo_color="white"),
+        ])
+        windows_badges.extend([
+            badge_link("Windows Desktop Setup EXE x64", "Desktop Setup", "x64 (GUI + Gateway)", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}"),
+            badge_link("Windows Desktop Setup EXE ARM64", "Desktop Setup", "ARM64 (GUI + Gateway)", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}"),
+            badge_link("Windows GUI ZIP x64", "GUI ZIP", "x64", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-pc-windows-msvc')}"),
+            badge_link("Windows GUI ZIP ARM64", "GUI ZIP", "ARM64", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-pc-windows-msvc')}"),
+        ])
+        linux_badges.extend([
+            badge_link("Linux GUI tar.gz x64 (glibc)", "GUI tar.gz", "x64 (glibc)", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-unknown-linux-gnu')}", logo="linux"),
+            badge_link("Linux GUI tar.gz ARM64 (glibc)", "GUI tar.gz", "ARM64 (glibc)", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-unknown-linux-gnu')}", logo="linux"),
+        ])
+    if "gateway" in mods:
+        macos_badges.append(
+            badge_link("macOS Gateway tar.gz Apple Silicon", "Gateway tar.gz", "Apple Silicon", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, MAC_TARGET)}", logo="apple", logo_color="white")
+        )
+        windows_badges.extend([
+            badge_link("Windows Gateway ZIP x64", "Gateway ZIP", "x64", "4A4A4A", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-pc-windows-msvc')}"),
+            badge_link("Windows Gateway ZIP ARM64", "Gateway ZIP", "ARM64", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-pc-windows-msvc')}"),
+        ])
+        linux_badges.extend([
+            badge_link("Linux Gateway tar.gz x64 (musl)", "Gateway tar.gz", "x64 (musl)", "E95420", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-unknown-linux-musl')}", logo="linux"),
+            badge_link("Linux Gateway tar.gz ARM64 (musl)", "Gateway tar.gz", "ARM64 (musl)", "F28C28", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-unknown-linux-musl')}", logo="linux"),
+        ])
+    rows: List[Tuple[str, str]] = []
+    if macos_badges:
+        rows.append(("macOS", "<br>".join(macos_badges)))
+    if windows_badges:
+        rows.append(("Windows", "<br>".join(windows_badges)))
+    if linux_badges:
+        rows.append(("Linux", "<br>".join(linux_badges)))
+    if "docker" in mods and image:
+        pkg = image.rsplit("/", 1)[-1]
+        img_url = f"https://github.com/{repo}/pkgs/container/{pkg}" if image.startswith("ghcr.io/") else f"https://{image}"
+        rows.append((
+            "Docker",
+            "<br>".join([
+                badge_link("Docker Gateway amd64 / arm64", "Docker", "amd64 / arm64 (Gateway)", "2496ED", img_url, logo="docker", logo_color="white"),
+                f"`{image}:v{ver}`",
+            ]),
+        ))
     lines = [
         "<!-- zenpie-downloads:start -->",
         "**Download based on your OS:**",
@@ -510,7 +701,7 @@ def render_downloads(ver: str, repo: str, tag: str, family: str, image: str = DE
     ]
     return "\n".join(lines)
 
-def compose_notes(changelog: str, ver: str, repo: str, tag: str, prev_tag: str, sha: str, api: Api, family: str, image: str = DEFAULT_IMAGE) -> str:
+def compose_notes(changelog: str, ver: str, repo: str, tag: str, prev_tag: str, sha: str, api: Api, modules: Sequence[str], image: str = DEFAULT_IMAGE) -> str:
     _, rc = parse_rel_ver(ver)
     summary = changelog_section(changelog, ver)
     has_sum = has_real_entries(summary)
@@ -549,13 +740,15 @@ def compose_notes(changelog: str, ver: str, repo: str, tag: str, prev_tag: str, 
     if urls:
         parts.append("## Fixed issues\n\n" + "\n".join(f"- [{l}]({u})" for u, l in urls.items()))
     parts.append(f"**Full Changelog**: {REPO_URL}/compare/{prev_tag}...{tag}" if prev_tag else f"**Full Changelog**: {REPO_URL}/commits/{tag}")
-    parts.append(render_downloads(ver, repo, tag, family, image))
+    parts.append(render_downloads(ver, repo, tag, modules, image))
     return "\n\n".join(parts) + "\n"
 
 
 def cmd_publish(args: argparse.Namespace) -> int:
     if not TAG_RE.fullmatch(args.tag):
         raise ReleaseError(f"invalid tag: {args.tag!r}")
+    modules = parse_modules_arg(args.modules)
+    title = release_title(modules, args.tag)
     sha = git(["rev-parse", "--verify", f"{args.sha.strip()}^{{commit}}"], cwd=args.repo_dir)
     ref = f"refs/tags/{args.tag}"
     if any(len(p) == 2 and p[1] == ref for l in git(["ls-remote", "--tags", "origin", ref], cwd=args.repo_dir).splitlines() if (p := l.split("\t", 1))):
@@ -564,22 +757,44 @@ def cmd_publish(args: argparse.Namespace) -> int:
             raise ReleaseError(f"tag {args.tag} points to {got}, expected {sha}")
     else:
         now = f"{int(datetime.datetime.now(datetime.timezone.utc).timestamp())} +0000"
-        git(["-c", f"user.name={BOT_NAME}", "-c", f"user.email={BOT_EMAIL}", "-c", "tag.gpgSign=false", "tag", "-a", "-f", args.tag, sha, "-m", f"{FAMILY_TITLES[args.family]} {args.tag}"], cwd=args.repo_dir, env={"GIT_COMMITTER_NAME": BOT_NAME, "GIT_COMMITTER_EMAIL": BOT_EMAIL, "GIT_COMMITTER_DATE": now})
+        git(["-c", f"user.name={BOT_NAME}", "-c", f"user.email={BOT_EMAIL}", "-c", "tag.gpgSign=false", "tag", "-a", "-f", args.tag, sha, "-m", title], cwd=args.repo_dir, env={"GIT_COMMITTER_NAME": BOT_NAME, "GIT_COMMITTER_EMAIL": BOT_EMAIL, "GIT_COMMITTER_DATE": now})
         git(["push", "--quiet", "origin", f"{ref}:{ref}"], cwd=args.repo_dir)
     _, rc = parse_rel_ver(args.version)
     cl_path = Path(args.repo_dir) / "CHANGELOG.md"
     if not cl_path.is_file() and rc is None:
         raise ReleaseError("missing CHANGELOG.md")
     changelog = cl_path.read_text(encoding="utf-8") if cl_path.is_file() else ""
-    title = f"{FAMILY_TITLES[args.family]} {args.tag}"
     notes_path = Path(args.repo_dir) / "release-notes.md"
-    notes_path.write_text(compose_notes(changelog, args.version, os.environ.get("GITHUB_REPOSITORY", OFFICIAL_REPO), args.tag, args.prev_tag or "", sha, github_api(os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""), args.family, args.image), encoding="utf-8")
+    notes_path.write_text(compose_notes(changelog, args.version, os.environ.get("GITHUB_REPOSITORY", OFFICIAL_REPO), args.tag, args.prev_tag or "", sha, github_api(os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""), modules, args.image), encoding="utf-8")
     if run_cmd(["gh", "release", "view", args.tag, "--json", "tagName"], cwd=args.repo_dir, check=False).returncode == 0:
         run_cmd(["gh", "release", "edit", args.tag, "--title", title, "--notes-file", str(notes_path)], cwd=args.repo_dir)
     else:
         run_cmd(["gh", "release", "create", args.tag, "--verify-tag", "--draft", "--title", title, "--notes-file", str(notes_path), *(["--prerelease"] if args.prerelease else [])], cwd=args.repo_dir)
-    if not args.prerelease:
-        advance_main(args.repo_dir, sha, args.version)
+    return 0
+
+
+def cmd_advance_main(args: argparse.Namespace) -> int:
+    sha = git(["rev-parse", "--verify", f"{args.sha.strip()}^{{commit}}"], cwd=args.repo_dir)
+    parse_ver(args.version)
+    advance_main(args.repo_dir, sha, args.version, branch=args.branch)
+    return 0
+
+
+def cmd_latest_docker_tag(args: argparse.Namespace) -> int:
+    repo = args.repo or os.environ.get("GITHUB_REPOSITORY", OFFICIAL_REPO)
+    releases = github_releases(repo)
+    candidates: List[Tuple[Tuple[int, int, int, int, int], str]] = []
+    for rel in releases:
+        if rel.get("draft") or rel.get("prerelease"):
+            continue
+        tag = str(rel.get("tag_name") or "")
+        key = release_version_key(tag)
+        if key is None or key[3] == 0:
+            continue
+        if "docker" in release_modules(rel):
+            candidates.append((key, tag))
+    tag = max(candidates)[1] if candidates else ""
+    write_output(tag=tag)
     return 0
 
 
@@ -958,9 +1173,13 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="release.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("plan")
-    p.add_argument("--repo-dir", default="."); p.add_argument("--mode", choices=("auto", "stable", "rc"), default="auto"); p.add_argument("--before", default=""); p.add_argument("--head", required=True)
+    p.add_argument("--repo-dir", default="."); p.add_argument("--mode", choices=("auto", "stable", "rc"), default="auto"); p.add_argument("--modules", default="auto"); p.add_argument("--before", default=""); p.add_argument("--head", required=True)
     p = sub.add_parser("publish")
-    p.add_argument("--repo-dir", default="."); p.add_argument("--family", choices=sorted(FAMILY_BINARIES), required=True); p.add_argument("--tag", required=True); p.add_argument("--sha", required=True); p.add_argument("--version", required=True); p.add_argument("--prev-tag", default=""); p.add_argument("--image", default=os.environ.get("IMAGE", DEFAULT_IMAGE)); p.add_argument("--prerelease", action="store_true")
+    p.add_argument("--repo-dir", default="."); p.add_argument("--modules", default="all"); p.add_argument("--tag", required=True); p.add_argument("--sha", required=True); p.add_argument("--version", required=True); p.add_argument("--prev-tag", default=""); p.add_argument("--image", default=os.environ.get("IMAGE", DEFAULT_IMAGE)); p.add_argument("--prerelease", action="store_true")
+    p = sub.add_parser("advance-main")
+    p.add_argument("--repo-dir", default="."); p.add_argument("--sha", required=True); p.add_argument("--version", required=True); p.add_argument("--branch", default="main")
+    p = sub.add_parser("latest-docker-tag")
+    p.add_argument("--repo", default="")
     p = sub.add_parser("package")
     p.add_argument("--version", required=True); p.add_argument("--family", choices=sorted(FAMILY_BINARIES), default=""); p.add_argument("--target", choices=sorted(TARGETS), default=""); p.add_argument("--platform", choices=sorted(PLATFORMS), default=""); p.add_argument("--bin-dir", default=""); p.add_argument("--out", default="dist"); p.add_argument("--verify-only", action="store_true")
     p = sub.add_parser("dmg")
@@ -971,7 +1190,7 @@ def main() -> int:
     p.add_argument("action", choices=("setup", "sign-binaries", "notarize-binaries", "notarize-dmg", "cleanup")); p.add_argument("paths", nargs="*")
     args = ap.parse_args()
     try:
-        return {"plan": cmd_plan, "publish": cmd_publish, "package": cmd_package, "dmg": cmd_dmg, "windows-installer": cmd_windows_installer, "macos-sign": cmd_macos_sign}[args.cmd](args)
+        return {"plan": cmd_plan, "publish": cmd_publish, "advance-main": cmd_advance_main, "latest-docker-tag": cmd_latest_docker_tag, "package": cmd_package, "dmg": cmd_dmg, "windows-installer": cmd_windows_installer, "macos-sign": cmd_macos_sign}[args.cmd](args)
     except ReleaseError as e:
         print(f"::error::release: {e}", file=sys.stderr)
         return 1

@@ -2,8 +2,6 @@
 
 ## [Unreleased]
 
-## [0.3.1] - 2026-12-28
-
 ### Added
 
 - 【网关 zenpie】Windows 可执行文件补齐应用图标。
@@ -11,17 +9,7 @@
 ### Changed
 
 - 【发布】移除旧单二进制 OTA 过桥代码、`zenpie-v*` 过桥资产与相关兼容逻辑；新版本发布不再包含 `zenpie-v*` 资产，旧单二进制客户端只会检测到 `v0.2.9` 过桥版本。
-- 【发布】网关发版独立为 Gateway CI 流水线与独立版本 tag，与桌面端分开发布。
-
-## [0.3.0] - 2026-12-28
-
-### Added
-
-- 【发布】GUI 与网关改为独立 CI 发版与独立版本 tag（Desktop CI / Gateway CI 各自计划、构建与发布），OTA 继续按资产名分族查询；网关 Windows 可执行文件补齐应用图标。
-
-### Changed
-
-- 【发布】移除旧单二进制 OTA 过桥代码、`zenpie-v*` 过桥资产与相关兼容逻辑；新版本发布不再包含 `zenpie-v*` 资产，旧单二进制客户端只会检测到 `v0.2.9` 过桥版本。
+- 【发布】统一 `[release]` / `[release:rc]` 发版入口并解耦模块化发布流水线（`release.yml` 编排调度 `desktop.yml`、`gateway.yml`、`docker.yml`），按各模块自上次发布以来的实际变更自动决定发布范围。
 
 ### Fixed
 
@@ -49,7 +37,5 @@
 - 【网关 zenpie】修复外部技能扫描/纳管/清理误报按需路由目录 `zenpie-skills`、孤立 `.zenpie-managed.json` 跳过未登记技能、`auto_update_plugins` 关闭后仍轮询插件索引，以及本地导入路径校验、流式响应模式探测与租约生命周期、MCP OAuth 令牌失效判定、管理密钥轮换原子性与推理超时预算透传问题。
 - 【桌面界面 zenpie-gui】修复 Windows NSIS 安装程序在 64 位系统上误报 `This installer requires 64-bit Windows.`、托盘右键快捷菜单底部多余空白、下载更新缺少进度条、GitHub 同步配置表单漏读 `owner`、全局规则延迟覆盖草稿、弹窗提交期间异步流状态串扰、用量统计漏计 1 小时缓存写入及工作区切换状态残留问题。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.3.1...HEAD
-[0.3.1]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0...v0.3.1
-[0.3.0]: https://github.com/ZenAppDev/zenpie/compare/v0.2.9...v0.3.0
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.9...HEAD
 [0.2.9]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.2.9
