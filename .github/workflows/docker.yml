@@ -51,13 +51,12 @@ jobs:
       sha: ${{ steps.resolve.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
-        if: github.event_name == 'workflow_dispatch'
+        if: inputs.mode == ''
         with:
           fetch-depth: 0
       - id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
           CALL_MODE: ${{ inputs.mode }}
           CALL_TAG: ${{ inputs.tag }}
           CALL_VERSION: ${{ inputs.version }}
@@ -66,7 +65,7 @@ jobs:
           DISPATCH_SYNC_LATEST: ${{ inputs.sync_latest }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_call" ]; then
+          if [ -n "$CALL_MODE" ]; then
             if [ "$CALL_MODE" = "build" ]; then
               [[ "$CALL_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]] || { echo "::error::Invalid tag: $CALL_TAG"; exit 1; }
               [ -n "$CALL_VERSION" ] && [ -n "$CALL_SHA" ] || { echo "::error::build mode requires version and sha"; exit 1; }
