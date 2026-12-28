@@ -51,7 +51,7 @@ jobs:
       (github.event_name == 'pull_request' && github.event.action != 'labeled')
       || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none' && inputs.docker_tag == '')
       || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]')
-    name: Checks (fmt, check, clippy, isolation, macOS cross-check)
+    name: Checks (Linux fmt, check, clippy, isolation)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -68,7 +68,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo check --workspace
       - run: cargo clippy --workspace --all-targets
-      - run: cargo check --target aarch64-apple-darwin -p zenpie-x -p zenpie-client -p zenpie-gui
+      - run: cargo check --target aarch64-apple-darwin -p zenpie-x -p zenpie-client
       - name: Verify gateway and GUI dependency isolation
         run: |
           set -euo pipefail
@@ -91,6 +91,27 @@ jobs:
             echo "::error::zenpie-gui must not enable zenpie-x/gateway feature"
             exit 1
           fi
+
+  checks-macos:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action != 'labeled')
+      || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none' && inputs.docker_tag == '')
+      || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]')
+    name: Checks (macOS check, clippy)
+    runs-on: blacksmith-6vcpu-macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: pr-checks-macos
+          cache-on-failure: true
+          save-if: *cache-save-if
+      - run: cargo check --workspace
+      - run: cargo clippy --workspace --all-targets
 
   release-plan:
     if: >-

@@ -80,7 +80,7 @@ zenpie autostart disable
 ## 开发
 
 - 工具链：Rust `stable`
-- 检查：`cargo fmt --all --check`、`cargo check --workspace`、`cargo clippy --workspace --all-targets`、`cargo check --target aarch64-apple-darwin -p zenpie-x -p zenpie-client -p zenpie-gui`
+- 检查：`cargo fmt --all --check`、`cargo check --workspace`、`cargo clippy --workspace --all-targets`
 - 网关：`cargo run --locked -p zenpie-gateway --bin zenpie -- --home target/dev-gateway serve`
 - 桌面界面：`cargo run --locked -p zenpie-gui --bin zenpie-gui`
 

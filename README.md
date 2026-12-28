@@ -80,7 +80,7 @@ Workspace layout: `crates/shared/` (`zenpie-abi`, `zenpie-decl`, `zenpie-plugin`
 ## Development
 
 - Toolchain: Rust `stable`
-- Checks: `cargo fmt --all --check`, `cargo check --workspace`, `cargo clippy --workspace --all-targets`, `cargo check --target aarch64-apple-darwin -p zenpie-x -p zenpie-client -p zenpie-gui`
+- Checks: `cargo fmt --all --check`, `cargo check --workspace`, `cargo clippy --workspace --all-targets`
 - Gateway: `cargo run --locked -p zenpie-gateway --bin zenpie -- --home target/dev-gateway serve`
 - GUI: `cargo run --locked -p zenpie-gui --bin zenpie-gui`
 
