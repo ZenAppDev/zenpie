@@ -6,13 +6,15 @@ RequestExecutionLevel user
 !define APP_NAME "ZenPie"
 !define APP_PUBLISHER "ZenAppDev"
 !define APP_URL "https://zenappdev.com/"
-!define APP_EXE "zenpie.exe"
+!define GUI_EXE "zenpie-gui.exe"
+!define GATEWAY_EXE "zenpie.exe"
+!define LEGACY_INSTALL_DIR "$LOCALAPPDATA\Programs\ZenPie"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZenPie"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
 Name "${APP_NAME} ${VERSION}"
 OutFile "${OUT_FILE}"
-InstallDir "$LOCALAPPDATA\Programs\ZenPie"
+InstallDir "$PROFILE\.zenpie\bin"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 ShowInstDetails nevershow
 ShowUnInstDetails nevershow
@@ -27,8 +29,7 @@ ShowUnInstDetails nevershow
 !define MUI_ABORTWARNING
 !define MUI_ICON "${ICON_PATH}"
 !define MUI_UNICON "${ICON_PATH}"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
-!define MUI_FINISHPAGE_RUN_PARAMETERS "--gui"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${GUI_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "$(LaunchAppText)"
 
 !insertmacro MUI_PAGE_WELCOME
@@ -58,10 +59,15 @@ VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=${LANG_SIMPCHINESE} "LegalCopyright" "MIT License - ${APP_PUBLISHER}"
 
-LangString SecCoreName ${LANG_ENGLISH} "ZenPie Application (required)"
-LangString SecCoreName ${LANG_SIMPCHINESE} "ZenPie 主程序（必选）"
-LangString SecCoreDesc ${LANG_ENGLISH} "Install ZenPie desktop app, tray service, and CLI."
-LangString SecCoreDesc ${LANG_SIMPCHINESE} "安装 ZenPie 桌面端、系统托盘与命令行工具。"
+LangString SecCoreName ${LANG_ENGLISH} "ZenPie GUI (required)"
+LangString SecCoreName ${LANG_SIMPCHINESE} "ZenPie 桌面界面（必选）"
+LangString SecCoreDesc ${LANG_ENGLISH} "Install ZenPie desktop GUI and system tray."
+LangString SecCoreDesc ${LANG_SIMPCHINESE} "安装 ZenPie 桌面主界面与系统托盘。"
+
+LangString SecGatewayName ${LANG_ENGLISH} "Local Gateway & CLI"
+LangString SecGatewayName ${LANG_SIMPCHINESE} "本地网关与命令行（zenpie）"
+LangString SecGatewayDesc ${LANG_ENGLISH} "Install local zenpie gateway daemon and CLI alongside the desktop GUI."
+LangString SecGatewayDesc ${LANG_SIMPCHINESE} "安装本地 zenpie 网关服务与命令行工具。"
 
 LangString SecDesktopName ${LANG_ENGLISH} "Desktop Shortcut"
 LangString SecDesktopName ${LANG_SIMPCHINESE} "创建桌面快捷方式"
@@ -90,12 +96,24 @@ LangString PromptRemoveData ${LANG_SIMPCHINESE} "是否同时删除 ZenPie 用�
 
 !macro DefineStopZenPie un
 Function ${un}StopRunningZenPie
-  ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
-    nsExec::ExecToStack '"$INSTDIR\${APP_EXE}" stop --all'
+  ${If} ${FileExists} "$INSTDIR\${GATEWAY_EXE}"
+    nsExec::ExecToStack '"$INSTDIR\${GATEWAY_EXE}" stop --all'
+    Pop $0
+    Pop $1
+    nsExec::ExecToStack '"$INSTDIR\${GATEWAY_EXE}" stop'
     Pop $0
     Pop $1
   ${EndIf}
-  nsExec::ExecToStack 'taskkill /F /IM ${APP_EXE}'
+  ${If} "$INSTDIR" != "${LEGACY_INSTALL_DIR}"
+  ${AndIf} ${FileExists} "${LEGACY_INSTALL_DIR}\${GATEWAY_EXE}"
+    nsExec::ExecToStack '"${LEGACY_INSTALL_DIR}\${GATEWAY_EXE}" stop --all'
+    Pop $0
+    Pop $1
+  ${EndIf}
+  nsExec::ExecToStack 'taskkill /F /IM ${GUI_EXE}'
+  Pop $0
+  Pop $1
+  nsExec::ExecToStack 'taskkill /F /IM ${GATEWAY_EXE}'
   Pop $0
   Pop $1
   Sleep 300
@@ -111,12 +129,17 @@ Function AddInstallDirToUserPath
   Pop $1
 FunctionEnd
 
-Function un.RemoveInstallDirFromUserPath
-  System::Call 'kernel32::SetEnvironmentVariableW(w "ZENPIE_INSTDIR", w "$INSTDIR")'
+!macro DefineRemoveDirFromUserPath un
+Function ${un}RemoveDirFromUserPath
+  Pop $R0
+  System::Call 'kernel32::SetEnvironmentVariableW(w "ZENPIE_INSTDIR", w "$R0")'
   nsExec::ExecToStack `powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$d=$$env:ZENPIE_INSTDIR.TrimEnd([char]92); $$p=[Environment]::GetEnvironmentVariable('Path','User'); if($$p){$$k=@($$p.Split(';')|Where-Object{$$t=$$_.Trim(); $$t -ne '' -and $$t.Trim([char]34).TrimEnd([char]92) -ine $$d}); [Environment]::SetEnvironmentVariable('Path',($$k -join ';'),'User')}"`
   Pop $0
   Pop $1
 FunctionEnd
+!macroend
+!insertmacro DefineRemoveDirFromUserPath ""
+!insertmacro DefineRemoveDirFromUserPath "un."
 
 Function .onInit
   System::Call 'kernel32::IsWow64Process2(p -1, *i0r0, *i0r1)i.r2'
@@ -135,65 +158,105 @@ Function .onInit
       ${EndIf}
     !endif
   ${EndIf}
+  ${If} "$INSTDIR" == "${LEGACY_INSTALL_DIR}"
+    StrCpy $INSTDIR "$PROFILE\.zenpie\bin"
+  ${EndIf}
 FunctionEnd
 
 Section "$(SecCoreName)" SecCore
   SectionIn RO
   Call StopRunningZenPie
   SetOutPath "$INSTDIR"
-  File "/oname=${APP_EXE}" "${BIN_PATH}"
+
+  Delete "$INSTDIR\${GATEWAY_EXE}"
+  Delete "$INSTDIR\${GATEWAY_EXE}.zenpie-*"
+
+  ${If} "$INSTDIR" != "${LEGACY_INSTALL_DIR}"
+  ${AndIf} ${FileExists} "${LEGACY_INSTALL_DIR}\${GATEWAY_EXE}"
+    Delete "${LEGACY_INSTALL_DIR}\${GATEWAY_EXE}"
+    Delete "${LEGACY_INSTALL_DIR}\${GATEWAY_EXE}.zenpie-*"
+    Delete "${LEGACY_INSTALL_DIR}\LICENSE"
+    Delete "${LEGACY_INSTALL_DIR}\Uninstall.exe"
+    RMDir "${LEGACY_INSTALL_DIR}"
+    Push "${LEGACY_INSTALL_DIR}"
+    Call RemoveDirFromUserPath
+  ${EndIf}
+
+  ClearErrors
+  ReadRegStr $0 HKCU "${RUN_KEY}" "com.zenappdev.zenpie.desktop"
+  ${IfNot} ${Errors}
+    ${If} $0 != ""
+      WriteRegStr HKCU "${RUN_KEY}" "com.zenappdev.zenpie.gui" '"$INSTDIR\${GUI_EXE}" --tray'
+    ${EndIf}
+    DeleteRegValue HKCU "${RUN_KEY}" "com.zenappdev.zenpie.desktop"
+  ${EndIf}
+
+  File "/oname=${GUI_EXE}" "${GUI_BIN_PATH}"
   File "/oname=LICENSE" "${LICENSE_PATH}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "--gui" "$INSTDIR\${APP_EXE}" 0
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${GUI_EXE}" "" "$INSTDIR\${GUI_EXE}" 0
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\$(UninstallShortcutName).lnk" "$INSTDIR\Uninstall.exe"
 
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${APP_PUBLISHER}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "${APP_URL}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE},0"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${GUI_EXE},0"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
-  IntFmt $0 "0x%08X" $0
-  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" "$0"
+SectionEnd
+
+Section "$(SecGatewayName)" SecGateway
+  SetOutPath "$INSTDIR"
+  File "/oname=${GATEWAY_EXE}" "${GATEWAY_BIN_PATH}"
 SectionEnd
 
 Section "$(SecDesktopName)" SecDesktop
   SetOutPath "$INSTDIR"
-  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "--gui" "$INSTDIR\${APP_EXE}" 0
+  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${GUI_EXE}" "" "$INSTDIR\${GUI_EXE}" 0
 SectionEnd
 
 Section "$(SecPathName)" SecPath
   Call AddInstallDirToUserPath
 SectionEnd
 
+Section "-Finalize"
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  IntFmt $0 "0x%08X" $0
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" "$0"
+SectionEnd
+
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "$(SecCoreDesc)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecGateway} "$(SecGatewayDesc)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "$(SecDesktopDesc)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecPath} "$(SecPathDesc)"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
   Call un.StopRunningZenPie
-  Call un.RemoveInstallDirFromUserPath
+  Push "$INSTDIR"
+  Call un.RemoveDirFromUserPath
 
   DeleteRegValue HKCU "${RUN_KEY}" "com.zenappdev.zenpie.desktop"
+  DeleteRegValue HKCU "${RUN_KEY}" "com.zenappdev.zenpie.gui"
   DeleteRegValue HKCU "${RUN_KEY}" "com.zenappdev.zenpie.gateway"
 
   Delete "$DESKTOP\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
 
-  Delete "$INSTDIR\${APP_EXE}"
+  Delete "$INSTDIR\${GUI_EXE}"
+  Delete "$INSTDIR\${GUI_EXE}.zenpie-*"
+  Delete "$INSTDIR\${GATEWAY_EXE}"
+  Delete "$INSTDIR\${GATEWAY_EXE}.zenpie-*"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\Uninstall.exe"
-  Delete "$INSTDIR\${APP_EXE}.zenpie-*"
   RMDir "$INSTDIR"
 
   DeleteRegKey HKCU "${UNINSTALL_KEY}"

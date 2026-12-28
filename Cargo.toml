@@ -1,20 +1,19 @@
 [workspace]
 resolver = "3"
 members = [
-  "crates/zenpie-decl",
-  "crates/zenpie-abi",
-  "crates/zenpie-plugin",
-  "crates/zenpie-api",
-  "crates/zenpie-x",
-  "crates/zenpie-host",
-  "crates/zenpie-core",
-  "crates/zenpie-gateway",
-  "crates/zenpie-agent",
-  "crates/zenpie-desktop",
-  "crates/desktop-model",
-  "crates/zenpie",
+  "crates/shared/zenpie-decl",
+  "crates/shared/zenpie-abi",
+  "crates/shared/zenpie-plugin",
+  "crates/shared/zenpie-api",
+  "crates/shared/zenpie-x",
+  "crates/shared/zenpie-client",
+  "crates/gateway/zenpie-core",
+  "crates/gateway/zenpie-host",
+  "crates/gateway/zenpie-agent",
+  "crates/gateway/zenpie-gateway",
+  "crates/gui/zenpie-gui",
 ]
-default-members = ["crates/zenpie"]
+default-members = ["crates/gateway/zenpie-gateway", "crates/gui/zenpie-gui"]
 
 [workspace.package]
 version = "0.2.8"
@@ -25,24 +24,22 @@ repository = "https://github.com/ZenAppDev/zenpie"
 publish = false
 
 [workspace.dependencies]
-zenpie-decl = { version = "0.2.8", path = "crates/zenpie-decl" }
-zenpie-abi = { version = "0.2.8", path = "crates/zenpie-abi" }
-zenpie-api = { version = "0.2.8", path = "crates/zenpie-api" }
-zenpie-x = { version = "0.2.8", path = "crates/zenpie-x" }
-zenpie-host = { version = "0.2.8", path = "crates/zenpie-host" }
-zenpie-core = { version = "0.2.8", path = "crates/zenpie-core" }
-zenpie-gateway = { version = "0.2.8", path = "crates/zenpie-gateway" }
-zenpie-agent = { version = "0.2.8", path = "crates/zenpie-agent" }
-zenpie-desktop = { version = "0.2.8", path = "crates/zenpie-desktop" }
-desktop-model = { version = "0.2.8", path = "crates/desktop-model" }
+zenpie-decl = { version = "0.2.8", path = "crates/shared/zenpie-decl" }
+zenpie-abi = { version = "0.2.8", path = "crates/shared/zenpie-abi" }
+zenpie-api = { version = "0.2.8", path = "crates/shared/zenpie-api" }
+zenpie-x = { version = "0.2.8", path = "crates/shared/zenpie-x" }
+zenpie-client = { version = "0.2.8", path = "crates/shared/zenpie-client" }
+zenpie-host = { version = "0.2.8", path = "crates/gateway/zenpie-host" }
+zenpie-core = { version = "0.2.8", path = "crates/gateway/zenpie-core" }
+zenpie-agent = { version = "0.2.8", path = "crates/gateway/zenpie-agent" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time", "io-util"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 http = "1.6"
 http-body = "1.0"
 http-body-util = "0.1.5"
-hyper = { version = "1.13", features = ["client", "server", "http1", "http2"] }
+hyper = { version = "1.13", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1.22", features = ["client", "client-legacy", "http1", "http2", "tokio"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 percent-encoding = "2.3"

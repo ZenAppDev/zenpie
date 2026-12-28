@@ -9,17 +9,52 @@ REPO_URL = "https://github.com/ZenAppDev/zenpie"
 OFFICIAL_REPO = "ZenAppDev/zenpie"
 DEFAULT_IMAGE = "ghcr.io/zenappdev/zenpie"
 MAC_TARGET = "aarch64-apple-darwin"
+FAMILY_BINARIES: Mapping[str, str] = {
+    "zenpie-gateway": "zenpie",
+    "zenpie-gui": "zenpie-gui",
+}
 WINDOWS_TARGETS = {
     "x86_64-pc-windows-msvc": "x64",
     "aarch64-pc-windows-msvc": "arm64",
 }
+TARGETS = {
+    "aarch64-apple-darwin": "tar.gz",
+    "x86_64-pc-windows-msvc": "zip",
+    "aarch64-pc-windows-msvc": "zip",
+    "x86_64-unknown-linux-musl": "tar.gz",
+    "aarch64-unknown-linux-musl": "tar.gz",
+    "x86_64-unknown-linux-gnu": "tar.gz",
+    "aarch64-unknown-linux-gnu": "tar.gz",
+}
+PLATFORMS: Mapping[str, Tuple[Tuple[str, str], ...]] = {
+    "macos": (
+        ("zenpie-gateway", "aarch64-apple-darwin"),
+        ("zenpie-gui", "aarch64-apple-darwin"),
+    ),
+    "windows-x64": (
+        ("zenpie-gateway", "x86_64-pc-windows-msvc"),
+        ("zenpie-gui", "x86_64-pc-windows-msvc"),
+    ),
+    "windows-arm64": (
+        ("zenpie-gateway", "aarch64-pc-windows-msvc"),
+        ("zenpie-gui", "aarch64-pc-windows-msvc"),
+    ),
+    "linux-x64": (
+        ("zenpie-gateway", "x86_64-unknown-linux-musl"),
+        ("zenpie-gui", "x86_64-unknown-linux-gnu"),
+    ),
+    "linux-arm64": (
+        ("zenpie-gateway", "aarch64-unknown-linux-musl"),
+        ("zenpie-gui", "aarch64-unknown-linux-gnu"),
+    ),
+}
+PLATFORM_WINDOWS_TARGET = {
+    "windows-x64": "x86_64-pc-windows-msvc",
+    "windows-arm64": "aarch64-pc-windows-msvc",
+}
 BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 VERSION_FILES = ("Cargo.toml", "Cargo.lock", "CHANGELOG.md")
-TARGETS = {
-    "aarch64-apple-darwin": "tar.gz", "x86_64-pc-windows-msvc": "zip", "aarch64-pc-windows-msvc": "zip",
-    "x86_64-unknown-linux-musl": "tar.gz", "aarch64-unknown-linux-musl": "tar.gz",
-}
 ZERO = "0" * 40
 SEMVER_STABLE_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 SEMVER_RC_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-rc\.([1-9]\d*)$")
@@ -406,24 +441,30 @@ def render_downloads(ver: str, repo: str, tag: str, image: str = DEFAULT_IMAGE) 
         (
             "macOS",
             "<br>".join([
-                badge_link("macOS DMG Apple Silicon", "DMG", "Apple Silicon", "000000", f"{base}/{dmg_name(ver)}", logo="apple", logo_color="white"),
-                badge_link("macOS tar.gz Apple Silicon", "tar.gz", "Apple Silicon", "4A4A4A", f"{base}/{archive_name(ver, MAC_TARGET)}", logo="apple", logo_color="white"),
+                badge_link("macOS Desktop Bundle DMG Apple Silicon", "Desktop DMG", "Apple Silicon (GUI + Gateway)", "000000", f"{base}/{dmg_name(ver, bundled=True)}", logo="apple", logo_color="white"),
+                badge_link("macOS GUI DMG Apple Silicon", "GUI DMG", "Apple Silicon", "2563EB", f"{base}/{dmg_name(ver, bundled=False)}", logo="apple", logo_color="white"),
+                badge_link("macOS GUI tar.gz Apple Silicon", "GUI tar.gz", "Apple Silicon", "4A4A4A", f"{base}/{archive_name('zenpie-gui', ver, MAC_TARGET)}", logo="apple", logo_color="white"),
+                badge_link("macOS Gateway tar.gz Apple Silicon", "Gateway tar.gz", "Apple Silicon", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, MAC_TARGET)}", logo="apple", logo_color="white"),
             ]),
         ),
         (
             "Windows",
             "<br>".join([
-                badge_link("Windows Setup EXE x64", "Setup EXE", "x64", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}"),
-                badge_link("Windows Setup EXE ARM64", "Setup EXE", "ARM64", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}"),
-                badge_link("Windows ZIP x64", "ZIP", "x64", "4A4A4A", f"{base}/{archive_name(ver, 'x86_64-pc-windows-msvc')}"),
-                badge_link("Windows ZIP ARM64", "ZIP", "ARM64", "6B7280", f"{base}/{archive_name(ver, 'aarch64-pc-windows-msvc')}"),
+                badge_link("Windows Desktop Setup EXE x64", "Desktop Setup", "x64 (GUI + Gateway)", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}"),
+                badge_link("Windows Desktop Setup EXE ARM64", "Desktop Setup", "ARM64 (GUI + Gateway)", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}"),
+                badge_link("Windows GUI ZIP x64", "GUI ZIP", "x64", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-pc-windows-msvc')}"),
+                badge_link("Windows GUI ZIP ARM64", "GUI ZIP", "ARM64", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-pc-windows-msvc')}"),
+                badge_link("Windows Gateway ZIP x64", "Gateway ZIP", "x64", "4A4A4A", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-pc-windows-msvc')}"),
+                badge_link("Windows Gateway ZIP ARM64", "Gateway ZIP", "ARM64", "6B7280", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-pc-windows-msvc')}"),
             ]),
         ),
         (
             "Linux",
             "<br>".join([
-                badge_link("Linux tar.gz x64 (musl)", "tar.gz", "x64 (musl)", "E95420", f"{base}/{archive_name(ver, 'x86_64-unknown-linux-musl')}", logo="linux"),
-                badge_link("Linux tar.gz ARM64 (musl)", "tar.gz", "ARM64 (musl)", "F28C28", f"{base}/{archive_name(ver, 'aarch64-unknown-linux-musl')}", logo="linux"),
+                badge_link("Linux Gateway tar.gz x64 (musl)", "Gateway tar.gz", "x64 (musl)", "E95420", f"{base}/{archive_name('zenpie-gateway', ver, 'x86_64-unknown-linux-musl')}", logo="linux"),
+                badge_link("Linux Gateway tar.gz ARM64 (musl)", "Gateway tar.gz", "ARM64 (musl)", "F28C28", f"{base}/{archive_name('zenpie-gateway', ver, 'aarch64-unknown-linux-musl')}", logo="linux"),
+                badge_link("Linux GUI tar.gz x64 (glibc)", "GUI tar.gz", "x64 (glibc)", "2563EB", f"{base}/{archive_name('zenpie-gui', ver, 'x86_64-unknown-linux-gnu')}", logo="linux"),
+                badge_link("Linux GUI tar.gz ARM64 (glibc)", "GUI tar.gz", "ARM64 (glibc)", "4F46E5", f"{base}/{archive_name('zenpie-gui', ver, 'aarch64-unknown-linux-gnu')}", logo="linux"),
             ]),
         ),
     ]
@@ -433,7 +474,7 @@ def render_downloads(ver: str, repo: str, tag: str, image: str = DEFAULT_IMAGE) 
         rows.append((
             "Docker",
             "<br>".join([
-                badge_link("Docker amd64 / arm64", "Docker", "amd64 / arm64", "2496ED", img_url, logo="docker", logo_color="white"),
+                badge_link("Docker Gateway amd64 / arm64", "Docker", "amd64 / arm64 (Gateway)", "2496ED", img_url, logo="docker", logo_color="white"),
                 f"`{image}:{tag}`",
             ]),
         ))
@@ -535,22 +576,38 @@ def write_sidecar(path: Path) -> str:
     return d
 
 
-def archive_name(ver: str, target: str) -> str:
-    if target not in TARGETS or not VERSION_RE.match(ver):
-        raise ReleaseError(f"invalid package args: {ver} {target}")
-    return f"zenpie-v{ver}-{target}.{TARGETS[target]}"
+def archive_name(family: str, ver: str, target: str) -> str:
+    if family not in FAMILY_BINARIES or target not in TARGETS or not VERSION_RE.match(ver):
+        raise ReleaseError(f"invalid package args: {family} {ver} {target}")
+    return f"{family}-v{ver}-{target}.{TARGETS[target]}"
 
 
-def dmg_name(ver: str) -> str:
+def dmg_name(ver: str, *, bundled: bool = False) -> str:
     if not VERSION_RE.match(ver):
         raise ReleaseError(f"invalid dmg version: {ver}")
-    return f"zenpie-v{ver}-{MAC_TARGET}.dmg"
+    prefix = "zenpie-desktop" if bundled else "zenpie-gui"
+    return f"{prefix}-v{ver}-{MAC_TARGET}.dmg"
 
 
 def setup_name(ver: str, target: str) -> str:
     if target not in WINDOWS_TARGETS or not VERSION_RE.match(ver):
         raise ReleaseError(f"invalid windows installer args: {ver} {target}")
-    return f"zenpie-v{ver}-{target}-setup.exe"
+    return f"zenpie-desktop-v{ver}-{target}-setup.exe"
+
+
+def expected_platform_assets(ver: str, platforms: Iterable[str]) -> Set[str]:
+    names: Set[str] = set()
+    for plat in platforms:
+        if plat not in PLATFORMS:
+            raise ReleaseError(f"unknown platform: {plat}")
+        for binary, target in PLATFORMS[plat]:
+            names.add(archive_name(binary, ver, target))
+        if plat == "macos":
+            names.add(dmg_name(ver, bundled=False))
+            names.add(dmg_name(ver, bundled=True))
+        elif plat in PLATFORM_WINDOWS_TARGET:
+            names.add(setup_name(ver, PLATFORM_WINDOWS_TARGET[plat]))
+    return names
 
 
 def windows_vi_version(ver: str) -> str:
@@ -573,13 +630,12 @@ def find_makensis() -> str:
 def cmd_windows_installer(args: argparse.Namespace) -> int:
     if args.target not in WINDOWS_TARGETS or not SEMVER_RE.fullmatch(args.version):
         raise ReleaseError(f"invalid windows installer args: {args.version!r} {args.target!r}")
-    bin_path = (Path(args.bin_dir) / "zenpie.exe").resolve()
-    if not bin_path.is_file():
-        raise ReleaseError(f"missing binary: {bin_path}")
+    gui_bin = Path(args.gui_bin).resolve()
+    gateway_bin = Path(args.gateway_bin).resolve()
     nsi_path = (ROOT / "assets/installer/zenpie.nsi").resolve()
     license_path = (ROOT / "LICENSE").resolve()
     icon_path = (ROOT / "assets/brand/icons/zenpie-graphite-light.ico").resolve()
-    for p in (nsi_path, license_path, icon_path):
+    for p in (gui_bin, gateway_bin, nsi_path, license_path, icon_path):
         if not p.is_file():
             raise ReleaseError(f"missing installer asset: {p}")
     out_dir = Path(args.out).resolve()
@@ -591,7 +647,8 @@ def cmd_windows_installer(args: argparse.Namespace) -> int:
         "VERSION": args.version,
         "VI_VERSION": windows_vi_version(args.version),
         "ARCH": WINDOWS_TARGETS[args.target],
-        "BIN_PATH": str(bin_path),
+        "GUI_BIN_PATH": str(gui_bin),
+        "GATEWAY_BIN_PATH": str(gateway_bin),
         "LICENSE_PATH": str(license_path),
         "ICON_PATH": str(icon_path),
         "OUT_FILE": str(dest),
@@ -607,12 +664,8 @@ def cmd_windows_installer(args: argparse.Namespace) -> int:
 def cmd_package(args: argparse.Namespace) -> int:
     out_dir = Path(args.out)
     if args.verify_only:
-        targets = [args.target] if args.target else list(TARGETS)
-        names = (
-            {archive_name(args.version, t) for t in targets}
-            | ({dmg_name(args.version)} if MAC_TARGET in targets else set())
-            | {setup_name(args.version, t) for t in targets if t in WINDOWS_TARGETS}
-        )
+        platforms = [args.platform] if args.platform else list(PLATFORMS)
+        names = expected_platform_assets(args.version, platforms)
         expected, actual = names | {n + ".sha256" for n in names}, {p.name for p in out_dir.iterdir()}
         if expected != actual:
             raise ReleaseError(f"missing {sorted(expected - actual)}, extra {sorted(actual - expected)}")
@@ -621,12 +674,15 @@ def cmd_package(args: argparse.Namespace) -> int:
                 raise ReleaseError(f"checksum mismatch for {n}")
         print(f"verified {len(names)} release assets")
         return 0
-    name = archive_name(args.version, args.target)
+    if not args.family or not args.target or not args.bin_dir:
+        raise ReleaseError("package requires --family, --target, and --bin-dir")
+    name = archive_name(args.family, args.version, args.target)
     top, exe = name[: -len("." + TARGETS[args.target])], ".exe" if "windows" in args.target else ""
-    bin_path = Path(args.bin_dir) / f"zenpie{exe}"
+    bin_name = f"{FAMILY_BINARIES[args.family]}{exe}"
+    bin_path = Path(args.bin_dir) / bin_name
     if not bin_path.is_file():
         raise ReleaseError(f"missing binary: {bin_path}")
-    files = [(f"zenpie{exe}", bin_path.read_bytes(), 0o755), ("LICENSE", (ROOT / "LICENSE").read_bytes(), 0o644)]
+    files = [(bin_name, bin_path.read_bytes(), 0o755), ("LICENSE", (ROOT / "LICENSE").read_bytes(), 0o644)]
     out_dir.mkdir(parents=True, exist_ok=True)
     dest = out_dir / name
     if TARGETS[args.target] == "zip":
@@ -704,9 +760,15 @@ def cmd_dmg(args: argparse.Namespace) -> int:
     from mac_alias import Alias
     if not SEMVER_RE.fullmatch(args.version):
         raise ReleaseError(f"invalid version: {args.version!r}")
+    gui_src = Path(args.bin_dir) / "zenpie-gui"
+    if not gui_src.is_file():
+        raise ReleaseError(f"missing gui binary: {gui_src}")
+    gw_src = Path(args.gateway_bin) if args.gateway_bin else None
+    if gw_src is not None and not gw_src.is_file():
+        raise ReleaseError(f"missing gateway binary: {gw_src}")
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    dmg_path = out_dir / dmg_name(args.version)
+    dmg_path = out_dir / dmg_name(args.version, bundled=gw_src is not None)
     bg_src = ROOT / "assets/installer/zenpie-dmg-background.png"
     work = Path(tempfile.mkdtemp(prefix="zenpie-dmg-")).resolve()
     mp = work / "volume"
@@ -715,25 +777,31 @@ def cmd_dmg(args: argparse.Namespace) -> int:
         app = work / "ZenPie.app"
         (app / "Contents/Resources").mkdir(parents=True)
         (app / "Contents/MacOS").mkdir(parents=True)
-        bin_dst = app / "Contents/MacOS/zenpie"
-        shutil.copy2(Path(args.bin_dir) / "zenpie", bin_dst)
+        (app / "Contents/Helpers").mkdir(parents=True)
+        bin_dst = app / "Contents/MacOS/zenpie-gui"
+        shutil.copy2(gui_src, bin_dst)
         os.chmod(bin_dst, 0o755)
         shutil.copy2(ROOT / "assets/brand/icons/zenpie-graphite-light.icns", app / "Contents/Resources/icon.icns")
         os.chmod(app / "Contents/Resources/icon.icns", 0o644)
         m = SEMVER_RC_RE.fullmatch(args.version)
         bundle_ver = f"{m[1]}.{m[2]}.{m[3]}.{m[4]}" if m else args.version
         with open(app / "Contents/Info.plist", "wb") as f:
-            plistlib.dump({"CFBundleName": "ZenPie", "CFBundleDisplayName": "ZenPie", "CFBundleIdentifier": "com.zenappdev.zenpie", "CFBundleExecutable": "zenpie", "CFBundlePackageType": "APPL", "CFBundleIconFile": "icon.icns", "CFBundleVersion": bundle_ver, "CFBundleShortVersionString": args.version, "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0", "LSEnvironment": {"ZENPIE_GUI": "1"}}, f)
+            plistlib.dump({"CFBundleName": "ZenPie", "CFBundleDisplayName": "ZenPie", "CFBundleIdentifier": "com.zenappdev.zenpie", "CFBundleExecutable": "zenpie-gui", "CFBundlePackageType": "APPL", "CFBundleIconFile": "icon.icns", "CFBundleVersion": bundle_ver, "CFBundleShortVersionString": args.version, "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0"}, f)
         helper = app / "Contents/Helpers/ZenPieTray.app"
         (helper / "Contents/Resources").mkdir(parents=True)
         (helper / "Contents/MacOS").mkdir(parents=True)
-        helper_bin = helper / "Contents/MacOS/zenpie"
-        shutil.copy2(Path(args.bin_dir) / "zenpie", helper_bin)
+        helper_bin = helper / "Contents/MacOS/zenpie-gui"
+        shutil.copy2(gui_src, helper_bin)
         os.chmod(helper_bin, 0o755)
         shutil.copy2(ROOT / "assets/brand/icons/zenpie-graphite-light.icns", helper / "Contents/Resources/icon.icns")
         os.chmod(helper / "Contents/Resources/icon.icns", 0o644)
         with open(helper / "Contents/Info.plist", "wb") as f:
-            plistlib.dump({"CFBundleName": "ZenPie Tray", "CFBundleDisplayName": "ZenPie Tray", "CFBundleIdentifier": "com.zenappdev.zenpie.tray", "CFBundleExecutable": "zenpie", "CFBundlePackageType": "APPL", "CFBundleIconFile": "icon.icns", "CFBundleVersion": bundle_ver, "CFBundleShortVersionString": args.version, "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0", "LSUIElement": True}, f)
+            plistlib.dump({"CFBundleName": "ZenPie Tray", "CFBundleDisplayName": "ZenPie Tray", "CFBundleIdentifier": "com.zenappdev.zenpie.tray", "CFBundleExecutable": "zenpie-gui", "CFBundlePackageType": "APPL", "CFBundleIconFile": "icon.icns", "CFBundleVersion": bundle_ver, "CFBundleShortVersionString": args.version, "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "11.0", "LSUIElement": True}, f)
+        gw_dst: Optional[Path] = None
+        if gw_src is not None:
+            gw_dst = app / "Contents/Helpers/zenpie"
+            shutil.copy2(gw_src, gw_dst)
+            os.chmod(gw_dst, 0o755)
         bg1, bg2 = work / "background-1x.tiff", work / "background-2x.tiff"
         run_cmd(["sips", "-z", "512", "768", "-s", "format", "tiff", str(bg_src), "--out", str(bg1)])
         run_cmd(["sips", "-s", "format", "tiff", str(bg_src), "--out", str(bg2)])
@@ -741,10 +809,14 @@ def cmd_dmg(args: argparse.Namespace) -> int:
         identity, keychain = os.environ.get("APPLE_SIGNING_IDENTITY", "").strip(), os.environ.get("APPLE_KEYCHAIN_PATH", "").strip()
         extra = ["--keychain", keychain] if keychain else []
         if identity:
+            if gw_dst is not None:
+                run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(gw_dst)])
             run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(helper)])
             run_cmd(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", identity, *extra, str(app)])
             run_cmd(["codesign", "--verify", "--strict", "--deep", "--verbose=2", str(app)])
         else:
+            if gw_dst is not None:
+                run_cmd(["codesign", "--force", "--sign", "-", str(gw_dst)])
             run_cmd(["codesign", "--force", "--sign", "-", str(helper)])
             run_cmd(["codesign", "--force", "--sign", "-", str(app)])
             run_cmd(["codesign", "--verify", "--strict", "--deep", str(app)])
@@ -769,7 +841,7 @@ def cmd_dmg(args: argparse.Namespace) -> int:
         if identity:
             run_cmd(["codesign", "--force", "--timestamp", "--sign", identity, *extra, str(dmg_path)])
             run_cmd(["codesign", "--verify", "--verbose=2", str(dmg_path)])
-            if any(os.environ.get(k, "").strip() for k in NOTARY_SECRETS):
+            if not args.skip_notarize and any(os.environ.get(k, "").strip() for k in NOTARY_SECRETS):
                 notarize_file(dmg_path, os.environ, staple=True)
         write_sidecar(dmg_path)
     finally:
@@ -845,6 +917,11 @@ def cmd_macos_sign(args: argparse.Namespace) -> int:
             notarize_file(z, env, staple=False)
         finally:
             shutil.rmtree(work, ignore_errors=True)
+    elif act == "notarize-dmg":
+        for raw in args.paths:
+            dmg_path = Path(raw)
+            notarize_file(dmg_path, env, staple=True)
+            write_sidecar(dmg_path)
     elif act == "cleanup" and (kc := env.get("APPLE_KEYCHAIN_PATH", "").strip()):
         subprocess.run(["security", "delete-keychain", kc], capture_output=True)
         parent = os.path.dirname(os.path.abspath(kc))
@@ -861,13 +938,13 @@ def main() -> int:
     p = sub.add_parser("publish")
     p.add_argument("--repo-dir", default="."); p.add_argument("--tag", required=True); p.add_argument("--sha", required=True); p.add_argument("--version", required=True); p.add_argument("--prev-tag", default=""); p.add_argument("--image", default=os.environ.get("IMAGE", DEFAULT_IMAGE)); p.add_argument("--prerelease", action="store_true")
     p = sub.add_parser("package")
-    p.add_argument("--version", required=True); p.add_argument("--target", choices=sorted(TARGETS), required=True); p.add_argument("--bin-dir", default=""); p.add_argument("--out", default="dist"); p.add_argument("--verify-only", action="store_true")
+    p.add_argument("--version", required=True); p.add_argument("--family", choices=sorted(FAMILY_BINARIES), default=""); p.add_argument("--target", choices=sorted(TARGETS), default=""); p.add_argument("--platform", choices=sorted(PLATFORMS), default=""); p.add_argument("--bin-dir", default=""); p.add_argument("--out", default="dist"); p.add_argument("--verify-only", action="store_true")
     p = sub.add_parser("dmg")
-    p.add_argument("--version", required=True); p.add_argument("--bin-dir", required=True); p.add_argument("--out", default="dist")
+    p.add_argument("--version", required=True); p.add_argument("--bin-dir", required=True); p.add_argument("--gateway-bin", default=""); p.add_argument("--out", default="dist"); p.add_argument("--skip-notarize", action="store_true")
     p = sub.add_parser("windows-installer")
-    p.add_argument("--version", required=True); p.add_argument("--target", choices=sorted(WINDOWS_TARGETS), required=True); p.add_argument("--bin-dir", required=True); p.add_argument("--out", default="dist")
+    p.add_argument("--version", required=True); p.add_argument("--target", choices=sorted(WINDOWS_TARGETS), required=True); p.add_argument("--gui-bin", required=True); p.add_argument("--gateway-bin", required=True); p.add_argument("--out", default="dist")
     p = sub.add_parser("macos-sign")
-    p.add_argument("action", choices=("setup", "sign-binaries", "notarize-binaries", "cleanup")); p.add_argument("paths", nargs="*")
+    p.add_argument("action", choices=("setup", "sign-binaries", "notarize-binaries", "notarize-dmg", "cleanup")); p.add_argument("paths", nargs="*")
     args = ap.parse_args()
     try:
         return {"plan": cmd_plan, "publish": cmd_publish, "package": cmd_package, "dmg": cmd_dmg, "windows-installer": cmd_windows_installer, "macos-sign": cmd_macos_sign}[args.cmd](args)

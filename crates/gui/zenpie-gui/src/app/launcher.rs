@@ -1,0 +1,80 @@
+use crate::model::prefs::{DesktopPrefs, WindowPrefs};
+use crate::model::tokens::{clamp_text_scale, size};
+use cpui::{Locale, Options, TextScale};
+
+use crate::ui::{brand_icon_light, build_font_set, cpui_appearance, theme_pair_for};
+
+fn themed_options(title: &str, prefs: &DesktopPrefs) -> Options {
+    let (light, dark) = theme_pair_for(prefs.theme_preset, prefs.reduce_motion);
+    Options::new(title)
+        .locale(Locale::zh_cn())
+        .themes(light, dark)
+        .appearance(cpui_appearance(prefs.appearance_mode))
+        .text_scale(TextScale::Fixed(clamp_text_scale(prefs.text_scale)))
+        .fonts(build_font_set())
+}
+
+pub(super) fn build_main_window_options(
+    prefs: &DesktopPrefs,
+    win_prefs: &WindowPrefs,
+    explicit_size: bool,
+    visible: bool,
+) -> Options {
+    let width = win_prefs.width.max(size::MIN_WINDOW.0);
+    let height = win_prefs.height.max(size::MIN_WINDOW.1);
+
+    let mut opts = themed_options("ZenPie", prefs)
+        .size(width, height)
+        .min_size(size::MIN_WINDOW.0, size::MIN_WINDOW.1)
+        .app_id("dev.zenpie.desktop")
+        .visible(visible)
+        .focused(visible);
+
+    if !explicit_size {
+        opts = opts.maximized(win_prefs.maximized);
+    }
+
+    if cfg!(target_os = "macos") {
+        opts = opts.integrated_title_bar(true).transparent(true);
+    } else {
+        opts = opts.decorations(false);
+    }
+
+    if !explicit_size && let (Some(x), Some(y)) = (win_prefs.x, win_prefs.y) {
+        opts = opts.position(x, y);
+    } else {
+        opts = opts.centered();
+    }
+
+    if let Some(icon) = brand_icon_light() {
+        opts = opts.icon(icon);
+    }
+
+    opts
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn build_tray_base_options(prefs: &DesktopPrefs) -> Options {
+    themed_options("ZenPie Tray", prefs)
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn build_tray_popup_options(
+    title: &str,
+    prefs: &DesktopPrefs,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) -> Options {
+    themed_options(title, prefs)
+        .size(width, height)
+        .position(x, y)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(true)
+        .visible(true)
+}

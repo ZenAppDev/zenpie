@@ -51,14 +51,14 @@ jobs:
       (github.event_name == 'pull_request' && github.event.action != 'labeled')
       || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none' && inputs.docker_tag == '')
       || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]')
-    name: Checks (fmt, check, macOS cross-check)
+    name: Checks (Linux fmt, check, clippy, isolation)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: rustfmt
+          components: rustfmt, clippy
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
@@ -67,7 +67,51 @@ jobs:
           save-if: &cache-save-if ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       - run: cargo fmt --all --check
       - run: cargo check --workspace
-      - run: cargo check --target aarch64-apple-darwin -p zenpie-x -p desktop-model -p zenpie-desktop
+      - run: cargo clippy --workspace --all-targets
+      - run: cargo check --target aarch64-apple-darwin -p zenpie-x -p zenpie-client
+      - name: Verify gateway and GUI dependency isolation
+        run: |
+          set -euo pipefail
+          gw_tree=$(cargo tree -p zenpie-gateway --prefix none)
+          for forbidden in cpui cpui-desktop cpui-icons zenpie-gui zenpie-client; do
+            if grep -qE "^${forbidden} v" <<< "$gw_tree"; then
+              echo "::error::zenpie-gateway must not depend on ${forbidden}"
+              exit 1
+            fi
+          done
+          gui_tree=$(cargo tree -p zenpie-gui --prefix none)
+          for forbidden in zenpie-gateway zenpie-core zenpie-host zenpie-agent wasmi axum; do
+            if grep -qE "^${forbidden} v" <<< "$gui_tree"; then
+              echo "::error::zenpie-gui must not depend on ${forbidden}"
+              exit 1
+            fi
+          done
+          gui_x_features=$(cargo tree -p zenpie-gui -e features -i zenpie-x)
+          if grep -q 'zenpie-x feature "gateway"' <<< "$gui_x_features"; then
+            echo "::error::zenpie-gui must not enable zenpie-x/gateway feature"
+            exit 1
+          fi
+
+  checks-macos:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action != 'labeled')
+      || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none' && inputs.docker_tag == '')
+      || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]')
+    name: Checks (macOS check, clippy)
+    runs-on: blacksmith-6vcpu-macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: pr-checks-macos
+          cache-on-failure: true
+          save-if: *cache-save-if
+      - run: cargo check --workspace
+      - run: cargo clippy --workspace --all-targets
 
   release-plan:
     if: >-
@@ -176,13 +220,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: blacksmith-6vcpu-macos-26, target: aarch64-apple-darwin}
-          - {os: windows-latest, target: x86_64-pc-windows-msvc}
-          - {os: windows-11-arm, target: aarch64-pc-windows-msvc}
-          - {os: ubuntu-24.04, target: x86_64-unknown-linux-musl}
-          - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl}
+          - {os: blacksmith-6vcpu-macos-26, platform: macos, target: aarch64-apple-darwin, gw_target: aarch64-apple-darwin}
+          - {os: windows-latest, platform: windows-x64, target: x86_64-pc-windows-msvc, gw_target: x86_64-pc-windows-msvc}
+          - {os: windows-11-arm, platform: windows-arm64, target: aarch64-pc-windows-msvc, gw_target: aarch64-pc-windows-msvc}
+          - {os: ubuntu-24.04, platform: linux-x64, target: x86_64-unknown-linux-gnu, gw_target: x86_64-unknown-linux-musl}
+          - {os: ubuntu-24.04-arm, platform: linux-arm64, target: aarch64-unknown-linux-gnu, gw_target: aarch64-unknown-linux-musl}
     env:
+      PLATFORM: ${{ matrix.platform }}
       TARGET: ${{ matrix.target }}
+      GW_TARGET: ${{ matrix.gw_target }}
       VERSION: ${{ needs.release-plan.outputs.version }}
       PROFILE: dist
       PYTHONUTF8: '1'
@@ -196,10 +242,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target == matrix.gw_target && matrix.target || format('{0},{1}', matrix.target, matrix.gw_target) }}
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release-${{ matrix.target }}
+          shared-key: release-${{ matrix.platform }}
           save-if: *cache-save-if
           cache-on-failure: true
       - uses: actions/setup-python@v7
@@ -220,41 +266,49 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
-      - name: Build zenpie (macOS and Windows)
+      - name: Build gateway and GUI (macOS and Windows)
         if: runner.os != 'Linux'
-        run: cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie --bin zenpie
-      - name: Build zenpie (Linux headless musl)
+        run: |
+          cargo build --profile "$PROFILE" --locked --target "$GW_TARGET" -p zenpie-gateway --bin zenpie
+          cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gui --bin zenpie-gui
+      - name: Build gateway (Linux musl) and GUI (Linux glibc)
         if: runner.os == 'Linux'
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
           CFLAGS_x86_64_unknown_linux_musl: -DMI_LIBC_MUSL=1
           CFLAGS_aarch64_unknown_linux_musl: -DMI_LIBC_MUSL=1 -mno-outline-atomics
-        run: cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie --bin zenpie --no-default-features
-      - name: Verify Linux static binary
+        run: |
+          cargo build --profile "$PROFILE" --locked --target "$GW_TARGET" -p zenpie-gateway --bin zenpie
+          cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gui --bin zenpie-gui
+      - name: Verify Linux binaries
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          bin="target/$TARGET/$PROFILE/zenpie"
-          ! readelf -d "$bin" | grep -q '(NEEDED)'
-          ! readelf -l "$bin" | grep -qE '^\s*INTERP\b'
-          "$bin" --version
-      - name: Sign macOS binary
+          gw_bin="target/$GW_TARGET/$PROFILE/zenpie"
+          ! readelf -d "$gw_bin" | grep -q '(NEEDED)'
+          ! readelf -l "$gw_bin" | grep -qE '^\s*INTERP\b'
+          "$gw_bin" --version
+          "target/$TARGET/$PROFILE/zenpie-gui" --version
+      - name: Sign macOS binaries
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
-        run: python3 scripts/release.py macos-sign sign-binaries "target/$TARGET/$PROFILE/zenpie"
-      - name: Package archive (Linux)
+        run: python3 scripts/release.py macos-sign sign-binaries "target/$GW_TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui"
+      - name: Package archives (Linux)
         if: runner.os == 'Linux'
-        run: python scripts/release.py package --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
-      - name: Package Windows archive and installer
+        run: |
+          python scripts/release.py package --family zenpie-gateway --version "$VERSION" --target "$GW_TARGET" --bin-dir "target/$GW_TARGET/$PROFILE" --out dist
+          python scripts/release.py package --family zenpie-gui --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+      - name: Package Windows archives and desktop installer
         if: runner.os == 'Windows'
         run: |
           set -euo pipefail
           if ! command -v makensis >/dev/null 2>&1 && [ ! -f "/c/Program Files (x86)/NSIS/makensis.exe" ] && [ ! -f "/c/Program Files/NSIS/makensis.exe" ]; then
             choco install nsis -y --no-progress
           fi
-          python scripts/release.py package --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
-          python scripts/release.py windows-installer --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
-      - name: Package macOS archive and DMG
+          python scripts/release.py package --family zenpie-gateway --version "$VERSION" --target "$GW_TARGET" --bin-dir "target/$GW_TARGET/$PROFILE" --out dist
+          python scripts/release.py package --family zenpie-gui --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+          python scripts/release.py windows-installer --version "$VERSION" --target "$TARGET" --gui-bin "target/$TARGET/$PROFILE/zenpie-gui.exe" --gateway-bin "target/$GW_TARGET/$PROFILE/zenpie.exe" --out dist
+      - name: Package macOS archives and DMGs
         if: runner.os == 'macOS'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -262,34 +316,35 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           set -euo pipefail
-          bin_notary_pid=""
-          bin_notary_log="$RUNNER_TEMP/macos-bin-notary.log"
+          python3 scripts/release.py package --family zenpie-gateway --version "$VERSION" --target "$GW_TARGET" --bin-dir "target/$GW_TARGET/$PROFILE" --out dist
+          python3 scripts/release.py package --family zenpie-gui --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
+          python3 -m pip install ds-store==1.3.4 mac-alias==2.2.4
+          python3 scripts/release.py dmg --skip-notarize --version "$VERSION" --bin-dir "target/$TARGET/$PROFILE" --out dist
+          python3 scripts/release.py dmg --skip-notarize --version "$VERSION" --bin-dir "target/$TARGET/$PROFILE" --gateway-bin "target/$GW_TARGET/$PROFILE/zenpie" --out dist
           if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
-            python3 scripts/release.py macos-sign notarize-binaries "target/$TARGET/$PROFILE/zenpie" > "$bin_notary_log" 2>&1 &
-            bin_notary_pid=$!
+            bin_log="$RUNNER_TEMP/macos-bin-notary.log"
+            gui_dmg_log="$RUNNER_TEMP/macos-gui-dmg-notary.log"
+            bundle_dmg_log="$RUNNER_TEMP/macos-desktop-dmg-notary.log"
+            python3 scripts/release.py macos-sign notarize-binaries "target/$GW_TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui" > "$bin_log" 2>&1 &
+            p_bins=$!
+            python3 scripts/release.py macos-sign notarize-dmg "dist/zenpie-gui-v${VERSION}-${TARGET}.dmg" > "$gui_dmg_log" 2>&1 &
+            p_gui=$!
+            python3 scripts/release.py macos-sign notarize-dmg "dist/zenpie-desktop-v${VERSION}-${TARGET}.dmg" > "$bundle_dmg_log" 2>&1 &
+            p_bundle=$!
+            st=0
+            wait "$p_bins" || st=$?
+            wait "$p_gui" || st=$?
+            wait "$p_bundle" || st=$?
+            cat "$bin_log" "$gui_dmg_log" "$bundle_dmg_log"
+            exit "$st"
           fi
-          dmg_status=0
-          {
-            python3 scripts/release.py package --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
-            python3 -m pip install ds-store==1.3.4 mac-alias==2.2.4
-            python3 scripts/release.py dmg --version "$VERSION" --bin-dir "target/$TARGET/$PROFILE" --out dist
-          } || dmg_status=$?
-          notary_status=0
-          if [ -n "$bin_notary_pid" ]; then
-            wait "$bin_notary_pid" || notary_status=$?
-            cat "$bin_notary_log"
-          fi
-          if [ "$dmg_status" -ne 0 ]; then
-            exit "$dmg_status"
-          fi
-          exit "$notary_status"
       - name: Verify and upload release assets
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-plan.outputs.tag }}
         run: |
           set -euo pipefail
-          python scripts/release.py package --verify-only --version "$VERSION" --target "$TARGET" --out dist
+          python scripts/release.py package --verify-only --version "$VERSION" --platform "$PLATFORM" --out dist
           uploaded=""
           for attempt in 1 2 3; do
             if gh release upload "$TAG" dist/* --clobber; then
@@ -299,7 +354,6 @@ jobs:
             sleep 10
           done
           [ "$uploaded" = "1" ]
-          gh release edit "$TAG" --draft=false
       - name: Cleanup macOS signing keychain
         if: always() && runner.os == 'macOS'
         run: python3 scripts/release.py macos-sign cleanup
@@ -346,8 +400,8 @@ jobs:
             org.opencontainers.image.revision=${{ needs.release-plan.outputs.sha }}
             org.opencontainers.image.licenses=MIT
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=zenpie-${{ matrix.arch }}-chef-dist
-          cache-to: type=gha,mode=max,ignore-error=true,scope=zenpie-${{ matrix.arch }}-chef-dist
+          cache-from: type=gha,scope=zenpie-gateway-${{ matrix.arch }}-chef-dist
+          cache-to: type=gha,mode=max,ignore-error=true,scope=zenpie-gateway-${{ matrix.arch }}-chef-dist
       - env:
           DIGEST: ${{ steps.build.outputs.digest }}
           ARCH: ${{ matrix.arch }}
@@ -434,14 +488,25 @@ jobs:
             -t "$IMAGE:$TAG" "${sources[@]}"
           docker buildx imagetools inspect "$IMAGE:$TAG"
 
+  release-publish:
+    needs: [release-plan, release-build, release-image-tags]
+    if: needs.release-plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.release-plan.outputs.tag }}
+    steps:
+      - run: gh release edit "$TAG" --draft=false
+
   release-image-latest:
-    needs: [release-plan, release-image-tags, release-build]
+    needs: [release-plan, release-publish, release-image-tags]
     if: >-
       !cancelled()
       && needs.release-plan.outputs.release == 'true'
       && needs.release-plan.outputs.prerelease != 'true'
       && needs.release-image-tags.result == 'success'
-      && (needs.release-build.result == 'success' || needs.release-build.result == 'failure')
     permissions:
       contents: read
       packages: write
@@ -449,7 +514,7 @@ jobs:
 
   release-cleanup:
     if: always() && (needs.release-plan.outputs.cleanup_ref != '' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc' && github.event.pull_request.head.repo.full_name == github.repository))
-    needs: [release-plan, release-build, release-image]
+    needs: [release-plan, release-build, release-image, release-publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write

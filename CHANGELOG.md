@@ -4,24 +4,23 @@
 
 ### Added
 
-- Windows 标准安装与卸载程序（NSIS）：支持 x64 与 ARM64 当前用户安装（`%LOCALAPPDATA%\Programs\ZenPie`）、开始菜单与桌面快捷方式、可选加入用户 `PATH`、标准「已安装的应用」卸载入口（`Uninstall.exe`）及卸载时可选清理用户数据，并新增 `zenpie stop --all` 优雅关闭主窗口、托盘与本地服务。
-- 技能安全自动更新与 Git 同名关联：支持按仓库聚合检查已锁定技能新提交、对本机/已纳管技能关联 GitHub 来源，并在静态安全审计无新增风险时原子更新。
+- 【网关 zenpie】新增 `zenpie autostart enable|disable|status`，支持在 Linux（systemd user）、macOS（LaunchAgent）与 Windows（HKCU Run）管理独立网关开机自启。
+- 【网关 zenpie】新增技能安全自动更新与 Git 同名关联，支持按仓库聚合检查已锁定技能新提交、对本机/已纳管技能关联 GitHub 来源，并在静态安全审计无新增风险时原子更新。
+- 【网关 zenpie】新增独立外部前端客户端 SDK `zenpie-client`（`AdminClient`、事件流与 `zenpie://connect?...` 配对协议）。
+- 【桌面界面 zenpie-gui】新增 Windows 标准安装与卸载程序（NSIS，`zenpie-desktop-*-setup.exe`），默认安装至 `%USERPROFILE%\.zenpie\bin`，含 `zenpie-gui.exe` 与可选 `zenpie.exe`、开始菜单与桌面快捷方式、可选加入用户 `PATH`、标准 `Uninstall.exe` 与卸载时可选清理用户数据。
+- 【桌面界面 zenpie-gui】远程节点供应商额度扩展至本机桌面端与系统托盘浮窗，并在节点事件更新时自动刷新。
 
 ### Changed
 
-- 移除 Windows 启动时自动复制到 `~/.zenpie/bin` 的自安装机制，直接运行即原地启动；设置页保留按当前程序路径重新创建桌面与开始菜单快捷方式入口。
-- Windows 卸载版本同步、开机自启与用户 `PATH` 读写统一改为原生 Win32 Registry API（`advapi32` / `user32`），不再拉起 `reg.exe`。
-- 全仓移除 `serde`、`serde_json`、`reqwest` 与 `tokio-tungstenite`，迁移至 `deser`、`hyper` + `tokio-rustls` 原生 HTTP/WebSocket 客户端。
-- 客户端与托盘点击「检查更新」自动串行检查、下载并重启应用；默认开启 `auto_download`，解耦自动检查、自动下载与空闲自动应用偏好。
-- 精简全仓死代码、重复封装与泛型单态化膨胀（`zenpie-core`、`zenpie-x`、`zenpie-host`、`zenpie-agent`、`zenpie-gateway`、`desktop-model`、`zenpie-desktop`），优化流式遥测锁竞争、SVG 样式解析、模型/路由目录索引与桌面界面每帧内存克隆。
+- 【网关 / 桌面界面】彻底分离为两个零跨栈依赖的独立可执行文件：`zenpie`（纯无头网关与 CLI，`crates/gateway/zenpie-gateway`）与 `zenpie-gui`（合并原 `desktop-model` 与 `zenpie-desktop` 为单一包 `crates/gui/zenpie-gui`，含桌面主窗口与系统托盘），并将工作区重组为 `crates/shared/`、`crates/gateway/`、`crates/gui/zenpie-gui`；发布产物拆分为独立纯网关包（`zenpie-gateway-*`）、独立纯 GUI 包（`zenpie-gui-*`）及一站式桌面包（macOS `zenpie-desktop-*.dmg` 内置 `Contents/Helpers/zenpie` 种子并释放至 `$ZENPIE_HOME/bin/zenpie`，Windows `zenpie-desktop-*-setup.exe` 默认同时安装 `zenpie-gui.exe` 与可选 `zenpie.exe`）。（旧版 `<= v0.2.9-rc.4` 单二进制安装需通过新版 `zenpie-desktop` 安装包/DMG 或独立 `zenpie-gateway` 压缩包升级一次，后续即可独立自动更新。）
+- 【网关 / 桌面界面】两端各自通过独立 `AssetFamily` 通道（`zenpie-gateway` / `zenpie-gui`）与隔离暂存目录独立执行 SHA-256 校验 OTA 自动更新；连接本机网关时桌面端分别展示网关与桌面界面更新状态，并支持一键同时更新。
+- 【网关 / 桌面界面】全仓移除 `serde`、`serde_json`、`reqwest`、`tokio-tungstenite` 及单二进制旧架构、死代码与冗余兼容层，迁移至 `deser` 与原生 `hyper` + `tokio-rustls` HTTP/WebSocket 客户端，优化流式遥测锁竞争、SVG 样式解析、模型/路由目录索引与界面每帧内存克隆。
+- 【桌面界面 zenpie-gui】移除 Windows 启动时自复制到 `~/.zenpie/bin` 的机制，改为原地启动；卸载版本同步、开机自启与用户 `PATH` 读写统一改为原生 Win32 Registry API（`advapi32` / `user32`），不再拉起 `reg.exe`；设置页保留按当前路径重建快捷方式入口；点击「检查更新」自动串行检查、下载并重启应用，默认开启 `auto_download`。
 
 ### Fixed
 
-- 修复外部技能扫描、纳管、清理与私密技能巡检误报按需路由目录 `zenpie-skills` 的问题，统一将其作为保留目录名排除并回收空目录骨架。
-- 修复托盘右键快捷菜单底部出现多余空白的问题，按实际行高、分割线与内外同心圆角精确计算菜单高度。
-- 修复外部技能扫描因孤立 `.zenpie-managed.json` 跳过未登记技能、下载更新缺少进度条及 `auto_update_plugins` 关闭后仍轮询插件索引的问题。
-- 修复网关本地导入路径校验、流式响应模式探测与租约生命周期、MCP OAuth 令牌失效判定、管理密钥轮换原子性及推理超时预算透传问题。
-- 修复桌面端 GitHub 同步配置表单漏读 `owner`、全局规则延迟覆盖草稿、弹窗提交期间取消/关闭与异步流状态串扰、用量统计漏计 1 小时缓存写入及工作区切换状态残留问题。
+- 【网关 zenpie】修复外部技能扫描/纳管/清理误报按需路由目录 `zenpie-skills`、孤立 `.zenpie-managed.json` 跳过未登记技能、`auto_update_plugins` 关闭后仍轮询插件索引，以及本地导入路径校验、流式响应模式探测与租约生命周期、MCP OAuth 令牌失效判定、管理密钥轮换原子性与推理超时预算透传问题。
+- 【桌面界面 zenpie-gui】修复托盘右键快捷菜单底部多余空白、下载更新缺少进度条、GitHub 同步配置表单漏读 `owner`、全局规则延迟覆盖草稿、弹窗提交期间异步流状态串扰、用量统计漏计 1 小时缓存写入及工作区切换状态残留问题。
 
 ## [0.2.8] - 2026-12-27
 
