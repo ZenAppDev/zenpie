@@ -1,0 +1,507 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::model::local_gateway::LocalGatewayLocator;
+use crate::model::prefs::{DESKTOP_PREFS_FILE, DesktopPrefs};
+use crate::model::shell::PageId;
+use crate::model::tray::{
+    MainWindowState, QuitScope, TrayEvent, TraySnapshot, TrayStore, TraySyncHandle,
+    spawn_tray_sync_worker_with_callbacks, tray_tooltip,
+};
+use crate::model::tray_memory::{TrayWindowLifecycle, reclaim_tray_idle_memory};
+use cpui::{AppControl, Ui, Waker, Window};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
+
+use super::launcher::build_tray_popup_options;
+use super::native_tray::{NativeTray, NativeTrayEvent, note_tray_click, resolve_popover_anchor};
+use super::process_link::watch_main_window;
+#[cfg(windows)]
+use super::win_tray_anchor;
+#[cfg(windows)]
+use crate::tray_popover::{TrayMenuView, desired_quick_menu_height};
+use crate::tray_popover::{TrayPopoverView, fixed_popover_height};
+#[cfg(windows)]
+use crate::tray_popup::compute_quick_menu_placement;
+use crate::tray_popup::{POPUP_TOGGLE_DEBOUNCE, TrayAnchor, compute_popover_placement};
+
+pub(super) const POPOVER_WINDOW_NAME: &str = "tray-popover";
+#[cfg(windows)]
+pub(super) const QUICK_MENU_WINDOW_NAME: &str = "tray-menu";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayPopupKind {
+    Popover,
+    #[cfg(windows)]
+    QuickMenu,
+}
+
+struct CachedDesktopPrefs {
+    mtime: Option<SystemTime>,
+    prefs: DesktopPrefs,
+}
+
+pub(super) enum TrayAction {
+    OpenMain(Option<PageId>),
+    OpenAgent(String),
+    OpenTrace(String),
+    QuitAll,
+    CloseMain,
+    QuitForUpdate,
+}
+
+pub(super) struct TrayCoordinator {
+    store: TrayStore,
+    sync: Arc<TraySyncHandle>,
+    dirs: zenpie_x::dirs::Dirs,
+    native_tray: Option<NativeTray>,
+    tray_init_tried: bool,
+    event_tx: UnboundedSender<TrayEvent>,
+    event_rx: UnboundedReceiver<TrayEvent>,
+    snapshot_dirty: Arc<AtomicBool>,
+    cached_prefs: Option<CachedDesktopPrefs>,
+    popover_view: Option<TrayPopoverView>,
+    #[cfg(windows)]
+    quick_menu_view: Option<TrayMenuView>,
+    main_window_watch: Option<watch::Receiver<MainWindowState>>,
+    dismiss_popover: Arc<AtomicBool>,
+    #[cfg(windows)]
+    dismiss_quick_menu: Arc<AtomicBool>,
+    last_dismissed: Option<(TrayPopupKind, Instant)>,
+    pub(super) lifecycle: TrayWindowLifecycle,
+    quit_started: bool,
+}
+
+impl TrayCoordinator {
+    pub(super) fn new(
+        dirs: zenpie_x::dirs::Dirs,
+        daemon_preexisting: bool,
+        start_idle: bool,
+        waker_slot: Arc<std::sync::RwLock<Option<Waker>>>,
+    ) -> Self {
+        let store = TrayStore::new(TraySnapshot::default());
+        let (event_tx, event_rx) = unbounded_channel();
+        let snapshot_dirty = Arc::new(AtomicBool::new(false));
+
+        let dirty_cb = Arc::clone(&snapshot_dirty);
+        let wake_on_snap = Arc::clone(&waker_slot);
+        let event_tx_cb = event_tx.clone();
+        let wake_on_event = Arc::clone(&waker_slot);
+
+        let sync = Arc::new(spawn_tray_sync_worker_with_callbacks(
+            store.clone(),
+            dirs.clone(),
+            daemon_preexisting,
+            start_idle,
+            true,
+            Arc::new(move || {
+                dirty_cb.store(true, Ordering::SeqCst);
+                if let Ok(guard) = wake_on_snap.read()
+                    && let Some(waker) = guard.as_ref()
+                {
+                    waker.wake();
+                }
+            }),
+            Some(Arc::new(move || {
+                let _ = event_tx_cb.send(TrayEvent::QuitForUpdate);
+                if let Ok(guard) = wake_on_event.read()
+                    && let Some(waker) = guard.as_ref()
+                {
+                    waker.wake();
+                }
+            })),
+        ));
+
+        Self {
+            store,
+            sync,
+            dirs,
+            native_tray: None,
+            tray_init_tried: false,
+            event_tx,
+            event_rx,
+            snapshot_dirty,
+            cached_prefs: None,
+            popover_view: None,
+            #[cfg(windows)]
+            quick_menu_view: None,
+            main_window_watch: None,
+            dismiss_popover: Arc::new(AtomicBool::new(false)),
+            #[cfg(windows)]
+            dismiss_quick_menu: Arc::new(AtomicBool::new(false)),
+            last_dismissed: None,
+            lifecycle: TrayWindowLifecycle::new(),
+            quit_started: false,
+        }
+    }
+
+    fn load_prefs_cached(&mut self) -> DesktopPrefs {
+        let mtime = std::fs::metadata(self.dirs.config.join(DESKTOP_PREFS_FILE))
+            .and_then(|m| m.modified())
+            .ok();
+        if let Some(cached) = self.cached_prefs.as_ref()
+            && cached.mtime == mtime
+        {
+            return cached.prefs.clone();
+        }
+        let prefs = DesktopPrefs::load(&self.dirs.config).0;
+        self.cached_prefs = Some(CachedDesktopPrefs {
+            mtime,
+            prefs: prefs.clone(),
+        });
+        prefs
+    }
+
+    pub(super) fn ensure_tray_initialized(&mut self, waker: Waker) -> bool {
+        if !self.tray_init_tried {
+            self.tray_init_tried = true;
+            match self.store.read(|s| NativeTray::create(&s.summary, waker)) {
+                Ok(tray) => {
+                    self.native_tray = Some(tray);
+                }
+                Err(err) => {
+                    tracing::warn!("系统托盘初始化失败，将回退到常规主窗口模式：{err}");
+                }
+            }
+        }
+        self.native_tray.is_some()
+    }
+
+    pub(super) fn set_idle(&self, idle: bool) {
+        self.sync.set_idle(idle);
+        if idle {
+            reclaim_tray_idle_memory();
+        }
+    }
+
+    pub(super) fn close_popups(&mut self, app: &mut AppControl<'_>) {
+        self.main_window_watch = None;
+        let pop = Window::named(POPOVER_WINDOW_NAME);
+        let mut closed_any = false;
+        if app.windows().contains(&pop) {
+            app.close_window(pop);
+            closed_any = true;
+        }
+        if self.popover_view.take().is_some() {
+            closed_any = true;
+        }
+        #[cfg(windows)]
+        {
+            let menu = Window::named(QUICK_MENU_WINDOW_NAME);
+            if app.windows().contains(&menu) {
+                app.close_window(menu);
+                closed_any = true;
+            }
+            if self.quick_menu_view.take().is_some() {
+                closed_any = true;
+            }
+        }
+        if closed_any {
+            self.lifecycle.on_popup_closed();
+        }
+        #[cfg(windows)]
+        win_tray_anchor::hide_visible_popups();
+    }
+
+    pub(super) fn dismiss_for_main(&mut self, app: &mut AppControl<'_>) {
+        self.close_popups(app);
+        self.dismiss_popover.store(false, Ordering::SeqCst);
+        #[cfg(windows)]
+        self.dismiss_quick_menu.store(false, Ordering::SeqCst);
+        self.last_dismissed = Some((TrayPopupKind::Popover, Instant::now()));
+    }
+
+    fn toggle_popup(
+        &mut self,
+        kind: TrayPopupKind,
+        opt_anchor: Option<TrayAnchor>,
+        app: &mut AppControl<'_>,
+    ) {
+        let win_name = match kind {
+            TrayPopupKind::Popover => POPOVER_WINDOW_NAME,
+            #[cfg(windows)]
+            TrayPopupKind::QuickMenu => QUICK_MENU_WINDOW_NAME,
+        };
+        let win = Window::named(win_name);
+        let is_open = match kind {
+            TrayPopupKind::Popover => self.popover_view.is_some(),
+            #[cfg(windows)]
+            TrayPopupKind::QuickMenu => self.quick_menu_view.is_some(),
+        };
+        if app.windows().contains(&win) || is_open {
+            self.close_popups(app);
+            self.last_dismissed = Some((kind, Instant::now()));
+            if self.lifecycle.is_tray_idle() {
+                self.set_idle(true);
+            }
+            return;
+        }
+        if let Some((last, at)) = self.last_dismissed
+            && last == kind
+            && at.elapsed() < POPUP_TOGGLE_DEBOUNCE
+        {
+            self.last_dismissed = None;
+            return;
+        }
+        self.last_dismissed = None;
+        self.close_popups(app);
+        #[cfg(windows)]
+        win_tray_anchor::allow_foreground_for_self();
+
+        self.lifecycle.on_popup_opening();
+        self.sync.set_idle(false);
+
+        let prefs = self.load_prefs_cached();
+        let anchor = opt_anchor.unwrap_or_else(|| resolve_popover_anchor(None));
+        let tx = self.event_tx.clone();
+        let waker_ev = app.waker();
+        let on_event = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+            waker_ev.wake();
+        });
+        let dismiss_flag = Arc::clone(match kind {
+            TrayPopupKind::Popover => &self.dismiss_popover,
+            #[cfg(windows)]
+            TrayPopupKind::QuickMenu => &self.dismiss_quick_menu,
+        });
+        let waker_dis = app.waker();
+        let on_dismiss = Arc::new(move || {
+            dismiss_flag.store(true, Ordering::SeqCst);
+            waker_dis.wake();
+        });
+
+        let (title, placement) = match kind {
+            TrayPopupKind::Popover => {
+                let placement =
+                    compute_popover_placement(&anchor, fixed_popover_height(prefs.text_scale));
+                let view =
+                    TrayPopoverView::new(self.store.clone(), prefs.clone(), on_event, on_dismiss);
+                #[cfg(windows)]
+                let view = view.with_anchor(anchor);
+                self.popover_view = Some(view);
+                ("ZenPie", placement)
+            }
+            #[cfg(windows)]
+            TrayPopupKind::QuickMenu => {
+                let placement = compute_quick_menu_placement(
+                    &anchor,
+                    desired_quick_menu_height(prefs.text_scale),
+                );
+                self.quick_menu_view = Some(
+                    TrayMenuView::new(self.store.clone(), prefs.clone(), on_event, on_dismiss)
+                        .with_anchor(anchor),
+                );
+                ("ZenPie Menu", placement)
+            }
+        };
+
+        let opts = build_tray_popup_options(
+            title,
+            &prefs,
+            placement.bounds.x,
+            placement.bounds.y,
+            placement.bounds.width,
+            placement.bounds.height,
+        );
+        self.main_window_watch = Some(watch_main_window(&self.dirs.runtime, app.waker()));
+        app.open_window(win, opts);
+        #[cfg(target_os = "macos")]
+        if kind == TrayPopupKind::Popover {
+            super::macos_activation::ensure_accessory();
+            super::macos_activation::activate_app();
+        }
+        self.sync.refresh_all();
+    }
+
+    fn poll_popup_dismiss(&mut self, kind: TrayPopupKind, app: &mut AppControl<'_>) {
+        let (win_name, dismissed, has_view) = match kind {
+            TrayPopupKind::Popover => (
+                POPOVER_WINDOW_NAME,
+                self.dismiss_popover.swap(false, Ordering::SeqCst),
+                self.popover_view.is_some(),
+            ),
+            #[cfg(windows)]
+            TrayPopupKind::QuickMenu => (
+                QUICK_MENU_WINDOW_NAME,
+                self.dismiss_quick_menu.swap(false, Ordering::SeqCst),
+                self.quick_menu_view.is_some(),
+            ),
+        };
+        let win = Window::named(win_name);
+        if !(dismissed || (has_view && !app.windows().contains(&win))) {
+            return;
+        }
+        if app.windows().contains(&win) {
+            app.close_window(win);
+        }
+        let closed = match kind {
+            TrayPopupKind::Popover => self.popover_view.take().is_some(),
+            #[cfg(windows)]
+            TrayPopupKind::QuickMenu => self.quick_menu_view.take().is_some(),
+        };
+        if closed {
+            self.main_window_watch = None;
+            self.last_dismissed = Some((kind, Instant::now()));
+            self.lifecycle.on_popup_closed();
+            if self.lifecycle.is_tray_idle() {
+                self.set_idle(true);
+            }
+        }
+    }
+
+    pub(super) fn poll(&mut self, app: &mut AppControl<'_>) -> Vec<TrayAction> {
+        let mut actions = Vec::new();
+
+        if self.snapshot_dirty.swap(false, Ordering::SeqCst) {
+            if let Some(tray) = self.native_tray.as_ref() {
+                let tip = self.store.read(|s| tray_tooltip(&s.summary));
+                tray.sync_from_summary(&tip);
+            }
+            #[cfg(windows)]
+            let has_open_popup = self.popover_view.is_some() || self.quick_menu_view.is_some();
+            #[cfg(not(windows))]
+            let has_open_popup = self.popover_view.is_some();
+            if has_open_popup {
+                let prefs = self.load_prefs_cached();
+                if let Some(view) = self.popover_view.as_mut() {
+                    view.set_prefs(prefs.clone());
+                }
+                #[cfg(windows)]
+                if let Some(view) = self.quick_menu_view.as_mut() {
+                    view.set_prefs(prefs);
+                }
+            }
+        }
+
+        self.poll_popup_dismiss(TrayPopupKind::Popover, app);
+        #[cfg(windows)]
+        self.poll_popup_dismiss(TrayPopupKind::QuickMenu, app);
+
+        let native_events: Vec<NativeTrayEvent> = self
+            .native_tray
+            .as_ref()
+            .map(NativeTray::drain_events)
+            .unwrap_or_default();
+
+        for ev in native_events {
+            note_tray_click();
+            match ev {
+                NativeTrayEvent::Primary(raw_rect) => {
+                    let anchor = resolve_popover_anchor(raw_rect);
+                    self.toggle_popup(TrayPopupKind::Popover, Some(anchor), app);
+                }
+                #[cfg(windows)]
+                NativeTrayEvent::ContextMenu(raw_rect) => {
+                    let anchor = resolve_popover_anchor(raw_rect);
+                    self.toggle_popup(TrayPopupKind::QuickMenu, Some(anchor), app);
+                }
+                #[cfg(windows)]
+                NativeTrayEvent::OpenMain => {
+                    self.dismiss_for_main(app);
+                    actions.push(TrayAction::OpenMain(None));
+                }
+            }
+        }
+
+        while let Ok(ev) = self.event_rx.try_recv() {
+            match ev {
+                TrayEvent::OpenMainWindow(page) => {
+                    self.dismiss_for_main(app);
+                    actions.push(TrayAction::OpenMain(page));
+                }
+                TrayEvent::OpenAgentInMainWindow(id) => {
+                    self.dismiss_for_main(app);
+                    actions.push(TrayAction::OpenAgent(id));
+                }
+                TrayEvent::OpenTraceInMainWindow(request_id) => {
+                    self.dismiss_for_main(app);
+                    actions.push(TrayAction::OpenTrace(request_id));
+                }
+                TrayEvent::SetAgentContextCap { agent_id, cap } => {
+                    self.sync.set_agent_context_cap(agent_id, cap);
+                }
+                TrayEvent::ToggleGateway => self.sync.toggle_gateway(),
+                TrayEvent::UpdateNow => self.sync.update_now(),
+                TrayEvent::EnsureQuotasCached => self.sync.ensure_quotas_cached(),
+                TrayEvent::RefreshQuotas => self.sync.refresh_quotas(),
+                TrayEvent::RefreshNow => self.sync.refresh_all(),
+                TrayEvent::CloseMainWindow => actions.push(TrayAction::CloseMain),
+                TrayEvent::QuitAll => actions.push(TrayAction::QuitAll),
+                TrayEvent::QuitForUpdate => actions.push(TrayAction::QuitForUpdate),
+            }
+        }
+
+        actions
+    }
+
+    fn main_window_state(&self) -> MainWindowState {
+        self.main_window_watch
+            .as_ref()
+            .map(|rx| *rx.borrow())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn render_popover(&mut self, ui: &mut Ui<'_>) {
+        let main_window = self.main_window_state();
+        if let Some(view) = self.popover_view.as_mut() {
+            view.render_ui(ui, main_window);
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn render_quick_menu(&mut self, ui: &mut Ui<'_>) {
+        let main_window = self.main_window_state();
+        if let Some(view) = self.quick_menu_view.as_mut() {
+            view.render_ui(ui, main_window);
+        }
+    }
+
+    pub(super) fn shutdown_now(&mut self, app: &mut AppControl<'_>) {
+        self.close_popups(app);
+        self.native_tray = None;
+    }
+
+    pub(super) fn begin_quit(
+        &mut self,
+        scope: QuitScope,
+        app: &mut AppControl<'_>,
+        quit_ready: Arc<AtomicBool>,
+    ) {
+        if self.quit_started {
+            return;
+        }
+        self.quit_started = true;
+        self.close_popups(app);
+        self.native_tray = None;
+
+        let sync = Arc::clone(&self.sync);
+        let dirs = self.dirs.clone();
+        let waker = app.waker();
+        let quit_ready_bg = Arc::clone(&quit_ready);
+        let spawn_res = std::thread::Builder::new()
+            .name("zenpie-quit".into())
+            .spawn(move || {
+                let restarting_for_ota = crate::model::updater::is_ota_apply_in_progress();
+                if restarting_for_ota || matches!(scope, QuitScope::UiOnly) {
+                    sync.shutdown_for_quit(QuitScope::UiOnly, Duration::from_secs(4));
+                } else if matches!(scope, QuitScope::All) {
+                    sync.shutdown_for_quit(QuitScope::All, Duration::from_secs(6));
+                    let daemon_bin = LocalGatewayLocator::locate(&dirs, None).map(|l| l.path);
+                    crate::model::updater::drain_local_daemon_blocking(
+                        &dirs.runtime,
+                        daemon_bin.as_deref(),
+                        Duration::from_secs(4),
+                    );
+                } else {
+                    sync.shutdown_for_quit(scope, Duration::from_secs(3));
+                }
+                quit_ready_bg.store(true, Ordering::SeqCst);
+                waker.wake();
+            });
+        if spawn_res.is_err() {
+            quit_ready.store(true, Ordering::SeqCst);
+            app.quit();
+        }
+    }
+}

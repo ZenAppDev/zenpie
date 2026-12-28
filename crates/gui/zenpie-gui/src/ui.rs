@@ -1,0 +1,407 @@
+mod agents;
+mod charts;
+mod chrome;
+pub(crate) mod components;
+mod flow_canvas;
+mod global_rules;
+mod key_sheet;
+mod matrix;
+mod models;
+mod motion;
+mod oobe;
+mod overlays;
+mod overview;
+mod plugins;
+mod protocol;
+mod remote_sheet;
+mod router;
+mod settings;
+mod state;
+pub(crate) mod svg_icon;
+mod theme_sync;
+mod update_dialog;
+pub(crate) mod usage;
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) use theme_sync::apply_window_backdrop;
+pub(crate) use theme_sync::{
+    build_font_set, cpui_appearance, register_backdrop_hook, theme_pair_for,
+};
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, RwLock, mpsc};
+use std::time::{Duration, Instant};
+
+use crate::model::session::{SessionWakeSlot, UiBusyFlag, Update};
+use crate::model::shell::{CapabilityPlugin, NavGroupId, NavModel, NavNode, PageId};
+use crate::model::tokens::{
+    AppearanceMode, DEFAULT_TEXT_SCALE, Palette, ThemeMode, ThemePreset, WindowBackdrop,
+    sidebar_collapsed, size,
+};
+use cpui::{Bitmap, Key, Shortcut, Ui};
+use zenpie_api::ExternalSkill;
+
+use components::{ContainerDynExt, c};
+use state::LiveMatrix;
+
+use state::TOAST_AUTO_DISMISS;
+
+const BRAND_ICON_LIGHT_PNG: &[u8] =
+    include_bytes!("../../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-light-128.png");
+const BRAND_ICON_DARK_PNG: &[u8] =
+    include_bytes!("../../../../assets/brand/png/icon/graphite/zenpie-icon-graphite-dark-128.png");
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+const TRAY_ICON_TEMPLATE_PNG: &[u8] =
+    include_bytes!("../../../../assets/brand/png/icon/zenpie-tray-template-64.png");
+
+pub fn brand_icon_light() -> Option<Bitmap> {
+    static ICON: std::sync::OnceLock<Option<Bitmap>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| Bitmap::from_png(BRAND_ICON_LIGHT_PNG).ok())
+        .clone()
+}
+
+pub fn brand_icon_dark() -> Option<Bitmap> {
+    static ICON: std::sync::OnceLock<Option<Bitmap>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| Bitmap::from_png(BRAND_ICON_DARK_PNG).ok())
+        .clone()
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub fn tray_icon_template() -> Option<Bitmap> {
+    static ICON: std::sync::OnceLock<Option<Bitmap>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| Bitmap::from_png(TRAY_ICON_TEMPLATE_PNG).ok())
+        .clone()
+}
+
+pub struct ShellView {
+    theme_preset: ThemePreset,
+    appearance_mode: AppearanceMode,
+    text_scale: f32,
+    reduce_motion: bool,
+    hide_accounts: bool,
+    sidebar_collapsed: bool,
+    system_is_dark: bool,
+    palette: Palette,
+    theme_sync_needed: bool,
+    applied_backdrop: Option<(WindowBackdrop, bool)>,
+    brand_light: Option<Bitmap>,
+    brand_dark: Option<Bitmap>,
+    capabilities: Vec<CapabilityPlugin>,
+    nav: NavModel,
+    expanded_groups: BTreeSet<NavGroupId>,
+    page: PageId,
+    drawer: bool,
+    live: Option<LiveMatrix>,
+    updates_rx: Option<mpsc::Receiver<Update>>,
+    wake_slot: SessionWakeSlot,
+    ui_busy: UiBusyFlag,
+    waker_attached: bool,
+    pending_quit: bool,
+    external_skills: Vec<ExternalSkill>,
+    external_skills_loading: bool,
+    ota_hint: Option<String>,
+    ota_restarting: bool,
+    ota_banner_dismissed_key: Option<String>,
+    update_dialog_open: bool,
+    pending_toasts: Vec<(String, bool)>,
+    pending_clipboard: Option<(String, String)>,
+    toast_last: Option<(String, Instant)>,
+    palette_open: bool,
+    palette_query: String,
+    palette_selected: usize,
+    gateway_copied: bool,
+    gateway_copied_until: Option<Instant>,
+    remote_sheet_open: bool,
+    pending_pairing_prefill: Option<String>,
+    bounds_save_deadline: Option<Instant>,
+    last_window_geometry: (f32, f32, Option<(f32, f32)>, bool),
+    inspected_plugin_id: Option<String>,
+    remote_sheet: Option<remote_sheet::RemotePairingSheetState>,
+    flow_canvas_state: flow_canvas::FlowCanvasView,
+    models_ui: models::ModelsWindowState,
+    matrix_search: matrix::MatrixSearchStore,
+    logs_workspace: Option<usage::LogsWorkspaceState>,
+    quota_key_modal: Option<key_sheet::PoolKeyModalState>,
+    pending_remote_provider: Option<(String, String)>,
+    gateway_tab: settings::GatewayTab,
+    oobe_selected: BTreeSet<String>,
+    oobe_auto_update: bool,
+    oobe_autostart: bool,
+    requests_filter: usize,
+}
+
+impl std::fmt::Debug for ShellView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShellView")
+            .field("theme_preset", &self.theme_preset)
+            .field("page", &self.page)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ShellView {
+    pub fn new(page: PageId, mode: ThemeMode, drawer: bool) -> Self {
+        let capabilities = Vec::new();
+        let nav = NavModel::build(&capabilities);
+        let brand_light = brand_icon_light();
+        let brand_dark = brand_icon_dark();
+        let theme_preset = mode.default_preset();
+        let appearance_mode = mode.appearance_mode();
+        let palette = Palette::resolve(theme_preset, mode == ThemeMode::Dark);
+        let mut expanded_groups: BTreeSet<NavGroupId> = nav
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                NavNode::Group(group) if group.id.default_expanded() => Some(group.id),
+                _ => None,
+            })
+            .collect();
+        if let Some(parent) = page.parent_group() {
+            expanded_groups.insert(parent);
+        }
+
+        let mut view = Self {
+            theme_preset,
+            appearance_mode,
+            text_scale: DEFAULT_TEXT_SCALE,
+            reduce_motion: false,
+            hide_accounts: false,
+            sidebar_collapsed: false,
+            system_is_dark: mode == ThemeMode::Dark,
+            palette,
+            theme_sync_needed: true,
+            applied_backdrop: None,
+            brand_light,
+            brand_dark,
+            capabilities,
+            nav,
+            expanded_groups,
+            page: PageId::Overview,
+            drawer,
+            live: None,
+            updates_rx: None,
+            wake_slot: Arc::new(RwLock::new(None)),
+            ui_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            waker_attached: false,
+            pending_quit: false,
+            external_skills: Vec::new(),
+            external_skills_loading: false,
+            ota_hint: None,
+            ota_restarting: false,
+            ota_banner_dismissed_key: None,
+            update_dialog_open: false,
+            pending_toasts: Vec::new(),
+            pending_clipboard: None,
+            toast_last: None,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selected: 0,
+            gateway_copied: false,
+            gateway_copied_until: None,
+            remote_sheet_open: false,
+            pending_pairing_prefill: None,
+            bounds_save_deadline: None,
+            last_window_geometry: (size::DEFAULT_WINDOW.0, size::DEFAULT_WINDOW.1, None, false),
+            inspected_plugin_id: None,
+            remote_sheet: None,
+            flow_canvas_state: flow_canvas::FlowCanvasView::default(),
+            models_ui: models::ModelsWindowState::default(),
+            matrix_search: matrix::MatrixSearchStore::default(),
+            logs_workspace: None,
+            quota_key_modal: None,
+            pending_remote_provider: None,
+            gateway_tab: settings::GatewayTab::default(),
+            oobe_selected: oobe::default_oobe_selection(),
+            oobe_auto_update: true,
+            oobe_autostart: true,
+            requests_filter: 0,
+        };
+        view.goto(page);
+        view
+    }
+
+    pub fn hide_accounts(&self) -> bool {
+        self.hide_accounts
+    }
+
+    pub fn reduce_motion(&self) -> bool {
+        self.reduce_motion
+    }
+
+    pub fn palette(&self) -> &Palette {
+        &self.palette
+    }
+
+    pub(super) fn clear_inactive_page_views(&mut self) {
+        if self.page != PageId::Plugins {
+            self.clear_plugin_inspector();
+            self.clear_plugin_sources_drawer();
+        }
+        if !matches!(self.page, PageId::Agents | PageId::AgentDefaults) {
+            self.clear_agent_sheets();
+        }
+        if self.page != PageId::Providers {
+            self.models_ui.provider_modal_open = false;
+        }
+        if self.page != PageId::Routing {
+            self.models_ui.route_editor.detail_modal_open = false;
+            self.models_ui.route_editor.composer_open = false;
+        }
+        if self.page != PageId::Overview {
+            self.flow_canvas_state.reset();
+        }
+        if self.page != PageId::Logs {
+            self.logs_workspace = None;
+            if let Some(live) = &mut self.live {
+                live.log_tail_content = String::new();
+                live.selected_log_file = None;
+                live.log_tail_loading = false;
+            }
+        }
+        self.models_ui.key_sheets.clear_all();
+    }
+
+    fn schedule_pending_timers(&self, ui: &mut Ui<'_>) {
+        let now = Instant::now();
+        let mut earliest: Option<Duration> = None;
+        for deadline in [self.gateway_copied_until, self.bounds_save_deadline]
+            .into_iter()
+            .flatten()
+        {
+            let rem = deadline.saturating_duration_since(now);
+            earliest = Some(match earliest {
+                Some(cur) => cur.min(rem),
+                None => rem,
+            });
+        }
+        if let Some(delay) = earliest {
+            ui.request_repaint_after(delay);
+        }
+    }
+
+    fn handle_global_shortcuts(&mut self, ui: &mut Ui<'_>) {
+        if ui.shortcut_pressed(Shortcut::command('k')) {
+            self.remote_sheet_open = false;
+            self.update_dialog_open = false;
+            self.palette_open = !self.palette_open;
+            self.palette_query.clear();
+            self.palette_selected = 0;
+            return;
+        }
+        if ui.shortcut_pressed(Shortcut::command('='))
+            || ui.shortcut_pressed(Shortcut::command('+'))
+        {
+            self.step_zoom(1, ui);
+            return;
+        }
+        if ui.shortcut_pressed(Shortcut::command('-')) {
+            self.step_zoom(-1, ui);
+            return;
+        }
+        if ui.shortcut_pressed(Shortcut::command('0')) {
+            self.set_text_scale(1.0, ui);
+            return;
+        }
+        if ui.shortcut_pressed(Shortcut::command('b')) {
+            self.toggle_sidebar_collapsed();
+            return;
+        }
+        if !self.palette_open
+            && ui.key_pressed(Key::Escape)
+            && self.remote_sheet_open
+            && !self.live.as_ref().is_some_and(|l| l.remote_connect_busy)
+        {
+            self.close_remote_pairing_sheet();
+        }
+    }
+
+    pub(crate) fn is_ui_busy(&self) -> bool {
+        if self.oobe_visible()
+            || self.palette_open
+            || self.remote_sheet_open
+            || self.remote_sheet.is_some()
+            || self.update_dialog_open
+            || self.quota_key_modal.is_some()
+            || self.inspected_plugin_id.is_some()
+            || self.models_ui.key_sheets.has_open_sheet()
+        {
+            return true;
+        }
+        self.live.as_ref().is_some_and(|l| {
+            !l.drafts.is_empty()
+                || l.approval.is_some()
+                || l.pending_remove.is_some()
+                || l.batch_updating_plugins
+                || l.skills_updating
+                || !l.updating_plugins.is_empty()
+                || l.catalog_syncing
+                || l.remote_connect_busy
+        })
+    }
+
+    fn sync_ui_busy(&self) {
+        self.ui_busy
+            .store(self.is_ui_busy(), std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn render_ui(&mut self, ui: &mut Ui<'_>) {
+        if !self.waker_attached {
+            self.waker_attached = true;
+            self.attach_waker(ui.waker());
+        }
+        if self.pending_quit {
+            ui.waker().wake();
+        }
+        self.sync_window_theme(ui);
+        self.record_window_bounds(ui);
+        self.handle_global_shortcuts(ui);
+
+        let p = *self.palette();
+        let (width, _) = ui.window_size();
+        let effective_collapsed = self.sidebar_collapsed || sidebar_collapsed(width);
+        let wall_grad = theme_sync::wallpaper_gradient_for(&p);
+
+        ui.column().fill().bg(c(p.canvas)).show(|ui| {
+            self.top_bar(ui, effective_collapsed);
+
+            ui.row().fill().show(|ui| {
+                self.sidebar(ui, effective_collapsed);
+                ui.column().w(1.0).h_fill().bg(c(p.hairline));
+                ui.column()
+                    .fill()
+                    .overflow_hidden()
+                    .bg(c(p.canvas))
+                    .when_some(wall_grad, |col, grad| col.bg_gradient(grad))
+                    .show(|ui| {
+                        self.remote_workspace_banner(ui);
+                        self.ota_workspace_banner(ui);
+                        ui.column().fill().overflow_hidden().show(|ui| {
+                            let page_progress = crate::ui::motion::entrance(
+                                ui,
+                                ("page-content", &self.page),
+                                self.reduce_motion,
+                                0.16,
+                            );
+                            ui.column()
+                                .fill()
+                                .min_w(0.0)
+                                .offset(0.0, 6.0 * (1.0 - page_progress))
+                                .opacity(page_progress)
+                                .show(|ui| {
+                                    self.content(ui);
+                                });
+                            self.render_key_sheets_overlay(ui);
+                        });
+                    });
+            });
+        });
+
+        self.command_palette_overlay(ui);
+        self.remote_pairing_sheet_overlay(ui);
+        self.oobe_overlay(ui);
+        self.update_dialog_overlay(ui);
+        self.flush_toasts(ui);
+        self.sync_ui_busy();
+        self.schedule_pending_timers(ui);
+    }
+}

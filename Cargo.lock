@@ -839,18 +839,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "desktop-model"
-version = "0.2.8"
-dependencies = [
- "deser",
- "tokio",
- "tracing",
- "zenpie-api",
- "zenpie-decl",
- "zenpie-x",
-]
-
-[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4045,27 +4033,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524"
 
 [[package]]
-name = "zenpie"
-version = "0.2.8"
-dependencies = [
- "cpui",
- "cpui-desktop",
- "deser",
- "desktop-model",
- "mimalloc",
- "tokio",
- "tracing",
- "vc-ltl",
- "windows",
- "zenpie-api",
- "zenpie-core",
- "zenpie-desktop",
- "zenpie-gateway",
- "zenpie-host",
- "zenpie-x",
-]
-
-[[package]]
 name = "zenpie-abi"
 version = "0.2.8"
 dependencies = [
@@ -4097,6 +4064,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "zenpie-client"
+version = "0.2.8"
+dependencies = [
+ "deser",
+ "tokio",
+ "tracing",
+ "zenpie-api",
+ "zenpie-x",
+]
+
+[[package]]
 name = "zenpie-core"
 version = "0.2.8"
 dependencies = [
@@ -4115,17 +4093,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zenpie-desktop"
-version = "0.2.8"
-dependencies = [
- "cpui",
- "cpui-icons",
- "desktop-model",
- "zenpie-api",
- "zenpie-decl",
-]
-
-[[package]]
 name = "zenpie-gateway"
 version = "0.2.8"
 dependencies = [
@@ -4137,15 +4104,36 @@ dependencies = [
  "futures-util",
  "hyper",
  "hyper-util",
+ "mimalloc",
  "tokio",
  "toml_edit",
  "tower",
  "tracing",
+ "vc-ltl",
  "zenpie-agent",
  "zenpie-api",
  "zenpie-core",
  "zenpie-decl",
  "zenpie-host",
+ "zenpie-x",
+]
+
+[[package]]
+name = "zenpie-gui"
+version = "0.2.8"
+dependencies = [
+ "cpui",
+ "cpui-desktop",
+ "cpui-icons",
+ "deser",
+ "mimalloc",
+ "tokio",
+ "tracing",
+ "vc-ltl",
+ "windows",
+ "zenpie-api",
+ "zenpie-client",
+ "zenpie-decl",
  "zenpie-x",
 ]
 
@@ -4160,6 +4148,7 @@ dependencies = [
  "tracing",
  "wasmi",
  "zenpie-abi",
+ "zenpie-api",
  "zenpie-core",
  "zenpie-x",
 ]

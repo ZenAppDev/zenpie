@@ -1,0 +1,39 @@
+[package]
+name = "zenpie-gateway"
+description = "ZenPie 网关服务与命令行（双端口 axum HTTP + 本机 IPC）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "zenpie"
+path = "src/main.rs"
+
+[dependencies]
+arc-swap.workspace = true
+axum.workspace = true
+bytes.workspace = true
+deser.workspace = true
+form_urlencoded.workspace = true
+futures-util.workspace = true
+hyper = { workspace = true, features = ["server"] }
+hyper-util.workspace = true
+mimalloc.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+toml_edit.workspace = true
+tower.workspace = true
+tracing.workspace = true
+zenpie-agent.workspace = true
+zenpie-api.workspace = true
+zenpie-core.workspace = true
+zenpie-decl.workspace = true
+zenpie-host.workspace = true
+zenpie-x = { workspace = true, features = ["gateway"] }
+
+[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
+vc-ltl.workspace = true
+
+[lints]
+workspace = true
