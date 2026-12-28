@@ -859,7 +859,12 @@ impl ShellView {
                     );
                 }
                 QuotaSetupAction::GotoProvider(pid) => {
-                    self.models_ui.focus_provider_for_key_setup(pid);
+                    self.pending_remote_provider = None;
+                    if pid.starts_with("peer::") {
+                        self.models_ui.focus_provider_group(pid);
+                    } else {
+                        self.models_ui.focus_provider_for_key_setup(pid);
+                    }
                     actions.nav_target = Some(PageId::Providers);
                 }
                 QuotaSetupAction::SwitchRemoteProvider {
@@ -867,14 +872,17 @@ impl ShellView {
                     provider_id,
                 } => {
                     if let Some(live) = &self.live {
-                        let _ =
-                            live.tx
-                                .send(Command::SelectWorkspaceScope(WorkspaceTarget::Remote(
-                                    node_id,
-                                )));
+                        if live.active_workspace.remote_id() == Some(node_id.as_str()) {
+                            self.pending_remote_provider = None;
+                            self.models_ui.focus_provider_group(provider_id);
+                            actions.nav_target = Some(PageId::Providers);
+                        } else {
+                            self.pending_remote_provider = Some((node_id.clone(), provider_id));
+                            let _ = live.tx.send(Command::SelectWorkspaceScope(
+                                WorkspaceTarget::Remote(node_id),
+                            ));
+                        }
                     }
-                    self.models_ui.selected_group = Some(provider_id);
-                    actions.nav_target = Some(PageId::Providers);
                 }
             }
         }
