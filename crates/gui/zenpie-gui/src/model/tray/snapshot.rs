@@ -377,7 +377,7 @@ pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaIt
             let win = q.windows.iter().find(|w| !w.aside).or(q.windows.first());
             let used_pct = win.and_then(|w| {
                 w.usage_percent
-                    .or_else(|| match (w.used, w.limit) {
+                    .or(match (w.used, w.limit) {
                         (Some(u), Some(l)) if l > 0.0 => Some(u / l * 100.0),
                         _ => None,
                     })

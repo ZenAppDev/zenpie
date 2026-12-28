@@ -109,7 +109,7 @@ pub fn trace_output_tps(t: &TraceRow) -> Option<f64> {
     let out = t.output_tokens?;
     let gen_ms = effective_gen_ms(t.ttft_ms, t.total_ms, out);
     (out > 0 && gen_ms > 0)
-        .then(|| out as f64 / (gen_ms as f64 / 1000.0))
+        .then_some(out as f64 / (gen_ms as f64 / 1000.0))
         .filter(|v| v.is_finite())
 }
 

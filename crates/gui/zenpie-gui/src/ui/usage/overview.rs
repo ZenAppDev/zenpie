@@ -401,7 +401,7 @@ impl ShellView {
             tel.today_requests
         };
         let error_rate = (req_count > 0 && tel.error_requests > 0)
-            .then(|| tel.error_requests as f64 / req_count as f64 * 100.0);
+            .then_some(tel.error_requests as f64 / req_count as f64 * 100.0);
         let mut req_notes = Vec::new();
         if let Some(tps) = tel.output_tokens_per_sec {
             req_notes.push(KpiNotePart::new(format!("{tps:.1} tok/s")));
