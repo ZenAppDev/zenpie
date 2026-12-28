@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0-rc.1] - 2026-12-28
+
 ### Added
 
 - 【网关 zenpie】Windows 可执行文件补齐应用图标。
@@ -37,5 +39,6 @@
 - 【网关 zenpie】修复外部技能扫描/纳管/清理误报按需路由目录 `zenpie-skills`、孤立 `.zenpie-managed.json` 跳过未登记技能、`auto_update_plugins` 关闭后仍轮询插件索引，以及本地导入路径校验、流式响应模式探测与租约生命周期、MCP OAuth 令牌失效判定、管理密钥轮换原子性与推理超时预算透传问题。
 - 【桌面界面 zenpie-gui】修复 Windows NSIS 安装程序在 64 位系统上误报 `This installer requires 64-bit Windows.`、托盘右键快捷菜单底部多余空白、下载更新缺少进度条、GitHub 同步配置表单漏读 `owner`、全局规则延迟覆盖草稿、弹窗提交期间异步流状态串扰、用量统计漏计 1 小时缓存写入及工作区切换状态残留问题。
 
-[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.2.9...HEAD
+[Unreleased]: https://github.com/ZenAppDev/zenpie/compare/v0.3.0-rc.1...HEAD
+[0.3.0-rc.1]: https://github.com/ZenAppDev/zenpie/compare/v0.2.9...v0.3.0-rc.1
 [0.2.9]: https://github.com/ZenAppDev/zenpie/releases/tag/v0.2.9
