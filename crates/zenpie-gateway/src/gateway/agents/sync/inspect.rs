@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use zenpie_agent::SKILL_MANIFEST;
+use zenpie_agent::{DYNAMIC_SKILLS_ROUTER_NAME, SKILL_MANIFEST};
 pub use zenpie_api::AgentPrivateState;
 use zenpie_x::json::Value;
 
@@ -270,8 +270,9 @@ pub fn inspect_agent_private_state_in_dirs_with_context(
                         .is_some_and(|v| v.get("owner").and_then(Value::as_str) == Some(plugin_id));
                     if owned {
                         state.managed_skill_names.push(name);
-                    } else if std::fs::symlink_metadata(path.join("SKILL.md"))
-                        .is_ok_and(|m| m.is_file())
+                    } else if !name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME)
+                        && std::fs::symlink_metadata(path.join("SKILL.md"))
+                            .is_ok_and(|m| m.is_file())
                     {
                         state.private_skill_names.push(name);
                     }

@@ -25,6 +25,7 @@ pub use locks::{
 };
 pub use reconcile::{
     clean_staging_files, cleanup_previous_binaries, cleanup_stale_stages, reconcile_pending_update,
+    sync_windows_uninstall_version,
 };
 pub use stage::{download_and_stage, download_and_stage_with_progress};
 pub use status::{

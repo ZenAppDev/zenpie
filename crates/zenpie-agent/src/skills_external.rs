@@ -515,6 +515,12 @@ fn skill_entry_name(path: &Path) -> Result<&str, HostError> {
         .ok_or_else(|| err("无效技能目录名"))
 }
 
+pub(super) fn is_reserved_skill_name(raw_name: &str) -> bool {
+    raw_name.is_empty()
+        || raw_name.starts_with('.')
+        || raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME)
+}
+
 pub fn scan_external_skills_with_roots(
     home_dir: &Path,
     data_dir: &Path,
@@ -534,7 +540,18 @@ pub fn scan_external_skills_with_roots(
         };
         for entry in rd.flatten() {
             let raw_name = entry.file_name().to_string_lossy().into_owned();
-            if raw_name.is_empty() || raw_name.starts_with('.') {
+            if raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME) {
+                let entry_path = entry.path();
+                if let Ok(lmeta) = fs::symlink_metadata(&entry_path)
+                    && !is_link_path(&entry_path, &lmeta)
+                    && lmeta.is_dir()
+                    && inspect_skill_dir_bounded(&entry_path).0
+                {
+                    prune_empty_dir_tree(&entry_path);
+                }
+                continue;
+            }
+            if is_reserved_skill_name(&raw_name) {
                 continue;
             }
             let entry_path = entry.path();
@@ -599,19 +616,9 @@ pub fn scan_external_skills_with_roots(
             let walk_root = if is_symlink { &canonical } else { &entry_path };
             let (is_empty, file_count, total_bytes) = inspect_skill_dir_bounded(walk_root);
             if is_empty {
-                if !is_symlink && raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME) {
-                    prune_empty_dir_tree(&entry_path);
-                }
                 continue;
             }
             let skill_md_path = find_skill_md_path(&entry_path);
-            if !root.is_local_pool
-                && !is_symlink
-                && raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME)
-                && skill_md_path.is_none()
-            {
-                continue;
-            }
 
             let skill_md_target = skill_md_path.unwrap_or_else(|| entry_path.join("SKILL.md"));
             let (name, description, status, skill_md_preview) =
@@ -724,9 +731,9 @@ pub fn remove_invalid_local_skill_under(
         )));
     }
     let raw_name = skill_entry_name(path)?;
-    if raw_name.is_empty() || raw_name.starts_with('.') {
+    if is_reserved_skill_name(raw_name) {
         return Err(err(format!(
-            "路径 {} 是隐藏或内部暂存目录，拒绝删除",
+            "路径 {} 是隐藏或受保护目录，拒绝删除",
             path.display()
         )));
     }
@@ -784,10 +791,7 @@ pub fn remove_external_skill_under_roots(
             )));
         };
         let raw_name = skill_entry_name(path)?;
-        if raw_name.is_empty()
-            || raw_name.starts_with('.')
-            || raw_name.eq_ignore_ascii_case(DYNAMIC_SKILLS_ROUTER_NAME)
-        {
+        if is_reserved_skill_name(raw_name) {
             return Err(err(format!(
                 "路径 {} 是隐藏或受保护目录，拒绝删除",
                 path.display()

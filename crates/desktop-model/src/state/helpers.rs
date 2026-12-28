@@ -17,7 +17,6 @@ use crate::session::{
 };
 use crate::shell::{PageId, PluginCategory, PluginSection};
 use crate::tokens::ThemePreset;
-use crate::win_install::InstallInfo;
 
 pub const TOAST_AUTO_DISMISS: Duration = Duration::from_secs(3);
 pub const OTA_DOWNLOADING_MESSAGE: &str = "正在下载并校验更新包…";
@@ -140,24 +139,6 @@ pub fn format_synced_ago(ts: Option<u64>) -> String {
 
 pub fn initial_cli_install_info() -> CliInstallInfo {
     CliInstallInfo::default()
-}
-
-pub fn initial_install_info() -> InstallInfo {
-    if let Ok(dirs) = zenpie_x::dirs::Dirs::resolve(None) {
-        return crate::win_install::windows_install_info(&dirs);
-    }
-    InstallInfo {
-        bin_dir: std::path::PathBuf::new(),
-        installed_exe: std::path::PathBuf::new(),
-        current_exe: std::env::current_exe().ok(),
-        running_from_install_dir: false,
-        installed_exe_exists: false,
-        desktop_shortcut: None,
-        desktop_shortcut_exists: false,
-        start_menu_shortcut: None,
-        start_menu_shortcut_exists: false,
-        portable_override: crate::win_install::is_no_install_env_active(),
-    }
 }
 
 impl LiveMatrix {

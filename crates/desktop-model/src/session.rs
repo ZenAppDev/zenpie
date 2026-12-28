@@ -49,7 +49,6 @@ use crate::prefs::DesktopPrefs;
 use crate::protocol_meta::{ProtocolCatalogMeta, ProtocolSnippetsMeta};
 use crate::shell::CapabilityPlugin;
 use crate::updater::UpdatePreferences;
-use crate::win_install::InstallInfo;
 pub use views::active_mcp_plugin_id;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -540,8 +539,6 @@ pub enum Command {
     RefreshCliInstall,
     InstallCli,
     UninstallCli,
-    #[cfg(target_os = "windows")]
-    RecreateWindowsShortcuts,
     CloseForTray,
 }
 
@@ -633,7 +630,6 @@ pub enum Update {
         plugin_id: Option<String>,
         meta: Option<CustomProviderPresetsMeta>,
     },
-    InstallInfo(InstallInfo),
     CliInstallInfo(CliInstallInfo),
     CliInstallBusy(bool),
     Peers(Vec<PeerInfo>),

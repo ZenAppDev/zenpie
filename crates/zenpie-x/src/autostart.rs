@@ -39,6 +39,7 @@ fn extract_plist_string_value(plist_xml: &str, key: &str) -> Option<String> {
 
 impl AutostartConfig {
     pub fn desktop(program: PathBuf) -> Self {
+        let program = crate::strip_verbatim_prefix(&program);
         let main_exe = crate::ota::resolve_main_app_exe(&program);
         let bundle_id =
             infer_macos_bundle_id(&main_exe).unwrap_or_else(|| MACOS_APP_BUNDLE_ID.into());
@@ -245,14 +246,7 @@ pub fn is_enabled_in(base: &Path, label: &str) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
-const WIN_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-
-#[cfg(windows)]
-fn reg_command() -> std::process::Command {
-    let mut cmd = std::process::Command::new("reg.exe");
-    crate::process::configure_no_window(&mut cmd);
-    cmd
-}
+const WIN_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn xdg_config_home() -> io::Result<PathBuf> {
@@ -274,10 +268,7 @@ pub fn is_enabled(cfg: &AutostartConfig) -> io::Result<bool> {
     }
     #[cfg(windows)]
     {
-        let out = reg_command()
-            .args(["query", WIN_RUN_KEY, "/v", &cfg.label])
-            .output()?;
-        Ok(out.status.success())
+        Ok(crate::win_reg::read_hkcu_string(WIN_RUN_SUBKEY, &cfg.label)?.is_some())
     }
 }
 
@@ -301,26 +292,12 @@ pub fn enable(cfg: &AutostartConfig) -> io::Result<PathBuf> {
     #[cfg(windows)]
     {
         let value = render_windows_command(cfg);
-        let out = reg_command()
-            .args([
-                "add",
-                WIN_RUN_KEY,
-                "/v",
-                &cfg.label,
-                "/t",
-                "REG_SZ",
-                "/d",
-                &value,
-                "/f",
-            ])
-            .output()?;
-        if !out.status.success() {
-            return Err(io::Error::other(format!(
-                "写入开机自启注册表失败：{}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
-        }
-        Ok(PathBuf::from(format!(r"{WIN_RUN_KEY}\{}", cfg.label)))
+        crate::win_reg::write_hkcu_string(WIN_RUN_SUBKEY, &cfg.label, &value)
+            .map_err(|e| io::Error::other(format!("写入开机自启注册表失败：{e}")))?;
+        Ok(PathBuf::from(format!(
+            r"HKCU\{WIN_RUN_SUBKEY}\{}",
+            cfg.label
+        )))
     }
 }
 
@@ -340,16 +317,7 @@ pub fn disable(cfg: &AutostartConfig) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        let out = reg_command()
-            .args(["delete", WIN_RUN_KEY, "/v", &cfg.label, "/f"])
-            .output()?;
-        if out.status.success() || !is_enabled(cfg).unwrap_or(false) {
-            Ok(())
-        } else {
-            Err(io::Error::other(format!(
-                "删除开机自启注册表失败：{}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )))
-        }
+        crate::win_reg::delete_hkcu_value(WIN_RUN_SUBKEY, &cfg.label)
+            .map_err(|e| io::Error::other(format!("删除开机自启注册表失败：{e}")))
     }
 }

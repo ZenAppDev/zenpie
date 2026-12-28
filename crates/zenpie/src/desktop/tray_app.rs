@@ -160,7 +160,7 @@ impl App for TrayApp {
 
 fn ensure_default_autostart(dirs: &zenpie_x::dirs::Dirs, exe: &std::path::Path) {
     let marker = dirs.config.join("tray-autostart-default-v1");
-    let cfg = desktop_model::win_install::autostart_desktop_config(exe);
+    let cfg = zenpie_x::autostart::AutostartConfig::desktop(exe.to_path_buf());
     if marker.is_file() {
         if zenpie_x::autostart::is_enabled(&cfg).unwrap_or(false) {
             let _ = zenpie_x::autostart::enable(&cfg);

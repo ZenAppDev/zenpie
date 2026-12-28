@@ -9,6 +9,10 @@ REPO_URL = "https://github.com/ZenAppDev/zenpie"
 OFFICIAL_REPO = "ZenAppDev/zenpie"
 DEFAULT_IMAGE = "ghcr.io/zenappdev/zenpie"
 MAC_TARGET = "aarch64-apple-darwin"
+WINDOWS_TARGETS = {
+    "x86_64-pc-windows-msvc": "x64",
+    "aarch64-pc-windows-msvc": "arm64",
+}
 BOT_NAME = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 VERSION_FILES = ("Cargo.toml", "Cargo.lock", "CHANGELOG.md")
@@ -409,8 +413,10 @@ def render_downloads(ver: str, repo: str, tag: str, image: str = DEFAULT_IMAGE) 
         (
             "Windows",
             "<br>".join([
-                badge_link("Windows ZIP x64", "ZIP", "x64", "0078D4", f"{base}/{archive_name(ver, 'x86_64-pc-windows-msvc')}"),
-                badge_link("Windows ZIP ARM64", "ZIP", "ARM64", "3B82A6", f"{base}/{archive_name(ver, 'aarch64-pc-windows-msvc')}"),
+                badge_link("Windows Setup EXE x64", "Setup EXE", "x64", "0078D4", f"{base}/{setup_name(ver, 'x86_64-pc-windows-msvc')}"),
+                badge_link("Windows Setup EXE ARM64", "Setup EXE", "ARM64", "3B82A6", f"{base}/{setup_name(ver, 'aarch64-pc-windows-msvc')}"),
+                badge_link("Windows ZIP x64", "ZIP", "x64", "4A4A4A", f"{base}/{archive_name(ver, 'x86_64-pc-windows-msvc')}"),
+                badge_link("Windows ZIP ARM64", "ZIP", "ARM64", "6B7280", f"{base}/{archive_name(ver, 'aarch64-pc-windows-msvc')}"),
             ]),
         ),
         (
@@ -541,11 +547,72 @@ def dmg_name(ver: str) -> str:
     return f"zenpie-v{ver}-{MAC_TARGET}.dmg"
 
 
+def setup_name(ver: str, target: str) -> str:
+    if target not in WINDOWS_TARGETS or not VERSION_RE.match(ver):
+        raise ReleaseError(f"invalid windows installer args: {ver} {target}")
+    return f"zenpie-v{ver}-{target}-setup.exe"
+
+
+def windows_vi_version(ver: str) -> str:
+    (major, minor, patch), rc = parse_rel_ver(ver)
+    return f"{major}.{minor}.{patch}.{rc or 0}"
+
+
+def find_makensis() -> str:
+    if found := shutil.which("makensis"):
+        return found
+    for candidate in (
+        Path(r"C:\Program Files (x86)\NSIS\makensis.exe"),
+        Path(r"C:\Program Files\NSIS\makensis.exe"),
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    raise ReleaseError("makensis not found; install NSIS first")
+
+
+def cmd_windows_installer(args: argparse.Namespace) -> int:
+    if args.target not in WINDOWS_TARGETS or not SEMVER_RE.fullmatch(args.version):
+        raise ReleaseError(f"invalid windows installer args: {args.version!r} {args.target!r}")
+    bin_path = (Path(args.bin_dir) / "zenpie.exe").resolve()
+    if not bin_path.is_file():
+        raise ReleaseError(f"missing binary: {bin_path}")
+    nsi_path = (ROOT / "assets/installer/zenpie.nsi").resolve()
+    license_path = (ROOT / "LICENSE").resolve()
+    icon_path = (ROOT / "assets/brand/icons/zenpie-graphite-light.ico").resolve()
+    for p in (nsi_path, license_path, icon_path):
+        if not p.is_file():
+            raise ReleaseError(f"missing installer asset: {p}")
+    out_dir = Path(args.out).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dest = out_dir / setup_name(args.version, args.target)
+    prefix = "/" if os.name == "nt" else "-"
+    makensis = find_makensis()
+    defines = {
+        "VERSION": args.version,
+        "VI_VERSION": windows_vi_version(args.version),
+        "ARCH": WINDOWS_TARGETS[args.target],
+        "BIN_PATH": str(bin_path),
+        "LICENSE_PATH": str(license_path),
+        "ICON_PATH": str(icon_path),
+        "OUT_FILE": str(dest),
+    }
+    cmd = [makensis, *(f"{prefix}D{k}={v}" for k, v in defines.items()), str(nsi_path)]
+    run_cmd(cmd)
+    if not dest.is_file():
+        raise ReleaseError(f"installer output not created: {dest}")
+    print(f"{write_sidecar(dest)}  {dest}")
+    return 0
+
+
 def cmd_package(args: argparse.Namespace) -> int:
     out_dir = Path(args.out)
     if args.verify_only:
         targets = [args.target] if args.target else list(TARGETS)
-        names = {archive_name(args.version, t) for t in targets} | ({dmg_name(args.version)} if MAC_TARGET in targets else set())
+        names = (
+            {archive_name(args.version, t) for t in targets}
+            | ({dmg_name(args.version)} if MAC_TARGET in targets else set())
+            | {setup_name(args.version, t) for t in targets if t in WINDOWS_TARGETS}
+        )
         expected, actual = names | {n + ".sha256" for n in names}, {p.name for p in out_dir.iterdir()}
         if expected != actual:
             raise ReleaseError(f"missing {sorted(expected - actual)}, extra {sorted(actual - expected)}")
@@ -797,11 +864,13 @@ def main() -> int:
     p.add_argument("--version", required=True); p.add_argument("--target", choices=sorted(TARGETS), required=True); p.add_argument("--bin-dir", default=""); p.add_argument("--out", default="dist"); p.add_argument("--verify-only", action="store_true")
     p = sub.add_parser("dmg")
     p.add_argument("--version", required=True); p.add_argument("--bin-dir", required=True); p.add_argument("--out", default="dist")
+    p = sub.add_parser("windows-installer")
+    p.add_argument("--version", required=True); p.add_argument("--target", choices=sorted(WINDOWS_TARGETS), required=True); p.add_argument("--bin-dir", required=True); p.add_argument("--out", default="dist")
     p = sub.add_parser("macos-sign")
     p.add_argument("action", choices=("setup", "sign-binaries", "notarize-binaries", "cleanup")); p.add_argument("paths", nargs="*")
     args = ap.parse_args()
     try:
-        return {"plan": cmd_plan, "publish": cmd_publish, "package": cmd_package, "dmg": cmd_dmg, "macos-sign": cmd_macos_sign}[args.cmd](args)
+        return {"plan": cmd_plan, "publish": cmd_publish, "package": cmd_package, "dmg": cmd_dmg, "windows-installer": cmd_windows_installer, "macos-sign": cmd_macos_sign}[args.cmd](args)
     except ReleaseError as e:
         print(f"::error::release: {e}", file=sys.stderr)
         return 1

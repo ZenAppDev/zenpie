@@ -14,8 +14,8 @@ pub use desktop_model::state::{
     ApprovalLoadingContext, ApprovalModalState, LiveMatrix, OTA_CHECKING_MESSAGE,
     OTA_DOWNLOADING_MESSAGE, PaletteAction, PaletteItem, RowKey, TOAST_AUTO_DISMISS, UiSideEffect,
     apply_ota_update, compact_host_port, filter_palette_items, format_bytes, format_synced_ago,
-    initial_cli_install_info, initial_install_info, pipeline_status_to_config,
-    recover_startup_connection_status, row_key,
+    initial_cli_install_info, pipeline_status_to_config, recover_startup_connection_status,
+    row_key,
 };
 use desktop_model::tokens::size;
 

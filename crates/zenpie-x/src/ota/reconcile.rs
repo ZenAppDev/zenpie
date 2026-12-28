@@ -215,3 +215,28 @@ pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
         }
     }
 }
+
+pub fn sync_windows_uninstall_version(current_exe: &Path, version: &str) {
+    #[cfg(windows)]
+    {
+        const UNINSTALL_SUBKEY: &str =
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZenPie";
+        let Some(exe_dir) = current_exe.parent() else {
+            return;
+        };
+        let Ok(Some(install_loc)) =
+            crate::win_reg::read_hkcu_string(UNINSTALL_SUBKEY, "InstallLocation")
+        else {
+            return;
+        };
+        if crate::normalize_windows_path(Path::new(&install_loc))
+            == crate::normalize_windows_path(exe_dir)
+        {
+            let _ = crate::win_reg::write_hkcu_string(UNINSTALL_SUBKEY, "DisplayVersion", version);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (current_exe, version);
+    }
+}

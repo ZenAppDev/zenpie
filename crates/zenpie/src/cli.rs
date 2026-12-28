@@ -26,7 +26,9 @@ pub(crate) enum Command {
         dev_allow_private_network: bool,
         allow_stdio_mcp: bool,
     },
-    Stop,
+    Stop {
+        all: bool,
+    },
     Status,
     Mcp {
         profile: Option<String>,
@@ -429,7 +431,13 @@ pub(crate) fn run_command(home: Option<&PathBuf>, command: Command) -> ExitCode 
                 env,
             )
         }
-        Command::Stop => ipc_print(home, zenpie_x::json::json!({"cmd": "stop"})),
+        Command::Stop { all } => {
+            if all {
+                serve_ota::stop_all(home)
+            } else {
+                ipc_print(home, zenpie_x::json::json!({"cmd": "stop"}))
+            }
+        }
         Command::Status => ipc_print(home, zenpie_x::json::json!({"cmd": "status"})),
         Command::Mcp { profile, api_key } => plugins_mcp::mcp_stdio(home, profile, api_key),
         Command::Key { command } => keys::run_key_command(home, command),

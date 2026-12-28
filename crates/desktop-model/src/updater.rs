@@ -66,27 +66,32 @@ impl DesktopUpdater {
             return PendingUpdate::None;
         }
         let expected_args = desktop_relaunch_args(dirs, mode_flag);
-        reconcile_pending_update(&dirs.data, current_version, |manifest_path, manifest| {
-            let mut updated = manifest.clone();
-            if updated.relaunch_args != expected_args {
-                updated.relaunch_args = expected_args.clone();
-                let bytes = zenpie_x::json::to_vec_pretty(&updated)
-                    .map_err(|e| OtaError::InvalidManifest(e.to_string()))?;
-                zenpie_x::atomic_write(manifest_path, &bytes)
-                    .map_err(|e| OtaError::Io(e.to_string()))?;
-            }
-            let armed = spawn_apply_helper(
-                &dirs.data,
-                Some(&dirs.runtime),
-                manifest_path,
-                current_exe,
-                &[std::process::id()],
-                true,
-                true,
-            )?;
-            armed.keep_until_exit();
-            Ok(())
-        })
+        let pending =
+            reconcile_pending_update(&dirs.data, current_version, |manifest_path, manifest| {
+                let mut updated = manifest.clone();
+                if updated.relaunch_args != expected_args {
+                    updated.relaunch_args = expected_args.clone();
+                    let bytes = zenpie_x::json::to_vec_pretty(&updated)
+                        .map_err(|e| OtaError::InvalidManifest(e.to_string()))?;
+                    zenpie_x::atomic_write(manifest_path, &bytes)
+                        .map_err(|e| OtaError::Io(e.to_string()))?;
+                }
+                let armed = spawn_apply_helper(
+                    &dirs.data,
+                    Some(&dirs.runtime),
+                    manifest_path,
+                    current_exe,
+                    &[std::process::id()],
+                    true,
+                    true,
+                )?;
+                armed.keep_until_exit();
+                Ok(())
+            });
+        if let PendingUpdate::Applied(ref ver) = pending {
+            zenpie_x::ota::sync_windows_uninstall_version(current_exe, ver);
+        }
+        pending
     }
 }
 

@@ -13,13 +13,13 @@ use zenpie_x::dirs::Dirs;
 const UNIX_CLI_NAME: &str = "zenpie";
 
 pub(crate) fn inspect(dirs: &Dirs) -> CliInstallInfoDto {
+    let _ = dirs;
     #[cfg(target_os = "windows")]
     {
-        inspect_windows(dirs)
+        inspect_windows()
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = dirs;
         let current_exe = std::env::current_exe().ok();
         let candidates = default_unix_candidate_dirs(zenpie_x::dirs::home_dir().as_deref());
         let path_env = std::env::var_os("PATH");
@@ -33,13 +33,13 @@ pub(crate) fn inspect(dirs: &Dirs) -> CliInstallInfoDto {
 }
 
 pub(crate) fn install(dirs: &Dirs) -> Result<CliInstallInfoDto, String> {
+    let _ = dirs;
     #[cfg(target_os = "windows")]
     {
-        install_windows(dirs)
+        install_windows()
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = dirs;
         let current_exe =
             std::env::current_exe().map_err(|e| format!("无法获取当前程序路径：{e}"))?;
         let candidates = default_unix_candidate_dirs(zenpie_x::dirs::home_dir().as_deref());
@@ -58,13 +58,13 @@ pub(crate) fn install(dirs: &Dirs) -> Result<CliInstallInfoDto, String> {
 }
 
 pub(crate) fn uninstall(dirs: &Dirs) -> Result<CliInstallInfoDto, String> {
+    let _ = dirs;
     #[cfg(target_os = "windows")]
     {
-        uninstall_windows(dirs)
+        uninstall_windows()
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = dirs;
         let current_exe = std::env::current_exe().ok();
         let candidates = default_unix_candidate_dirs(zenpie_x::dirs::home_dir().as_deref());
         let path_env = std::env::var_os("PATH");
@@ -468,53 +468,14 @@ fn run_macos_privileged_shell(script: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn normalize_windows_path(p: &Path) -> String {
-    let cleaned = zenpie_x::strip_verbatim_prefix(p);
-    cleaned
-        .to_string_lossy()
-        .trim_end_matches(['\\', '/'])
-        .replace('/', "\\")
-        .to_ascii_lowercase()
-}
-
-#[cfg(target_os = "windows")]
-fn parse_windows_reg_path_output(stdout: &str) -> Option<String> {
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        let Some(prefix) = trimmed.get(..4) else {
-            continue;
-        };
-        if !prefix.eq_ignore_ascii_case("path") {
-            continue;
-        }
-        let rest = &trimmed[4..];
-        if !rest.starts_with(char::is_whitespace) {
-            continue;
-        }
-        let after_name = rest.trim_start();
-        let Some(after_type) = after_name
-            .strip_prefix("REG_EXPAND_SZ")
-            .or_else(|| after_name.strip_prefix("REG_SZ"))
-        else {
-            continue;
-        };
-        if !after_type.starts_with(char::is_whitespace) && !after_type.is_empty() {
-            continue;
-        }
-        return Some(after_type.trim_start().to_string());
-    }
-    None
-}
-
-#[cfg(target_os = "windows")]
 fn windows_path_contains(raw_path: &str, dir: &Path) -> bool {
-    let needle = normalize_windows_path(dir);
+    let needle = zenpie_x::normalize_windows_path(dir);
     if needle.is_empty() {
         return false;
     }
     raw_path.split(';').any(|entry| {
         let trimmed = entry.trim().trim_matches('"');
-        !trimmed.is_empty() && normalize_windows_path(Path::new(trimmed)) == needle
+        !trimmed.is_empty() && zenpie_x::normalize_windows_path(Path::new(trimmed)) == needle
     })
 }
 
@@ -535,28 +496,23 @@ fn windows_path_append(raw_path: &str, dir: &Path) -> String {
 
 #[cfg(target_os = "windows")]
 fn windows_path_remove(raw_path: &str, dir: &Path) -> String {
-    let needle = normalize_windows_path(dir);
+    let needle = zenpie_x::normalize_windows_path(dir);
     let kept: Vec<&str> = raw_path
         .split(';')
         .map(str::trim)
         .filter(|entry| {
             let unquoted = entry.trim_matches('"');
-            !unquoted.is_empty() && normalize_windows_path(Path::new(unquoted)) != needle
+            !unquoted.is_empty() && zenpie_x::normalize_windows_path(Path::new(unquoted)) != needle
         })
         .collect();
     kept.join(";")
 }
 
 #[cfg(target_os = "windows")]
-const WIN_ENV_KEY: &str = r"HKCU\Environment";
+const WIN_ENV_SUBKEY: &str = "Environment";
 
 #[cfg(target_os = "windows")]
-fn windows_target_bin_dir(dirs: &Dirs) -> (Option<PathBuf>, Option<PathBuf>) {
-    let canonical_bin = dirs.root_dir().join("bin");
-    let canonical_exe = canonical_bin.join("zenpie.exe");
-    if canonical_exe.is_file() {
-        return (Some(canonical_exe), Some(canonical_bin));
-    }
+fn windows_target_bin_dir() -> (Option<PathBuf>, Option<PathBuf>) {
     let current = std::env::current_exe()
         .ok()
         .map(|p| zenpie_x::strip_verbatim_prefix(&p));
@@ -569,52 +525,22 @@ fn windows_target_bin_dir(dirs: &Dirs) -> (Option<PathBuf>, Option<PathBuf>) {
 
 #[cfg(target_os = "windows")]
 fn read_windows_user_path() -> Result<String, String> {
-    let mut cmd = std::process::Command::new("reg.exe");
-    zenpie_x::process::configure_no_window(&mut cmd);
-    let output = cmd
-        .args(["query", WIN_ENV_KEY, "/v", "Path"])
-        .output()
-        .map_err(|e| format!("无法查询用户 PATH：{e}"))?;
-    if !output.status.success() {
-        return Ok(String::new());
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(parse_windows_reg_path_output(&stdout).unwrap_or_default())
+    zenpie_x::win_reg::read_hkcu_string(WIN_ENV_SUBKEY, "Path")
+        .map(Option::unwrap_or_default)
+        .map_err(|e| format!("无法查询用户 PATH：{e}"))
 }
 
 #[cfg(target_os = "windows")]
 fn write_windows_user_path(new_path: &str) -> Result<(), String> {
-    let mut cmd = std::process::Command::new("reg.exe");
-    zenpie_x::process::configure_no_window(&mut cmd);
-    let output = cmd
-        .args([
-            "add",
-            WIN_ENV_KEY,
-            "/v",
-            "Path",
-            "/t",
-            "REG_EXPAND_SZ",
-            "/d",
-            new_path,
-            "/f",
-        ])
-        .output()
+    zenpie_x::win_reg::write_hkcu_expand_string(WIN_ENV_SUBKEY, "Path", new_path)
         .map_err(|e| format!("无法写入用户 PATH：{e}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        Err(if stderr.is_empty() {
-            "更新用户 PATH 失败".to_string()
-        } else {
-            format!("更新用户 PATH 失败：{stderr}")
-        })
-    }
+    zenpie_x::win_reg::broadcast_environment_change();
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn inspect_windows(dirs: &Dirs) -> CliInstallInfoDto {
-    let (exe, bin_dir) = windows_target_bin_dir(dirs);
+fn inspect_windows() -> CliInstallInfoDto {
+    let (exe, bin_dir) = windows_target_bin_dir();
     let user_path = read_windows_user_path().unwrap_or_default();
     let in_user_path = bin_dir
         .as_deref()
@@ -640,25 +566,25 @@ fn inspect_windows(dirs: &Dirs) -> CliInstallInfoDto {
 }
 
 #[cfg(target_os = "windows")]
-fn install_windows(dirs: &Dirs) -> Result<CliInstallInfoDto, String> {
-    let (_, bin_dir) = windows_target_bin_dir(dirs);
+fn install_windows() -> Result<CliInstallInfoDto, String> {
+    let (_, bin_dir) = windows_target_bin_dir();
     let dir = bin_dir.ok_or_else(|| "无法定位 zenpie.exe 所在目录".to_string())?;
     let current = read_windows_user_path()?;
     let updated = windows_path_append(&current, &dir);
     if updated != current {
         write_windows_user_path(&updated)?;
     }
-    Ok(inspect_windows(dirs))
+    Ok(inspect_windows())
 }
 
 #[cfg(target_os = "windows")]
-fn uninstall_windows(dirs: &Dirs) -> Result<CliInstallInfoDto, String> {
-    let (_, bin_dir) = windows_target_bin_dir(dirs);
+fn uninstall_windows() -> Result<CliInstallInfoDto, String> {
+    let (_, bin_dir) = windows_target_bin_dir();
     let dir = bin_dir.ok_or_else(|| "无法定位 zenpie.exe 所在目录".to_string())?;
     let current = read_windows_user_path()?;
     let updated = windows_path_remove(&current, &dir);
     if updated != current {
         write_windows_user_path(&updated)?;
     }
-    Ok(inspect_windows(dirs))
+    Ok(inspect_windows())
 }

@@ -642,25 +642,6 @@ pub async fn dispatch_sync_and_io_command(
             }
             let _ = tx.send(Update::CliInstallBusy(false));
         }
-        #[cfg(target_os = "windows")]
-        Command::RecreateWindowsShortcuts => {
-            let s_dirs = rt.dirs.clone();
-            match tokio::task::spawn_blocking(move || {
-                crate::win_install::ensure_windows_shortcuts(&s_dirs)
-            })
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r)
-            {
-                Ok(_) => {
-                    let _ = tx.send(Update::InstallInfo(
-                        crate::win_install::windows_install_info(&rt.dirs),
-                    ));
-                    send_notice(tx, "已重新创建桌面与开始菜单快捷方式");
-                }
-                Err(e) => send_err(tx, format!("重新创建快捷方式失败：{e}")),
-            }
-        }
         Command::CloseForTray => {
             return CommandFlow::Break;
         }

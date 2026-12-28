@@ -185,8 +185,7 @@ pub fn is_same_exe_as_current(path: &Path) -> bool {
         std::fs::canonicalize(&path).unwrap_or(path),
     );
     if cfg!(windows) {
-        crate::win_install::normalize_windows_path(&cur_c)
-            == crate::win_install::normalize_windows_path(&path_c)
+        zenpie_x::normalize_windows_path(&cur_c) == zenpie_x::normalize_windows_path(&path_c)
     } else {
         cur_c == path_c
     }

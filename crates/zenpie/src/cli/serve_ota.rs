@@ -61,6 +61,7 @@ pub(super) fn serve(
             ) {
                 zenpie_x::ota::PendingUpdate::Armed(_) => return ExitCode::SUCCESS,
                 zenpie_x::ota::PendingUpdate::Applied(ver) => {
+                    zenpie_x::ota::sync_windows_uninstall_version(&exe, &ver);
                     tracing::info!(version = %ver, "zenpie 本地服务已完成版本更新");
                 }
                 zenpie_x::ota::PendingUpdate::None => {}
@@ -620,6 +621,15 @@ fn quiesce_one_peer_blocking(runtime_dir: &Path, name: &str, timeout: Duration) 
 fn quiesce_desktop_peers_blocking(runtime_dir: &Path) {
     quiesce_one_peer_blocking(runtime_dir, "zenpie-gui", Duration::from_secs(5));
     quiesce_one_peer_blocking(runtime_dir, "zenpie-tray", Duration::from_secs(5));
+}
+
+pub(crate) fn stop_all(home: Option<&PathBuf>) -> ExitCode {
+    let Ok(d) = dirs(home) else {
+        return ExitCode::SUCCESS;
+    };
+    quiesce_desktop_peers_blocking(&d.runtime);
+    let _ = stop_daemon_at_runtime(&d.runtime, Duration::from_secs(10));
+    ExitCode::SUCCESS
 }
 
 pub(crate) fn quiesce_all_for_apply(apply: &zenpie_x::ota::replace::ApplyArgs) {
