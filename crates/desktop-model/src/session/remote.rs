@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -8,6 +9,7 @@ use zenpie_api::{
     Status, UpdatePeerRequest,
 };
 
+use super::quota_cache::{invalidate_quota_stamp, spawn_quota_refresh};
 use super::views::{load_managed_nodes, push_runtime_views};
 use super::worker::WorkspaceRuntime;
 use super::{
@@ -690,6 +692,17 @@ pub async fn handle_update_remote_server(
             rt.emit_workspace_state(tx);
             if rt.active_workspace.is_local() {
                 push_runtime_views(&rt.admin, tx).await;
+                invalidate_quota_stamp(&rt.last_quota_fetch);
+                spawn_quota_refresh(
+                    rt.admin.clone(),
+                    tx.clone(),
+                    Arc::clone(&rt.quota_in_flight),
+                    Arc::clone(&rt.last_quota_fetch),
+                    (Arc::clone(&rt.workspace_gen), rt.current_gen()),
+                    false,
+                    false,
+                    true,
+                );
             }
             let msg = match outcome.forwarding_warning {
                 Some(warn) => format!(

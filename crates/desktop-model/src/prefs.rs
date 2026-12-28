@@ -177,20 +177,42 @@ impl DesktopPrefs {
         dedup_nonempty_keys(&mut self.hidden_quota_providers);
     }
 
-    pub fn is_quota_provider_hidden(&self, plugin_id: &str, provider_id: &str) -> bool {
-        let full = quota_provider_key(plugin_id, provider_id);
-        let bare = provider_id.trim();
+    fn is_local_node(node_id: Option<&str>) -> bool {
+        node_id.is_none_or(|s| s.trim().is_empty())
+    }
+
+    pub fn is_quota_provider_hidden_scoped(
+        &self,
+        node_id: Option<&str>,
+        plugin_id: &str,
+        provider_id: &str,
+    ) -> bool {
+        let full = scoped_quota_provider_key(node_id, plugin_id, provider_id);
+        let bare = Self::is_local_node(node_id)
+            .then(|| provider_id.trim())
+            .filter(|s| !s.is_empty());
         self.hidden_quota_providers.iter().any(|k| {
-            k.eq_ignore_ascii_case(&full) || (!bare.is_empty() && k.eq_ignore_ascii_case(bare))
+            k.eq_ignore_ascii_case(&full) || bare.is_some_and(|b| k.eq_ignore_ascii_case(b))
         })
     }
 
-    pub fn toggle_quota_provider_hidden(&mut self, plugin_id: &str, provider_id: &str) -> bool {
-        let full = quota_provider_key(plugin_id, provider_id);
-        let bare = provider_id.trim();
-        if self.is_quota_provider_hidden(plugin_id, provider_id) {
+    pub fn is_quota_provider_hidden(&self, plugin_id: &str, provider_id: &str) -> bool {
+        self.is_quota_provider_hidden_scoped(None, plugin_id, provider_id)
+    }
+
+    pub fn toggle_quota_provider_hidden_scoped(
+        &mut self,
+        node_id: Option<&str>,
+        plugin_id: &str,
+        provider_id: &str,
+    ) -> bool {
+        let full = scoped_quota_provider_key(node_id, plugin_id, provider_id);
+        let bare = Self::is_local_node(node_id)
+            .then(|| provider_id.trim())
+            .filter(|s| !s.is_empty());
+        if self.is_quota_provider_hidden_scoped(node_id, plugin_id, provider_id) {
             self.hidden_quota_providers.retain(|k| {
-                !k.eq_ignore_ascii_case(&full) && (bare.is_empty() || !k.eq_ignore_ascii_case(bare))
+                !k.eq_ignore_ascii_case(&full) && bare.is_none_or(|b| !k.eq_ignore_ascii_case(b))
             });
             false
         } else {
@@ -200,6 +222,10 @@ impl DesktopPrefs {
             dedup_nonempty_keys(&mut self.hidden_quota_providers);
             true
         }
+    }
+
+    pub fn toggle_quota_provider_hidden(&mut self, plugin_id: &str, provider_id: &str) -> bool {
+        self.toggle_quota_provider_hidden_scoped(None, plugin_id, provider_id)
     }
 
     pub fn move_quota_provider(
@@ -237,6 +263,26 @@ impl DesktopPrefs {
         self.hidden_quota_providers.clear();
     }
 
+    pub fn order_and_filter_quota_items_scoped<T>(
+        &self,
+        items: Vec<T>,
+        include_hidden: bool,
+        key_of: fn(&T) -> (Option<&str>, &str, &str),
+    ) -> Vec<T> {
+        let mut indexed: Vec<(usize, usize, T)> = items
+            .into_iter()
+            .enumerate()
+            .filter_map(|(orig_idx, item)| {
+                let (node_id, plugin_id, provider_id) = key_of(&item);
+                let rank =
+                    self.quota_item_rank_scoped(include_hidden, node_id, plugin_id, provider_id)?;
+                Some((rank, orig_idx, item))
+            })
+            .collect();
+        indexed.sort_by_key(|(rank, orig_idx, _)| (*rank, *orig_idx));
+        indexed.into_iter().map(|(_, _, item)| item).collect()
+    }
+
     pub fn order_and_filter_quota_items<T>(
         &self,
         items: Vec<T>,
@@ -248,7 +294,8 @@ impl DesktopPrefs {
             .enumerate()
             .filter_map(|(orig_idx, item)| {
                 let (plugin_id, provider_id) = key_of(&item);
-                let rank = self.quota_item_rank(include_hidden, plugin_id, provider_id)?;
+                let rank =
+                    self.quota_item_rank_scoped(include_hidden, None, plugin_id, provider_id)?;
                 Some((rank, orig_idx, item))
             })
             .collect();
@@ -257,26 +304,35 @@ impl DesktopPrefs {
     }
 
     #[inline(never)]
-    fn quota_item_rank(
+    fn quota_item_rank_scoped(
         &self,
         include_hidden: bool,
+        node_id: Option<&str>,
         plugin_id: &str,
         provider_id: &str,
     ) -> Option<usize> {
-        if !include_hidden && self.is_quota_provider_hidden(plugin_id, provider_id) {
+        if !include_hidden && self.is_quota_provider_hidden_scoped(node_id, plugin_id, provider_id)
+        {
             return None;
         }
         Some(
-            self.quota_order_index(plugin_id, provider_id)
+            self.quota_order_index_scoped(node_id, plugin_id, provider_id)
                 .unwrap_or(usize::MAX),
         )
     }
 
-    fn quota_order_index(&self, plugin_id: &str, provider_id: &str) -> Option<usize> {
-        let full = quota_provider_key(plugin_id, provider_id);
-        let bare = provider_id.trim();
+    fn quota_order_index_scoped(
+        &self,
+        node_id: Option<&str>,
+        plugin_id: &str,
+        provider_id: &str,
+    ) -> Option<usize> {
+        let full = scoped_quota_provider_key(node_id, plugin_id, provider_id);
+        let bare = Self::is_local_node(node_id)
+            .then(|| provider_id.trim())
+            .filter(|s| !s.is_empty());
         self.quota_provider_order.iter().position(|k| {
-            k.eq_ignore_ascii_case(&full) || (!bare.is_empty() && k.eq_ignore_ascii_case(bare))
+            k.eq_ignore_ascii_case(&full) || bare.is_some_and(|b| k.eq_ignore_ascii_case(b))
         })
     }
 
@@ -330,6 +386,18 @@ pub fn quota_provider_key(plugin_id: &str, provider_id: &str) -> String {
     }
 }
 
+pub fn scoped_quota_provider_key(
+    node_id: Option<&str>,
+    plugin_id: &str,
+    provider_id: &str,
+) -> String {
+    let base = quota_provider_key(plugin_id, provider_id);
+    match node_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(nid) => format!("peer:{nid}/{base}"),
+        None => base,
+    }
+}
+
 fn dedup_nonempty_keys(list: &mut Vec<String>) {
     let mut seen: Vec<String> = Vec::with_capacity(list.len());
     for raw in list.drain(..) {
@@ -342,4 +410,140 @@ fn dedup_nonempty_keys(list: &mut Vec<String>) {
         }
     }
     *list = seen;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scoped_quota_provider_key_formats_local_and_remote() {
+        assert_eq!(
+            scoped_quota_provider_key(None, "provider-openai", "openai"),
+            "provider-openai/openai"
+        );
+        assert_eq!(
+            scoped_quota_provider_key(Some("   "), "provider-openai", "openai"),
+            "provider-openai/openai"
+        );
+        assert_eq!(
+            scoped_quota_provider_key(Some("hk"), "provider-openai", "openai"),
+            "peer:hk/provider-openai/openai"
+        );
+        assert_eq!(
+            scoped_quota_provider_key(Some(" hk "), "provider-openai", "openai"),
+            "peer:hk/provider-openai/openai"
+        );
+    }
+
+    #[test]
+    fn scoped_hidden_isolates_local_and_remote_and_legacy_bare_keys() {
+        let mut prefs = DesktopPrefs::default();
+        // Legacy bare key hides local provider, but NEVER hides remote nodes.
+        prefs.hidden_quota_providers.push("openai".into());
+        assert!(prefs.is_quota_provider_hidden("provider-openai", "openai"));
+        assert!(prefs.is_quota_provider_hidden_scoped(None, "provider-openai", "openai"));
+        assert!(prefs.is_quota_provider_hidden_scoped(Some("  "), "provider-openai", "openai"));
+        assert!(!prefs.is_quota_provider_hidden_scoped(Some("hk"), "provider-openai", "openai"));
+
+        // Toggling local removes legacy bare key; toggling remote stores peer-scoped key.
+        assert!(!prefs.toggle_quota_provider_hidden("provider-openai", "openai"));
+        assert!(prefs.hidden_quota_providers.is_empty());
+
+        assert!(prefs.toggle_quota_provider_hidden_scoped(Some("hk"), "provider-openai", "openai"));
+        assert_eq!(
+            prefs.hidden_quota_providers,
+            vec!["peer:hk/provider-openai/openai"]
+        );
+        assert!(prefs.is_quota_provider_hidden_scoped(Some("hk"), "provider-openai", "openai"));
+        assert!(!prefs.is_quota_provider_hidden_scoped(Some("us"), "provider-openai", "openai"));
+        assert!(!prefs.is_quota_provider_hidden("provider-openai", "openai"));
+
+        // Toggling remote back off clears only remote key.
+        assert!(prefs.toggle_quota_provider_hidden("provider-openai", "openai"));
+        assert!(!prefs.toggle_quota_provider_hidden_scoped(
+            Some("hk"),
+            "provider-openai",
+            "openai"
+        ));
+        assert!(prefs.is_quota_provider_hidden("provider-openai", "openai"));
+        assert!(!prefs.is_quota_provider_hidden_scoped(Some("hk"), "provider-openai", "openai"));
+    }
+
+    #[test]
+    fn scoped_order_and_filter_handles_cross_node_ordering_and_legacy_bare_order() {
+        let prefs = DesktopPrefs {
+            quota_provider_order: vec![
+                "peer:hk/provider-openai/openai".into(),
+                "openai".into(), // legacy bare entry applies only to local
+                "peer:us/provider-openai/openai".into(),
+            ],
+            hidden_quota_providers: vec!["openai".into()],
+            ..Default::default()
+        };
+
+        #[derive(Debug, PartialEq, Eq)]
+        struct Item {
+            node: Option<&'static str>,
+            plugin: &'static str,
+            provider: &'static str,
+        }
+
+        let items = vec![
+            Item {
+                node: Some("us"),
+                plugin: "provider-openai",
+                provider: "openai",
+            },
+            Item {
+                node: None,
+                plugin: "provider-anthropic",
+                provider: "anthropic",
+            },
+            Item {
+                node: None,
+                plugin: "provider-openai",
+                provider: "openai",
+            },
+            Item {
+                node: Some("hk"),
+                plugin: "provider-openai",
+                provider: "openai",
+            },
+        ];
+
+        // With include_hidden = true: order should be hk/openai, local/openai, us/openai, local/anthropic.
+        let ordered_all =
+            prefs.order_and_filter_quota_items_scoped(items, true, |i| (i.node, i.plugin, i.provider));
+        assert_eq!(
+            ordered_all
+                .iter()
+                .map(|i| (i.node, i.provider))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some("hk"), "openai"),
+                (None, "openai"),
+                (Some("us"), "openai"),
+                (None, "anthropic"),
+            ]
+        );
+
+        // With include_hidden = false: only local openai is hidden; hk/openai and us/openai remain!
+        let ordered_visible = prefs.order_and_filter_quota_items_scoped(
+            ordered_all,
+            false,
+            |i| (i.node, i.plugin, i.provider),
+        );
+        assert_eq!(
+            ordered_visible
+                .iter()
+                .map(|i| (i.node, i.provider))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some("hk"), "openai"),
+                (Some("us"), "openai"),
+                (None, "anthropic"),
+            ]
+        );
+    }
 }

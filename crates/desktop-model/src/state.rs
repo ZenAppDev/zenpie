@@ -93,7 +93,7 @@ pub struct LiveMatrix {
     pub provider_quotas: Option<ProviderQuotaResponse>,
     pub provider_quotas_fetched_at: Option<u64>,
     pub provider_quotas_loading: bool,
-    pub provider_quotas_refreshing: BTreeSet<(String, String)>,
+    pub provider_quotas_refreshing: BTreeSet<(Option<String>, String, String)>,
     pub sse_connected: bool,
     pub usage_last_refreshed: Option<u64>,
     pub pipeline: PipelineStatus,
@@ -663,20 +663,25 @@ impl LiveMatrix {
             }
             Update::ProviderQuotasLoading(loading) => self.provider_quotas_loading = loading,
             Update::ProviderQuotaRefreshing {
+                node_id,
                 plugin_id,
                 provider_id,
                 loading,
             } => {
                 if loading {
                     self.provider_quotas_refreshing
-                        .insert((plugin_id, provider_id));
+                        .insert((node_id, plugin_id, provider_id));
                 } else {
                     self.provider_quotas_refreshing
-                        .remove(&(plugin_id, provider_id));
+                        .remove(&(node_id, plugin_id, provider_id));
                 }
             }
             Update::ProviderQuotaEntryUpdated(entry) => {
-                let key = (entry.plugin_id.clone(), entry.provider_id.clone());
+                let key = (
+                    entry.node_id.clone(),
+                    entry.plugin_id.clone(),
+                    entry.provider_id.clone(),
+                );
                 self.provider_quotas_refreshing.remove(&key);
                 let now = if entry.fetched_at > 0 {
                     entry.fetched_at
@@ -688,18 +693,22 @@ impl LiveMatrix {
                     .get_or_insert_with(|| ProviderQuotaResponse {
                         fetched_at: now,
                         entries: Vec::new(),
+                        remote_nodes: Vec::new(),
                     });
-                if let Some(existing) = resp
-                    .entries
-                    .iter_mut()
-                    .find(|e| e.plugin_id == entry.plugin_id && e.provider_id == entry.provider_id)
-                {
+                if let Some(existing) = resp.entries.iter_mut().find(|e| {
+                    e.node_id == entry.node_id
+                        && e.plugin_id == entry.plugin_id
+                        && e.provider_id == entry.provider_id
+                }) {
                     *existing = entry;
                 } else {
                     resp.entries.push(entry);
                     resp.entries.sort_by(|a, b| {
-                        a.plugin_id
-                            .cmp(&b.plugin_id)
+                        a.node_id
+                            .is_some()
+                            .cmp(&b.node_id.is_some())
+                            .then_with(|| a.node_id.cmp(&b.node_id))
+                            .then_with(|| a.plugin_id.cmp(&b.plugin_id))
                             .then_with(|| a.provider_id.cmp(&b.provider_id))
                     });
                 }
@@ -920,5 +929,129 @@ impl LiveMatrix {
             }
         }
         effects
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zenpie_api::{ProviderQuotaEntry, ProviderQuotaStatus};
+
+    fn make_entry(
+        node_id: Option<&str>,
+        plugin_id: &str,
+        provider_id: &str,
+        label: &str,
+        fetched_at: u64,
+    ) -> ProviderQuotaEntry {
+        ProviderQuotaEntry {
+            node_id: node_id.map(str::to_string),
+            node_name: node_id.map(|n| format!("Node {n}")),
+            plugin_id: plugin_id.into(),
+            provider_id: provider_id.into(),
+            label: label.into(),
+            status: ProviderQuotaStatus::Ok,
+            fetched_at,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn apply_update_tracks_remote_and_local_quota_refreshing_and_updates() {
+        let mut live = LiveMatrix::base(SessionClient::disconnected());
+        let mut caps = Vec::new();
+        let page = PageId::Overview;
+
+        live.apply_update(
+            Update::ProviderQuotaRefreshing {
+                node_id: None,
+                plugin_id: "provider-openai".into(),
+                provider_id: "openai".into(),
+                loading: true,
+            },
+            &page,
+            &mut caps,
+        );
+        live.apply_update(
+            Update::ProviderQuotaRefreshing {
+                node_id: Some("hk".into()),
+                plugin_id: "provider-openai".into(),
+                provider_id: "openai".into(),
+                loading: true,
+            },
+            &page,
+            &mut caps,
+        );
+        assert_eq!(live.provider_quotas_refreshing.len(), 2);
+
+        // Insert remote entries first, then local, to verify sorting (local first, then node_id).
+        live.apply_update(
+            Update::ProviderQuotaEntryUpdated(make_entry(
+                Some("us"),
+                "provider-openai",
+                "openai",
+                "US OpenAI",
+                100,
+            )),
+            &page,
+            &mut caps,
+        );
+        live.apply_update(
+            Update::ProviderQuotaEntryUpdated(make_entry(
+                Some("hk"),
+                "provider-openai",
+                "openai",
+                "HK OpenAI v1",
+                110,
+            )),
+            &page,
+            &mut caps,
+        );
+        live.apply_update(
+            Update::ProviderQuotaEntryUpdated(make_entry(
+                None,
+                "provider-openai",
+                "openai",
+                "Local OpenAI",
+                120,
+            )),
+            &page,
+            &mut caps,
+        );
+
+        // Both refreshing flags should now be cleared by their respective updates.
+        assert!(live.provider_quotas_refreshing.is_empty());
+
+        // Updating HK replaces only HK entry without touching local or US.
+        live.apply_update(
+            Update::ProviderQuotaEntryUpdated(make_entry(
+                Some("hk"),
+                "provider-openai",
+                "openai",
+                "HK OpenAI v2",
+                130,
+            )),
+            &page,
+            &mut caps,
+        );
+
+        let resp = live
+            .provider_quotas
+            .as_ref()
+            .expect("provider_quotas populated");
+        assert_eq!(resp.fetched_at, 130);
+        let keys_and_labels: Vec<_> = resp
+            .entries
+            .iter()
+            .map(|e| (e.node_id.as_deref(), e.label.as_str()))
+            .collect();
+        assert_eq!(
+            keys_and_labels,
+            vec![
+                (None, "Local OpenAI"),
+                (Some("hk"), "HK OpenAI v2"),
+                (Some("us"), "US OpenAI"),
+            ]
+        );
     }
 }

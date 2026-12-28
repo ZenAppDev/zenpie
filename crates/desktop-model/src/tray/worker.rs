@@ -341,6 +341,9 @@ impl SyncWorker {
                             self.handle_ota_sse(event.data);
                             continue;
                         }
+                        if matches!(ev_name, "peer.state_changed" | "workspace.nodes_changed") {
+                            self.quotas_fetched_at = None;
+                        }
                         if ev_name == "request.phase" {
                             if let Ok(req) = zenpie_x::json::from_value::<zenpie_api::InFlightRequest>(
                                 event.data,
@@ -520,7 +523,10 @@ impl SyncWorker {
         };
         self.store.update(|s| s.quotas_loading = true);
         (self.on_changed)();
-        match client.provider_quotas_configured_with_force(force).await {
+        match client
+            .provider_quotas_configured_with_options(force, true)
+            .await
+        {
             Ok(resp) => {
                 let items = build_quota_items(&resp);
                 self.quotas_fetched_at = Some(Instant::now());

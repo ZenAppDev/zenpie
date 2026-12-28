@@ -396,7 +396,15 @@ pub(super) fn build_quota_items(resp: &ProviderQuotaResponse) -> Vec<TrayQuotaIt
                 .and_then(|w| non_empty(Some(&w.name)))
                 .or_else(|| non_empty(q.tier.as_deref()))
                 .map(str::to_string);
+            let node_id = non_empty(entry.node_id.as_deref()).map(str::to_string);
+            let node_name = node_id.as_ref().map(|nid| {
+                non_empty(entry.node_name.as_deref())
+                    .unwrap_or(nid)
+                    .to_string()
+            });
             Some(TrayQuotaItem {
+                node_id,
+                node_name,
                 plugin_id: entry.plugin_id.clone(),
                 provider_id: entry.provider_id.clone(),
                 label,
@@ -815,4 +823,64 @@ pub(super) async fn stop_local_daemon_ipc(dirs: &Dirs) -> Result<(), String> {
     .await
     .map(|_| ())
     .map_err(|e| format!("停止本地服务失败：{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zenpie_api::{ProviderQuotaEntry, ProviderQuotaSnapshot, ProviderQuotaWindow};
+
+    fn ok_entry(
+        node_id: Option<&str>,
+        node_name: Option<&str>,
+        provider_id: &str,
+    ) -> ProviderQuotaEntry {
+        ProviderQuotaEntry {
+            node_id: node_id.map(str::to_string),
+            node_name: node_name.map(str::to_string),
+            plugin_id: format!("provider-{provider_id}"),
+            provider_id: provider_id.into(),
+            label: provider_id.into(),
+            status: ProviderQuotaStatus::Ok,
+            quota: Some(ProviderQuotaSnapshot {
+                healthy: Some(true),
+                windows: vec![ProviderQuotaWindow {
+                    name: "daily".into(),
+                    usage_percent: Some(25.0),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn build_quota_items_preserves_node_id_and_falls_back_node_name() {
+        let resp = ProviderQuotaResponse {
+            fetched_at: 100,
+            entries: vec![
+                ok_entry(None, None, "openai"),
+                ok_entry(Some("hk"), Some("Hong Kong"), "openai"),
+                ok_entry(Some("us"), None, "anthropic"),
+                ok_entry(Some("jp"), Some("   "), "gemini"),
+            ],
+            remote_nodes: Vec::new(),
+        };
+
+        let items = build_quota_items(&resp);
+        assert_eq!(items.len(), 4);
+
+        assert_eq!(items[0].node_id, None);
+        assert_eq!(items[0].node_name, None);
+
+        assert_eq!(items[1].node_id.as_deref(), Some("hk"));
+        assert_eq!(items[1].node_name.as_deref(), Some("Hong Kong"));
+
+        assert_eq!(items[2].node_id.as_deref(), Some("us"));
+        assert_eq!(items[2].node_name.as_deref(), Some("us"));
+
+        assert_eq!(items[3].node_id.as_deref(), Some("jp"));
+        assert_eq!(items[3].node_name.as_deref(), Some("jp"));
+    }
 }

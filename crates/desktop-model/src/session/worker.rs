@@ -482,6 +482,7 @@ pub async fn run(
         (Arc::clone(&rt.workspace_gen), init_gen),
         false,
         false,
+        rt.active_workspace.is_local(),
     );
     let _ = tx.send(Update::LogFiles(
         load_workspace_log_files(&rt.admin, Some(&rt.dirs.logs)).await,
@@ -686,6 +687,7 @@ pub async fn run(
                         if !throttled && rt.pending_monitor_task.is_none() {
                             rt.last_monitor_at = Some(now);
                             let ws_gen = rt.current_gen();
+                            let is_local = rt.active_workspace.is_local();
                             let (admin, trace_nodes) = (rt.admin.clone(), rt.trace_nodes_slice().to_vec());
                             let (tx_c, bg_tx, q_in, q_last, wgen) = (
                                 tx.clone(),
@@ -697,7 +699,7 @@ pub async fn run(
                             rt.pending_monitor_task = Some(tokio::spawn(async move {
                                 let ids = push_monitor_views(&admin, &trace_nodes, &tx_c).await;
                                 if wgen.load(Ordering::Acquire) == ws_gen {
-                                    spawn_quota_refresh(admin, tx_c, q_in, q_last, (wgen, ws_gen), false, false);
+                                    spawn_quota_refresh(admin, tx_c, q_in, q_last, (wgen, ws_gen), false, false, is_local);
                                     let _ = bg_tx.send(BgWorkerMsg::MonitorFinished { ws_gen, active_inflight: ids });
                                 }
                             }));

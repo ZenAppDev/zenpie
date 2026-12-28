@@ -202,6 +202,7 @@ pub(super) fn spawn_switch_bootstrap(p: SwitchJobParams) -> tokio::task::JoinHan
             (Arc::clone(&p.workspace_gen), p.ws_gen),
             false,
             false,
+            is_local,
         );
         invalidate_models_fresh_stamp(&p.last_models_fresh_check);
         spawn_ensure_provider_models_fresh(

@@ -397,16 +397,32 @@ impl AdminClient {
             .await
     }
 
+    fn provider_quotas_query_path(force: bool, include_remotes: bool) -> String {
+        let mut params = vec!["configured_only=true".to_string()];
+        if force {
+            params.push("force=true".to_string());
+        }
+        if include_remotes {
+            params.push("include_remotes=true".to_string());
+        }
+        query_path(paths::PROVIDERS_QUOTA, params)
+    }
+
+    pub async fn provider_quotas_configured_with_options(
+        &self,
+        force: bool,
+        include_remotes: bool,
+    ) -> Result<ProviderQuotaResponse, ClientError> {
+        self.get(&Self::provider_quotas_query_path(force, include_remotes))
+            .await
+    }
+
     pub async fn provider_quotas_configured_with_force(
         &self,
         force: bool,
     ) -> Result<ProviderQuotaResponse, ClientError> {
-        let qs = if force {
-            "configured_only=true&force=true"
-        } else {
-            "configured_only=true"
-        };
-        self.get(&format!("{}?{qs}", paths::PROVIDERS_QUOTA)).await
+        self.provider_quotas_configured_with_options(force, false)
+            .await
     }
 
     pub async fn ensure_provider_models_fresh(
@@ -556,5 +572,36 @@ impl AdminClient {
         let mut params = vec![format!("limit={limit}")];
         push_opt_param(&mut params, "request_id", request_id);
         self.get(&query_path(paths::REQUESTS, params)).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_quotas_query_path_encodes_force_and_include_remotes() {
+        assert_eq!(
+            AdminClient::provider_quotas_query_path(false, false),
+            format!("{}?configured_only=true", paths::PROVIDERS_QUOTA)
+        );
+        assert_eq!(
+            AdminClient::provider_quotas_query_path(true, false),
+            format!("{}?configured_only=true&force=true", paths::PROVIDERS_QUOTA)
+        );
+        assert_eq!(
+            AdminClient::provider_quotas_query_path(false, true),
+            format!(
+                "{}?configured_only=true&include_remotes=true",
+                paths::PROVIDERS_QUOTA
+            )
+        );
+        assert_eq!(
+            AdminClient::provider_quotas_query_path(true, true),
+            format!(
+                "{}?configured_only=true&force=true&include_remotes=true",
+                paths::PROVIDERS_QUOTA
+            )
+        );
     }
 }
