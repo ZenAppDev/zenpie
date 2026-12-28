@@ -11,6 +11,8 @@ RequestExecutionLevel user
 !define LEGACY_INSTALL_DIR "$LOCALAPPDATA\Programs\ZenPie"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZenPie"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+!define IMAGE_FILE_MACHINE_AMD64 34404
+!define IMAGE_FILE_MACHINE_ARM64 43620
 
 Name "${APP_NAME} ${VERSION}"
 OutFile "${OUT_FILE}"
@@ -142,17 +144,17 @@ FunctionEnd
 !insertmacro DefineRemoveDirFromUserPath "un."
 
 Function .onInit
-  System::Call 'kernel32::IsWow64Process2(p -1, *i0r0, *i0r1)i.r2'
-  ${If} $2 != 0
+  System::Call 'kernel32::IsWow64Process2(p -1, *i 0 .r0, *i 0 .r1)i.r2'
+  ${If} $2 <> 0
     IntOp $1 $1 & 0xFFFF
     !if "${ARCH}" == "arm64"
-      ${If} $1 != 0xAA64
+      ${If} $1 <> ${IMAGE_FILE_MACHINE_ARM64}
         MessageBox MB_OK|MB_ICONSTOP "$(ErrUnsupportedArchArm64)"
         Abort
       ${EndIf}
     !else
-      ${If} $1 != 0x8664
-      ${AndIf} $1 != 0xAA64
+      ${If} $1 <> ${IMAGE_FILE_MACHINE_AMD64}
+      ${AndIf} $1 <> ${IMAGE_FILE_MACHINE_ARM64}
         MessageBox MB_OK|MB_ICONSTOP "$(ErrUnsupportedArchX64)"
         Abort
       ${EndIf}

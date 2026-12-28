@@ -39,15 +39,21 @@ fn reconcile_pending_update_dyn(
 ) -> PendingUpdate {
     let update_dir = family.update_dir(data_dir);
     if !update_dir.is_dir() {
-        let _ = PendingHealth::confirm_healthy_in(&update_dir, current_version);
-        return PendingUpdate::None;
+        let confirmed = PendingHealth::confirm_healthy_in(&update_dir, current_version)
+            .or_else(|| PendingHealth::confirm_legacy_healthy(data_dir, family, current_version));
+        return if confirmed.is_some() {
+            PendingUpdate::Applied(current_version.to_string())
+        } else {
+            PendingUpdate::None
+        };
     }
     let Some(_lock) = OtaLock::try_acquire(&update_dir) else {
         return PendingUpdate::None;
     };
     let manifest_path = update_dir.join("manifest.json");
     let manifest_opt = crate::read_json_opt::<PendingManifest>(&manifest_path);
-    let confirmed_prev = PendingHealth::confirm_healthy_in(&update_dir, current_version);
+    let confirmed_prev = PendingHealth::confirm_healthy_in(&update_dir, current_version)
+        .or_else(|| PendingHealth::confirm_legacy_healthy(data_dir, family, current_version));
     let Some(manifest) = manifest_opt else {
         let existed = manifest_path.exists();
         clean_staging_files(&update_dir);
@@ -138,6 +144,34 @@ fn reconcile_pending_update_dyn(
 
 fn is_preserved_update_file(name: &str) -> bool {
     name == OTA_STATUS_FILE || name == OTA_BLOCKED_FILE || name == UPDATE_LOCK_FILE
+}
+
+fn is_legacy_staging_entry(name: &str) -> bool {
+    name == "manifest.json"
+        || name == "attempts"
+        || name == "last-apply-error.txt"
+        || name == "ZenPie.app.pending"
+        || name == "ZenPie.app.moving"
+        || name.ends_with(".pending")
+        || name.ends_with(".moving")
+        || name.starts_with("zenpie-update-helper-")
+}
+
+pub(crate) fn clean_legacy_staging_files(legacy_dir: &Path) {
+    for entry in fs::read_dir(legacy_dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_legacy_staging_entry(&name) {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else if name.starts_with("zenpie-update-helper-") {
+            remove_file_brief_retry(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 pub fn clean_staging_files(update_dir: &Path) {
@@ -233,13 +267,15 @@ pub fn cleanup_previous_binaries(data_dir: &Path, family: AssetFamily, targets: 
             }
         }
     }
-    for entry in fs::read_dir(&update_dir).into_iter().flatten().flatten() {
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|s| s.starts_with("zenpie-update-helper-"))
-        {
-            remove_file_brief_retry(&entry.path());
+    for dir in [&update_dir, &data_dir.join("update")] {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|s| s.starts_with("zenpie-update-helper-"))
+            {
+                remove_file_brief_retry(&entry.path());
+            }
         }
     }
 }
@@ -263,7 +299,24 @@ pub fn sync_windows_uninstall_version(family: AssetFamily, current_exe: &Path, v
         if crate::normalize_windows_path(Path::new(&install_loc))
             == crate::normalize_windows_path(exe_dir)
         {
-            let _ = crate::win_reg::write_hkcu_string(UNINSTALL_SUBKEY, "DisplayVersion", version);
+            if crate::win_reg::read_hkcu_string(UNINSTALL_SUBKEY, "DisplayVersion")
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some(version)
+            {
+                let _ =
+                    crate::win_reg::write_hkcu_string(UNINSTALL_SUBKEY, "DisplayVersion", version);
+            }
+            let icon = format!("{},0", crate::strip_verbatim_prefix(current_exe).display());
+            if crate::win_reg::read_hkcu_string(UNINSTALL_SUBKEY, "DisplayIcon")
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some(icon.as_str())
+            {
+                let _ = crate::win_reg::write_hkcu_string(UNINSTALL_SUBKEY, "DisplayIcon", &icon);
+            }
         }
     }
     #[cfg(not(windows))]
