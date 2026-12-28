@@ -6,7 +6,7 @@ use deser::{Deserialize, Serialize};
 use super::archive::sha256_file;
 use super::auto::{MAX_AUTO_APPLY_FAILURES, auto_apply_backoff};
 use super::locks::ExternalPackageManager;
-use super::reconcile::{clean_legacy_staging_files, clean_staging_files};
+use super::reconcile::clean_staging_files;
 use super::{
     AssetFamily, OtaError, PendingManifest, PreparedUpdate, ReleaseOffer, SemVer, UpdateChannel,
 };
@@ -289,30 +289,12 @@ impl PendingHealth {
         Self::load_in(&family.update_dir(data_dir))
     }
 
-    pub fn confirm_legacy_healthy(
-        data_dir: &Path,
-        family: AssetFamily,
-        current_version: &str,
-    ) -> Option<String> {
-        let legacy_dir = data_dir.join("update");
-        let pending = Self::load_in(&legacy_dir).filter(|p| p.target_version == current_version)?;
-        let _ = crate::remove_if_exists(&Self::path_in(&legacy_dir));
-        clean_legacy_staging_files(&legacy_dir);
-        let update_dir = family.update_dir(data_dir);
-        let mut status = OtaStatus::load_in(&update_dir);
-        status.previous_version = Some(pending.previous_version.clone());
-        status.reset_to_up_to_date();
-        let _ = status.save_in(&update_dir);
-        Some(pending.previous_version)
-    }
-
     pub fn confirm_healthy(
         data_dir: &Path,
         family: AssetFamily,
         current_version: &str,
     ) -> Option<String> {
         Self::confirm_healthy_in(&family.update_dir(data_dir), current_version)
-            .or_else(|| Self::confirm_legacy_healthy(data_dir, family, current_version))
     }
 }
 

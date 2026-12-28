@@ -280,10 +280,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
     super::register_memory_hooks();
     win_window::register_backdrop_hook();
     #[cfg(windows)]
-    {
-        win_shell::register_backends();
-        crate::model::win_shortcuts::migrate_legacy_shortcuts();
-    }
+    win_shell::register_backends();
 
     let resolved_dirs = match home.as_deref() {
         Some(h) => Some(zenpie_x::dirs::Dirs::under(h)),

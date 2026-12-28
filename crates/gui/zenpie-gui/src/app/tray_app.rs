@@ -190,11 +190,7 @@ pub(crate) fn run_tray(home: Option<PathBuf>) -> ExitCode {
     super::win_window::register_backdrop_hook();
 
     #[cfg(windows)]
-    {
-        super::win_shell::register_backends();
-        crate::model::win_shortcuts::migrate_legacy_shortcuts();
-        super::win_tray_anchor::register_probe();
-    }
+    super::win_tray_anchor::register_probe();
     #[cfg(target_os = "macos")]
     super::macos_tray_anchor::register_probe();
 

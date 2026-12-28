@@ -1,7 +1,6 @@
 pub(crate) mod agent;
 pub(crate) mod args;
 pub(crate) mod keys;
-pub(crate) mod legacy_bridge;
 mod plugins_mcp;
 pub(crate) mod serve_ota;
 

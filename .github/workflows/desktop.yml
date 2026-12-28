@@ -2,7 +2,7 @@ name: Desktop CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - 'crates/gui/**'
       - 'crates/shared/zenpie-abi/**'
@@ -13,6 +13,8 @@ on:
       - 'assets/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'CHANGELOG.md'
+      - 'scripts/**'
       - '.github/workflows/desktop.yml'
   push:
     branches: [main]
@@ -26,22 +28,19 @@ on:
       - 'assets/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'CHANGELOG.md'
+      - 'scripts/**'
       - '.github/workflows/desktop.yml'
   workflow_dispatch:
-  workflow_call:
     inputs:
-      release:
-        type: boolean
-        default: false
-      version:
-        type: string
-        default: ''
-      tag:
-        type: string
-        default: ''
-      sha:
-        type: string
-        default: ''
+      release_mode:
+        description: "Manual release trigger: none, rc, or stable"
+        type: choice
+        default: none
+        options:
+          - none
+          - rc
+          - stable
 
 permissions:
   contents: read
@@ -57,7 +56,10 @@ env:
 
 jobs:
   checks:
-    if: ${{ !inputs.release && github.actor != 'github-actions[bot]' }}
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action != 'labeled')
+      || (github.event_name == 'workflow_dispatch' && inputs.release_mode == 'none')
+      || (github.event_name == 'push' && github.actor != 'github-actions[bot]')
     name: Desktop checks (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     concurrency:
@@ -102,8 +104,104 @@ jobs:
             exit 1
           fi
 
+  release-plan:
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
+        && (contains(toJSON(github.event.commits.*.message), '[release:gui]')
+            || contains(toJSON(github.event.commits.*.message), '[release:rc:gui]')))
+      || (github.event_name == 'workflow_dispatch' && inputs.release_mode != 'none')
+      || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc:gui' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      prev_tag: ${{ steps.plan.outputs.prev_tag }}
+      cleanup_ref: ${{ steps.plan.outputs.cleanup_ref }}
+      pr_number: ${{ steps.plan.outputs.pr_number }}
+    steps:
+      - name: Verify release branch and actor permission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.release_mode }}
+          REF_NAME: ${{ github.ref }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$INPUT_MODE" = "stable" ] && [ "$REF_NAME" != "refs/heads/main" ]; then
+              echo "::error::Formal stable release must be triggered from refs/heads/main"
+              exit 1
+            fi
+            if [[ "$REF_NAME" != refs/heads/* ]]; then
+              echo "::error::Manual release must target a branch"
+              exit 1
+            fi
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)
+            case "$perm" in
+              admin|maintain|write) ;;
+              *)
+                echo "::error::Actor $ACTOR ($perm) lacks write permission"
+                exit 1
+                ;;
+            esac
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - id: plan
+        env:
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+          TARGET_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode || (github.event_name == 'pull_request' && 'rc' || 'auto') }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py plan --mode "$RELEASE_MODE" --before "$BEFORE" --head "$TARGET_SHA"
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+
+  release-tag:
+    needs: release-plan
+    if: needs.release-plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.release-plan.outputs.tag }}
+      VERSION: ${{ needs.release-plan.outputs.version }}
+      PRERELEASE: ${{ needs.release-plan.outputs.prerelease }}
+      SHA: ${{ needs.release-plan.outputs.sha }}
+      PREVIOUS: ${{ needs.release-plan.outputs.prev_tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-plan.outputs.sha }}
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test "$TAG" = "v$VERSION"
+          python3 -c 'import tomllib,os; assert tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"] == os.environ["VERSION"]'
+          extra=""
+          if [ "$PRERELEASE" = "true" ]; then
+            extra="--prerelease"
+          fi
+          python3 scripts/release.py publish --family zenpie-gui --tag "$TAG" --sha "$SHA" --version "$VERSION" --prev-tag "$PREVIOUS" $extra
+
   release-build:
-    if: ${{ inputs.release }}
+    needs: [release-plan, release-tag]
+    if: needs.release-plan.outputs.release == 'true'
     name: Desktop release (${{ matrix.platform }})
     permissions:
       contents: write
@@ -120,7 +218,7 @@ jobs:
     env:
       PLATFORM: ${{ matrix.platform }}
       TARGET: ${{ matrix.target }}
-      VERSION: ${{ inputs.version }}
+      VERSION: ${{ needs.release-plan.outputs.version }}
       PROFILE: dist
       PYTHONUTF8: '1'
     defaults:
@@ -129,7 +227,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.sha }}
+          ref: ${{ needs.release-plan.outputs.sha }}
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -157,9 +255,6 @@ jobs:
         run: |
           cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gateway --bin zenpie
           cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gui --bin zenpie-gui
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gui --bin zenpie-macos-bridge
-          fi
       - name: Build desktop (Linux)
         if: runner.os == 'Linux'
         run: cargo build --profile "$PROFILE" --locked --target "$TARGET" -p zenpie-gui --bin zenpie-gui
@@ -169,7 +264,7 @@ jobs:
           "target/$TARGET/$PROFILE/zenpie-gui" --version
       - name: Sign macOS binaries
         if: runner.os == 'macOS' && env.APPLE_SIGNING_IDENTITY != ''
-        run: python3 scripts/release.py macos-sign sign-binaries "target/$TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui" "target/$TARGET/$PROFILE/zenpie-macos-bridge"
+        run: python3 scripts/release.py macos-sign sign-binaries "target/$TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui"
       - name: Package desktop archive
         run: python scripts/release.py package --family zenpie-gui --version "$VERSION" --target "$TARGET" --bin-dir "target/$TARGET/$PROFILE" --out dist
       - name: Package Windows desktop installer
@@ -191,32 +286,27 @@ jobs:
           python3 -m pip install ds-store==1.3.4 mac-alias==2.2.4
           python3 scripts/release.py dmg --skip-notarize --version "$VERSION" --bin-dir "target/$TARGET/$PROFILE" --out dist
           python3 scripts/release.py dmg --skip-notarize --version "$VERSION" --bin-dir "target/$TARGET/$PROFILE" --gateway-bin "target/$TARGET/$PROFILE/zenpie" --out dist
-          python3 scripts/release.py dmg --skip-notarize --version "$VERSION" --bin-dir "target/$TARGET/$PROFILE" --gateway-bin "target/$TARGET/$PROFILE/zenpie" --bridge-bin "target/$TARGET/$PROFILE/zenpie-macos-bridge" --out dist
           if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
             bin_log="$RUNNER_TEMP/macos-bin-notary.log"
             gui_dmg_log="$RUNNER_TEMP/macos-gui-dmg-notary.log"
             bundle_dmg_log="$RUNNER_TEMP/macos-desktop-dmg-notary.log"
-            bridge_dmg_log="$RUNNER_TEMP/macos-bridge-dmg-notary.log"
-            python3 scripts/release.py macos-sign notarize-binaries "target/$TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui" "target/$TARGET/$PROFILE/zenpie-macos-bridge" > "$bin_log" 2>&1 &
+            python3 scripts/release.py macos-sign notarize-binaries "target/$TARGET/$PROFILE/zenpie" "target/$TARGET/$PROFILE/zenpie-gui" > "$bin_log" 2>&1 &
             p_bins=$!
             python3 scripts/release.py macos-sign notarize-dmg "dist/zenpie-gui-v${VERSION}-${TARGET}.dmg" > "$gui_dmg_log" 2>&1 &
             p_gui=$!
             python3 scripts/release.py macos-sign notarize-dmg "dist/zenpie-desktop-v${VERSION}-${TARGET}.dmg" > "$bundle_dmg_log" 2>&1 &
             p_bundle=$!
-            python3 scripts/release.py macos-sign notarize-dmg "dist/zenpie-v${VERSION}-${TARGET}.dmg" > "$bridge_dmg_log" 2>&1 &
-            p_bridge=$!
             st=0
             wait "$p_bins" || st=$?
             wait "$p_gui" || st=$?
             wait "$p_bundle" || st=$?
-            wait "$p_bridge" || st=$?
-            cat "$bin_log" "$gui_dmg_log" "$bundle_dmg_log" "$bridge_dmg_log"
+            cat "$bin_log" "$gui_dmg_log" "$bundle_dmg_log"
             exit "$st"
           fi
       - name: Verify and upload desktop assets
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ needs.release-plan.outputs.tag }}
         run: |
           set -euo pipefail
           python scripts/release.py package --verify-only --version "$VERSION" --platform "$PLATFORM" --family zenpie-gui --out dist
@@ -232,3 +322,51 @@ jobs:
       - name: Cleanup macOS signing keychain
         if: always() && runner.os == 'macOS'
         run: python3 scripts/release.py macos-sign cleanup
+
+  release-publish:
+    needs: [release-plan, release-build]
+    if: needs.release-plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.release-plan.outputs.tag }}
+    steps:
+      - run: gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"
+
+  release-cleanup:
+    if: always() && (needs.release-plan.outputs.cleanup_ref != '' || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc:gui' && github.event.pull_request.head.repo.full_name == github.repository))
+    needs: [release-plan, release-build, release-publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        if: needs.release-plan.outputs.cleanup_ref != ''
+      - name: Delete temporary release branch
+        if: needs.release-plan.outputs.cleanup_ref != ''
+        env:
+          TEMP_REF: ${{ needs.release-plan.outputs.cleanup_ref }}
+        run: |
+          [[ "$TEMP_REF" =~ ^ci/release-[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?-[0-9]+$ ]]
+          if git ls-remote --exit-code --heads origin "$TEMP_REF" >/dev/null 2>&1; then
+            git push origin --delete "$TEMP_REF"
+          fi
+      - name: Comment published prerelease link on PR
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc:gui' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-plan.outputs.tag }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft -q '.isDraft' 2>/dev/null || echo true)" = "false" ]; then
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "Published prerelease **$TAG**: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" || true
+          fi
+      - name: Remove one-shot release:rc:gui PR label
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'release:rc:gui' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "release:rc:gui" || true
