@@ -498,7 +498,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.release-plan.outputs.tag }}
     steps:
-      - run: gh release edit "$TAG" --draft=false
+      - run: gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"
 
   release-image-latest:
     needs: [release-plan, release-publish, release-image-tags]
