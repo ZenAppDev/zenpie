@@ -524,6 +524,26 @@ pub(crate) fn adopt_external_skill_with(
     is_remote_locked: impl Fn(&str) -> Result<bool, HostError>,
     mut persist_registration: impl FnMut(&str, &str, &str, &str, &Assignment) -> Result<(), HostError>,
 ) -> Result<AdoptExternalSkillResult, HostError> {
+    adopt_external_skill_dyn(
+        dirs,
+        req,
+        registered_ids,
+        &is_remote_locked,
+        &mut persist_registration,
+    )
+}
+
+type PersistSkillFn<'a> =
+    &'a mut dyn FnMut(&str, &str, &str, &str, &Assignment) -> Result<(), HostError>;
+
+#[inline(never)]
+fn adopt_external_skill_dyn(
+    dirs: &ExternalSkillDirs<'_>,
+    req: &AdoptExternalSkillRequest,
+    registered_ids: &BTreeSet<String>,
+    is_remote_locked: &dyn Fn(&str) -> Result<bool, HostError>,
+    persist_registration: PersistSkillFn<'_>,
+) -> Result<AdoptExternalSkillResult, HostError> {
     let ExternalSkillDirs {
         home_dir,
         data_dir,

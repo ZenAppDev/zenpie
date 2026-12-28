@@ -272,9 +272,10 @@ pub fn configure_tokio_no_window(
     cmd
 }
 
-pub fn spawn_detached_with(
+#[inline(never)]
+fn spawn_detached_dyn(
     exe: &Path,
-    configure: impl Fn(&mut std::process::Command),
+    configure: &dyn Fn(&mut std::process::Command),
 ) -> std::io::Result<std::process::Child> {
     use std::process::{Command, Stdio};
 
@@ -309,11 +310,20 @@ pub fn spawn_detached_with(
     }
 }
 
-pub fn spawn_detached_and_reap(
+#[inline(always)]
+pub fn spawn_detached_with(
     exe: &Path,
     configure: impl Fn(&mut std::process::Command),
+) -> std::io::Result<std::process::Child> {
+    spawn_detached_dyn(exe, &configure)
+}
+
+#[inline(never)]
+fn spawn_detached_and_reap_dyn(
+    exe: &Path,
+    configure: &dyn Fn(&mut std::process::Command),
 ) -> std::io::Result<()> {
-    let child = spawn_detached_with(exe, configure)?;
+    let child = spawn_detached_dyn(exe, configure)?;
     #[cfg(not(windows))]
     {
         let mut child = child;
@@ -328,6 +338,14 @@ pub fn spawn_detached_and_reap(
     Ok(())
 }
 
+#[inline(always)]
+pub fn spawn_detached_and_reap(
+    exe: &Path,
+    configure: impl Fn(&mut std::process::Command),
+) -> std::io::Result<()> {
+    spawn_detached_and_reap_dyn(exe, &configure)
+}
+
 pub fn open_external_url(url: &str) {
     let trimmed = url.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
@@ -335,41 +353,34 @@ pub fn open_external_url(url: &str) {
     }
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = std::process::Command::new("rundll32.exe");
-        cmd.args(["url.dll,FileProtocolHandler", trimmed]);
-        configure_no_window(&mut cmd);
-        let _ = cmd.spawn();
+        let _ = spawn_detached_and_reap(Path::new("rundll32.exe"), |cmd| {
+            cmd.args(["url.dll,FileProtocolHandler", trimmed]);
+        });
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg(trimmed).spawn();
+        let _ = spawn_detached_and_reap(Path::new("open"), |cmd| {
+            cmd.arg(trimmed);
+        });
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = std::process::Command::new("xdg-open").arg(trimmed).spawn();
+        let _ = spawn_detached_and_reap(Path::new("xdg-open"), |cmd| {
+            cmd.arg(trimmed);
+        });
     }
 }
 
 pub fn open_path_in_file_manager(path: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("explorer.exe");
-        c.arg(path);
-        c
-    };
+    let exe = Path::new("explorer.exe");
     #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("open");
-        c.arg(path);
-        c
-    };
+    let exe = Path::new("open");
     #[cfg(all(unix, not(target_os = "macos")))]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(path);
-        c
-    };
-    cmd.spawn().map(|_| ())
+    let exe = Path::new("xdg-open");
+    spawn_detached_and_reap(exe, |cmd| {
+        cmd.arg(path);
+    })
 }
 
 pub fn force_terminate_pid(pid: u32) -> bool {

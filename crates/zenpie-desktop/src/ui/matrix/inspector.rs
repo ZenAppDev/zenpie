@@ -6,7 +6,6 @@ use crate::ui::components::{
     modal_window_sized, mono_chip, mono_text, scroll_column, segmented_control, status_pill,
     subtle_pill, tonal_section, weight,
 };
-use crate::ui::hub_drawer::open_external_url;
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -20,6 +19,7 @@ use desktop_model::matrix::{
 use desktop_model::pages::Status;
 use desktop_model::session::Command;
 use desktop_model::tokens::type_scale;
+use desktop_model::util::open_external_url;
 use std::borrow::Cow;
 use zenpie_api::PeerHealth;
 use zenpie_decl::{LoadMode, Targets};

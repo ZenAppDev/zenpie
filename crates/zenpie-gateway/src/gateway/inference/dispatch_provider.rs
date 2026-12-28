@@ -51,26 +51,31 @@ fn parse_retry_after_header(headers: &[Value]) -> Option<Duration> {
     None
 }
 
+struct ProviderHttpTarget<'a> {
+    provider: &'a str,
+    pool: &'a str,
+    upstream_path: &'a str,
+}
+
 async fn invoke_provider_http(
     plugin: &Arc<WasmPlugin>,
     ctx: &CallContext,
-    provider: &str,
-    pool: &str,
-    upstream_path: &str,
+    target: ProviderHttpTarget<'_>,
     headers_json: &[Value],
     body: Body,
+    timeout_ms: u64,
 ) -> Result<CallOutput, CallError> {
     plugin
         .call_with_bodies(ctx, "provider", "call", vec![body], |h| {
             zenpie_x::json::to_vec(&json!({
-                "provider-id": provider,
-                "cred": { "pool": pool },
+                "provider-id": target.provider,
+                "cred": { "pool": target.pool },
                 "req": {
                     "method": "POST",
-                    "url": upstream_path,
+                    "url": target.upstream_path,
                     "headers": headers_json,
                     "body": h[0],
-                    "timeout-ms": 600_000,
+                    "timeout-ms": timeout_ms,
                 },
             }))
             .unwrap_or_default()
@@ -93,7 +98,11 @@ pub(super) async fn dispatch_provider_candidate(
     has_next: bool,
     guard: Option<&InFlightGuard>,
 ) -> CandidateStep {
-    let prepared = match prepare_provider_candidate_with_guard(state, candidate, guard).await {
+    let prepared = match Box::pin(prepare_provider_candidate_with_guard(
+        state, candidate, guard,
+    ))
+    .await
+    {
         Ok(p) => p,
         Err(step) => return step,
     };
@@ -166,29 +175,33 @@ pub(super) async fn dispatch_provider_candidate(
             .await;
         let emulated_served_model: ServedModelSlot = Arc::new(Mutex::new(None));
         let emulated_billing_usage: BillingUsageSlot = Arc::new(Mutex::new(None));
-        match web_search::execute_emulated_web_search(web_search::EmulateParams {
-            shared: Arc::clone(&state.s),
-            plugin: Arc::clone(&plugin),
-            ctx: provider_ctx.clone(),
-            provider: candidate.provider.clone(),
-            pool: pool.clone(),
-            upstream_path: upstream_path.clone(),
-            headers_json: headers_json.clone(),
-            inbound_protocol: state.protocol.clone(),
-            target_protocol: target_protocol.clone(),
-            inbound_model: state.model.clone(),
-            request_id: state.fed.request_id.clone(),
-            effective_agent: state.effective_agent.map(str::to_string),
-            caller_key_id: state.tb.trace.key_id.clone(),
-            stream: state.stream,
-            has_next,
-            standin_tool_name,
-            inbound_ws: inb_ws.clone(),
-            round0_req_json,
-            target_telemetry_spec,
-            upstream_served_model: Arc::clone(&emulated_served_model),
-            billing_usage: Arc::clone(&emulated_billing_usage),
-        })
+        match Box::pin(web_search::execute_emulated_web_search(
+            web_search::EmulateParams {
+                shared: Arc::clone(&state.s),
+                plugin: Arc::clone(&plugin),
+                ctx: provider_ctx.clone(),
+                provider: candidate.provider.clone(),
+                pool: pool.clone(),
+                upstream_path: upstream_path.clone(),
+                headers_json: headers_json.clone(),
+                inbound_protocol: state.protocol.clone(),
+                target_protocol: target_protocol.clone(),
+                inbound_model: state.model.clone(),
+                request_id: state.fed.request_id.clone(),
+                effective_agent: state.effective_agent.map(str::to_string),
+                caller_key_id: state.tb.trace.key_id.clone(),
+                stream: state.stream,
+                has_next,
+                standin_tool_name,
+                inbound_ws: inb_ws.clone(),
+                round0_req_json,
+                target_telemetry_spec,
+                upstream_served_model: Arc::clone(&emulated_served_model),
+                billing_usage: Arc::clone(&emulated_billing_usage),
+                req_t0: state.req_t0,
+                budget: state.fed.budget,
+            },
+        ))
         .await
         {
             Ok(emulated_resp) => {
@@ -277,14 +290,18 @@ pub(super) async fn dispatch_provider_candidate(
             Some(b) => b,
             None => Body::from_bytes(wire_body_for_retry.clone().unwrap_or_default()),
         };
+        let target = ProviderHttpTarget {
+            provider: &provider,
+            pool: &pool,
+            upstream_path: &upstream_path,
+        };
         let mut out = match invoke_provider_http(
             &plugin,
             &provider_ctx,
-            &provider,
-            &pool,
-            &upstream_path,
+            target,
             &headers_json,
             attempt_body,
+            state.remaining_budget().as_millis() as u64,
         )
         .await
         {
@@ -325,7 +342,7 @@ pub(super) async fn dispatch_provider_candidate(
                     .await;
             }
         };
-        let (status, handle, upstream_headers_wire) = parse_provider_body_parts(&out, &mut resp);
+        let (status, handle, upstream_headers_wire) = parse_provider_body_parts(&mut resp);
         let upstream = take_provider_body(&out, handle);
         let leased_key_id = out.last_leased_key(&pool);
         let can_rotate = |kr: usize| {
@@ -472,23 +489,26 @@ pub(super) async fn dispatch_provider_candidate(
                         .await
                         && !rewritten.body.is_empty()
                     {
-                        sent_effort = Some(clamped.clone());
-                        state.tb.trace.reasoning_effort = Some(clamped);
                         if let Ok(mut retry_out) = invoke_provider_http(
                             &plugin,
                             &provider_ctx,
-                            &provider,
-                            &pool,
-                            &upstream_path,
+                            ProviderHttpTarget {
+                                provider: &provider,
+                                pool: &pool,
+                                upstream_path: &upstream_path,
+                            },
                             &headers_json,
                             Body::from_bytes(rewritten.body),
+                            state.remaining_budget().as_millis() as u64,
                         )
                         .await
                             && let Ok(mut retry_resp) =
                                 unwrap_result(retry_out.value.take().unwrap_or(Value::Null))
                         {
+                            sent_effort = Some(clamped.clone());
+                            state.tb.trace.reasoning_effort = Some(clamped);
                             out = retry_out;
-                            let (s2, h2, hdrs2) = parse_provider_body_parts(&out, &mut retry_resp);
+                            let (s2, h2, hdrs2) = parse_provider_body_parts(&mut retry_resp);
                             status = s2;
                             upstream_headers_wire = hdrs2;
                             take_provider_body(&out, h2)
@@ -527,7 +547,7 @@ pub(super) async fn dispatch_provider_candidate(
             .telemetry_spec(&state.s, &target_protocol)
             .await;
         let (upstream, upstream_served_model) =
-            tap_upstream_served_model(upstream, target_telemetry_spec).await;
+            tap_upstream_served_model(upstream, target_telemetry_spec);
         let mut tr = match state
             .s
             .protocol

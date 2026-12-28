@@ -161,6 +161,7 @@ impl PipelineManager {
                 ));
             }
 
+            let mut pending_meta: Option<Value> = None;
             if let Some(meta) = outcome.get("meta").filter(|v| !v.is_null()) {
                 let meta_len = json_byte_len(meta);
                 if meta_len > MAX_META_BYTES {
@@ -169,8 +170,7 @@ impl PipelineManager {
                         binding.plugin_id
                     ));
                 }
-                ctx.middleware_meta
-                    .insert(binding.plugin_id.clone(), meta.clone());
+                pending_meta = Some(meta.clone());
             }
 
             if let Some(sc) = sc_val {
@@ -202,6 +202,9 @@ impl PipelineManager {
                 } else {
                     Vec::new()
                 };
+                if let Some(meta) = pending_meta {
+                    ctx.middleware_meta.insert(binding.plugin_id.clone(), meta);
+                }
                 metrics.short_circuited.fetch_add(1, Ordering::Relaxed);
                 ctx.short_circuited_by = Some(binding.plugin_id.clone());
                 ctx.trace_ids.push(binding.plugin_id.clone());
@@ -219,6 +222,9 @@ impl PipelineManager {
                 };
             }
 
+            let mut staged_headers: Option<HeaderMap> = None;
+            let mut staged_body: Option<Bytes> = None;
+            let mut staged_model: Option<String> = None;
             if let Some(nr) = new_req_val {
                 if let Some(new_url) = nr.get("url").and_then(Value::as_str)
                     && new_url != original_url
@@ -258,22 +264,23 @@ impl PipelineManager {
                             append_wire_header(&mut merged, &name, &bytes);
                         }
                     }
-                    req.headers = merged;
+                    staged_headers = Some(merged);
                 }
                 let new_h = body_handle(nr, input_handle);
                 if new_h != input_handle {
                     let new_body = out.take_body(new_h).unwrap_or_else(Body::empty);
                     match new_body.collect().await {
                         Ok(bytes) if bytes.len() <= MAX_REWRITTEN_REQUEST_BYTES => {
-                            req.body = Bytes::from(bytes);
+                            let bytes = Bytes::from(bytes);
                             if ctx.surface == PipelineSurface::Inference
                                 && !ctx.model_in_path
                                 && let Ok(env) =
-                                    zenpie_x::json::from_slice::<ModelOnlyEnvelope<'_>>(&req.body)
+                                    zenpie_x::json::from_slice::<ModelOnlyEnvelope<'_>>(&bytes)
                                 && let Some(m) = env.model
                             {
-                                ctx.model = Some(m.into_owned());
+                                staged_model = Some(m.into_owned());
                             }
+                            staged_body = Some(bytes);
                         }
                         Ok(bytes) => on_err!(format!(
                             "中间件 {} 改写后的请求体 {} 字节超过上限",
@@ -286,6 +293,19 @@ impl PipelineManager {
                         )),
                     }
                 }
+            }
+
+            if let Some(meta) = pending_meta {
+                ctx.middleware_meta.insert(binding.plugin_id.clone(), meta);
+            }
+            if let Some(merged) = staged_headers {
+                req.headers = merged;
+            }
+            if let Some(bytes) = staged_body {
+                req.body = bytes;
+            }
+            if let Some(model) = staged_model {
+                ctx.model = Some(model);
             }
 
             ctx.trace_ids.push(binding.plugin_id.clone());

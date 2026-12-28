@@ -401,21 +401,24 @@ pub(crate) fn mcp_rows_with_servers(
         });
     }
     let mut tool_order: Vec<&str> = Vec::new();
-    for pid in reflected_tools
-        .iter()
-        .map(reflected_tool_plugin_id)
-        .filter(|p| !p.is_empty())
-    {
-        if !tool_order.contains(&pid) {
-            tool_order.push(pid);
+    let mut tools_by_plugin: std::collections::HashMap<&str, Vec<&ReflectedToolInfo>> =
+        std::collections::HashMap::new();
+    for tool in reflected_tools {
+        let pid = reflected_tool_plugin_id(tool);
+        if pid.is_empty() {
+            continue;
         }
+        tools_by_plugin
+            .entry(pid)
+            .or_insert_with(|| {
+                tool_order.push(pid);
+                Vec::new()
+            })
+            .push(tool);
     }
     for tpid in tool_order {
-        let tools: Vec<&ReflectedToolInfo> = reflected_tools
-            .iter()
-            .filter(|t| reflected_tool_plugin_id(t) == tpid)
-            .collect();
-        let label = friendly_tool_plugin_label(tpid, &tools);
+        let tools = &tools_by_plugin[tpid];
+        let label = friendly_tool_plugin_label(tpid, tools);
         let aid = unified_tool_assignment_id(tpid);
         let matching: Vec<&Assignment> = assigned
             .iter()
@@ -735,76 +738,100 @@ async fn apply_matrix_rows(
     } else {
         Vec::new()
     };
-    let mut saved_rows = Vec::with_capacity(rows.len());
-    let mut mcp_changed = false;
-    let mut skills_changed = false;
-    for row in rows {
+    let mut saved_rows: Vec<Option<MatrixRowDto>> = vec![None; rows.len()];
+    let mut mcp_updates: Vec<(usize, String, Assignment)> = Vec::new();
+    let mut skills_updates: Vec<(usize, String, Assignment)> = Vec::new();
+    for (idx, row) in rows.into_iter().enumerate() {
         match row.capability {
             MatrixCapability::Mcp => {
                 let plugin_id = resolve_mcp_hub_id(s, &row.plugin_id)?;
-                let item = row.assignment;
-                let mut saved_item = item.clone();
-                s.mutate_config("mcp.matrix", |cfg| {
-                    cfg.plugin_settings.remove("");
-                    let entry = cfg
-                        .plugin_settings
-                        .entry(plugin_id.clone())
-                        .or_default()
-                        .entry("default".into())
-                        .or_insert_with(|| json!({}));
-                    saved_item = upsert_assignment_with_tools(entry, item, &reflected);
-                    Ok(())
-                })?;
-                saved_rows.push(MatrixRowDto {
-                    capability: MatrixCapability::Mcp,
-                    plugin_id,
-                    assignment: saved_item,
-                });
-                mcp_changed = true;
+                mcp_updates.push((idx, plugin_id, row.assignment));
             }
             MatrixCapability::Skills => {
                 let plugin_id = resolve_skills_hub_id(s, &row.plugin_id)?;
-                let item = row.assignment;
-                if let Some(host) = &s.local_host {
-                    let mut settings = host.settings(&plugin_id, "default");
+                skills_updates.push((idx, plugin_id, row.assignment));
+            }
+        }
+    }
+    let mcp_changed = !mcp_updates.is_empty();
+    if mcp_changed {
+        let mut mcp_saved = Vec::with_capacity(mcp_updates.len());
+        s.mutate_config("mcp.matrix", |cfg| {
+            cfg.plugin_settings.remove("");
+            for (idx, plugin_id, item) in &mcp_updates {
+                let entry = cfg
+                    .plugin_settings
+                    .entry(plugin_id.clone())
+                    .or_default()
+                    .entry("default".into())
+                    .or_insert_with(|| json!({}));
+                let saved_item = upsert_assignment_with_tools(entry, item.clone(), &reflected);
+                mcp_saved.push((*idx, plugin_id.clone(), saved_item));
+            }
+            Ok(())
+        })?;
+        for (idx, plugin_id, saved_item) in mcp_saved {
+            saved_rows[idx] = Some(MatrixRowDto {
+                capability: MatrixCapability::Mcp,
+                plugin_id,
+                assignment: saved_item,
+            });
+        }
+    }
+    let skills_changed = !skills_updates.is_empty();
+    if skills_changed {
+        if let Some(host) = &s.local_host {
+            let mut by_plugin: BTreeMap<String, Vec<(usize, Assignment)>> = BTreeMap::new();
+            for (idx, plugin_id, item) in skills_updates {
+                by_plugin.entry(plugin_id).or_default().push((idx, item));
+            }
+            for (plugin_id, items) in by_plugin {
+                let mut settings = host.settings(&plugin_id, "default");
+                let mut batch_saved = Vec::with_capacity(items.len());
+                for (idx, item) in items {
                     let saved_item = upsert_assignment_with_tools(&mut settings, item, &[]);
-                    host.set_settings(&plugin_id, "default", settings)
-                        .map_err(|e| bad_req(e.to_string()))?;
-                    saved_rows.push(MatrixRowDto {
+                    batch_saved.push((idx, saved_item));
+                }
+                host.set_settings(&plugin_id, "default", settings)
+                    .map_err(|e| bad_req(e.to_string()))?;
+                for (idx, saved_item) in batch_saved {
+                    saved_rows[idx] = Some(MatrixRowDto {
                         capability: MatrixCapability::Skills,
-                        plugin_id,
-                        assignment: saved_item,
-                    });
-                } else {
-                    let _guard = s
-                        .remote_agent_io_lock
-                        .write()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    let mut current = super::remote_agent::read_agent_settings_map(s)?;
-                    current.remove("");
-                    let entry = current
-                        .entry(plugin_id.clone())
-                        .or_insert_with(|| json!({}));
-                    let def = entry
-                        .as_object_mut()
-                        .ok_or_else(|| bad_req("skills 设置格式异常"))?
-                        .entry("default".to_string())
-                        .or_insert_with(|| json!({}));
-                    let saved_item = upsert_assignment_with_tools(def, item, &[]);
-                    let bytes = zenpie_x::json::to_vec_pretty(&Value::Object(current))
-                        .map_err(|e| bad_req(e.to_string()))?;
-                    zenpie_x::atomic_write_restricted(
-                        &super::remote_agent::agent_settings_path(s),
-                        &bytes,
-                    )
-                    .map_err(io_err)?;
-                    saved_rows.push(MatrixRowDto {
-                        capability: MatrixCapability::Skills,
-                        plugin_id,
+                        plugin_id: plugin_id.clone(),
                         assignment: saved_item,
                     });
                 }
-                skills_changed = true;
+            }
+        } else {
+            let _guard = s
+                .remote_agent_io_lock
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut current = super::remote_agent::read_agent_settings_map(s)?;
+            current.remove("");
+            let mut batch_saved = Vec::with_capacity(skills_updates.len());
+            for (idx, plugin_id, item) in skills_updates {
+                let entry = current
+                    .entry(plugin_id.clone())
+                    .or_insert_with(|| json!({}));
+                let def = entry
+                    .as_object_mut()
+                    .ok_or_else(|| bad_req("skills 设置格式异常"))?
+                    .entry("default".to_string())
+                    .or_insert_with(|| json!({}));
+                let saved_item = upsert_assignment_with_tools(def, item, &[]);
+                batch_saved.push((idx, plugin_id, saved_item));
+            }
+            let bytes = zenpie_x::json::to_vec_pretty(&Value::Object(current))
+                .map_err(|e| bad_req(e.to_string()))?;
+            zenpie_x::atomic_write_restricted(&super::remote_agent::agent_settings_path(s), &bytes)
+                .map_err(io_err)?;
+            for (idx, plugin_id, saved_item) in batch_saved {
+                saved_rows[idx] = Some(MatrixRowDto {
+                    capability: MatrixCapability::Skills,
+                    plugin_id,
+                    assignment: saved_item,
+                });
             }
         }
     }
@@ -814,7 +841,7 @@ async fn apply_matrix_rows(
     if skills_changed {
         s.emit("skills.changed", json!({"matrix": true}));
     }
-    Ok(saved_rows)
+    Ok(saved_rows.into_iter().flatten().collect())
 }
 
 pub(crate) fn admin_routes() -> Router<Arc<Shared>> {

@@ -349,6 +349,9 @@ pub fn manual_ota_check_feedback(state: &UpdateState, auto_downloading: bool) ->
         UpdateState::Downloading { version } => {
             Some(Update::Notice(format!("正在下载并校验更新 v{version}…")))
         }
+        UpdateState::Applying { version } => {
+            Some(Update::Notice(format!("正在应用更新 v{version}，请稍候…")))
+        }
         UpdateState::Idle | UpdateState::Checking => None,
     }
 }

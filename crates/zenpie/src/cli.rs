@@ -10,8 +10,6 @@ use std::process::ExitCode;
 
 use deser::Serialize;
 
-pub(crate) use serve_ota::drain_daemon_for_manifest;
-
 #[derive(Debug)]
 pub(crate) enum Command {
     Version {

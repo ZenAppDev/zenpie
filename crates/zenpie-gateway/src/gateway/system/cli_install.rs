@@ -7,13 +7,11 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use zenpie_api::{CliInstallInfoDto, CliInstallStatusDto};
-use zenpie_x::dirs::Dirs;
 
 #[cfg(unix)]
 const UNIX_CLI_NAME: &str = "zenpie";
 
-pub(crate) fn inspect(dirs: &Dirs) -> CliInstallInfoDto {
-    let _ = dirs;
+pub(crate) fn inspect() -> CliInstallInfoDto {
     #[cfg(target_os = "windows")]
     {
         inspect_windows()
@@ -32,8 +30,7 @@ pub(crate) fn inspect(dirs: &Dirs) -> CliInstallInfoDto {
     }
 }
 
-pub(crate) fn install(dirs: &Dirs) -> Result<CliInstallInfoDto, String> {
-    let _ = dirs;
+pub(crate) fn install() -> Result<CliInstallInfoDto, String> {
     #[cfg(target_os = "windows")]
     {
         install_windows()
@@ -57,8 +54,7 @@ pub(crate) fn install(dirs: &Dirs) -> Result<CliInstallInfoDto, String> {
     }
 }
 
-pub(crate) fn uninstall(dirs: &Dirs) -> Result<CliInstallInfoDto, String> {
-    let _ = dirs;
+pub(crate) fn uninstall() -> Result<CliInstallInfoDto, String> {
     #[cfg(target_os = "windows")]
     {
         uninstall_windows()
@@ -282,16 +278,13 @@ fn inspect_unix_with(
 }
 
 #[cfg(unix)]
-fn install_unix_with<F>(
+fn install_unix_with(
     current_exe: &Path,
     candidates: &[PathBuf],
     path_env: Option<&OsStr>,
     is_macos: bool,
-    elevated_shell: F,
-) -> Result<CliInstallInfoDto, String>
-where
-    F: Fn(&str) -> Result<(), String>,
-{
+    elevated_shell: fn(&str) -> Result<(), String>,
+) -> Result<CliInstallInfoDto, String> {
     if !current_exe.is_file() {
         return Err(format!("当前可执行文件不存在：{}", current_exe.display()));
     }
@@ -338,16 +331,13 @@ where
 }
 
 #[cfg(unix)]
-fn uninstall_unix_with<F>(
+fn uninstall_unix_with(
     current_exe: Option<&Path>,
     candidates: &[PathBuf],
     path_env: Option<&OsStr>,
     is_macos: bool,
-    elevated_shell: F,
-) -> Result<CliInstallInfoDto, String>
-where
-    F: Fn(&str) -> Result<(), String>,
-{
+    elevated_shell: fn(&str) -> Result<(), String>,
+) -> Result<CliInstallInfoDto, String> {
     let info = inspect_unix_with(current_exe, candidates, path_env, is_macos);
     if !info.can_uninstall {
         return Err("当前未发现可由 ZenPie 卸载的命令行软链".to_string());

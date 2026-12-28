@@ -4157,7 +4157,6 @@ dependencies = [
  "bytes",
  "deser",
  "tokio",
- "toml_edit",
  "tracing",
  "wasmi",
  "zenpie-abi",

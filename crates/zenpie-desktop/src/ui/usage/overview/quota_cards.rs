@@ -347,13 +347,14 @@ struct QuotaHeaderText<'a> {
     title_color: u32,
 }
 
-fn render_quota_card_header(
+#[inline(never)]
+fn render_quota_card_header_dyn(
     ui: &mut Ui<'_>,
     p: &Palette,
     live: &LiveMatrix,
     entry: &ProviderQuotaEntry,
     header: QuotaHeaderText<'_>,
-    right: impl FnOnce(&mut Ui<'_>),
+    right: &mut dyn FnMut(&mut Ui<'_>),
 ) {
     let icon_svg = resolve_plugin_icon_svg(
         &entry.plugin_id,
@@ -386,6 +387,17 @@ fn render_quota_card_header(
                 });
             ui.row().items_center().gap(4.0).show(|ui| right(ui));
         });
+}
+
+fn render_quota_card_header(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    live: &LiveMatrix,
+    entry: &ProviderQuotaEntry,
+    header: QuotaHeaderText<'_>,
+    mut right: impl FnMut(&mut Ui<'_>),
+) {
+    render_quota_card_header_dyn(ui, p, live, entry, header, &mut right);
 }
 
 pub struct QuotaCardCtx<'a> {

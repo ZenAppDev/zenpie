@@ -13,10 +13,10 @@ pub mod paste_import;
 pub mod paste_mcp_steps;
 pub mod paste_skill_steps;
 mod shell_entry;
-pub mod skill_meta;
 pub mod skills_directory;
 pub mod skills_repo_sheet;
 pub mod third_party;
+pub use desktop_model::skill_meta;
 
 use super::components::{c, label, padded_page};
 use crate::ui::components::ContainerDynExt;
@@ -527,10 +527,10 @@ impl MatrixWorkbenchState {
                 let active_tab_now = self.active_tab(cap);
                 if active_tab_now != MatrixPageTab::Directory {
                     match cap {
-                        Capability::Mcp if self.mcp_directory.active_stream.is_some() => {
+                        Capability::Mcp if self.mcp_directory.has_pending_stream() => {
                             self.mcp_directory.poll_async(ui, props);
                         }
-                        Capability::Skills if self.skills_directory.active_stream.is_some() => {
+                        Capability::Skills if self.skills_directory.has_pending_stream() => {
                             self.skills_directory.poll_async(ui, props);
                         }
                         _ => {}

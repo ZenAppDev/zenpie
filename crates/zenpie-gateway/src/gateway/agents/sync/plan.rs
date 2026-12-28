@@ -342,7 +342,7 @@ pub async fn plan_agent_sync_unattended(
         user_home: home.as_deref(),
         os_config_dir: os_cfg.as_deref(),
     };
-    plan_inner(spec, unattended_key_mode(plugin_id), None).await
+    Box::pin(plan_inner(spec, unattended_key_mode(plugin_id), None)).await
 }
 
 pub async fn plan_agent_sync_unattended_with_context(
@@ -366,7 +366,7 @@ pub async fn plan_agent_sync_unattended_with_context(
         user_home: ctx.user_home.as_deref(),
         os_config_dir: ctx.os_config_dir.as_deref(),
     };
-    plan_inner(spec, unattended_key_mode(plugin_id), Some(ctx)).await
+    Box::pin(plan_inner(spec, unattended_key_mode(plugin_id), Some(ctx))).await
 }
 
 pub async fn probe_agent_sync_has_changes(
@@ -408,7 +408,7 @@ pub async fn probe_agent_sync_has_changes(
         user_home: home.as_deref(),
         os_config_dir: os_cfg.as_deref(),
     };
-    plan_inner(spec, KeyMode::Existing, None)
+    Box::pin(plan_inner(spec, KeyMode::Existing, None))
         .await
         .map(|p| !p.is_empty())
 }

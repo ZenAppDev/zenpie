@@ -108,6 +108,7 @@ pub enum OAuthLoopbackEvent {
 pub struct OAuthLoopbackHandle {
     pub session_id: Option<String>,
     rx: Receiver<OAuthLoopbackEvent>,
+    disconnected: bool,
 }
 
 impl OAuthLoopbackHandle {
@@ -115,10 +116,14 @@ impl OAuthLoopbackHandle {
         Self {
             session_id: None,
             rx,
+            disconnected: false,
         }
     }
 
     pub fn poll(&mut self) -> Option<OAuthLoopbackEvent> {
+        if self.disconnected {
+            return None;
+        }
         match self.rx.try_recv() {
             Ok(ev) => {
                 if let OAuthLoopbackEvent::Started(ref s) = ev {
@@ -126,7 +131,11 @@ impl OAuthLoopbackHandle {
                 }
                 Some(ev)
             }
-            Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.disconnected = true;
+                Some(OAuthLoopbackEvent::Error("授权回调监听已意外断开".into()))
+            }
         }
     }
 }

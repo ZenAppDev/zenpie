@@ -31,7 +31,7 @@ pub(crate) fn build_system_info(s: &Shared) -> SystemInfoDto {
         false
     };
     let cli_install = if s.local_host_enabled {
-        cli_install::inspect(&s.dirs)
+        cli_install::inspect()
     } else {
         CliInstallInfoDto::default()
     };
@@ -82,8 +82,7 @@ async fn set_autostart(
 
 async fn install_cli(State(s): State<Arc<Shared>>) -> AdminResult<CliInstallInfoDto> {
     s.require_local_host()?;
-    let dirs = s.dirs.clone();
-    let info = tokio::task::spawn_blocking(move || cli_install::install(&dirs))
+    let info = tokio::task::spawn_blocking(cli_install::install)
         .await
         .map_err(|e| AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string()))?
         .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "cli_install_error", e))?;
@@ -93,8 +92,7 @@ async fn install_cli(State(s): State<Arc<Shared>>) -> AdminResult<CliInstallInfo
 
 async fn uninstall_cli(State(s): State<Arc<Shared>>) -> AdminResult<CliInstallInfoDto> {
     s.require_local_host()?;
-    let dirs = s.dirs.clone();
-    let info = tokio::task::spawn_blocking(move || cli_install::uninstall(&dirs))
+    let info = tokio::task::spawn_blocking(cli_install::uninstall)
         .await
         .map_err(|e| AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string()))?
         .map_err(|e| AdminError::new(StatusCode::BAD_REQUEST, "cli_uninstall_error", e))?;

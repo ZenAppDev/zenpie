@@ -10,7 +10,7 @@ use zenpie_api::{
 };
 use zenpie_x::json::{Value, json};
 
-use super::{AdminClient, ClientError, push_opt_param, query_path};
+use super::{AdminClient, ClientError, encode_query, push_opt_param, query_path};
 
 impl AdminClient {
     rest_get!(
@@ -50,15 +50,17 @@ impl AdminClient {
         &self,
         profile: &ZoneProfile,
     ) -> Result<ZoneProfile, ClientError> {
-        self.put(&paths::zone_profile(&profile.id), profile).await
+        self.put(&paths::zone_profile(&encode_query(&profile.id)), profile)
+            .await
     }
 
     pub async fn remove_zone_profile(&self, id: &str) -> Result<Value, ClientError> {
-        self.delete(&paths::zone_profile(id)).await
+        self.delete(&paths::zone_profile(&encode_query(id))).await
     }
 
     pub async fn flush_observer(&self, id: &str) -> Result<ObserverFlushResult, ClientError> {
-        self.post(&paths::observer_flush(id), &json!({})).await
+        self.post(&paths::observer_flush(&encode_query(id)), &json!({}))
+            .await
     }
 
     pub async fn add_source(
@@ -75,7 +77,8 @@ impl AdminClient {
     }
 
     pub async fn remove_source(&self, id: &str) -> Result<Value, ClientError> {
-        self.delete(&format!("{}/{id}", paths::SOURCES)).await
+        self.delete(&format!("{}/{}", paths::SOURCES, encode_query(id)))
+            .await
     }
 
     pub async fn plugin_catalog(
@@ -113,8 +116,11 @@ impl AdminClient {
     }
 
     pub async fn activate_exclusive(&self, id: &str) -> Result<Value, ClientError> {
-        self.post(&paths::plugin(id, "activate-exclusive"), &json!({}))
-            .await
+        self.post(
+            &paths::plugin(&encode_query(id), "activate-exclusive"),
+            &json!({}),
+        )
+        .await
     }
 
     pub async fn update_peer(
@@ -122,20 +128,24 @@ impl AdminClient {
         id: &str,
         req: &UpdatePeerRequest,
     ) -> Result<PeerInfo, ClientError> {
-        self.put(&paths::peer(id), req).await
+        self.put(&paths::peer(&encode_query(id)), req).await
     }
 
     pub async fn remove_peer(&self, id: &str) -> Result<Value, ClientError> {
-        self.delete(&paths::peer(id)).await
+        self.delete(&paths::peer(&encode_query(id))).await
     }
 
     pub async fn probe_peer(&self, id: &str) -> Result<PeerInfo, ClientError> {
-        self.post(&paths::peer_probe(id), &json!({})).await
+        self.post(&paths::peer_probe(&encode_query(id)), &json!({}))
+            .await
     }
 
     pub async fn update_preview(&self, id: &str) -> Result<PluginUpdateDiff, ClientError> {
-        self.post(&paths::plugin(id, "update/preview"), &json!({}))
-            .await
+        self.post(
+            &paths::plugin(&encode_query(id), "update/preview"),
+            &json!({}),
+        )
+        .await
     }
 
     pub async fn update_apply_with_enable(
@@ -148,19 +158,23 @@ impl AdminClient {
         if let Some(flag) = enable {
             body["enable"] = json!(flag);
         }
-        self.post(&paths::plugin(id, "update/apply"), &body).await
+        self.post(&paths::plugin(&encode_query(id), "update/apply"), &body)
+            .await
     }
 
     pub async fn rollback_plugin(&self, id: &str) -> Result<RollbackResult, ClientError> {
-        self.post(&paths::plugin(id, "rollback"), &json!({})).await
+        self.post(&paths::plugin(&encode_query(id), "rollback"), &json!({}))
+            .await
     }
 
     pub async fn pin_plugin(&self, id: &str) -> Result<Value, ClientError> {
-        self.post(&paths::plugin(id, "pin"), &json!({})).await
+        self.post(&paths::plugin(&encode_query(id), "pin"), &json!({}))
+            .await
     }
 
     pub async fn unpin_plugin(&self, id: &str) -> Result<Value, ClientError> {
-        self.post(&paths::plugin(id, "unpin"), &json!({})).await
+        self.post(&paths::plugin(&encode_query(id), "unpin"), &json!({}))
+            .await
     }
 
     pub async fn sync_export(
@@ -217,12 +231,12 @@ impl AdminClient {
     }
 
     pub async fn delete_remote_skill(&self, id: &str) -> Result<RemoteSkillsResponse, ClientError> {
-        self.delete(&paths::skill(id)).await
+        self.delete(&paths::skill(&encode_query(id))).await
     }
 
     pub async fn remote_skill_markdown(&self, id: &str) -> Result<Option<String>, ClientError> {
         match self
-            .get::<RemoteSkillMarkdownResponse>(&paths::skill_markdown(id))
+            .get::<RemoteSkillMarkdownResponse>(&paths::skill_markdown(&encode_query(id)))
             .await
         {
             Ok(resp) => Ok(Some(resp.content)),

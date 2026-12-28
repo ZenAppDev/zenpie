@@ -293,12 +293,8 @@ pub(crate) async fn context_capture_flags(s: &Shared) -> (bool, bool) {
     if candidates.is_empty() {
         return (false, false);
     }
-    let (_, capture) = resolve_cached_usage_plugin_with_candidates(s, candidates).await;
-    (true, capture)
-}
-
-pub(crate) async fn should_include_prompt_preview(s: &Shared) -> bool {
-    resolve_cached_usage_plugin(s).await.1
+    let (found, capture) = resolve_cached_usage_plugin_with_candidates(s, candidates).await;
+    (found.is_some(), capture)
 }
 
 async fn proxy_action(s: &Shared, action: &str, params: Value, budget: Duration) -> Value {
@@ -313,10 +309,9 @@ async fn proxy_action(s: &Shared, action: &str, params: Value, budget: Duration)
 }
 
 pub(crate) async fn usage_status(s: &Shared) -> Value {
-    let Some(plugin) = discover_usage_plugin(s).await else {
+    let (Some(plugin), capture) = resolve_cached_usage_plugin(s).await else {
         return unavailable_payload();
     };
-    let capture = should_include_prompt_preview(s).await;
     json!({
         "available": true,
         "plugin_id": plugin.plugin_id,

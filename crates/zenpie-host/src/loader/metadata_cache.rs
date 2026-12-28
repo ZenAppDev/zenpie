@@ -41,10 +41,13 @@ struct MetadataCacheFile {
     entries: BTreeMap<String, MetadataCacheEntry>,
 }
 
+const MAX_ENTRIES_PER_PLUGIN: usize = 64;
+
 pub(super) struct MetadataCache {
     path: Option<PathBuf>,
     entries: Arc<Mutex<BTreeMap<String, MetadataCacheEntry>>>,
     flush_scheduled: Arc<AtomicBool>,
+    flush_lock: Arc<Mutex<()>>,
 }
 
 impl MetadataCache {
@@ -53,6 +56,7 @@ impl MetadataCache {
             path,
             entries: Arc::new(Mutex::new(entries)),
             flush_scheduled: Arc::new(AtomicBool::new(false)),
+            flush_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -79,9 +83,14 @@ impl MetadataCache {
         {
             return;
         }
-        let (entries, flag) = (Arc::clone(&self.entries), Arc::clone(&self.flush_scheduled));
+        let (entries, flag, flush_lock) = (
+            Arc::clone(&self.entries),
+            Arc::clone(&self.flush_scheduled),
+            Arc::clone(&self.flush_lock),
+        );
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(250));
+            let _guard = lock_m(&flush_lock);
             flag.store(false, Ordering::Release);
             let payload = MetadataCacheFile {
                 schema_version: METADATA_CACHE_SCHEMA_VERSION,
@@ -93,8 +102,8 @@ impl MetadataCache {
         });
     }
 
-    fn key(plugin_id: &str, interface: &str, function: &str) -> String {
-        format!("{plugin_id}::{interface}#{function}")
+    fn key(plugin_id: &str, interface: &str, function: &str, args_hash: &str) -> String {
+        format!("{plugin_id}::{interface}#{function}::{args_hash}")
     }
 
     pub(super) fn get(
@@ -106,7 +115,7 @@ impl MetadataCache {
         args_hash: &str,
         settings: Option<&dyn SettingsProvider>,
     ) -> Option<Value> {
-        let key = Self::key(plugin_id, interface, function);
+        let key = Self::key(plugin_id, interface, function, args_hash);
         let deps = {
             let map = lock_m(&self.entries);
             let entry = map.get(&key)?;
@@ -133,7 +142,20 @@ impl MetadataCache {
         function: &str,
         entry: MetadataCacheEntry,
     ) {
-        lock_m(&self.entries).insert(Self::key(plugin_id, interface, function), entry);
+        let key = Self::key(plugin_id, interface, function, &entry.args_hash);
+        let prefix = format!("{plugin_id}::");
+        {
+            let mut map = lock_m(&self.entries);
+            if !map.contains_key(&key) {
+                let count = map.keys().filter(|k| k.starts_with(&prefix)).count();
+                if count >= MAX_ENTRIES_PER_PLUGIN
+                    && let Some(evict) = map.keys().find(|k| k.starts_with(&prefix)).cloned()
+                {
+                    map.remove(&evict);
+                }
+            }
+            map.insert(key, entry);
+        }
         self.schedule_flush();
     }
 

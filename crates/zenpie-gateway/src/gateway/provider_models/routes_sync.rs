@@ -8,9 +8,8 @@ use zenpie_core::config::{GatewayConfig, ModelSelectionMode, ProviderModelSelect
 use zenpie_x::json::{Map, Value, json};
 
 use super::reasoning::{
-    capabilities_disables_reasoning, clamp_model_limit, fallback_reasoning_efforts,
-    is_canonical_effort, is_pure_passthrough_protocols, normalize_effort_list,
-    reconcile_model_protocols,
+    capabilities_disables_reasoning, clamp_model_limit, is_canonical_effort,
+    is_pure_passthrough_protocols, normalize_effort_list, reconcile_model_protocols,
 };
 use crate::gateway::{GatewayError, Shared};
 
@@ -200,7 +199,7 @@ pub(crate) fn normalize_provider_models(
                     .unwrap_or_default();
                 let mut reasoning_efforts = normalize_effort_list(&raw_efforts);
                 if reasoning_efforts.is_empty() {
-                    reasoning_efforts = fallback_reasoning_efforts(&protocols, &capabilities);
+                    reasoning_efforts.clear();
                 }
                 let default_reasoning_effort = if reasoning_efforts.is_empty() {
                     None
@@ -914,20 +913,16 @@ pub(crate) fn prune_inactive_plugin_routes(
 pub(super) fn sync_routes_with_router_for_plugins(
     cfg: &mut GatewayConfig,
     router_plugin_id: Option<&str>,
-    entries: &[ProviderModelsEntry],
     active_plugins: &BTreeSet<String>,
-) -> (Vec<String>, usize) {
-    let (added, pruned, _) =
-        sync_routes_with_router_id(cfg, router_plugin_id, entries, Some(active_plugins));
-    (added, pruned)
+) -> usize {
+    sync_routes_with_router_id(cfg, router_plugin_id, Some(active_plugins))
 }
 
 pub(super) fn sync_routes_with_router_id(
     cfg: &mut GatewayConfig,
     router_plugin_id: Option<&str>,
-    _entries: &[ProviderModelsEntry],
     active_plugins: Option<&BTreeSet<String>>,
-) -> (Vec<String>, usize, usize) {
+) -> usize {
     let (mut settings, origin) = router_settings_view(cfg, router_plugin_id);
     let empty_set = BTreeSet::new();
     let active_ref = active_plugins.unwrap_or(&empty_set);
@@ -947,23 +942,16 @@ pub(super) fn sync_routes_with_router_id(
     if pruned > 0 {
         store_router_settings_view(cfg, router_plugin_id, origin.as_deref(), &settings);
     }
-    (Vec::new(), pruned, 0)
+    pruned
 }
 
 pub(crate) fn sync_cached_routes(s: &Shared) -> Result<Vec<String>, GatewayError> {
     let active_plugins = active_provider_plugins(s);
-    let cfg = s.config();
-    let snap = s.provider_models.snapshot_for_active_plugins(
-        zenpie_x::now_unix_secs(),
-        &cfg,
-        &active_plugins,
-    );
-    sync_routes_for_entries(s, &snap.providers, &active_plugins)
+    sync_routes_for_entries(s, &active_plugins)
 }
 
 pub(super) fn sync_routes_for_entries(
     s: &Shared,
-    entries: &[ProviderModelsEntry],
     active_plugins: &BTreeSet<String>,
 ) -> Result<Vec<String>, GatewayError> {
     let Some(active_router) = s.bus.active(zenpie_host::Slot::Router) else {
@@ -971,19 +959,12 @@ pub(super) fn sync_routes_for_entries(
     };
     let router_id = active_router.plugin_id;
     let mut preview_cfg = (*s.config()).clone();
-    let (preview_added, preview_pruned, preview_healed) = sync_routes_with_router_id(
-        &mut preview_cfg,
-        Some(&router_id),
-        entries,
-        Some(active_plugins),
-    );
-    if preview_added.is_empty() && preview_pruned == 0 && preview_healed == 0 {
+    if sync_routes_with_router_id(&mut preview_cfg, Some(&router_id), Some(active_plugins)) == 0 {
         return Ok(Vec::new());
     }
     s.mutate_config("router.models_synced", |cfg| {
-        let (added, _, _) =
-            sync_routes_with_router_id(cfg, Some(&router_id), entries, Some(active_plugins));
-        Ok(added)
+        sync_routes_with_router_id(cfg, Some(&router_id), Some(active_plugins));
+        Ok(Vec::new())
     })
 }
 

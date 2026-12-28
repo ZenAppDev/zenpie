@@ -17,6 +17,7 @@ const KEY_QUERY_VALUE: u32 = 0x0001;
 const KEY_SET_VALUE: u32 = 0x0002;
 const REG_SZ: u32 = 1;
 const REG_EXPAND_SZ: u32 = 2;
+const REG_DWORD: u32 = 4;
 const HWND_BROADCAST: *mut c_void = std::ptr::without_provenance_mut(0xFFFF);
 const WM_SETTINGCHANGE: u32 = 0x001A;
 const SMTO_ABORTIFHUNG: u32 = 0x0002;
@@ -124,6 +125,31 @@ fn create_hkcu(sub_key: &str, access: u32) -> io::Result<OwnedRegKey> {
         Ok(OwnedRegKey(handle))
     } else {
         Err(win32_err(status))
+    }
+}
+
+pub fn read_hkcu_dword(sub_key: &str, value_name: &str) -> io::Result<Option<u32>> {
+    let Some(key) = open_hkcu(sub_key, KEY_QUERY_VALUE)? else {
+        return Ok(None);
+    };
+    let name_w = to_wide_nul(value_name);
+    let mut reg_type = 0u32;
+    let mut value = 0u32;
+    let mut byte_len = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegQueryValueExW(
+            key.0,
+            name_w.as_ptr(),
+            null_mut(),
+            &mut reg_type,
+            (&raw mut value).cast::<u8>(),
+            &mut byte_len,
+        )
+    };
+    match status {
+        ERROR_SUCCESS if reg_type == REG_DWORD && byte_len == 4 => Ok(Some(value)),
+        ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(None),
+        code => Err(win32_err(code)),
     }
 }
 

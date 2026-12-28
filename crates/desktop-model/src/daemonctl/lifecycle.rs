@@ -95,14 +95,18 @@ pub async fn ipc(endpoint: &Endpoint, req: Value) -> Result<Value, DaemonError> 
     }
 }
 
-pub fn block_on_current_thread<T, F: Future<Output = Result<T, DaemonError>>>(
-    fut: F,
-) -> Result<T, DaemonError> {
+#[inline(never)]
+fn new_current_thread_runtime() -> Result<tokio::runtime::Runtime, DaemonError> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(io)?
-        .block_on(fut)
+        .map_err(io)
+}
+
+pub fn block_on_current_thread<T, F: Future<Output = Result<T, DaemonError>>>(
+    fut: F,
+) -> Result<T, DaemonError> {
+    new_current_thread_runtime()?.block_on(fut)
 }
 
 pub async fn try_ws_admin_shutdown(runtime_dir: &Path, admin_addr: Option<&str>) -> bool {
@@ -277,16 +281,15 @@ pub async fn wait_for_endpoint_released(
 pub async fn drain_stale_daemon_for_upgrade(
     endpoint: &Endpoint,
     running_status: &Value,
+    runtime_dir: &Path,
     data_dir: &Path,
     bin: &Path,
     deadline: Duration,
 ) -> Result<(), DaemonError> {
     let (prev_addrs, prev_pid, admin_addr) = stop_target(running_status);
     let ipc_err = ipc(endpoint, json!({"cmd": "stop"})).await.err();
-    if (ipc_err.is_some() || matches!(probe_ipc_state(endpoint).await, IpcProbe::Ready(_)))
-        && let Some(run_dir) = data_dir.parent().map(|r| r.join("run"))
-    {
-        let _ = try_ws_admin_shutdown(&run_dir, admin_addr.as_deref()).await;
+    if ipc_err.is_some() || matches!(probe_ipc_state(endpoint).await, IpcProbe::Ready(_)) {
+        let _ = try_ws_admin_shutdown(runtime_dir, admin_addr.as_deref()).await;
     }
     wait_graceful_or_force_terminate(endpoint, &prev_addrs, prev_pid, Some(bin), deadline, false)
         .await?;

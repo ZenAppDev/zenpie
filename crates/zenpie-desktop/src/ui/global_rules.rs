@@ -28,7 +28,7 @@ struct GlobalRulesPageState {
     workspace: Option<WorkspaceTarget>,
     synced_source: String,
     draft: String,
-    just_saved: bool,
+    pending_save: Option<String>,
 }
 
 impl GlobalRulesPageState {
@@ -39,14 +39,17 @@ impl GlobalRulesPageState {
                 workspace: Some(workspace.clone()),
                 synced_source: live_content.to_string(),
                 draft: live_content.to_string(),
-                just_saved: false,
+                pending_save: None,
             };
         } else if live_content != self.synced_source {
-            let clean = self.draft == self.synced_source || self.just_saved;
+            let matches_pending = self.pending_save.as_deref() == Some(self.draft.as_str());
+            let clean = self.draft == self.synced_source || matches_pending;
             self.synced_source = live_content.to_string();
             if clean {
                 self.draft = live_content.to_string();
-                self.just_saved = false;
+            }
+            if self.pending_save.as_deref() == Some(live_content) || clean {
+                self.pending_save = None;
             }
         }
     }
@@ -264,13 +267,13 @@ impl ShellView {
             if let Some(live) = &self.live {
                 state.draft = live.global_rules.content.clone();
             }
-            state.just_saved = false;
+            state.pending_save = None;
         }
         if insert_template && !apply_template_to_draft(&mut state.draft) {
             self.push_toast("当前内容已包含常用模板", false);
         }
         if let Some(content) = save_content {
-            state.just_saved = true;
+            state.pending_save = Some(content.clone());
             if let Some(live) = &self.live {
                 let _ = live.tx.send(Command::SaveGlobalRules { content });
             }

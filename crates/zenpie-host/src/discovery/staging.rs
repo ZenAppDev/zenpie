@@ -88,8 +88,14 @@ pub fn load_valid_staged(state_dir: &Path, policy: &HostPolicy) -> BTreeMap<Stri
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         };
+        let is_staging_child = meta
+            .dir
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            == Some(".staging");
         if now.saturating_sub(meta.created_at) > STAGED_TTL_SECS || !meta.dir.is_dir() {
-            if meta.dir.is_dir() {
+            if is_staging_child && meta.dir.is_dir() {
                 let _ = std::fs::remove_dir_all(&meta.dir);
             }
             let _ = std::fs::remove_dir_all(&dir);
@@ -100,6 +106,9 @@ pub fn load_valid_staged(state_dir: &Path, policy: &HostPolicy) -> BTreeMap<Stri
             .and_then(|t| Manifest::parse(&t).ok())
             .filter(|m| m.validate(policy).is_ok())
         else {
+            if is_staging_child {
+                let _ = std::fs::remove_dir_all(&meta.dir);
+            }
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         };
@@ -289,17 +298,17 @@ fn verify_sha256(archive: &[u8], expected: &str) -> Result<String, DiscoveryErro
     Ok(actual)
 }
 
-fn unpack_and_build(
+type FinalizeOutput = (String, Option<(Manifest, String)>, InstallState);
+type FinalizeFn<'a> = &'a mut dyn FnMut(&Path, Manifest) -> Result<FinalizeOutput, DiscoveryError>;
+
+#[inline(never)]
+fn unpack_and_build_dyn(
     archive: &[u8],
     stage_name: String,
     package_sha256: String,
     plugins_dir: &Path,
     policy: &HostPolicy,
-    finalize: impl FnOnce(
-        &Path,
-        Manifest,
-    )
-        -> Result<(String, Option<(Manifest, String)>, InstallState), DiscoveryError>,
+    finalize: FinalizeFn<'_>,
 ) -> Result<Staged, DiscoveryError> {
     let dir = plugins_dir.join(".staging").join(stage_name);
     if dir.exists() {
@@ -352,6 +361,35 @@ fn unpack_and_build(
         diff,
         state,
     })
+}
+
+#[inline(always)]
+fn unpack_and_build(
+    archive: &[u8],
+    stage_name: String,
+    package_sha256: String,
+    plugins_dir: &Path,
+    policy: &HostPolicy,
+    finalize: impl FnOnce(
+        &Path,
+        Manifest,
+    )
+        -> Result<(String, Option<(Manifest, String)>, InstallState), DiscoveryError>,
+) -> Result<Staged, DiscoveryError> {
+    let mut f = Some(finalize);
+    unpack_and_build_dyn(
+        archive,
+        stage_name,
+        package_sha256,
+        plugins_dir,
+        policy,
+        &mut |dir, m| {
+            f.take()
+                .ok_or_else(|| DiscoveryError::Io("finalize called twice".into()))?(
+                dir, m
+            )
+        },
+    )
 }
 
 fn owned_current(current: Option<(&Manifest, &str)>) -> Option<(Manifest, String)> {
@@ -426,7 +464,7 @@ pub async fn resolve_standalone_release(
     repository: &str,
     release_api_url: Option<&str>,
 ) -> Result<(String, String, String), DiscoveryError> {
-    let repo = repository.trim_end_matches('/');
+    let repo = super::normalize_repository(repository);
     let api_url = match release_api_url {
         Some(u) => u.to_string(),
         None => {
@@ -438,7 +476,7 @@ pub async fn resolve_standalone_release(
             format!("https://api.github.com/repos/{path}/releases/latest")
         }
     };
-    let resp = client
+    let mut resp = client
         .get(&api_url)
         .header("accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(30))
@@ -451,10 +489,18 @@ pub async fn resolve_standalone_release(
             resp.status().as_u16()
         )));
     }
-    let bytes = resp
-        .bytes()
+    const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| DiscoveryError::Http(e.to_string()))?;
+        .map_err(|e| DiscoveryError::Http(e.to_string()))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_RELEASE_JSON_BYTES {
+            return Err(DiscoveryError::Index("Release 元数据体积超过上限".into()));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     let rel: StandaloneRelease =
         zenpie_x::json::from_slice(&bytes).map_err(|e| DiscoveryError::Index(e.to_string()))?;
     let pkg = rel

@@ -28,7 +28,7 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
         match cmd {
             "status" => {
                 let mut val = zenpie_x::json::to_value(s.status_snapshot()).unwrap_or(Value::Null);
-                let headless = !s.host_policy.allow_dylib_plugins;
+                let headless = !s.local_host_enabled;
                 let stdio_mcp = s.allow_stdio_mcp;
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("pid".into(), json!(std::process::id()));
@@ -57,19 +57,9 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
             "admin-key.remove" => admin::delete_admin_key(&s, str_arg(&req, "id")?, true)
                 .map(|()| json!("removed"))
                 .map_err(|e| e.to_string()),
-            "admin-key.rotate" => {
-                let id = str_arg(&req, "id")?;
-                let label = s
-                    .config()
-                    .admin_keys
-                    .iter()
-                    .find(|k| k.id == id)
-                    .map(|k| k.label.clone())
-                    .ok_or_else(|| format!("管理 Key {id} 不存在"))?;
-                let fresh = admin::create_admin_key(&s, &label).map_err(|e| e.to_string())?;
-                admin::delete_admin_key(&s, id, true).map_err(|e| e.to_string())?;
-                Ok(zenpie_x::json::to_value(fresh).unwrap_or(Value::Null))
-            }
+            "admin-key.rotate" => admin::rotate_admin_key(&s, str_arg(&req, "id")?)
+                .map(|r| zenpie_x::json::to_value(r).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
             "api-key.list" => Ok(json!(
                 s.config()
                     .api_keys
@@ -125,26 +115,9 @@ pub(crate) async fn handle(s: Arc<Shared>, raw: Vec<u8>) -> Vec<u8> {
             "api-key.remove" => admin::delete_api_key(&s, str_arg(&req, "id")?)
                 .map(|()| json!("removed"))
                 .map_err(|e| e.to_string()),
-            "api-key.rotate" => {
-                let id = str_arg(&req, "id")?;
-                let spec = s
-                    .config()
-                    .api_keys
-                    .iter()
-                    .find(|k| k.id == id)
-                    .map(|k| admin::ApiKeySpec {
-                        label: k.label.clone(),
-                        agent: k.agent.clone(),
-                        models: k.models.clone(),
-                        allowed_zones: k.allowed_zones.clone(),
-                        allowed_envs: k.allowed_envs.clone(),
-                        profile: k.profile.clone(),
-                    })
-                    .ok_or_else(|| format!("AI 调用密钥 {id} 不存在"))?;
-                let fresh = admin::create_api_key(&s, spec).map_err(|e| e.to_string())?;
-                admin::delete_api_key(&s, id).map_err(|e| e.to_string())?;
-                Ok(zenpie_x::json::to_value(fresh).unwrap_or(Value::Null))
-            }
+            "api-key.rotate" => admin::rotate_api_key(&s, str_arg(&req, "id")?)
+                .map(|r| zenpie_x::json::to_value(r).unwrap_or(Value::Null))
+                .map_err(|e| e.to_string()),
             "plugins.list" => Ok(zenpie_x::json::to_value(s.plugin_infos()).unwrap_or(Value::Null)),
             "plugins.confirm" => s
                 .confirm_plugin(str_arg(&req, "id")?, str_arg(&req, "sha256")?)
@@ -326,30 +299,15 @@ impl Shared {
     pub fn bootstrap_initial_keys_if_empty(
         &self,
     ) -> Result<Option<InitialBootstrap>, super::GatewayError> {
-        let (is_empty, zone, env) = {
-            let cfg = self.config();
-            (
-                cfg.admin_keys.is_empty() && cfg.api_keys.is_empty(),
-                cfg.zone.clone(),
-                cfg.env.clone(),
-            )
-        };
-        if !is_empty {
-            return Ok(None);
-        }
-        let admin_key = admin::create_admin_key(self, "initial-admin")?;
-        let api_key = admin::create_api_key(
-            self,
-            admin::ApiKeySpec {
-                label: "initial-api".to_string(),
-                ..admin::ApiKeySpec::default()
-            },
-        )?;
-        Ok(Some(InitialBootstrap {
-            admin_key,
-            api_key,
-            zone,
-            env,
-        }))
+        Ok(
+            admin::bootstrap_initial_key_records(self)?.map(|(admin_key, api_key, zone, env)| {
+                InitialBootstrap {
+                    admin_key,
+                    api_key,
+                    zone,
+                    env,
+                }
+            }),
+        )
     }
 }

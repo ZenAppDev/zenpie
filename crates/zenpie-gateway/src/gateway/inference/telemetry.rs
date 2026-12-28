@@ -49,6 +49,7 @@ pub(super) enum TelemetryMode {
 pub(super) struct StreamTelemetryTracker {
     spec: Option<Arc<TelemetrySpec>>,
     pub(super) mode: TelemetryMode,
+    probe_buf: Vec<u8>,
     expect_stream: bool,
     req_t0: Instant,
     first_chunk_ms: Option<u64>,
@@ -111,6 +112,7 @@ impl StreamTelemetryTracker {
         Self {
             spec,
             mode,
+            probe_buf: Vec::new(),
             expect_stream: hint_sse,
             req_t0,
             first_chunk_ms: None,
@@ -221,16 +223,30 @@ impl StreamTelemetryTracker {
         self.first_chunk_ms.get_or_insert(now_ms);
 
         if self.mode == TelemetryMode::Auto {
-            if let Some(pos) = chunk.iter().position(|b| !b.is_ascii_whitespace()) {
-                let tail = &chunk[pos..];
-                if starts_with_sse_prefix(tail) {
-                    self.mode = TelemetryMode::Sse;
-                } else {
-                    self.mode = TelemetryMode::Json;
+            if self.probe_buf.is_empty()
+                && let Some(mode) = detect_stream_mode(chunk)
+            {
+                self.mode = mode;
+                let stripped = strip_utf8_bom(chunk);
+                match self.mode {
+                    TelemetryMode::Sse => self.feed_sse(stripped, now_ms),
+                    TelemetryMode::Json => self.feed_json(stripped, now_ms),
+                    TelemetryMode::Auto => {}
                 }
-            } else {
-                return false;
+                return !had_ttft && self.ttft_ms.is_some();
             }
+            self.probe_buf.extend_from_slice(chunk);
+            if let Some(mode) = detect_stream_mode(&self.probe_buf) {
+                self.mode = mode;
+                let buffered = std::mem::take(&mut self.probe_buf);
+                let stripped = strip_utf8_bom(&buffered);
+                match self.mode {
+                    TelemetryMode::Sse => self.feed_sse(stripped, now_ms),
+                    TelemetryMode::Json => self.feed_json(stripped, now_ms),
+                    TelemetryMode::Auto => {}
+                }
+            }
+            return !had_ttft && self.ttft_ms.is_some();
         }
 
         match self.mode {
@@ -301,6 +317,9 @@ impl StreamTelemetryTracker {
         if self.ttft_ms.is_some()
             && self.served_model.is_some()
             && let Some(spec) = self.spec.as_deref()
+            && (spec.phase_rules.answering_rules.is_empty()
+                || (self.first_text_ms.is_some()
+                    && self.current_phase == Some(RequestPhase::Answering)))
             && !spec.post_ttft_signal_keys.is_empty()
             && !spec
                 .post_ttft_signal_keys
@@ -330,11 +349,10 @@ impl StreamTelemetryTracker {
             && self.ttft_ms.is_none()
             && let Some(spec) = self.spec.as_deref()
             && !spec.json_chunk_ttft_markers.is_empty()
-            && let Ok(s) = std::str::from_utf8(chunk)
-            && spec
-                .json_chunk_ttft_markers
-                .iter()
-                .any(|m| s.contains(m.as_str()))
+            && spec.json_chunk_ttft_markers.iter().any(|m| {
+                let needle = m.as_bytes();
+                !needle.is_empty() && chunk.windows(needle.len()).any(|w| w == needle)
+            })
         {
             self.ttft_ms = Some(now_ms);
         }
@@ -819,6 +837,21 @@ impl StreamTelemetryTracker {
     }
 
     pub(super) fn finish_at(mut self, end_ms: u64) -> TraceTelemetry {
+        if self.mode == TelemetryMode::Auto && !self.probe_buf.is_empty() {
+            let buffered = std::mem::take(&mut self.probe_buf);
+            let stripped = strip_utf8_bom(&buffered);
+            let pos = stripped
+                .iter()
+                .position(|b| !b.is_ascii_whitespace())
+                .unwrap_or(stripped.len());
+            if starts_with_sse_prefix(&stripped[pos..]) {
+                self.mode = TelemetryMode::Sse;
+                self.feed_sse(stripped, end_ms);
+            } else {
+                self.mode = TelemetryMode::Json;
+                self.feed_json(stripped, end_ms);
+            }
+        }
         match self.mode {
             TelemetryMode::Sse => {
                 if !self.line_overflow && !self.line_buf.is_empty() {
@@ -877,8 +910,30 @@ impl StreamTelemetryTracker {
             reasoning_observed: self.reasoning_observed,
             stop_reason: self.stop_reason,
             web_search_requests: self.web_search_requests,
-            web_search_mode: None,
             tool_calls: self.tool_calls,
         }
     }
+}
+
+pub(super) fn strip_utf8_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
+pub(super) fn detect_stream_mode(bytes: &[u8]) -> Option<TelemetryMode> {
+    if bytes == b"\xEF" || bytes == b"\xEF\xBB" {
+        return None;
+    }
+    let stripped = strip_utf8_bom(bytes);
+    let pos = stripped.iter().position(|b| !b.is_ascii_whitespace())?;
+    let tail = &stripped[pos..];
+    if starts_with_sse_prefix(tail) {
+        return Some(TelemetryMode::Sse);
+    }
+    if matches!(tail.first(), Some(b'{' | b'[')) {
+        return Some(TelemetryMode::Json);
+    }
+    if tail.len() < 6 && !tail.contains(&b'\n') {
+        return None;
+    }
+    Some(TelemetryMode::Json)
 }

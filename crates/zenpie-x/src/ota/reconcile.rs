@@ -20,16 +20,32 @@ pub fn reconcile_pending_update<F>(
 where
     F: FnOnce(&Path, &PendingManifest) -> Result<(), OtaError>,
 {
-    let confirmed_prev = PendingHealth::confirm_healthy(data_dir, current_version);
+    let mut arm_opt = Some(arm_fn);
+    reconcile_pending_update_dyn(data_dir, current_version, &mut |path, manifest| {
+        arm_opt
+            .take()
+            .ok_or_else(|| OtaError::Replace("重复触发更新".into()))?(path, manifest)
+    })
+}
+
+#[inline(never)]
+fn reconcile_pending_update_dyn(
+    data_dir: &Path,
+    current_version: &str,
+    arm_fn: &mut dyn FnMut(&Path, &PendingManifest) -> Result<(), OtaError>,
+) -> PendingUpdate {
     let update_dir = data_dir.join("update");
     if !update_dir.is_dir() {
+        let _ = PendingHealth::confirm_healthy(data_dir, current_version);
         return PendingUpdate::None;
     }
     let Some(_lock) = OtaLock::try_acquire(&update_dir) else {
         return PendingUpdate::None;
     };
     let manifest_path = update_dir.join("manifest.json");
-    let Some(manifest) = crate::read_json_opt::<PendingManifest>(&manifest_path) else {
+    let manifest_opt = crate::read_json_opt::<PendingManifest>(&manifest_path);
+    let confirmed_prev = PendingHealth::confirm_healthy(data_dir, current_version);
+    let Some(manifest) = manifest_opt else {
         let existed = manifest_path.exists();
         clean_staging_files(&update_dir);
         return if !existed && confirmed_prev.is_some() {
@@ -168,7 +184,7 @@ pub fn cleanup_previous_binaries(data_dir: &Path, targets: &[PathBuf]) {
         return;
     };
     let update_dir = data_dir.join("update");
-    if crate::suffixed(first, ".zenpie-update-lock.d").is_dir() || OtaLock::is_locked(&update_dir) {
+    if OtaLock::is_locked(&update_dir) {
         return;
     }
     let lock_path = lock_path_for(first);

@@ -661,8 +661,8 @@ pub async fn refresh_from_local_host_async(host: &LocalHost) {
                 state
                     .registry
                     .register_from_list_agents_json(&p, Some(&plugin_id));
+                state.queried_wasm_plugins.insert(plugin_id, sha256);
             }
-            state.queried_wasm_plugins.insert(plugin_id, sha256);
         });
     }
 }

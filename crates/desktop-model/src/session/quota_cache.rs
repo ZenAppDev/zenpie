@@ -25,6 +25,13 @@ fn non_empty_opt(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|s| !s.is_empty())
 }
 
+pub fn clear_quota_entries() {
+    last_quota_entries()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+}
+
 fn parse_reset_unix_secs(raw: &str) -> Option<u64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -37,64 +44,7 @@ fn parse_reset_unix_secs(raw: &str) -> Option<u64> {
             num
         });
     }
-    let bytes = trimmed.as_bytes();
-    if bytes.len() < 19
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || bytes[13] != b':'
-        || bytes[16] != b':'
-    {
-        return None;
-    }
-    let (year, month, day): (i64, u32, u32) = (
-        trimmed.get(0..4)?.parse().ok()?,
-        trimmed.get(5..7)?.parse().ok()?,
-        trimmed.get(8..10)?.parse().ok()?,
-    );
-    let (hour, min, sec): (u64, u64, u64) = (
-        trimmed.get(11..13)?.parse().ok()?,
-        trimmed.get(14..16)?.parse().ok()?,
-        trimmed.get(17..19)?.parse().ok()?,
-    );
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
-        return None;
-    }
-    let (y, m) = if month <= 2 {
-        (year - 1, month as i64 + 9)
-    } else {
-        (year, month as i64 - 3)
-    };
-    let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
-    let days =
-        era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * m + 2) / 5 + day as i64 - 719_469;
-    if days < 0 {
-        return None;
-    }
-    let mut base = (days as u64) * 86_400 + hour * 3_600 + min * 60 + sec.min(59);
-    let rest = &trimmed[19..];
-    let tz_part = rest
-        .strip_prefix('.')
-        .map_or(rest, |s| s.trim_start_matches(|c: char| c.is_ascii_digit()));
-    if let Some(sign) = tz_part.bytes().next().filter(|&b| matches!(b, b'+' | b'-')) {
-        let digits = &tz_part[1..];
-        let (hh, mm) = if let Some((h, m)) = digits.split_once(':') {
-            (h.parse::<u64>().ok()?, m.parse::<u64>().ok()?)
-        } else if digits.len() >= 4 {
-            (
-                digits[..2].parse::<u64>().ok()?,
-                digits[2..4].parse::<u64>().ok()?,
-            )
-        } else {
-            (0, 0)
-        };
-        let offset = hh * 3_600 + mm * 60;
-        base = if sign == b'+' {
-            base.saturating_sub(offset)
-        } else {
-            base.saturating_add(offset)
-        };
-    }
-    Some(base)
+    zenpie_x::local_time::parse_rfc3339_unix_secs(trimmed)
 }
 
 fn window_is_exhausted(w: &ProviderQuotaWindow) -> bool {
@@ -241,8 +191,11 @@ pub fn invalidate_quota_stamp(stamp: &QuotaFetchStamp) {
     }
 }
 
+static QUOTA_REQ_SEQ: AtomicU64 = AtomicU64::new(1);
+
 struct QuotaInFlightGuard {
     in_flight: Arc<AtomicU64>,
+    req_seq: u64,
     expected_gen: u64,
     workspace_gen: Arc<AtomicU64>,
     tx: UnboundedSender<Update>,
@@ -250,15 +203,14 @@ struct QuotaInFlightGuard {
 
 impl Drop for QuotaInFlightGuard {
     fn drop(&mut self) {
-        if self.workspace_gen.load(Ordering::Acquire) == self.expected_gen {
+        if self
+            .in_flight
+            .compare_exchange(self.req_seq, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            && self.workspace_gen.load(Ordering::Acquire) == self.expected_gen
+        {
             let _ = self.tx.send(Update::ProviderQuotasLoading(false));
         }
-        let _ = self.in_flight.compare_exchange(
-            self.expected_gen,
-            0,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
     }
 }
 
@@ -279,26 +231,41 @@ pub fn spawn_quota_refresh(
         }
         return false;
     }
-    if in_flight.swap(expected_gen, Ordering::AcqRel) == expected_gen && !force {
-        return false;
+    let req_seq = QUOTA_REQ_SEQ.fetch_add(1, Ordering::Relaxed);
+    if !force {
+        if in_flight
+            .compare_exchange(0, req_seq, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+    } else {
+        in_flight.store(req_seq, Ordering::Release);
     }
     if show_loading && workspace_gen.load(Ordering::Acquire) == expected_gen {
         let _ = tx.send(Update::ProviderQuotasLoading(true));
     }
     tokio::spawn(async move {
         let _guard = QuotaInFlightGuard {
-            in_flight,
+            in_flight: Arc::clone(&in_flight),
+            req_seq,
             expected_gen,
             workspace_gen: Arc::clone(&workspace_gen),
             tx: tx.clone(),
         };
         match admin.provider_quotas_configured_with_force(force).await {
-            Ok(resp) if workspace_gen.load(Ordering::Acquire) == expected_gen => {
+            Ok(resp)
+                if workspace_gen.load(Ordering::Acquire) == expected_gen
+                    && in_flight.load(Ordering::Acquire) == req_seq =>
+            {
                 let resp = reconcile_with_cache(resp, force);
                 mark_quota_fetched(&stamp, Instant::now());
                 let _ = tx.send(Update::ProviderQuotas(resp));
             }
-            Err(e) if workspace_gen.load(Ordering::Acquire) == expected_gen => {
+            Err(e)
+                if workspace_gen.load(Ordering::Acquire) == expected_gen
+                    && in_flight.load(Ordering::Acquire) == req_seq =>
+            {
                 if force {
                     let _ = tx.send(Update::Error(format!("查询供应商配额失败：{e}")));
                 } else {

@@ -49,10 +49,6 @@ impl UpdatePreferences {
         self.auto_download || self.auto_apply_when_idle
     }
 
-    pub fn load(dir: &Path) -> Self {
-        crate::load_json_or_quarantine::<Self>(&dir.join(UPDATE_PREFS_FILE)).0
-    }
-
     pub fn load_from_dirs(dirs: &Dirs) -> Self {
         crate::load_json_or_quarantine::<Self>(&dirs.update_prefs_path()).0
     }

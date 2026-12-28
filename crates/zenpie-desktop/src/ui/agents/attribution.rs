@@ -63,7 +63,7 @@ pub fn render_agent_attribution_sheet(
     if !is_open || progress <= 0.0 {
         return false;
     }
-    let Some(mut state) = with_agents_ui(|s| s.attribution_sheet.clone()) else {
+    let Some(mut state) = with_agents_ui(|s| s.attribution_sheet.take()) else {
         return false;
     };
 
@@ -133,9 +133,7 @@ pub fn render_agent_attribution_sheet(
         });
     }
 
-    if close_sheet {
-        with_agents_ui(|s| s.attribution_sheet = None);
-    } else {
+    if !close_sheet {
         with_agents_ui(|s| s.attribution_sheet = Some(state));
     }
     true

@@ -256,7 +256,12 @@ impl NetworkZone {
     }
 
     pub fn classify_host(host: &str) -> Self {
-        let lower = host.trim().to_ascii_lowercase();
+        let trimmed = host.trim().trim_end_matches('.');
+        let unbracketed = trimmed
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(trimmed);
+        let lower = unbracketed.to_ascii_lowercase();
         if lower.is_empty() {
             return Self::External;
         }
@@ -267,7 +272,7 @@ impl NetworkZone {
             return match ip {
                 std::net::IpAddr::V4(v4) => classify_ipv4_zone(v4),
                 std::net::IpAddr::V6(v6) => {
-                    if v6.is_loopback() {
+                    if v6.is_loopback() || v6.is_unspecified() {
                         Self::Local
                     } else if let Some(mapped) = v6.to_ipv4_mapped() {
                         classify_ipv4_zone(mapped)
@@ -295,6 +300,7 @@ impl NetworkZone {
 
     pub fn infer_from_url(url: &str) -> Self {
         let trimmed = url.trim();
+        let has_scheme = trimmed.contains("://");
         let authority = trimmed
             .split_once("://")
             .map_or(trimmed, |(_, rest)| rest)
@@ -302,6 +308,9 @@ impl NetworkZone {
             .next()
             .unwrap_or_default();
         let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        if !has_scheme && host_port.parse::<std::net::IpAddr>().is_ok() {
+            return Self::classify_host(host_port);
+        }
         let host = if host_port.starts_with('[') {
             host_port.trim_start_matches('[').split(']').next()
         } else {
@@ -314,7 +323,7 @@ impl NetworkZone {
 
 fn classify_ipv4_zone(v4: std::net::Ipv4Addr) -> NetworkZone {
     let o = v4.octets();
-    if v4.is_loopback() {
+    if v4.is_loopback() || v4.is_unspecified() {
         NetworkZone::Local
     } else if v4.is_private() || v4.is_link_local() || (o[0] == 100 && (64..=127).contains(&o[1])) {
         NetworkZone::Intranet
@@ -466,8 +475,8 @@ pub struct SlotInfo {
     pub cardinality: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[deser(as = deser::adapters::FromInto<PluginInfoWire>)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[deser(deserialize_as = deser::adapters::FromInto<PluginInfoWire>)]
 pub struct PluginInfo {
     pub id: String,
     pub name: String,
@@ -489,7 +498,121 @@ pub struct PluginInfo {
     pub agent_paths: Vec<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+struct PluginInfoEmitter<'a> {
+    info: &'a PluginInfo,
+    index: u8,
+}
+
+impl deser::ser::StructEmitter for PluginInfoEmitter<'_> {
+    fn next(
+        &mut self,
+        _state: &mut deser::State,
+    ) -> Result<Option<(std::borrow::Cow<'_, str>, deser::ser::SerializeHandle<'_>)>, deser::Error>
+    {
+        use std::borrow::Cow;
+
+        use deser::ser::SerializeHandle;
+
+        loop {
+            let idx = self.index;
+            self.index += 1;
+            let info = self.info;
+            let field: Option<(&'static str, SerializeHandle<'_>)> = match idx {
+                0 => Some(("id", SerializeHandle::to(&info.id))),
+                1 => Some(("name", SerializeHandle::to(&info.name))),
+                2 => Some(("description", SerializeHandle::to(&info.description))),
+                3 => Some(("version", SerializeHandle::to(&info.version))),
+                4 => Some(("kind", SerializeHandle::to(&info.kind))),
+                5 => Some(("slots", SerializeHandle::to(&info.slots))),
+                6 => Some(("sha256", SerializeHandle::to(&info.sha256))),
+                7 => Some(("source", SerializeHandle::to(&info.source))),
+                8 => Some(("enabled", SerializeHandle::to(&info.enabled))),
+                9 => {
+                    let s: &'static &'static str = match &info.state {
+                        PluginState::Active { .. } => &"active",
+                        PluginState::Inactive => &"inactive",
+                        PluginState::PendingConfirmation { .. } => &"pending_confirmation",
+                        PluginState::Rejected { .. } => &"rejected",
+                        PluginState::Quarantined => &"quarantined",
+                        PluginState::Failed { .. } => &"failed",
+                    };
+                    Some(("state", SerializeHandle::to(s)))
+                }
+                10 => match &info.state {
+                    PluginState::Active { instantiated } => {
+                        Some(("instantiated", SerializeHandle::to(instantiated)))
+                    }
+                    _ => continue,
+                },
+                11 => match &info.state {
+                    PluginState::PendingConfirmation { reasons } if !reasons.is_empty() => {
+                        Some(("reasons", SerializeHandle::to(reasons)))
+                    }
+                    _ => continue,
+                },
+                12 => match &info.state {
+                    PluginState::Rejected { reason } | PluginState::Failed { reason } => {
+                        Some(("reason", SerializeHandle::to(reason)))
+                    }
+                    _ => continue,
+                },
+                13 => Some(("ui", SerializeHandle::to(&info.ui))),
+                14 => Some(("capabilities", SerializeHandle::to(&info.capabilities))),
+                15 => match &info.icon_svg {
+                    Some(svg) => Some(("icon_svg", SerializeHandle::to(svg))),
+                    None => continue,
+                },
+                16 => {
+                    if info.pinned {
+                        Some(("pinned", SerializeHandle::to(&info.pinned)))
+                    } else {
+                        continue;
+                    }
+                }
+                17 => {
+                    if info.can_rollback {
+                        Some(("can_rollback", SerializeHandle::to(&info.can_rollback)))
+                    } else {
+                        continue;
+                    }
+                }
+                18 => Some(("host", SerializeHandle::to(&info.host))),
+                19 => match &info.ui_label {
+                    Some(label) => Some(("ui_label", SerializeHandle::to(label))),
+                    None => continue,
+                },
+                20 => {
+                    if !info.agent_paths.is_empty() {
+                        Some(("agent_paths", SerializeHandle::to(&info.agent_paths)))
+                    } else {
+                        continue;
+                    }
+                }
+                _ => return Ok(None),
+            };
+            if let Some((k, v)) = field {
+                return Ok(Some((Cow::Borrowed(k), v)));
+            }
+        }
+    }
+}
+
+impl Serialize for PluginInfo {
+    fn serialize<'a>(
+        value: &'a Self,
+        state: &mut deser::State,
+    ) -> Result<deser::ser::Emit<'a>, deser::Error> {
+        Ok(deser::ser::Emit::structure(
+            PluginInfoEmitter {
+                info: value,
+                index: 0,
+            },
+            state,
+        ))
+    }
+}
+
+#[derive(Deserialize)]
 struct PluginInfoWire {
     id: String,
     name: String,
@@ -503,66 +626,26 @@ struct PluginInfoWire {
     enabled: bool,
     #[deser(default)]
     state: String,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[deser(default)]
     instantiated: Option<bool>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[deser(default)]
     reasons: Vec<String>,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[deser(default)]
     reason: Option<String>,
     ui: Option<PluginUi>,
     capabilities: Value,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[deser(default)]
     icon_svg: Option<String>,
-    #[deser(default, skip_serializing_if = is_false)]
+    #[deser(default)]
     pinned: bool,
-    #[deser(default, skip_serializing_if = is_false)]
+    #[deser(default)]
     can_rollback: bool,
     #[deser(default)]
     host: PluginHostKind,
-    #[deser(default, skip_serializing_if = Option::is_none)]
+    #[deser(default)]
     ui_label: Option<String>,
-    #[deser(default, skip_serializing_if = Vec::is_empty)]
+    #[deser(default)]
     agent_paths: Vec<String>,
-}
-
-impl From<PluginInfo> for PluginInfoWire {
-    fn from(info: PluginInfo) -> Self {
-        let (state, instantiated, reasons, reason) = match info.state {
-            PluginState::Active { instantiated } => {
-                ("active".into(), Some(instantiated), Vec::new(), None)
-            }
-            PluginState::Inactive => ("inactive".into(), None, Vec::new(), None),
-            PluginState::PendingConfirmation { reasons } => {
-                ("pending_confirmation".into(), None, reasons, None)
-            }
-            PluginState::Rejected { reason } => ("rejected".into(), None, Vec::new(), Some(reason)),
-            PluginState::Quarantined => ("quarantined".into(), None, Vec::new(), None),
-            PluginState::Failed { reason } => ("failed".into(), None, Vec::new(), Some(reason)),
-        };
-        Self {
-            id: info.id,
-            name: info.name,
-            description: info.description,
-            version: info.version,
-            kind: info.kind,
-            slots: info.slots,
-            sha256: info.sha256,
-            source: info.source,
-            enabled: info.enabled,
-            state,
-            instantiated,
-            reasons,
-            reason,
-            ui: info.ui,
-            capabilities: info.capabilities,
-            icon_svg: info.icon_svg,
-            pinned: info.pinned,
-            can_rollback: info.can_rollback,
-            host: info.host,
-            ui_label: info.ui_label,
-            agent_paths: info.agent_paths,
-        }
-    }
 }
 
 impl From<PluginInfoWire> for PluginInfo {

@@ -25,8 +25,8 @@ const MAX_CACHED_SESSIONS: usize = 32;
 
 #[derive(Default)]
 pub(crate) struct SkillsSessionStore {
-    discoveries: Mutex<BTreeMap<String, Arc<RepositorySkills>>>,
-    reviews: Mutex<BTreeMap<String, Arc<Review>>>,
+    discoveries: Mutex<std::collections::VecDeque<(String, Arc<RepositorySkills>)>>,
+    reviews: Mutex<std::collections::VecDeque<(String, Arc<Review>)>>,
 }
 
 impl SkillsSessionStore {
@@ -42,16 +42,14 @@ impl SkillsSessionStore {
 
     fn insert_discovery(&self, repo: Arc<RepositorySkills>) -> String {
         let id = Self::new_id("disc");
-        let mut map = self
+        let mut queue = self
             .discoveries
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if map.len() >= MAX_CACHED_SESSIONS
-            && let Some(first) = map.keys().next().cloned()
-        {
-            map.remove(&first);
+        while queue.len() >= MAX_CACHED_SESSIONS {
+            queue.pop_front();
         }
-        map.insert(id.clone(), repo);
+        queue.push_back((id.clone(), repo));
         id
     }
 
@@ -59,27 +57,37 @@ impl SkillsSessionStore {
         self.discoveries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(id)
-            .cloned()
+            .iter()
+            .rev()
+            .find(|(k, _)| k == id)
+            .map(|(_, v)| Arc::clone(v))
     }
 
     fn insert_review(&self, rev: Arc<Review>) -> String {
         let id = Self::new_id("rev");
-        let mut map = self.reviews.lock().unwrap_or_else(PoisonError::into_inner);
-        if map.len() >= MAX_CACHED_SESSIONS
-            && let Some(first) = map.keys().next().cloned()
-        {
-            map.remove(&first);
+        let mut queue = self.reviews.lock().unwrap_or_else(PoisonError::into_inner);
+        while queue.len() >= MAX_CACHED_SESSIONS {
+            queue.pop_front();
         }
-        map.insert(id.clone(), rev);
+        queue.push_back((id.clone(), rev));
         id
     }
 
-    fn take_review(&self, id: &str) -> Option<Arc<Review>> {
+    fn get_review(&self, id: &str) -> Option<Arc<Review>> {
         self.reviews
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(id)
+            .iter()
+            .rev()
+            .find(|(k, _)| k == id)
+            .map(|(_, v)| Arc::clone(v))
+    }
+
+    fn remove_review(&self, id: &str) {
+        self.reviews
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(k, _)| k != id);
     }
 }
 
@@ -238,7 +246,7 @@ async fn confirm_skill(
     let host = s.require_local_host()?;
     let review = s
         .skills_sessions
-        .take_review(&req.review_id)
+        .get_review(&req.review_id)
         .ok_or_else(|| {
             AdminError::new(
                 StatusCode::NOT_FOUND,
@@ -255,6 +263,7 @@ async fn confirm_skill(
     let name = host
         .install_skill(&plugin, &review, req.agents)
         .map_err(host_err)?;
+    s.skills_sessions.remove_review(&req.review_id);
     s.emit("skills.changed", json!({"installed": name}));
     Ok(Json(json!({"ok": true, "id": name})))
 }

@@ -3,7 +3,6 @@ use super::route_catalog::{
     is_legacy_router_only, partition_router_routes, router_config_to_legacy_settings,
 };
 use super::route_detail::short_strategy_label;
-use super::route_rail::{COPIED_BADGE_DURATION, route_copy_icon_button};
 use super::route_schema::{
     RouterUiSchema, apply_validated_alias_response, apply_validated_route_response,
     build_validate_alias_call,
@@ -23,11 +22,53 @@ use cpui_icons::IconName;
 use desktop_model::hub::{Request, Response};
 use desktop_model::session::Command;
 use desktop_model::session::SessionClient;
-use desktop_model::tokens::{Palette, type_scale};
+use desktop_model::tokens::{Palette, size, type_scale};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use zenpie_api::json::Value;
 use zenpie_api::{ProviderCapabilityInfo, RouterCandidateDto, RouterConfigDto, RouterRouteDto};
+
+const COPIED_BADGE_DURATION: Duration = Duration::from_millis(1500);
+
+fn route_copy_icon_button(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    name: &str,
+    selected: bool,
+    copied: bool,
+) -> bool {
+    let hover_bg = state_layer_hover(p, selected);
+    let icon_color = if copied {
+        p.ok
+    } else if selected {
+        p.on_primary_container
+    } else {
+        p.text_secondary
+    };
+    let tip = if copied {
+        format!("已复制 {name}")
+    } else {
+        format!("复制 {name}")
+    };
+    let (_, resp) = ui
+        .row()
+        .size(22.0, 22.0)
+        .rounded(size::COMPACT_CONTROL_RADIUS)
+        .hover(|s| s.bg(hover_bg))
+        .center()
+        .show_with_response(|ui| {
+            ui.icon(if copied {
+                IconName::Check
+            } else {
+                IconName::Copy
+            })
+            .size(13.0)
+            .text_color(c(icon_color));
+        });
+    ui.tooltip(&resp, &tip);
+    pointer_on_hover(ui, &resp);
+    resp.clicked()
+}
 
 #[derive(Clone, PartialEq)]
 pub struct RouteEditorSnapshot {
@@ -104,7 +145,6 @@ pub struct RouteEditorState {
     pub detail_custom_efforts_picking: bool,
 
     pub composer_open: bool,
-    pub composer_editing_original: Option<String>,
     pub composer_enabled: bool,
     pub composer_name_input: String,
     pub composer_display_name_input: String,
@@ -114,7 +154,6 @@ pub struct RouteEditorState {
     pub composer_max_context_tokens: Option<u64>,
     pub composer_context_input: String,
     pub composer_context_was_focused: bool,
-    pub composer_decision: Option<Value>,
     pub composer_custom_efforts_enabled: bool,
     pub composer_reasoning_efforts: Vec<String>,
     pub composer_candidates: Vec<RouterCandidateDto>,
@@ -726,7 +765,7 @@ impl RouteEditorState {
             if show_composer || show_detail {
                 let progress = modal_progress(ui, "route-editor-modal", true, false);
                 let modal_title = if show_composer {
-                    if self.composer_editing_original.is_some() { "编辑自定义路由" } else { "新建自定义路由" }
+                    "新建自定义路由"
                 } else {
                     "自定义路由详情"
                 };

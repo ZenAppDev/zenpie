@@ -2,11 +2,11 @@ use super::{MatrixWorkbenchState, WorkbenchProps};
 use crate::ui::agents::model_list::render_checkbox;
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{
-    c, dot, hairline_h, label, modal_window_sized, pointer_on_hover, scroll_column,
-    state_layer_hover, status_color, status_pill, weight,
+    c, dot, hairline_h, label, modal_window_sized, pointer_on_hover, row_b, row_m, scroll_column,
+    state_layer_hover, status_color, status_pill, weight, wrap_r,
 };
 use crate::ui::motion::modal_progress;
-use cpui::{Align, Container, Ui};
+use cpui::{Align, Ui};
 use cpui_icons::IconName;
 use desktop_model::matrix::Capability;
 use desktop_model::pages::Status;
@@ -34,18 +34,6 @@ const CONFLICT_ACTIONS: [(&str, AdoptMode, AdoptConflictPolicy); 3] = [
     ),
     ("改名复制", AdoptMode::CopyOnly, AdoptConflictPolicy::Rename),
 ];
-
-fn row_b<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
-    ui.row().w_fill().items_center().justify_between().gap(gap)
-}
-
-fn row_m<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
-    ui.row().items_center().gap(gap)
-}
-
-fn wrap_r<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
-    ui.row().w_fill().flex_wrap().items_center().gap(gap)
-}
 
 pub fn build_adopt_request(
     skill: &ExternalSkill,

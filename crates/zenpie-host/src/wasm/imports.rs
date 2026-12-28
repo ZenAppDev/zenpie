@@ -225,26 +225,20 @@ pub(crate) fn encode_headers(headers: &[(String, Vec<u8>)]) -> Value {
 }
 
 macro_rules! json_fn {
-    ($linker:expr, $module:expr, $name:expr, |mut $c:ident, $args:ident| $body:block) => {
-        $linker.func_wrap(
-            $module,
-            $name,
-            |mut $c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i64, Error> {
-                let $args = read_json(&$c, p, n)?;
-                $body
-            },
-        )?;
-    };
-    ($linker:expr, $module:expr, $name:expr, |$c:ident, $args:ident| $body:block) => {
-        $linker.func_wrap(
-            $module,
-            $name,
-            |$c: Caller<'_, HostState>, p: i32, n: i32| -> Result<i64, Error> {
-                let $args = read_json(&$c, p, n)?;
-                $body
-            },
-        )?;
-    };
+    ($linker:expr, $module:expr, $name:expr, |mut $c:ident, $args:ident| $body:block) => {{
+        let handler: fn(Caller<'_, HostState>, i32, i32) -> Result<i64, Error> = |mut $c, p, n| {
+            let $args = read_json(&$c, p, n)?;
+            $body
+        };
+        $linker.func_wrap($module, $name, handler)?;
+    }};
+    ($linker:expr, $module:expr, $name:expr, |$c:ident, $args:ident| $body:block) => {{
+        let handler: fn(Caller<'_, HostState>, i32, i32) -> Result<i64, Error> = |$c, p, n| {
+            let $args = read_json(&$c, p, n)?;
+            $body
+        };
+        $linker.func_wrap($module, $name, handler)?;
+    }};
 }
 
 macro_rules! probe_fn {
@@ -252,7 +246,7 @@ macro_rules! probe_fn {
         json_fn!($linker, LOCAL_PROBE_MODULE, $name, |mut c, $args| {
             let $val = str_field(&$args, $key)?.to_string();
             let $env = Arc::clone(&c.data().env);
-            let envelope = probe(&$env, |$pr| $body);
+            let envelope = probe(&$env, &mut |$pr| $body);
             Ok(c.data_mut().put_json(&envelope))
         });
     };
@@ -267,7 +261,7 @@ pub(crate) fn build_linker(engine: &Engine) -> Result<Linker<HostState>, Error> 
         let raw = str_field(&args, "message")?;
         let env = &c.data().env;
         let message: std::borrow::Cow<'_, str> = match &env.services.keypools {
-            Some(pools) => std::borrow::Cow::Owned(pools.redact(raw)),
+            Some(pools) => pools.redact_cow(raw),
             None => std::borrow::Cow::Borrowed(raw),
         };
         match level {
@@ -744,8 +738,26 @@ fn read_plugin_asset(env: &PluginEnv, rel: &str) -> Result<Option<Vec<u8>>, Plug
     let Some(assets_dir) = env.services.assets_dir.as_ref() else {
         return Ok(None);
     };
-    let full = assets_dir.join(path);
-    let meta = match std::fs::symlink_metadata(&full) {
+    let mut cur = assets_dir.clone();
+    for comp in path.components() {
+        cur.push(comp.as_os_str());
+        let meta = match std::fs::symlink_metadata(&cur) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(PluginError::new(
+                    ErrorCode::Internal,
+                    format!("读取资源失败：{e}"),
+                ));
+            }
+        };
+        if meta.file_type().is_symlink() {
+            return Err(PluginError::capability_denied(format!(
+                "资源 `{rel}` 包含符号链接"
+            )));
+        }
+    }
+    let meta = match std::fs::symlink_metadata(&cur) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
@@ -755,7 +767,7 @@ fn read_plugin_asset(env: &PluginEnv, rel: &str) -> Result<Option<Vec<u8>>, Plug
             ));
         }
     };
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if !meta.is_file() {
         return Err(PluginError::capability_denied(format!(
             "资源 `{rel}` 不是普通文件"
         )));
@@ -765,7 +777,7 @@ fn read_plugin_asset(env: &PluginEnv, rel: &str) -> Result<Option<Vec<u8>>, Plug
             "资源 `{rel}` 超过 {MAX_ASSET_BYTES} 字节上限"
         )));
     }
-    std::fs::read(&full)
+    std::fs::read(&cur)
         .map(Some)
         .map_err(|e| PluginError::new(ErrorCode::Internal, format!("读取资源失败：{e}")))
 }
@@ -786,10 +798,10 @@ fn storage_guard<'a>(
         .ok_or_else(|| unsupported("storage"))
 }
 
-fn probe(
-    env: &PluginEnv,
-    f: impl FnOnce(&Arc<dyn LocalProbe>) -> Result<Value, PluginError>,
-) -> Value {
+type LocalProbeCall<'a> = &'a mut dyn FnMut(&Arc<dyn LocalProbe>) -> Result<Value, PluginError>;
+
+#[inline(never)]
+fn probe(env: &PluginEnv, f: LocalProbeCall<'_>) -> Value {
     match env.services.local_probe.as_ref() {
         Some(pr) => f(pr).map_or_else(|e| err_env(&e), ok_env),
         None => err_env(&PluginError::capability_denied(

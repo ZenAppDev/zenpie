@@ -1,6 +1,6 @@
 mod about;
-pub mod about_notes;
 pub mod gateway;
+pub use desktop_model::viewmodels::about_notes;
 mod gateway_pipeline;
 mod gateway_quickstart;
 pub mod gateway_quickstart_cards;
@@ -13,12 +13,12 @@ pub mod remote_peers;
 pub mod sheets_keys;
 pub mod sync;
 
-pub use super::hub_drawer::open_external_url;
 use crate::ui::components::ContainerDynExt;
 use crate::ui::components::{c, mono_text};
 use cpui::Ui;
 pub use desktop_model::federation::{normalize_http_url, zone_label as network_zone_text};
 use desktop_model::tokens::Palette;
+pub use desktop_model::util::open_external_url;
 
 pub const DEFAULT_PROXY_TEST_URL: &str = "https://api.github.com";
 pub const ZENPIE_HOMEPAGE_URL: &str = "https://zenappdev.com/";
@@ -71,11 +71,12 @@ pub(super) fn settings_connecting_page(
         });
 }
 
-pub(super) fn settings_form_field(
+#[inline(never)]
+fn settings_form_field_dyn(
     ui: &mut Ui<'_>,
     p: &Palette,
     title: &str,
-    body: impl FnOnce(&mut Ui<'_>),
+    body: &mut dyn FnMut(&mut Ui<'_>),
 ) {
     ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
         label(ui, type_scale::SUB, p.text_primary, title);
@@ -83,12 +84,22 @@ pub(super) fn settings_form_field(
     });
 }
 
-pub(super) fn settings_row_split(
+pub(super) fn settings_form_field(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    title: &str,
+    mut body: impl FnMut(&mut Ui<'_>),
+) {
+    settings_form_field_dyn(ui, p, title, &mut body);
+}
+
+#[inline(never)]
+fn settings_row_split_dyn(
     ui: &mut Ui<'_>,
     p: &Palette,
     title: &str,
     desc: &str,
-    trailing: impl FnOnce(&mut Ui<'_>),
+    trailing: &mut dyn FnMut(&mut Ui<'_>),
 ) {
     ui.row()
         .w_fill()
@@ -105,11 +116,22 @@ pub(super) fn settings_row_split(
         });
 }
 
-pub(super) fn settings_labeled_value_row(
+pub(super) fn settings_row_split(
     ui: &mut Ui<'_>,
     p: &Palette,
     title: &str,
-    body: impl FnOnce(&mut Ui<'_>),
+    desc: &str,
+    mut trailing: impl FnMut(&mut Ui<'_>),
+) {
+    settings_row_split_dyn(ui, p, title, desc, &mut trailing);
+}
+
+#[inline(never)]
+fn settings_labeled_value_row_dyn(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    title: &str,
+    body: &mut dyn FnMut(&mut Ui<'_>),
 ) {
     ui.row()
         .w_fill()
@@ -121,6 +143,15 @@ pub(super) fn settings_labeled_value_row(
             label(ui, type_scale::SUB, p.text_secondary, title);
             body(ui);
         });
+}
+
+pub(super) fn settings_labeled_value_row(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    title: &str,
+    mut body: impl FnMut(&mut Ui<'_>),
+) {
+    settings_labeled_value_row_dyn(ui, p, title, &mut body);
 }
 
 pub fn truncating_mono_chip(ui: &mut Ui<'_>, p: &Palette, text: impl std::fmt::Display) {
@@ -253,6 +284,8 @@ impl ShellView {
                 scroll_column(ui).gap(14.0).show(|ui| {
                     self.settings_startup_tray_card(ui);
                     self.settings_cli_install_card(ui);
+                    #[cfg(target_os = "windows")]
+                    self.settings_windows_shortcuts_card(ui);
                     self.settings_local_service_card(ui);
                 });
             });

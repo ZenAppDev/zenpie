@@ -64,6 +64,13 @@ impl OAuthLoopbackManager {
                 AdminError::new(StatusCode::INTERNAL_SERVER_ERROR, "io_error", e.to_string())
             })?
             .port();
+        let listener_v6 = if req.use_localhost {
+            TcpListener::bind(SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], bound_port)))
+                .await
+                .ok()
+        } else {
+            None
+        };
         let host = if req.use_localhost {
             "localhost"
         } else {
@@ -124,15 +131,17 @@ impl OAuthLoopbackManager {
         let shared = Arc::clone(shared);
         let sid = session_id.clone();
         let origin_for_task = origin.clone();
+        let mut shutdown = shared.shutdown.subscribe();
         tokio::spawn(async move {
             let outcome = tokio::select! {
                 _ = &mut cancel_rx => return,
+                _ = async { let _ = shutdown.wait_for(|v| *v).await; } => return,
                 _ = tokio::time::sleep(CALLBACK_TIMEOUT) => OAuthLoopbackPollResponse {
                     status: OAuthLoopbackStatus::Timeout,
                     target: None,
                     error: Some("等待浏览器授权回调超时".into()),
                 },
-                res = accept_callback(listener, &paths, &origin_for_task) => res,
+                res = accept_callback(listener, listener_v6, &paths, &origin_for_task) => res,
             };
             {
                 let mut sessions = manager.lock();
@@ -146,7 +155,6 @@ impl OAuthLoopbackManager {
                 json!({
                     "session_id": sid,
                     "status": outcome.status,
-                    "target": outcome.target,
                     "error": outcome.error,
                 }),
             );
@@ -178,13 +186,17 @@ impl OAuthLoopbackManager {
     }
 }
 
-fn target_has_oauth_error(target: &str) -> bool {
+fn target_has_query_param(target: &str, name: &str) -> bool {
     target.split_once('?').is_some_and(|(_, q)| {
         q.split('#').next().unwrap_or(q).split('&').any(|pair| {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            k.eq_ignore_ascii_case("error") && !v.trim().is_empty()
+            k.eq_ignore_ascii_case(name) && !v.trim().is_empty()
         })
     })
+}
+
+fn target_has_oauth_error(target: &str) -> bool {
+    target_has_query_param(target, "error")
 }
 
 async fn write_http_response(
@@ -197,33 +209,71 @@ async fn write_http_response(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n{body}",
         body.len()
     );
-    let _ = stream.write_all(resp.as_bytes()).await;
-    let _ = stream.shutdown().await;
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        let _ = stream.write_all(resp.as_bytes()).await;
+        let _ = stream.shutdown().await;
+    })
+    .await;
+}
+
+async fn read_request_line(stream: &mut tokio::net::TcpStream) -> Option<String> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 2048];
+    let res = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            let take = n.min(16 * 1024 - buf.len());
+            buf.extend_from_slice(&chunk[..take]);
+            if buf.windows(2).any(|w| w == b"\r\n")
+                || buf.contains(&b'\n')
+                || buf.len() >= 16 * 1024
+            {
+                break;
+            }
+        }
+        Some(())
+    })
+    .await;
+    if !matches!(res, Ok(Some(()))) || buf.is_empty() {
+        return None;
+    }
+    String::from_utf8_lossy(&buf)
+        .lines()
+        .next()
+        .map(str::to_string)
+}
+
+async fn accept_next(
+    v4: &TcpListener,
+    v6: Option<&TcpListener>,
+) -> std::io::Result<tokio::net::TcpStream> {
+    match v6 {
+        Some(l6) => tokio::select! {
+            r = v4.accept() => r.map(|(s, _)| s),
+            r = l6.accept() => r.map(|(s, _)| s),
+        },
+        None => v4.accept().await.map(|(s, _)| s),
+    }
 }
 
 async fn accept_callback(
     listener: TcpListener,
+    listener_v6: Option<TcpListener>,
     allowed_paths: &[String],
     origin: &str,
 ) -> OAuthLoopbackPollResponse {
     loop {
-        let Ok((mut stream, _)) = listener.accept().await else {
+        let Ok(mut stream) = accept_next(&listener, listener_v6.as_ref()).await else {
             return OAuthLoopbackPollResponse {
                 status: OAuthLoopbackStatus::Error,
                 target: None,
                 error: Some("本机回调监听器异常关闭".into()),
             };
         };
-        let mut buf = vec![0u8; 16 * 1024];
-        let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await
-        else {
-            continue;
-        };
-        if n == 0 {
-            continue;
-        }
-        let head = String::from_utf8_lossy(&buf[..n]);
-        let Some(first_line) = head.lines().next() else {
+        let Some(first_line) = read_request_line(&mut stream).await else {
             write_http_response(
                 &mut stream,
                 "400 Bad Request",
@@ -258,6 +308,16 @@ async fn accept_callback(
             continue;
         }
         let is_err = target_has_oauth_error(target);
+        if !is_err && !target_has_query_param(target, "code") {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain; charset=utf-8",
+                "missing oauth callback parameters",
+            )
+            .await;
+            continue;
+        }
         let html = if is_err {
             CALLBACK_ERROR_HTML
         } else {

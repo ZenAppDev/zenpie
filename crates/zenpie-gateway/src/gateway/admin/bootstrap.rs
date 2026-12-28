@@ -156,6 +156,8 @@ pub(super) async fn workspace_bootstrap(
         .map(|id| crate::gateway::state::synthesize_router_settings(&cfg, &s.bus, id, "default"))
         .unwrap_or(Value::Null);
 
+    let skill_meta = crate::gateway::matrix::load_skill_meta_from_disk(&s);
+    let skills_count = skill_meta.len();
     Json(WorkspaceBootstrapDto {
         status,
         plugins,
@@ -193,7 +195,7 @@ pub(super) async fn workspace_bootstrap(
         detailed_models: super::build_detailed_models(&s).await,
         agents: crate::gateway::agents::build_agent_rows(&s),
         agent_labels: crate::gateway::agents::build_agent_labels(&s),
-        skill_meta: crate::gateway::matrix::load_skill_meta_from_disk(&s),
+        skill_meta,
         ota: Some(s.ota.snapshot()),
         prefs: Some(crate::gateway::prefs::load_prefs_value(&s)),
         autostart: s.local_host_enabled.then(|| {
@@ -204,8 +206,8 @@ pub(super) async fn workspace_bootstrap(
         }),
         cli_install: s
             .local_host_enabled
-            .then(|| crate::gateway::system::cli_install::inspect(&s.dirs)),
-        skills_count: crate::gateway::matrix::load_skill_meta_from_disk(&s).len(),
+            .then(crate::gateway::system::cli_install::inspect),
+        skills_count,
         catalog_icons: crate::gateway::lock(&s.catalog_icons_cache).clone(),
     })
 }

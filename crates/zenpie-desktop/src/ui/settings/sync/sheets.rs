@@ -258,7 +258,7 @@ pub fn render_sync_config_sheet(
         state.open,
         ctx.reduce_motion,
     );
-    if !state.open || progress <= 0.0 {
+    if progress <= 0.01 {
         return;
     }
 
@@ -548,14 +548,22 @@ pub fn render_sync_config_sheet(
 
 fn form_owner_repo(state: &SyncConfigFormState) -> Option<(String, String)> {
     let t = state.target.trim();
+    let o = state.owner.trim();
     let r = state.repo.trim();
-    parse_repo_slug(t).or_else(|| parse_repo_slug(&format!("{t}/{r}")))
+    if !t.is_empty() {
+        parse_repo_slug(t).or_else(|| parse_repo_slug(&format!("{t}/{r}")))
+    } else {
+        parse_repo_slug(&format!("{o}/{r}")).or_else(|| parse_repo_slug(o))
+    }
 }
 
 pub fn build_sync_config(state: &SyncConfigFormState) -> Result<SyncConfigDto, String> {
     let (remote_url, owner, repo) = match form_owner_repo(state) {
         Some((o, r)) => (format!("{o}/{r}"), o, r),
-        None if state.target.trim().is_empty() && state.repo.trim().is_empty() => {
+        None if state.target.trim().is_empty()
+            && state.owner.trim().is_empty()
+            && state.repo.trim().is_empty() =>
+        {
             (String::new(), String::new(), String::new())
         }
         None => {
@@ -619,7 +627,7 @@ pub fn render_sync_snapshot_sheet(
         state.open,
         ctx.reduce_motion,
     );
-    if !state.open || progress <= 0.0 {
+    if progress <= 0.01 {
         return;
     }
 

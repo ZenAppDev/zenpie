@@ -1,6 +1,6 @@
 #![deny(unsafe_code)]
 
-use zenpie_abi::json::{Value, json};
+use zenpie_abi::json::{Map, Value, json};
 
 pub use zenpie_abi::core as abi;
 pub use zenpie_abi::json as json_abi;
@@ -75,17 +75,30 @@ impl std::error::Error for PluginError {}
 
 pub fn unwrap_result(v: Value) -> Result<Value, PluginError> {
     match v {
-        Value::Object(mut m) if m.contains_key("ok") => Ok(m.remove("ok").unwrap_or(Value::Null)),
-        Value::Object(m) if m.contains_key("err") => Err(PluginError::from_json(&m["err"])),
+        Value::Object(mut m) => {
+            if let Some(ok) = m.remove("ok") {
+                Ok(ok)
+            } else if let Some(err) = m.get("err") {
+                Err(PluginError::from_json(err))
+            } else {
+                Ok(Value::Object(m))
+            }
+        }
         other => Ok(other),
     }
 }
 
 pub fn result(r: Result<Value, PluginError>) -> Option<Value> {
-    Some(match r {
-        Ok(v) => json!({ "ok": v }),
-        Err(e) => json!({ "err": e.to_json() }),
-    })
+    let mut map = Map::new();
+    match r {
+        Ok(v) => {
+            map.insert("ok".into(), v);
+        }
+        Err(e) => {
+            map.insert("err".into(), e.to_json());
+        }
+    }
+    Some(Value::Object(map))
 }
 
 #[doc(hidden)]

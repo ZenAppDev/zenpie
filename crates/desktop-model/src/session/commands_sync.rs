@@ -55,19 +55,20 @@ async fn run_external_cleanup(
     tx: &UnboundedSender<Update>,
     err_prefix: &str,
     req: ExternalSkillCleanupRequest,
-    on_ok: impl FnOnce(zenpie_x::json::Value) -> String,
+    label: &str,
+    on_ok: fn(zenpie_x::json::Value, &str) -> String,
 ) {
     match rt.admin.cleanup_external_skill(&req).await {
         Ok(val) => {
             spawn_external_skills_scan(&rt.admin, tx);
-            send_notice(tx, on_ok(val));
+            send_notice(tx, on_ok(val, label));
         }
         Err(e) => send_err(tx, format!("{err_prefix}：{e}")),
     }
 }
 
 async fn refresh_cli_info(rt: &WorkspaceRuntime, tx: &UnboundedSender<Update>) {
-    if let Ok(info) = rt.admin.system_info().await {
+    if let Ok(info) = rt.local_admin.system_info().await {
         let _ = tx.send(Update::CliInstallInfo(info.cli_install));
         let _ = tx.send(Update::Autostart(info.autostart));
     }
@@ -447,7 +448,8 @@ pub async fn dispatch_sync_and_io_command(
                 tx,
                 "清理失效链接失败",
                 ExternalSkillCleanupRequest::RemoveBrokenLink { path },
-                |_| format!("已清理失效技能链接：{display}"),
+                &display,
+                |_, d| format!("已清理失效技能链接：{d}"),
             )
             .await;
         }
@@ -458,26 +460,29 @@ pub async fn dispatch_sync_and_io_command(
                 tx,
                 "删除无效目录失败",
                 ExternalSkillCleanupRequest::RemoveInvalidLocal { path },
-                |_| format!("已删除无效技能目录：{display}"),
+                &display,
+                |_, d| format!("已删除无效技能目录：{d}"),
             )
             .await;
         }
         Command::DeleteExternalSkill { name, paths } => {
             let label = name.clone();
+            let err_prefix = format!("删除未纳管技能「{name}」失败");
             run_external_cleanup(
                 rt,
                 tx,
-                &format!("删除未纳管技能「{name}」失败"),
+                &err_prefix,
                 ExternalSkillCleanupRequest::DeleteExternal { name, paths },
-                |val| {
+                &label,
+                |val, l| {
                     let count = val
                         .get("removed")
                         .and_then(zenpie_x::json::Value::as_u64)
                         .unwrap_or(1);
                     if count > 1 {
-                        format!("已删除未纳管技能「{label}」（清理 {count} 处路径）")
+                        format!("已删除未纳管技能「{l}」（清理 {count} 处路径）")
                     } else {
-                        format!("已删除未纳管技能「{label}」")
+                        format!("已删除未纳管技能「{l}」")
                     }
                 },
             )
@@ -548,7 +553,14 @@ pub async fn dispatch_sync_and_io_command(
                     return;
                 }
                 super::notify_wake_slot(&wake_slot);
+                let started_at = tokio::time::Instant::now();
                 loop {
+                    if started_at.elapsed() >= crate::oauth_loopback::CALLBACK_TIMEOUT {
+                        let _ = admin.oauth_loopback_cancel(&sid).await;
+                        let _ = reply.send(OAuthLoopbackEvent::Timeout);
+                        super::notify_wake_slot(&wake_slot);
+                        break;
+                    }
                     tokio::time::sleep(Duration::from_millis(400)).await;
                     match admin.oauth_loopback_poll(&sid).await {
                         Ok(poll) => match poll.status {
@@ -588,7 +600,7 @@ pub async fn dispatch_sync_and_io_command(
                 let _ = admin.oauth_loopback_cancel(&session_id).await;
             });
         }
-        Command::OpenLogsDir => match rt.admin.open_logs_dir().await {
+        Command::OpenLogsDir => match rt.local_admin.open_logs_dir().await {
             Ok(_) => send_notice(
                 tx,
                 format!("已打开本机日志目录：{}", rt.dirs.logs.display()),
@@ -599,7 +611,7 @@ pub async fn dispatch_sync_and_io_command(
         Command::RefreshCliInstall => refresh_cli_info(rt, tx).await,
         Command::InstallCli => {
             let _ = tx.send(Update::CliInstallBusy(true));
-            match rt.admin.install_cli().await {
+            match rt.local_admin.install_cli().await {
                 Ok(info) => {
                     let target = info
                         .install_path
@@ -623,7 +635,7 @@ pub async fn dispatch_sync_and_io_command(
         }
         Command::UninstallCli => {
             let _ = tx.send(Update::CliInstallBusy(true));
-            match rt.admin.uninstall_cli().await {
+            match rt.local_admin.uninstall_cli().await {
                 Ok(info) => {
                     let _ = tx.send(Update::CliInstallInfo(info));
                     send_notice(
@@ -642,12 +654,37 @@ pub async fn dispatch_sync_and_io_command(
             }
             let _ = tx.send(Update::CliInstallBusy(false));
         }
+        Command::RecreateWindowsShortcuts => {
+            run_recreate_windows_shortcuts(tx).await;
+        }
         Command::CloseForTray => {
             return CommandFlow::Break;
         }
         _ => {}
     }
     CommandFlow::Continue
+}
+
+pub(crate) async fn run_recreate_windows_shortcuts(tx: &UnboundedSender<Update>) {
+    let _ = tx.send(Update::WindowsShortcutsBusy(true));
+    let res = tokio::task::spawn_blocking(crate::win_shortcuts::recreate_shortcuts)
+        .await
+        .map_err(|e| format!("创建快捷方式任务异常：{e}"))
+        .and_then(|r| r);
+    match res {
+        Ok(info) => {
+            let _ = tx.send(Update::WindowsShortcuts(info));
+            send_notice(tx, "已重新创建桌面与开始菜单快捷方式");
+        }
+        Err(e) => {
+            let info = tokio::task::spawn_blocking(crate::win_shortcuts::inspect)
+                .await
+                .unwrap_or_default();
+            let _ = tx.send(Update::WindowsShortcuts(info));
+            send_err(tx, format!("创建快捷方式失败：{e}"));
+        }
+    }
+    let _ = tx.send(Update::WindowsShortcutsBusy(false));
 }
 
 async fn dispatch_save_model_policy(

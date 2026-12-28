@@ -28,7 +28,6 @@ pub(super) fn serve(
     };
     let also_stderr = std::env::var_os("ZENPIE_DAEMON_MANAGED").is_none();
     let _log_guard = zenpie_x::logging::init_bridge_logging(also_stderr);
-    let _ = zenpie_x::ota::PendingHealth::confirm_healthy(&d.data, env!("CARGO_PKG_VERSION"));
     if !zenpie_x::ota::is_update_disabled()
         && let Ok(exe) = std::env::current_exe()
     {
@@ -213,12 +212,13 @@ fn update_cli_inner(home: Option<&PathBuf>, command: UpdateCommand) -> Result<Ex
         )
     };
 
-    let net_cfg = dirs(home)
-        .ok()
-        .and_then(|d| zenpie_x::proxy::load_network_config(&d).ok())
-        .unwrap_or_else(zenpie_x::proxy::load_default_network_config);
-    let client =
-        zenpie_x::ota::http_client_with_network_config(&[], &net_cfg).map_err(|e| e.to_string())?;
+    let make_client = || -> Result<zenpie_x::http::Client, String> {
+        let net_cfg = dirs(home)
+            .ok()
+            .and_then(|d| zenpie_x::proxy::load_network_config(&d).ok())
+            .unwrap_or_else(zenpie_x::proxy::load_default_network_config);
+        zenpie_x::ota::http_client_with_network_config(&[], &net_cfg).map_err(|e| e.to_string())
+    };
 
     match command {
         UpdateCommand::Check {
@@ -228,6 +228,7 @@ fn update_cli_inner(home: Option<&PathBuf>, command: UpdateCommand) -> Result<Ex
             api_base,
             download_base,
         } => {
+            let client = make_client()?;
             let cfg = make_cfg(channel, prerelease, api_base, download_base);
             let offer = super::cli_runtime()
                 .block_on(zenpie_x::ota::check_latest(&client, &cfg))
@@ -283,6 +284,7 @@ fn update_cli_inner(home: Option<&PathBuf>, command: UpdateCommand) -> Result<Ex
                 .parent()
                 .map(PathBuf::from)
                 .ok_or_else(|| "无法确定安装目录".to_string())?;
+            let client = make_client()?;
             let Some(offer) = super::cli_runtime()
                 .block_on(zenpie_x::ota::check_latest(&client, &cfg))
                 .map_err(|e| e.to_string())?
@@ -477,7 +479,7 @@ fn stop_daemon_at_runtime(
 ) -> Option<RunningDaemonLaunchConfig> {
     let primary_ep = zenpie_x::ipc::Endpoint::for_runtime(runtime_dir);
     let legacy_ep = zenpie_x::ipc::Endpoint::for_legacy_runtime(runtime_dir);
-    let rt = runtime();
+    let rt = super::cli_runtime();
     let (endpoint, status_raw) = [primary_ep, legacy_ep].into_iter().find_map(|ep| {
         rt.block_on(zenpie_x::ipc::call_with_timeout(
             &ep,
@@ -549,7 +551,6 @@ fn stop_daemon_at_runtime(
         }
         endpoint.cleanup_stale_socket().await;
     });
-    rt.shutdown_timeout(Duration::from_secs(2));
     Some(launch)
 }
 
@@ -566,16 +567,7 @@ async fn try_ws_shutdown_at_runtime(runtime_dir: &Path, admin_addr: Option<&str>
 
 fn query_peer_pid_blocking(runtime_dir: &Path, name: &str) -> Option<u32> {
     let ep = zenpie_x::ipc::Endpoint::for_named(runtime_dir, name);
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    let raw = rt
-        .block_on(zenpie_x::ipc::call_with_timeout(
-            &ep,
-            br#"{"cmd":"status"}"#,
-            Duration::from_millis(500),
-        ))
+    let raw = zenpie_x::ipc::call_blocking(&ep, br#"{"cmd":"status"}"#, Duration::from_millis(500))
         .ok()?;
     let mut val: zenpie_x::json::Value = zenpie_x::json::from_slice(&raw).ok()?;
     let ok = zenpie_x::ipc::take_envelope_response(&mut val)?.ok()?;
@@ -640,7 +632,7 @@ pub(crate) fn quiesce_all_for_apply(apply: &zenpie_x::ota::replace::ApplyArgs) {
         if let Some(runtime_dir) = apply.effective_runtime_dir() {
             quiesce_desktop_peers_blocking(&runtime_dir);
         }
-        crate::cli::drain_daemon_for_manifest(&apply.manifest);
+        drain_daemon_for_manifest(&apply.manifest);
     }
 }
 

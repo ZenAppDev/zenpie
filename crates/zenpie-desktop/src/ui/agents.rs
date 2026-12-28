@@ -4,11 +4,11 @@ pub mod detail;
 pub mod detail_tabs;
 pub mod launch_card;
 pub mod model_list;
-pub mod model_picker;
 pub mod row;
 pub mod sections;
 pub mod sheets;
 pub mod tier_models;
+pub use desktop_model::viewmodels::agents_model_picker as model_picker;
 
 use super::ShellView;
 use super::components::{
@@ -98,10 +98,16 @@ pub struct AgentsUiState {
 pub static AGENTS_UI_STATE: LazyLock<Mutex<AgentsUiState>> =
     LazyLock::new(|| Mutex::new(AgentsUiState::default()));
 
-pub fn with_agents_ui<R>(f: impl FnOnce(&mut AgentsUiState) -> R) -> R {
-    let mut guard = AGENTS_UI_STATE
+#[inline(never)]
+pub fn lock_agents_ui() -> std::sync::MutexGuard<'static, AgentsUiState> {
+    AGENTS_UI_STATE
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[inline]
+pub fn with_agents_ui<R>(f: impl FnOnce(&mut AgentsUiState) -> R) -> R {
+    let mut guard = lock_agents_ui();
     f(&mut guard)
 }
 

@@ -109,42 +109,8 @@ impl ShellView {
     pub(in crate::ui) fn workspace_popover_for(&mut self, ui: &mut Ui<'_>, trigger: &Response) {
         let p = *self.palette();
         let hover_bg = state_layer_hover(&p, false);
-        let is_local_active = self
-            .live
-            .as_ref()
-            .is_none_or(|l| l.active_workspace.is_local());
-        let local_addr = self
-            .live
-            .as_ref()
-            .map(|l| compact_host_port(&l.local_inference_url))
-            .unwrap_or_else(|| "127.0.0.1:3625".into());
-        let local_conn = self
-            .live
-            .as_ref()
-            .map_or(InstanceConnectionState::Running, |l| l.local_connection);
-        let local_version = match &self.live {
-            Some(live) => live
-                .local_version
-                .as_deref()
-                .or_else(|| {
-                    is_local_active
-                        .then_some(live.overview.as_ref())
-                        .flatten()
-                        .map(|ov| ov.status.version.as_str())
-                })
-                .and_then(format_instance_version),
-            None => format_instance_version(env!("CARGO_PKG_VERSION")),
-        };
-        let servers = self
-            .live
-            .as_ref()
-            .map(|l| l.workspace_servers.clone())
-            .unwrap_or_default();
-        let active_target = self
-            .live
-            .as_ref()
-            .map(|l| l.active_workspace.clone())
-            .unwrap_or(WorkspaceTarget::Local);
+        let live_ref = self.live.as_ref();
+        let is_local_active = live_ref.is_none_or(|l| l.active_workspace.is_local());
 
         enum Action {
             SelectScope(WorkspaceTarget),
@@ -158,6 +124,28 @@ impl ShellView {
             .align(Align::Start)
             .w(size::WORKSPACE_POPOVER_W)
             .children(|ui| {
+                let local_addr = live_ref
+                    .map(|l| compact_host_port(&l.local_inference_url))
+                    .unwrap_or_else(|| "127.0.0.1:3625".into());
+                let local_conn =
+                    live_ref.map_or(InstanceConnectionState::Running, |l| l.local_connection);
+                let local_version = match live_ref {
+                    Some(live) => live
+                        .local_version
+                        .as_deref()
+                        .or_else(|| {
+                            is_local_active
+                                .then_some(live.overview.as_ref())
+                                .flatten()
+                                .map(|ov| ov.status.version.as_str())
+                        })
+                        .and_then(format_instance_version),
+                    None => format_instance_version(env!("CARGO_PKG_VERSION")),
+                };
+                let servers: &[_] = live_ref.map_or(&[], |l| l.workspace_servers.as_slice());
+                let active_target = live_ref
+                    .map(|l| &l.active_workspace)
+                    .unwrap_or(&WorkspaceTarget::Local);
                 ui.column().w_fill().gap(6.0).show(|ui| {
                     ui.row().px(10.0).pt(2.0).show(|ui| {
                         label(ui, type_scale::CAPTION, p.text_tertiary, "切换管理工作区");
@@ -263,9 +251,8 @@ impl ShellView {
                                 );
                             });
                         } else {
-                            for srv in &servers {
-                                let is_sel =
-                                    active_target == WorkspaceTarget::Remote(srv.id.clone());
+                            for srv in servers {
+                                let is_sel = active_target.remote_id() == Some(srv.id.as_str());
                                 let st = match srv.online {
                                     Some(true) => Status::Ok,
                                     Some(false) => Status::Error,

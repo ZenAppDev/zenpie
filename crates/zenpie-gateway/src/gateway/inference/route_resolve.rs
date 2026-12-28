@@ -692,6 +692,13 @@ pub(super) fn is_multipart_content_type(headers: &HeaderMap) -> bool {
         })
 }
 
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
 pub(super) fn extract_multipart_model(headers: &HeaderMap, body: &[u8]) -> Option<String> {
     let ct = headers.get("content-type")?.to_str().ok()?;
     let boundary = ct.split(';').find_map(|part| {
@@ -702,33 +709,50 @@ pub(super) fn extract_multipart_model(headers: &HeaderMap, body: &[u8]) -> Optio
             .then(|| v.trim().trim_matches('"'))
             .filter(|b| !b.is_empty())
     })?;
-    let delim = format!("--{boundary}");
-    let text = String::from_utf8_lossy(body);
-    for section in text.split(&delim).skip(1) {
-        if section.starts_with("--") {
+    let mut delim = Vec::with_capacity(2 + boundary.len());
+    delim.extend_from_slice(b"--");
+    delim.extend_from_slice(boundary.as_bytes());
+    let mut rest = body;
+    let first = find_subslice(rest, &delim)?;
+    rest = &rest[first + delim.len()..];
+    loop {
+        if rest.starts_with(b"--") {
             break;
         }
-        let Some((hdrs, rest)) = section
-            .split_once("\r\n\r\n")
-            .or_else(|| section.split_once("\n\n"))
-        else {
-            continue;
+        let next_pos = find_subslice(rest, &delim);
+        let section = match next_pos {
+            Some(pos) => &rest[..pos],
+            None => rest,
         };
-        let is_model_field = hdrs.lines().any(|line| {
-            let Some((hname, hval)) = line.split_once(':') else {
-                return false;
-            };
-            hname.trim().eq_ignore_ascii_case("content-disposition")
-                && hval.split(';').any(|param| {
-                    let p = param.trim();
-                    p.eq_ignore_ascii_case("name=\"model\"") || p.eq_ignore_ascii_case("name=model")
-                })
-        });
-        if is_model_field {
-            let val = rest.trim_matches(|c| matches!(c, '\r' | '\n' | ' ' | '\t'));
-            if !val.is_empty() {
-                return Some(val.to_string());
+        let split = find_subslice(section, b"\r\n\r\n")
+            .map(|p| (&section[..p], &section[p + 4..]))
+            .or_else(|| {
+                find_subslice(section, b"\n\n").map(|p| (&section[..p], &section[p + 2..]))
+            });
+        if let Some((hdr_bytes, val_bytes)) = split
+            && let Ok(hdrs) = std::str::from_utf8(hdr_bytes)
+        {
+            let is_model_field = hdrs.lines().any(|line| {
+                let Some((hname, hval)) = line.split_once(':') else {
+                    return false;
+                };
+                hname.trim().eq_ignore_ascii_case("content-disposition")
+                    && hval.split(';').any(|param| {
+                        let p = param.trim();
+                        p.eq_ignore_ascii_case("name=\"model\"")
+                            || p.eq_ignore_ascii_case("name=model")
+                    })
+            });
+            if is_model_field && let Ok(val) = std::str::from_utf8(val_bytes) {
+                let trimmed = val.trim_matches(|c| matches!(c, '\r' | '\n' | ' ' | '\t'));
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
             }
+        }
+        match next_pos {
+            Some(pos) => rest = &rest[pos + delim.len()..],
+            None => break,
         }
     }
     None

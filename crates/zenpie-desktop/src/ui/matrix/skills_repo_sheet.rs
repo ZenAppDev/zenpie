@@ -1,12 +1,12 @@
 use super::WorkbenchProps;
 use super::mcp_guided_sheet::render_agent_selection_section;
-use super::skills_directory::{SkillsDirectoryState, SkillsHubOp};
+use super::paste_skill_steps::render_skill_review_body;
+use super::skills_directory::{SkillsActionOp, SkillsDirectoryState};
 use crate::ui::components::{
-    ContainerDynExt, bounded_scroll_box, c, c_alpha, label, modal_footer_bar, modal_header_bar,
-    modal_window_sized, mono_chip, mono_text, scroll_column, status_pill, tonal_section, weight,
+    ContainerDynExt, c, c_alpha, label, modal_footer_bar, modal_header_bar, modal_window_sized,
+    mono_chip, scroll_column, status_pill, tonal_section, weight,
 };
-use crate::ui::hub_drawer::HubStream;
-use crate::ui::key_sheet::{sheet_cancel_save, sheet_error_box};
+use crate::ui::key_sheet::{sheet_cancel_save_ex, sheet_error_box};
 use crate::ui::motion::modal_progress;
 use cpui::Ui;
 use desktop_model::hub::Request;
@@ -40,8 +40,10 @@ impl SkillsDirectoryState {
         skill: Option<String>,
     ) {
         let installed = Self::installed_skill_ids(props);
-        match HubStream::send(&props.tx, Request::SkillsDiscover { repository, skill }) {
-            Ok(stream) => self.active_stream = Some((SkillsHubOp::Discover { installed }, stream)),
+        match props.tx.hub(Request::SkillsDiscover { repository, skill }) {
+            Ok(stream) => {
+                self.action_stream = Some((SkillsActionOp::Discover { installed }, stream))
+            }
             Err(err) => {
                 if let Some(m) = &mut self.modal {
                     m.busy = false;
@@ -70,14 +72,11 @@ impl SkillsDirectoryState {
             modal.busy = true;
             modal.error = None;
         }
-        match HubStream::send(
-            &props.tx,
-            Request::SkillsReview {
-                discovery_id: repo.session_id.clone(),
-                path: subpath,
-            },
-        ) {
-            Ok(stream) => self.active_stream = Some((SkillsHubOp::Review { item_key }, stream)),
+        match props.tx.hub(Request::SkillsReview {
+            discovery_id: repo.session_id.clone(),
+            path: subpath,
+        }) {
+            Ok(stream) => self.action_stream = Some((SkillsActionOp::Review { item_key }, stream)),
             Err(err) => {
                 if let Some(m) = &mut self.modal {
                     m.busy = false;
@@ -135,15 +134,12 @@ impl SkillsDirectoryState {
         };
         modal.installing = true;
         modal.error = None;
-        match HubStream::send(
-            &props.tx,
-            Request::SkillsConfirm {
-                plugin,
-                review_id: review.session_id.clone(),
-                agents,
-            },
-        ) {
-            Ok(stream) => self.active_stream = Some((SkillsHubOp::Confirm, stream)),
+        match props.tx.hub(Request::SkillsConfirm {
+            plugin,
+            review_id: review.session_id.clone(),
+            agents,
+        }) {
+            Ok(stream) => self.action_stream = Some((SkillsActionOp::Confirm, stream)),
             Err(err) => {
                 if let Some(m) = &mut self.modal {
                     m.installing = false;
@@ -319,46 +315,7 @@ impl SkillsDirectoryState {
                                     ),
                                 );
                             });
-                            for f in review.findings.iter().take(6) {
-                                let ln = f.line.map(|l| format!(":{l}")).unwrap_or_default();
-                                label(
-                                    ui,
-                                    type_scale::SUB,
-                                    p.warn,
-                                    format!("• {}{ln} — {}", f.path, f.reason),
-                                )
-                                .w_fill();
-                            }
-                            ui.row().w_fill().flex_wrap().gap(6.0).show(|ui| {
-                                for path in &review.paths {
-                                    let btn = ui.button(path);
-                                    let clicked = if modal.active_file == *path {
-                                        btn.primary().clicked()
-                                    } else {
-                                        btn.outline().clicked()
-                                    };
-                                    if clicked {
-                                        modal.active_file = path.to_string();
-                                    }
-                                }
-                            });
-                            if let Some(content) = review.files.get(&modal.active_file) {
-                                let safe_slice: String =
-                                    desktop_model::matrix::skills_catalog::review_text(content)
-                                        .chars()
-                                        .take(6_000)
-                                        .collect();
-                                bounded_scroll_box(ui, 180.0)
-                                    .p(10.0)
-                                    .rounded(8.0)
-                                    .bg(c(p.surface_container_low))
-                                    .border(1.0, c(p.hairline))
-                                    .show(|ui| {
-                                        mono_text(ui, p.text_primary, &safe_slice)
-                                            .w_fill()
-                                            .selectable();
-                                    });
-                            }
+                            render_skill_review_body(ui, p, &review, &mut modal.active_file, 180.0);
                         });
                     } else if modal.busy {
                         ui.row().w_fill().items_center().gap(8.0).show(|ui| {
@@ -389,7 +346,13 @@ impl SkillsDirectoryState {
                     } else {
                         format!("确认添加已选 ({checked_cnt})")
                     };
-                    let (c, s) = sheet_cancel_save(ui, installing || checked_cnt == 0, &save_lbl);
+                    let (c, s) = sheet_cancel_save_ex(
+                        ui,
+                        installing,
+                        installing || checked_cnt == 0,
+                        installing,
+                        &save_lbl,
+                    );
                     close_now |= c;
                     confirm_now |= s;
                 });

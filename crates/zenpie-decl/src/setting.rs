@@ -76,6 +76,6 @@ impl Assignment {
 pub fn assignments_of(settings: &zenpie_abi::json::Value) -> Vec<Assignment> {
     settings
         .get("assignments")
-        .and_then(|v| zenpie_abi::json::from_value(v.clone()).ok())
+        .and_then(|v| zenpie_abi::json::from_value(v).ok())
         .unwrap_or_default()
 }

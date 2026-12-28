@@ -79,7 +79,6 @@ pub struct SingleKeySheetState {
     pub secret: String,
     pub weight: String,
     pub priority: String,
-    pub done: Option<String>,
 }
 
 impl fmt::Debug for SingleKeySheetState {
@@ -91,7 +90,6 @@ impl fmt::Debug for SingleKeySheetState {
             .field("secret", &"<redacted>")
             .field("weight", &self.weight)
             .field("priority", &self.priority)
-            .field("done", &self.done)
             .finish()
     }
 }
@@ -102,6 +100,7 @@ pub struct McpServerEditSheetState {
     pub server: McpServerInfo,
     pub form: DeclActionFormState,
     pub secrets: Vec<SecretRowDraft>,
+    pub next_secret_uid: u64,
     pub oauth_secret: OAuthClientSecretDraft,
     pub confirm_delete: bool,
 }
@@ -121,7 +120,6 @@ impl KeySheetHost {
             secret: String::new(),
             weight: "1".into(),
             priority: "0".into(),
-            done: None,
         });
     }
 
@@ -133,17 +131,18 @@ impl KeySheetHost {
             weight: key.weight.to_string(),
             priority: key.priority.to_string(),
             mode: KeySheetMode::Edit { plugin, pool, key },
-            done: None,
         });
     }
 
     pub fn open_mcp_edit(&mut self, server: McpServerInfo, describe: Option<&PluginUiDescribe>) {
         let is_stdio = server.command.is_some();
-        let secrets = if is_stdio {
+        let secrets: Vec<SecretRowDraft> = if is_stdio {
             server
                 .env
                 .iter()
-                .map(|item| SecretRowDraft {
+                .enumerate()
+                .map(|(i, item)| SecretRowDraft {
+                    uid: i as u64,
                     name: item.name.clone(),
                     secret: String::new(),
                     bearer: false,
@@ -155,7 +154,9 @@ impl KeySheetHost {
             server
                 .auth_headers
                 .iter()
-                .map(|h| SecretRowDraft {
+                .enumerate()
+                .map(|(i, h)| SecretRowDraft {
+                    uid: i as u64,
                     name: h.name.clone(),
                     secret: String::new(),
                     bearer: h.bearer,
@@ -164,6 +165,7 @@ impl KeySheetHost {
                 })
                 .collect()
         };
+        let next_secret_uid = secrets.len() as u64;
 
         let mut initial = Map::new();
         initial.insert("label".into(), json!(server.label));
@@ -210,6 +212,7 @@ impl KeySheetHost {
             server,
             form,
             secrets,
+            next_secret_uid,
             oauth_secret: OAuthClientSecretDraft::default(),
             confirm_delete: false,
         });
@@ -239,7 +242,8 @@ use super::mcp_oauth_fields::{
     build_mcp_edit_payload, next_default_env_name, render_oauth_client_secret_section,
 };
 use super::{
-    field_label, labeled_input, sheet_cancel_save, sheet_error_box, sheet_info_bar, sheet_ok_box,
+    field_label, labeled_input, sheet_cancel_save, sheet_cancel_save_ex, sheet_error_box,
+    sheet_info_bar,
 };
 use crate::ui::ShellView;
 use crate::ui::components::{
@@ -384,10 +388,7 @@ fn render_single_key_sheet(
     {
         st.meta.pending = None;
         match res {
-            Ok(Response::Added(msg)) => {
-                st.done = Some(msg.clone());
-                return (true, Some((msg, false)));
-            }
+            Ok(Response::Added(msg)) => return (true, Some((msg, false))),
             Ok(_) => return (true, Some(("密钥已保存".into(), false))),
             Err(err) => st.meta.error = Some(err),
         }
@@ -419,56 +420,60 @@ fn render_single_key_sheet(
         )
     };
 
-    let modal = modal_window(ui, p, ModalSize::Compact, progress, allow_escape, |ui| {
-        if modal_header_bar(ui, p, &title, None).clicked() {
-            cancel_clicked = true;
-        }
-        scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
-            if let Some(err) = &st.meta.error {
-                sheet_error_box(ui, p, err);
+    let modal = modal_window(
+        ui,
+        p,
+        ModalSize::Compact,
+        progress,
+        allow_escape && !busy,
+        |ui| {
+            if modal_header_bar(ui, p, &title, None).clicked() && !busy {
+                cancel_clicked = true;
             }
-            if let Some(ok) = &st.done {
-                sheet_ok_box(ui, p, ok);
-            }
-            sheet_info_bar(ui, p, &info_line);
-            labeled_input(
-                ui,
-                p,
-                "备注名称",
-                Some("便于区分多把密钥"),
-                &mut st.label,
-                lbl_ph,
-            );
-            field_label(ui, p, key_lbl, Some("本地加密保存，点击右侧眼睛切换可见"));
-            let resp = ui
-                .text_input(&mut st.secret)
-                .password()
-                .revealable()
-                .autofocus()
-                .placeholder(key_ph)
-                .w_fill();
-            submit_clicked |= resp.submitted() && !busy;
+            scroll_column(ui).px(20.0).py(16.0).gap(12.0).show(|ui| {
+                if let Some(err) = &st.meta.error {
+                    sheet_error_box(ui, p, err);
+                }
+                sheet_info_bar(ui, p, &info_line);
+                labeled_input(
+                    ui,
+                    p,
+                    "备注名称",
+                    Some("便于区分多把密钥"),
+                    &mut st.label,
+                    lbl_ph,
+                );
+                field_label(ui, p, key_lbl, Some("本地加密保存，点击右侧眼睛切换可见"));
+                let resp = ui
+                    .text_input(&mut st.secret)
+                    .password()
+                    .revealable()
+                    .autofocus()
+                    .placeholder(key_ph)
+                    .w_fill();
+                submit_clicked |= resp.submitted() && !busy;
 
-            ui.row().w_fill().gap(12.0).show(|ui| {
-                ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
-                    field_label(ui, p, "权重", Some(">= 1"));
-                    ui.text_input(&mut st.weight).w_fill();
-                });
-                ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
-                    field_label(ui, p, "优先级", Some("数字越小越先使用"));
-                    ui.text_input(&mut st.priority).w_fill();
+                ui.row().w_fill().gap(12.0).show(|ui| {
+                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                        field_label(ui, p, "权重", Some(">= 1"));
+                        ui.text_input(&mut st.weight).w_fill();
+                    });
+                    ui.column().w_fill().min_w(0.0).gap(4.0).show(|ui| {
+                        field_label(ui, p, "优先级", Some("数字越小越先使用"));
+                        ui.text_input(&mut st.priority).w_fill();
+                    });
                 });
             });
-        });
 
-        modal_footer_bar(ui, p, |ui| {
-            let (c, s) = sheet_cancel_save(ui, busy, save_lbl);
-            cancel_clicked |= c;
-            submit_clicked |= s;
-        });
-    });
+            modal_footer_bar(ui, p, |ui| {
+                let (c, s) = sheet_cancel_save(ui, busy, save_lbl);
+                cancel_clicked |= c;
+                submit_clicked |= s;
+            });
+        },
+    );
 
-    if modal.should_close() {
+    if !busy && modal.should_close() {
         cancel_clicked = true;
     }
 
@@ -565,11 +570,17 @@ fn render_mcp_edit_sheet(
     let mut reload_ui = false;
     let (mut save_clicked, mut delete_confirmed, mut cancel_clicked) = (false, false, false);
 
-    let modal = modal_window(ui, p, ModalSize::Standard, progress, allow_escape, |ui| {
-        if modal_header_bar(ui, p, &title, None).clicked() {
-            cancel_clicked = true;
-        }
-        scroll_column(ui)
+    let modal = modal_window(
+        ui,
+        p,
+        ModalSize::Standard,
+        progress,
+        allow_escape && !busy,
+        |ui| {
+            if modal_header_bar(ui, p, &title, None).clicked() && !busy {
+                cancel_clicked = true;
+            }
+            scroll_column(ui)
             .px(20.0)
             .py(16.0)
             .gap(12.0)
@@ -670,7 +681,7 @@ fn render_mcp_edit_sheet(
                         );
                     } else {
                         for (idx, row) in st.secrets.iter_mut().enumerate() {
-                            ui.key(idx, |ui| {
+                            ui.key(row.uid, |ui| {
                                 ui.column()
                                     .w_fill()
                                     .p(12.0)
@@ -736,46 +747,53 @@ fn render_mcp_edit_sheet(
                 }
             });
 
-        hairline_h(ui, p);
-        ui.row()
-            .w_fill()
-            .px(20.0)
-            .py(12.0)
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(8.0)
-            .show(|ui| {
-                ui.row().items_center().gap(6.0).show(|ui| {
-                    if st.confirm_delete {
-                        if ui
-                            .button("确认永久删除服务")
+            hairline_h(ui, p);
+            ui.row()
+                .w_fill()
+                .px(20.0)
+                .py(12.0)
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .show(|ui| {
+                    ui.row().items_center().gap(6.0).show(|ui| {
+                        if st.confirm_delete {
+                            if ui
+                                .button("确认永久删除服务")
+                                .danger()
+                                .disabled(busy)
+                                .clicked()
+                            {
+                                delete_confirmed = true;
+                            }
+                            if ui.button("取消").ghost().disabled(busy).clicked() {
+                                st.confirm_delete = false;
+                            }
+                        } else if ui
+                            .button("删除此 MCPs")
                             .danger()
+                            .ghost()
                             .disabled(busy)
                             .clicked()
                         {
-                            delete_confirmed = true;
+                            st.confirm_delete = true;
                         }
-                        if ui.button("取消").ghost().disabled(busy).clicked() {
-                            st.confirm_delete = false;
-                        }
-                    } else if ui
-                        .button("删除此 MCPs")
-                        .danger()
-                        .ghost()
-                        .disabled(busy)
-                        .clicked()
-                    {
-                        st.confirm_delete = true;
-                    }
+                    });
+                    let (c, s) = sheet_cancel_save_ex(
+                        ui,
+                        busy,
+                        busy || edit_action.is_none(),
+                        busy,
+                        "保存设置",
+                    );
+                    cancel_clicked |= c;
+                    save_clicked |= s;
                 });
-                let (c, s) = sheet_cancel_save(ui, busy || edit_action.is_none(), "保存设置");
-                cancel_clicked |= c;
-                save_clicked |= s;
-            });
-    });
+        },
+    );
 
-    if modal.should_close() {
+    if !busy && modal.should_close() {
         cancel_clicked = true;
     }
 
@@ -783,7 +801,10 @@ fn render_mcp_edit_sheet(
         let _ = sender.send(Command::LoadPluginUi(st.server.plugin_id.clone()));
     }
     if let Some((default_name, bearer)) = add_secret {
+        let uid = st.next_secret_uid;
+        st.next_secret_uid = st.next_secret_uid.wrapping_add(1);
         st.secrets.push(SecretRowDraft {
+            uid,
             name: default_name,
             secret: String::new(),
             bearer,

@@ -230,7 +230,13 @@ fn parse_command(
             );
             Command::Stop { all }
         }
-        "status" => Command::Status,
+        "status" => {
+            scan_flags!(cur, f, v;
+                "--home" => cli.home = Some(PathBuf::from(cur.take(f, v)?)),
+                "-h" | "--help" => return Ok(Some("Usage: zenpie status [--home PATH]\n".into())),
+            );
+            Command::Status
+        }
         "mcp" => {
             let (mut profile, mut api_key) = (None, env_opt("ZENPIE_API_KEY"));
             scan_flags!(cur, f, v;

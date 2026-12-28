@@ -211,9 +211,11 @@ impl WasmRuntime {
         } else {
             self.config.max_instances.max(1)
         };
-        if manifest.capabilities.allow_private_network && slots.iter().all(|s| *s == Slot::Provider)
+        if manifest.capabilities.allow_private_network
+            && slots.iter().all(|s| *s == Slot::Provider)
+            && let Some(http_private) = services.http_private.clone()
         {
-            services.http = services.http_private.clone();
+            services.http = Some(http_private);
         }
         let mut caps = manifest.capabilities.clone();
         if !is_mcp {
@@ -578,8 +580,19 @@ impl WasmPlugin {
             .await
     }
 
-    #[inline(never)]
     async fn call_prepared(
+        self: &Arc<Self>,
+        ctx: &CallContext,
+        interface: &str,
+        function: &str,
+        table: BodyTable,
+        args: Vec<u8>,
+    ) -> Result<CallOutput, CallError> {
+        Box::pin(self.call_prepared_inner(ctx, interface, function, table, args)).await
+    }
+
+    #[inline(never)]
+    async fn call_prepared_inner(
         self: &Arc<Self>,
         ctx: &CallContext,
         interface: &str,

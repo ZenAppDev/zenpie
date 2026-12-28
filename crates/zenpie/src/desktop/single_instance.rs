@@ -74,8 +74,6 @@ impl Drop for InstanceGuard {
 pub(super) struct PeerIpcStatus {
     pub version: String,
     pub pid: u32,
-    #[deser(default)]
-    pub ui_busy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,19 +228,17 @@ pub(super) fn handle_tray_ipc(req: &[u8], tx: &UnboundedSender<TrayCommand>) -> 
     }
 }
 
-fn acquire_instance<H>(
+type InstanceIpcHandler = Arc<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;
+
+fn acquire_instance(
     runtime: &Path,
     name: &str,
     on_existing: Vec<u8>,
-    handler: H,
-) -> std::io::Result<Option<InstanceGuard>>
-where
-    H: Fn(&[u8]) -> Vec<u8> + Send + Sync + 'static,
-{
+    handler: InstanceIpcHandler,
+) -> std::io::Result<Option<InstanceGuard>> {
     let ep = zenpie_x::ipc::Endpoint::for_named(runtime, name);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<std::io::Result<bool>>();
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let handler = Arc::new(handler);
     let thread_name = format!("{name}-ipc");
     let thread = std::thread::Builder::new()
         .name(thread_name)
@@ -311,16 +307,21 @@ pub(super) fn acquire_gui_instance(
     let tx = cmd_tx.clone();
     let waker = Arc::clone(waker_slot);
     let initial_bytes = initial.to_json();
-    acquire_instance(runtime, GUI_INSTANCE_NAME, initial_bytes, move |req| {
-        let reply = handle_gui_ipc(req, &tx);
-        if reply != IPC_PONG
-            && reply != br#"{"ok":"ignored"}"#
-            && !reply.starts_with(br#"{"ok":{"version""#)
-        {
-            wake_slot(&waker);
-        }
-        reply
-    })
+    acquire_instance(
+        runtime,
+        GUI_INSTANCE_NAME,
+        initial_bytes,
+        Arc::new(move |req| {
+            let reply = handle_gui_ipc(req, &tx);
+            if reply != IPC_PONG
+                && reply != br#"{"ok":"ignored"}"#
+                && !reply.starts_with(br#"{"ok":{"version""#)
+            {
+                wake_slot(&waker);
+            }
+            reply
+        }),
+    )
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", test))]
@@ -335,16 +336,13 @@ pub(super) fn acquire_tray_instance(
         runtime,
         TRAY_INSTANCE_NAME,
         br#"{"cmd":"ping"}"#.to_vec(),
-        move |req| {
+        Arc::new(move |req| {
             let reply = handle_tray_ipc(req, &tx);
-            if reply == br#"{"ok":"quitting"}"#
-                || reply == br#"{"ok":"quiescing"}"#
-                || reply == br#"{"ok":"notified"}"#
-            {
+            if reply == br#"{"ok":"quitting"}"# || reply == br#"{"ok":"quiescing"}"# {
                 wake_slot(&waker);
             }
             reply
-        },
+        }),
     )
 }
 
@@ -368,17 +366,7 @@ pub(super) fn query_tray_status_blocking(
     timeout: Duration,
 ) -> Option<PeerIpcStatus> {
     let ep = zenpie_x::ipc::Endpoint::for_named(runtime, TRAY_INSTANCE_NAME);
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .ok()?;
-    let raw = rt
-        .block_on(zenpie_x::ipc::call_with_timeout(
-            &ep,
-            br#"{"cmd":"status"}"#,
-            timeout,
-        ))
-        .ok()?;
+    let raw = zenpie_x::ipc::call_blocking(&ep, br#"{"cmd":"status"}"#, timeout).ok()?;
     let mut val: zenpie_x::json::Value = zenpie_x::json::from_slice(&raw).ok()?;
     let ok = zenpie_x::ipc::take_envelope_response(&mut val)?.ok()?;
     zenpie_x::json::from_value::<PeerIpcStatus>(ok).ok()

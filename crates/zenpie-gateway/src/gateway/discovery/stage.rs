@@ -347,6 +347,7 @@ impl Shared {
             Ok(())
         })?;
         let _ = self.guard.release(id);
+        let _ = self.guard.release(id);
         self.refresh_plugins().await?;
         self.on_plugin_mutated(
             id,
@@ -461,6 +462,7 @@ impl Shared {
         InstallState::clear_auto_update_suppression(&self.dirs.data, id);
         self.provider_models
             .set_plugin_anonymous_providers(id, BTreeSet::new());
+        let _ = self.guard.release(id);
         self.refresh_plugins().await?;
         if was_provider_or_routed {
             let removed = std::collections::BTreeSet::from([id.to_string()]);
@@ -473,15 +475,6 @@ impl Shared {
         Ok(())
     }
 
-    pub async fn apply_staged(
-        self: &Arc<Self>,
-        id: &str,
-        confirmed_sha256: &str,
-    ) -> Result<Value, GatewayError> {
-        self.apply_staged_with_options(id, confirmed_sha256, None)
-            .await
-    }
-
     pub async fn apply_staged_with_options(
         self: &Arc<Self>,
         id: &str,
@@ -489,9 +482,9 @@ impl Shared {
         enable: Option<bool>,
     ) -> Result<Value, GatewayError> {
         let staged = lock(&self.staged)
-            .remove(id)
+            .get(id)
+            .cloned()
             .ok_or_else(|| GatewayError::Invalid(format!("没有 {id} 的暂存预览，请先查看更新")))?;
-        discovery::remove_staged_meta(&self.dirs.state, id);
         let old_trust: Option<TrustRecord> = lock(&self.ledger).get(id).cloned();
         let rollback_root = self.dirs.plugins().join(".rollback").join(id);
         let was_installed =
@@ -503,6 +496,8 @@ impl Shared {
             confirmed_sha256,
         )
         .map_err(de)?;
+        lock(&self.staged).remove(id);
+        discovery::remove_staged_meta(&self.dirs.state, id);
         if let Some(t) = &old_trust
             && was_installed
         {
@@ -540,9 +535,15 @@ impl Shared {
             })?;
         }
         let _ = self.guard.release(id);
+        let _ = self.guard.release(id);
         self.refresh_plugins().await?;
         let state = lock(&self.plugins).get(id).map(|r| r.state.clone());
-        if let Some(zenpie_api::PluginState::Failed { reason }) = &state
+        let failure_reason = match &state {
+            Some(zenpie_api::PluginState::Failed { reason }) => Some(reason.as_str()),
+            Some(zenpie_api::PluginState::Quarantined) => Some("插件启动崩溃并被隔离"),
+            _ => None,
+        };
+        if let Some(reason) = failure_reason
             && was_installed
         {
             tracing::warn!(plugin = %id, "新版启动失败，自动回滚：{reason}");
@@ -576,6 +577,7 @@ impl Shared {
             }
             true
         })?;
+        let _ = self.guard.release(id);
         self.refresh_plugins().await?;
         InstallState::clear_auto_update_suppression(&self.dirs.data, id);
         self.on_plugin_mutated(

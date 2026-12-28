@@ -125,6 +125,9 @@ pub(super) fn import_agent_settings(s: &Shared, bytes: &[u8]) -> Result<(), Sync
             &canonical_json_bytes(&Value::Object(current)),
         )
         .map_err(|e| SyncError::Io(e.to_string()))?;
+        if let Some(host) = &s.local_host {
+            host.reload_settings_from_disk();
+        }
     }
     Ok(())
 }

@@ -742,13 +742,13 @@ fn build_provider_route_rows(
             target: target.clone(),
         });
     }
-    out.sort_by(|a, b| {
-        a.target
-            .is_inherit()
-            .cmp(&b.target.is_inherit())
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-            .then_with(|| a.variant_badge.cmp(&b.variant_badge))
-            .then_with(|| a.route_key.cmp(&b.route_key))
+    out.sort_by_cached_key(|a| {
+        (
+            a.target.is_inherit(),
+            a.title.to_lowercase(),
+            a.variant_badge.clone(),
+            a.route_key.clone(),
+        )
     });
     out
 }

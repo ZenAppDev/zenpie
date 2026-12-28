@@ -47,6 +47,18 @@ pub async fn download_and_stage_with_progress<F>(
 where
     F: Fn(u64, Option<u64>) + Send + Sync + 'static,
 {
+    download_and_stage_dyn(client, cfg, offer, data_dir, target_dir, &on_progress).await
+}
+
+#[inline(never)]
+async fn download_and_stage_dyn(
+    client: &crate::http::Client,
+    cfg: &OtaConfig,
+    offer: &ReleaseOffer,
+    data_dir: &Path,
+    target_dir: &Path,
+    on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+) -> Result<PreparedUpdate, OtaError> {
     validate_download_url(
         &cfg.download_base,
         &offer.tag,
@@ -118,74 +130,95 @@ where
         }
     } else {
         let extracted_dir = stage_dir.join("extracted");
-        let (archive_clone, is_zip, family, os, max_bin) = (
+        let (archive_clone, is_zip, family, os, max_bin, update_clone, target_clone) = (
             archive_path.clone(),
             offer.is_zip,
             cfg.family,
             cfg.os.clone(),
             cfg.max_binary_bytes,
+            update_dir.clone(),
+            target_dir.clone(),
         );
-        let extracted = tokio::task::spawn_blocking(move || {
-            extract_verified_binaries(&archive_clone, is_zip, family, &os, &extracted_dir, max_bin)
-        })
-        .await
-        .map_err(|e| OtaError::Io(format!("解压任务中止：{e}")))??;
-
-        let mut entries = Vec::with_capacity(extracted.len());
-        for bin in extracted {
-            let moving = update_dir.join(format!("{}.moving", bin.name));
-            let pending_file = format!("{}.pending", bin.name);
-            let pending = update_dir.join(&pending_file);
-            copy_file_synced(&bin.path, &moving)?;
-            let verified_sha = sha256_file(&moving)?;
-            if verified_sha != bin.sha256 {
-                let _ = fs::remove_file(&moving);
-                return Err(OtaError::ChecksumMismatch {
-                    what: format!("持久化暂存 {}", bin.name),
-                    expected: bin.sha256,
-                    actual: verified_sha,
+        tokio::task::spawn_blocking(move || -> Result<_, OtaError> {
+            let extracted = extract_verified_binaries(
+                &archive_clone,
+                is_zip,
+                family,
+                &os,
+                &extracted_dir,
+                max_bin,
+            )?;
+            let mut entries = Vec::with_capacity(extracted.len());
+            for bin in extracted {
+                let moving = update_clone.join(format!("{}.moving", bin.name));
+                let pending_file = format!("{}.pending", bin.name);
+                let pending = update_clone.join(&pending_file);
+                copy_file_synced(&bin.path, &moving)?;
+                let verified_sha = sha256_file(&moving)?;
+                if verified_sha != bin.sha256 {
+                    let _ = fs::remove_file(&moving);
+                    return Err(OtaError::ChecksumMismatch {
+                        what: format!("持久化暂存 {}", bin.name),
+                        expected: bin.sha256,
+                        actual: verified_sha,
+                    });
+                }
+                rename_with_retry(&moving, &pending)
+                    .map_err(|e| OtaError::Io(format!("落盘 {}: {e}", pending.display())))?;
+                entries.push(PendingBinary {
+                    target_path: target_clone.join(&bin.name),
+                    name: bin.name,
+                    pending_file,
+                    sha256: verified_sha,
                 });
             }
-            rename_with_retry(&moving, &pending)
-                .map_err(|e| OtaError::Io(format!("落盘 {}: {e}", pending.display())))?;
-            entries.push(PendingBinary {
-                target_path: target_dir.join(&bin.name),
-                name: bin.name,
-                pending_file,
-                sha256: verified_sha,
-            });
-        }
-        (entries, None)
+            Ok((entries, None))
+        })
+        .await
+        .map_err(|e| OtaError::Io(format!("解压暂存任务中止：{e}")))??
     };
-    crate::atomic_write(&update_dir.join("attempts"), b"0")
-        .map_err(|e| OtaError::Io(format!("写入 attempts 失败：{e}")))?;
-    let relaunch_target = entries.first().map(|e| e.target_path.clone());
-    let manifest = PendingManifest {
-        version: offer.version.clone(),
-        family: cfg.family,
-        entries,
-        app_bundle,
-        relaunch_target,
-        relaunch_args: Vec::new(),
-        release_notes: offer.release_notes.clone(),
-        notes_url: offer.notes_url.clone(),
-    };
-    save_update_json(&manifest_path, &manifest, true)
-        .map_err(|e| OtaError::Io(format!("写入 manifest.json 失败：{e}")))?;
-    let prepared = PreparedUpdate {
-        version: offer.version.clone(),
-        manifest_path,
-        manifest,
-    };
-    let mut status = OtaStatus::load(data_dir);
-    status.channel = cfg.channel;
-    status.offer = Some(offer.clone());
-    status.staged_at = Some(crate::now_unix_secs());
-    status.previous_version = Some(cfg.current_version.clone());
-    status.last_error = None;
-    status.set_ready_from(&prepared);
-    let _ = status.save(data_dir);
-    Ok(prepared)
+    let (data_owned, update_owned, manifest_owned, offer_owned, cfg_channel, cfg_family, cur_ver) = (
+        data_dir.to_path_buf(),
+        update_dir.clone(),
+        manifest_path.clone(),
+        offer.clone(),
+        cfg.channel,
+        cfg.family,
+        cfg.current_version.clone(),
+    );
+    tokio::task::spawn_blocking(move || -> Result<PreparedUpdate, OtaError> {
+        crate::atomic_write(&update_owned.join("attempts"), b"0")
+            .map_err(|e| OtaError::Io(format!("写入 attempts 失败：{e}")))?;
+        let relaunch_target = entries.first().map(|e| e.target_path.clone());
+        let manifest = PendingManifest {
+            version: offer_owned.version.clone(),
+            family: cfg_family,
+            entries,
+            app_bundle,
+            relaunch_target,
+            relaunch_args: Vec::new(),
+            release_notes: offer_owned.release_notes.clone(),
+            notes_url: offer_owned.notes_url.clone(),
+        };
+        save_update_json(&manifest_owned, &manifest, true)
+            .map_err(|e| OtaError::Io(format!("写入 manifest.json 失败：{e}")))?;
+        let prepared = PreparedUpdate {
+            version: offer_owned.version.clone(),
+            manifest_path: manifest_owned,
+            manifest,
+        };
+        let mut status = OtaStatus::load(&data_owned);
+        status.channel = cfg_channel;
+        status.offer = Some(offer_owned);
+        status.staged_at = Some(crate::now_unix_secs());
+        status.previous_version = Some(cur_ver);
+        status.last_error = None;
+        status.set_ready_from(&prepared);
+        let _ = status.save(&data_owned);
+        Ok(prepared)
+    })
+    .await
+    .map_err(|e| OtaError::Io(format!("写入更新清单任务中止：{e}")))?
 }
 
 fn persist_download_progress(
@@ -244,18 +277,15 @@ async fn fetch_small(
     Ok(buf)
 }
 
-async fn stream_download_to_file<F>(
+async fn stream_download_to_file(
     client: &crate::http::Client,
     url: &str,
     dest: &Path,
     max_bytes: u64,
     data_dir: &Path,
     version: &str,
-    on_progress: F,
-) -> Result<String, OtaError>
-where
-    F: Fn(u64, Option<u64>) + Send + Sync + 'static,
-{
+    on_progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+) -> Result<String, OtaError> {
     let mut resp = send_ok(client, url, "下载更新归档").await?;
     let total_bytes = resp.content_length();
     persist_download_progress(data_dir, version, 0, total_bytes);

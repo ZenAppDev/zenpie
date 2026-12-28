@@ -1,15 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::dirs::Dirs;
 
 use super::locks::{ExternalPackageManager, detect_external_package_manager};
 use super::replace::{ensure_target_writable, writable_target_dir_for_exe};
-use super::stage::download_and_stage_with_progress;
 use super::status::{BlockedVersions, OtaMachine, OtaPhase, OtaStatus};
-use super::{
-    HttpClient, OtaConfig, OtaError, PreparedUpdate, ReleaseOffer, UpdatePreferences,
-    check_latest_cached,
-};
+use super::{OtaConfig, OtaError, PreparedUpdate, ReleaseOffer, UpdatePreferences};
 
 #[derive(Debug, Clone)]
 pub enum DownloadPrep {
@@ -49,26 +45,11 @@ impl OtaDriver {
         driver
     }
 
-    pub fn config(&self) -> &OtaConfig {
-        &self.config
-    }
-    pub fn dirs(&self) -> &Dirs {
-        &self.dirs
-    }
-    pub fn current_exe(&self) -> &Path {
-        &self.current_exe
-    }
     pub fn prefs(&self) -> &UpdatePreferences {
         &self.prefs
     }
     pub fn status(&self) -> &OtaStatus {
         &self.status
-    }
-    pub fn status_mut(&mut self) -> &mut OtaStatus {
-        &mut self.status
-    }
-    pub fn update_dir(&self) -> PathBuf {
-        self.dirs.data.join("update")
     }
     pub fn external_manager(&self) -> Option<ExternalPackageManager> {
         detect_external_package_manager(&self.current_exe)
@@ -125,6 +106,10 @@ impl OtaDriver {
         None
     }
 
+    pub fn config(&self) -> &OtaConfig {
+        &self.config
+    }
+
     pub fn verify_staged(&self) -> Option<PreparedUpdate> {
         OtaMachine::verify_staged_manifest(
             &self.dirs.data,
@@ -161,16 +146,6 @@ impl OtaDriver {
         self.status.last_error = None;
         self.save_status();
         Ok((self.config.clone(), self.dirs.ota_cache_path()))
-    }
-
-    pub async fn check_cached(
-        &mut self,
-        client: &HttpClient,
-        force: bool,
-    ) -> Result<Option<ReleaseOffer>, OtaError> {
-        let (config, cache_path) = self.begin_check()?;
-        let res = check_latest_cached(client, &config, &cache_path, force).await;
-        self.record_check_outcome(res, force)
     }
 
     pub fn record_check_outcome(
@@ -314,35 +289,5 @@ impl OtaDriver {
         };
         self.save_status();
         out
-    }
-
-    pub async fn download_and_stage_with_progress<F>(
-        &mut self,
-        client: &HttpClient,
-        offer: &ReleaseOffer,
-        manual: bool,
-        on_progress: F,
-    ) -> Result<PreparedUpdate, OtaError>
-    where
-        F: Fn(u64, Option<u64>) + Send + Sync + 'static,
-    {
-        let (config, data_dir, target_dir) = match self.begin_download(offer, manual)? {
-            DownloadPrep::AlreadyReady(existing) => return Ok(existing),
-            DownloadPrep::Proceed {
-                config,
-                data_dir,
-                target_dir,
-            } => (config, data_dir, target_dir),
-        };
-        let res = download_and_stage_with_progress(
-            client,
-            &config,
-            offer,
-            &data_dir,
-            &target_dir,
-            on_progress,
-        )
-        .await;
-        self.finish_download(res, manual)
     }
 }

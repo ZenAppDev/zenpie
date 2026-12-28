@@ -307,6 +307,7 @@ pub fn build_model_picker_entries_for_router(input: ModelPickerInput<'_>) -> Vec
                 || is_peer_disabled(peer)
                 || is_direct_model_disabled(peer, bare, raw_id)
                 || seen_ids.contains(raw_id)
+                || !seen_provider_models.insert((item.owned_by.clone(), bare.to_owned()))
             {
                 continue;
             }
@@ -568,6 +569,9 @@ pub fn build_model_picker_entries_for_router(input: ModelPickerInput<'_>) -> Vec
             }
             let candidate_id = format!("{peer_id}/{bare}");
             if is_direct_model_disabled(peer_id, bare, &candidate_id) {
+                continue;
+            }
+            if !seen_provider_models.insert((peer_owner.clone(), bare.to_owned())) {
                 continue;
             }
             if seen_ids.insert(candidate_id.clone()) {

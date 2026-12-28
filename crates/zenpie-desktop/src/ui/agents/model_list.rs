@@ -134,7 +134,7 @@ pub fn render_agent_model_list_sheet(
     if !is_open || progress <= 0.0 {
         return false;
     }
-    let Some(mut state) = with_agents_ui(|s| s.model_list_sheet.clone()) else {
+    let Some(mut state) = with_agents_ui(|s| s.model_list_sheet.take()) else {
         return false;
     };
 
@@ -210,12 +210,20 @@ pub fn render_agent_model_list_sheet(
                         );
                         ui.row().items_center().gap(6.0).show(|ui| {
                             if ui.button("全选").ghost().clicked() {
-                                for entry in &state.entries {
-                                    state.shown.insert(entry.id.clone());
+                                for &idx in &indices {
+                                    if let Some(entry) = state.entries.get(idx) {
+                                        state.shown.insert(entry.id.clone());
+                                    }
                                 }
                             }
                             if ui.button("全不选").ghost().clicked() {
-                                state.shown = in_use.iter().cloned().collect();
+                                for &idx in &indices {
+                                    if let Some(entry) = state.entries.get(idx)
+                                        && in_use.as_deref() != Some(entry.id.as_str())
+                                    {
+                                        state.shown.remove(&entry.id);
+                                    }
+                                }
                             }
                         });
                     });
@@ -367,9 +375,7 @@ pub fn render_agent_model_list_sheet(
         });
     }
 
-    if close_sheet {
-        with_agents_ui(|s| s.model_list_sheet = None);
-    } else {
+    if !close_sheet {
         with_agents_ui(|s| s.model_list_sheet = Some(state));
     }
     true

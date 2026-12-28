@@ -215,8 +215,7 @@ impl ProviderOAuthCoordinator {
         self.wake.notify_one();
     }
 
-    fn persist_entries(&self, entries: &BTreeMap<String, PersistedKeyKeepAlive>) {
-        let _guard = lock(&self.persist_lock);
+    fn persist_entries_locked(&self, entries: &BTreeMap<String, PersistedKeyKeepAlive>) {
         let file = KeepAliveStateFile {
             schema_version: KEEPALIVE_STATE_SCHEMA_VERSION,
             entries: entries.clone(),
@@ -260,6 +259,7 @@ impl ProviderOAuthCoordinator {
         now: u64,
         unsupported: bool,
     ) {
+        let _persist_guard = lock(&self.persist_lock);
         let snapshot = {
             let mut st = lock(&self.state);
             st.backoff.remove(&target.backoff_key(old_sha));
@@ -274,7 +274,7 @@ impl ProviderOAuthCoordinator {
             st.persisted.insert(target.state_key(), entry);
             st.persisted.clone()
         };
-        self.persist_entries(&snapshot);
+        self.persist_entries_locked(&snapshot);
     }
 
     fn record_failure(&self, target: &OAuthKeyTarget, sha: &str, sched: bool, now: u64) -> u64 {
@@ -299,29 +299,41 @@ impl ProviderOAuthCoordinator {
 
     fn effective_last_refresh(&self, t: &OAuthKeyTarget, info: &OAuthSecretInfo, now: u64) -> u64 {
         let key = t.state_key();
-        let (ts, need_persist) = {
-            let mut st = lock(&self.state);
+        {
+            let st = lock(&self.state);
             let stored = st
                 .persisted
                 .get(&key)
                 .filter(|e| e.secret_sha256 == info.secret_sha256 && e.last_refreshed_at > 0)
                 .map(|e| e.last_refreshed_at);
             match (info.last_refresh, stored) {
-                (Some(a), Some(b)) => (a.max(b), None),
-                (Some(a), None) | (None, Some(a)) => (a, None),
-                (None, None) => {
-                    let entry = PersistedKeyKeepAlive {
-                        secret_sha256: info.secret_sha256.clone(),
-                        last_refreshed_at: now,
-                        unsupported: false,
-                    };
-                    st.persisted.insert(key, entry);
-                    (now, Some(st.persisted.clone()))
-                }
+                (Some(a), Some(b)) => return a.max(b),
+                (Some(a), None) | (None, Some(a)) => return a,
+                (None, None) => {}
+            }
+        }
+        let _persist_guard = lock(&self.persist_lock);
+        let (ts, snapshot) = {
+            let mut st = lock(&self.state);
+            if let Some(b) = st
+                .persisted
+                .get(&key)
+                .filter(|e| e.secret_sha256 == info.secret_sha256 && e.last_refreshed_at > 0)
+                .map(|e| e.last_refreshed_at)
+            {
+                (b, None)
+            } else {
+                let entry = PersistedKeyKeepAlive {
+                    secret_sha256: info.secret_sha256.clone(),
+                    last_refreshed_at: now,
+                    unsupported: false,
+                };
+                st.persisted.insert(key, entry);
+                (now, Some(st.persisted.clone()))
             }
         };
-        if let Some(snapshot) = need_persist {
-            self.persist_entries(&snapshot);
+        if let Some(snapshot) = snapshot {
+            self.persist_entries_locked(&snapshot);
         }
         ts
     }
@@ -330,6 +342,7 @@ impl ProviderOAuthCoordinator {
         let state_keys: BTreeSet<String> = live.iter().map(|(t, _)| t.state_key()).collect();
         let targets: BTreeSet<&OAuthKeyTarget> = live.iter().map(|(t, _)| t).collect();
         lock(&self.inspect_cache).retain(|t, _| targets.contains(t));
+        let _persist_guard = lock(&self.persist_lock);
         let snapshot = {
             let mut st = lock(&self.state);
             let before = st.persisted.len();
@@ -338,7 +351,7 @@ impl ProviderOAuthCoordinator {
             (st.persisted.len() != before).then(|| st.persisted.clone())
         };
         if let Some(snapshot) = snapshot {
-            self.persist_entries(&snapshot);
+            self.persist_entries_locked(&snapshot);
         }
     }
 
@@ -412,8 +425,13 @@ impl ProviderOAuthCoordinator {
         match exec_res {
             Ok(val) => {
                 if !is_valid_refreshed_credential(&val) {
-                    self.record_persisted(target, sha, sha, now, false);
-                    return true;
+                    let wait = self.record_failure(target, sha, scheduled, now);
+                    tracing::warn!(
+                        key = %target.state_key(), reason = %reason_str(scheduled),
+                        retry_in_secs = wait,
+                        "OAuth refresh returned invalid credential payload; backing off"
+                    );
+                    return false;
                 }
                 let Ok(new_secret) = zenpie_x::json::to_string(&val) else {
                     return false;
@@ -594,13 +612,13 @@ impl ProviderOAuthCoordinator {
         let active_plugins = active_provider_plugins(s);
         let (mut live_keys, mut oauth_entries) = (BTreeSet::new(), Vec::new());
         for (plugin_id, pool_id, key_id, raw_secret, health) in s.keypools.all_pool_entries() {
-            let Some(info) = inspect_oauth_secret(&raw_secret) else {
-                continue;
-            };
             let target = OAuthKeyTarget {
                 plugin_id,
                 pool_id,
                 key_id,
+            };
+            let Some(info) = self.inspect_cached(&target, &raw_secret) else {
+                continue;
             };
             live_keys.insert(target.backoff_key(&info.secret_sha256));
             if health != Health::Invalid

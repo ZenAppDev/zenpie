@@ -292,20 +292,18 @@ impl PopupWindowController {
         if self.popup_hwnd == 0 {
             self.popup_hwnd = extract_win32_hwnd(ui);
         }
-        if !self.window_placed {
+        if !self.window_placed && self.popup_hwnd != 0 {
             self.window_placed = true;
-            if self.popup_hwnd != 0 {
-                let hwnd = configure_popup_hwnd_with_bounds(self.popup_hwnd, target_rect, true);
-                if hwnd != 0 {
-                    self.popup_hwnd = hwnd;
-                }
-                if self.focus_watcher.is_none() {
-                    self.focus_watcher = PopupFocusWatcher::start(
-                        self.popup_hwnd,
-                        self.opened_at,
-                        Arc::clone(&self.on_dismiss),
-                    );
-                }
+            let hwnd = configure_popup_hwnd_with_bounds(self.popup_hwnd, target_rect, true);
+            if hwnd != 0 {
+                self.popup_hwnd = hwnd;
+            }
+            if self.focus_watcher.is_none() {
+                self.focus_watcher = PopupFocusWatcher::start(
+                    self.popup_hwnd,
+                    self.opened_at,
+                    Arc::clone(&self.on_dismiss),
+                );
             }
         }
 

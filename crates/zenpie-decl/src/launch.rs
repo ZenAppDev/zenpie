@@ -88,40 +88,58 @@ pub struct AgentLaunchSpec {
     pub plain_args: Vec<String>,
 }
 
+fn validate_spec_fields(
+    config_path: Option<&str>,
+    model_field: Option<&str>,
+    model_flag: Option<&str>,
+    env: &BTreeMap<String, String>,
+    args: &[String],
+    plain_args: &[String],
+) -> Result<(), LaunchSpecError> {
+    let has_config_path = config_path.is_some_and(|p| !p.is_empty());
+
+    if let Some(path) = config_path {
+        validate_config_path(path)?;
+    }
+
+    if let Some(field) = model_field {
+        validate_model_field(field)?;
+    }
+
+    if let Some(flag) = model_flag {
+        validate_model_flag(flag)?;
+    }
+
+    for (key, value) in env {
+        if !is_valid_env_key(key) {
+            return Err(LaunchSpecError::InvalidEnvKey { key: key.clone() });
+        }
+        let field_name = format!("env.{key}");
+        validate_template(&field_name, value, has_config_path)?;
+    }
+
+    for (idx, arg) in args.iter().enumerate() {
+        let field_name = format!("args[{idx}]");
+        validate_template(&field_name, arg, has_config_path)?;
+    }
+
+    for token in plain_args {
+        validate_plain_arg(token)?;
+    }
+
+    Ok(())
+}
+
 impl AgentLaunchSpec {
     pub fn validate(&self) -> Result<(), LaunchSpecError> {
-        let has_config_path = self.config_path.as_deref().is_some_and(|p| !p.is_empty());
-
-        if let Some(path) = &self.config_path {
-            validate_config_path(path)?;
-        }
-
-        if let Some(field) = &self.model_field {
-            validate_model_field(field)?;
-        }
-
-        if let Some(flag) = &self.model_flag {
-            validate_model_flag(flag)?;
-        }
-
-        for (key, value) in &self.env {
-            if !is_valid_env_key(key) {
-                return Err(LaunchSpecError::InvalidEnvKey { key: key.clone() });
-            }
-            let field_name = format!("env.{key}");
-            validate_template(&field_name, value, has_config_path)?;
-        }
-
-        for (idx, arg) in self.args.iter().enumerate() {
-            let field_name = format!("args[{idx}]");
-            validate_template(&field_name, arg, has_config_path)?;
-        }
-
-        for token in &self.plain_args {
-            validate_plain_arg(token)?;
-        }
-
-        Ok(())
+        validate_spec_fields(
+            self.config_path.as_deref(),
+            self.model_field.as_deref(),
+            self.model_flag.as_deref(),
+            &self.env,
+            &self.args,
+            &self.plain_args,
+        )
     }
 
     pub fn uses_placeholder(&self, placeholder: &str) -> bool {
@@ -289,7 +307,14 @@ impl AgentLauncherEntry {
                 field: "agent_key_id".into(),
             });
         }
-        self.to_spec().validate()
+        validate_spec_fields(
+            self.config_path.as_deref(),
+            self.model_field.as_deref(),
+            self.model_flag.as_deref(),
+            &self.env,
+            &self.args,
+            &self.plain_args,
+        )
     }
 }
 

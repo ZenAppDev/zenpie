@@ -194,7 +194,7 @@ impl Shared {
                     rec.state = match result {
                         Ok(()) => {
                             keep.insert(id.clone());
-                            let info = self.loader.loaded().into_iter().find(|l| &l.id == id);
+                            let info = self.loader.loaded_info(id);
                             let instantiated = info.as_ref().is_some_and(|l| l.instantiated);
                             if let Some(act) = action {
                                 if act == "reloaded" {
@@ -664,6 +664,9 @@ impl Shared {
             .reload(&dir, &c)
             .await
             .map_err(|e| GatewayError::Invalid(e.to_string()))?;
+        if let Some(rec) = lock(&self.plugins).get_mut(id) {
+            rec.state = PluginState::Active { instantiated: true };
+        }
         self.protocol.invalidate_cache();
         if is_observer {
             self.pipeline.reconcile_observers(self).await;

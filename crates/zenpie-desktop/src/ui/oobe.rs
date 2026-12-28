@@ -86,7 +86,7 @@ impl ShellView {
     pub(in crate::ui) fn oobe_overlay(&mut self, ui: &mut Ui<'_>) {
         let visible = self.oobe_visible();
         let shown = modal_progress(ui, "oobe-shown", visible, self.reduce_motion);
-        if !visible || shown <= 0.01 {
+        if shown <= 0.01 {
             return;
         }
         let p = *self.palette();

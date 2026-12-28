@@ -59,13 +59,6 @@ pub(super) fn reconcile_model_protocols(
     }
 }
 
-pub(crate) fn fallback_reasoning_efforts(
-    _protocols: &[String],
-    _capabilities: &Option<Value>,
-) -> Vec<String> {
-    Vec::new()
-}
-
 pub(super) fn sanitize_item_schema(item: &mut ProviderModelItem, fallback_protocols: &[String]) {
     reconcile_model_protocols(
         &mut item.protocols,
@@ -84,12 +77,7 @@ pub(super) fn sanitize_item_schema(item: &mut ProviderModelItem, fallback_protoc
         item.default_reasoning_effort = None;
         return;
     }
-    let existing = normalize_effort_list(&item.reasoning_efforts);
-    if existing.is_empty() {
-        item.reasoning_efforts = fallback_reasoning_efforts(protos, &item.capabilities);
-    } else {
-        item.reasoning_efforts = existing;
-    }
+    item.reasoning_efforts = normalize_effort_list(&item.reasoning_efforts);
     if item.reasoning_efforts.is_empty() {
         item.default_reasoning_effort = None;
     } else {

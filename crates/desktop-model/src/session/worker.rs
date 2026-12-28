@@ -176,7 +176,7 @@ impl WorkspaceRuntime {
         }
     }
 
-    fn abort_pending_tasks(&mut self) {
+    pub(super) fn abort_pending_tasks(&mut self) {
         if let Some(h) = self.pending_switch_task.take() {
             h.abort();
         }
@@ -290,6 +290,8 @@ impl WorkspaceRuntime {
         self.abort_pending_tasks();
         let next_gen = self.workspace_gen.fetch_add(1, Ordering::AcqRel) + 1;
         self.last_applied_revision.store(0, Ordering::Release);
+        super::runtime_views::reset_active_usage_queries();
+        super::quota_cache::clear_quota_entries();
         self.sse_debounce_at = None;
         self.pending_full_refresh = None;
         self.last_monitor_at = None;
@@ -526,7 +528,7 @@ pub async fn run(
         tokio::select! {
             _ = tx.closed() => break,
             Some(bg_msg) = bg_rx.recv() => match bg_msg {
-                BgWorkerMsg::BootstrapFinished { ws_gen, remote_id, health, revision, active_inflight, notice, error }
+                BgWorkerMsg::BootstrapFinished { ws_gen, remote_id, health, safe_mode, revision, active_inflight, notice, error }
                     if ws_gen == rt.current_gen() =>
                 {
                     rt.pending_switch_task = None;
@@ -539,7 +541,7 @@ pub async fn run(
                     if let Some(id) = remote_id {
                         rt.remote_health.insert(id, health);
                     } else if health.online {
-                        rt.local_connection = InstanceConnectionState::Running;
+                        rt.local_connection = InstanceConnectionState::from_safe_mode(safe_mode);
                         if let Some(v) = health.version { rt.local_version = Some(v); }
                     }
                     rt.emit_workspace_state(tx);
@@ -557,6 +559,9 @@ pub async fn run(
                 BgWorkerMsg::MonitorFinished { ws_gen, active_inflight } if ws_gen == rt.current_gen() => {
                     rt.pending_monitor_task = None;
                     if let Some(ids) = active_inflight { active_inflight_ids = ids; }
+                }
+                BgWorkerMsg::InFlightReconciled { ws_gen, active_inflight } if ws_gen == rt.current_gen() => {
+                    active_inflight_ids = active_inflight;
                 }
                 BgWorkerMsg::FullRefreshFinished { ws_gen, managed_nodes, local_peers, error }
                     if ws_gen == rt.current_gen() =>
@@ -596,7 +601,7 @@ pub async fn run(
                                 let mut ids = BTreeSet::new();
                                 super::runtime_views::reconcile_inflight_snapshot(&admin, &mut ids, &tx_c).await;
                                 if wgen.load(Ordering::Acquire) == ws_gen {
-                                    let _ = bg_tx.send(BgWorkerMsg::MonitorFinished { ws_gen, active_inflight: Some(ids) });
+                                    let _ = bg_tx.send(BgWorkerMsg::InFlightReconciled { ws_gen, active_inflight: ids });
                                 }
                             });
                         }

@@ -1,4 +1,4 @@
-pub mod path;
+pub use desktop_model::viewmodels::svg_path as path;
 
 use self::path::{PathData, PathSeg, parse_path_d, parse_points_list};
 use super::components::c;
@@ -904,58 +904,54 @@ fn apply_single_style_with_gradients(
     if val.is_empty() || val.eq_ignore_ascii_case("inherit") {
         return;
     }
-    let k = key.to_ascii_lowercase();
-    let v = val.to_ascii_lowercase();
-    match k.as_str() {
-        "fill" => {
-            if let Some(p) = parse_paint_with_gradients(val, gradient_ids) {
-                style.fill = p;
-            }
+    if key.eq_ignore_ascii_case("fill") {
+        if let Some(p) = parse_paint_with_gradients(val, gradient_ids) {
+            style.fill = p;
         }
-        "fill-opacity" => {
-            if let Some(o) = parse_opacity(val) {
-                style.fill_opacity = o;
-            }
+    } else if key.eq_ignore_ascii_case("fill-opacity") {
+        if let Some(o) = parse_opacity(val) {
+            style.fill_opacity = o;
         }
-        "fill-rule" => match v.as_str() {
-            "evenodd" => style.fill_rule = FillRule::EvenOdd,
-            "nonzero" => style.fill_rule = FillRule::NonZero,
-            _ => {}
-        },
-        "stroke" => {
-            if let Some(p) = parse_paint_with_gradients(val, gradient_ids) {
-                style.stroke = p;
-            }
+    } else if key.eq_ignore_ascii_case("fill-rule") {
+        if val.eq_ignore_ascii_case("evenodd") {
+            style.fill_rule = FillRule::EvenOdd;
+        } else if val.eq_ignore_ascii_case("nonzero") {
+            style.fill_rule = FillRule::NonZero;
         }
-        "stroke-opacity" => {
-            if let Some(o) = parse_opacity(val) {
-                style.stroke_opacity = o;
-            }
+    } else if key.eq_ignore_ascii_case("stroke") {
+        if let Some(p) = parse_paint_with_gradients(val, gradient_ids) {
+            style.stroke = p;
         }
-        "stroke-width" => {
-            if let Some(w) = parse_length(val) {
-                style.stroke_width = w.max(0.0);
-            }
+    } else if key.eq_ignore_ascii_case("stroke-opacity") {
+        if let Some(o) = parse_opacity(val) {
+            style.stroke_opacity = o;
         }
-        "stroke-linecap" => match v.as_str() {
-            "round" => style.stroke_linecap = LineCap::Round,
-            "square" => style.stroke_linecap = LineCap::Square,
-            "butt" => style.stroke_linecap = LineCap::Butt,
-            _ => {}
-        },
-        "stroke-linejoin" => match v.as_str() {
-            "round" => style.stroke_linejoin = LineJoin::Round,
-            "bevel" => style.stroke_linejoin = LineJoin::Bevel,
-            "miter" => style.stroke_linejoin = LineJoin::Miter,
-            _ => {}
-        },
-        "opacity" => {
-            if let Some(o) = parse_opacity(val) {
-                style.opacity = (style.opacity * o).clamp(0.0, 1.0);
-            }
+    } else if key.eq_ignore_ascii_case("stroke-width") {
+        if let Some(w) = parse_length(val) {
+            style.stroke_width = w.max(0.0);
         }
-        "transform" => style.transform = style.transform * parse_transform_list(val),
-        _ => {}
+    } else if key.eq_ignore_ascii_case("stroke-linecap") {
+        if val.eq_ignore_ascii_case("round") {
+            style.stroke_linecap = LineCap::Round;
+        } else if val.eq_ignore_ascii_case("square") {
+            style.stroke_linecap = LineCap::Square;
+        } else if val.eq_ignore_ascii_case("butt") {
+            style.stroke_linecap = LineCap::Butt;
+        }
+    } else if key.eq_ignore_ascii_case("stroke-linejoin") {
+        if val.eq_ignore_ascii_case("round") {
+            style.stroke_linejoin = LineJoin::Round;
+        } else if val.eq_ignore_ascii_case("bevel") {
+            style.stroke_linejoin = LineJoin::Bevel;
+        } else if val.eq_ignore_ascii_case("miter") {
+            style.stroke_linejoin = LineJoin::Miter;
+        }
+    } else if key.eq_ignore_ascii_case("opacity") {
+        if let Some(o) = parse_opacity(val) {
+            style.opacity = (style.opacity * o).clamp(0.0, 1.0);
+        }
+    } else if key.eq_ignore_ascii_case("transform") {
+        style.transform = style.transform * parse_transform_list(val);
     }
 }
 

@@ -339,6 +339,7 @@ async fn proxy_inner(
             mw_rewrote_request,
             orig_model: orig_model.as_deref(),
             pre_parsed_request,
+            req_t0,
             tb,
         },
         Some(&guard),
@@ -533,6 +534,7 @@ pub(super) struct ProxyDispatchArgs<'a> {
     pub(super) mw_rewrote_request: bool,
     pub(super) orig_model: Option<&'a str>,
     pub(super) pre_parsed_request: Option<super::request_meta::InboundRequestMeta>,
+    pub(super) req_t0: Instant,
     pub(super) tb: &'a mut TraceBuilder,
 }
 
@@ -561,6 +563,7 @@ pub(super) struct DispatchState<'a> {
     pub(super) request_meta: super::request_meta::InboundRequestMeta,
     pub(super) raw_body_model: Option<String>,
     pub(super) is_recursive_search: bool,
+    pub(super) can_emulate_ws: Option<bool>,
     pub(super) needs_synthetic_search_sanitize: bool,
     pub(super) inbound_web_search: Option<web_search::InboundWebSearchInfo>,
     pub(super) inbound_effort: Option<String>,
@@ -568,11 +571,13 @@ pub(super) struct DispatchState<'a> {
     pub(super) protocol: &'a InboundProtocol,
     pub(super) protocol_str: &'a str,
     pub(super) translatable_protocols: Vec<String>,
+    pub(super) all_auth_headers: Vec<String>,
     pub(super) path: &'a str,
     pub(super) path_target: Option<&'a PathModelTarget>,
     pub(super) model: String,
     pub(super) stream: bool,
     pub(super) forward: Vec<Value>,
+    pub(super) req_t0: Instant,
     pub(super) ctx: CallContext,
     pub(super) outcome_session: OutcomeSession,
     pub(super) last: Option<PipelineResponse>,
@@ -586,6 +591,13 @@ pub(super) struct DispatchState<'a> {
 }
 
 impl DispatchState<'_> {
+    pub(super) fn remaining_budget(&self) -> std::time::Duration {
+        self.fed
+            .budget
+            .saturating_sub(self.req_t0.elapsed())
+            .max(std::time::Duration::from_secs(1))
+    }
+
     pub(super) fn mark_private(&mut self, is_private: bool) {
         if is_private {
             self.attempted_private_zone = true;
@@ -831,6 +843,12 @@ pub(super) async fn report_candidate_retry_status(
     state.had_affinity_breaking_failure = true;
     state.mark_private(is_private);
     state.tb.hop(hop);
+    state.last = Some(pipeline_error_for(
+        state.protocol,
+        StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+        "upstream_error",
+        format!("{detail_prefix} {status}"),
+    ));
     report_outcome(
         &state.s,
         candidate,
@@ -903,10 +921,7 @@ pub(super) fn finish_warning_headers(
     attach_warning_header(headers, base, expose);
 }
 
-pub(super) fn parse_provider_body_parts(
-    out: &CallOutputAlias,
-    resp: &mut Value,
-) -> (u16, u32, Vec<Value>) {
+pub(super) fn parse_provider_body_parts(resp: &mut Value) -> (u16, u32, Vec<Value>) {
     let status = resp
         .get("status")
         .and_then(Value::as_u64)
@@ -922,7 +937,6 @@ pub(super) fn parse_provider_body_parts(
         .and_then(Value::as_array_mut)
         .map(std::mem::take)
         .unwrap_or_default();
-    let _ = out;
     (status, handle, headers)
 }
 
@@ -949,6 +963,7 @@ async fn proxy_dispatch_with_guard(
         mw_rewrote_request,
         orig_model,
         pre_parsed_request,
+        req_t0,
         tb,
     } = args;
     let cfg_snapshot = s.config();
@@ -961,26 +976,36 @@ async fn proxy_dispatch_with_guard(
 
     let (request_meta, raw_body_model_owned, envelope_stream) =
         if is_passthrough && is_multipart_content_type(headers) {
-            (
-                super::request_meta::InboundRequestMeta::default(),
-                extract_multipart_model(headers, body),
-                false,
-            )
-        } else if is_passthrough {
-            let Ok(env) = zenpie_x::json::from_slice::<InboundEnvelope<'_>>(body) else {
-                return (
-                    pipeline_error_for(
-                        protocol,
-                        StatusCode::BAD_REQUEST,
-                        "invalid_request",
-                        "请求体必须是 JSON 对象",
-                    ),
-                    default_meta,
-                );
+            let model = if !mw_rewrote_request {
+                orig_model.map(str::to_string)
+            } else {
+                extract_multipart_model(headers, body)
             };
             (
                 super::request_meta::InboundRequestMeta::default(),
-                env.model.map(std::borrow::Cow::into_owned),
+                model,
+                false,
+            )
+        } else if is_passthrough {
+            let model = if !mw_rewrote_request && let Some(m) = orig_model {
+                Some(m.to_string())
+            } else {
+                let Ok(env) = zenpie_x::json::from_slice::<InboundEnvelope<'_>>(body) else {
+                    return (
+                        pipeline_error_for(
+                            protocol,
+                            StatusCode::BAD_REQUEST,
+                            "invalid_request",
+                            "请求体必须是 JSON 对象",
+                        ),
+                        default_meta,
+                    );
+                };
+                env.model.map(std::borrow::Cow::into_owned)
+            };
+            (
+                super::request_meta::InboundRequestMeta::default(),
+                model,
                 false,
             )
         } else {
@@ -1027,7 +1052,8 @@ async fn proxy_dispatch_with_guard(
     };
     tb.trace.model = Some(model.clone()).filter(|m| !m.is_empty());
     let mw_changed_model = mw_rewrote_request && orig_model.map(str::trim) != Some(model.trim());
-    if !caller.models.is_empty() && !caller.models.iter().any(|m| m == &model) {
+    let bare_model = model.split_once('/').map_or(model.as_str(), |(_, b)| b);
+    if !caller.allows_model(&model, bare_model) {
         let code = if mw_changed_model {
             "scope_violation"
         } else {
@@ -1409,6 +1435,7 @@ async fn proxy_dispatch_with_guard(
         request_meta,
         raw_body_model: raw_body_model_owned,
         is_recursive_search,
+        can_emulate_ws: None,
         needs_synthetic_search_sanitize,
         inbound_web_search,
         inbound_effort,
@@ -1416,11 +1443,13 @@ async fn proxy_dispatch_with_guard(
         protocol,
         protocol_str,
         translatable_protocols,
+        all_auth_headers: compiled_table.all_auth_headers.clone(),
         path,
         path_target,
         model: model.clone(),
         stream,
         forward,
+        req_t0,
         ctx: inspect_ctx,
         outcome_session,
         last: None,

@@ -266,7 +266,7 @@ async fn launch_cmd(
     let agent_id = labels::canonical_agent_key(&plugin_id);
     let display_name = labels::resolve_agent_label(&plugin_id);
     let exe = std::env::current_exe().ok();
-    let in_path = super::system::cli_install::inspect(&s.dirs).dir_in_path;
+    let in_path = super::system::cli_install::inspect().dir_in_path;
     let command = build_manual_launch_command(ManualLaunchCommandInput {
         agent_id: &agent_id,
         zenpie_exe: exe.as_deref(),

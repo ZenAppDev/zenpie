@@ -61,7 +61,7 @@ pub(super) fn ota_download_progress(
     {
         return (downloaded_bytes, total_bytes);
     }
-    if status.downloaded_bytes > 0 {
+    if status.downloaded_bytes > 0 && status.offer.as_ref().is_some_and(|o| o.version == version) {
         (status.downloaded_bytes, status.total_bytes)
     } else {
         (0, None)
@@ -127,6 +127,14 @@ pub(super) fn topbar_update_pill(
                     Status::Idle,
                     true,
                     format!("正在后台下载 ZenPie v{version}"),
+                ));
+            }
+            UpdateState::Applying { version } => {
+                return Some(TopbarUpdatePill::new(
+                    "正在重启更新…",
+                    Status::Warn,
+                    true,
+                    format!("正在应用 ZenPie v{version} 更新并重启"),
                 ));
             }
             UpdateState::Available(offer) => {
@@ -580,6 +588,13 @@ impl ShellView {
                                         close_now |= ui.button("稍后").outline().clicked();
                                     });
                                 }
+                                UpdateState::Applying { version } => status_line(
+                                    ui,
+                                    &p,
+                                    Status::Warn,
+                                    p.text_primary,
+                                    format!("正在应用 ZenPie v{version} 更新并重启，请稍候…"),
+                                ),
                                 UpdateState::Checking => status_line(
                                     ui,
                                     &p,

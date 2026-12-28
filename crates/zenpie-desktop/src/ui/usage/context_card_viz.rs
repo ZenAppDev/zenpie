@@ -48,7 +48,6 @@ pub fn context_health(used: u64, window: u64) -> (Status, &'static str, f32) {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreemapTile {
     pub kind: String,
-    pub tokens: u64,
     pub share_pct: f32,
     pub rect: Rect,
     pub is_free: bool,
@@ -68,7 +67,6 @@ pub fn layout_squarified_treemap(
     if total_used == 0 {
         return vec![TreemapTile {
             kind: "free".into(),
-            tokens: context_window.unwrap_or(0),
             share_pct: 100.0,
             rect: bounds,
             is_free: true,
@@ -118,7 +116,6 @@ pub fn layout_squarified_treemap(
     {
         tiles.push(TreemapTile {
             kind: "free".into(),
-            tokens: free_tokens,
             share_pct: (free_tokens as f32 / window as f32) * 100.0,
             rect: fr,
             is_free: true,
@@ -183,7 +180,6 @@ pub fn squarify_into(
             };
             out.push(TreemapTile {
                 kind: part.kind.clone(),
-                tokens: part.tokens,
                 share_pct: (part.tokens as f32 / total_used.max(1) as f32) * 100.0,
                 rect,
                 is_free: false,

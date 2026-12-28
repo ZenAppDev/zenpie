@@ -201,6 +201,14 @@ impl App for DesktopApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
         if !self.waker_wired {
             self.waker_wired = true;
+            if !self.demo
+                && let Some(dirs) = self.dirs.as_ref()
+            {
+                let _ = zenpie_x::ota::PendingHealth::confirm_healthy(
+                    &dirs.data,
+                    env!("CARGO_PKG_VERSION"),
+                );
+            }
             let waker = app.waker();
             if let Ok(mut guard) = self.waker_slot.write() {
                 *guard = Some(waker.clone());
@@ -270,6 +278,8 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
 
     super::register_memory_hooks();
     win_window::register_backdrop_hook();
+    #[cfg(windows)]
+    win_shell::register_backends();
 
     let resolved_dirs = match home.as_deref() {
         Some(h) => Some(zenpie_x::dirs::Dirs::under(h)),
@@ -314,8 +324,6 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
         && let Some(dirs) = resolved_dirs.as_ref()
     {
         let _ = dirs.ensure();
-        let _ =
-            zenpie_x::ota::PendingHealth::confirm_healthy(&dirs.data, env!("CARGO_PKG_VERSION"));
         if !desktop_model::updater::DesktopUpdater::auto_disabled()
             && let Ok(exe) = std::env::current_exe()
         {
@@ -389,7 +397,7 @@ pub(crate) fn run_gui(home: Option<PathBuf>, args: GuiArgs) -> ExitCode {
         initial_page,
         initial_drawer: args.drawer,
         initial_agent: args.agent.clone(),
-        initial_trace: args.trace.clone(),
+        initial_trace: args.trace,
         shell: None,
         gui_cmd_rx,
         exit_after_done,

@@ -32,8 +32,9 @@ use self::config_routes::{
     usage_list_traces, usage_summary, usage_trace_detail, usage_trace_preview,
 };
 pub(crate) use self::keys::{
-    ApiKeySpec, create_admin_key, create_api_key, delete_admin_key, delete_api_key,
-    finish_provider_inner, generate_pkce_s256, pool_key_statuses,
+    ApiKeySpec, bootstrap_initial_key_records, create_admin_key, create_api_key, delete_admin_key,
+    delete_api_key, finish_provider_inner, generate_pkce_s256, pool_key_statuses, rotate_admin_key,
+    rotate_api_key,
 };
 use self::keys::{
     add_admin_key, add_api_key, add_pool_key, authorize, finish, keypools, list_admin_keys,

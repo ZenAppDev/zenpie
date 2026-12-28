@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 
-mod auth;
 mod error;
 mod launch;
 mod layout;
@@ -10,9 +9,6 @@ mod setting;
 mod sync;
 pub mod validate;
 
-pub use auth::{
-    HostPkceSpec, LocalImportCompanion, LocalImportSource, LocalImportSpec, LocalImportSqliteKv,
-};
 pub use error::UiDeclError;
 pub use launch::{
     ALLOWED_LAUNCH_PLACEHOLDERS, AgentLaunchSpec, AgentLauncherEntry, AgentLaunchersFile,
@@ -20,8 +16,6 @@ pub use launch::{
 };
 pub use layout::PageLayout;
 pub use node::{DeclNode, MAX_DEPTH, MAX_NODES};
-
-pub use node::DeclNode as Node;
 pub use schema::{
     ActionSpec, ActionStyle, ConfigSchema, FieldKind, FieldSpec, MAX_ACTIONS, MAX_CONFIG_FIELDS,
     MAX_STATUS_ITEMS, PluginUiDescribe, SelectOption, StatusItem, StatusTone, StatusView,

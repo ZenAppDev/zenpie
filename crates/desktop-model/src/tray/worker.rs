@@ -413,7 +413,7 @@ impl SyncWorker {
                     self.throttle.set_mode(TraySyncMode::Idle);
                     collect_allocator_memory();
                 } else {
-                    let was_idle = self.is_idle();
+                    let was_idle = self.throttle.mode() == TraySyncMode::Idle;
                     self.throttle.set_mode(TraySyncMode::Active);
                     if was_idle || self.store.read(|s| s.agents.is_empty()) {
                         if self.admin.is_none() && !self.user_paused {
@@ -607,7 +607,10 @@ impl SyncWorker {
                 .unwrap_or("idle")
                 .to_string();
 
-            if !matches!(kind.as_str(), "ready" | "available") {
+            if !matches!(
+                kind.as_str(),
+                "ready" | "available" | "downloading" | "applying"
+            ) {
                 match client.ota_check().await {
                     Ok(resp) => {
                         snap = resp.snapshot;
@@ -618,7 +621,10 @@ impl SyncWorker {
                             .and_then(zenpie_x::json::Value::as_str)
                             .unwrap_or("idle")
                             .to_string();
-                        if !matches!(kind.as_str(), "ready" | "available") {
+                        if !matches!(
+                            kind.as_str(),
+                            "ready" | "available" | "downloading" | "applying"
+                        ) {
                             let center = PluginCenter::new(client.clone());
                             let notice = match center.batch_update_unchanged_local().await {
                                 Ok(outcome) => format_tray_plugin_update_notice(&outcome),

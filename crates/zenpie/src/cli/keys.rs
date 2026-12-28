@@ -482,7 +482,7 @@ pub(super) fn resolve_display_host(bind_ip: IpAddr) -> String {
             .unwrap_or_default()
             .trim();
         if !cleaned.is_empty() {
-            if cleaned.contains(':') && !cleaned.starts_with('[') {
+            if cleaned.parse::<std::net::Ipv6Addr>().is_ok() {
                 return format!("[{cleaned}]");
             }
             return cleaned.to_string();

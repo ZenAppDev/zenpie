@@ -476,7 +476,7 @@ impl ActionTemplateInfo {
         let canonical_template = match base_tmpl {
             Some(base) => format!("{base}:{{action}}"),
             None => format!(
-                "{}{{model}}:{{action}}",
+                "{}/{{model}}:{{action}}",
                 spec.path_prefixes.first()?.trim_end_matches('/')
             ),
         };
@@ -574,7 +574,6 @@ pub(crate) fn normalize_endpoint_spec(mut spec: ProtocolEndpointSpec) -> Protoco
     spec.path = spec.path.trim().to_string();
     spec.stream_path = opt_trimmed(spec.stream_path);
     spec.path_prefixes = norm_vec(spec.path_prefixes, false);
-    spec.supported_api_aliases = norm_vec(spec.supported_api_aliases, true);
     spec.auth_headers = norm_vec(spec.auth_headers, true);
     spec.error_style = match ErrorStyle::parse(&spec.error_style) {
         ErrorStyle::GoogleRpc => "google_rpc",
@@ -632,7 +631,6 @@ fn merge_endpoint_specs(
             ex.allow_query_api_key |= norm.allow_query_api_key;
             push_unique_str(&mut ex.aliases, norm.aliases);
             push_unique_str(&mut ex.path_prefixes, norm.path_prefixes);
-            push_unique_str(&mut ex.supported_api_aliases, norm.supported_api_aliases);
             push_unique_str(&mut ex.auth_headers, norm.auth_headers);
         } else {
             out.push(norm);

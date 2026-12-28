@@ -8,7 +8,6 @@ use crate::ui::components::{
     empty_state_card, info_pill, label, scroll_column, status_pill, subtle_pill, tonal_section,
     weight,
 };
-use crate::ui::hub_drawer::HubStream;
 use crate::ui::motion::mount_gated_skeleton_cards;
 use cpui::Ui;
 use cpui_icons::IconName;
@@ -20,7 +19,7 @@ use desktop_model::matrix::catalog::{
 };
 use desktop_model::matrix::paste::looks_like_paste_shortcut;
 use desktop_model::pages::Status;
-use desktop_model::session::PendingReply;
+use desktop_model::session::{HubStream, PendingReply};
 use desktop_model::tokens::{Palette, size, type_scale};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -41,8 +40,7 @@ pub struct RepoSelectionModalState {
     pub error: Option<String>,
 }
 
-pub enum SkillsHubOp {
-    Search { query_is_empty: bool },
+pub enum SkillsActionOp {
     Discover { installed: BTreeSet<String> },
     Review { item_key: String },
     Confirm,
@@ -63,11 +61,18 @@ pub struct SkillsDirectoryState {
     pub modal: Option<RepoSelectionModalState>,
     pub notice: Option<String>,
     pub error: Option<String>,
-    pub active_stream: Option<(SkillsHubOp, HubStream)>,
+    pub search_stream: Option<(bool, HubStream)>,
+    pub action_stream: Option<(SkillsActionOp, HubStream)>,
     pub batch_install_rx: Option<PendingReply<Result<SkillsBatchInstallResponse, String>>>,
 }
 
 impl SkillsDirectoryState {
+    pub fn has_pending_stream(&self) -> bool {
+        self.search_stream.is_some()
+            || self.action_stream.is_some()
+            || self.batch_install_rx.is_some()
+    }
+
     pub fn installed_skill_ids(props: &WorkbenchProps) -> BTreeSet<String> {
         props.rows.iter().map(|r| r.assignment.id.clone()).collect()
     }
@@ -78,9 +83,9 @@ impl SkillsDirectoryState {
         let query_is_empty = query.is_empty();
         self.loading = true;
         self.error = None;
-        match HubStream::send(&props.tx, Request::SkillsSearch { query, force }) {
+        match props.tx.hub(Request::SkillsSearch { query, force }) {
             Ok(stream) => {
-                self.active_stream = Some((SkillsHubOp::Search { query_is_empty }, stream));
+                self.search_stream = Some((query_is_empty, stream));
             }
             Err(err) => {
                 self.loading = false;
@@ -140,7 +145,48 @@ impl SkillsDirectoryState {
             }
         }
 
-        let Some((op, stream)) = self.active_stream.take() else {
+        if let Some((query_is_empty, stream)) = self.search_stream.take() {
+            let (events, disconnected) = stream.drain();
+            let mut finished = false;
+            for (done, res) in events {
+                if done {
+                    finished = true;
+                }
+                self.loading = !done;
+                match res {
+                    Ok(Response::SkillsPage(Some(page))) => {
+                        self.raw_hits = if query_is_empty && page.data.is_empty() {
+                            default_curated_skill_hits(&props.skills_curated_meta)
+                        } else {
+                            page.data
+                        };
+                        self.fetched_at = (page.fetched_at > 0).then_some(page.fetched_at);
+                        self.offline = page.offline;
+                    }
+                    Ok(Response::SkillsPage(None)) if done => {
+                        if query_is_empty {
+                            self.raw_hits = default_curated_skill_hits(&props.skills_curated_meta);
+                        } else {
+                            self.raw_hits.clear();
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        if query_is_empty && self.raw_hits.is_empty() {
+                            self.raw_hits = default_curated_skill_hits(&props.skills_curated_meta);
+                        }
+                        self.error = Some(err);
+                    }
+                }
+            }
+            if !finished && !disconnected {
+                self.search_stream = Some((query_is_empty, stream));
+            } else if disconnected && !finished {
+                self.loading = false;
+            }
+        }
+
+        let Some((op, stream)) = self.action_stream.take() else {
             return;
         };
         let (events, disconnected) = stream.drain();
@@ -152,37 +198,7 @@ impl SkillsDirectoryState {
                 finished = true;
             }
             match &op {
-                SkillsHubOp::Search { query_is_empty } => {
-                    self.loading = !done;
-                    match res {
-                        Ok(Response::SkillsPage(Some(page))) => {
-                            self.raw_hits = if *query_is_empty && page.data.is_empty() {
-                                default_curated_skill_hits(&props.skills_curated_meta)
-                            } else {
-                                page.data
-                            };
-                            self.fetched_at = (page.fetched_at > 0).then_some(page.fetched_at);
-                            self.offline = page.offline;
-                        }
-                        Ok(Response::SkillsPage(None)) if done => {
-                            if *query_is_empty {
-                                self.raw_hits =
-                                    default_curated_skill_hits(&props.skills_curated_meta);
-                            } else {
-                                self.raw_hits.clear();
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(err) => {
-                            if *query_is_empty && self.raw_hits.is_empty() {
-                                self.raw_hits =
-                                    default_curated_skill_hits(&props.skills_curated_meta);
-                            }
-                            self.error = Some(err);
-                        }
-                    }
-                }
-                SkillsHubOp::Discover { installed } => {
+                SkillsActionOp::Discover { installed } => {
                     if let Some(modal) = &mut self.modal {
                         if done {
                             modal.busy = false;
@@ -250,7 +266,7 @@ impl SkillsDirectoryState {
                         }
                     }
                 }
-                SkillsHubOp::Review { item_key } => {
+                SkillsActionOp::Review { item_key } => {
                     if let Some(modal) = &mut self.modal {
                         if done {
                             modal.busy = false;
@@ -264,7 +280,7 @@ impl SkillsDirectoryState {
                         }
                     }
                 }
-                SkillsHubOp::Confirm => {
+                SkillsActionOp::Confirm => {
                     if let Some(modal) = &mut self.modal
                         && done
                     {
@@ -289,13 +305,13 @@ impl SkillsDirectoryState {
         }
 
         if !finished && !disconnected {
-            self.active_stream = Some((op, stream));
-        } else if disconnected && !finished {
-            self.loading = false;
-            if let Some(modal) = &mut self.modal {
-                modal.busy = false;
-                modal.installing = false;
-            }
+            self.action_stream = Some((op, stream));
+        } else if disconnected
+            && !finished
+            && let Some(modal) = &mut self.modal
+        {
+            modal.busy = false;
+            modal.installing = false;
         }
 
         if let Some((repo, target_id)) = auto_review {

@@ -10,6 +10,7 @@ use zenpie_api::json::{Map, Value, json};
 use zenpie_decl::FieldSpec;
 
 pub struct SecretRowDraft {
+    pub uid: u64,
     pub name: String,
     pub secret: String,
     pub bearer: bool,
@@ -127,11 +128,12 @@ pub fn build_mcp_edit_payload(
     if !is_stdio && auth_mode == "oauth" {
         if oauth_secret.clear {
             values.insert("clear_oauth_client_secret".into(), json!(true));
+            return Ok((values, Vec::new()));
         }
         let mut secrets = Vec::new();
         let trimmed = oauth_secret.secret.trim();
         let has_existing = server.oauth.as_ref().is_some_and(|o| o.has_client_secret);
-        if !trimmed.is_empty() || (has_existing && !oauth_secret.clear) {
+        if !trimmed.is_empty() || has_existing {
             secrets.push(PreparedMcpSecret {
                 kind: "oauth_client_secret".into(),
                 name: "oauth_client_secret".into(),

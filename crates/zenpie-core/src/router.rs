@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use deser::{Deserialize, Serialize};
-use zenpie_x::json::{Map, Value, json};
+use zenpie_x::json::{Value, json};
 
 pub use zenpie_x::protocol::{
     CHAT_PROTOCOLS, PASSTHROUGH_PROTOCOLS, STANDARD_PROTOCOLS, is_chat_protocol,
@@ -222,44 +222,63 @@ impl RouterConfig {
     }
 
     pub fn to_legacy_value(&self) -> Value {
-        let mut obj = Map::new();
-        obj.insert(
-            "routes".into(),
-            zenpie_x::json::to_value(&self.routes).unwrap_or_else(|_| json!([])),
-        );
-        obj.insert(
-            "aliases".into(),
-            zenpie_x::json::to_value(&self.aliases).unwrap_or_else(|_| json!({})),
-        );
-        if let Some(def) = &self.default_route {
-            obj.insert("default_route".into(), json!(def));
-        }
-        if !self.disabled_direct_models.is_empty() {
-            obj.insert(
-                "disabled_direct_models".into(),
-                zenpie_x::json::to_value(&self.disabled_direct_models)
-                    .unwrap_or_else(|_| json!([])),
-            );
-        }
-        if self.auto_group_models {
-            obj.insert("auto_group_models".into(), json!(true));
-        }
-        Value::Object(obj)
+        zenpie_x::json::to_value(self).unwrap_or_else(|_| json!({}))
     }
 
     pub(super) fn find_route(&self, name: &str) -> Option<&RouteGroupConfig> {
         self.routes.iter().find(|r| r.enabled && r.name == name)
     }
 
-    pub fn resolve_route_exact(&self, model: &str) -> Option<RouteGroupConfig> {
+    fn match_local_direct_candidates(&self, qualified: &str) -> Option<Vec<RouteCandidateConfig>> {
+        let (provider_prefix, upstream_model) = qualified.split_once('/')?;
+        if provider_prefix.is_empty()
+            || upstream_model.is_empty()
+            || self.is_direct_model_disabled(qualified)
+        {
+            return None;
+        }
+        let mut matched = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for r in self.routes.iter().filter(|r| r.enabled) {
+            for c in r.candidates.iter().filter(|c| c.enabled) {
+                if !c.is_peer()
+                    && c.provider.as_deref() == Some(provider_prefix)
+                    && c.model == upstream_model
+                {
+                    let key = (
+                        c.plugin.as_deref(),
+                        c.provider.as_deref(),
+                        c.pool.as_deref(),
+                        c.model.as_str(),
+                    );
+                    if seen.insert(key) {
+                        matched.push(c.clone());
+                    }
+                }
+            }
+        }
+        (!matched.is_empty()).then_some(matched)
+    }
+
+    pub fn resolve_route_exact(
+        &self,
+        model: &str,
+    ) -> Option<std::borrow::Cow<'_, RouteGroupConfig>> {
         if let Some(r) = self.find_route(model) {
-            return Some(r.clone());
+            return Some(std::borrow::Cow::Borrowed(r));
         }
         if let Some(target) = self.aliases.get(model) {
             if let Some(r) = self.find_route(target) {
                 let mut cloned = r.clone();
                 cloned.name = model.to_string();
-                return Some(cloned);
+                return Some(std::borrow::Cow::Owned(cloned));
+            }
+            if let Some(matched) = self.match_local_direct_candidates(target) {
+                return Some(std::borrow::Cow::Owned(RouteGroupConfig {
+                    name: model.to_string(),
+                    candidates: matched,
+                    ..Default::default()
+                }));
             }
             if let Some((peer, remote)) = target.split_once('/')
                 && !peer.is_empty()
@@ -268,7 +287,7 @@ impl RouterConfig {
                 if self.is_direct_model_disabled(target) {
                     return None;
                 }
-                return Some(RouteGroupConfig {
+                return Some(std::borrow::Cow::Owned(RouteGroupConfig {
                     name: model.to_string(),
                     candidates: vec![RouteCandidateConfig {
                         target: Some("peer".to_string()),
@@ -277,53 +296,25 @@ impl RouterConfig {
                         ..Default::default()
                     }],
                     ..Default::default()
-                });
+                }));
             }
         }
-        if let Some((provider_prefix, upstream_model)) = model.split_once('/')
-            && !provider_prefix.is_empty()
-            && !upstream_model.is_empty()
-        {
-            if self.is_direct_model_disabled(model) {
-                return None;
-            }
-            let mut matched = Vec::new();
-            let mut seen = Vec::new();
-            for r in self.routes.iter().filter(|r| r.enabled) {
-                for c in r.candidates.iter().filter(|c| c.enabled) {
-                    if !c.is_peer()
-                        && c.provider.as_deref() == Some(provider_prefix)
-                        && c.model == upstream_model
-                    {
-                        let key = (
-                            c.plugin.as_deref(),
-                            c.provider.as_deref(),
-                            c.pool.as_deref(),
-                            c.model.as_str(),
-                        );
-                        if !seen.contains(&key) {
-                            seen.push(key);
-                            matched.push(c.clone());
-                        }
-                    }
-                }
-            }
-            if !matched.is_empty() {
-                return Some(RouteGroupConfig {
-                    name: model.to_string(),
-                    candidates: matched,
-                    ..Default::default()
-                });
-            }
+        if let Some(matched) = self.match_local_direct_candidates(model) {
+            return Some(std::borrow::Cow::Owned(RouteGroupConfig {
+                name: model.to_string(),
+                candidates: matched,
+                ..Default::default()
+            }));
         }
         None
     }
 
-    pub fn resolve_route(&self, model: &str) -> Option<RouteGroupConfig> {
+    pub fn resolve_route(&self, model: &str) -> Option<std::borrow::Cow<'_, RouteGroupConfig>> {
         if let Some(r) = self.resolve_route_exact(model) {
             return Some(r);
         }
         let default_name = self.default_route.as_deref()?;
-        self.find_route(default_name).cloned()
+        self.find_route(default_name)
+            .map(std::borrow::Cow::Borrowed)
     }
 }

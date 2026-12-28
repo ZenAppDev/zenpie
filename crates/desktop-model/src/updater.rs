@@ -204,7 +204,15 @@ pub fn ota_snapshot_from_dto(dto: OtaSnapshotDto) -> super::session::OtaSnapshot
             })
         }
         Some("up_to_date") => UpdateState::UpToDate,
-        Some("applying") => UpdateState::Idle,
+        Some("applying") => {
+            let version = dto
+                .state
+                .get("version")
+                .and_then(zenpie_x::json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            UpdateState::Applying { version }
+        }
         Some("failed") => {
             let msg = dto
                 .state

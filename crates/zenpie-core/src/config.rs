@@ -203,6 +203,9 @@ impl PricingOverridesConfig {
         provider_id: Option<&str>,
         model_id: &str,
     ) -> Option<&zenpie_api::ModelPricing> {
+        if self.model_overrides.is_empty() {
+            return None;
+        }
         let model = model_id.trim();
         if model.is_empty() {
             return None;
@@ -397,6 +400,9 @@ impl GatewayConfig {
         plugin_id: &str,
         provider_id: &str,
     ) -> Option<String> {
+        if self.provider_protocols.is_empty() {
+            return None;
+        }
         let plugin = plugin_id.trim();
         let provider = provider_id.trim();
         if !plugin.is_empty() && !provider.is_empty() {
@@ -441,18 +447,14 @@ impl GatewayConfig {
 
     #[must_use]
     pub fn provider_custom_models(&self, plugin_id: &str, provider_id: &str) -> Vec<String> {
+        if self.provider_custom_models.is_empty() {
+            return Vec::new();
+        }
         let key = model_visibility_key(plugin_id, provider_id);
         let Some(raw) = self.provider_custom_models.get(&key) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
-        for item in raw {
-            let trimmed = item.trim();
-            if !trimmed.is_empty() && !out.iter().any(|s| s == trimmed) {
-                out.push(trimmed.to_string());
-            }
-        }
-        out
+        policy::clean_unique_strings(raw)
     }
 
     pub fn set_provider_custom_models(
@@ -462,13 +464,7 @@ impl GatewayConfig {
         models: Vec<String>,
     ) {
         let key = model_visibility_key(plugin_id, provider_id);
-        let mut clean = Vec::new();
-        for item in models {
-            let trimmed = item.trim();
-            if !trimmed.is_empty() && !clean.iter().any(|s| s == trimmed) {
-                clean.push(trimmed.to_string());
-            }
-        }
+        let clean = policy::clean_unique_strings(&models);
         if clean.is_empty() {
             self.provider_custom_models.remove(&key);
         } else {

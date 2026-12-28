@@ -43,6 +43,10 @@ fn needs_proactive_refresh(record: &Value, now: u64) -> bool {
     let Some(oauth) = record.get("oauth").and_then(Value::as_object) else {
         return false;
     };
+    let enabled = oauth
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let has_pool = oauth
         .get("pool")
         .and_then(Value::as_str)
@@ -54,7 +58,8 @@ fn needs_proactive_refresh(record: &Value, now: u64) -> bool {
     let dead = oauth.get("dead").and_then(Value::as_bool).unwrap_or(false);
     let expires_at = oauth.get("expires_at").and_then(Value::as_u64).unwrap_or(0);
     let retry_at = oauth.get("retry_at").and_then(Value::as_u64).unwrap_or(0);
-    has_pool
+    enabled
+        && has_pool
         && has_refresh
         && !dead
         && expires_at > 0
@@ -265,6 +270,7 @@ async fn refresh_server_single_flight(
                     "keypool.changed",
                     json!({"plugin": plugin_id, "pool": expected_pool}),
                 );
+                s.invalidate_mcp_catalog_cache();
             }
             false
         }
@@ -344,14 +350,43 @@ pub(crate) async fn try_refresh_after_401(
     refresh_server_single_flight(s, &plugin_id, server_id, stale_access_hash, true).await
 }
 
-pub(crate) async fn mark_oauth_rejected_dead(s: &Shared, server_id: &str) {
+fn current_pool_access_token_hash(
+    s: &Shared,
+    cfg: &zenpie_core::config::GatewayConfig,
+    plugin_id: &str,
+    pool: &str,
+) -> Option<String> {
+    let plain = cfg
+        .pool_keys(&s.key, plugin_id, pool)
+        .ok()?
+        .into_iter()
+        .next()?
+        .secret;
+    let raw_token = zenpie_x::json::from_str::<Value>(&plain)
+        .ok()
+        .and_then(|v| {
+            v.get("access_token")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or(plain);
+    let trimmed = raw_token.trim();
+    (!trimmed.is_empty()).then(|| zenpie_x::crypto::sha256_hex(trimmed.as_bytes()))
+}
+
+pub(crate) async fn mark_oauth_rejected_dead(
+    s: &Shared,
+    server_id: &str,
+    stale_access_hash: Option<&str>,
+) {
     let Some(plugin_id) = active_mcp_plugin_id(s) else {
         return;
     };
     let lock_arc = server_refresh_lock(s, &plugin_id, server_id);
     let _guard = lock_arc.lock().await;
 
-    let settings = s.config().settings(&plugin_id, MODULE);
+    let cfg = s.config();
+    let settings = cfg.settings(&plugin_id, MODULE);
     let Some(record) = find_server_record(&settings, server_id) else {
         return;
     };
@@ -378,6 +413,13 @@ pub(crate) async fn mark_oauth_rejected_dead(s: &Shared, server_id: &str) {
     else {
         return;
     };
+    if let Some(stale) = stale_access_hash.map(str::trim).filter(|h| !h.is_empty())
+        && let Some(cur_hash) = current_pool_access_token_hash(s, &cfg, &plugin_id, &pool)
+        && !cur_hash.eq_ignore_ascii_case(stale)
+    {
+        return;
+    }
+    drop(cfg);
     let guard = OAuthPatchGuard::ActiveSession {
         expected_url: &expected_url,
         expected_pool: &pool,
@@ -397,5 +439,6 @@ pub(crate) async fn mark_oauth_rejected_dead(s: &Shared, server_id: &str) {
             "keypool.changed",
             json!({"plugin": plugin_id, "pool": pool}),
         );
+        s.invalidate_mcp_catalog_cache();
     }
 }

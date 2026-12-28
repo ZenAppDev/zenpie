@@ -344,15 +344,39 @@ impl GatewayOtaManager {
         let Some(exe) = self.current_exe.clone() else {
             return Err(ota_err(OtaError::Io("无法定位当前程序路径".into())));
         };
-        let (manifest_path, mut manifest) = {
-            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(driver) = guard.driver.as_mut() else {
+        let (current_version, channel) = {
+            let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(driver) = guard.driver.as_ref() else {
                 return Err(ota_err(OtaError::Io("OTA 控制器未初始化".into())));
             };
-            let Some(prepared) = driver.verify_staged() else {
+            (
+                driver.config().current_version.clone(),
+                driver.config().channel,
+            )
+        };
+        let verify_data = self.dirs.data.clone();
+        let verify_exe = exe.clone();
+        let verified = tokio::task::spawn_blocking(move || {
+            zenpie_x::ota::OtaMachine::verify_staged_manifest(
+                &verify_data,
+                &current_version,
+                &verify_exe,
+                channel,
+            )
+        })
+        .await
+        .ok()
+        .flatten();
+        let (manifest_path, mut manifest) = match verified {
+            Some(prepared) => (prepared.manifest_path, prepared.manifest),
+            None => {
                 if !manual {
-                    driver.reload_from_disk();
-                    drop(guard);
+                    {
+                        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Some(driver) = guard.driver.as_mut() {
+                            driver.reload_from_disk();
+                        }
+                    }
                     self.emit_updated(shared);
                 }
                 return Err(AdminError::new(
@@ -360,8 +384,7 @@ impl GatewayOtaManager {
                     "not_ready",
                     "尚未准备好已验证的更新包",
                 ));
-            };
-            (prepared.manifest_path, prepared.manifest)
+            }
         };
         let relaunch_args = match relaunch_mode {
             Some("gui") => vec!["--gui".to_string()],
@@ -624,7 +647,6 @@ pub(crate) async fn background_ota_loop(shared: Arc<Shared>, mut shutdown: watch
                 run_auto_check_and_download(&shared).await;
             }
             _ = idle_tick.tick() => {
-                let prefs = shared.ota.sync_prefs_from_disk();
                 let (ready, can_attempt) = {
                     let guard = shared.ota.inner.lock().unwrap_or_else(PoisonError::into_inner);
                     let ready = guard
@@ -639,7 +661,11 @@ pub(crate) async fn background_ota_loop(shared: Arc<Shared>, mut shutdown: watch
                         .is_some_and(|v| guard.driver.as_ref().is_some_and(|d| d.can_auto_attempt(v)));
                     (ready, can_attempt)
                 };
-                if ready.is_none() || !can_attempt || !prefs.auto_apply_when_idle {
+                if ready.is_none() || !can_attempt {
+                    continue;
+                }
+                let prefs = shared.ota.sync_prefs_from_disk();
+                if !prefs.auto_apply_when_idle {
                     continue;
                 }
                 let ui_busy = if shared.local_host_enabled {

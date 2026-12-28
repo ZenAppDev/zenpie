@@ -4,11 +4,11 @@ use super::network_zone_text;
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, dot, empty_state_body, hairline_h, label, mask_account, mono_text,
-    padded_page, page_header_bar, scroll_column, segmented_control, status_color, surface_card,
-    weight,
+    padded_page, page_header_bar, row_b, row_m, scroll_column, segmented_control, status_color,
+    surface_card, weight,
 };
 use crate::ui::settings::remote_peers::drawer::{PeerDrawerRenderCtx, render_peer_sheet};
-use cpui::{Container, Ui};
+use cpui::Ui;
 use cpui_icons::IconName;
 use desktop_model::federation::{infer_network_zone, looks_like_pairing_uri, parse_connect_input};
 use desktop_model::pages::Status;
@@ -113,14 +113,6 @@ fn format_caps(counts: Option<(usize, usize)>, latency_ms: Option<u64>) -> Strin
         parts.push(format!("{ms} ms"));
     }
     parts.join(" · ")
-}
-
-fn row_b<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
-    ui.row().w_fill().items_center().justify_between().gap(gap)
-}
-
-fn row_m<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
-    ui.row().items_center().gap(gap)
 }
 
 impl PeerFormState {
@@ -616,7 +608,7 @@ impl ShellView {
                         .commands
                         .push(Command::SelectWorkspaceScope(WorkspaceTarget::Local));
                 }
-            } else {
+            } else if srv.manageable {
                 let offline = srv.online == Some(false);
                 let btn = ui.button(if offline { "重连" } else { "切换" }).outline();
                 let btn = if offline {

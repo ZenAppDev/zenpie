@@ -44,6 +44,17 @@ pub(in crate::gateway::inference) struct EmulateParams {
     pub(in crate::gateway::inference) target_telemetry_spec: Option<Arc<TelemetrySpec>>,
     pub(in crate::gateway::inference) upstream_served_model: ServedModelSlot,
     pub(in crate::gateway::inference) billing_usage: BillingUsageSlot,
+    pub(in crate::gateway::inference) req_t0: std::time::Instant,
+    pub(in crate::gateway::inference) budget: std::time::Duration,
+}
+
+impl EmulateParams {
+    fn remaining_timeout_ms(&self) -> u64 {
+        self.budget
+            .saturating_sub(self.req_t0.elapsed())
+            .max(std::time::Duration::from_secs(1))
+            .as_millis() as u64
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -157,6 +168,7 @@ async fn call_provider_round(
     let pool = params.pool.clone();
     let path = params.upstream_path.clone();
     let headers = params.headers_json.clone();
+    let timeout_ms = params.remaining_timeout_ms();
     let mut out = params
         .plugin
         .call_with_bodies(
@@ -168,7 +180,7 @@ async fn call_provider_round(
                 zenpie_x::json::to_vec(&json!({
                     "provider-id": provider,
                     "cred": {"pool": pool},
-                    "req": {"method": "POST", "url": path, "headers": headers, "body": h[0], "timeout-ms": 600_000},
+                    "req": {"method": "POST", "url": path, "headers": headers, "body": h[0], "timeout-ms": timeout_ms},
                 }))
                 .unwrap_or_default()
             },
@@ -422,7 +434,7 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
 ) -> Result<PipelineResponse, EmulateDispatchError> {
     let (status0, headers0, body0, hold0) =
         call_provider_round(&params, &params.round0_req_json).await?;
-    if (matches!(status0, 401 | 402 | 403 | 429) || status0 >= 500) && params.has_next {
+    if (matches!(status0, 401 | 402 | 403 | 404 | 429) || status0 >= 500) && params.has_next {
         return Err(EmulateDispatchError::RetryStatus(status0));
     }
     if status0 >= 400 {
@@ -453,11 +465,15 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
             HeaderValue::from_static("no-cache"),
         );
         tokio::spawn(async move {
-            let Some(outcome) =
-                run_emulated_rounds(&params, body0, hold0, max_rounds, Some(&tx)).await
-            else {
-                return;
-            };
+            let outcome =
+                match run_emulated_rounds(&params, body0, hold0, max_rounds, Some(&tx)).await {
+                    Ok(Some(outcome)) => outcome,
+                    Ok(None) => return,
+                    Err(pe) => {
+                        let _ = tx.send(Err(pe)).await;
+                        return;
+                    }
+                };
             outcome.publish_billing(&params.billing_usage);
             let client_usage = outcome.client_reported_usage();
             if let Some(st) = outcome.emitter_state.as_ref()
@@ -486,9 +502,14 @@ pub(in crate::gateway::inference) async fn execute_emulated_web_search(
         });
     }
 
-    let outcome = run_emulated_rounds(&params, body0, hold0, max_rounds, None)
-        .await
-        .unwrap_or_default();
+    let outcome = match run_emulated_rounds(&params, body0, hold0, max_rounds, None).await {
+        Ok(Some(o)) => o,
+        Ok(None) => EmulatedLoopOutcome::default(),
+        Err(pe) => {
+            let detail = pe.message.clone();
+            return Err(EmulateDispatchError::Plugin(pe, detail));
+        }
+    };
     outcome.publish_billing(&params.billing_usage);
     let client_usage = outcome.client_reported_usage();
     let json_body = if let Some(st) = outcome.emitter_state.as_ref()
@@ -576,7 +597,7 @@ async fn run_emulated_rounds(
     hold0: CallOutput,
     max_rounds: usize,
     stream_tx: Option<&tokio::sync::mpsc::Sender<Result<Bytes, PluginError>>>,
-) -> Option<EmulatedLoopOutcome> {
+) -> Result<Option<EmulatedLoopOutcome>, PluginError> {
     let mut outcome = EmulatedLoopOutcome::default();
     let mut req_json = params.round0_req_json.clone();
     let mut cur_body = body0;
@@ -584,7 +605,13 @@ async fn run_emulated_rounds(
     let mut searches_done = 0usize;
 
     for round in 0..=max_rounds + 1 {
-        let raw = cur_body.collect().await.unwrap_or_default();
+        let raw = match cur_body.collect().await {
+            Ok(bytes) => bytes,
+            Err(pe) => {
+                outcome.publish_billing(&params.billing_usage);
+                return Err(pe);
+            }
+        };
         if let Some(m) =
             extract_served_model_from_bytes(&raw, params.target_telemetry_spec.as_deref())
         {
@@ -620,7 +647,8 @@ async fn run_emulated_rounds(
         if let Some(tx) = stream_tx {
             for f in step.frames {
                 if tx.send(Ok(f.into())).await.is_err() {
-                    return None;
+                    outcome.publish_billing(&params.billing_usage);
+                    return Ok(None);
                 }
             }
         }
@@ -641,7 +669,8 @@ async fn run_emulated_rounds(
                 if let Some(tx) = stream_tx {
                     for f in tool_frames {
                         if tx.send(Ok(f.into())).await.is_err() {
-                            return None;
+                            outcome.publish_billing(&params.billing_usage);
+                            return Ok(None);
                         }
                     }
                 }
@@ -705,7 +734,8 @@ async fn run_emulated_rounds(
                 if let Some(tx) = stream_tx {
                     for f in search_frames {
                         if tx.send(Ok(f.into())).await.is_err() {
-                            return None;
+                            outcome.publish_billing(&params.billing_usage);
+                            return Ok(None);
                         }
                     }
                 }
@@ -749,9 +779,24 @@ async fn run_emulated_rounds(
                 cur_body = next_body;
                 _cur_hold = next_hold;
             }
-            _ => break,
+            Ok((st, _, _, _)) => {
+                outcome.publish_billing(&params.billing_usage);
+                return Err(PluginError::internal(format!(
+                    "emulated web search follow-up round returned HTTP {st}"
+                )));
+            }
+            Err(EmulateDispatchError::Plugin(pe, _)) => {
+                outcome.publish_billing(&params.billing_usage);
+                return Err(pe);
+            }
+            Err(EmulateDispatchError::RetryStatus(st)) => {
+                outcome.publish_billing(&params.billing_usage);
+                return Err(PluginError::internal(format!(
+                    "emulated web search follow-up round returned HTTP {st}"
+                )));
+            }
         }
     }
 
-    Some(outcome)
+    Ok(Some(outcome))
 }

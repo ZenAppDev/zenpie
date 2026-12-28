@@ -6,8 +6,8 @@ use zenpie_host::bus::CallContext;
 use zenpie_host::discovery::{self, InstallState};
 use zenpie_host::wasm::{FsLocalProbe, LocalProbe};
 use zenpie_host::{
-    Candidate, GateOutcome, HostPolicy, Manifest, PluginKind, ScanIndex, Slot, digest_dir,
-    digest_dir_cached, gate, read_plugin_icon_svg, scan_root,
+    Candidate, GateOutcome, Manifest, PluginKind, ScanIndex, Slot, digest_dir, digest_dir_cached,
+    gate, read_plugin_icon_svg, scan_root,
 };
 use zenpie_x::json::{Value, json};
 
@@ -191,7 +191,7 @@ impl LocalHost {
 
     pub async fn refresh(&self) -> Result<(), HostError> {
         let _serial = self.refresh_lock.lock().await;
-        let scan = scan_root(&self.plugins_dir(), &HostPolicy::default());
+        let scan = scan_root(&self.plugins_dir(), &self.host_policy);
         let scan_index_path = self.dirs.scan_index_path();
         let mut scan_index = ScanIndex::load(&scan_index_path);
         let mut scan_index_dirty = false;

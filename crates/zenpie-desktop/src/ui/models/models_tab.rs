@@ -1146,7 +1146,8 @@ impl ProviderModelsTabState {
                             }
                         }
                         if list_ctx.truncated
-                            || (self.show_all_models && total_groups > MAX_VISIBLE_MODEL_ROWS)
+                            || (self.show_all_models
+                                && list_ctx.rendered_rows > MAX_VISIBLE_MODEL_ROWS)
                         {
                             hairline_h(ui, p);
                             ui.row()

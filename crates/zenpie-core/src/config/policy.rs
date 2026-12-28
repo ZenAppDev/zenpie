@@ -39,7 +39,7 @@ pub struct ProviderModelSelection {
     pub disabled: Vec<String>,
 }
 
-fn clean_unique_strings(items: &[String]) -> Vec<String> {
+pub(super) fn clean_unique_strings(items: &[String]) -> Vec<String> {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut out = Vec::with_capacity(items.len());
     for item in items {

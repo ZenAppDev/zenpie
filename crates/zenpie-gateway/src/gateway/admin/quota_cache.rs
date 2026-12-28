@@ -19,6 +19,10 @@ const QUOTA_RATE_LIMIT_MAX_BACKOFF_STEPS: u32 = 4;
 
 pub(crate) type QuotaProviderKey = (String, String);
 
+type QuotaFetchFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = (ProviderQuotaEntry, Option<Option<u64>>)> + Send + 'a>,
+>;
+
 #[derive(Debug, Clone)]
 pub(crate) struct RateLimitedQuota {
     pub key: QuotaProviderKey,
@@ -244,8 +248,19 @@ impl ProviderQuotaCache {
     ) -> ProviderQuotaEntry
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = (ProviderQuotaEntry, Option<Option<u64>>)>,
+        Fut: std::future::Future<Output = (ProviderQuotaEntry, Option<Option<u64>>)> + Send,
     {
+        self.refresh_single_dyn(plugin_id, provider_id, now, Box::pin(fetch()))
+            .await
+    }
+
+    async fn refresh_single_dyn(
+        &self,
+        plugin_id: &str,
+        provider_id: &str,
+        now: u64,
+        fetch: QuotaFetchFuture<'_>,
+    ) -> ProviderQuotaEntry {
         self.last_accessed_secs.store(now, Ordering::Relaxed);
         self.wake.notify_one();
         let key: QuotaProviderKey = (plugin_id.to_string(), provider_id.to_string());
@@ -253,8 +268,11 @@ impl ProviderQuotaCache {
         let res = self
             .single_flights
             .run_str(&flight_key, async {
-                lock(&self.backoffs).remove(&key);
-                let (mut entry, rate_limited) = fetch().await;
+                let start_gen = self.generation.load(Ordering::Acquire);
+                if let Some(backoff) = lock(&self.backoffs).get_mut(&key) {
+                    backoff.until = 0;
+                }
+                let (mut entry, rate_limited) = fetch.await;
                 if entry.fetched_at == 0 {
                     entry.fetched_at = now;
                 }
@@ -273,8 +291,10 @@ impl ProviderQuotaCache {
                         .collect(),
                 };
                 let _ = self.remember_rate_limits(&fetched_for_backoff, entry.fetched_at);
-                self.merge_single_into_slot(true, &entry, entry.fetched_at);
-                self.merge_single_into_slot(false, &entry, entry.fetched_at);
+                if self.generation.load(Ordering::Acquire) == start_gen {
+                    self.merge_single_into_slot(true, &entry, entry.fetched_at);
+                    self.merge_single_into_slot(false, &entry, entry.fetched_at);
+                }
                 Ok(entry)
             })
             .await;
@@ -302,8 +322,8 @@ impl ProviderQuotaCache {
         fetch: F,
     ) -> ProviderQuotaResponse
     where
-        F: FnOnce(BTreeMap<QuotaProviderKey, ProviderQuotaEntry>) -> Fut,
-        Fut: std::future::Future<Output = QuotaFetch>,
+        F: FnOnce(BTreeMap<QuotaProviderKey, ProviderQuotaEntry>) -> Fut + Send,
+        Fut: std::future::Future<Output = QuotaFetch> + Send,
     {
         self.last_accessed_secs.store(now, Ordering::Relaxed);
         self.wake.notify_one();
@@ -319,9 +339,33 @@ impl ProviderQuotaCache {
         fetch: F,
     ) -> ProviderQuotaResponse
     where
-        F: FnOnce(BTreeMap<QuotaProviderKey, ProviderQuotaEntry>) -> Fut,
-        Fut: std::future::Future<Output = QuotaFetch>,
+        F: FnOnce(BTreeMap<QuotaProviderKey, ProviderQuotaEntry>) -> Fut + Send,
+        Fut: std::future::Future<Output = QuotaFetch> + Send,
     {
+        let mut fetch = Some(fetch);
+        let mut boxed = move |held: BTreeMap<QuotaProviderKey, ProviderQuotaEntry>| -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = QuotaFetch> + Send + '_>,
+        > {
+            let fut = fetch.take().expect("called once")(held);
+            Box::pin(fut)
+        };
+        self.fetch_via_flight_dyn(configured_only, force, now, &mut boxed)
+            .await
+    }
+
+    async fn fetch_via_flight_dyn<'a>(
+        &self,
+        configured_only: bool,
+        force: bool,
+        now: u64,
+        fetch: &mut (
+                 dyn FnMut(
+            BTreeMap<QuotaProviderKey, ProviderQuotaEntry>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = QuotaFetch> + Send + 'a>,
+        > + Send
+             ),
+    ) -> ProviderQuotaResponse {
         if let Some(cached) = self.cached_answer(configured_only, force, now) {
             return cached;
         }
@@ -383,7 +427,7 @@ impl ProviderQuotaCache {
             Some(entry) => {
                 let age = now.saturating_sub(entry.cached_at);
                 if age >= entry.ttl_secs {
-                    Some(Duration::from_secs(entry.ttl_secs))
+                    Some(Duration::ZERO)
                 } else {
                     Some(Duration::from_secs(entry.ttl_secs - age))
                 }

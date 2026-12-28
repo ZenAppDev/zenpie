@@ -311,9 +311,10 @@ pub(crate) async fn resolve_provider_billing_mode(
         return BillingMode::Free;
     }
     let rev = s.revision();
-    if let Some(cached) = s
-        .provider_models
-        .cached_billing_mode(rev, plugin_id, provider_id)
+    let effective_pool = pool_id.unwrap_or(provider_id);
+    if let Some(cached) =
+        s.provider_models
+            .cached_billing_mode(rev, plugin_id, provider_id, effective_pool)
     {
         return cached;
     }
@@ -343,7 +344,6 @@ pub(crate) async fn resolve_provider_billing_mode(
             desc.kind.as_deref(),
             eff_url,
         );
-        let effective_pool = pool_id.unwrap_or(provider_id);
         if resolved == BillingMode::Payg
             && desc.plan.is_none()
             && s.keypools
@@ -355,7 +355,7 @@ pub(crate) async fn resolve_provider_billing_mode(
         }
     };
     s.provider_models
-        .store_billing_mode(rev, plugin_id, provider_id, mode);
+        .store_billing_mode(rev, plugin_id, provider_id, effective_pool, mode);
     mode
 }
 

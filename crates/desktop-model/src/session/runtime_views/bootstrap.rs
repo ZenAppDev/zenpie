@@ -9,13 +9,22 @@ use crate::client::AdminClient;
 use crate::federation::trace_row;
 use crate::session::Update;
 
-pub(crate) async fn apply_bootstrap_dto(
-    admin: &AdminClient,
+struct BootstrapMetaTargets {
+    active_mcp: Option<String>,
+    active_skills: Option<String>,
+    active_proto_pid: Option<String>,
+    custom_pid: Option<String>,
+    inference_url: String,
+}
+
+fn apply_bootstrap_sync(
+    is_local: bool,
     dto: WorkspaceBootstrapDto,
     tx: &UnboundedSender<Update>,
-) -> (u64, String, BTreeSet<String>) {
+) -> (u64, String, bool, BTreeSet<String>, BootstrapMetaTargets) {
     let revision = dto.status.revision;
     let version = dto.status.version.clone();
+    let safe_mode = dto.status.safe_mode;
     let active_gateway_skills = has_active_gateway_skills_plugin(&dto.plugins);
     let active_ids: BTreeSet<String> = dto
         .inflight
@@ -32,7 +41,7 @@ pub(crate) async fn apply_bootstrap_dto(
     if !dto.catalog_icons.is_empty() {
         let _ = tx.send(Update::CatalogIcons(dto.catalog_icons));
     }
-    if admin.is_local() {
+    if is_local {
         if let Some(ota) = dto.ota {
             let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(ota)));
         }
@@ -122,15 +131,15 @@ pub(crate) async fn apply_bootstrap_dto(
     if let Some(rules) = dto.agent_rules {
         let _ = tx.send(Update::GlobalRules(rules_snapshot_from_dto(rules)));
     }
-    if !dto.agents.is_empty() {
-        let rows: Vec<_> = dto
-            .agents
-            .into_iter()
-            .map(live_agent_row_from_dto)
-            .collect();
+    let rows: Vec<_> = dto
+        .agents
+        .into_iter()
+        .map(live_agent_row_from_dto)
+        .collect();
+    if !rows.is_empty() {
         crate::agent_labels::sync_from_live_agent_rows(&rows);
-        let _ = tx.send(Update::Agents(rows));
     }
+    let _ = tx.send(Update::Agents(rows));
     let _ = tx.send(Update::Pipeline(dto.pipeline));
     let active_proto_pid = dto
         .protocol
@@ -167,7 +176,33 @@ pub(crate) async fn apply_bootstrap_dto(
         let _ = tx.send(Update::FlowMetrics(fm));
     }
     let _ = tx.send(Update::DetailedModels(dto.detailed_models));
+    (
+        revision,
+        version,
+        safe_mode,
+        active_ids,
+        BootstrapMetaTargets {
+            active_mcp,
+            active_skills,
+            active_proto_pid,
+            custom_pid,
+            inference_url,
+        },
+    )
+}
 
+async fn fetch_bootstrap_curated_meta(
+    admin: &AdminClient,
+    targets: BootstrapMetaTargets,
+    tx: &UnboundedSender<Update>,
+) {
+    let BootstrapMetaTargets {
+        active_mcp,
+        active_skills,
+        active_proto_pid,
+        custom_pid,
+        inference_url,
+    } = targets;
     let (mcp_meta, skills_meta, proto_meta, custom_presets) = tokio::join!(
         async {
             match active_mcp.as_deref() {
@@ -215,8 +250,17 @@ pub(crate) async fn apply_bootstrap_dto(
         plugin_id: custom_pid,
         meta: custom_presets,
     });
+}
 
-    (revision, version, active_ids)
+pub(crate) async fn apply_bootstrap_dto(
+    admin: &AdminClient,
+    dto: WorkspaceBootstrapDto,
+    tx: &UnboundedSender<Update>,
+) -> (u64, String, bool, BTreeSet<String>) {
+    let (revision, version, safe_mode, active_ids, targets) =
+        apply_bootstrap_sync(admin.is_local(), dto, tx);
+    fetch_bootstrap_curated_meta(admin, targets, tx).await;
+    (revision, version, safe_mode, active_ids)
 }
 
 pub(crate) fn apply_monitor_dto(
@@ -233,15 +277,15 @@ pub(crate) fn apply_monitor_dto(
     if is_local && let Some(ota) = dto.ota {
         let _ = tx.send(Update::Ota(crate::updater::ota_snapshot_from_dto(ota)));
     }
-    if !dto.agents.is_empty() {
-        let rows: Vec<_> = dto
-            .agents
-            .into_iter()
-            .map(live_agent_row_from_dto)
-            .collect();
+    let rows: Vec<_> = dto
+        .agents
+        .into_iter()
+        .map(live_agent_row_from_dto)
+        .collect();
+    if !rows.is_empty() {
         crate::agent_labels::sync_from_live_agent_rows(&rows);
-        let _ = tx.send(Update::Agents(rows));
     }
+    let _ = tx.send(Update::Agents(rows));
     let active_gateway_skills = dto.status.skills_enabled;
     let _ = tx.send(Update::Overview(build_live_overview(
         dto.status,

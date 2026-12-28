@@ -709,6 +709,7 @@ impl ProviderStdOverlayState {
                     optional_form_field(ui, p, "供应商标识", None, |ui| {
                         ui.text_input(&mut self.id_text)
                             .placeholder("留空自动根据名称或域名生成")
+                            .disabled(!self.is_new)
                             .w_fill();
                         label(ui, type_scale::CAPTION, p.text_tertiary, &id_helper);
                     });

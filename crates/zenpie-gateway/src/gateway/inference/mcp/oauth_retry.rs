@@ -324,6 +324,21 @@ async fn discover_catalog_with_oauth_retry(
         .await
     {
         let (retry_items, still_expired) = parse_discover_response(&retry_bytes);
+        items.retain(|v| {
+            let matches_refreshed_id = v.get("id").and_then(Value::as_str).is_some_and(|id| {
+                refreshed_ids.iter().any(|sid| {
+                    id == sid
+                        || id
+                            .strip_prefix(sid.as_str())
+                            .is_some_and(|rest| rest.starts_with("::"))
+                })
+            });
+            let matches_refreshed_srv = v
+                .get("server_id")
+                .and_then(Value::as_str)
+                .is_some_and(|srv| refreshed_ids.iter().any(|sid| sid == srv));
+            !(matches_refreshed_id || matches_refreshed_srv)
+        });
         let mut existing_ids: BTreeSet<String> = items
             .iter()
             .filter_map(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
@@ -337,8 +352,8 @@ async fn discover_catalog_with_oauth_retry(
                 items.push(item);
             }
         }
-        for (sid, _) in still_expired {
-            mark_oauth_rejected_dead(s, &sid).await;
+        for (sid, stale_hash) in still_expired {
+            mark_oauth_rejected_dead(s, &sid, stale_hash.as_deref()).await;
         }
     }
     Ok(items)
@@ -633,9 +648,9 @@ pub(super) async fn invoke_mcp_bus_with_oauth_retry(
         .await
         .map_err(|e| e.into_plugin_error());
     if let Err(ref retry_err) = retry
-        && let Some((sid2, _)) = parse_oauth_401_signal(retry_err)
+        && let Some((sid2, stale_hash2)) = parse_oauth_401_signal(retry_err)
     {
-        mark_oauth_rejected_dead(s, &sid2).await;
+        mark_oauth_rejected_dead(s, &sid2, stale_hash2.as_deref()).await;
     }
     retry
 }

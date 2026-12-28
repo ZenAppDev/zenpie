@@ -26,7 +26,15 @@ fn is_label_event(event: &str) -> bool {
     )
 }
 
-fn is_sync_event(event: &str) -> bool {
+fn is_sync_event(event: &str, data: &zenpie_x::json::Value) -> bool {
+    if event == "config.changed"
+        && data
+            .get("what")
+            .and_then(zenpie_x::json::Value::as_str)
+            .is_some_and(|w| w.starts_with("api_key."))
+    {
+        return false;
+    }
     matches!(
         event,
         "provider.models_updated"
@@ -60,13 +68,10 @@ async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
 async fn run_autosync_pass(s: &Arc<Shared>, host: &Arc<LocalHost>, last_event: &str) {
     let _guard = s.agent_autosync_lock.lock().await;
     let policies = load_agent_sync_policies(&s.dirs.config);
-    let active_plugins: Vec<_> = host
+    let candidates: Vec<_> = host
         .plugins()
         .into_iter()
         .filter(|p| p.state == LocalState::Active && p.slots.iter().any(|sl| sl == "agent"))
-        .collect();
-    let candidates: Vec<_> = active_plugins
-        .into_iter()
         .filter_map(|p| {
             let pol = policies.get(&p.id)?;
             (pol.mode != AgentOwnershipMode::Private).then(|| (p.id, pol.clone()))
@@ -100,7 +105,6 @@ async fn run_autosync_pass(s: &Arc<Shared>, host: &Arc<LocalHost>, last_event: &
             let digest = preview.digest.clone();
             if host.apply(&preview, &digest).is_ok() {
                 let _ = prune_agent_keys_for_plugin(s, host, &s.dirs.data, &pid).await;
-                let _ = labels::canonical_agent_key(&pid);
                 synced_any = true;
             }
         }
@@ -134,7 +138,7 @@ pub(crate) async fn background_autosync_loop(
                             continue;
                         }
                         let lbl = is_label_event(name);
-                        let sync = is_sync_event(name);
+                        let sync = is_sync_event(name, &msg.data);
                         if lbl || sync {
                             if lbl {
                                 refresh_labels = true;

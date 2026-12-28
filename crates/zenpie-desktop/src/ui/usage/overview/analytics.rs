@@ -5,8 +5,8 @@ use super::super::{
 use crate::ui::charts::{TimeSeriesBar, chart_series_color, render_time_series_bar_chart};
 use crate::ui::components::{
     ContainerDynExt, c, color_dot_label, filter_chip, hairline_h, label, mask_account,
-    pointer_on_hover, progress_bar, segmented_control, state_layer_hover, status_color,
-    status_pill, subtle_pill, surface_card, weight,
+    pointer_on_hover, progress_bar, row_b, row_m, segmented_control, state_layer_hover,
+    status_color, status_pill, subtle_pill, surface_card, weight, wrap_r,
 };
 use cpui::{Container, Ui};
 use cpui_icons::IconName;
@@ -143,18 +143,6 @@ pub fn query_has_dimension_filters(q: &UsageSummaryQuery) -> bool {
     ]
     .into_iter()
     .any(Option::is_some)
-}
-
-fn row_b<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
-    ui.row().w_fill().items_center().justify_between().gap(gap)
-}
-
-fn wrap_r<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
-    ui.row().w_fill().flex_wrap().items_center().gap(gap)
-}
-
-fn row_m<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
-    ui.row().items_center().gap(gap)
 }
 
 fn title_pair(ui: &mut Ui<'_>, p: &Palette, title: &str, sub: &str) {

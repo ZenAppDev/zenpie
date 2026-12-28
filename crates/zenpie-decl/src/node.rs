@@ -44,19 +44,6 @@ pub enum DeclNode {
 }
 
 impl DeclNode {
-    pub fn kind_str(&self) -> &'static str {
-        match self {
-            DeclNode::Section { .. } => "section",
-            DeclNode::KeyValue { .. } => "key_value",
-            DeclNode::Table { .. } => "table",
-            DeclNode::Meter { .. } => "meter",
-            DeclNode::Chart { .. } => "chart",
-            DeclNode::Form { .. } => "form",
-            DeclNode::Link { .. } => "link",
-            DeclNode::Unknown => "unknown",
-        }
-    }
-
     pub fn children(&self) -> &[DeclNode] {
         match self {
             DeclNode::Section { children, .. } | DeclNode::Form { children } => children,

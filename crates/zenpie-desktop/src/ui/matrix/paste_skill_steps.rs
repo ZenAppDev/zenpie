@@ -12,6 +12,53 @@ use desktop_model::tokens::{Palette, type_scale};
 use std::sync::Arc;
 use zenpie_api::{RepositorySkillsDto, SkillReviewDto};
 
+pub(super) fn render_skill_review_body(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    review: &SkillReviewDto,
+    active_file: &mut String,
+    max_h: f32,
+) {
+    for f in review.findings.iter().take(6) {
+        let line = f.line.map(|l| format!(":{l}")).unwrap_or_default();
+        label(
+            ui,
+            type_scale::SUB,
+            p.warn,
+            format!("• {}{line} — {}", f.path, f.reason),
+        )
+        .w_fill();
+    }
+
+    ui.row().w_fill().flex_wrap().gap(6.0).show(|ui| {
+        for path in &review.paths {
+            let btn = ui.button(path);
+            let clicked = if *active_file == *path {
+                btn.primary().clicked()
+            } else {
+                btn.outline().clicked()
+            };
+            if clicked {
+                *active_file = path.to_string();
+            }
+        }
+    });
+
+    if let Some(body) = review.files.get(active_file.as_str()) {
+        let preview_slice: String = review_text(body).chars().take(6_000).collect();
+        bounded_scroll_box(ui, max_h)
+            .p(10.0)
+            .rounded(8.0)
+            .bg(c(p.surface_container_low))
+            .border(1.0, c(p.hairline))
+            .show(|ui| {
+                mono_text(ui, p.text_primary, &preview_slice)
+                    .w_fill()
+                    .selectable();
+            });
+    }
+}
+
 impl PasteImportState {
     pub fn render_skill_candidates(
         &mut self,
@@ -118,45 +165,7 @@ impl PasteImportState {
                 ),
             );
 
-            for f in review.findings.iter().take(6) {
-                let line = f.line.map(|l| format!(":{l}")).unwrap_or_default();
-                label(
-                    ui,
-                    type_scale::SUB,
-                    p.warn,
-                    format!("• {}{line} — {}", f.path, f.reason),
-                )
-                .w_fill();
-            }
-
-            ui.row().w_fill().flex_wrap().gap(6.0).show(|ui| {
-                for path in &review.paths {
-                    let active = self.active_file == *path;
-                    let btn = ui.button(path);
-                    let clicked = if active {
-                        btn.primary().clicked()
-                    } else {
-                        btn.outline().clicked()
-                    };
-                    if clicked {
-                        self.active_file = path.to_string();
-                    }
-                }
-            });
-
-            if let Some(body) = review.files.get(&self.active_file) {
-                let preview_slice: String = review_text(body).chars().take(6_000).collect();
-                bounded_scroll_box(ui, 200.0)
-                    .p(10.0)
-                    .rounded(8.0)
-                    .bg(c(p.surface_container_low))
-                    .border(1.0, c(p.hairline))
-                    .show(|ui| {
-                        mono_text(ui, p.text_primary, &preview_slice)
-                            .w_fill()
-                            .selectable();
-                    });
-            }
+            render_skill_review_body(ui, p, review, &mut self.active_file, 200.0);
 
             hairline_h(ui, p);
             let skills_plugin = self.plugin.clone();

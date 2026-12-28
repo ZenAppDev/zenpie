@@ -647,13 +647,10 @@ fn apply_keypools(
                 .iter()
                 .map(|k| (k.id, k.secret.clone()))
                 .collect();
+            let raw_keys = spec_val.get("keys").and_then(Value::as_array);
+            let keys_empty_remote = raw_keys.is_some_and(Vec::is_empty);
             let mut next_keys = Vec::new();
-            for k_val in spec_val
-                .get("keys")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
+            for k_val in raw_keys.into_iter().flatten() {
                 let id = k_val.get("id").and_then(Value::as_u64).unwrap_or(0);
                 if id == 0 {
                     continue;
@@ -680,7 +677,7 @@ fn apply_keypools(
                     priority: k_val.get("priority").and_then(Value::as_u64).unwrap_or(0) as u32,
                 });
             }
-            if !next_keys.is_empty() {
+            if !next_keys.is_empty() || keys_empty_remote {
                 entry.keys = next_keys;
             }
         }

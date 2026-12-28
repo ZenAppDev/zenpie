@@ -62,12 +62,13 @@ impl AboutUiState {
     }
 }
 
-pub(super) fn about_card_header(
+#[inline(never)]
+fn about_card_header_dyn(
     ui: &mut Ui<'_>,
     p: &Palette,
     icon: IconName,
     title: &str,
-    right: impl FnOnce(&mut Ui<'_>),
+    right: &mut dyn FnMut(&mut Ui<'_>),
 ) {
     ui.row()
         .w_fill()
@@ -94,8 +95,18 @@ pub(super) fn about_card_header(
                 .flex_wrap()
                 .items_center()
                 .gap(8.0)
-                .show(right);
+                .show(|ui| right(ui));
         });
+}
+
+pub(super) fn about_card_header(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    icon: IconName,
+    title: &str,
+    mut right: impl FnMut(&mut Ui<'_>),
+) {
+    about_card_header_dyn(ui, p, icon, title, &mut right);
 }
 
 fn about_meta_item(ui: &mut Ui<'_>, p: &Palette, title: &str, value: String) {
@@ -162,6 +173,12 @@ fn describe_ota_state(
             format!("正在下载 v{version}"),
             "正在下载并校验更新包，请稍候".into(),
             Some((Status::Warn, "下载中")),
+        ),
+        UpdateState::Applying { version } => (
+            Status::Warn,
+            format!("正在应用更新 v{version}"),
+            "正在替换程序并重启，请稍候".into(),
+            Some((Status::Warn, "更新中")),
         ),
         UpdateState::Ready(prep) => {
             let desc = if prefs.auto_apply_when_idle && !auto_disabled {
@@ -423,7 +440,7 @@ impl ShellView {
             .unwrap_or(UpdateState::Idle);
         let is_busy = matches!(
             ota_state,
-            UpdateState::Checking | UpdateState::Downloading { .. }
+            UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Applying { .. }
         );
 
         let (st, status_title, status_desc, status_badge) =
@@ -545,6 +562,7 @@ impl ShellView {
                         .button(match &ota_state {
                             UpdateState::Checking => "检查中…",
                             UpdateState::Downloading { .. } => "下载中…",
+                            UpdateState::Applying { .. } => "正在重启更新…",
                             _ => "检查更新",
                         })
                         .icon(IconName::Refresh)

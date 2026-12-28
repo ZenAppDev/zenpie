@@ -424,6 +424,18 @@ impl LocalHost {
         Ok(())
     }
 
+    pub fn reload_settings_from_disk(&self) {
+        let _io_guard = lock(&self.settings_io_lock);
+        let mut saved: BTreeMap<String, BTreeMap<String, Value>> =
+            std::fs::read(self.data_dir.join(SETTINGS_FILE))
+                .ok()
+                .and_then(|b| zenpie_x::json::from_slice(&b).ok())
+                .unwrap_or_default();
+        saved.retain(|plugin, _| !plugin.trim().is_empty());
+        self.settings.memory.replace_all(&saved);
+        *lock(&self.saved_settings) = saved;
+    }
+
     pub fn settings(&self, plugin_id: &str, module_id: &str) -> Value {
         if self.skills_hub().as_deref() == Some(plugin_id)
             && let Ok(value) = self.settings.view(plugin_id, module_id)
@@ -900,13 +912,11 @@ impl LocalHost {
         &self,
         mutate: impl FnOnce(&mut BTreeSet<String>) -> bool,
     ) -> Result<(), HostError> {
-        let bytes = {
-            let mut active = lock(&self.active);
-            if !mutate(&mut active) {
-                return Ok(());
-            }
-            zenpie_x::json::to_vec_pretty(&*active).map_err(io)?
-        };
+        let mut active = lock(&self.active);
+        if !mutate(&mut active) {
+            return Ok(());
+        }
+        let bytes = zenpie_x::json::to_vec_pretty(&*active).map_err(io)?;
         zenpie_x::atomic_write_restricted(&self.data_dir.join(ACTIVE_FILE), &bytes).map_err(io)
     }
 
@@ -925,21 +935,19 @@ impl LocalHost {
         &self,
         mutate: impl FnOnce(&mut AgentSyncStateFile) -> bool,
     ) -> Result<(), HostError> {
-        let agents_json: BTreeMap<String, Value> = {
-            let mut state = lock(&self.sync_state);
-            if !mutate(&mut state) {
-                return Ok(());
-            }
-            state
-                .agents
-                .iter()
-                .map(|(k, v)| {
-                    zenpie_x::json::to_value(v)
-                        .map(|val| (k.clone(), val))
-                        .map_err(io)
-                })
-                .collect::<Result<_, _>>()?
-        };
+        let mut state = lock(&self.sync_state);
+        if !mutate(&mut state) {
+            return Ok(());
+        }
+        let agents_json: BTreeMap<String, Value> = state
+            .agents
+            .iter()
+            .map(|(k, v)| {
+                zenpie_x::json::to_value(v)
+                    .map(|val| (k.clone(), val))
+                    .map_err(io)
+            })
+            .collect::<Result<_, _>>()?;
         zenpie_x::sync::SyncState::save_agents(&self.dirs.sync_state_path(), agents_json)
             .map_err(io)
     }

@@ -30,6 +30,7 @@ impl InboundRequestMeta {
             .or(self.max_output_tokens)
             .or(self.max_completion_tokens)
             .or(self.gen_max_output_tokens)
+            .or(self.gen_max_output_tokens_snake)
     }
 
     pub(crate) fn needs_token_clamp(&self, cap: u64) -> bool {
@@ -337,8 +338,10 @@ impl<'a> ThinkingSink<'a> {
                 self.resolved_budget_tokens = n.1;
             }
         }
-        if let Some(b) = self.include_thoughts.take() {
-            self.resolved_include_thoughts = Some(b.0.unwrap_or(false));
+        if let Some(b) = self.include_thoughts.take()
+            && let Some(flag) = b.0
+        {
+            self.resolved_include_thoughts = Some(flag);
         }
         if let Some(v) = self.thinking_level.take() {
             self.resolved_thinking_level = clean_effort_str(v.0);

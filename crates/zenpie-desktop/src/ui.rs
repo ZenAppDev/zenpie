@@ -4,7 +4,6 @@ mod chrome;
 pub mod components;
 pub mod flow_canvas;
 mod global_rules;
-pub mod hub_drawer;
 pub mod key_sheet;
 pub mod matrix;
 pub mod models;
@@ -76,7 +75,6 @@ pub fn tray_icon_template() -> Option<Bitmap> {
 }
 
 pub struct ShellView {
-    mode: ThemeMode,
     theme_preset: ThemePreset,
     appearance_mode: AppearanceMode,
     text_scale: f32,
@@ -108,7 +106,7 @@ pub struct ShellView {
     update_dialog_open: bool,
     pending_toasts: Vec<(String, bool)>,
     pending_clipboard: Option<(String, String)>,
-    toast_last_text: Option<String>,
+    toast_last: Option<(String, Instant)>,
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
@@ -135,7 +133,6 @@ pub struct ShellView {
 impl std::fmt::Debug for ShellView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShellView")
-            .field("mode", &self.mode)
             .field("theme_preset", &self.theme_preset)
             .field("page", &self.page)
             .finish_non_exhaustive()
@@ -164,7 +161,6 @@ impl ShellView {
         }
 
         let mut view = Self {
-            mode,
             theme_preset,
             appearance_mode,
             text_scale: DEFAULT_TEXT_SCALE,
@@ -196,7 +192,7 @@ impl ShellView {
             update_dialog_open: false,
             pending_toasts: Vec::new(),
             pending_clipboard: None,
-            toast_last_text: None,
+            toast_last: None,
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
@@ -309,9 +305,12 @@ impl ShellView {
             self.toggle_sidebar_collapsed();
             return;
         }
-        if !self.palette_open && ui.key_pressed(Key::Escape) && self.remote_sheet_open {
-            self.remote_sheet_open = false;
-            self.remote_sheet = None;
+        if !self.palette_open
+            && ui.key_pressed(Key::Escape)
+            && self.remote_sheet_open
+            && !self.live.as_ref().is_some_and(|l| l.remote_connect_busy)
+        {
+            self.close_remote_pairing_sheet();
         }
     }
 

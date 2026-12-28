@@ -110,6 +110,9 @@ fn mutate_agent_settings(
     let mut current = read_agent_settings_map(s).unwrap_or_default();
     if f(&mut current) {
         write_json(&agent_settings_path(s), &Value::Object(current), restricted)?;
+        if let Some(host) = &s.local_host {
+            host.reload_settings_from_disk();
+        }
     }
     Ok(())
 }

@@ -242,8 +242,15 @@ async fn handle_legacy(legacy: &Endpoint, dirs: &Dirs, bin: &Path) -> Result<boo
     match probe_ipc_state(legacy).await {
         IpcProbe::Ready(st) => {
             tracing::info!(legacy_version = ?st.get("version").and_then(zenpie_x::json::Value::as_str).and_then(normalize_version), endpoint = %legacy.display(), "legacy zenpied IPC daemon detected; draining before spawning updated zenpie");
-            drain_stale_daemon_for_upgrade(legacy, &st, &dirs.data, bin, DEFAULT_STOP_TIMEOUT)
-                .await?;
+            drain_stale_daemon_for_upgrade(
+                legacy,
+                &st,
+                &dirs.runtime,
+                &dirs.data,
+                bin,
+                DEFAULT_STOP_TIMEOUT,
+            )
+            .await?;
             Ok(true)
         }
         IpcProbe::Starting | IpcProbe::Stopping | IpcProbe::Busy => {
@@ -407,6 +414,7 @@ impl DaemonCtl {
                             drain_stale_daemon_for_upgrade(
                                 &ep,
                                 &status,
+                                &dirs.runtime,
                                 &dirs.data,
                                 &opts.bin,
                                 DEFAULT_STOP_TIMEOUT,
@@ -561,15 +569,17 @@ impl DaemonCtl {
         let prev = ipc(&self.endpoint, json!({"cmd": "status"})).await.ok();
         let (prev_addrs, prev_pid, _) = prev.as_ref().map(stop_target).unwrap_or_default();
         if prev.is_none() {
-            ipc(&self.endpoint, json!({"cmd": "stop"})).await?;
+            let stop_res = ipc(&self.endpoint, json!({"cmd": "stop"})).await;
             if let Some(mut c) = self.child.take()
-                && tokio::time::timeout(Duration::from_secs(5), c.wait())
-                    .await
-                    .is_err()
+                && (stop_res.is_err()
+                    || tokio::time::timeout(Duration::from_secs(5), c.wait())
+                        .await
+                        .is_err())
             {
                 let _ = c.start_kill();
                 let _ = c.wait().await;
             }
+            stop_res?;
             return wait_for_endpoint_released(
                 &self.endpoint,
                 &[],
@@ -580,43 +590,58 @@ impl DaemonCtl {
             )
             .await;
         }
+        let mut stop_err: Option<DaemonError> = None;
         if let Err(err) = ipc(&self.endpoint, json!({"cmd": "stop"})).await {
             let http_ok = matches!(
                 tokio::time::timeout(Duration::from_secs(3), self.admin.shutdown()).await,
                 Ok(Ok(_))
             );
             if !http_ok {
-                return Err(err);
+                stop_err = Some(err);
             }
         }
         let mut waited_child = false;
         if let Some(mut c) = self.child.take() {
-            let st = match tokio::time::timeout(Duration::from_secs(4).min(deadline), c.wait())
-                .await
-            {
-                Ok(Ok(s)) => Some(s),
-                Ok(Err(e)) => return Err(io(e)),
-                Err(_) => {
-                    let _ =
-                        tokio::time::timeout(Duration::from_secs(2), self.admin.shutdown()).await;
-                    if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_secs(2), c.wait()).await
-                    {
-                        Some(s)
-                    } else {
-                        let _ = c.start_kill();
-                        let _ = c.wait().await;
-                        None
+            let st = if stop_err.is_some() {
+                let _ = c.start_kill();
+                let _ = c.wait().await;
+                None
+            } else {
+                match tokio::time::timeout(Duration::from_secs(4).min(deadline), c.wait()).await {
+                    Ok(Ok(s)) => Some(s),
+                    Ok(Err(e)) => return Err(io(e)),
+                    Err(_) => {
+                        let _ = tokio::time::timeout(Duration::from_secs(2), self.admin.shutdown())
+                            .await;
+                        if let Ok(Ok(s)) =
+                            tokio::time::timeout(Duration::from_secs(2), c.wait()).await
+                        {
+                            Some(s)
+                        } else {
+                            let _ = c.start_kill();
+                            let _ = c.wait().await;
+                            None
+                        }
                     }
                 }
             };
             if !is_ipc_endpoint_still_bound(&self.endpoint).await {
-                if let Some(s) = st
+                if stop_err.is_none()
+                    && let Some(s) = st
                     && !s.success()
                 {
                     return Err(DaemonError::Spawn(format!("zenpie 网关退出码 {s}")));
                 }
                 waited_child = true;
             }
+        }
+        if stop_err.is_some()
+            && !waited_child
+            && let Some(pid) = prev_pid
+        {
+            let _ =
+                tokio::task::spawn_blocking(move || zenpie_x::process::force_terminate_pid(pid))
+                    .await;
         }
         wait_graceful_or_force_terminate(
             &self.endpoint,

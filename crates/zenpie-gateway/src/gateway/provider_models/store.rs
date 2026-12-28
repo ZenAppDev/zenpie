@@ -133,7 +133,7 @@ pub(super) type RawModelsFetchResult = (
 type EntryMap = BTreeMap<(String, String), Arc<ProviderModelsEntry>>;
 type ModelIndex = BTreeMap<(String, String, String), (String, Arc<ProviderModelItem>)>;
 type CatalogPricingCache = BTreeMap<(String, String, String), (u64, Option<ModelPricing>)>;
-type BillingModeCache = (u64, BTreeMap<(String, String), BillingMode>);
+type BillingModeCache = (u64, BTreeMap<(String, String, String), BillingMode>);
 
 #[derive(Debug)]
 pub(crate) struct ProviderModelsStore {
@@ -175,6 +175,92 @@ pub(crate) struct ProviderMeta<'a> {
     pub(crate) label: &'a str,
     pub(crate) pool: &'a str,
     pub(crate) protocols: &'a [String],
+}
+
+pub(super) struct BatchRecordInput {
+    pub(super) plugin_id: String,
+    pub(super) provider_id: String,
+    pub(super) label: String,
+    pub(super) pool: String,
+    pub(super) protocols: Vec<String>,
+    pub(super) plugin_version: Option<String>,
+    pub(super) outcome: Result<Vec<ProviderModelItem>, (ProviderModelFetchStatus, String)>,
+    pub(super) latency_ms: u64,
+}
+
+fn record_one_in_state(
+    st: &mut StoreState,
+    meta: ProviderMeta<'_>,
+    plugin_version: Option<&str>,
+    outcome: Result<Vec<ProviderModelItem>, (ProviderModelFetchStatus, String)>,
+    latency_ms: u64,
+    now: u64,
+) -> (ProviderModelsEntry, bool) {
+    let key = entry_key(meta.plugin_id, meta.provider_id);
+    let prev = st.entries.get(&key).cloned();
+    let mut entry = ProviderModelsEntry {
+        plugin_id: meta.plugin_id.to_string(),
+        provider_id: meta.provider_id.to_string(),
+        label: meta.label.to_string(),
+        pool: meta.pool.to_string(),
+        protocols: meta.protocols.to_vec(),
+        status: ProviderModelFetchStatus::Ok,
+        models: Vec::new(),
+        fetched_at: now,
+        stale: false,
+        error: None,
+        latency_ms,
+        added: Vec::new(),
+        removed: Vec::new(),
+        selection_mode: "all".into(),
+        enabled_count: 0,
+        preferred_protocol: None,
+        custom_models: Vec::new(),
+    };
+    let (changed, succeeded) = match outcome {
+        Ok(mut models) => {
+            for m in &mut models {
+                sanitize_item_schema(m, meta.protocols);
+            }
+            let (added, removed) = prev.as_ref().map_or_else(
+                || (models.iter().map(|m| m.id.clone()).collect(), Vec::new()),
+                |p| diff_model_ids(&p.models, &models),
+            );
+            let changed = !added.is_empty()
+                || !removed.is_empty()
+                || prev
+                    .as_ref()
+                    .is_none_or(|p| p.status != ProviderModelFetchStatus::Ok || p.models != models);
+            entry.models = models;
+            entry.added = added;
+            entry.removed = removed;
+            (changed, true)
+        }
+        Err((status, message)) => {
+            entry.status = status;
+            entry.stale = true;
+            entry.error = Some(message);
+            if let Some(p) = prev.as_ref() {
+                entry.models = p.models.clone();
+                entry.fetched_at = p.fetched_at;
+                entry.selection_mode = p.selection_mode.clone();
+            } else {
+                entry.fetched_at = 0;
+            }
+            (false, false)
+        }
+    };
+    if !succeeded {
+        sanitize_entry(&mut entry);
+    }
+    st.entries.insert(key, Arc::new(entry.clone()));
+    if succeeded && let Some(v) = plugin_version.map(str::trim).filter(|v| !v.is_empty()) {
+        st.entry_plugin_versions.insert(
+            entry_version_key(meta.plugin_id, meta.provider_id),
+            v.to_string(),
+        );
+    }
+    (entry, changed)
 }
 
 fn sanitize_entry(entry: &mut ProviderModelsEntry) {
@@ -279,27 +365,38 @@ impl ProviderModelsStore {
     }
 
     fn update_state<R>(&self, now: u64, f: impl FnOnce(&mut StoreState) -> (R, u8)) -> R {
+        let mut f = Some(f);
+        let mut out = None;
+        let mut step = |st: &mut StoreState| -> u8 {
+            let (ret, flags) = f.take().expect("called once")(st);
+            out = Some(ret);
+            flags
+        };
+        self.update_state_dyn(now, &mut step);
+        out.expect("update_state_dyn invokes callback once")
+    }
+
+    #[inline(never)]
+    fn update_state_dyn(&self, now: u64, f: &mut dyn FnMut(&mut StoreState) -> u8) {
         let _persist = lock(&self.persist_lock);
-        let (ret, snapshot) = {
+        let snapshot = {
             let mut st = lock(&self.state);
-            let (ret, flags) = f(&mut st);
+            let flags = f(&mut st);
             self.publish_flags(&st, flags);
-            let snapshot = (flags != 0).then(|| CacheFile {
+            (flags != 0).then(|| CacheFile {
                 schema_version: CACHE_SCHEMA_VERSION,
                 updated_at: now,
                 entries: st.entries.values().map(|e| (**e).clone()).collect(),
                 entry_plugin_versions: st.entry_plugin_versions.clone(),
                 catalog_plugin: st.catalog_plugin.clone(),
                 anonymous_providers: st.anonymous_providers.iter().cloned().collect(),
-            });
-            (ret, snapshot)
+            })
         };
         if let Some(snapshot) = snapshot
             && let Ok(bytes) = zenpie_x::json::to_vec(&snapshot)
         {
             let _ = zenpie_x::atomic_write(&self.cache_path, &bytes);
         }
-        ret
     }
 
     pub(crate) fn invalidate_all(&self) {
@@ -381,7 +478,7 @@ impl ProviderModelsStore {
         });
         lock(&self.billing_mode_cache)
             .1
-            .retain(|(pid, _), _| pid != plugin_id);
+            .retain(|(pid, _, _), _| pid != plugin_id);
     }
 
     pub(crate) fn cached_billing_mode(
@@ -389,10 +486,20 @@ impl ProviderModelsStore {
         revision: u64,
         plugin_id: &str,
         provider_id: &str,
+        pool_id: &str,
     ) -> Option<BillingMode> {
         let cache = lock(&self.billing_mode_cache);
         (cache.0 == revision)
-            .then(|| cache.1.get(&entry_key(plugin_id, provider_id)).copied())
+            .then(|| {
+                cache
+                    .1
+                    .get(&(
+                        plugin_id.to_string(),
+                        provider_id.to_string(),
+                        pool_id.to_string(),
+                    ))
+                    .copied()
+            })
             .flatten()
     }
 
@@ -401,6 +508,7 @@ impl ProviderModelsStore {
         revision: u64,
         plugin_id: &str,
         provider_id: &str,
+        pool_id: &str,
         mode: BillingMode,
     ) {
         let mut cache = lock(&self.billing_mode_cache);
@@ -408,7 +516,14 @@ impl ProviderModelsStore {
             cache.0 = revision;
             cache.1.clear();
         }
-        cache.1.insert(entry_key(plugin_id, provider_id), mode);
+        cache.1.insert(
+            (
+                plugin_id.to_string(),
+                provider_id.to_string(),
+                pool_id.to_string(),
+            ),
+            mode,
+        );
     }
 
     pub(super) fn next_refresh_delay(
@@ -822,78 +937,33 @@ impl ProviderModelsStore {
         })
     }
 
-    pub(crate) fn record_result_with_version(
+    pub(super) fn record_results_with_version(
         &self,
-        meta: ProviderMeta<'_>,
-        plugin_version: Option<&str>,
-        outcome: Result<Vec<ProviderModelItem>, (ProviderModelFetchStatus, String)>,
-        latency_ms: u64,
+        items: Vec<BatchRecordInput>,
         now: u64,
-    ) -> (ProviderModelsEntry, bool) {
-        let key = entry_key(meta.plugin_id, meta.provider_id);
+    ) -> Vec<(ProviderModelsEntry, bool)> {
+        if items.is_empty() {
+            return Vec::new();
+        }
         self.update_state(now, |st| {
-            let prev = st.entries.get(&key).cloned();
-            let mut entry = ProviderModelsEntry {
-                plugin_id: meta.plugin_id.to_string(),
-                provider_id: meta.provider_id.to_string(),
-                label: meta.label.to_string(),
-                pool: meta.pool.to_string(),
-                protocols: meta.protocols.to_vec(),
-                status: ProviderModelFetchStatus::Ok,
-                models: Vec::new(),
-                fetched_at: now,
-                stale: false,
-                error: None,
-                latency_ms,
-                added: Vec::new(),
-                removed: Vec::new(),
-                selection_mode: "all".into(),
-                enabled_count: 0,
-                preferred_protocol: None,
-                custom_models: Vec::new(),
-            };
-            let (changed, succeeded) = match outcome {
-                Ok(mut models) => {
-                    for m in &mut models {
-                        sanitize_item_schema(m, meta.protocols);
-                    }
-                    let (added, removed) = prev.as_ref().map_or_else(
-                        || (models.iter().map(|m| m.id.clone()).collect(), Vec::new()),
-                        |p| diff_model_ids(&p.models, &models),
-                    );
-                    let changed = !added.is_empty()
-                        || !removed.is_empty()
-                        || prev.as_ref().is_none_or(|p| {
-                            p.status != ProviderModelFetchStatus::Ok || p.models != models
-                        });
-                    entry.models = models;
-                    entry.added = added;
-                    entry.removed = removed;
-                    (changed, true)
-                }
-                Err((status, message)) => {
-                    entry.status = status;
-                    entry.stale = true;
-                    entry.error = Some(message);
-                    if let Some(p) = prev.as_ref() {
-                        entry.models = p.models.clone();
-                        entry.fetched_at = p.fetched_at;
-                        entry.selection_mode = p.selection_mode.clone();
-                    } else {
-                        entry.fetched_at = 0;
-                    }
-                    (false, false)
-                }
-            };
-            sanitize_entry(&mut entry);
-            st.entries.insert(key, Arc::new(entry.clone()));
-            if succeeded && let Some(v) = plugin_version.map(str::trim).filter(|v| !v.is_empty()) {
-                st.entry_plugin_versions.insert(
-                    entry_version_key(meta.plugin_id, meta.provider_id),
-                    v.to_string(),
-                );
+            let mut results = Vec::with_capacity(items.len());
+            for item in items {
+                results.push(record_one_in_state(
+                    st,
+                    ProviderMeta {
+                        plugin_id: &item.plugin_id,
+                        provider_id: &item.provider_id,
+                        label: &item.label,
+                        pool: &item.pool,
+                        protocols: &item.protocols,
+                    },
+                    item.plugin_version.as_deref(),
+                    item.outcome,
+                    item.latency_ms,
+                    now,
+                ));
             }
-            ((entry, changed), FLAG_SNAP)
+            (results, FLAG_SNAP)
         })
     }
 

@@ -1,11 +1,10 @@
 pub mod context_card;
 pub mod context_card_viz;
-pub mod log_parser;
 mod logs;
-pub mod mismatch;
 pub mod overview;
 pub mod requests;
 pub mod trace_drawer;
+pub use desktop_model::viewmodels::{usage_log_parser as log_parser, usage_mismatch as mismatch};
 
 use super::ShellView;
 use crate::ui::components::{ModalSize, modal_window};

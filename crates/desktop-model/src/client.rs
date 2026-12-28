@@ -150,6 +150,7 @@ impl AdminClient {
         &self.base
     }
 
+    #[inline(never)]
     async fn request_bytes(
         &self,
         method: &str,
@@ -160,50 +161,56 @@ impl AdminClient {
         self.ws.request(method, path, body, timeout).await
     }
 
-    pub async fn get<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T, ClientError> {
-        let bytes = self
-            .request_bytes("GET", path, Vec::new(), Duration::from_secs(15))
-            .await?;
-        zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
-    }
-
-    pub async fn post<B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
+    async fn request_json<T: for<'de> Deserialize<'de>>(
         &self,
+        method: &'static str,
         path: &str,
-        body: &B,
-    ) -> Result<T, ClientError> {
-        self.post_with_timeout(path, body, Duration::from_secs(60))
-            .await
-    }
-
-    pub async fn post_with_timeout<B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
-        &self,
-        path: &str,
-        body: &B,
+        body: Result<Vec<u8>, ClientError>,
         timeout: Duration,
     ) -> Result<T, ClientError> {
-        let raw = zenpie_x::json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()))?;
-        let bytes = self.request_bytes("POST", path, raw, timeout).await?;
+        let bytes = self.request_bytes(method, path, body?, timeout).await?;
         zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
-    pub async fn put<B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
-        &self,
-        path: &str,
+    pub fn get<'a, T: for<'de> Deserialize<'de>>(
+        &'a self,
+        path: &'a str,
+    ) -> impl std::future::Future<Output = Result<T, ClientError>> + use<'a, T> {
+        self.request_json("GET", path, Ok(Vec::new()), Duration::from_secs(15))
+    }
+
+    pub fn post<'a, B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
+        &'a self,
+        path: &'a str,
         body: &B,
-    ) -> Result<T, ClientError> {
-        let raw = zenpie_x::json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()))?;
-        let bytes = self
-            .request_bytes("PUT", path, raw, Duration::from_secs(60))
-            .await?;
-        zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
+    ) -> impl std::future::Future<Output = Result<T, ClientError>> + use<'a, B, T> {
+        self.post_with_timeout(path, body, Duration::from_secs(60))
     }
 
-    pub async fn delete<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T, ClientError> {
-        let bytes = self
-            .request_bytes("DELETE", path, Vec::new(), Duration::from_secs(60))
-            .await?;
-        zenpie_x::json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
+    pub fn post_with_timeout<'a, B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
+        &'a self,
+        path: &'a str,
+        body: &B,
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<T, ClientError>> + use<'a, B, T> {
+        let raw = zenpie_x::json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()));
+        self.request_json("POST", path, raw, timeout)
+    }
+
+    pub fn put<'a, B: Serialize + ?Sized, T: for<'de> Deserialize<'de>>(
+        &'a self,
+        path: &'a str,
+        body: &B,
+    ) -> impl std::future::Future<Output = Result<T, ClientError>> + use<'a, B, T> {
+        let raw = zenpie_x::json::to_vec(body).map_err(|e| ClientError::Decode(e.to_string()));
+        self.request_json("PUT", path, raw, Duration::from_secs(60))
+    }
+
+    pub fn delete<'a, T: for<'de> Deserialize<'de>>(
+        &'a self,
+        path: &'a str,
+    ) -> impl std::future::Future<Output = Result<T, ClientError>> + use<'a, T> {
+        self.request_json("DELETE", path, Ok(Vec::new()), Duration::from_secs(60))
     }
 
     fn workspace_query_path(
@@ -284,7 +291,7 @@ impl AdminClient {
 
     pub async fn confirm(&self, id: &str, sha256: &str) -> Result<Value, ClientError> {
         self.post(
-            &paths::plugin(id, "confirm"),
+            &paths::plugin(&encode_query(id), "confirm"),
             &ConfirmRequest {
                 expected_sha256: sha256.into(),
             },
@@ -293,15 +300,18 @@ impl AdminClient {
     }
 
     pub async fn enable(&self, id: &str) -> Result<Value, ClientError> {
-        self.post(&paths::plugin(id, "enable"), &json!({})).await
+        self.post(&paths::plugin(&encode_query(id), "enable"), &json!({}))
+            .await
     }
 
     pub async fn disable(&self, id: &str) -> Result<Value, ClientError> {
-        self.post(&paths::plugin(id, "disable"), &json!({})).await
+        self.post(&paths::plugin(&encode_query(id), "disable"), &json!({}))
+            .await
     }
 
     pub async fn reload_plugin(&self, id: &str) -> Result<Value, ClientError> {
-        self.post(&paths::plugin(id, "reload"), &json!({})).await
+        self.post(&paths::plugin(&encode_query(id), "reload"), &json!({}))
+            .await
     }
 
     pub async fn plugin_ui_call(
@@ -310,7 +320,11 @@ impl AdminClient {
         method: &str,
         args: &Value,
     ) -> Result<Value, ClientError> {
-        self.post(&paths::plugin_ui(id, method), args).await
+        self.post(
+            &paths::plugin_ui(&encode_query(id), &encode_query(method)),
+            args,
+        )
+        .await
     }
 
     pub async fn plugin_ui_invoke_action(
@@ -328,7 +342,8 @@ impl AdminClient {
     }
 
     pub async fn settings(&self, id: &str, module: &str) -> Result<Value, ClientError> {
-        self.get(&paths::settings(id, module)).await
+        self.get(&paths::settings(&encode_query(id), &encode_query(module)))
+            .await
     }
 
     pub async fn put_settings(
@@ -337,11 +352,16 @@ impl AdminClient {
         module: &str,
         value: &Value,
     ) -> Result<Value, ClientError> {
-        self.put(&paths::settings(id, module), value).await
+        self.put(
+            &paths::settings(&encode_query(id), &encode_query(module)),
+            value,
+        )
+        .await
     }
 
     pub async fn granted_hosts(&self, id: &str) -> Result<Vec<String>, ClientError> {
-        self.get(&paths::plugin(id, "granted-hosts")).await
+        self.get(&paths::plugin(&encode_query(id), "granted-hosts"))
+            .await
     }
 
     pub async fn put_granted_hosts(
@@ -350,14 +370,15 @@ impl AdminClient {
         hosts: &[String],
     ) -> Result<Value, ClientError> {
         self.put(
-            &paths::plugin(id, "granted-hosts"),
+            &paths::plugin(&encode_query(id), "granted-hosts"),
             &json!({"hosts": hosts}),
         )
         .await
     }
 
     pub async fn remove_api_key(&self, id: &str) -> Result<Value, ClientError> {
-        self.delete(&format!("{}/{id}", paths::API_KEYS)).await
+        self.delete(&format!("{}/{}", paths::API_KEYS, encode_query(id)))
+            .await
     }
 
     pub async fn add_admin_key(&self, label: &str) -> Result<NewKeyResponse, ClientError> {
@@ -372,7 +393,8 @@ impl AdminClient {
     }
 
     pub async fn remove_admin_key(&self, id: &str) -> Result<Value, ClientError> {
-        self.delete(&format!("{}/{id}", paths::ADMIN_KEYS)).await
+        self.delete(&format!("{}/{}", paths::ADMIN_KEYS, encode_query(id)))
+            .await
     }
 
     pub async fn provider_quotas_configured_with_force(
@@ -404,8 +426,11 @@ impl AdminClient {
         provider: &str,
         req: &ProviderAuthorizeRequest,
     ) -> Result<Value, ClientError> {
-        self.post(&paths::provider_authorize(plugin, provider), req)
-            .await
+        self.post(
+            &paths::provider_authorize(&encode_query(plugin), &encode_query(provider)),
+            req,
+        )
+        .await
     }
 
     pub async fn provider_finish(
@@ -414,8 +439,11 @@ impl AdminClient {
         provider: &str,
         req: &ProviderFinishRequest,
     ) -> Result<Value, ClientError> {
-        self.post(&paths::provider_finish(plugin, provider), req)
-            .await
+        self.post(
+            &paths::provider_finish(&encode_query(plugin), &encode_query(provider)),
+            req,
+        )
+        .await
     }
 
     pub async fn add_pool_key(
@@ -424,7 +452,11 @@ impl AdminClient {
         pool: &str,
         req: &AddPoolKeyRequest,
     ) -> Result<Value, ClientError> {
-        self.post(&paths::pool_keys(plugin, pool), req).await
+        self.post(
+            &paths::pool_keys(&encode_query(plugin), &encode_query(pool)),
+            req,
+        )
+        .await
     }
 
     pub async fn update_pool_key(
@@ -434,7 +466,11 @@ impl AdminClient {
         key_id: u64,
         req: &UpdatePoolKeyRequest,
     ) -> Result<Value, ClientError> {
-        self.put(&paths::pool_key(plugin, pool, key_id), req).await
+        self.put(
+            &paths::pool_key(&encode_query(plugin), &encode_query(pool), key_id),
+            req,
+        )
+        .await
     }
 
     pub async fn remove_pool_key(
@@ -443,15 +479,21 @@ impl AdminClient {
         pool: &str,
         key_id: u64,
     ) -> Result<Value, ClientError> {
-        self.delete(&paths::pool_key(plugin, pool, key_id)).await
+        self.delete(&paths::pool_key(
+            &encode_query(plugin),
+            &encode_query(pool),
+            key_id,
+        ))
+        .await
     }
 
     pub async fn delete_mcp_server(&self, id: &str) -> Result<Value, ClientError> {
-        self.delete(&paths::mcp_server(id)).await
+        self.delete(&paths::mcp_server(&encode_query(id))).await
     }
 
     pub async fn test_mcp_server(&self, id: &str) -> Result<McpServerTestResult, ClientError> {
-        self.post(&paths::mcp_server_test(id), &json!({})).await
+        self.post(&paths::mcp_server_test(&encode_query(id)), &json!({}))
+            .await
     }
 
     pub async fn mcp_oauth_authorize(
@@ -459,7 +501,8 @@ impl AdminClient {
         id: &str,
         req: &McpOAuthAuthorizeRequest,
     ) -> Result<McpOAuthAuthorizeResponse, ClientError> {
-        self.post(&paths::mcp_server_oauth_authorize(id), req).await
+        self.post(&paths::mcp_server_oauth_authorize(&encode_query(id)), req)
+            .await
     }
 
     pub async fn mcp_oauth_finish(
@@ -467,12 +510,16 @@ impl AdminClient {
         id: &str,
         req: &McpOAuthFinishRequest,
     ) -> Result<McpOAuthFinishResponse, ClientError> {
-        self.post(&paths::mcp_server_oauth_finish(id), req).await
+        self.post(&paths::mcp_server_oauth_finish(&encode_query(id)), req)
+            .await
     }
 
     pub async fn mcp_oauth_logout(&self, id: &str) -> Result<McpOAuthLogoutResponse, ClientError> {
-        self.post(&paths::mcp_server_oauth_logout(id), &json!({}))
-            .await
+        self.post(
+            &paths::mcp_server_oauth_logout(&encode_query(id)),
+            &json!({}),
+        )
+        .await
     }
 
     pub async fn set_pool_strategy(
@@ -482,14 +529,14 @@ impl AdminClient {
         strategy: &str,
     ) -> Result<Value, ClientError> {
         self.put(
-            &paths::pool_strategy(plugin, pool),
+            &paths::pool_strategy(&encode_query(plugin), &encode_query(pool)),
             &json!({"strategy": strategy}),
         )
         .await
     }
 
     pub async fn remove_plugin(&self, id: &str) -> Result<Value, ClientError> {
-        self.delete(&paths::plugin_root(id)).await
+        self.delete(&paths::plugin_root(&encode_query(id))).await
     }
 
     pub async fn log_tail(&self, file: &str, lines: usize) -> Result<LogTailResponse, ClientError> {

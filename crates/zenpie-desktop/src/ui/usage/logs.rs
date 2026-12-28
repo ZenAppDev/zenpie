@@ -5,9 +5,9 @@ use super::log_parser::{
 use crate::ui::ShellView;
 use crate::ui::components::{
     ContainerDynExt, c, empty_state_card, hairline_h, label, modal_window_sized, mono_chip,
-    mono_text, padded_page, page_header_bar, pointer_on_hover, scroll_column, section_divider,
-    segmented_control, state_layer_hover, status_pill, subtle_pill, surface_card, weight,
-    window_pager_bar,
+    mono_text, padded_page, page_header_bar, pointer_on_hover, row_m, scroll_column,
+    section_divider, segmented_control, state_layer_hover, status_pill, subtle_pill, surface_card,
+    weight, window_pager_bar,
 };
 use crate::ui::motion::modal_progress;
 use crate::ui::state::format_bytes;
@@ -144,10 +144,6 @@ fn row_bw<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
         .items_center()
         .justify_between()
         .gap(gap)
-}
-
-fn row_m<'u, 'a>(ui: &'u mut Ui<'a>, gap: f32) -> Container<'u, 'a> {
-    ui.row().items_center().gap(gap)
 }
 
 fn render_pager(
@@ -468,7 +464,10 @@ impl ShellView {
             }
         });
 
-        let copied = state.log_tail_content.clone();
+        let copied = actions
+            .iter()
+            .any(|act| matches!(act, LogsAction::CopyTail))
+            .then(|| state.log_tail_content.clone());
         if actions
             .iter()
             .any(|act| matches!(act, LogsAction::ClearLogs))
@@ -486,6 +485,9 @@ impl ShellView {
                         let _ = live.tx.send(Command::ClearCache);
                     }
                     LogsAction::ClearLogs => {
+                        live.selected_log_file = None;
+                        live.log_tail_content.clear();
+                        live.log_tail_loading = false;
                         let _ = live.tx.send(Command::ClearLogs);
                     }
                     LogsAction::LoadLogFiles => {
@@ -496,7 +498,9 @@ impl ShellView {
                         let _ = live.tx.send(Command::LoadLogTail { file, lines: 300 });
                     }
                     LogsAction::CopyTail => {
-                        ui.copy_text(&copied);
+                        if let Some(ref text) = copied {
+                            ui.copy_text(text);
+                        }
                         self.push_toast("已复制日志内容", false);
                         break;
                     }
@@ -595,7 +599,9 @@ fn render_file_browser(
     actions: &mut Vec<LogsAction>,
 ) {
     let hover_bg = state_layer_hover(p, false);
-    let _ = state.parsed_tail_lines(level_filter);
+    if state.file_modal_open {
+        let _ = state.parsed_tail_lines(level_filter);
+    }
     let total_files = log_files.len();
     let shown_files = total_files.min(state.file_limit.max(LOG_FILE_PAGE_SIZE));
 

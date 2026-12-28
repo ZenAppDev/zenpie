@@ -100,15 +100,11 @@ pub fn kpi_metric_text<'u, 'a>(
 
 pub struct KpiNotePart {
     pub text: String,
-    pub color: Option<u32>,
 }
 
 impl KpiNotePart {
     pub fn new(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            color: None,
-        }
+        Self { text: text.into() }
     }
 }
 
@@ -175,14 +171,9 @@ fn render_kpi_strip_cell_dyn(
                         .gap_y(2.0)
                         .show(|ui| {
                             for part in note_parts {
-                                label(
-                                    ui,
-                                    type_scale::CAPTION,
-                                    part.color.unwrap_or(p.text_secondary),
-                                    &part.text,
-                                )
-                                .tabular_nums(true)
-                                .truncate();
+                                label(ui, type_scale::CAPTION, p.text_secondary, &part.text)
+                                    .tabular_nums(true)
+                                    .truncate();
                             }
                         });
                 });
@@ -859,7 +850,7 @@ impl ShellView {
                     );
                 }
                 QuotaSetupAction::GotoProvider(pid) => {
-                    self.models_ui.selected_group = Some(pid);
+                    self.models_ui.focus_provider_for_key_setup(pid);
                     actions.nav_target = Some(PageId::Providers);
                 }
             }

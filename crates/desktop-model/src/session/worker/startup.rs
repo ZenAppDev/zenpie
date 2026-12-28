@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::session::commands_sync::format_clear_logs_notice;
+use crate::session::commands_sync::{format_clear_logs_notice, run_recreate_windows_shortcuts};
 use crate::session::views::{list_local_only_log_files, open_directory_in_explorer};
 use crate::session::{Command, InstanceConnectionState, Update};
 use zenpie_x::autostart;
@@ -31,7 +31,7 @@ pub async fn wait_startup_retry_backoff(
         tx,
         autostart_cfg,
         logs_dir,
-        open_directory_in_explorer,
+        &open_directory_in_explorer,
     )
     .await
 }
@@ -42,7 +42,7 @@ pub async fn wait_startup_retry_backoff_with_opener(
     tx: &UnboundedSender<Update>,
     autostart_cfg: &zenpie_x::autostart::AutostartConfig,
     logs_dir: Option<&Path>,
-    open_dir_fn: impl Fn(&Path) -> Result<(), String>,
+    open_dir_fn: &dyn Fn(&Path) -> Result<(), String>,
 ) -> StartupBackoffOutcome {
     let sleep = tokio::time::sleep(delay);
     tokio::pin!(sleep);
@@ -75,6 +75,9 @@ pub async fn wait_startup_retry_backoff_with_opener(
                             let _ = tx.send(Update::Error(err.to_string()));
                         }
                     }
+                }
+                Some(Command::RecreateWindowsShortcuts) => {
+                    run_recreate_windows_shortcuts(tx).await;
                 }
                 Some(Command::OpenLogsDir) => match logs_dir {
                     Some(dir) => match open_dir_fn(dir) {

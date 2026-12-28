@@ -202,7 +202,7 @@ fn transform_value_paths(
         } else {
             resolve_path(s, ctx)?
         })),
-        Value::Object(map) if !in_path_leaf => {
+        Value::Object(map) => {
             let mut out = crate::json::Map::with_capacity(map.len());
             for (k, v) in map {
                 out.insert(

@@ -1,5 +1,3 @@
-pub mod capabilities;
-pub mod catalog;
 pub mod custom_std;
 mod header;
 pub mod keys_tab;
@@ -12,15 +10,15 @@ pub mod rail;
 pub mod remote_peer_detail;
 pub mod route_aliases;
 pub mod route_candidates;
-pub mod route_catalog;
 pub mod route_composer;
 pub mod route_detail;
 pub mod route_direct;
 pub mod route_editor;
-pub mod route_rail;
 pub mod route_reasoning;
-pub mod route_schema;
 pub mod routing;
+pub use desktop_model::viewmodels::{
+    models_capabilities as capabilities, models_catalog as catalog, route_catalog, route_schema,
+};
 
 use super::key_sheet::KeySheetHost;
 use super::protocol::ProtocolWorkspaceState;
@@ -328,7 +326,6 @@ impl ShellView {
                 .sync_and_poll(ui, selected_peer.as_ref().map(|p| p.id.as_str()));
         }
 
-        let detailed_models = live.detailed_models.clone();
         let reduce_motion = self.reduce_motion();
         let has_sub_overlay = self.models_ui.login_overlay.is_open
             || self.models_ui.custom_std_overlay.is_open()
@@ -440,7 +437,7 @@ impl ShellView {
                                     ui,
                                     &p,
                                     peer,
-                                    &detailed_models,
+                                    &live.detailed_models,
                                     is_probing,
                                     &mut self.models_ui.remote_peer_detail,
                                 );

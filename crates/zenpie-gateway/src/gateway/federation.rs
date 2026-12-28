@@ -144,7 +144,7 @@ impl PeerManager {
 
     pub(crate) fn get_or_build_client(
         &self,
-        dirs: &zenpie_x::dirs::Dirs,
+        network: &zenpie_x::proxy::NetworkConfig,
         global: &zenpie_core::config::NetSettings,
         peer: &PeerRecord,
     ) -> Result<Arc<zenpie_x::http::Client>, GatewayError> {
@@ -152,7 +152,7 @@ impl PeerManager {
         if let Some(cached) = cached {
             return Ok(cached);
         }
-        let built = Arc::new(build_peer_http(dirs, global, peer)?);
+        let built = Arc::new(build_peer_http(network, global, peer)?);
         let mut clients = self.lock_clients();
         Ok(Arc::clone(
             clients
@@ -206,6 +206,8 @@ impl PeerManager {
         } else {
             entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
         }
+        drop(map);
+        self.bump_epoch();
     }
 
     pub(crate) fn with_peer_catalog<R>(
@@ -244,7 +246,7 @@ fn is_loopback_peer_url(raw_url: &str) -> bool {
 }
 
 pub(crate) fn build_peer_http(
-    dirs: &zenpie_x::dirs::Dirs,
+    active_network: &zenpie_x::proxy::NetworkConfig,
     global: &zenpie_core::config::NetSettings,
     peer: &PeerRecord,
 ) -> Result<zenpie_x::http::Client, GatewayError> {
@@ -252,11 +254,7 @@ pub(crate) fn build_peer_http(
         Some("direct") => (None, true, None),
         Some(p) if !p.is_empty() && p != "inherit" => (Some(p.to_string()), false, None),
         _ if is_loopback_peer_url(&peer.inference_url) => (None, true, None),
-        _ => {
-            let net_file = zenpie_x::proxy::load_network_config_if_exists(dirs)
-                .map_err(|e| GatewayError::Config(format!("读取 network.toml 失败：{e}")))?;
-            (global.proxy.clone(), false, net_file)
-        }
+        _ => (global.proxy.clone(), false, Some(active_network.clone())),
     };
     let mut net = zenpie_core::net::NetConfig {
         proxy,
@@ -432,7 +430,8 @@ impl Shared {
             allow_insecure_http: req.allow_insecure_http,
             enabled: req.enabled,
         };
-        let client = build_peer_http(&self.dirs, &self.config().net, &record)?;
+        let net_snap = self.network.load();
+        let client = build_peer_http(&net_snap, &self.config().net, &record)?;
 
         let mut rt = if record.enabled {
             PeerRuntime::default()
@@ -496,7 +495,7 @@ impl Shared {
         id: &str,
         req: UpdatePeerRequest,
     ) -> Result<PeerInfo, GatewayError> {
-        let (candidate_rec, candidate_secret) = {
+        let (candidate_rec, candidate_secret, new_sealed_key) = {
             let cfg = self.config();
             let existing = cfg
                 .peers
@@ -527,18 +526,22 @@ impl Shared {
                     .map(|u| u.trim().trim_end_matches('/').to_string())
                     .filter(|u| !u.is_empty());
             }
-            let plain_secret = if let Some(secret) = req
+            let (plain_secret, new_sealed) = if let Some(secret) = req
                 .api_key
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                rec.api_key = GatewayConfig::seal_peer_api_key(&self.key, id, secret)
+                let sealed = GatewayConfig::seal_peer_api_key(&self.key, id, secret)
                     .map_err(|e| GatewayError::Config(e.to_string()))?;
-                secret.to_string()
+                rec.api_key = sealed.clone();
+                (secret.to_string(), Some(sealed))
             } else {
-                cfg.peer_api_key(&self.key, id)
-                    .map_err(|e| GatewayError::Config(e.to_string()))?
+                (
+                    cfg.peer_api_key(&self.key, id)
+                        .map_err(|e| GatewayError::Config(e.to_string()))?,
+                    None,
+                )
             };
             if req.proxy.is_some() {
                 rec.proxy = req.proxy.clone().filter(|s| !s.trim().is_empty());
@@ -549,12 +552,13 @@ impl Shared {
             if let Some(en) = req.enabled {
                 rec.enabled = en;
             }
-            (rec, plain_secret)
+            (rec, plain_secret, new_sealed)
         };
 
         let mut probed_rt: Option<PeerRuntime> = None;
         if candidate_rec.enabled {
-            let client = build_peer_http(&self.dirs, &self.config().net, &candidate_rec)?;
+            let net_snap = self.network.load();
+            let client = build_peer_http(&net_snap, &self.config().net, &candidate_rec)?;
             let mut rt = self.peers.runtime(id);
             match fetch_peer_catalog(
                 self.instance_id(),
@@ -591,14 +595,44 @@ impl Shared {
             probed_rt = Some(rt);
         }
 
-        self.mutate_config("peer.updated", |cfg| {
+        let updated_rec = self.mutate_config("peer.updated", |cfg| {
             let rec = cfg
                 .peers
                 .iter_mut()
                 .find(|p| p.id == id)
                 .ok_or_else(|| GatewayError::NotFound(format!("远程服务器 {id}")))?;
-            *rec = candidate_rec.clone();
-            Ok(())
+            if let Some(name) = &req.name {
+                rec.name = name.clone();
+            }
+            if let Some(zone) = req.zone {
+                rec.zone = zone.as_str().to_string();
+            }
+            if req.env.is_some() {
+                rec.env = req.env.clone().filter(|s| !s.trim().is_empty());
+            }
+            if let Some(url) = req.inference_url.as_deref() {
+                rec.inference_url = url.trim().trim_end_matches('/').to_string();
+            }
+            if req.admin_url.is_some() {
+                rec.admin_url = req
+                    .admin_url
+                    .as_deref()
+                    .map(|u| u.trim().trim_end_matches('/').to_string())
+                    .filter(|u| !u.is_empty());
+            }
+            if let Some(sealed) = &new_sealed_key {
+                rec.api_key = sealed.clone();
+            }
+            if req.proxy.is_some() {
+                rec.proxy = req.proxy.clone().filter(|s| !s.trim().is_empty());
+            }
+            if let Some(ins) = req.allow_insecure_http {
+                rec.allow_insecure_http = ins;
+            }
+            if let Some(en) = req.enabled {
+                rec.enabled = en;
+            }
+            Ok(rec.clone())
         })?;
         self.peers.invalidate_client(id);
         let rt = probed_rt.unwrap_or_else(PeerRuntime::disabled);
@@ -610,7 +644,7 @@ impl Shared {
         if rt.catalog.is_some() {
             self.emit("peer.catalog_changed", json!({"id": id}));
         }
-        Ok(to_peer_info(&candidate_rec, &rt))
+        Ok(to_peer_info(&updated_rec, &rt))
     }
 
     pub fn remove_peer(&self, id: &str) -> Result<(), GatewayError> {
@@ -635,19 +669,31 @@ impl Shared {
             self.peers.set_runtime(id, rt.clone());
             return Ok(to_peer_info(&rec, &rt));
         }
+        let net_snap = self.network.load();
         let client = self
             .peers
-            .get_or_build_client(&self.dirs, &self.config().net, &rec)?;
+            .get_or_build_client(&net_snap, &self.config().net, &rec)?;
         let mut next = self.peers.runtime(id);
         let prev_health = next.health;
         let prev_error = next.last_error.clone();
         let prev_instance_id = next.instance_id.clone();
+        let commit_runtime = |rt: PeerRuntime| {
+            if self.config().peers.iter().any(|p| p.id == id) {
+                self.peers.set_runtime(id, rt);
+                true
+            } else {
+                false
+            }
+        };
         match fetch_peer_catalog(self.instance_id(), &client, &rec.inference_url, &secret).await {
             Ok((catalog, latency)) => {
                 if catalog.instance_id == self.instance_id() {
-                    return Err(GatewayError::Invalid(
-                        "federation_self_peer: 不能添加当前服务自身作为远程服务器".into(),
-                    ));
+                    let msg = "federation_self_peer: 不能添加当前服务自身作为远程服务器";
+                    next.health = PeerHealth::Unreachable;
+                    next.last_error = Some(msg.into());
+                    next.catalog = None;
+                    commit_runtime(next);
+                    return Err(GatewayError::Invalid(msg.into()));
                 }
                 let catalog_changed = next.catalog.as_deref() != Some(&catalog);
                 next.instance_id = Some(catalog.instance_id.clone());
@@ -659,29 +705,32 @@ impl Shared {
                 let state_changed = prev_health != next.health
                     || prev_error != next.last_error
                     || prev_instance_id != next.instance_id;
-                self.peers.set_runtime(id, next.clone());
-                if state_changed {
-                    self.emit(
-                        "peer.state_changed",
-                        json!({"id": id, "health": PeerHealth::Online, "latency_ms": latency}),
-                    );
-                }
-                if catalog_changed {
-                    self.emit("peer.catalog_changed", json!({"id": id}));
+                if commit_runtime(next.clone()) {
+                    if state_changed {
+                        self.emit(
+                            "peer.state_changed",
+                            json!({"id": id, "health": PeerHealth::Online, "latency_ms": latency}),
+                        );
+                    }
+                    if catalog_changed {
+                        self.emit("peer.catalog_changed", json!({"id": id}));
+                    }
                 }
             }
             Err((health, err)) => {
                 if err.contains("federation_loop_detected") {
-                    return Err(GatewayError::Invalid(
-                        "federation_self_peer: 不能添加当前服务自身作为远程服务器".into(),
-                    ));
+                    let msg = "federation_self_peer: 不能添加当前服务自身作为远程服务器";
+                    next.health = PeerHealth::Unreachable;
+                    next.last_error = Some(msg.into());
+                    next.catalog = None;
+                    commit_runtime(next);
+                    return Err(GatewayError::Invalid(msg.into()));
                 }
                 next.health = health;
                 next.last_error = Some(err);
                 next.consecutive_failures = next.consecutive_failures.saturating_add(1);
                 let state_changed = prev_health != next.health || prev_error != next.last_error;
-                self.peers.set_runtime(id, next.clone());
-                if state_changed {
+                if commit_runtime(next.clone()) && state_changed {
                     self.emit(
                         "peer.state_changed",
                         json!({"id": id, "health": health, "error": next.last_error}),

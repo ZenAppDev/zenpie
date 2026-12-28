@@ -246,14 +246,21 @@ impl DeclActionFormState {
                     let val = self.text.entry(field.key.clone()).or_default();
                     ui.column().w_fill().gap(6.0).show(|ui| {
                         render_input_header(ui, p, &label_display, desc);
-                        ui.textarea(val).multiline(rows).mono().placeholder(ph);
+                        ui.textarea(val)
+                            .multiline(rows)
+                            .mono()
+                            .disabled(disabled)
+                            .placeholder(ph);
                     });
                 }
                 _ => {
                     let val = self.text.entry(field.key.clone()).or_default();
                     ui.column().w_fill().gap(6.0).show(|ui| {
                         render_input_header(ui, p, &label_display, desc);
-                        ui.text_input(val).placeholder(placeholder).w_fill();
+                        ui.text_input(val)
+                            .disabled(disabled)
+                            .placeholder(placeholder)
+                            .w_fill();
                     });
                 }
             },

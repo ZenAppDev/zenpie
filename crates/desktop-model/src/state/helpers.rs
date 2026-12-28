@@ -183,8 +183,12 @@ impl LiveMatrix {
     }
 
     pub fn ensure_plugin_ui_loaded(&self, plugin_id: &str) {
-        if self.plugin_ui_missing(plugin_id) {
-            let _ = self.tx.send(Command::LoadPluginUi(plugin_id.to_string()));
+        let pid = plugin_id.trim();
+        if self.plugin_ui_missing(pid) {
+            self.send_meta_request(
+                format!("ui-load:{pid}"),
+                Command::LoadPluginUi(pid.to_string()),
+            );
         }
     }
 

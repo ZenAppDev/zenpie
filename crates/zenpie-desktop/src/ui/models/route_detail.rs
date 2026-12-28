@@ -212,7 +212,10 @@ impl RouteEditorState {
                             .response();
                         let blurred =
                             track_focus_blur(resp.focused(), &mut self.detail_name_was_focused);
-                        if (resp.submitted() || blurred) && !is_validating_route {
+                        if (resp.submitted() || blurred)
+                            && !is_validating_route
+                            && self.detail_name_input.trim() != route.name
+                        {
                             rename_submit = Some(self.detail_name_input.clone());
                         }
                     }
@@ -266,7 +269,10 @@ impl RouteEditorState {
                         .response();
                     let blurred =
                         track_focus_blur(resp.focused(), &mut self.detail_display_name_was_focused);
-                    if resp.submitted() || blurred {
+                    if (resp.submitted() || blurred)
+                        && self.detail_display_name_input.trim()
+                            != route.display_name.as_deref().map(str::trim).unwrap_or("")
+                    {
                         display_name_submit = Some(self.detail_display_name_input.clone());
                     }
                 }
@@ -359,7 +365,12 @@ impl RouteEditorState {
                     updated.max_context_tokens = preset_val;
                     next_route_mutation = Some(updated);
                 }
-                ContextRowAction::SubmitInput(raw) => context_submit = Some(raw),
+                ContextRowAction::SubmitInput(raw) => {
+                    let cur = explicit_ctx.map(format_context_tokens).unwrap_or_default();
+                    if raw.trim() != cur.trim() {
+                        context_submit = Some(raw);
+                    }
+                }
             }
             hairline_h(ui, p);
             if let Some(next_strategy) =

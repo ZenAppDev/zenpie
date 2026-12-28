@@ -86,22 +86,6 @@ pub fn parse_custom_provider_presets(value: &Value) -> CustomProviderPresetsMeta
     meta
 }
 
-pub fn host_from_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority.rsplit('@').next().unwrap_or_default();
-    let host = if let Some(v6) = host_port.strip_prefix('[') {
-        v6.split(']').next().unwrap_or_default()
-    } else {
-        host_port.split(':').next().unwrap_or_default()
-    };
-    let host = host.trim().to_ascii_lowercase();
-    (!host.is_empty()).then_some(host)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderStdInstance {
     pub id: String,
@@ -125,10 +109,6 @@ fn normalize_std_protocol(raw: &str) -> String {
     } else {
         lower
     }
-}
-
-fn std_instance_entry(label: &str, protocol: &str, base_url: &str) -> Value {
-    json!({"kind": protocol, "base_url": base_url, "label": label})
 }
 
 fn val_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -180,78 +160,6 @@ pub fn provider_std_instances(settings: &Value) -> Vec<ProviderStdInstance> {
             .collect(),
         _ => Vec::new(),
     }
-}
-
-fn provider_std_instance_map(
-    settings: &Value,
-    builtins: &[CustomProviderPreset],
-) -> (Value, Map<String, Value>) {
-    let mut next = if settings.is_object() {
-        settings.clone()
-    } else {
-        json!({})
-    };
-    let mut map = match next.get_mut("instances").map(Value::take) {
-        Some(Value::Object(map)) => map,
-        Some(Value::Array(items)) => items
-            .into_iter()
-            .filter_map(|item| Some((val_trimmed(&item, "id")?, item)))
-            .collect(),
-        _ => Map::new(),
-    };
-    if map.is_empty() {
-        for b in builtins.iter().filter(|b| !b.id.trim().is_empty()) {
-            map.insert(
-                b.id.clone(),
-                std_instance_entry(&b.label, &b.kind, &b.base_url),
-            );
-        }
-    }
-    (next, map)
-}
-
-pub fn upsert_provider_std_instance(
-    settings: &Value,
-    builtins: &[CustomProviderPreset],
-    id: &str,
-    label: &str,
-    protocol: &str,
-    base_url: &str,
-) -> Result<(Value, Option<String>), String> {
-    let id = id.trim().to_ascii_lowercase();
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        return Err("接口标识不能为空，且仅允许小写字母、数字、`-` 与 `_`".into());
-    }
-    let base_url = base_url.trim();
-    let host = host_from_url(base_url)
-        .ok_or_else(|| "接口地址必须以 https:// 或 http:// 开头".to_string())?;
-    let label = if label.trim().is_empty() {
-        id.clone()
-    } else {
-        label.trim().to_string()
-    };
-    let (mut next, mut map) = provider_std_instance_map(settings, builtins);
-    map.insert(
-        id,
-        std_instance_entry(&label, &normalize_std_protocol(protocol), base_url),
-    );
-    next["instances"] = Value::Object(map);
-    Ok((next, Some(host)))
-}
-
-pub fn remove_provider_std_instance(
-    settings: &Value,
-    builtins: &[CustomProviderPreset],
-    id: &str,
-) -> Value {
-    let (mut next, mut map) = provider_std_instance_map(settings, builtins);
-    map.remove(id);
-    next["instances"] = Value::Object(map);
-    next
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

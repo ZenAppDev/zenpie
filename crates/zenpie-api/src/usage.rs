@@ -116,7 +116,7 @@ impl BillingMode {
         }
     }
 
-    pub fn from_provider_plan(plan: Option<&str>, is_local_runtime: bool) -> Self {
+    fn from_provider_plan(plan: Option<&str>, is_local_runtime: bool) -> Self {
         if is_local_runtime {
             return Self::Local;
         }
