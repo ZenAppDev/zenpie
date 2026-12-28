@@ -16,7 +16,7 @@ members = [
 default-members = ["crates/gateway/zenpie-gateway", "crates/gui/zenpie-gui"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.2.9"
 edition = "2024"
 license = "MIT"
 homepage = "https://zenappdev.com/"
@@ -24,14 +24,14 @@ repository = "https://github.com/ZenAppDev/zenpie"
 publish = false
 
 [workspace.dependencies]
-zenpie-decl = { version = "0.3.1", path = "crates/shared/zenpie-decl" }
-zenpie-abi = { version = "0.3.1", path = "crates/shared/zenpie-abi" }
-zenpie-api = { version = "0.3.1", path = "crates/shared/zenpie-api" }
-zenpie-x = { version = "0.3.1", path = "crates/shared/zenpie-x" }
-zenpie-client = { version = "0.3.1", path = "crates/shared/zenpie-client" }
-zenpie-host = { version = "0.3.1", path = "crates/gateway/zenpie-host" }
-zenpie-core = { version = "0.3.1", path = "crates/gateway/zenpie-core" }
-zenpie-agent = { version = "0.3.1", path = "crates/gateway/zenpie-agent" }
+zenpie-decl = { version = "0.2.9", path = "crates/shared/zenpie-decl" }
+zenpie-abi = { version = "0.2.9", path = "crates/shared/zenpie-abi" }
+zenpie-api = { version = "0.2.9", path = "crates/shared/zenpie-api" }
+zenpie-x = { version = "0.2.9", path = "crates/shared/zenpie-x" }
+zenpie-client = { version = "0.2.9", path = "crates/shared/zenpie-client" }
+zenpie-host = { version = "0.2.9", path = "crates/gateway/zenpie-host" }
+zenpie-core = { version = "0.2.9", path = "crates/gateway/zenpie-core" }
+zenpie-agent = { version = "0.2.9", path = "crates/gateway/zenpie-agent" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time", "io-util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
